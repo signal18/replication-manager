@@ -363,3 +363,30 @@ func TestCleanupRestartCookies_NilServers(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckRestartContainerCookies_RestartInProgressSkipped: a server whose restart already
+// runs in the background is not restarted a second time, and the check returns at once
+// (the monitor tick waits for it, so it must never wait for a restart).
+func TestCheckRestartContainerCookies_RestartInProgressSkipped(t *testing.T) {
+	cluster := setupTestCluster(t, 1)
+	defer cleanupTestCluster(t, cluster)
+
+	srv := cluster.Servers[0]
+	srv.RestartNode = "node1"
+	if err := srv.SetRestartContainerCookie(); err != nil {
+		t.Fatalf("Failed to create cookie: %v", err)
+	}
+	srv.restartInProgress.Store(true)
+
+	cluster.CheckRestartContainerCookies()
+
+	if !srv.restartInProgress.Load() {
+		t.Error("the running restart's guard must stay set")
+	}
+	if !srv.HasRestartContainerCookie() {
+		t.Error("the cookie belongs to the running restart and must not be consumed")
+	}
+	if srv.RestartNode != "node1" {
+		t.Errorf("the running restart's parameters must be kept, got node %q", srv.RestartNode)
+	}
+}
