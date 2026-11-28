@@ -103,7 +103,7 @@ func TestRebuildIndexPartitionStatements(t *testing.T) {
 		"DELETE w FROM `a`.`ol_w_p20261101` AS w JOIN `a`.`ol_delete` AS k ON k.`_cdc_src` = 'tpcc.item' AND w.`i_id` = k.`i_id` AND w.`_cdc_seq` < k.`_cdc_seq` WHERE k.`_cdc_seq` > 4 AND k.`_cdc_seq` <= 9",
 		"ON k.`_cdc_src` = 'tpcc.order_line' AND w.`ol_o_id` = k.`ol_o_id` AND w.`ol_number` = k.`ol_number` AND",
 		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3\nALTER TABLE `a`.`ol` EXCHANGE PARTITION",
-		"REPLACE INTO `a`.`ol_applied` (`partition`, `seq`) VALUES ('p20261101', 9)",
+		"INSERT INTO `a`.`ol_applied` (`partition`, `seq`) VALUES ('p20261101', 9) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in\n%s", want, got)
@@ -111,5 +111,38 @@ func TestRebuildIndexPartitionStatements(t *testing.T) {
 	}
 	if _, err := RebuildIndexPartitionStatements("a", "ol", "p1", "r", "d", "x", "w", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1); err == nil {
 		t.Fatal("an invalid source table must be refused")
+	}
+}
+
+// The live view: the destination's rows not replaced nor deleted by the delta, then the rows to
+// put; in index mode, an entry hides the rows it reaches that are older (a destination row: older
+// than the entry when the entry is newer than its partition's applied order).
+func TestLiveViewSQL(t *testing.T) {
+	v := LiveView{Schema: "a", Table: "ev", View: "ev_live", Replace: "ev_replace", Delete: "ev_delete", Columns: []string{"id", "ts", "msg"}, Key: []string{"id", "ts"}}
+	q, err := v.SQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "CREATE OR REPLACE VIEW `a`.`ev_live` AS SELECT t.* FROM `a`.`ev` AS t WHERE NOT EXISTS (SELECT 1 FROM `a`.`ev_replace` AS r WHERE r.`id` = t.`id` AND r.`ts` = t.`ts`) AND NOT EXISTS (SELECT 1 FROM `a`.`ev_delete` AS k WHERE k.`id` = t.`id` AND k.`ts` = t.`ts`) UNION ALL SELECT r.`id`, r.`ts`, r.`msg` FROM `a`.`ev_replace` AS r"
+	if q != want {
+		t.Fatalf("table mode:\n%s", q)
+	}
+	v = LiveView{Schema: "a", Table: "ol", View: "ol_live", Replace: "ol_replace", Delete: "ol_delete", Applied: "ol_applied", Columns: []string{"ol_o_id", "i_id", "o_entry_d"}, Key: []string{"ol_o_id", "i_id", "o_entry_d"},
+		Sources: []SourceKey{{Table: "tpcc.order_line", Columns: []string{"ol_o_id"}}, {Table: "tpcc.item", Columns: []string{"i_id"}}}, PartitionColumn: "o_entry_d"}
+	q, err = v.SQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{
+		"NOT EXISTS (SELECT 1 FROM `a`.`ol_delete` AS k WHERE ((k.`_cdc_src` = 'tpcc.order_line' AND k.`ol_o_id` = t.`ol_o_id`) OR (k.`_cdc_src` = 'tpcc.item' AND k.`i_id` = t.`i_id`)) AND k.`_cdc_seq` > IFNULL((SELECT a.`seq` FROM `a`.`ol_applied` AS a WHERE (a.`lo` IS NULL OR t.`o_entry_d` >= a.`lo`) AND t.`o_entry_d` < a.`hi` LIMIT 1), 0))",
+		"UNION ALL SELECT r.`ol_o_id`, r.`i_id`, r.`o_entry_d` FROM `a`.`ol_replace` AS r WHERE NOT EXISTS (SELECT 1 FROM `a`.`ol_delete` AS k WHERE ((k.`_cdc_src` = 'tpcc.order_line' AND k.`ol_o_id` = r.`ol_o_id`) OR (k.`_cdc_src` = 'tpcc.item' AND k.`i_id` = r.`i_id`)) AND k.`_cdc_seq` > r.`_cdc_seq`)",
+	} {
+		if !strings.Contains(q, part) {
+			t.Fatalf("index mode: missing\n%s\nin\n%s", part, q)
+		}
+	}
+	v.Sources[0].Table = "x'; DROP"
+	if _, err := v.SQL(); err == nil {
+		t.Fatal("an invalid source must be refused")
 	}
 }

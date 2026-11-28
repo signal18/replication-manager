@@ -896,3 +896,19 @@ func TestUnpackBySourceKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A partition's range as literals: the first one without a lower bound.
+func TestPartitionRanges(t *testing.T) {
+	pt := &partitionedTable{p: &partitioning{column: "ts", period: "month"}, first: d("2026-09-01"), last: d("2026-12-01")}
+	r := pt.ranges()
+	if f, to, ok := r("p20260901"); !ok || f != "" || to != "2026-10-01" {
+		t.Fatal(f, to, ok)
+	}
+	if f, to, ok := r("p20261101"); !ok || f != "2026-11-01" || to != "2026-12-01" {
+		t.Fatal(f, to, ok)
+	}
+	ip := &partitionedTable{p: &partitioning{column: "id", period: "1m", step: 1000000}, first: 0}
+	if f, to, ok := ip.ranges()("p00000002000000"); !ok || f != "2000000" || to != "3000000" {
+		t.Fatal(f, to, ok)
+	}
+}

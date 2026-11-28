@@ -570,6 +570,9 @@ type PartitionedDest struct {
 	// Closed says whether a partition's range is over at Now (its period ended, or for an id
 	// range a later partition holds rows): the one being written is not closed
 	Closed func(name string) bool
+	// Range is a partition's range as literals of its column, from (inclusive, "" for the first
+	// partition, which takes every lower value) to (exclusive); false for a name of another form
+	Range func(name string) (from, to string, ok bool)
 }
 
 // closed is whether a partition's range is over at now: a time period that ended, or an id
@@ -584,5 +587,20 @@ func (pt *partitionedTable) closed(now time.Time) func(name string) bool {
 			return pt.p.next(s) <= pt.p.start(pt.top)
 		}
 		return pt.p.next(s) <= dayOrdinal(now)
+	}
+}
+
+// ranges gives a partition's range as literals: the first one has no lower bound.
+func (pt *partitionedTable) ranges() func(name string) (string, string, bool) {
+	return func(name string) (string, string, bool) {
+		s, ok := pt.p.startOf(name)
+		if !ok {
+			return "", "", false
+		}
+		from := pt.p.literal(s)
+		if s <= pt.first {
+			from = ""
+		}
+		return from, pt.p.literal(pt.p.next(s)), true
 	}
 }

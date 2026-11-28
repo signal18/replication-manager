@@ -244,6 +244,10 @@ carries, per source table, the keys that changed (`TableFiles.SourceKeys`) and t
 gives re-run after the change, both with the checkpoint's order (`TableFiles.Seq`). The destination
 deletes every row those keys reach that is older than the change; the re-queried rows survive (a
 JOIN that no longer matches: the row is gone; a LEFT JOIN: it comes back with its NULLs).
+The S3 destination also keeps a view `<t>_live` (`dbhelper.LiveView`, off with its
+`archive-live-view` setting): the closed partitions from the S3 table, the changes still in its delta
+applied (the open period included), each row once in its newest version; in index mode a row's
+partition is found by its range, which `PartitionedDest.Range` gives the destination.
 `cdc.SchemaCreator` is told of each `-schema` element, with the index's mode and its sources
 (`SchemaElement.SourceKeys`), once its table is made or emptied.
 

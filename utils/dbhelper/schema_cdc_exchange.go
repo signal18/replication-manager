@@ -228,7 +228,7 @@ func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table,
 	queries := []string{
 		"CREATE TABLE IF NOT EXISTS " + r + " LIKE " + t,
 		"CREATE TABLE IF NOT EXISTS " + d + " (" + strings.Join(defs, ", ") + ") ENGINE=InnoDB",
-		"CREATE TABLE IF NOT EXISTS " + a + " (`partition` VARCHAR(64) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL) ENGINE=InnoDB",
+		"CREATE TABLE IF NOT EXISTS " + a + " (`partition` VARCHAR(64) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL, `lo` VARCHAR(32) NULL, `hi` VARCHAR(32) NULL) ENGINE=InnoDB",
 	}
 	for _, q := range queries {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
@@ -369,7 +369,7 @@ func RebuildIndexPartitionStatements(schema, table, partition, replace, del, app
 		"DROP TABLE "+w,
 		// the applied order before the rows to put are emptied: a stop between the two keeps
 		// their order for the run again (an entry is never applied twice to rows that lost it)
-		fmt.Sprintf("REPLACE INTO %s (`partition`, `seq`) VALUES ('%s', %d)", a, partition, upTo),
+		fmt.Sprintf("INSERT INTO %s (`partition`, `seq`) VALUES ('%s', %d) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)", a, partition, upTo),
 		"ALTER TABLE "+r+" TRUNCATE PARTITION "+p,
 	)
 	return out, nil
@@ -422,7 +422,8 @@ func SetPartitionApplied(ctx context.Context, conn *sqlx.Conn, schema, applied, 
 	if err != nil {
 		return "", err
 	}
-	query := "REPLACE INTO " + a + " (`partition`, `seq`) VALUES (?, ?)"
+	// its range (lo, hi) kept: the live view finds a row's partition by it
+	query := "INSERT INTO " + a + " (`partition`, `seq`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)"
 	_, err = conn.ExecContext(ctx, query, partition, seq)
 	return query, err
 }
@@ -475,4 +476,133 @@ func GetTableComment(ctx context.Context, conn *sqlx.Conn, schema, table string)
 		return "", query, nil
 	}
 	return out[0], query, nil
+}
+
+// SetPartitionRange records a partition's range (literals of its column, lo "" none: the first
+// partition) in <applied>, its applied order kept (0 for a new one): the live view finds a row's
+// partition by it.
+func SetPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, applied, partition, lo, hi string) (string, error) {
+	a, err := quotedTable(schema, applied)
+	if err != nil {
+		return "", err
+	}
+	var l interface{}
+	if lo != "" {
+		l = lo
+	}
+	query := "INSERT INTO " + a + " (`partition`, `seq`, `lo`, `hi`) VALUES (?, 0, ?, ?) ON DUPLICATE KEY UPDATE `lo` = VALUES(`lo`), `hi` = VALUES(`hi`)"
+	_, err = conn.ExecContext(ctx, query, partition, l, hi)
+	return query, err
+}
+
+// LiveView is the view over a destination fed partition by partition and its delta (the S3
+// destination): what the partitions hold, the rows waiting in the delta applied, each row once
+// in its newest version.
+type LiveView struct {
+	Schema, Table, View string
+	Replace, Delete     string
+	Applied             string // index mode: the per-partition applied order and range
+	Columns, Key        []string
+	Sources             []SourceKey // index mode; none: table mode
+	PartitionColumn     string      // index mode
+}
+
+// SQL is the view's CREATE OR REPLACE VIEW.
+//
+// Table mode: the destination's rows whose key is neither in the rows to put nor in the keys
+// deleted, then every row to put.
+//
+// Index mode: the destination's rows whose key is not in the rows to put and that no entry of
+// <delete> newer than their partition's applied order reaches (a row's partition found by its
+// range in <applied>, none: order 0), then the rows to put that no newer entry reaches.
+func (v LiveView) SQL() (string, error) {
+	t, err := quotedTable(v.Schema, v.Table)
+	if err != nil {
+		return "", err
+	}
+	view, err := quotedTable(v.Schema, v.View)
+	if err != nil {
+		return "", err
+	}
+	r, err := quotedTable(v.Schema, v.Replace)
+	if err != nil {
+		return "", err
+	}
+	d, err := quotedTable(v.Schema, v.Delete)
+	if err != nil {
+		return "", err
+	}
+	if len(v.Columns) == 0 || len(v.Key) == 0 {
+		return "", fmt.Errorf("view %s: no column or no key", v.View)
+	}
+	same := func(a, b string, cols []string) string {
+		out := make([]string, len(cols))
+		for i, c := range cols {
+			q := QuoteMySQLIdentifier(c)
+			out[i] = a + "." + q + " = " + b + "." + q
+		}
+		return strings.Join(out, " AND ")
+	}
+	cols := make([]string, len(v.Columns))
+	for i, c := range v.Columns {
+		cols[i] = "r." + QuoteMySQLIdentifier(c)
+	}
+	notPut := "NOT EXISTS (SELECT 1 FROM " + r + " AS r WHERE " + same("r", "t", v.Key) + ")"
+	if len(v.Sources) == 0 {
+		return "CREATE OR REPLACE VIEW " + view + " AS SELECT t.* FROM " + t + " AS t WHERE " + notPut +
+			" AND NOT EXISTS (SELECT 1 FROM " + d + " AS k WHERE " + same("k", "t", v.Key) + ")" +
+			" UNION ALL SELECT " + strings.Join(cols, ", ") + " FROM " + r + " AS r", nil
+	}
+	a, err := quotedTable(v.Schema, v.Applied)
+	if err != nil {
+		return "", err
+	}
+	if v.PartitionColumn == "" {
+		return "", fmt.Errorf("view %s: index mode without its partition column", v.View)
+	}
+	reach := func(alias string) (string, error) {
+		var ors []string
+		for _, sk := range v.Sources {
+			lit, err := sourceLiteral(sk.Table)
+			if err != nil {
+				return "", err
+			}
+			ors = append(ors, "(k.`_cdc_src` = "+lit+" AND "+same("k", alias, sk.Columns)+")")
+		}
+		return "(" + strings.Join(ors, " OR ") + ")", nil
+	}
+	rt, err := reach("t")
+	if err != nil {
+		return "", err
+	}
+	rr, err := reach("r")
+	if err != nil {
+		return "", err
+	}
+	pc := "t." + QuoteMySQLIdentifier(v.PartitionColumn)
+	applied := "IFNULL((SELECT a.`seq` FROM " + a + " AS a WHERE (a.`lo` IS NULL OR " + pc + " >= a.`lo`) AND " + pc + " < a.`hi` LIMIT 1), 0)"
+	return "CREATE OR REPLACE VIEW " + view + " AS SELECT t.* FROM " + t + " AS t WHERE " + notPut +
+		" AND NOT EXISTS (SELECT 1 FROM " + d + " AS k WHERE " + rt + " AND k.`" + SeqColumn + "` > " + applied + ")" +
+		" UNION ALL SELECT " + strings.Join(cols, ", ") + " FROM " + r + " AS r WHERE NOT EXISTS (SELECT 1 FROM " + d + " AS k WHERE " + rr + " AND k.`" + SeqColumn + "` > r.`" + SeqColumn + "`)", nil
+}
+
+// CreateLiveView creates or replaces the view v.
+func CreateLiveView(ctx context.Context, conn *sqlx.Conn, v LiveView) (string, error) {
+	q, err := v.SQL()
+	if err != nil {
+		return q, err
+	}
+	_, err = conn.ExecContext(ctx, q)
+	return q, err
+}
+
+// DropViewIfExists drops the view schema.view (the live view turned off).
+func DropViewIfExists(ctx context.Context, conn *sqlx.Conn, schema, view string) (string, error) {
+	t, err := quotedTable(schema, view)
+	if err != nil {
+		return "", err
+	}
+	query := "DROP VIEW IF EXISTS " + t
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
 }

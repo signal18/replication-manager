@@ -570,7 +570,7 @@ func (a *applier) maintainDestination(ctx context.Context, db *sqlx.DB, done *wi
 		if err != nil || pt == nil {
 			return err
 		}
-		w.Tables = append(w.Tables, PartitionedDest{Index: idx, Schema: schema, Table: table, Closed: pt.closed(now)})
+		w.Tables = append(w.Tables, PartitionedDest{Index: idx, Schema: schema, Table: table, Closed: pt.closed(now), Range: pt.ranges()})
 		return nil
 	}
 	for _, d := range a.copies {
