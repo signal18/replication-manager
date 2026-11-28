@@ -580,6 +580,8 @@ type SchemaElement struct {
 	Key       []string   `json:"key"`
 	DeleteKey []string   `json:"deleteKey"`
 	Indexes   [][]string `json:"indexes,omitempty"`
+	// SourceKeys: an index's source tables and the columns of their key (index mode)
+	SourceKeys []SourceKeyColumns `json:"sourceKeys,omitempty"`
 	// the partitioning, "" none; PartitionFrom the earliest value of the column the init
 	// holds, "" none: the first partition starts at the current period
 	PartitionColumn string `json:"partitionColumn,omitempty"`
@@ -634,6 +636,26 @@ type TableFiles struct {
 	DeleteRows int64    `json:"deleteRows"`
 	Inserts    string   `json:"inserts,omitempty"`
 	InsertRows int64    `json:"insertRows"`
+	// SourceKeys: an index's micro checkpoint for a destination that deletes by source key
+	// (cdc.SourceKeyDeleter): per source table, the keys that changed, for the rows they reach to
+	// be deleted when older than Seq; no Deletes then, Inserts the rows re-queried after the change
+	SourceKeys []SourceKeyFile `json:"sourceKeys,omitempty"`
+	// Seq: the checkpoint the rows and keys come from (their order)
+	Seq int64 `json:"seq,omitempty"`
+}
+
+// SourceKeyFile is one source table's changed keys: the destination columns that hold its key
+// and a file of their values (EncodeTSV).
+type SourceKeyFile struct {
+	Table   string   `json:"table"` // schema.table of the source
+	Columns []string `json:"columns"`
+	Keys    string   `json:"keys"`
+}
+
+// SourceKeyColumns is a source table of an index and the destination columns that hold its key.
+type SourceKeyColumns struct {
+	Table   string   `json:"table"`
+	Columns []string `json:"columns"`
 }
 
 // PendingBytes is the size of the checkpoints waiting in dir.

@@ -149,6 +149,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			}
 		}
 	}
+	if sc, ok := a.dest.(SchemaCreator); ok {
+		if err := sc.CreateFromSchema(ctx, conn, e); err != nil {
+			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
+		}
+	}
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
 	key := wire.InitKey(e.Index, e.Schema, e.Table)
 	delete(done.Inits, key)
@@ -163,6 +168,21 @@ func (a *applier) refuseEngine(idx wire.Index) string {
 		return r.RefuseEngine(idx.TargetEngineName())
 	}
 	return ""
+}
+
+// SourceKeyDeleter is a destination whose rows may be held where the core cannot look them up
+// (S3: its delta): an index's micro checkpoint then carries, instead of the destination keys to
+// delete, the changed source keys (TableFiles.SourceKeys) and the rows re-queried after the
+// change with the checkpoint's order (TableFiles.Seq): the destination deletes the rows those keys
+// reach that are older, the re-queried ones survive.
+type SourceKeyDeleter interface {
+	DeletesBySourceKey() bool
+}
+
+// SchemaCreator is a destination told of each -schema element once its table is made or
+// emptied (S3: its delta tables, whose layout depends on the index's mode and source keys).
+type SchemaCreator interface {
+	CreateFromSchema(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error
 }
 
 // EngineRefuser is a destination that says which target_engine of an index it takes ("" it

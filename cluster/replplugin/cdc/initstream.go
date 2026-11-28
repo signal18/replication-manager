@@ -379,6 +379,9 @@ func indexSchemaElement(ctx context.Context, src *sqlx.DB, meta *indexMeta) (wir
 	idx := meta.idx
 	e := wire.SchemaElement{Name: idx.Name + "-schema", Index: indexID(idx), Mode: wire.IndexModeIndex, Schema: idx.Schema, Table: idx.Table,
 		Key: append([]string(nil), meta.key...), DeleteKey: meta.key, Indexes: meta.lookups(), Source: wire.InitSelect}
+	for _, t := range meta.tables {
+		e.SourceKeys = append(e.SourceKeys, wire.SourceKeyColumns{Table: t.schema + "." + t.table, Columns: t.cols})
+	}
 	inKey := map[string]bool{}
 	for _, k := range meta.key {
 		inKey[k] = true

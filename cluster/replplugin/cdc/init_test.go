@@ -857,3 +857,42 @@ func TestPartitionListenerAndClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The unpack for a destination that deletes by source key: per source table its changed keys,
+// with the checkpoint's order, and the rows re-queried after the change; no destination key
+// looked up on the target. A JOIN that no longer matches gives no row (the old one goes), a LEFT
+// JOIN gives the row with its NULLs (it replaces the old one).
+func TestUnpackBySourceKey(t *testing.T) {
+	sdb, smock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdb.Close()
+	meta := &indexMeta{idx: wire.Index{Name: "ol", SQL: "SELECT ol.ol_o_id, i.i_id, i.i_name FROM tpcc.order_line ol LEFT JOIN tpcc.item i ON i.i_id = ol.ol_i_id", Schema: "dn", Table: "ol"},
+		tables:  []sourceTable{{schema: "tpcc", table: "order_line", cols: []string{"ol_o_id"}}, {schema: "tpcc", table: "item", cols: []string{"i_id"}}},
+		key:     []string{"ol_o_id", "i_id"},
+		columns: []string{"ol_o_id", "i_id", "i_name"},
+		keyPos:  []int{0, 1}}
+	m := wire.Manifest{Seq: 9, Packs: []wire.PackTable{{Schema: "tpcc", Table: "item", KeyColumns: []string{"i_id"}, Delete: "p0.delete.tsv"}}}
+	files := map[string][]byte{"p0.delete.tsv": []byte("6\n")}
+	q := regexp.QuoteMeta("SELECT * FROM (" + meta.idx.SQL + ") AS d WHERE (d.`i_id`) IN ((?))")
+	// a JOIN: item 6 deleted, its lines no longer match: no row
+	smock.ExpectQuery(q).WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}))
+	tables, out, err := unpackBySourceKey(context.Background(), sqlx.NewDb(sdb, "mysql"), meta, m, files)
+	if err != nil || len(tables) != 1 {
+		t.Fatal(tables, err)
+	}
+	tf := tables[0]
+	if tf.Seq != 9 || tf.Deletes != "" || tf.Inserts != "" || len(tf.SourceKeys) != 1 || tf.SourceKeys[0].Table != "tpcc.item" || string(out[tf.SourceKeys[0].Keys]) != "6\n" {
+		t.Fatalf("%+v %q", tf, out)
+	}
+	// a LEFT JOIN: the line re-queried with a NULL item
+	smock.ExpectQuery(q).WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}).AddRow("3", nil, nil))
+	tables, out, err = unpackBySourceKey(context.Background(), sqlx.NewDb(sdb, "mysql"), meta, m, files)
+	if err != nil || tables[0].InsertRows != 1 || string(out[tables[0].Inserts]) != "3\t\\N\t\\N\n" {
+		t.Fatalf("%+v %q %v", tables, out, err)
+	}
+	if err := smock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

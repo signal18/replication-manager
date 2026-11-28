@@ -238,6 +238,15 @@ partitioned destinations whose init is done, a session, the pool (`Run`, the `th
 never two on one partition, each under its deadline) and `Closed(name)`: a time partition whose
 period ended, or an id range below the step of the highest id written since the plugin started.
 
+**A destination whose rows the core cannot look up** (S3: a row may be in its delta only):
+`cdc.SourceKeyDeleter`. An index's unpack then resolves no destination key: its micro checkpoint
+carries, per source table, the keys that changed (`TableFiles.SourceKeys`) and the rows the query
+gives re-run after the change, both with the checkpoint's order (`TableFiles.Seq`). The destination
+deletes every row those keys reach that is older than the change; the re-queried rows survive (a
+JOIN that no longer matches: the row is gone; a LEFT JOIN: it comes back with its NULLs).
+`cdc.SchemaCreator` is told of each `-schema` element, with the index's mode and its sources
+(`SchemaElement.SourceKeys`), once its table is made or emptied.
+
 The InnoDB destination writes its rows with multi-row `INSERT`s after the keys' `DELETE`
 (`cdc.ApplyDeleteThenInsert`), never `LOAD DATA LOCAL`: replication-manager's hardening turns
 `local_infile` off on the target (seen on dev3, error 4166), and an InnoDB table takes inserts well.

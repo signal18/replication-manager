@@ -86,3 +86,30 @@ func TestRebuildPartitionStatements(t *testing.T) {
 		t.Fatal("an invalid partition must be refused")
 	}
 }
+
+// The index mode's rebuild: the work rows ordered (the partition's at 0, the rows to put at
+// theirs), each source's entries in (from, upTo] delete the older rows they reach, the order
+// column dropped before the exchange, the applied order set last.
+func TestRebuildIndexPartitionStatements(t *testing.T) {
+	q, err := RebuildIndexPartitionStatements("a", "ol", "p20261101", "ol_replace", "ol_delete", "ol_applied", "ol_w_p20261101", "S3",
+		[]SourceKey{{Table: "tpcc.item", Columns: []string{"i_id"}}, {Table: "tpcc.order_line", Columns: []string{"ol_o_id", "ol_number"}}}, 4, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(q, "\n")
+	for _, want := range []string{
+		"INSERT INTO `a`.`ol_w_p20261101` SELECT t.*, 0 FROM `a`.`ol` PARTITION (`p20261101`) AS t",
+		"REPLACE INTO `a`.`ol_w_p20261101` SELECT * FROM `a`.`ol_replace` PARTITION (`p20261101`)",
+		"DELETE w FROM `a`.`ol_w_p20261101` AS w JOIN `a`.`ol_delete` AS k ON k.`_cdc_src` = 'tpcc.item' AND w.`i_id` = k.`i_id` AND w.`_cdc_seq` < k.`_cdc_seq` WHERE k.`_cdc_seq` > 4 AND k.`_cdc_seq` <= 9",
+		"ON k.`_cdc_src` = 'tpcc.order_line' AND w.`ol_o_id` = k.`ol_o_id` AND w.`ol_number` = k.`ol_number` AND",
+		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3\nALTER TABLE `a`.`ol` EXCHANGE PARTITION",
+		"REPLACE INTO `a`.`ol_applied` (`partition`, `seq`) VALUES ('p20261101', 9)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in\n%s", want, got)
+		}
+	}
+	if _, err := RebuildIndexPartitionStatements("a", "ol", "p1", "r", "d", "x", "w", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1); err == nil {
+		t.Fatal("an invalid source table must be refused")
+	}
+}

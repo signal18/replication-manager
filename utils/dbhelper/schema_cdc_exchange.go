@@ -7,6 +7,7 @@ package dbhelper
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
@@ -167,4 +168,311 @@ func RebuildPartitionStatements(schema, table, partition, replaceTable, deleteTa
 		"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
 		"ALTER TABLE " + d + " TRUNCATE PARTITION " + p,
 	}, nil
+}
+
+// The index mode of a destination fed partition by partition: a change on a source table is kept
+// in <t>_delete as that table's key (the source, its key columns = values) with the checkpoint's
+// order, never resolved to the destination's keys (the rows may be in the delta only). The rows
+// re-queried after the change go to <t>_replace with the same order (_cdc_seq). At the rebuild of a
+// partition, every row the entries reach that is older than the entry is deleted; the re-queried
+// ones survive. <t>_applied keeps, per partition, the order its rebuild applied entries up to (an
+// entry is applied once to a partition: its rows then lose their order in the S3 table).
+
+// SeqColumn is the order column of the delta tables of the index mode.
+const SeqColumn = "_cdc_seq"
+
+// SourceKey is a source table of an index and the destination columns holding its key.
+type SourceKey struct {
+	Table   string // schema.table of the source
+	Columns []string
+}
+
+var sourceTableName = regexp.MustCompile(`^[A-Za-z0-9_$]{1,64}\.[A-Za-z0-9_$]{1,64}$`)
+
+func sourceLiteral(t string) (string, error) {
+	if !sourceTableName.MatchString(t) {
+		return "", fmt.Errorf("source table %q: invalid", t)
+	}
+	return "'" + t + "'", nil
+}
+
+// CreateIndexDeltaTables makes the delta tables of an index-mode destination schema.table:
+// <replace> LIKE it with SeqColumn added, <del> of the source keys (an id, the order, the source,
+// the destination's key columns typed as cols and NULL-able), <applied> of the per-partition
+// order. Each one when missing.
+func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table, replace, del, applied string, cols []ColumnDef) (string, error) {
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	r, err := quotedTable(schema, replace)
+	if err != nil {
+		return "", err
+	}
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return "", err
+	}
+	a, err := quotedTable(schema, applied)
+	if err != nil {
+		return "", err
+	}
+	defs := []string{"`_cdc_id` BIGINT NOT NULL AUTO_INCREMENT", "`" + SeqColumn + "` BIGINT NOT NULL", "`_cdc_src` VARCHAR(130) NOT NULL"}
+	for _, c := range cols {
+		if !validColumnType(c.Type) {
+			return "", fmt.Errorf("column %s: invalid type %q", c.Name, c.Type)
+		}
+		defs = append(defs, QuoteMySQLIdentifier(c.Name)+" "+c.Type+" NULL")
+	}
+	defs = append(defs, "PRIMARY KEY (`_cdc_id`)", "KEY `k_seq` (`"+SeqColumn+"`)")
+	queries := []string{
+		"CREATE TABLE IF NOT EXISTS " + r + " LIKE " + t,
+		"CREATE TABLE IF NOT EXISTS " + d + " (" + strings.Join(defs, ", ") + ") ENGINE=InnoDB",
+		"CREATE TABLE IF NOT EXISTS " + a + " (`partition` VARCHAR(64) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL) ENGINE=InnoDB",
+	}
+	for _, q := range queries {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return q, err
+		}
+	}
+	// the order column of the rows to put, added once
+	cur, q, err := GetColumnNamesConn(ctx, conn, schema, replace)
+	if err != nil {
+		return q, err
+	}
+	for _, c := range cur {
+		if c == SeqColumn {
+			return strings.Join(queries, "; "), nil
+		}
+	}
+	q = "ALTER TABLE " + r + " ADD COLUMN `" + SeqColumn + "` BIGINT NOT NULL DEFAULT 0"
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		return q, err
+	}
+	return strings.Join(append(queries, q), "; "), nil
+}
+
+// InsertSourceKeys records the changed keys of the source table src (their values in the columns
+// cols of the delete table del) with the order seq.
+func InsertSourceKeys(ctx context.Context, conn *sqlx.Conn, schema, del string, seq int64, src string, cols []string, keys [][]interface{}) (string, error) {
+	if len(keys) == 0 {
+		return "", nil
+	}
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return "", err
+	}
+	if _, err := sourceLiteral(src); err != nil {
+		return "", err
+	}
+	tuple := "(?, ?, " + strings.TrimSuffix(strings.Repeat("?, ", len(cols)), ", ") + ")"
+	tuples := make([]string, len(keys))
+	var args []interface{}
+	for i, k := range keys {
+		if len(k) != len(cols) {
+			return "", fmt.Errorf("a key of %d values for %d columns", len(k), len(cols))
+		}
+		tuples[i] = tuple
+		args = append(append(args, seq, src), k...)
+	}
+	query := "INSERT INTO " + d + " (`" + SeqColumn + "`, `_cdc_src`, " + quoteColumns(cols) + ") VALUES " + strings.Join(tuples, ", ")
+	_, err = conn.ExecContext(ctx, query, args...)
+	return query, err
+}
+
+// sourceKeyJoin is the join of the work or destination rows w to the entries k of one source.
+func sourceKeyJoin(sk SourceKey) (string, error) {
+	lit, err := sourceLiteral(sk.Table)
+	if err != nil {
+		return "", err
+	}
+	if len(sk.Columns) == 0 {
+		return "", fmt.Errorf("source %s: no key column", sk.Table)
+	}
+	on := []string{"k.`_cdc_src` = " + lit}
+	for _, c := range sk.Columns {
+		on = append(on, "w."+QuoteMySQLIdentifier(c)+" = k."+QuoteMySQLIdentifier(c))
+	}
+	return strings.Join(on, " AND "), nil
+}
+
+// IndexPartitionTouchedSQL says whether a row of the partition of schema.table is reached by an
+// entry of del of source sk ordered after from: the partition must be rebuilt.
+func IndexPartitionTouchedSQL(schema, table, partition, del string, sk SourceKey, from int64) (string, error) {
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return "", err
+	}
+	if !partitionName.MatchString(partition) {
+		return "", fmt.Errorf("partition %q: invalid", partition)
+	}
+	on, err := sourceKeyJoin(sk)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("SELECT 1 FROM %s PARTITION (%s) AS w JOIN %s AS k ON %s WHERE k.`%s` > %d LIMIT 1", t, QuoteMySQLIdentifier(partition), d, on, SeqColumn, from), nil
+}
+
+// RebuildIndexPartitionStatements rebuilds one partition of an index-mode destination: the work
+// table filled from the partition (order 0, older than any change) and from its rows to put, every
+// row an entry of order in (from, upTo] reaches deleted when older than it, the order column
+// dropped, converted, exchanged, the work table dropped, its applied order set to upTo, then the
+// partition's rows to put emptied. Run again after a stop anywhere, it gives the same partition: before
+// the applied order is set, the rows to put still hold the rows of the exchange with their order.
+func RebuildIndexPartitionStatements(schema, table, partition, replace, del, applied, work, engine string, sources []SourceKey, from, upTo int64) ([]string, error) {
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return nil, err
+	}
+	r, err := quotedTable(schema, replace)
+	if err != nil {
+		return nil, err
+	}
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return nil, err
+	}
+	a, err := quotedTable(schema, applied)
+	if err != nil {
+		return nil, err
+	}
+	w, err := quotedTable(schema, work)
+	if err != nil {
+		return nil, err
+	}
+	if !partitionName.MatchString(partition) || !partitionName.MatchString(engine) {
+		return nil, fmt.Errorf("partition %q engine %q: invalid", partition, engine)
+	}
+	p := QuoteMySQLIdentifier(partition)
+	out := []string{
+		"DROP TABLE IF EXISTS " + w,
+		"CREATE TABLE " + w + " LIKE " + r,
+		"ALTER TABLE " + w + " REMOVE PARTITIONING",
+		"INSERT INTO " + w + " SELECT t.*, 0 FROM " + t + " PARTITION (" + p + ") AS t",
+		"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
+	}
+	for _, sk := range sources {
+		on, err := sourceKeyJoin(sk)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("DELETE w FROM %s AS w JOIN %s AS k ON %s AND w.`%s` < k.`%s` WHERE k.`%s` > %d AND k.`%s` <= %d", w, d, on, SeqColumn, SeqColumn, SeqColumn, from, SeqColumn, upTo))
+	}
+	out = append(out,
+		"ALTER TABLE "+w+" DROP COLUMN `"+SeqColumn+"`",
+		"ALTER TABLE "+w+" ENGINE="+engine,
+		"ALTER TABLE "+t+" EXCHANGE PARTITION "+p+" WITH TABLE "+w,
+		"DROP TABLE "+w,
+		// the applied order before the rows to put are emptied: a stop between the two keeps
+		// their order for the run again (an entry is never applied twice to rows that lost it)
+		fmt.Sprintf("REPLACE INTO %s (`partition`, `seq`) VALUES ('%s', %d)", a, partition, upTo),
+		"ALTER TABLE "+r+" TRUNCATE PARTITION "+p,
+	)
+	return out, nil
+}
+
+// IndexDeltaMaxSeq is the highest order the delta tables of an index-mode destination hold.
+func IndexDeltaMaxSeq(ctx context.Context, conn *sqlx.Conn, schema, replace, del string) (int64, string, error) {
+	r, err := quotedTable(schema, replace)
+	if err != nil {
+		return 0, "", err
+	}
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return 0, "", err
+	}
+	query := "SELECT GREATEST(IFNULL((SELECT MAX(`" + SeqColumn + "`) FROM " + r + "), 0), IFNULL((SELECT MAX(`" + SeqColumn + "`) FROM " + d + "), 0))"
+	var n int64
+	err = conn.QueryRowContext(ctx, query).Scan(&n)
+	return n, query, err
+}
+
+// PartitionAppliedSeqs is the order each partition's rebuild applied entries up to (none: 0).
+func PartitionAppliedSeqs(ctx context.Context, conn *sqlx.Conn, schema, applied string) (map[string]int64, string, error) {
+	a, err := quotedTable(schema, applied)
+	if err != nil {
+		return nil, "", err
+	}
+	query := "SELECT `partition`, `seq` FROM " + a
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var p string
+		var s int64
+		if err := rows.Scan(&p, &s); err != nil {
+			return nil, query, err
+		}
+		out[p] = s
+	}
+	return out, query, rows.Err()
+}
+
+// SetPartitionApplied records that partition holds every entry up to seq (a rebuild, or no row
+// it holds is reached).
+func SetPartitionApplied(ctx context.Context, conn *sqlx.Conn, schema, applied, partition string, seq int64) (string, error) {
+	a, err := quotedTable(schema, applied)
+	if err != nil {
+		return "", err
+	}
+	query := "REPLACE INTO " + a + " (`partition`, `seq`) VALUES (?, ?)"
+	_, err = conn.ExecContext(ctx, query, partition, seq)
+	return query, err
+}
+
+// PurgeSourceKeys removes the entries every partition applied (order up to seq).
+func PurgeSourceKeys(ctx context.Context, conn *sqlx.Conn, schema, del string, seq int64) (string, error) {
+	d, err := quotedTable(schema, del)
+	if err != nil {
+		return "", err
+	}
+	query := "DELETE FROM " + d + " WHERE `" + SeqColumn + "` <= ?"
+	_, err = conn.ExecContext(ctx, query, seq)
+	return query, err
+}
+
+// ReplaceRowsWithSeq puts rows (the destination's columns) into an index-mode rows-to-put table,
+// each with the order seq.
+func ReplaceRowsWithSeq(ctx context.Context, conn *sqlx.Conn, schema, replace string, seq int64, rows [][]interface{}) (string, error) {
+	with := make([][]interface{}, len(rows))
+	for i, r := range rows {
+		with[i] = append(append([]interface{}(nil), r...), seq)
+	}
+	return insertRows(ctx, conn, "REPLACE", schema, replace, with)
+}
+
+// SetTableComment sets the comment of schema.table (at most 2048 characters: a delta table keeps
+// the sources it was made for in it).
+func SetTableComment(ctx context.Context, conn *sqlx.Conn, schema, table, comment string) (string, error) {
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	if len(comment) > 2048 {
+		return "", fmt.Errorf("a comment of %d characters, 2048 at most", len(comment))
+	}
+	// a DDL takes no placeholder: the comment is quoted here
+	query := "ALTER TABLE " + t + " COMMENT = '" + strings.ReplaceAll(strings.ReplaceAll(comment, `\`, `\\`), "'", "''") + "'"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// GetTableComment is the comment of schema.table, "" when none or no such table.
+func GetTableComment(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, string, error) {
+	query := "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+	var out []string
+	if err := conn.SelectContext(ctx, &out, query, schema, table); err != nil {
+		return "", query, err
+	}
+	if len(out) == 0 {
+		return "", query, nil
+	}
+	return out[0], query, nil
 }

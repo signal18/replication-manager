@@ -525,6 +525,63 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 	return t, files, nil
 }
 
+// unpackBySourceKey is the unpack for a destination that deletes by source key
+// (SourceKeyDeleter: S3, whose rows may be in its delta only): no destination key is looked up.
+// Each batch gives, per source table, the packed keys (replaced and deleted: the rows they reach
+// are deleted when older than the checkpoint) and the query restricted to them, re-run after the
+// change (its rows put with the checkpoint's order, so they survive the delete). A row that no
+// longer matches (a JOIN) is gone; a row of a LEFT JOIN comes back with its NULLs.
+func unpackBySourceKey(ctx context.Context, src *sqlx.DB, meta *indexMeta, m wire.Manifest, files map[string][]byte) ([]wire.TableFiles, map[string][]byte, error) {
+	var tables []wire.TableFiles
+	out := map[string][]byte{}
+	for i, conds := range keyBatches(meta, m, files) {
+		name := fmt.Sprintf("%s-%d-%d", meta.idx.Name, m.Seq, i)
+		t := wire.TableFiles{Schema: meta.idx.Schema, Table: meta.idx.Table, KeyColumns: meta.key, Seq: m.Seq}
+		for j, c := range conds {
+			if len(c.Keys) == 0 {
+				continue
+			}
+			tbl := sourceOfCols(meta, c.Columns)
+			var b []byte
+			for _, k := range c.Keys {
+				b = wire.EncodeTSV(b, k)
+			}
+			f := fmt.Sprintf("s-%s-%d.keys.tsv", name, j)
+			out[f] = b
+			t.SourceKeys = append(t.SourceKeys, wire.SourceKeyFile{Table: tbl, Columns: c.Columns, Keys: f})
+		}
+		query, args, err := dbhelper.RestrictedQuery(meta.idx.SQL, conds)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows, err := src.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, nil, fmt.Errorf("index %s: the denormalizing query restricted to the packed keys: %w", meta.idx.Name, err)
+		}
+		ins, n, err := scanRows(rows, meta, func(r, _ []interface{}, out []byte) []byte { return wire.EncodeTSV(out, r) }, 0, nil)
+		rows.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("index %s: %w", meta.idx.Name, err)
+		}
+		if len(ins) > 0 {
+			t.Inserts, t.InsertRows = "d-"+name+".inserts.tsv", n
+			out[t.Inserts] = ins
+		}
+		tables = append(tables, t)
+	}
+	return tables, out, nil
+}
+
+// sourceOfCols is the source table (schema.table) whose key the result columns cols hold.
+func sourceOfCols(meta *indexMeta, cols []string) string {
+	for _, t := range meta.tables {
+		if strings.Join(t.cols, "\x00") == strings.Join(cols, "\x00") {
+			return t.schema + "." + t.table
+		}
+	}
+	return ""
+}
+
 // scanRows reads rows, gives each row and its key to fn, which appends to the buffer; every
 // flushAt rows (0: never) flush is given the buffer and its row count.
 func scanRows(rows *sql.Rows, meta *indexMeta, fn func(r, k []interface{}, out []byte) []byte, flushAt int64, flush func([]byte, int64) error) ([]byte, int64, error) {

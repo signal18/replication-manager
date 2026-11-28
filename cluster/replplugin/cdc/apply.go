@@ -289,7 +289,13 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 			if !slices.Contains(done.Indexes, id) || done.Paused[id] != "" {
 				continue
 			}
-			tables, f, err := unpack(ctx, a.src, conn, meta, m, files, a.cfg.MergeIntervalMs > 0)
+			var tables []wire.TableFiles
+			var f map[string][]byte
+			if sk, ok := a.dest.(SourceKeyDeleter); ok && sk.DeletesBySourceKey() {
+				tables, f, err = unpackBySourceKey(ctx, a.src, meta, m, files)
+			} else {
+				tables, f, err = unpack(ctx, a.src, conn, meta, m, files, a.cfg.MergeIntervalMs > 0)
+			}
 			if err != nil {
 				return "", err
 			}
