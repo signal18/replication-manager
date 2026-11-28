@@ -106,6 +106,9 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := a.refuseEngine(idx); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
+	if why := refuseTarget(a.dest, db); why != "" {
+		return fmt.Errorf("index %s: %s", idx.Name, why)
+	}
 	cols := make([]dbhelper.ColumnDef, len(e.Columns))
 	names := make([]string, len(e.Columns))
 	for i, c := range e.Columns {

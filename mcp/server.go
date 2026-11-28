@@ -98,7 +98,12 @@ type ChildClusterSpec struct {
 	// and feeds them; its manifest gives the default image and the tags
 	Destination string `json:"destination,omitempty"`
 	Tables      string `json:"tables,omitempty"`
-	Confirm     bool   `json:"confirm"` // false: the plan only
+	// S3Provider: child only, an S3 provider of the PARENT's library (list-cluster-s3-providers)
+	// copied into the child's library, keys included (encrypted as every provider), and set as the
+	// child's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A
+	// destination whose plugin needs the s3 tag (the S3 CDC destination) requires it
+	S3Provider string `json:"s3Provider,omitempty"`
+	Confirm    bool   `json:"confirm"` // false: the plan only
 }
 
 // Cloud18ClusterSpec is a self-service cluster request on an infrastructure.

@@ -38,6 +38,41 @@ type Destination interface {
 	Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error)
 }
 
+// TargetRefuser is a destination that needs something of the target server itself (S3: the S3
+// engine loaded, its backend set): RefuseTarget says why the target cannot hold it, "" when it
+// can. The core asks it before making or loading any table: at -create every table gets the
+// reason, at an index's schema the apply stops with it.
+type TargetRefuser interface {
+	RefuseTarget(db *sqlx.DB) string
+}
+
+// refuseTarget is the destination's TargetRefuser reason, "" without one.
+func refuseTarget(dest Destination, db *sqlx.DB) string {
+	if r, ok := dest.(TargetRefuser); ok {
+		return r.RefuseTarget(db)
+	}
+	return ""
+}
+
+// S3EngineRefusal says why a target cannot hold S3 tables, "" when it can: the S3 storage
+// engine (ha_s3) not loaded, or its backend not set (no s3_bucket, no s3_host_name, or MariaDB's
+// defaults with no access key). replication-manager sets the backend in engine_s3.cnf from the
+// cluster's prov-db-s3-provider; the S3 variables are read at start, so a target configured after
+// its start needs a restart. MariaDB only (the S3 destination's targets): PostgreSQL has no S3
+// engine and is refused with the reason.
+func S3EngineRefusal(db *sqlx.DB) string {
+	b, _, err := dbhelper.GetS3EngineBackend(db, nil)
+	switch {
+	case err != nil:
+		return "the S3 engine of the target could not be read: " + err.Error()
+	case !b.Loaded():
+		return "the target has no S3 storage engine loaded: add the s3 engine fragment to its database configuration and restart it"
+	case b.Bucket == "" || b.HostName == "" || b.Unconfigured():
+		return "the S3 engine of the target has no backend (s3_bucket, s3_host_name): set prov-db-s3-provider on its cluster to an S3 provider with a bucket and restart it"
+	}
+	return ""
+}
+
 // Truncater is a destination that empties a table its own way (an init of the denormalize
 // mode starts from an empty denormalized table); without it, the core deletes every row.
 type Truncater interface {

@@ -34557,6 +34557,10 @@ const docTemplate = `{
                 "provDbRunAsUid": {
                     "type": "string"
                 },
+                "provDbS3Provider": {
+                    "description": "S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend",
+                    "type": "string"
+                },
                 "provDbServiceType": {
                     "type": "string"
                 },
@@ -36223,6 +36227,10 @@ const docTemplate = `{
                     "description": "\"\" = none",
                     "type": "string"
                 },
+                "s3Provider": {
+                    "description": "the parent's S3 provider copied as the child's S3 engine backend",
+                    "type": "string"
+                },
                 "sourceName": {
                     "description": "channel from the parent's master: the parent's replication-source-name",
                     "type": "string"
@@ -36258,6 +36266,10 @@ const docTemplate = `{
                 },
                 "name": {
                     "description": "default \u003cparent\u003e-staging or \u003cparent\u003e-child",
+                    "type": "string"
+                },
+                "s3Provider": {
+                    "description": "S3Provider: child only, an S3 provider of the PARENT's library (list-cluster-s3-providers)\ncopied into the child's library, keys included (encrypted as every provider), and set as the\nchild's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A\ndestination whose plugin needs the s3 tag (the S3 CDC destination) requires it",
                     "type": "string"
                 },
                 "tables": {

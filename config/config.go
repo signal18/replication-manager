@@ -688,6 +688,7 @@ type Config struct {
 	ProvDBForceWriteConfig                    bool              `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
 	ProvDBConfigPreserve                      bool              `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
 	ProvDBConfigPreserveVars                  string            `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
+	ProvDbS3Provider                          string            `mapstructure:"prov-db-s3-provider" toml:"prov-db-s3-provider" json:"provDbS3Provider"` // S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend
 	ProvDBClientBasedir                       string            `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
 	ProvDBBinaryBasedir                       string            `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
 	ProvDBBinaryLogName                       string            `mapstructure:"prov-db-binary-log-name" toml:"prov-db-binary-log-name" json:"provDbBinaryLogName"`

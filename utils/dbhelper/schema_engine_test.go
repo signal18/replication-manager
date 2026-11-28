@@ -59,3 +59,34 @@ func TestGetTablesByEngineFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// the S3 engine of a target: its support then its bucket and host; PostgreSQL refused.
+func TestGetS3EngineBackend(t *testing.T) {
+	raw, mock, _ := sqlmock.New()
+	db := sqlx.NewDb(raw, "mysql")
+	ver := &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT SUPPORT FROM information_schema.ENGINES")).WithArgs("S3").
+		WillReturnRows(sqlmock.NewRows([]string{"SUPPORT"}).AddRow("YES"))
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('s3_bucket','s3_host_name','s3_access_key')")).
+		WillReturnRows(sqlmock.NewRows([]string{"Variable_name", "Value"}).AddRow("s3_bucket", "cdc").AddRow("s3_host_name", "s3.example.com").AddRow("s3_access_key", "*****"))
+	b, _, err := GetS3EngineBackend(db, ver)
+	if err != nil || !b.Loaded() || b.Bucket != "cdc" || b.HostName != "s3.example.com" || !b.AccessKey || b.Unconfigured() {
+		t.Fatalf("got %+v, %v", b, err)
+	}
+	// no engine: no row in ENGINES, no variable
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT SUPPORT FROM information_schema.ENGINES")).WithArgs("S3").
+		WillReturnRows(sqlmock.NewRows([]string{"SUPPORT"}))
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW GLOBAL VARIABLES")).WillReturnRows(sqlmock.NewRows([]string{"Variable_name", "Value"}))
+	if b, _, err := GetS3EngineBackend(db, ver); err != nil || b.Loaded() || b.Bucket != "" {
+		t.Fatalf("got %+v, %v", b, err)
+	}
+	if !(S3EngineBackend{Support: "YES", Bucket: "MariaDB", HostName: "s3.amazonaws.com"}).Unconfigured() {
+		t.Fatal("MariaDB's defaults with no key are an unconfigured backend")
+	}
+	if _, _, err := GetS3EngineBackend(db, &version.Version{Flavor: "PostgreSQL", Major: 17}); !errors.Is(err, ErrNoStorageEngine) {
+		t.Fatalf("PostgreSQL must be refused, got %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

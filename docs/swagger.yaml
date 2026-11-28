@@ -4486,6 +4486,10 @@ definitions:
         type: boolean
       provDbRunAsUid:
         type: string
+      provDbS3Provider:
+        description: 'S3 provider of the cluster (its S3 providers) that backs the
+          MariaDB S3 storage engine of the database nodes; empty: no backend'
+        type: string
       provDbServiceType:
         type: string
       provDbStartFetchConfig:
@@ -5651,6 +5655,9 @@ definitions:
       proxy:
         description: '"" = none'
         type: string
+      s3Provider:
+        description: the parent's S3 provider copied as the child's S3 engine backend
+        type: string
       sourceName:
         description: 'channel from the parent''s master: the parent''s replication-source-name'
         type: string
@@ -5680,6 +5687,13 @@ definitions:
         type: string
       name:
         description: default <parent>-staging or <parent>-child
+        type: string
+      s3Provider:
+        description: |-
+          S3Provider: child only, an S3 provider of the PARENT's library (list-cluster-s3-providers)
+          copied into the child's library, keys included (encrypted as every provider), and set as the
+          child's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A
+          destination whose plugin needs the s3 tag (the S3 CDC destination) requires it
         type: string
       tables:
         type: string

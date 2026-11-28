@@ -112,3 +112,59 @@ func AlterTableEngine(db *sqlx.DB, myver *version.Version, schema, table, engine
 	_, err = db.Exec(query)
 	return query, err
 }
+
+// S3EngineBackend is what a server says of its S3 storage engine (MariaDB ha_s3): whether the
+// engine is there (SUPPORT of information_schema.ENGINES, "" when unknown) and its bucket and
+// host, and whether it has an access key: the key itself is never kept (the server shows a set
+// key as *****, an unset one empty).
+type S3EngineBackend struct {
+	Support   string
+	Bucket    string
+	HostName  string
+	AccessKey bool
+}
+
+// Unconfigured says the engine runs on MariaDB's defaults (bucket MariaDB on s3.amazonaws.com,
+// no access key): nobody set its backend.
+func (b S3EngineBackend) Unconfigured() bool {
+	return b.Bucket == "MariaDB" && b.HostName == "s3.amazonaws.com" && !b.AccessKey
+}
+
+// Loaded says the S3 engine answers (SUPPORT YES or DEFAULT).
+func (b S3EngineBackend) Loaded() bool {
+	return b.Support == "YES" || b.Support == "DEFAULT"
+}
+
+// GetS3EngineBackend reads the S3 engine of a server: its support, then s3_bucket,
+// s3_host_name and whether s3_access_key is set, with SHOW GLOBAL VARIABLES (a server without the engine has none: empty). MariaDB
+// only: MySQL has no S3 engine and answers "" with empty variables; PostgreSQL has no storage
+// engine per table and gets ErrNoStorageEngine, as GetEngineSupport.
+func GetS3EngineBackend(db *sqlx.DB, myver *version.Version) (S3EngineBackend, string, error) {
+	var b S3EngineBackend
+	support, query, err := GetEngineSupport(db, myver, "S3")
+	if err != nil {
+		return b, query, err
+	}
+	b.Support = support
+	query = "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('s3_bucket','s3_host_name','s3_access_key')"
+	rows, err := db.Queryx(query)
+	if err != nil {
+		return b, query, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, value sql.NullString
+		if err := rows.Scan(&name, &value); err != nil {
+			return b, query, err
+		}
+		switch name.String {
+		case "s3_bucket":
+			b.Bucket = value.String
+		case "s3_host_name":
+			b.HostName = value.String
+		case "s3_access_key":
+			b.AccessKey = value.String != ""
+		}
+	}
+	return b, query, rows.Err()
+}

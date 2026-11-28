@@ -13,6 +13,8 @@ import TagContentModal from '../../../components/Modals/TagContentModal'
 import ComplianceDiffModal from '../../../components/Modals/ComplianceDiffModal'
 import CommonModal from '../../../components/Modals/CommonModal'
 import { addDBTag, dropDBTag, generateAllConfig } from '../../../redux/configSlice'
+import { selectClusterS3Providers } from '../../../redux/clusterSlice'
+import Dropdown from '../../../components/Dropdown'
 import { configService } from '../../../services/configService'
 import Gauge from '../../../components/Gauge'
 import RMIconButton from '../../../components/RMIconButton'
@@ -168,6 +170,7 @@ function DBConfigs({ selectedCluster, user, part }) {
   const baseURL = useSelector((state) => state?.auth?.baseURL || '')
 
   const dispatch = useDispatch()
+  const s3Providers = useSelector(selectClusterS3Providers)
 
   const handleViewContent = async (tagName) => {
     try {
@@ -277,6 +280,9 @@ function DBConfigs({ selectedCluster, user, part }) {
   const hDynamicResource = `**Dynamic Resource Resize**\n\nWhen enabled, a change to the provisioned memory (\`prov-db-memory\`, e.g. from a DBU/plan resize) is applied to the **running** database live instead of a full restart: the buffer pool and other dynamically-settable variables via \`SET GLOBAL\`, and the container cgroup via the orchestrator (OpenSVC \`pg update\`) or a client hook. Restart-only variables still schedule a restart. \`max_connections\` is never touched (client workload).\n\nTwo optional client hooks refine it: \`prov-db-dynamic-resource-can-change-script\` (feasibility — prints yes / no / migration) runs first, and \`prov-db-dynamic-resource-change-script\` (does the infra resize, overrides the native path in every orchestrator case).\n\nOff by default.\n\nConfig: \`prov-db-dynamic-resource\``
 
   const hEnableConfigurator = `**Enable Configurator**\n\nWhen enabled, replication-manager generates each database's configuration from the cluster's config fragments and deploys it to the servers.\n\nWhen disabled, no configuration is deployed to the databases; the tracking (preserved variables, override files, compliance) stays visible.\n\nConfig: \`prov-db-config\``
+
+  const hS3Provider = `**S3 Engine Provider**\n\nThe S3 provider of the cluster (Settings, S3 providers) that backs the MariaDB S3 storage engine (the \`s3\` engine fragment): replication-manager writes its endpoint, region, bucket and keys in \`engine_s3.cnf\` on each database node.\n\nThe provider needs a bucket. A provider reached with the Cloud18 SSO cannot be used (its keys are short-lived); an app provider gives no keys.\n\nThe S3 variables are read at start only: a change marks the databases as needing a restart, nothing restarts on its own.\n\n**none** (default): no backend, the connection lines stay commented.\n\nConfig: \`prov-db-s3-provider\``
+  const s3EngineProvider = s3Providers.find((p) => p.name === selectedCluster?.config?.provDbS3Provider)
 
   const dataObject = [
     {
@@ -643,6 +649,30 @@ function DBConfigs({ selectedCluster, user, part }) {
               )
             }}
           />
+        </Flex>
+      )
+    },
+    {
+      clusterSetting: 'prov-db-s3-provider',
+      key: 'S3 Engine Provider',
+      help: h(hS3Provider, 'S3 Engine Provider'),
+      value: (
+        <Flex direction='column' gap={1}>
+          <Dropdown
+            options={[{ name: 'none', value: '__none__' }, ...s3Providers.map((p) => ({ name: p.name, value: p.name }))]}
+            selectedValue={selectedCluster?.config?.provDbS3Provider || '__none__'}
+            isDisabled={user?.grants['cluster-settings'] == false}
+            confirmTitle='Change the S3 provider of the database S3 engine? The databases will need a restart.'
+            onChange={(value) =>
+              dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-s3-provider', value: value === '__none__' ? '' : value }))
+            }
+          />
+          {s3EngineProvider && (
+            <Text fontSize='sm' opacity='0.7'>
+              {s3EngineProvider.providerSource === 'app' ? `app ${s3EngineProvider.providerApp}` : s3EngineProvider.endpoint}
+              {s3EngineProvider.bucket ? ` / ${s3EngineProvider.bucket}` : ' (no bucket)'}
+            </Text>
+          )}
         </Flex>
       )
     }

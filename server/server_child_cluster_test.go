@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -90,5 +91,38 @@ func TestChildXtrabackupImage(t *testing.T) {
 	}
 	if got := childXtrabackupImage(&config.Config{ProvDbImg: "mysql:8.4"}, "mysql:8.4"); got != "" {
 		t.Fatalf("parent without image: got %q, want empty", got)
+	}
+}
+
+// s3Provider: a provider of the parent, refused unknown (with the names) or without a bucket, on
+// a staging cluster, and required by a destination that needs the s3 tag.
+func TestChildS3Provider(t *testing.T) {
+	parent := &cluster.Cluster{Name: "prod", Conf: &config.Config{WorkingDir: t.TempDir()}, WorkingDir: t.TempDir()}
+	for _, p := range []config.S3Provider{
+		{Name: "store", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://s3.example.com", Bucket: "cdc", SecretKey: "x"},
+		{Name: "nobucket", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://s3.example.com"},
+	} {
+		if err := parent.AddS3Provider(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s3 := wire.PluginManifest{Tags: []string{"s3"}}
+	if got, err := childS3Provider(parent, "store", childModeChild, "s3", s3); err != nil || got != "store" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := childS3Provider(parent, "missing", childModeChild, "", wire.PluginManifest{}); err == nil || !strings.Contains(err.Error(), "store, nobucket") {
+		t.Fatalf("an unknown name is refused with the names, got %v", err)
+	}
+	if _, err := childS3Provider(parent, "nobucket", childModeChild, "", wire.PluginManifest{}); err == nil {
+		t.Fatal("a provider without a bucket cannot back the S3 engine")
+	}
+	if _, err := childS3Provider(parent, "store", childModeStaging, "", wire.PluginManifest{}); err == nil {
+		t.Fatal("s3Provider is for a child")
+	}
+	if _, err := childS3Provider(parent, "", childModeChild, "s3", s3); err == nil || !strings.Contains(err.Error(), "store") {
+		t.Fatalf("an S3 destination needs s3Provider, got %v", err)
+	}
+	if got, err := childS3Provider(parent, "", childModeChild, "duckdb", wire.PluginManifest{Tags: []string{"duckdb"}}); err != nil || got != "" {
+		t.Fatalf("another destination needs none, got %q, %v", got, err)
 	}
 }

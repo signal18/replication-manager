@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,7 @@ type ChildPlan struct {
 	Topology          string   `json:"topology,omitempty"`    // the child's topology-target, "" the default (#2012)
 	Destination       string   `json:"destination,omitempty"` // an analytic child's destination plugin (CDC_CORE.md)
 	Tables            string   `json:"tables,omitempty"`      // the tables it copies
+	S3Provider        string   `json:"s3Provider,omitempty"`  // the parent's S3 provider copied as the child's S3 engine backend
 	Backup            string   `json:"backup"`
 	Notes             []string `json:"notes,omitempty"`
 }
@@ -194,7 +196,13 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 			plan.DBImage = img
 		}
 	}
+	if plan.S3Provider, err = childS3Provider(parent, req.S3Provider, mode, plan.Destination, manifest); err != nil {
+		return plan, err
+	}
 	plan.Notes = append(plan.Notes, "configurator tags: the parent's ("+parent.Conf.ProvTags+")")
+	if plan.S3Provider != "" {
+		plan.Notes = append(plan.Notes, "the S3 provider "+plan.S3Provider+" of "+parent.Name+" is copied into the child (keys encrypted) and backs its MariaDB S3 engine: prov-db-s3-provider "+plan.S3Provider+", s3 db tag added")
+	}
 	if columnstore {
 		plan.Notes = append(plan.Notes, "each table of the parent's backup is converted to ColumnStore at the seed: keys removed, types widened or mapped (the log lists every change)")
 		plan.Notes = append(plan.Notes, fmt.Sprintf("%d ColumnStore servers, each its own failover service holding a dbroot; the master is seeded, the others replicate its schema", plan.DBCount))
@@ -232,6 +240,27 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 	}
 	plan.BackupLogicalType = parent.Conf.BackupLogicalType
 	return plan, nil
+}
+
+// childS3Provider checks a create-child's s3Provider: a provider of the parent that can back
+// the child's S3 engine (a bucket, keys of its own), a child only; without one, a destination
+// whose plugin needs the s3 tag (the S3 CDC destination) is refused with the parent's names.
+func childS3Provider(parent *cluster.Cluster, name string, mode childMode, destination string, manifest wire.PluginManifest) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		if slices.Contains(manifest.Tags, "s3") {
+			return "", fmt.Errorf("the destination %s writes S3 tables: s3Provider must name an S3 provider of %s with a bucket, the backend of the child's S3 engine (its S3 providers: %s)",
+				destination, parent.Name, strings.Join(parent.S3ProviderNames(), ", "))
+		}
+		return "", nil
+	}
+	if mode.staging {
+		return "", fmt.Errorf("s3Provider is for a child cluster")
+	}
+	if _, err := parent.S3EngineProvider(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // childDumpClients lists the settings that give a child the parent's dump and restore clients
@@ -316,6 +345,11 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	// primary key refused by the child's default innodb tag); a topology adds its own on
 	// top (columnstore: mcs, below)
 	cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
+	if plan.S3Provider != "" {
+		if err := cl.UseS3EngineProviderOf(parent, plan.S3Provider); err != nil {
+			return cl, fail(err)
+		}
+	}
 	// before the bootstrap: it reads the target (#2012)
 	if plan.Topology != "" {
 		if err := repman.SetClusterSetting(cl, "topology-target", plan.Topology); err != nil {

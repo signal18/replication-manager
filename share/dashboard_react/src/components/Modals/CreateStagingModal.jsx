@@ -18,12 +18,12 @@ import {
   Text
 } from '@chakra-ui/react'
 import React, { useEffect, useState } from 'react'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import RMButton from '../RMButton'
 import { useTheme } from '../../ThemeProvider'
 import parentStyles from './styles.module.scss'
 import { clusterService } from '../../services/clusterService'
-import { createChildCluster } from '../../redux/clusterSlice'
+import { createChildCluster, selectClusterS3Providers } from '../../redux/clusterSlice'
 
 // Staging (#1988) or child (#1997) cluster of a cluster, kind staging or child. A
 // staging cluster detaches a replica for the dev team; a child keeps replicating live,
@@ -47,10 +47,14 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
   const [topology, setTopology] = useState('')
   const [destination, setDestination] = useState('')
   const [tables, setTables] = useState('')
+  // the parent's S3 provider copied as the child's S3 engine backend (prov-db-s3-provider, s3 tag)
+  const [s3Provider, setS3Provider] = useState('')
+  const loadedS3Providers = useSelector(selectClusterS3Providers)
+  const s3Providers = selectedCluster?.clusterS3Providers || loadedS3Providers
   // the choice 'analytic' is a child of the usual topology with a destination plugin (CDC_CORE.md);
   // the plan gives the image of the plugin's manifest
   const analytic = topology === 'analytic'
-  const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '' })
+  const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '', s3Provider: kind === 'child' ? s3Provider : '' })
   const changeTopology = (t) => {
     setTopology(t)
     setPlan(null)
@@ -135,6 +139,18 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
                   <Input id='child-tables' size='sm' value={tables} placeholder='shop.orders, shop.*' onChange={(e) => { setTables(e.target.value); setPlan(null) }} />
                 </FormControl>
               </>
+            )}
+            {kind === 'child' && (
+              <FormControl>
+                <FormLabel fontSize='sm'>S3 engine provider (an S3 provider of the parent)</FormLabel>
+                <Select id='child-s3-provider' size='sm' value={s3Provider} onChange={(e) => { setS3Provider(e.target.value); setPlan(null) }}>
+                  <option value=''>none</option>
+                  {s3Providers.map((p) => (
+                    <option key={p.name} value={p.name}>{p.name}{p.bucket ? ` (${p.bucket})` : ' (no bucket)'}</option>
+                  ))}
+                </Select>
+                <FormHelperText fontSize='xs'>Copied into the child and set as the backend of its MariaDB S3 engine (s3 tag added). Required by a destination that writes S3 tables.</FormHelperText>
+              </FormControl>
             )}
             <FormControl>
               <FormLabel fontSize='sm'>Database image (empty: the parent's)</FormLabel>

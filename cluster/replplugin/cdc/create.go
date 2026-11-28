@@ -40,6 +40,9 @@ func runCreate(cfg wire.Config, dest Destination) int {
 		}
 	}
 	out := json.NewEncoder(os.Stdout)
+	// a target the destination cannot use (S3: no S3 engine or no backend): every table gets
+	// the reason, none is converted
+	targetWhy := refuseTarget(dest, db)
 	// each schema listed once, each table examined once (two rules on one schema)
 	schemas, seen := map[string]bool{}, map[string]bool{}
 	for _, r := range cfg.Rules {
@@ -59,7 +62,9 @@ func runCreate(cfg wire.Config, dest Destination) int {
 			seen[t.Schema+"."+t.Table] = true
 			res := wire.CreateResult{Table: t.Schema + "." + t.Table, Engine: t.Engine}
 			d, err := ReadTableDesc(db, t.Schema, t.Table)
-			if err != nil {
+			if targetWhy != "" {
+				res.Reason = targetWhy
+			} else if err != nil {
 				res.Reason = "its description could not be read: " + err.Error()
 			} else if res.Reason = dest.Refuse(d); res.Reason == "" {
 				if err := dest.Create(ctx, conn, d); err != nil {

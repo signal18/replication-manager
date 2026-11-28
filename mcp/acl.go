@@ -156,6 +156,7 @@ var toolACLPaths = map[string]string{
 	"get-cluster-topology":              "",
 	"get-cluster-settings":              "/settings", // the REST settings rule; the config it sends is masked
 	"get-cluster-price":                 "/price",
+	"list-cluster-s3-providers":         "/s3providers", // the REST list's rule (cluster settings); no key in the answer
 	"get-cluster-alerts":                "",
 	"list-cluster-logs":                 "",
 	"list-cluster-crashes":              "",

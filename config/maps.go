@@ -1344,6 +1344,17 @@ func validateVariablesConfigType(cnftype string) error {
 	return nil
 }
 
+// CredentialConfigVars are the my.cnf options that carry a credential replication-manager
+// writes for the database (the S3 storage engine's keys, prov-db-s3-provider): read from a
+// cnf, they are left out of the variables map (no API JSON, no delta, no log). The database
+// itself shows them as ***** in SHOW VARIABLES.
+var CredentialConfigVars = []string{"s3_access_key", "s3_secret_key"}
+
+// IsCredentialConfigVar says whether a normalized option name is one of CredentialConfigVars.
+func IsCredentialConfigVar(varname string) bool {
+	return slices.Contains(CredentialConfigVars, strings.ToLower(varname))
+}
+
 func NormalizeConfigVarName(name string) string {
 	return strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(name, "-", "_"), "loose_"))
 }
@@ -1431,6 +1442,11 @@ func (m *VariablesMap) loadFromSection(section *ini.Section, cnftype string) {
 			// strips to nothing) so the junk never enters the map and cannot later be
 			// written back as a fatal bare "loose_=" (#2278).
 			if !IsValidConfigVarName(varname) {
+				continue
+			}
+			// A credential the database masks in SHOW VARIABLES (the S3 engine's keys) never
+			// enters the map: it would reach the API JSON and the config deltas (F10).
+			if IsCredentialConfigVar(varname) {
 				continue
 			}
 			// Use INI shadows to honor MySQL last-wins behavior for non-repeat options.

@@ -315,6 +315,22 @@ func (s *MCPServer) registerClusterWriteTools() {
 		},
 	)
 
+	// list-cluster-s3-providers: the S3 providers of a cluster's library, never their keys
+	s.addTool(
+		mcp.NewTool("list-cluster-s3-providers",
+			mcp.WithDescription("List the S3 providers of a cluster's library (Settings, S3 providers): name, mode (custom: an S3 endpoint of its own; app: a sibling S3 app of the cluster), endpoint (or the app's host:port), bucket and region. Never the keys. A name is what cluster-create-child takes as s3_provider (from the parent's library) and what the cluster setting prov-db-s3-provider names (the backend of the databases' MariaDB S3 engine)."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			return mcp.NewToolResultText(toJSON(map[string]any{"cluster": cl.Name, "s3Providers": s3ProviderViews(cl.GetS3ProvidersSnapshot()),
+				"dbS3Provider": cl.Conf.ProvDbS3Provider})), nil
+		},
+	)
+
 	// cluster-create-staging and cluster-create-child (#1988, #1997): one creation, a
 	// staging cluster detaching a replica for the dev team, a child cluster replicating
 	// live to test a migration.
@@ -329,6 +345,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 				mcp.WithString("topology", mcp.Description("child only: the new cluster's topology-target, default the usual; columnstore makes a ColumnStore child, its tables converted at the seed, image signal18/mariadb-columnstore:11.8 and 1 database by default")),
 				mcp.WithString("destination", mcp.Description("child only: an analytic child, the destination plugin (replplugin-<name>) that makes and feeds the copies of tables at the seed; its manifest gives the default image. duckdb makes a DuckDB analytic child: the tables become MariaDB DuckDB-engine tables, image ghcr.io/mariadb/duckdb at the parent's exact release, 1 database (an enterprise plugin)")),
 				mcp.WithString("tables", mcp.Description("child only, with destination: the tables to copy, schema.table or schema.*, comma separated")),
+				mcp.WithString("s3_provider", mcp.Description("child only: an S3 provider of the parent (list-cluster-s3-providers on the parent), copied into the child and set as the backend of its MariaDB S3 engine (prov-db-s3-provider, s3 db tag added). Required by a destination that writes S3 tables (the S3 CDC destination); the provider needs a bucket")),
 				mcp.WithBoolean("confirm", mcp.Description("false (default): plan only; true: create")),
 			),
 			func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -343,6 +360,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 					Topology:    req.GetString("topology", ""),
 					Destination: req.GetString("destination", ""),
 					Tables:      req.GetString("tables", ""),
+					S3Provider:  req.GetString("s3_provider", ""),
 					Confirm:     req.GetBool("confirm", false),
 				}
 				status, body, err := s.repman.CreateChildClusterAs(principalFrom(ctx), parent, kind, spec)
@@ -881,4 +899,27 @@ func alertsOf(sm *state.StateMachine) map[string]interface{} {
 		return map[string]interface{}{"errors": []state.StateHttp{}, "warnings": []state.StateHttp{}}
 	}
 	return map[string]interface{}{"errors": sm.GetOpenErrors(), "warnings": sm.GetOpenWarnings()}
+}
+
+// s3ProviderView is one S3 provider as the MCP lists it: never its keys.
+type s3ProviderView struct {
+	Name     string `json:"name"`
+	Mode     string `json:"mode"`               // custom or app
+	Endpoint string `json:"endpoint,omitempty"` // custom: its endpoint; app: the app's host:port
+	Bucket   string `json:"bucket,omitempty"`
+	Region   string `json:"region,omitempty"`
+	SSO      bool   `json:"cloud18Sso,omitempty"` // reached with the Cloud18 SSO
+}
+
+// s3ProviderViews lists providers without their keys.
+func s3ProviderViews(providers []config.S3Provider) []s3ProviderView {
+	out := make([]s3ProviderView, 0, len(providers))
+	for _, p := range providers {
+		v := s3ProviderView{Name: p.Name, Mode: string(p.ProviderSource), Endpoint: p.Endpoint, Bucket: p.Bucket, Region: p.Region, SSO: p.Cloud18SSO}
+		if p.ProviderSource == config.S3ProviderSourceApp {
+			v.Endpoint = p.ProviderApp
+		}
+		out = append(out, v)
+	}
+	return out
 }
