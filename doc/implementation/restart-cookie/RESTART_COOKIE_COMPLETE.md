@@ -130,6 +130,16 @@ cluster.CheckRestartContainerCookies()  // ← NEW
 
 **Execution frequency:** Every monitor tick (default: 2 seconds)
 
+**The restart itself runs in the background (2026-11-28).** The tick waits for every task it
+starts (`wg.Wait`), and the generic restart (stop, wait for the monitor to see the server
+Failed, start) needs a later tick to see the server down. Run inside the tick, it froze the
+cluster's monitoring for `monitoring-wait-retry` ticks, then gave up without starting the
+server (seen on a dev cluster: the server stayed "Slave" for 60 ticks while it was stopped,
+then stayed down). `CheckRestartContainerCookies` now starts each restart in its own
+goroutine and returns; `ServerMonitor.restartInProgress` makes sure a server is never
+restarted twice at once while its cookie is still there. `WaitDatabaseFailed` reads the
+server by URL at each tick, like `WaitDatabaseReplica` (#2228).
+
 ### 5. Helper Methods (srv_set.go)
 
 Added setter methods for clean parameter management:
