@@ -5529,7 +5529,7 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 
 	// The dump of the accounts (--system=all of a MariaDB mysqldump, or the users sidecar)
 	// stops on the first account skip_name_resolve hides from the server: refuse before
-	// anything runs, with the accounts in the job result (ERR00118 shows it, #2046).
+	// anything runs, with the accounts in the job result (WARN0366 shows it, #2046).
 	if err := server.logicalBackupAccountsBlocker(logicalType); err != nil {
 		server.JobsUpdateStateRuntimeOnly(logicalType, err.Error(), 5, 1)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "%s", err)
