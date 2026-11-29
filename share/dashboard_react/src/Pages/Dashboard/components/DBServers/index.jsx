@@ -95,9 +95,10 @@ function DBServers({ selectedCluster, user }) {
         {
           cell: (info) => info.getValue(),
           header: 'Db',
-          maxWidth: 64,
-          width: 64,
-          minWidth: 64,
+          // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
+          maxWidth: '64px',
+          width: '64px',
+          minWidth: '64px',
           id: 'dbFlavor'
         }
       ),
