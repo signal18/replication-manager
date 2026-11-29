@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import { gtidstring } from '../../../../utility/common'
 
 // a server's replications are one list: its native channels, then the CDC feeds writing into it
@@ -7,9 +9,14 @@ export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => 
 // linksOf: every replication of a server, its native channels then its plugin feeds, one block
 // each in the grid (a replication is a replication)
 export const linksOf = (rowData) => [...channelsOf(rowData), ...feedsOf(rowData)]
+
+// Using GTID is a yes/no: which position MariaDB replicates from (Slave_Pos or Current_Pos)
+// does not matter here. A MariaDB replica whose channel uses GTID gets the green check, any
+// other server nothing. MySQL keeps its executed GTID set (a value, not a mode).
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
-    return channelsOf(rowData).length > 0 && channelsOf(rowData)[0].usingGtid.String
+    const mode = channelsOf(rowData).length > 0 ? channelsOf(rowData)[0].usingGtid?.String : ''
+    return createElement(CheckOrCrossIcon, { isValid: !!mode && mode.toLowerCase() !== 'no', isInvalid: false })
   } else if (hasMysqlGtid) {
     return rowData.gtidExecuted
   }
@@ -51,6 +58,18 @@ export const getSlaveGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
 
 export const getUsingGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
+}
+
+// The one GTID column of the servers table: a replica shows where it is (its slave
+// position), any other server what it has written (its current GTID); without GTID, the
+// binary log file:position the same way. The grid card keeps both, current and slave.
+export const getServerGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
+  if (!hasMariadbGtid && !hasMysqlGtid) {
+    return `${getCurrentGtid(rowData, false, false)}:${getSlaveGtid(rowData, false, false)}`
+  }
+  return rowData.isSlave
+    ? getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+    : getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)
 }
 
 export const getCurrentGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
