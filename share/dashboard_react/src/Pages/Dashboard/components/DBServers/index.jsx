@@ -83,9 +83,9 @@ function DBServers({ selectedCluster, user }) {
       ),
       columnHelper.accessor(
         (row) => (
-          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
+          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
-            {isLinkMarked(row) && <RepmanSignal />}
+            {isLinkMarked(row) && <RepmanSignal height={14} />}
           </Link>
         ),
         {
