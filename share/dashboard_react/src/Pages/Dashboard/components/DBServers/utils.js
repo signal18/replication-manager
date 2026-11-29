@@ -15,7 +15,7 @@ export const linksOf = (rowData) => [...channelsOf(rowData), ...feedsOf(rowData)
 // other server nothing. MySQL keeps its executed GTID set (a value, not a mode).
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
-    const mode = channelsOf(rowData).length > 0 ? channelsOf(rowData)[0].usingGtid?.String : ''
+    const mode = linksOf(rowData).length > 0 ? linksOf(rowData)[0].usingGtid?.String : ''
     return createElement(CheckOrCrossIcon, { isValid: !!mode && mode.toLowerCase() !== 'no', isInvalid: false })
   } else if (hasMysqlGtid) {
     return rowData.gtidExecuted

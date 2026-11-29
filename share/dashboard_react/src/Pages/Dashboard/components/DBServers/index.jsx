@@ -7,9 +7,9 @@ import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
 import { channelsOf, linksOf, isLinkMarked, getDelay, getFailCount, getServerDisplayName, getServerGtid, getUsingGtid } from './utils'
+import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
-import { HiStatusOnline } from 'react-icons/hi'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -85,7 +85,7 @@ function DBServers({ selectedCluster, user }) {
         (row) => (
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
-            {isLinkMarked(row) && <CustomIcon icon={HiStatusOnline} fontSize='0.9rem' />}
+            {isLinkMarked(row) && <RepmanSignal />}
           </Link>
         ),
         {

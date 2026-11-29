@@ -1,7 +1,7 @@
 import { Flex, HStack, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
 import { useSelector } from 'react-redux'
 import ServerMenu from '../ServerMenu'
-import { HiCheck, HiTable, HiX, HiStatusOnline } from 'react-icons/hi'
+import { HiCheck, HiTable, HiX } from 'react-icons/hi'
 import { TbAlertCircle } from 'react-icons/tb'
 import { MdCompare } from 'react-icons/md'
 import TableType3 from '../../../../../components/TableType3'
@@ -28,6 +28,7 @@ import ServerName from '../../../../../components/ServerName'
 import AccordionComponent from '../../../../../components/AccordionComponent'
 import NotFound from '../../../../../components/NotFound'
 import ServerStatus from '../../../../../components/ServerStatus'
+import RepmanSignal from '../../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from '../ExternalReplicaMenu'
 import RMIconButton from '../../../../../components/RMIconButton'
 import styles from './styles.module.scss'
@@ -139,7 +140,7 @@ function DBServerGrid({
                       isBlocking={gridColor.length > 0}
                       from='gridView'
                     />
-                    {isLinkMarked(rowData) && <CustomIcon icon={HiStatusOnline} fontSize='1rem' />}
+                    {isLinkMarked(rowData) && <RepmanSignal />}
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 </Link>
@@ -304,7 +305,7 @@ function DBServerGrid({
                                 : 'Unnamed Replication Status'}
                             </span>
                             {/* the one marker of a plugin link: the signal icon, the plugin in its tooltip */}
-                            {replication.pluginType && replication.pluginType !== 'native' && <CustomIcon icon={HiStatusOnline} fontSize='1rem' />}
+                            {replication.pluginType && replication.pluginType !== 'native' && <RepmanSignal />}
                           </HStack>
                         }
                         body={

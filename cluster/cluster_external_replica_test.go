@@ -163,8 +163,11 @@ func TestExternalServerShape(t *testing.T) {
 		json.Unmarshal(m[k], &v)
 		return string(v)
 	}
-	check := func(what string, s ExternalServer, host, state, flavor, rtype string) {
+	check := func(what string, s ExternalServer, host, state, flavor, rtype, readOnly string) {
 		m := keys(s)
+		if str(m, "readOnly") != readOnly {
+			t.Errorf("%s: readOnly %s, want %s", what, m["readOnly"], readOnly)
+		}
 		for _, k := range []string{"id", "name", "url", "host", "port", "state", "ignored", "prefered", "isSlave", "dbVersion", "replications", "slaveGtid", "replicationType", "isExternal"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("%s: no %s", what, k)
@@ -179,7 +182,7 @@ func TestExternalServerShape(t *testing.T) {
 			t.Errorf("%s: dbVersion %v", what, v)
 		}
 		var reps []map[string]json.RawMessage
-		if json.Unmarshal(m["replications"], &reps) != nil || len(reps) != 1 || reps[0]["slaveIoRunning"] == nil || reps[0]["pluginType"] == nil {
+		if json.Unmarshal(m["replications"], &reps) != nil || len(reps) != 1 || reps[0]["slaveIoRunning"] == nil || reps[0]["pluginType"] == nil || reps[0]["usingGtid"] == nil {
 			t.Errorf("%s: replications %s", what, m["replications"])
 		}
 	}
@@ -191,16 +194,20 @@ func TestExternalServerShape(t *testing.T) {
 	sv.Replications = sv.replicationsOfRows(channel("parent", "db1.parent", "Yes", "Yes"))
 	row, _ := json.Marshal(sv.Replications[0])
 	ver, _ := json.Marshal(map[string]any{"flavor": "MariaDB", "major": 11, "minor": 8})
-	check("local child", externalServerOf(child, row, ver), "a.dev3.z/child/repl-mariadb-mariadb-native", stateSlave, "MariaDB", "native")
+	check("local child", externalServerOf(child, row, ver, "OFF"), "a.dev3.z/child/repl-mariadb-mariadb-native", stateSlave, "MariaDB", "native", "OFF")
+	// a CDC child master of this instance: read only, whatever the server says
+	cdcChild := child
+	cdcChild.Plugin, cdcChild.PluginType = "repl-mariadb-mariadb-cdc", "cdc"
+	check("local CDC child", externalServerOf(cdcChild, row, ver, "OFF"), "a.dev3.z/child/repl-mariadb-mariadb-cdc", stateSlave, "MariaDB", "cdc", "ON")
 
 	// a remote subscriber: its object's row and version
 	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginCheckpointInterval: 10}}
-	subRow := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
+	subRow := `{"connectionName":{"String":"cdc:feed","Valid":true},"usingGtid":{"String":"Slave_Pos","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
 	sub := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", DBVersion: []byte(`{"flavor":"MariaDB","major":11}`), Replication: []byte(subRow), Time: time.Now().UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(sub, 1, time.Now())
-	check("remote subscriber", externalServerOf(e, sub.Replication, sub.DBVersion), "a.dev4.z/dev4-tpcc/repl-mariadb-mariadb-cdc", stateSlave, "MariaDB", "cdc")
+	check("remote subscriber", externalServerOf(e, sub.Replication, sub.DBVersion, ""), "a.dev4.z/dev4-tpcc/repl-mariadb-mariadb-cdc", stateSlave, "MariaDB", "cdc", "ON")
 
 	// a bare S3 publish: its bucket path, a row built from its fields
 	pub := ExternalReplica{Name: "cdc:publish", Destination: "s3://repman/2/publishers/p/u/c", Plugin: "repl-mariadb-mariadb-cdc", PluginType: "cdc", Transport: "s3", State: stateSlave, CopyRunning: true, ApplyRunning: true}
-	check("bare publish", externalServerOf(pub, externalReplicaRow(pub), nil), "s3://repman/2/publishers/p/u/c", stateSlave, "", "cdc")
+	check("bare publish", externalServerOf(pub, externalReplicaRow(pub), nil, ""), "s3://repman/2/publishers/p/u/c", stateSlave, "", "cdc", "ON")
 }

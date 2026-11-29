@@ -128,7 +128,7 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			if cm.DBVersion != nil {
 				ver, _ = json.Marshal(cm.DBVersion)
 			}
-			servers = append(servers, externalServerOf(e, row, ver))
+			servers = append(servers, externalServerOf(e, row, ver, cm.ReadOnly))
 		}
 	}
 	for _, s := range cluster.ReplicationStreams() {
@@ -142,7 +142,7 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			for _, sub := range subs {
 				e := cluster.subscriberReplica(sub, s.PublishedSeq, now)
 				out = append(out, e)
-				servers = append(servers, externalServerOf(e, sub.Replication, sub.DBVersion))
+				servers = append(servers, externalServerOf(e, sub.Replication, sub.DBVersion, ""))
 			}
 			continue
 		}
@@ -155,7 +155,7 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			SecondsBehindMaster: sql.NullInt64{Int64: s.LagSeconds, Valid: true}, LastSQLError: sql.NullString{String: s.LastError, Valid: s.LastError != ""}}
 		e.State = cluster.externalReplicaState(pubRow)
 		out = append(out, e)
-		servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil))
+		servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil, ""))
 	}
 	return out, servers
 }
@@ -483,6 +483,9 @@ type ExternalServer struct {
 	CurrentGtid          *gtid.List        `json:"currentGtid"`
 	SlaveGtid            *gtid.List        `json:"slaveGtid"`
 	ReplicationTags      string            `json:"replicationTags"`
+	// ReadOnly: ON for a link of a replication plugin (a CDC copy is always read only); a native
+	// child master's own read_only
+	ReadOnly string `json:"readOnly"`
 	// ReplicationType: the replication plugin type of its link (native, cdc: the manifest's),
 	// what chooses its logo in the GUI; never shown as text
 	ReplicationType string          `json:"replicationType"`
@@ -507,10 +510,13 @@ func externalServerName(e ExternalReplica) string {
 
 // externalServerOf builds the server shape of e from its replication row (row, in the JSON of a
 // replication) and its engine version (dbVersion, a version's JSON; nil: its flavour only).
-func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.RawMessage) ExternalServer {
+func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.RawMessage, readOnly string) ExternalServer {
 	name := externalServerName(e)
 	s := ExternalServer{ID: "external-" + strconv.FormatUint(crc64.Checksum([]byte(name), crc64.MakeTable(crc64.ISO)), 10), Name: name, URL: name, Host: name,
-		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType}
+		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType, ReadOnly: readOnly}
+	if e.PluginType != string(ReplicationKindNative) {
+		s.ReadOnly = "ON" // a CDC copy is always read only
+	}
 	if len(s.DBVersion) == 0 {
 		s.DBVersion, _ = json.Marshal(map[string]string{"flavor": e.Flavor})
 	}
@@ -530,7 +536,7 @@ func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.Raw
 // S3 publish, which has no replica side here), in the JSON of a replication.
 func externalReplicaRow(e ExternalReplica) json.RawMessage {
 	yes := map[bool]string{true: "Yes", false: "No"}
-	row := dbhelper.SlaveStatus{ConnectionName: sql.NullString{String: e.Name, Valid: true}, Kind: string(ReplicationKindCDC),
+	row := dbhelper.SlaveStatus{ConnectionName: sql.NullString{String: e.Name, Valid: true}, Kind: string(ReplicationKindCDC), UsingGtid: sql.NullString{String: "Slave_Pos", Valid: true},
 		SlaveIORunning: sql.NullString{String: yes[e.CopyRunning], Valid: true}, SlaveSQLRunning: sql.NullString{String: yes[e.ApplyRunning], Valid: true},
 		SecondsBehindMaster: sql.NullInt64{Int64: e.LagSeconds, Valid: true}, GtidIOPos: sql.NullString{String: e.GTID, Valid: e.GTID != ""},
 		GtidSlavePos: sql.NullString{String: e.GTID, Valid: e.GTID != ""}, LastSQLError: sql.NullString{String: e.LastError, Valid: e.LastError != ""}}

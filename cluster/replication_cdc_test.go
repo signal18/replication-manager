@@ -57,8 +57,9 @@ func TestCDCFeedIsALinkOfItsTarget(t *testing.T) {
 	}
 	// enabled, no process (a standby): not running, nothing invented
 	row := all[1]
-	if row.SlaveIORunning.String != "No" || row.SecondsBehindMaster.Valid || row.UsingGtid.Valid || row.MasterLogFile.Valid {
-		t.Fatalf("a feed without a process: stopped, no lag, no binlog field: %+v", row)
+	// a CDC link replicates by GTID: Using GTID as a native GTID channel (#2473)
+	if row.SlaveIORunning.String != "No" || row.SecondsBehindMaster.Valid || row.UsingGtid.String != "Slave_Pos" || row.MasterLogFile.Valid {
+		t.Fatalf("a feed without a process: stopped, no lag, no binlog field, by GTID: %+v", row)
 	}
 
 	// a running process's status line: capture = read, apply = apply

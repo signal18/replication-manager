@@ -519,6 +519,9 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 		MasterHost:     cdcNull(cdcSourceOf(f.cfg)),
 		MasterUser:     cdcNull(f.cfg.Source.User),
 		MasterPort:     cdcNull(cdcSourcePortOf(f.cfg)),
+		// a CDC link replicates by GTID (its position is the GTID captured and applied), as a
+		// native channel in slave_pos mode
+		UsingGtid: cdcNull("Slave_Pos"),
 	}
 	st, stop, running := f.cluster.replPluginRuntime(f.path)
 	switch {
