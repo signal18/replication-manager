@@ -38,6 +38,29 @@ self-service are unchanged, plus `cloud18`: the refresh token, encrypted with th
 meet logs in with the walk's GitLab session (`meethelper.CreateMeetUserClientWeb`), no password; the
 meet token is now per login (the package variable it used could hand one login another's token).
 
+## Support chat login (meet, `utils/meethelper`, `meetTokenAt`)
+
+Meet (the support chat, a Mattermost) logs in with GitLab. `meetTokenAt` GETs
+`<meet>/oauth/gitlab/login` with the login's GitLab cookies and lets the HTTP client follow the
+redirects (meet, GitLab `/oauth/authorize`, meet `/signup/gitlab/complete`, `redirect_to`); the
+`MMAUTHTOKEN` cookie meet sets in that login's jar is the token. The page it ends on is recognized,
+never scraped for its first link (on a full GitLab page that is a relative CSS asset, which was
+fetched with no host: `unsupported protocol scheme ""`):
+
+- GitLab's OAuth consent page (form posting to `/oauth/authorize`) or its sign-in page (form posting
+  to `/users/sign_in`, no GitLab session): `MeetAuthRequiredError` (reason `consent` / `signin`, the
+  account). The consent form is never submitted for the person.
+- a redirect page ("You are being redirected" link, meta refresh): its link is resolved against the
+  URL of the response that carried it and followed, at most 3 times.
+
+Every meet login (`ssoMeetUser`, `instanceMeetUser`, the registration login in `server_git.go`) reports
+its result to `repman.meetAuthRequired` (`server/server_meet_state.go`, bounded to 64 accounts); while
+an account is held, `GWARN026` "support chat: GitLab asks to authorize Meet for <user>; an admin can
+mark the Meet application trusted in GitLab" is open on the server state machine. The next login of
+that account that gets its token, or fails for another reason, clears it.
+Tests: `utils/meethelper/meethelper_login_test.go` (redirects, consent, sign-in, relative link),
+`server/server_meet_state_test.go`.
+
 ## A realm token between instances
 
 The receiving instance verifies a realm token by itself (`config.VerifyCloud18Token`): signature against

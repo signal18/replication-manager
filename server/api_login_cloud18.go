@@ -64,12 +64,18 @@ func (l ssoLogin) cloud18Refresh() string {
 
 // ssoMeetUser logs the person in to meet: with the GitLab session of a Cloud18 login, else with
 // the password (an account on GitLab's password grant).
+// A login GitLab holds on a page only the person answers (consent, sign-in) opens GWARN026.
 func (repman *ReplicationManager) ssoMeetUser(meetUser, password string, l ssoLogin) (string, error) {
 	logs := repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR")
+	var id string
+	var err error
 	if l.cloud18 != nil && l.cloud18.Web != nil {
-		return meethelper.CreateMeetUserClientWeb(meetUser, l.cloud18.Web, logs)
+		id, err = meethelper.CreateMeetUserClientWeb(meetUser, l.cloud18.Web, logs)
+	} else {
+		id, err = meethelper.CreateMeetUserClient(meetUser, password, logs)
 	}
-	return meethelper.CreateMeetUserClient(meetUser, password, logs)
+	repman.meetAuthRequired.track(meetUser, err)
+	return id, err
 }
 
 // cloud18LoginPath is the login route: the only one taking a realm token itself, so
