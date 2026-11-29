@@ -1540,6 +1540,64 @@ definitions:
           $ref: '#/definitions/cluster.RemediationEntry'
         type: array
     type: object
+  cluster.ReplicationStreamStatus:
+    properties:
+      appliedSeq:
+        type: integer
+      bucket:
+        type: string
+      cloud18User:
+        type: string
+      enabled:
+        type: boolean
+      gtidApplied:
+        description: 'feed: the position applied'
+        type: string
+      gtidRead:
+        description: 'publish: the source position captured'
+        type: string
+      initDoneAt:
+        type: string
+      initStartedAt:
+        type: string
+      lagCheckpoints:
+        type: integer
+      lagSeconds:
+        type: integer
+      lastError:
+        type: string
+      name:
+        description: 'the link: cdc:publish, cdc:feed'
+        type: string
+      pendingMb:
+        type: integer
+      prefix:
+        type: string
+      publishedSeq:
+        type: integer
+      running:
+        type: boolean
+      side:
+        description: publish (the source) or feed (the destination)
+        type: string
+      source:
+        description: 'Source: the source master read (publish) or the stream''s origin,
+          <uri>/<cluster> (feed)'
+        type: string
+      state:
+        description: the plugin's last state (starting, running, error...), "" none
+          yet
+        type: string
+      statusTime:
+        type: string
+      streamBytes:
+        description: written into the bucket (publish) or read from it (feed), since
+          the plugin started
+        type: integer
+      target:
+        description: 'Target: the master written (feed)'
+        type: string
+    type: object
   cluster.ResourceLedger:
     properties:
       borrowPot:
@@ -3309,6 +3367,8 @@ definitions:
           the cluster asks the back-office for (comma-separated offer names); the BO harvests it and
           delivers, in the cluster's inject.toml, the S3 provider (OVH S3) or the archive (a PBS token)
         type: string
+      cloud18AutoReregister:
+        type: boolean
       cloud18CostCurrency:
         type: string
       cloud18CrmApiUrl:
@@ -4823,6 +4883,8 @@ definitions:
         type: integer
       replicationPluginDestination:
         type: string
+      replicationPluginFeedCloud18User:
+        type: string
       replicationPluginFeedCreateSourceObjects:
         type: boolean
       replicationPluginFeedDatabase:
@@ -4831,6 +4893,16 @@ definitions:
         type: boolean
       replicationPluginFeedRetainedMax:
         type: integer
+      replicationPluginFeedS3Bucket:
+        type: string
+      replicationPluginFeedS3Plugin:
+        type: string
+      replicationPluginFeedS3Provider:
+        type: string
+      replicationPluginFeedS3SourceCluster:
+        type: string
+      replicationPluginFeedS3SourceUri:
+        type: string
       replicationPluginFeedSourceCluster:
         type: string
       replicationPluginFeedTables:
@@ -4841,6 +4913,20 @@ definitions:
         type: array
       replicationPluginMergeInterval:
         type: integer
+      replicationPluginPublishCloud18User:
+        type: string
+      replicationPluginPublishEnabled:
+        description: |-
+          The S3 CDC stream between replication-manager instances (#2473): the source cluster
+          publishes its tables into a bucket prefix (replication-plugin-publish-*), the destination
+          cluster applies them (replication-plugin-feed-s3-*); an empty provider is the off switch
+        type: boolean
+      replicationPluginPublishS3Bucket:
+        type: string
+      replicationPluginPublishS3Provider:
+        type: string
+      replicationPluginPublishTables:
+        type: string
       replicationPluginSource:
         type: string
       replicationPluginTables:
@@ -5679,6 +5765,11 @@ definitions:
       dbImage:
         description: default the parent's prov-db-image
         type: string
+      dbu:
+        description: |-
+          DBU: the DBU of each database of the new cluster; 0 the parent's (prov-db-dbu). An
+          analytic (DWH) child has at least AnalyticChildMinDBU, a ColumnStore child its minimum
+        type: integer
       destination:
         description: |-
           Destination: an analytic child (CDC_CORE.md), the destination plugin (replplugin-<name>)
@@ -13459,6 +13550,46 @@ paths:
           schema:
             type: string
       summary: List the indexes of the denormalize mode
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-stream:
+    get:
+      description: 'The publish (source side) and the S3 feed (destination side) of
+        the cluster, each when its provider is set: the Cloud18 account it runs as,
+        the bucket and prefix, checkpoints published and applied, bytes moved since
+        the plugin started, the initial copy''s start and end, the GTID read on the
+        source or applied on the destination, the lag in seconds and in checkpoints,
+        the last error. Read only.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/cluster.ReplicationStreamStatus'
+            type: array
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: Status of the S3 CDC stream ends of a cluster
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/restic/check-config:

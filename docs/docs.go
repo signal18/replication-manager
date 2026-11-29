@@ -10726,6 +10726,58 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/replication-plugin-stream": {
+            "get": {
+                "description": "The publish (source side) and the S3 feed (destination side) of the cluster, each when its provider is set: the Cloud18 account it runs as, the bucket and prefix, checkpoints published and applied, bytes moved since the plugin started, the initial copy's start and end, the GTID read on the source or applied on the destination, the lag in seconds and in checkpoints, the last error. Read only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Status of the S3 CDC stream ends of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.ReplicationStreamStatus"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/restic/check-config": {
             "post": {
                 "description": "Validates the current restic repository configuration read-only. Returns ok, initialization_required, or error.",
@@ -30335,6 +30387,85 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.ReplicationStreamStatus": {
+            "type": "object",
+            "properties": {
+                "appliedSeq": {
+                    "type": "integer"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "cloud18User": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "gtidApplied": {
+                    "description": "feed: the position applied",
+                    "type": "string"
+                },
+                "gtidRead": {
+                    "description": "publish: the source position captured",
+                    "type": "string"
+                },
+                "initDoneAt": {
+                    "type": "string"
+                },
+                "initStartedAt": {
+                    "type": "string"
+                },
+                "lagCheckpoints": {
+                    "type": "integer"
+                },
+                "lagSeconds": {
+                    "type": "integer"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "name": {
+                    "description": "the link: cdc:publish, cdc:feed",
+                    "type": "string"
+                },
+                "pendingMb": {
+                    "type": "integer"
+                },
+                "prefix": {
+                    "type": "string"
+                },
+                "publishedSeq": {
+                    "type": "integer"
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "side": {
+                    "description": "publish (the source) or feed (the destination)",
+                    "type": "string"
+                },
+                "source": {
+                    "description": "Source: the source master read (publish) or the stream's origin, \u003curi\u003e/\u003ccluster\u003e (feed)",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "the plugin's last state (starting, running, error...), \"\" none yet",
+                    "type": "string"
+                },
+                "statusTime": {
+                    "type": "string"
+                },
+                "streamBytes": {
+                    "description": "written into the bucket (publish) or read from it (feed), since the plugin started",
+                    "type": "integer"
+                },
+                "target": {
+                    "description": "Target: the master written (feed)",
+                    "type": "string"
+                }
+            }
+        },
         "cluster.ResourceLedger": {
             "type": "object",
             "properties": {
@@ -32839,6 +32970,9 @@ const docTemplate = `{
                     "description": "Cloud18ArchiveOfferRequests: the archive offers of the marketplace catalogue whose access\nthe cluster asks the back-office for (comma-separated offer names); the BO harvests it and\ndelivers, in the cluster's inject.toml, the S3 provider (OVH S3) or the archive (a PBS token)",
                     "type": "string"
                 },
+                "cloud18AutoReregister": {
+                    "type": "boolean"
+                },
                 "cloud18CostCurrency": {
                     "type": "string"
                 },
@@ -35051,6 +35185,9 @@ const docTemplate = `{
                 "replicationPluginDestination": {
                     "type": "string"
                 },
+                "replicationPluginFeedCloud18User": {
+                    "type": "string"
+                },
                 "replicationPluginFeedCreateSourceObjects": {
                     "type": "boolean"
                 },
@@ -35062,6 +35199,21 @@ const docTemplate = `{
                 },
                 "replicationPluginFeedRetainedMax": {
                     "type": "integer"
+                },
+                "replicationPluginFeedS3Bucket": {
+                    "type": "string"
+                },
+                "replicationPluginFeedS3Plugin": {
+                    "type": "string"
+                },
+                "replicationPluginFeedS3Provider": {
+                    "type": "string"
+                },
+                "replicationPluginFeedS3SourceCluster": {
+                    "type": "string"
+                },
+                "replicationPluginFeedS3SourceUri": {
+                    "type": "string"
                 },
                 "replicationPluginFeedSourceCluster": {
                     "type": "string"
@@ -35077,6 +35229,22 @@ const docTemplate = `{
                 },
                 "replicationPluginMergeInterval": {
                     "type": "integer"
+                },
+                "replicationPluginPublishCloud18User": {
+                    "type": "string"
+                },
+                "replicationPluginPublishEnabled": {
+                    "description": "The S3 CDC stream between replication-manager instances (#2473): the source cluster\npublishes its tables into a bucket prefix (replication-plugin-publish-*), the destination\ncluster applies them (replication-plugin-feed-s3-*); an empty provider is the off switch",
+                    "type": "boolean"
+                },
+                "replicationPluginPublishS3Bucket": {
+                    "type": "string"
+                },
+                "replicationPluginPublishS3Provider": {
+                    "type": "string"
+                },
+                "replicationPluginPublishTables": {
+                    "type": "string"
                 },
                 "replicationPluginSource": {
                     "type": "string"
@@ -36259,6 +36427,10 @@ const docTemplate = `{
                 "dbImage": {
                     "description": "default the parent's prov-db-image",
                     "type": "string"
+                },
+                "dbu": {
+                    "description": "DBU: the DBU of each database of the new cluster; 0 the parent's (prov-db-dbu). An\nanalytic (DWH) child has at least AnalyticChildMinDBU, a ColumnStore child its minimum",
+                    "type": "integer"
                 },
                 "destination": {
                     "description": "Destination: an analytic child (CDC_CORE.md), the destination plugin (replplugin-\u003cname\u003e)\nthat makes the copies of Tables (schema.table or schema.*, comma separated) at the seed\nand feeds them; its manifest gives the default image and the tags",
