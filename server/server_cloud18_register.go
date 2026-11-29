@@ -234,10 +234,10 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 	if end == "" {
 		end = expires.Format("2006-01-02")
 	}
-	conf.SetCloud18GitTokens(mainTok.Token, pullTok.Token, end)
-	repman.shareGitSecrets(conf)
 	conf.Cloud18, conf.Cloud18Unregister = true, false
 	conf.SetDynamicFlag("cloud18-unregister", false)
+	repman.keepCloud18GitTokens(conf, mainTok.Token, pullTok.Token, end)
+	conf.ClearCloud18GitTokenLost()
 	if err := repman.InitGitConfig(conf); err != nil {
 		repman.setRegStatus(RegStateError, "registered, the config repository not reached: "+err.Error(), res)
 		return repman.regState()
@@ -256,16 +256,6 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 	return RegStateOK
 }
 
-// shareGitSecrets gives the clusters the git tokens of conf.
-func (repman *ReplicationManager) shareGitSecrets(conf *config.Config) {
-	for _, key := range []string{"git-acces-token", "git-pull-access-token"} {
-		s := conf.Secrets.Get(key)
-		for _, cl := range repman.Clusters {
-			cl.Conf.Secrets.Set(key, s)
-		}
-	}
-}
-
 // rotateCloud18GitTokens renews the project tokens of an instance registered through Cloud18 when
 // they end soon (or force). A token GitLab refuses raises the request to register again
 // (GWARN022, from the state checks: config.Cloud18GitTokenLost).
@@ -281,7 +271,13 @@ func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, fo
 	}
 	defer repman.cloud18GitRotating.Store(false)
 	err := conf.RotateCloud18GitTokens(time.Now())
-	repman.shareGitSecrets(conf)
+	// what GitLab gave (both, or a new main token with the old pull one) through the one writer
+	repman.keepCloud18GitTokens(conf, conf.GetDecryptedValue("git-acces-token"), conf.GetDecryptedValue("git-pull-access-token"), conf.Cloud18GitTokenExpires)
+	if errors.Is(err, config.ErrCloud18GitTokenLost) && repman.healCloud18GitTokens(conf) {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 git tokens recovered and renewed until %s", conf.Cloud18GitTokenExpires)
+		repman.saveRenewedToken(conf)
+		return nil
+	}
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Cloud18 git tokens not renewed: %s", err)
 		repman.Save()
@@ -308,7 +304,7 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 	}
 	if rotated {
 		keepGitAccessToken(conf, conf.GetDecryptedValue("git-acces-token"))
-		repman.shareGitSecrets(conf)
+		repman.shareCloud18Registration(conf)
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 personal git token renewed by itself until %s", conf.Cloud18GitTokenExpires)
 		repman.saveRenewedToken(conf)
 	}

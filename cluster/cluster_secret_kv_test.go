@@ -508,6 +508,10 @@ func TestOrchestratorSecretsReported(t *testing.T) {
 func TestMarketplaceVaultEntryManaged(t *testing.T) {
 	cl := secretKvTestCluster(t)
 	cl.Conf.Cloud18, cl.Conf.Cloud18GitUser = true, "u"
+	if cl.Conf.Secrets == nil {
+		cl.Conf.Secrets = config.NewSecrets(nil)
+	}
+	cl.Conf.Secrets.Set("git-acces-token", config.Secret{Value: "glpat-test"}) // registered: the one rule (Cloud18RegistrationActive)
 	cl.Conf.Cloud18Domain, cl.Conf.Cloud18SubDomain, cl.Conf.Cloud18SubDomainZone = "d", "s", "fr"
 	cl.EnsureMarketplaceVaults([]config.MarketplaceVaultOffer{{Name: "vault-fr", Title: "Cloud18 vault", Partner: "partner-a", Address: "https://v:8200"}})
 	// the folder is the instance's name, three folders: d/s/fr, never d/s-fr (d/s-fr + "" = d/s + "-fr")

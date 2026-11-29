@@ -212,6 +212,8 @@ type ReplicationManager struct {
 	exit                        atomic.Bool
 	cloud18GitRotating          atomic.Bool      // a rotation of the Cloud18 project tokens runs (#2159)
 	cloud18PasswordRefused      atomic.Bool      // GitLab refused the password of an instance registered with it (#2159)
+	cloud18GitHealing           atomic.Bool      // a recovery of refused Cloud18 git tokens runs (GWARN026)
+	cloud18GitHealedAt          atomic.Int64     // when the Cloud18 git tokens were last recovered (GINF006), unix seconds
 	cloud18Pull                 cloud18PullState // the back office's answer, pull repository cloud18.toml (#2159)
 	isStarted                   bool
 	// Confs holds every cluster's full config, used only INTERNALLY (config build,
@@ -1839,6 +1841,12 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	}
 	if repman.ConfigManager == nil {
 		repman.ConfigManager = manager.NewConfigManager(config.NewLogrusWrapper(repman.Conf, repman.Logrus))
+		// a push GitLab refuses asks the tokens' one owner to renew or recover them
+		repman.ConfigManager.OnCloud18GitTokenRefused = func(conf *config.Config) {
+			if conf == repman.Conf {
+				repman.rotateCloud18GitTokens(conf, true)
+			}
+		}
 		// Stamp last-sync freshness from where the sync actually happens (the worker),
 		// not from the dead repman.PushConfigToGit helper.
 		repman.ConfigManager.SetSyncStampHook(func(op string, at time.Time) {
@@ -2782,6 +2790,7 @@ func (repman *ReplicationManager) Run() error {
 		RevokeAppAPIToken:  repman.revokeAppAPIToken,
 		ServerSecrets:      repman.serverSecretLevel(),
 		CheckServerSecrets: repman.reloadServerVersionsFromPeer, AdoptServerVersions: repman.adoptServerVersionsFromCluster, ServerStoresBehind: repman.ServerKvBehind,
+		Cloud18Registered: repman.cloud18Registered,
 	}
 	if repman.Conf.BackupConcurrentSlots > 0 {
 		repman.serverGlobals.BackupSemaphore = make(chan struct{}, repman.Conf.BackupConcurrentSlots)

@@ -529,7 +529,7 @@ func (cluster *Cluster) getSchemaWireTables() []logplugin.StdioTable {
 // every tick so the states resolve as soon as the capability appears; an
 // empty badge then always means "monitored and healthy", never "blind".
 func (cluster *Cluster) assertDomainObservabilityStates() {
-	registered := cluster.Conf.Cloud18 && cluster.Conf.Cloud18GitUser != "" && cluster.Conf.GetDecryptedValue("git-acces-token") != ""
+	registered := cluster.cloud18Registered()
 
 	countPluginsOfType := func(domain string) int {
 		if cluster.pluginRegistry == nil {

@@ -274,6 +274,10 @@ type ConfigManager struct {
 	isStopping  atomic.Bool       // Prevents new saves after stopping
 	gitManager  *GitManager       // Pull Push manager
 
+	// OnCloud18GitTokenRefused is the server's renewal of the Cloud18 project tokens, asked when
+	// GitLab refuses a push (set by the server: the tokens' one owner)
+	OnCloud18GitTokenRefused func(conf *config.Config)
+
 	// agents.json churns every monitoring cycle (agent load/status) but BO only
 	// needs periodic cores/mem — throttle its git staging to bound .git growth.
 	agentsStagedMu sync.Mutex
@@ -1755,12 +1759,13 @@ func (cm *ConfigManager) ShallowClone(conf *config.Config) error {
 
 func (cm *ConfigManager) RotateGitAccessToken(conf *config.Config) error {
 	if conf.Cloud18GitProjects() {
-		// registered through Cloud18 (#2159): the project tokens renew themselves; a token GitLab
-		// already refuses cannot, the instance must be registered again (GWARN022)
-		if err := conf.RotateCloud18GitTokens(time.Now()); err != nil {
-			cm.logger.Errorf("none", config.ConstLogModGit, "Cloud18 git tokens not renewed: %v", err)
-			return err
+		// registered through Cloud18 (#2159): the project tokens have one owner, the server's
+		// renewal (it writes them through the credential chain and recovers a refused token from
+		// the copies it holds); here it is only asked to run, outside the push
+		if cm.OnCloud18GitTokenRefused == nil {
+			return config.ErrCloud18GitTokenLost
 		}
+		go cm.OnCloud18GitTokenRefused(conf)
 		return nil
 	}
 	acces_tok, err := githelper.GetGitLabTokenBasicAuth(conf.Cloud18GitUser, conf.GetDecryptedValue("cloud18-gitlab-password"), conf.IsEligibleForPrinting(config.ConstLogModGit, config.LvlDbg))
@@ -1780,6 +1785,9 @@ func (cm *ConfigManager) RotateGitAccessToken(conf *config.Config) error {
 		}
 	}
 
+	if err := conf.PersonalGitTokenRefused(); err != nil {
+		return err
+	}
 	var Secrets config.Secret
 	Secrets.Value = personal_access_token
 	Secrets.OldValue = conf.Secrets.Get("git-acces-token").Value

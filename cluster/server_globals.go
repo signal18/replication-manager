@@ -38,6 +38,10 @@ type ServerGlobals struct {
 	// ServerStoresBehind is why each server credential store is behind: every cluster shows it
 	// (WARN0320), a broken server store is broken for every cluster reading the server secrets
 	ServerStoresBehind func() map[string]string
+	// Cloud18Registered is the server's registration rule (config.Cloud18RegistrationActive on
+	// the server's running config): every cluster check of the registration reads it, never the
+	// cluster's own copy, which a registration or an unregistration made after the start left behind
+	Cloud18Registered func() bool
 }
 
 // AcquireBackupSlot blocks until a backup slot is available.

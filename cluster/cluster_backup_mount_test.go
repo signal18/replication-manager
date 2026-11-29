@@ -118,6 +118,10 @@ func TestCloud18ProviderAutoAdded(t *testing.T) {
 	}
 
 	cl.Conf.Cloud18, cl.Conf.Cloud18GitUser = true, "acme"
+	if cl.Conf.Secrets == nil {
+		cl.Conf.Secrets = config.NewSecrets(nil)
+	}
+	cl.Conf.Secrets.Set("git-acces-token", config.Secret{Value: "glpat-test"}) // registered: the one rule (Cloud18RegistrationActive)
 	cl.ensureCloud18Provider()
 	cl.ensureCloud18Provider()
 	ps := cl.GetS3ProvidersSnapshot()
