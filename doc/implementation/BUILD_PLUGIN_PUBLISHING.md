@@ -93,6 +93,15 @@ What the `plugins-enterprise` target does, for every `source/<name>/` holding a 
 3. A plugin that fails to build or sign gets an `ERROR` line, its outputs are removed, and the
    loop goes on: the other enterprise plugins and the public set are unaffected, and `make`
    still succeeds. The last lines list what was built and what was not.
+4. Refused before any build, with an `ERROR` line: a `source/<name>/` named like a public
+   plugin (it could otherwise overwrite or, on failure, remove the public binary and its
+   `.sig`), and a module that requires replication-manager with no `replace` the rewrite turns
+   into this checkout.
+
+Notes: `-mod=mod` may download modules, so an offline build fails those plugins (only). An
+enterprise plugin removed from the signer source stays in `build/plugins` and `share/plugins`
+until `make plugins-clean`. The clone's `.git/config` holds the credential URL (existing
+`plugin-keys` behaviour); it stays in the builder stage of the dev image.
 
 Who sets the switch:
 

@@ -351,13 +351,23 @@ plugin-sigs: plugin-keys
 # a copy of it under build/plugins-enterprise/ (go build -modfile) points at $(CURDIR) instead,
 # and -mod=mod lets Go resolve the dependencies of this checkout. Nothing is ever written in the
 # clone: plugin-push commits it with git add -A.
+# -mod=mod may download modules: an offline build fails that plugin only.
 # A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
-# the other enterprise plugins and the public set are unaffected.
+# the other enterprise plugins and the public set are unaffected. A source/<name>/ named like a
+# public plugin is refused (ERROR), so it can never overwrite or remove the public one, and so is
+# a module that requires replication-manager without a replace the rewrite turns into this
+# checkout. An enterprise plugin removed from the signer source stays in build/plugins and
+# share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
 PLUGIN_ENTERPRISE         ?= OFF
 PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
 PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
+PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 
+# The keys (and the clone) only when the switch is on: off, the target prints its line only.
+ifeq ($(PLUGIN_ENTERPRISE),ON)
 plugins-enterprise: plugin-keys
+endif
+plugins-enterprise:
 	@if [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
 		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
 	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
@@ -370,9 +380,17 @@ plugins-enterprise: plugin-keys
 		for dir in "$(PLUGIN_ENTERPRISE_SRC_DIR)"/*/; do \
 			dir=$${dir%/}; name=$$(basename "$$dir"); \
 			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
+			case " $(PLUGIN_PUBLIC_NAMES) " in *" $$name "*) \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
+				continue;; esac; \
 			echo "Building enterprise plugin: $$name"; \
 			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
 			sed -E 's#=>[[:space:]]+(\.\./)+replication-manager#=> $(CURDIR)#' "$$dir/go.mod" > "$$mod"; \
+			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
+				continue; fi; \
 			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
 			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
 			      go build -modfile="$$mod" -mod=mod \
