@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import { gtidstring } from '../../../../utility/common'
 
 // a server's replications are one list: its native channels, then the CDC feeds writing into it
@@ -5,9 +7,13 @@ import { gtidstring } from '../../../../utility/common'
 export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
 export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
 
+// Using GTID is a yes/no: which position MariaDB replicates from (Slave_Pos or Current_Pos)
+// does not matter here. A MariaDB replica whose channel uses GTID gets the green check, any
+// other server nothing. MySQL keeps its executed GTID set (a value, not a mode).
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
-    return channelsOf(rowData).length > 0 && channelsOf(rowData)[0].usingGtid.String
+    const mode = channelsOf(rowData).length > 0 ? channelsOf(rowData)[0].usingGtid?.String : ''
+    return createElement(CheckOrCrossIcon, { isValid: !!mode && mode.toLowerCase() !== 'no', isInvalid: false })
   } else if (hasMysqlGtid) {
     return rowData.gtidExecuted
   }
