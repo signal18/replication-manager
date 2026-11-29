@@ -30432,6 +30432,16 @@ const docTemplate = `{
                 "pendingMb": {
                     "type": "integer"
                 },
+                "plugin": {
+                    "description": "the link's plugin as the GUI shows every replication (its manifest's label and icon), and\nits transport: s3",
+                    "type": "string"
+                },
+                "pluginIcon": {
+                    "type": "string"
+                },
+                "pluginLabel": {
+                    "type": "string"
+                },
                 "prefix": {
                     "type": "string"
                 },
@@ -30462,6 +30472,9 @@ const docTemplate = `{
                 },
                 "target": {
                     "description": "Target: the master written (feed)",
+                    "type": "string"
+                },
+                "transport": {
                     "type": "string"
                 }
             }
