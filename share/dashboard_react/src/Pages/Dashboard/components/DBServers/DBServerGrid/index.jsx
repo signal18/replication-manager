@@ -1,7 +1,7 @@
 import { Box, Flex, HStack, Image, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
 import { useSelector } from 'react-redux'
 import ServerMenu from '../ServerMenu'
-import { HiCheck, HiTable, HiX, HiLink } from 'react-icons/hi'
+import { HiCheck, HiTable, HiX } from 'react-icons/hi'
 import { TbAlertCircle } from 'react-icons/tb'
 import { MdCompare } from 'react-icons/md'
 import TableType3 from '../../../../../components/TableType3'
@@ -10,7 +10,6 @@ import TableType2 from '../../../../../components/TableType2'
 import {
   channelsOf,
   feedsOf,
-  replicationType,
   externalReplicaName,
   repmanBadgeSrc,
   getCurrentGtid,
@@ -377,11 +376,12 @@ function DBServerGrid({
                         panelClassName={styles.accordionPanel}
                         isOpen={isReplicationStatusOpen}
                         onToggle={onReplicationStatusToggle}
-                        heading={`Replication Status (${feed.connectionName?.String})`}
+                        heading={`Replication Status (${feed.connectionName?.String}, ${feed.kind || 'cdc'})`}
                         body={
                           <Flex direction='column' mt={1}>
                             <TableType2
                               dataArray={[
+                                { key: 'Kind', value: <TagPill colorScheme='blue' text={(feed.kind || 'cdc').toUpperCase()} /> },
                                 { key: 'Source', value: `${feed.masterHost?.String} ${feed.masterPort?.String}` },
                                 { key: 'Capture', value: running(feed.slaveIoRunning?.String) },
                                 { key: 'Apply', value: running(feed.slaveSqlRunning?.String) },
@@ -468,12 +468,11 @@ function DBServerGrid({
       {externalReplicas.map((e, i) => {
         // the state words of this cluster's replicas (Slave, SlaveLate, SlaveErr, Suspect), the same colors
         const gridColor = e.state === 'Slave' ? '' : e.state === 'Failed' ? 'red' : 'orange'
-        const running = (v) => (v ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' />)
         return (
           <VStack width='100%' key={`external-${i}`} className={styles.card}>
             <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
               <HStack>
-                {/* the engine's logo, as any server of that engine, with a link mark: it lives in another cluster */}
+                {/* the engine's logo, as any server of that engine, with the replication-manager badge: it lives in another cluster */}
                 <Box position='relative'>
                   <DBFlavourIcon dbFlavor={e.flavor} isBlocking={gridColor.length > 0} from='gridView' />
                   <Image position='absolute' bottom='-4px' right='-6px' height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt='replication-manager' />

@@ -6,11 +6,11 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
+import { channelsOf, externalReplicaName, externalShortType, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
-import { HiLink } from 'react-icons/hi'
+import { HiChevronDown, HiChevronRight } from 'react-icons/hi'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -107,22 +107,10 @@ function DBServers({ selectedCluster, user }) {
         }
       ),
 
-      // the details of a replica in another cluster (plugin, transport, account, server, checkpoints, last seen, link); this cluster's own servers: a dash
-      columnHelper.accessor(() => '-', {
-        cell: (info) => info.getValue(),
-        header: 'Link',
-        id: 'externalDetails'
-      }),
       columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
         cell: (info) => info.getValue(),
         header: 'Status',
         id: 'status'
-      }),
-      // the replication plugin type of each of the server's links (Native, a CDC plugin, via S3)
-      columnHelper.accessor((row) => replicationTypes(row), {
-        cell: (info) => info.getValue(),
-        header: 'Type',
-        id: 'replicationType'
       }),
       columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
         cell: (info) => info.getValue(),
@@ -346,33 +334,11 @@ function externalCell(id, e, ctx) {
         </Box>
       )
     case 'serverName':
-      return (
-        <Tooltip label={e.server || e.destination || ''}>
-          <Box whiteSpace='nowrap'>
-            <ServerName name={externalReplicaName(e)} />
-          </Box>
-        </Tooltip>
-      )
+      return <ExternalServerCell e={e} />
     case 'status':
       return <ServerStatus state={e.state} />
-    case 'replicationType':
-      return replicationType(e)
     case 'slaveGtid':
       return <CopyToClipboard text={e.gtid || ''} textType='GTID' />
-    case 'externalDetails':
-      return (
-        <Box fontSize='xs' lineHeight='1.3'>
-          <div>{`${e.pluginLabel || ''}${e.plugin ? ` (${e.plugin})` : ''}`}</div>
-          {e.transport && <div>{`${String(e.transport).toUpperCase()}${e.destination ? `: ${e.destination}` : ''}`}</div>}
-          {e.account && <div>{`runs as ${e.account}`}</div>}
-          {e.server && <div>{`server ${e.server}`}</div>}
-          {e.lagCheckpoints > 0 && <div>{`${e.lagCheckpoints} checkpoints behind`}</div>}
-          {e.lastSeen && <div>{`last seen ${e.lastSeen}`}</div>}
-          {e.link && (
-            <a href={e.link} target='_blank' rel='noreferrer'>{`open on ${e.link.replace(/^https?:\/\//, '')}`}</a>
-          )}
-        </Box>
-      )
     case 'delay':
       return e.lagSeconds
     case 'ioThr':
@@ -382,6 +348,32 @@ function externalCell(id, e, ctx) {
     default:
       return '-'
   }
+}
+
+// ExternalServerCell: an external replica's Server cell: "<uri>/<cluster> · <short plugin
+// type>", and its details in an expandable part of its row (plugin, transport and bucket path,
+// account, destination server, checkpoints, last seen, the link to its instance)
+function ExternalServerCell({ e }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Box textAlign='left'>
+      <Box as='button' onClick={() => setOpen(!open)} whiteSpace='nowrap' display='flex' alignItems='center' gap='4px'>
+        <CustomIcon icon={open ? HiChevronDown : HiChevronRight} fontSize='0.9rem' />
+        <ServerName name={`${externalReplicaName(e)}${e.cluster ? ` · ${externalShortType(e)}` : ''}`} />
+      </Box>
+      {open && (
+        <Box fontSize='xs' lineHeight='1.4' mt='1' ml='4'>
+          <div>{`plugin ${e.pluginLabel || ''}${e.plugin ? ` (${e.plugin})` : ''}`}</div>
+          {e.transport && <div>{`transport ${String(e.transport).toUpperCase()}${e.destination ? `, ${e.destination}` : ''}`}</div>}
+          {e.account && <div>{`runs as ${e.account}`}</div>}
+          {e.server && <div>{`server ${e.server}`}</div>}
+          {e.lagCheckpoints > 0 && <div>{`${e.lagCheckpoints} checkpoints behind`}</div>}
+          {e.lastSeen && <div>{`last seen ${e.lastSeen}`}</div>}
+          {e.link && <a href={e.link} target='_blank' rel='noreferrer'>{`open on ${e.link.replace(/^https?:\/\//, '')}`}</a>}
+        </Box>
+      )}
+    </Box>
+  )
 }
 
 export default DBServers
