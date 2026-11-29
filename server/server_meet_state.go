@@ -19,7 +19,7 @@ import (
 
 // meetAuthRequiredKey is the support state of a chat login that GitLab holds on a page only the
 // person (or a GitLab admin) can answer: its OAuth consent page or its sign-in page.
-const meetAuthRequiredKey = "GWARN026"
+const meetAuthRequiredKey = "GWARN028"
 
 // meetAuthMax bounds the accounts tracked (F4): one per GitLab account that logs in to the chat.
 const meetAuthMax = 64
@@ -68,7 +68,7 @@ func (m *meetAuthState) snapshot() map[string]string {
 	return out
 }
 
-// produceMeetAuthStates opens GWARN026 while a chat login waits on a person: one state, one
+// produceMeetAuthStates opens GWARN028 while a chat login waits on a person: one state, one
 // sentence per account (usually one).
 func (repman *ReplicationManager) produceMeetAuthStates() {
 	users := repman.meetAuthRequired.snapshot()

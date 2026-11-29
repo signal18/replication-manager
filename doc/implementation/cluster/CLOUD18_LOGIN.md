@@ -55,7 +55,7 @@ fetched with no host: `unsupported protocol scheme ""`):
 
 Every meet login (`ssoMeetUser`, `instanceMeetUser`, the registration login in `server_git.go`) reports
 its result to `repman.meetAuthRequired` (`server/server_meet_state.go`, bounded to 64 accounts); while
-an account is held, `GWARN026` "support chat: GitLab asks to authorize Meet for <user>; an admin can
+an account is held, `GWARN028` "support chat: GitLab asks to authorize Meet for <user>; an admin can
 mark the Meet application trusted in GitLab" is open on the server state machine. The next login of
 that account that gets its token clears it (a failure for another reason, a timeout, keeps it). The
 page is recognized by its form action first (`action="/oauth/authorize"`, `action="/users/sign_in"`),
