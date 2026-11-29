@@ -9,6 +9,7 @@ import TextForm from '../../components/TextForm'
 import RMSwitch from '../../components/RMSwitch'
 import Dropdown from '../../components/Dropdown'
 import RMIconButton from '../../components/RMIconButton'
+import RMButton from '../../components/RMButton'
 import CommonModal from '../../components/Modals/CommonModal'
 import modalStyles from '../../components/Modals/styles.module.scss'
 import Markdown from 'react-markdown'
@@ -42,6 +43,17 @@ function ReplicationStreamSettings({ selectedCluster, user }) {
     clusterSetting: setting, key, help: h(help, key),
     value: (<Dropdown options={[{ name: 'none', value: NONE }, ...s3Providers.map((p) => ({ name: p.name, value: p.name }))]} selectedValue={value || NONE} isDisabled={readOnly} confirmTitle={`Change ${setting}?`} onChange={(v) => set(setting, v === NONE ? '' : v)} />)
   })
+  // the account a link runs as: recorded when a Cloud18 user starts it, only cleared here
+  const accountRow = (setting, key, value, help) => ({
+    clusterSetting: setting, key, help: h(help, key),
+    value: (<Flex gap='2' align='center'><Text fontSize='sm'>{value || 'none yet: recorded when a Cloud18 user starts the link'}</Text>{value && <RMButton size='xs' isDisabled={readOnly} onClick={() => set(setting, '')}>Clear</RMButton>}</Flex>)
+  })
+  const passwordRow = (setting, key, help) => ({
+    clusterSetting: setting, key, help: h(help, key),
+    value: (<TextForm type='password' value='' isDisabled={readOnly} confirmTitle={`Confirm ${setting}`} onSave={(v) => set(setting, btoa(v), true)} />)
+  })
+  const registered = (conf.cloud18GitUser || '').toLowerCase()
+  const needsPassword = (u) => !!u && u.toLowerCase() !== registered
   const textRow = (setting, key, value, help, regexPattern) => ({
     clusterSetting: setting, key, help: h(help, key),
     value: (<TextForm value={value} regexPattern={regexPattern} isDisabled={readOnly} confirmTitle={`Confirm ${setting} to `} onSave={(v) => set(setting, v)} />)
@@ -49,32 +61,37 @@ function ReplicationStreamSettings({ selectedCluster, user }) {
 
   const sso = `With a provider reached with the Cloud18 SSO, the keys live an hour: replication-manager gets them and renews them in the running plugin, never in a file. The stream is in the Cloud18 account's own folder (the token's sub).`
   const hPubEnabled = `**Publish Running**\n\nStarts and stops the capture of this cluster's binlog into the bucket. Stopped, its position and the bucket are kept: started again it resumes.\n\nConfig: \`replication-plugin-publish-enabled\``
-  const hPubProvider = `**Publish S3 Provider**\n\nThe S3 provider of this cluster (Settings, S3 Providers) the stream is published to. The destination instance is set with the same storage and bucket. **none**: no stream (the off switch). A provider with its own keys gets its bucket made when missing. ${sso}\n\nConfig: \`replication-plugin-publish-s3-provider\``
+  const hPubPath = `The stream's path in the bucket is derived, never typed: \`publishers/<plugin>/<instance uri>/<cluster>\` (this instance's URI, domain.subdomain.zone; this cluster; the plugin repl-mariadb-mariadb-cdc), inside the Cloud18 account's folder with the Cloud18 SSO.`
+  const hPubProvider = `**Publish S3 Provider**\n\nThe S3 provider of this cluster (Settings, S3 Providers) the stream is published to. The destination instance is set with the same storage and bucket. **none**: no stream (the off switch). ${hPubPath} A provider with its own keys gets its bucket made when missing. ${sso}\n\nConfig: \`replication-plugin-publish-s3-provider\``
   const hPubBucket = `**Publish Bucket**\n\nThe bucket; empty: the provider's own bucket.\n\nConfig: \`replication-plugin-publish-s3-bucket\``
-  const hPubPrefix = `**Publish Prefix**\n\nThe stream's prefix in the bucket; empty: \`cdc/<cluster>\`. The destination's feed prefix is this one.\n\nConfig: \`replication-plugin-publish-prefix\``
   const hPubTables = `**Published Tables**\n\nComma separated \`schema.table\` or \`schema.*\` (read from the master's tables). Each table is copied as it is (table mode), first by a SELECT on a consistent snapshot, then its binlog delta; each needs a primary key or a unique key of NOT NULL columns. The denormalize mode does not travel through S3.\n\nConfig: \`replication-plugin-publish-tables\``
-  const hPubUser = `**Publish Cloud18 Account**\n\nWith the Cloud18 SSO: the Cloud18 account whose folder the stream is published into. Empty: the account this replication-manager is registered with. Another account is refused with a state (this instance holds no login for it): never another folder.\n\nConfig: \`replication-plugin-publish-cloud18-user\``
+  const hPubUser = `**Publish Runs As**\n\nWith the Cloud18 SSO: the Cloud18 account the stream runs as, its folder in the bucket. Recorded when a Cloud18 user starts the link (sets its provider or switches it on); a local replication-manager user cannot. Another user does not start it in another folder: clear it first. The account this replication-manager is registered with needs no password; another one's password is asked.\n\nConfig: \`replication-plugin-publish-cloud18-user\``
+  const hPubPassword = `**Publish Cloud18 Password**\n\nThe password of the account the publish runs as, when it is not the one this replication-manager is registered with. Kept encrypted in this cluster's credential store, sent in the request body, never logged.\n\nConfig: \`replication-plugin-publish-cloud18-password\``
   const hFeedEnabled = `**S3 Feed Running**\n\nStarts and stops the apply of the stream into this cluster's master (the replication interface's start and stop of the cdc link set the same switch).\n\nConfig: \`replication-plugin-feed-enabled\``
   const hFeedProvider = `**Feed S3 Provider**\n\nThe S3 provider of this cluster the stream is read from: the same storage as the source's. **none**: no S3 feed (the off switch). ${sso}\n\nConfig: \`replication-plugin-feed-s3-provider\``
   const hFeedBucket = `**Feed Bucket**\n\nThe bucket; empty: the provider's own bucket.\n\nConfig: \`replication-plugin-feed-s3-bucket\``
-  const hFeedPrefix = `**Feed Prefix**\n\nThe stream's prefix: the source's publish prefix (default \`cdc/<source cluster>\`).\n\nConfig: \`replication-plugin-feed-prefix\``
-  const hFeedUser = `**Feed Cloud18 Account**\n\nWith the Cloud18 SSO: the Cloud18 account the stream was published with. replication-manager signs in with it and its password to read that account's folder.\n\nConfig: \`replication-plugin-feed-cloud18-user\``
+  const hFeedUri = `**Source Instance URI**\n\nThe source replication-manager's URI (domain.subdomain.zone): the first part of the stream's path, \`publishers/<plugin>/<uri>/<cluster>\`.\n\nConfig: \`replication-plugin-feed-s3-source-uri\``
+  const hFeedCluster = `**Source Cluster**\n\nThe source cluster's name on that instance, in the stream's path.\n\nConfig: \`replication-plugin-feed-s3-source-cluster\``
+  const hFeedPlugin = `**Stream Plugin**\n\nThe replication plugin of the stream, in its path; it applies the stream here.\n\nConfig: \`replication-plugin-feed-s3-plugin\``
+  const hFeedUser = `**Feed Runs As**\n\nWith the Cloud18 SSO: the Cloud18 account the feed runs as, recorded when a Cloud18 user starts it: the source's account, to read the same folder. The account this replication-manager is registered with needs no password; another one's password is asked. Clear it to let another account start the feed.\n\nConfig: \`replication-plugin-feed-cloud18-user\``
   const hFeedPassword = `**Feed Cloud18 Password**\n\nThe password of the feed's Cloud18 account, kept encrypted in this cluster's credential store, sent in the request body, never logged.\n\nConfig: \`replication-plugin-feed-cloud18-password\``
 
   const dataObject = [
     { clusterSetting: 'replication-plugin-publish-enabled', key: 'Publish Running', help: h(hPubEnabled, 'Publish Running'), value: (<RMSwitch isChecked={conf.replicationPluginPublishEnabled} isDisabled={readOnly} confirmTitle={'Confirm switch settings for replication-plugin-publish-enabled?'} onChange={() => dispatch(switchSetting({ clusterName: name, setting: 'replication-plugin-publish-enabled' }))} />) },
     providerRow('replication-plugin-publish-s3-provider', 'Publish S3 Provider', conf.replicationPluginPublishS3Provider, hPubProvider),
     textRow('replication-plugin-publish-s3-bucket', 'Publish Bucket', conf.replicationPluginPublishS3Bucket, hPubBucket),
-    textRow('replication-plugin-publish-prefix', 'Publish Prefix', conf.replicationPluginPublishPrefix, hPubPrefix, '^[A-Za-z0-9._/-]*$'),
     textRow('replication-plugin-publish-tables', 'Published Tables', conf.replicationPluginPublishTables, hPubTables, '^([^.,\\s]+\\.[^.,\\s]+)(\\s*,\\s*[^.,\\s]+\\.[^.,\\s]+)*$'),
-    textRow('replication-plugin-publish-cloud18-user', 'Publish Cloud18 Account', conf.replicationPluginPublishCloud18User, hPubUser),
+    accountRow('replication-plugin-publish-cloud18-user', 'Publish Runs As', conf.replicationPluginPublishCloud18User, hPubUser),
+    needsPassword(conf.replicationPluginPublishCloud18User) && passwordRow('replication-plugin-publish-cloud18-password', 'Publish Cloud18 Password', hPubPassword),
     { clusterSetting: 'replication-plugin-feed-enabled', key: 'S3 Feed Running', help: h(hFeedEnabled, 'S3 Feed Running'), value: (<RMSwitch isChecked={conf.replicationPluginFeedEnabled} isDisabled={readOnly} confirmTitle={'Confirm switch settings for replication-plugin-feed-enabled?'} onChange={() => dispatch(switchSetting({ clusterName: name, setting: 'replication-plugin-feed-enabled' }))} />) },
     providerRow('replication-plugin-feed-s3-provider', 'Feed S3 Provider', conf.replicationPluginFeedS3Provider, hFeedProvider),
     textRow('replication-plugin-feed-s3-bucket', 'Feed Bucket', conf.replicationPluginFeedS3Bucket, hFeedBucket),
-    textRow('replication-plugin-feed-prefix', 'Feed Prefix', conf.replicationPluginFeedPrefix, hFeedPrefix, '^[A-Za-z0-9._/-]*$'),
-    textRow('replication-plugin-feed-cloud18-user', 'Feed Cloud18 Account', conf.replicationPluginFeedCloud18User, hFeedUser),
-    { clusterSetting: 'replication-plugin-feed-cloud18-password', key: 'Feed Cloud18 Password', help: h(hFeedPassword, 'Feed Cloud18 Password'), value: (<TextForm type='password' value='' isDisabled={readOnly} confirmTitle={'Confirm replication-plugin-feed-cloud18-password'} onSave={(v) => set('replication-plugin-feed-cloud18-password', btoa(v), true)} />) }
-  ]
+    textRow('replication-plugin-feed-s3-source-uri', 'Source Instance URI', conf.replicationPluginFeedS3SourceUri, hFeedUri, '^[A-Za-z0-9._-]*$'),
+    textRow('replication-plugin-feed-s3-source-cluster', 'Source Cluster', conf.replicationPluginFeedS3SourceCluster, hFeedCluster, '^[A-Za-z0-9._-]*$'),
+    textRow('replication-plugin-feed-s3-plugin', 'Stream Plugin', conf.replicationPluginFeedS3Plugin || 'repl-mariadb-mariadb-cdc', hFeedPlugin, '^[A-Za-z0-9._-]*$'),
+    accountRow('replication-plugin-feed-cloud18-user', 'Feed Runs As', conf.replicationPluginFeedCloud18User, hFeedUser),
+    needsPassword(conf.replicationPluginFeedCloud18User) && passwordRow('replication-plugin-feed-cloud18-password', 'Feed Cloud18 Password', hFeedPassword)
+  ].filter(Boolean)
 
   return (
     <>

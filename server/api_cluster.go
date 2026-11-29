@@ -3538,6 +3538,10 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 		valid, _ := repman.IsValidClusterACL(r, mycluster)
 		if valid {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "API receive switch setting %s", setting)
+			if err := repman.recordReplStreamAccount(mycluster, setting, value, true, repman.requestCloud18Account(r)); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			if value == "" {
 				err := repman.switchClusterSettings(mycluster, setting)
 				if err != nil {
@@ -4120,6 +4124,10 @@ func (repman *ReplicationManager) handlerMuxSetSettings(w http.ResponseWriter, r
 				fmt.Sprintf("%s on cluster %s: %q -> %q", setting, mycluster.Name, old, strings.TrimSpace(value)))
 		}
 		if valid {
+			if err := repman.recordReplStreamAccount(mycluster, setting, value, false, repman.requestCloud18Account(r)); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			err := repman.setClusterSetting(mycluster, setting, value)
 			if err != nil {
 				http.Error(w, "Failed to set cluster setting: "+err.Error(), setSettingErrorCode(err))
@@ -4413,7 +4421,7 @@ var base64LogValueSettings = map[string]struct{}{
 
 func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
 	switch name {
-	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password":
+	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
 		return "API receive set setting %s to ****", []interface{}{name}
 	default:
 		logValue := value
@@ -5345,20 +5353,39 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ReplicationPluginPublishS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
 	case "replication-plugin-feed-s3-bucket":
 		mycluster.Conf.ReplicationPluginFeedS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
-	case "replication-plugin-publish-prefix", "replication-plugin-feed-prefix":
-		v := strings.Trim(strings.TrimSpace(value), "/")
-		if err := cluster.CheckReplicationStreamPrefix(v); err != nil {
+	case "replication-plugin-feed-s3-source-uri", "replication-plugin-feed-s3-source-cluster", "replication-plugin-feed-s3-plugin":
+		v := strings.TrimSpace(value)
+		if err := cluster.CheckReplicationStreamName(v); err != nil {
 			return fmt.Errorf("invalid value for %s: %w", name, err)
 		}
-		if name == "replication-plugin-publish-prefix" {
-			mycluster.Conf.ReplicationPluginPublishPrefix = v
-		} else {
-			mycluster.Conf.ReplicationPluginFeedPrefix = v
+		switch name {
+		case "replication-plugin-feed-s3-source-uri":
+			mycluster.Conf.ReplicationPluginFeedS3SourceUri = v
+		case "replication-plugin-feed-s3-source-cluster":
+			mycluster.Conf.ReplicationPluginFeedS3SourceCluster = v
+		default:
+			mycluster.Conf.ReplicationPluginFeedS3Plugin = v
 		}
-	case "replication-plugin-publish-cloud18-user":
-		mycluster.Conf.ReplicationPluginPublishCloud18User = strings.TrimSpace(value)
-	case "replication-plugin-feed-cloud18-user":
-		mycluster.Conf.ReplicationPluginFeedCloud18User = strings.TrimSpace(value)
+	case "replication-plugin-publish-cloud18-user", "replication-plugin-feed-cloud18-user":
+		// recorded when a Cloud18 user starts the link (recordReplStreamAccount), never chosen:
+		// only cleared, to let another account start it (its folder changes)
+		if strings.TrimSpace(value) != "" {
+			return fmt.Errorf("%s is the account the link runs as, recorded when a Cloud18 user starts it: it can only be cleared", name)
+		}
+		if name == "replication-plugin-publish-cloud18-user" {
+			mycluster.Conf.ReplicationPluginPublishCloud18User = ""
+		} else {
+			mycluster.Conf.ReplicationPluginFeedCloud18User = ""
+		}
+	case "replication-plugin-publish-cloud18-password":
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetCredential(name, string(val)); err != nil {
+			return err
+		}
+		mycluster.Conf.ReplicationPluginPublishCloud18Password = string(val)
 	case "replication-plugin-feed-cloud18-password":
 		// base64 in the URL as every secret setting; kept encrypted in the credential store (F9), never logged (F10)
 		val, err := base64.StdEncoding.DecodeString(value)

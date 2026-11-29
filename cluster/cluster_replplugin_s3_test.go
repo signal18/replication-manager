@@ -40,10 +40,19 @@ func TestReplStreamIndexes(t *testing.T) {
 }
 
 func TestReplStreamSettingChecks(t *testing.T) {
-	for p, ok := range map[string]bool{"": true, "cdc/dev-a": true, "a/b.c_d": true, "../x": false, "a//b": false, "a b": false, "/a": false} {
-		if (CheckReplicationStreamPrefix(p) == nil) != ok {
-			t.Errorf("prefix %q", p)
+	for p, ok := range map[string]bool{"": true, "dev-a": true, "a.b_c": true, "..": false, "a/b": false, "a b": false} {
+		if (CheckReplicationStreamName(p) == nil) != ok {
+			t.Errorf("name %q", p)
 		}
+	}
+	if got, err := ReplicationStreamPath("d.s.z", "dev3-tpcc", "repl-mariadb-mariadb-cdc"); err != nil || got != "publishers/repl-mariadb-mariadb-cdc/d.s.z/dev3-tpcc" {
+		t.Errorf("path %q %v", got, err)
+	}
+	if _, err := ReplicationStreamPath("", "c", "p"); err == nil {
+		t.Error("a path without the source URI")
+	}
+	if _, err := ReplicationStreamPath("d.s.z", "../x", "p"); err == nil {
+		t.Error("a path out of its folder")
 	}
 	for v, ok := range map[string]bool{"tpcc.*": true, "a.b, c.d": true, "": true, "a": false, "*.t": false, "a.b.c": false} {
 		if (CheckReplicationTablePatterns(v) == nil) != ok {

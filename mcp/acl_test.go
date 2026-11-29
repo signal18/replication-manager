@@ -36,6 +36,10 @@ func (f *fakeRepman) GetStatus() string                                        {
 func (f *fakeRepman) GetConf() *config.Config                                  { return &config.Config{} }
 func (f *fakeRepman) SetClusterSetting(*cluster.Cluster, string, string) error { return nil }
 func (f *fakeRepman) SwitchClusterSetting(*cluster.Cluster, string) error      { return nil }
+func (f *fakeRepman) SetClusterSettingAs(*Principal, *cluster.Cluster, string, string) error {
+	return nil
+}
+func (f *fakeRepman) SwitchClusterSettingAs(*Principal, *cluster.Cluster, string) error { return nil }
 func (f *fakeRepman) LogSecurityEvent(event, user, remote, msg string) {
 	f.events = append(f.events, event)
 }

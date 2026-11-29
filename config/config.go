@@ -584,11 +584,13 @@ type Config struct {
 	ReplicationPluginPublishTables           string `mapstructure:"replication-plugin-publish-tables" toml:"replication-plugin-publish-tables" json:"replicationPluginPublishTables"`
 	ReplicationPluginPublishS3Provider       string `mapstructure:"replication-plugin-publish-s3-provider" toml:"replication-plugin-publish-s3-provider" json:"replicationPluginPublishS3Provider"`
 	ReplicationPluginPublishS3Bucket         string `mapstructure:"replication-plugin-publish-s3-bucket" toml:"replication-plugin-publish-s3-bucket" json:"replicationPluginPublishS3Bucket"`
-	ReplicationPluginPublishPrefix           string `mapstructure:"replication-plugin-publish-prefix" toml:"replication-plugin-publish-prefix" json:"replicationPluginPublishPrefix"`
 	ReplicationPluginPublishCloud18User      string `mapstructure:"replication-plugin-publish-cloud18-user" toml:"replication-plugin-publish-cloud18-user" json:"replicationPluginPublishCloud18User"`
+	ReplicationPluginPublishCloud18Password  string `secret:"true" mapstructure:"replication-plugin-publish-cloud18-password" toml:"replication-plugin-publish-cloud18-password" json:"-"`
 	ReplicationPluginFeedS3Provider          string `mapstructure:"replication-plugin-feed-s3-provider" toml:"replication-plugin-feed-s3-provider" json:"replicationPluginFeedS3Provider"`
 	ReplicationPluginFeedS3Bucket            string `mapstructure:"replication-plugin-feed-s3-bucket" toml:"replication-plugin-feed-s3-bucket" json:"replicationPluginFeedS3Bucket"`
-	ReplicationPluginFeedPrefix              string `mapstructure:"replication-plugin-feed-prefix" toml:"replication-plugin-feed-prefix" json:"replicationPluginFeedPrefix"`
+	ReplicationPluginFeedS3SourceUri         string `mapstructure:"replication-plugin-feed-s3-source-uri" toml:"replication-plugin-feed-s3-source-uri" json:"replicationPluginFeedS3SourceUri"`
+	ReplicationPluginFeedS3SourceCluster     string `mapstructure:"replication-plugin-feed-s3-source-cluster" toml:"replication-plugin-feed-s3-source-cluster" json:"replicationPluginFeedS3SourceCluster"`
+	ReplicationPluginFeedS3Plugin            string `mapstructure:"replication-plugin-feed-s3-plugin" toml:"replication-plugin-feed-s3-plugin" json:"replicationPluginFeedS3Plugin"`
 	ReplicationPluginFeedCloud18User         string `mapstructure:"replication-plugin-feed-cloud18-user" toml:"replication-plugin-feed-cloud18-user" json:"replicationPluginFeedCloud18User"`
 	ReplicationPluginFeedCloud18Password     string `secret:"true" mapstructure:"replication-plugin-feed-cloud18-password" toml:"replication-plugin-feed-cloud18-password" json:"-"`
 	StagingProxyHosts                        string `mapstructure:"staging-proxy-hosts" toml:"staging-proxy-hosts" json:"stagingProxyHosts"`

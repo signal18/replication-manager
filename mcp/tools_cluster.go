@@ -762,7 +762,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 			if key == "" {
 				return mcp.NewToolResultError("setting_name is required"), nil
 			}
-			err := s.repman.SetClusterSetting(cl, key, val)
+			err := s.repman.SetClusterSettingAs(principalFrom(ctx), cl, key, val)
 			if err != nil {
 				return mcp.NewToolResultErrorf("failed to set setting: %v", err), nil
 			}
@@ -792,7 +792,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 			if key == "" {
 				return mcp.NewToolResultError("setting_name is required"), nil
 			}
-			err := s.repman.SwitchClusterSetting(cl, key)
+			err := s.repman.SwitchClusterSettingAs(principalFrom(ctx), cl, key)
 			if err != nil {
 				return mcp.NewToolResultErrorf("failed to switch setting: %v", err), nil
 			}

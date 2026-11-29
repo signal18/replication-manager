@@ -45,14 +45,35 @@ const (
 // replStreamKeysRenew: the keys pushed again to a running plugin this often (they live an hour)
 var replStreamKeysRenew = 20 * time.Minute
 
-var replStreamPrefixRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+var replStreamNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// CheckReplicationStreamPrefix refuses a prefix that is not a path of plain names.
-func CheckReplicationStreamPrefix(p string) error {
-	if p == "" || replStreamPrefixRe.MatchString(p) && !strings.Contains(p, "..") {
+// ReplicationStreamRoot is the top segment of every stream's path in a bucket:
+// publishers/<replication plugin>/<source instance uri>/<source cluster>
+const ReplicationStreamRoot = "publishers"
+
+// CheckReplicationStreamName refuses a part of the stream's path that is not a plain name.
+func CheckReplicationStreamName(v string) error {
+	if v == "" || replStreamNameRe.MatchString(v) && v != "." && v != ".." {
 		return nil
 	}
-	return fmt.Errorf("%q: names of letters, digits, '.', '_' and '-' separated by '/'", p)
+	return fmt.Errorf("%q: letters, digits, '.', '_' and '-'", v)
+}
+
+// ReplicationStreamPath is the stream's path in the bucket (Stéphane's layout, #2473):
+// publishers/<replication plugin>/<source instance uri>/<source cluster>, every part a plain
+// name; under the Cloud18 account's folder with the Cloud18 SSO.
+func ReplicationStreamPath(uri, cluster, plugin string) (string, error) {
+	parts := []string{plugin, uri, cluster}
+	names := []string{"the replication plugin", "the source instance URI", "the source cluster"}
+	for i, p := range parts {
+		if p == "" {
+			return "", fmt.Errorf("the stream's path needs %s", names[i])
+		}
+		if err := CheckReplicationStreamName(p); err != nil {
+			return "", fmt.Errorf("%s %w", names[i], err)
+		}
+	}
+	return ReplicationStreamRoot + "/" + strings.Join(parts, "/"), nil
 }
 
 // CheckReplicationTablePatterns refuses a list that is not schema.table or schema.*, comma separated.
@@ -100,25 +121,30 @@ func (cluster *Cluster) replPublishPath() string {
 	return filepath.Join(cluster.replPluginDir(), publishTOMLName)
 }
 
-// replStreamIdentity is the Cloud18 identity of a stream's SSO keys: the source's account (its
-// registered one, or another it holds a login for: none today, refused), the destination's
-// link account.
+// replStreamIdentity is the Cloud18 identity of a stream's SSO keys, nil for the account this
+// instance is registered with (its own login, cluster_s3_sso.go). The account is the one the
+// link runs as, recorded when a Cloud18 user started it (replication-plugin-publish-cloud18-user
+// on the source, replication-plugin-feed-cloud18-user on the destination: the source's account,
+// the same folder): the registered account needs no password; another one signs in with the
+// password of the link, kept in the credential store. None recorded: refused, never another folder.
 func (cluster *Cluster) replStreamIdentity(publish bool) (func() (string, string, error), error) {
+	user, passKey, userKey := cluster.Conf.ReplicationPluginFeedCloud18User, "replication-plugin-feed-cloud18-password", "replication-plugin-feed-cloud18-user"
 	if publish {
-		want := strings.TrimSpace(cluster.Conf.ReplicationPluginPublishCloud18User)
-		reg := cluster.Conf.Cloud18RegisteredUser()
+		user, passKey, userKey = cluster.Conf.ReplicationPluginPublishCloud18User, "replication-plugin-publish-cloud18-password", "replication-plugin-publish-cloud18-user"
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return nil, fmt.Errorf("no Cloud18 account recorded for the link (%s): a Cloud18 user starts it (sets its provider or switches it on), the link then runs as that account", userKey)
+	}
+	if strings.EqualFold(user, cluster.Conf.Cloud18RegisteredUser()) {
 		if err := cluster.Cloud18SSOReady(); err != nil {
 			return nil, err
 		}
-		if want != "" && !strings.EqualFold(want, reg) {
-			return nil, fmt.Errorf("replication-plugin-publish-cloud18-user %s is not the account this replication-manager is registered with, and it holds no login for it: the stream is not published into another folder", want)
-		}
-		return nil, nil // the registered account: cluster_s3_sso.go's own path
+		return nil, nil
 	}
-	user := strings.TrimSpace(cluster.Conf.ReplicationPluginFeedCloud18User)
-	pass := cluster.Conf.GetDecryptedValue("replication-plugin-feed-cloud18-password")
-	if user == "" || pass == "" {
-		return nil, errors.New("the provider is reached with the Cloud18 SSO: set replication-plugin-feed-cloud18-user and replication-plugin-feed-cloud18-password, the account the stream was published with")
+	pass := cluster.Conf.GetDecryptedValue(passKey)
+	if pass == "" {
+		return nil, fmt.Errorf("the link runs as the Cloud18 account %s, not the one this replication-manager is registered with: set %s, that account's password", user, passKey)
 	}
 	return func() (string, string, error) { return cluster.Conf.Cloud18AccountToken(user, pass) }, nil
 }
@@ -128,16 +154,25 @@ type replStreamKeys func() (wire.S3Credentials, error)
 
 // replStream resolves the bucket, prefix and keys of the publish (publish) or the S3 feed.
 func (cluster *Cluster) replStream(publish bool) (wire.S3Stream, replStreamKeys, error) {
-	providerName, bucket, prefix := cluster.Conf.ReplicationPluginFeedS3Provider, cluster.Conf.ReplicationPluginFeedS3Bucket, cluster.Conf.ReplicationPluginFeedPrefix
+	providerName, bucket := cluster.Conf.ReplicationPluginFeedS3Provider, cluster.Conf.ReplicationPluginFeedS3Bucket
+	var prefix string
+	var err error
 	if publish {
-		providerName, bucket, prefix = cluster.Conf.ReplicationPluginPublishS3Provider, cluster.Conf.ReplicationPluginPublishS3Bucket, cluster.Conf.ReplicationPluginPublishPrefix
-		if prefix == "" {
-			prefix = "cdc/" + cluster.Name
+		providerName, bucket = cluster.Conf.ReplicationPluginPublishS3Provider, cluster.Conf.ReplicationPluginPublishS3Bucket
+		uri := cluster.Conf.Cloud18InstanceURI()
+		if uri == "" {
+			return wire.S3Stream{}, nil, errors.New("this replication-manager has no instance URI (cloud18-domain, cloud18-sub-domain, cloud18-sub-domain-zone): the stream's path starts with it")
 		}
+		prefix, err = ReplicationStreamPath(uri, cluster.Name, CanonicalReplicationPluginName(replStreamPlugin))
+	} else {
+		plugin := cluster.Conf.ReplicationPluginFeedS3Plugin
+		if plugin == "" {
+			plugin = CanonicalReplicationPluginName(replStreamPlugin)
+		}
+		prefix, err = ReplicationStreamPath(cluster.Conf.ReplicationPluginFeedS3SourceUri, cluster.Conf.ReplicationPluginFeedS3SourceCluster, plugin)
 	}
-	prefix = strings.Trim(prefix, "/")
-	if prefix == "" {
-		return wire.S3Stream{}, nil, errors.New("replication-plugin-feed-prefix is empty: set the stream's prefix, the source's replication-plugin-publish-prefix (default cdc/<source cluster>)")
+	if err != nil {
+		return wire.S3Stream{}, nil, err
 	}
 	p, ok := cluster.s3ProviderNamed(strings.TrimSpace(providerName))
 	if !ok {
@@ -415,4 +450,9 @@ func renewReplStreamKeys(stdin io.Writer, lock func() func(), keys replStreamKey
 			}
 		}
 	}
+}
+
+// S3ProviderNamed is the cluster's S3 provider of that name.
+func (cluster *Cluster) S3ProviderNamed(name string) (config.S3Provider, bool) {
+	return cluster.s3ProviderNamed(strings.TrimSpace(name))
 }

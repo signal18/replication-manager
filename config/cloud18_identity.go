@@ -798,6 +798,14 @@ func (conf *Config) Cloud18AccountToken(user, password string) (string, string, 
 	return a.AccessToken, sub, nil
 }
 
+// Cloud18InstanceURI is this instance's URI, domain.subdomain.zone, "" when not fully set.
+func (conf *Config) Cloud18InstanceURI() string {
+	if conf.Cloud18Domain == "" || conf.Cloud18SubDomain == "" || conf.Cloud18SubDomainZone == "" {
+		return ""
+	}
+	return conf.Cloud18Domain + "." + conf.Cloud18SubDomain + "." + conf.Cloud18SubDomainZone
+}
+
 // Cloud18RegisteredUser is the account this instance is registered to Cloud18 with, "" when none.
 func (conf *Config) Cloud18RegisteredUser() string {
 	if !conf.Cloud18 {
