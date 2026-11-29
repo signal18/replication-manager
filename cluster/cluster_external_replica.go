@@ -33,9 +33,16 @@ import (
 
 // ExternalReplica is one such replica, read from the other cluster's monitored master.
 type ExternalReplica struct {
-	Name         string `json:"name"`              // the link: its channel or feed name
-	Cluster      string `json:"cluster,omitempty"` // the other cluster ("" for the S3 publish: on another replication-manager)
-	Server       string `json:"server"`            // the replica's URL, or the bucket path of the S3 publish
+	Name   string `json:"name"`   // the link: its channel or feed name
+	Server string `json:"server"` // the replica server's name as repman names servers (host:port); "" for an S3 publish no one subscribed to yet
+	// ServerID: the server's id in its cluster, for a server of this instance: the GUI's actions
+	// on it use its cluster's own routes and rights (stop-slave, start-slave)
+	ServerID string `json:"serverId,omitempty"`
+	Flavor   string `json:"flavor,omitempty"`  // its engine (utils/version flavor), for its icon
+	Cluster  string `json:"cluster,omitempty"` // its cluster
+	URI      string `json:"uri,omitempty"`     // its replication-manager's URI, for a cluster of another instance
+	// Destination: where an S3 publish no one subscribed to yet writes (s3://bucket/prefix)
+	Destination  string `json:"destination,omitempty"`
 	Plugin       string `json:"plugin"`
 	PluginType   string `json:"pluginType"`
 	PluginLabel  string `json:"pluginLabel"`
@@ -98,6 +105,10 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 				continue
 			}
 			e := externalReplicaOf(c.Name, cm.URL, rep)
+			e.ServerID = cm.Id
+			if cm.DBVersion != nil {
+				e.Flavor = cm.DBVersion.Flavor
+			}
 			e.State = cluster.externalReplicaState(rep.Row())
 			out = append(out, e)
 		}
@@ -115,7 +126,7 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 			}
 			continue
 		}
-		e := ExternalReplica{Name: s.Name, Server: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
+		e := ExternalReplica{Name: s.Name, Destination: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
 			PluginLabel: s.PluginLabel, PluginIcon: s.PluginIcon, Transport: wire.TransportS3, State: s.State, CopyRunning: s.Running, ApplyRunning: s.Running,
 			LagSeconds: s.LagSeconds, GTID: s.GTIDRead, LastError: s.LastError}
 		// the publish's own row: its threads are the plugin's process
@@ -317,8 +328,7 @@ func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
 // cluster "<cluster> on <uri>", a link to its replication-manager, when it was last seen; stale
 // when the object is older than replStreamSubscriberStaleIntervals checkpoint intervals.
 func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq int64, now time.Time) ExternalReplica {
-	label := remoteLabel(sub.Cluster, sub.URI)
-	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Cluster: label, Server: label, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: stateSlave}
+	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: stateSlave}
 	var r replicationJSON
 	if len(sub.Replication) > 0 && json.Unmarshal(sub.Replication, &r) == nil {
 		row := r.SlaveStatus
@@ -376,7 +386,11 @@ func (cluster *Cluster) publishReplSubscriber() {
 		return
 	}
 	row, _ := json.Marshal(m.Replications.Named(cdcLinkPrefix + strings.TrimSuffix(feedTOMLName, ".toml")))
-	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
+	flavor := ""
+	if m.DBVersion != nil {
+		flavor = m.DBVersion.Flavor
+	}
+	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
 	for _, s := range cluster.ReplicationStreams() {
 		if s.Side == "feed" {
 			sub.AppliedSeq = s.AppliedSeq

@@ -153,6 +153,8 @@ const S3SubscribersDir = "subscribers"
 type S3Subscriber struct {
 	URI          string          `json:"uri"`
 	Cluster      string          `json:"cluster"`
+	Server       string          `json:"server,omitempty"` // the destination master, as its replication-manager names it (host:port)
+	Flavor       string          `json:"flavor,omitempty"` // its engine (utils/version flavor), for its icon
 	APIPublicURL string          `json:"apiPublicUrl,omitempty"`
 	Account      string          `json:"account,omitempty"`
 	AppliedSeq   int64           `json:"appliedSeq"`

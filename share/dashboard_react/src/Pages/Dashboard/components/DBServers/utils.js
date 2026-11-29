@@ -91,3 +91,7 @@ export const getServerDisplayName = (rowData) =>
   rowData?.monitorPort && rowData.monitorPort !== rowData.port
     ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`
     : `${rowData?.host}:${rowData?.port}`
+
+// externalClusterLabel: the cluster of an external replica, "<cluster> on <uri>" for another
+// replication-manager's
+export const externalClusterLabel = (e) => (e?.uri ? `${e.cluster} on ${e.uri}` : e?.cluster || '')

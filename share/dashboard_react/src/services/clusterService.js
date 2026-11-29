@@ -1,6 +1,7 @@
 import { getApi } from './apiHelper'
 
 export const clusterService = {
+  getReplicationPluginStream,
   // Cluster data APIs
   getClusterData,
   getClusterAlerts,
@@ -1209,6 +1210,11 @@ function resticWipeRepo(clusterName, payload, baseURL) {
 }
 
 // the indexes of an analytic child's denormalize mode (CDC_CORE.md "Denormalize")
+// the S3 CDC stream ends of a cluster, read only (#2473)
+function getReplicationPluginStream(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/replication-plugin-stream`)
+}
+
 function getReplicationPluginIndexList(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/replication-plugin-index-list`)
 }

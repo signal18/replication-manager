@@ -98,9 +98,9 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginPublishS3Provider: "cloud18", ReplicationPluginCheckpointInterval: 10}}
 	now := time.Now()
 	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
-	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
+	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(fresh, 544, now)
-	if e.Cluster != "dev4-tpcc on a.dev4.z" || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
+	if e.Server != "db1.dev4-tpcc:3306" || e.Flavor != "MariaDB" || e.Cluster != "dev4-tpcc" || e.URI != "a.dev4.z" || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
 		t.Errorf("fresh subscriber %+v", e)
 	}
 	caught := fresh

@@ -6,7 +6,10 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
+import { channelsOf, externalClusterLabel, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
+import ExternalReplicaMenu from './ExternalReplicaMenu'
+import CustomIcon from '../../../../components/Icons/CustomIcon'
+import { HiLink } from 'react-icons/hi'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -14,7 +17,7 @@ import ServerStatus from '../../../../components/ServerStatus'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
-import { Tooltip } from '@chakra-ui/react'
+import { Box, Tooltip } from '@chakra-ui/react'
 import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
@@ -103,6 +106,12 @@ function DBServers({ selectedCluster, user }) {
         }
       ),
 
+      // the cluster of a replica in another cluster (an external replica); this cluster's own servers: a dash
+      columnHelper.accessor(() => '-', {
+        cell: (info) => info.getValue(),
+        header: 'Cluster',
+        id: 'externalCluster'
+      }),
       columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
         cell: (info) => info.getValue(),
         header: 'Status',
@@ -272,14 +281,15 @@ function DBServers({ selectedCluster, user }) {
     () => [...(clusterServers || []), ...externalReplicas.map((e, i) => ({ ...e, isExternal: true, id: `external-${i}` }))],
     [clusterServers, externalReplicas]
   )
+  const externalCtx = { clusterName: selectedCluster?.name, publishEnabled: !!selectedCluster?.config?.replicationPluginPublishEnabled, user }
   const tableColumns = useMemo(
     () =>
       columns.map((c) => ({
         ...c,
         accessorFn: c.accessorFn ? (row, i) => (row.isExternal ? null : c.accessorFn(row, i)) : c.accessorFn,
-        cell: (info) => (info.row.original.isExternal ? externalCell(c.id, info.row.original) : c.cell ? c.cell(info) : info.getValue())
+        cell: (info) => (info.row.original.isExternal ? externalCell(c.id, info.row.original, externalCtx) : c.cell ? c.cell(info) : info.getValue())
       })),
-    [columns]
+    [columns, selectedCluster?.name, selectedCluster?.config?.replicationPluginPublishEnabled, user]
   )
 
   return clusterServers?.length > 0 ? (
@@ -302,6 +312,7 @@ function DBServers({ selectedCluster, user }) {
           hasMysqlGtid={hasMysqlGtid}
           showTerminal={selectedCluster?.config?.terminalSessionEnabled}
           externalReplicas={selectedCluster?.externalReplicas || []}
+          publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled}
         />
       )}
 
@@ -321,10 +332,21 @@ function DBServers({ selectedCluster, user }) {
 
 // externalCell is a column's value for an external replica: a replica of the master in another
 // cluster (or the S3 publish), shown with what a replica shows, a dash elsewhere
-function externalCell(id, e) {
+function externalCell(id, e, ctx) {
   switch (id) {
+    case 'options':
+      return <ExternalReplicaMenu e={e} clusterName={ctx.clusterName} publishEnabled={ctx.publishEnabled} user={ctx.user} from='tableView' />
+    case 'dbFlavor':
+      return (
+        <Box position='relative' display='inline-block'>
+          <DBFlavourIcon dbFlavor={e.flavor} />
+          <Box position='absolute' bottom='-2px' right='-4px'><CustomIcon icon={HiLink} fontSize='0.7rem' /></Box>
+        </Box>
+      )
     case 'serverName':
-      return <ServerName name={e.cluster ? `${e.server} (${e.cluster})` : e.server} />
+      return <ServerName name={e.server || e.destination || '-'} />
+    case 'externalCluster':
+      return externalClusterLabel(e) || '-'
     case 'status':
       return <ServerStatus state={e.state} />
     case 'replicationType':
