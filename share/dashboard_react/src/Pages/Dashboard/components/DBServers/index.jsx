@@ -85,9 +85,8 @@ function DBServers({ selectedCluster, user }) {
         {
           cell: (info) => info.getValue(),
           header: 'Db',
-          // the engine logo, and the signal beside it for a replication link from another cluster
-          maxWidth: 64,
-          width: 64,
+          maxWidth: 40,
+        width: 40,
           id: 'dbFlavor'
         }
       ),
