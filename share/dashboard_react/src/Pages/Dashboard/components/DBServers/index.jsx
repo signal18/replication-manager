@@ -126,16 +126,6 @@ function DBServers({ selectedCluster, user }) {
         maxWidth: '80px',
         id: 'status'
       }),
-      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
-        cell: (info) => info.getValue(),
-        header: () => {
-          return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
-        },
-        width: '80px',
-        minWidth: '80px',
-        maxWidth: '80px',
-        id: 'usingGtid'
-      }),
       columnHelper.accessor(
         (row) => <CopyToClipboard text={getServerGtid(row, hasMariadbGtid, hasMysqlGtid)} textType='GTID' />,
         {
@@ -155,6 +145,14 @@ function DBServers({ selectedCluster, user }) {
         minWidth: '56px',
         maxWidth: '56px',
         id: 'delay'
+      }),
+      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
+        cell: (info) => info.getValue(),
+        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
+        width: '40px',
+        minWidth: '40px',
+        maxWidth: '40px',
+        id: 'usingGtid'
       }),
       columnHelper.accessor((row) => getFailCount(row), {
         cell: (info) => info.getValue(),
