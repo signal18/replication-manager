@@ -1,4 +1,4 @@
-import { Box, Flex, HStack, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
+import { Box, Flex, HStack, Image, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
 import { useSelector } from 'react-redux'
 import ServerMenu from '../ServerMenu'
 import { HiCheck, HiTable, HiX, HiLink } from 'react-icons/hi'
@@ -12,6 +12,7 @@ import {
   feedsOf,
   replicationType,
   externalClusterLabel,
+  repmanBadgeSrc,
   getCurrentGtid,
   getCurrentGtidHeader,
   getDelay,
@@ -30,6 +31,7 @@ import AccordionComponent from '../../../../../components/AccordionComponent'
 import NotFound from '../../../../../components/NotFound'
 import ServerStatus from '../../../../../components/ServerStatus'
 import ExternalReplicaMenu from '../ExternalReplicaMenu'
+import { useTheme } from '../../../../../ThemeProvider'
 import RMIconButton from '../../../../../components/RMIconButton'
 import styles from './styles.module.scss'
 import parentStyles from '../../../styles.module.scss'
@@ -55,6 +57,7 @@ function DBServerGrid({
   defaultOpenAll = false
 }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
+  const { theme } = useTheme()
 
   const { isOpen: isServiceInfoOpen, onToggle: onServiceInfoToggle } = useDisclosure({ defaultIsOpen: false })
   const { isOpen: isReplicationVarOpen, onToggle: onReplicationVarToggle } = useDisclosure({ defaultIsOpen: defaultOpenAll })
@@ -295,8 +298,8 @@ function DBServerGrid({
                         onToggle={onReplicationStatusToggle}
                         heading={
                           replication.connectionName.String
-                            ? `Replication Status (${replicationType(replication)}, ${replication.connectionName.String})`
-                            : `Replication Status (${replicationType(replication)})`
+                            ? `Replication Status (${replication.connectionName.String})`
+                            : 'Unnamed Replication Status'
                         }
                         body={
                           <Flex key={index} direction='column' mt={1}>
@@ -374,12 +377,11 @@ function DBServerGrid({
                         panelClassName={styles.accordionPanel}
                         isOpen={isReplicationStatusOpen}
                         onToggle={onReplicationStatusToggle}
-                        heading={`Replication Status (${replicationType(feed)}, ${feed.connectionName?.String})`}
+                        heading={`Replication Status (${feed.connectionName?.String})`}
                         body={
                           <Flex direction='column' mt={1}>
                             <TableType2
                               dataArray={[
-                                { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(feed)} /> },
                                 { key: 'Source', value: `${feed.masterHost?.String} ${feed.masterPort?.String}` },
                                 { key: 'Capture', value: running(feed.slaveIoRunning?.String) },
                                 { key: 'Apply', value: running(feed.slaveSqlRunning?.String) },
@@ -474,10 +476,9 @@ function DBServerGrid({
                 {/* the engine's logo, as any server of that engine, with a link mark: it lives in another cluster */}
                 <Box position='relative'>
                   <DBFlavourIcon dbFlavor={e.flavor} isBlocking={gridColor.length > 0} from='gridView' />
-                  <Box position='absolute' bottom='-2px' right='-4px'><CustomIcon icon={HiLink} fontSize='0.8rem' /></Box>
+                  <Image position='absolute' bottom='-4px' right='-6px' height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt='replication-manager' />
                 </Box>
                 <ServerName as='h4' name={e.server || 'no subscriber yet'} isBlocking={gridColor.length > 0} />
-                <TagPill colorScheme='blue' text={replicationType(e)} />
               </HStack>
               <Spacer />
               <ExternalReplicaMenu e={e} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
@@ -488,11 +489,10 @@ function DBServerGrid({
                 panelClassName={styles.accordionPanel}
                 isOpen={isReplicationStatusOpen}
                 onToggle={onReplicationStatusToggle}
-                heading={`Replication Status (${replicationType(e)}${e.name ? `, ${e.name}` : ''})`}
+                heading={`Replication Status${e.name ? ` (${e.name})` : ''}`}
                 body={
                   <TableType2
                     dataArray={[
-                      { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(e)} /> },
                       { key: 'Cluster', value: externalClusterLabel(e) || '-' },
                       ...(e.server ? [{ key: 'Server', value: e.server }] : []),
                       ...(e.destination ? [{ key: 'Destination', value: e.destination }] : []),

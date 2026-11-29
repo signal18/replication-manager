@@ -95,3 +95,7 @@ export const getServerDisplayName = (rowData) =>
 // externalClusterLabel: the cluster of an external replica, "<cluster> on <uri>" for another
 // replication-manager's
 export const externalClusterLabel = (e) => (e?.uri ? `${e.cluster} on ${e.uri}` : e?.cluster || '')
+
+// repmanBadge: the replication-manager logo the GUI ships (the navbar's), as a small badge on an
+// external replica's engine logo: the replica is a server of another cluster
+export const repmanBadgeSrc = (theme) => (theme === 'light' ? '/images/logo-no-text.png' : '/images/logo-no-text-dark.png')

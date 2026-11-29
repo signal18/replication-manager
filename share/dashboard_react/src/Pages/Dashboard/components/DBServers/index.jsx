@@ -6,8 +6,9 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, externalClusterLabel, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
+import { channelsOf, externalClusterLabel, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
+import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
 import { HiLink } from 'react-icons/hi'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
@@ -17,7 +18,7 @@ import ServerStatus from '../../../../components/ServerStatus'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
-import { Box, Tooltip } from '@chakra-ui/react'
+import { Box, Image, Tooltip } from '@chakra-ui/react'
 import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
@@ -281,7 +282,8 @@ function DBServers({ selectedCluster, user }) {
     () => [...(clusterServers || []), ...externalReplicas.map((e, i) => ({ ...e, isExternal: true, id: `external-${i}` }))],
     [clusterServers, externalReplicas]
   )
-  const externalCtx = { clusterName: selectedCluster?.name, publishEnabled: !!selectedCluster?.config?.replicationPluginPublishEnabled, user }
+  const { theme } = useTheme()
+  const externalCtx = { theme, clusterName: selectedCluster?.name, publishEnabled: !!selectedCluster?.config?.replicationPluginPublishEnabled, user }
   const tableColumns = useMemo(
     () =>
       columns.map((c) => ({
@@ -340,7 +342,7 @@ function externalCell(id, e, ctx) {
       return (
         <Box position='relative' display='inline-block'>
           <DBFlavourIcon dbFlavor={e.flavor} />
-          <Box position='absolute' bottom='-2px' right='-4px'><CustomIcon icon={HiLink} fontSize='0.7rem' /></Box>
+          <Image position='absolute' bottom='-4px' right='-6px' height='12px' width='12px' objectFit='contain' src={repmanBadgeSrc(ctx.theme)} alt='replication-manager' />
         </Box>
       )
     case 'serverName':
