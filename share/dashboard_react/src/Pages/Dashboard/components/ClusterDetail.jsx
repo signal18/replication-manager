@@ -509,6 +509,9 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const dataObject = [
     { key: 'Name', value: selectedCluster?.name },
     { key: 'Orchestrator', value: selectedCluster?.config?.provOrchestrator },
+    // its parent clusters: of this replication-manager (cluster head) or of another one, the
+    // source of its S3 feed ("<cluster> on <uri>")
+    ...(selectedCluster?.parents?.length > 0 ? [{ key: 'Parent', value: selectedCluster.parents.map((p) => p.label).join(', ') }] : []),
     {
       key: 'Status',
       value: (

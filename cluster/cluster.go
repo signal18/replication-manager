@@ -676,6 +676,15 @@ type Cluster struct {
 	// ExternalReplicas: the replicas of the master that are servers of other clusters (child
 	// clusters' masters, CDC feeds) and the S3 publish, refreshed each tick (cluster_external_replica.go)
 	ExternalReplicas []ExternalReplica `json:"externalReplicas"`
+	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
+	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
+	Parents []RemoteCluster `json:"parents"`
+	// the subscribers of the S3 publish, last listed (GetRemoteChildClusters), and its listing running
+	replSubscribers        atomic.Value `json:"-"`
+	replSubscribersRunning atomic.Bool  `json:"-"`
+	// the S3 feed's subscriber object: when last written, and its write running
+	replSubscriberWritten atomic.Value `json:"-"`
+	replSubscriberWriting atomic.Bool  `json:"-"`
 	analyticCreating     atomic.Pointer[time.Time]            `json:"-"` // the analytic child's -create running since (CINF0031)
 	replManifests        sync.Map                             `json:"-"` // replication plugin manifests read, by binary path, with its modification time
 	// backupVerifying holds the backups being verified (#2023): backup id -> level.

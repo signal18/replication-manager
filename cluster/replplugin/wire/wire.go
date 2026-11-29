@@ -142,6 +142,24 @@ type S3Stream struct {
 	EnsureBucket bool   `toml:"ensure_bucket" json:"ensureBucket,omitempty"`
 }
 
+// S3SubscribersDir is the folder, under a stream's prefix, of its subscriber objects:
+// <prefix>/subscribers/<subscriber uri>/<subscriber cluster>.
+const S3SubscribersDir = "subscribers"
+
+// S3Subscriber is what the destination replication-manager of a stream writes in the bucket
+// at the stream's cadence: who it is, its public address, and its replication row for the link
+// (Replication: the JSON of the link as its servers JSON carries it: running states, lag, GTID
+// applied, last error, plugin type, label, transport), the time it was written. No secret.
+type S3Subscriber struct {
+	URI          string          `json:"uri"`
+	Cluster      string          `json:"cluster"`
+	APIPublicURL string          `json:"apiPublicUrl,omitempty"`
+	Account      string          `json:"account,omitempty"`
+	AppliedSeq   int64           `json:"appliedSeq"`
+	Replication  json.RawMessage `json:"replication,omitempty"`
+	Time         string          `json:"time"` // RFC 3339, when written
+}
+
 const (
 	RoleCapture = "capture"
 	RoleApply   = "apply"

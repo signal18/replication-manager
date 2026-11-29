@@ -7,7 +7,9 @@ package cluster
 import (
 	"database/sql"
 	"testing"
+	"time"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
@@ -74,5 +76,46 @@ func TestExternalReplicasFollowTheChildDiscovery(t *testing.T) {
 	parent.refreshExternalReplicas()
 	if len(parent.Servers) != 2 || len(parent.GetSlaves()) != 1 || parent.GetSlaves()[0] != pr || len(pm.ExternalReplicas) != 2 {
 		t.Fatalf("servers %d slaves %d master's external %d", len(parent.Servers), len(parent.GetSlaves()), len(pm.ExternalReplicas))
+	}
+}
+
+// Across instances: the destination names its source as its parent, the source shows each
+// subscriber as an external replica, stale when its object is old.
+func TestRemoteParentAndChildren(t *testing.T) {
+	dst := &Cluster{Name: "dev4-tpcc", Conf: &config.Config{ReplicationPluginFeedS3Provider: "cloud18", ReplicationPluginFeedS3SourceCluster: "dev3-tpcc", ReplicationPluginFeedS3SourceUri: "a.dev3.z", ClusterHead: "local-head"}}
+	p := dst.GetRemoteParentCluster()
+	if p == nil || p.Label != "dev3-tpcc on a.dev3.z" {
+		t.Fatalf("remote parent %+v", p)
+	}
+	if ps := dst.ParentClusters(); len(ps) != 2 || ps[0].Name != "local-head" || ps[1].Label != "dev3-tpcc on a.dev3.z" {
+		t.Fatalf("parents %+v", ps)
+	}
+	dst.Conf.ReplicationPluginFeedS3Provider = ""
+	if dst.GetRemoteParentCluster() != nil {
+		t.Fatal("a remote parent without an S3 feed")
+	}
+
+	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginPublishS3Provider: "cloud18", ReplicationPluginCheckpointInterval: 10}}
+	now := time.Now()
+	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
+	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
+	e := src.subscriberReplica(fresh, 544, now)
+	if e.Cluster != "dev4-tpcc on a.dev4.z" || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != "running" || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
+		t.Errorf("fresh subscriber %+v", e)
+	}
+	caught := fresh
+	caught.AppliedSeq = 544
+	if e := src.subscriberReplica(caught, 544, now); e.LagCheckpoints != 0 {
+		t.Errorf("caught up %+v", e)
+	}
+	old := fresh
+	old.Time = now.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	if e := src.subscriberReplica(old, 544, now); e.State != "stale" || e.CopyRunning || e.ApplyRunning {
+		t.Errorf("stale subscriber %+v", e)
+	}
+	// the last listing is what the tick reads (a recent one: no listing started)
+	src.replSubscribers.Store(&replSubscribers{at: now, subs: []wire.S3Subscriber{fresh}})
+	if subs := src.GetRemoteChildClusters(); len(subs) != 1 || subs[0].Cluster != "dev4-tpcc" {
+		t.Fatalf("remote children %+v", subs)
 	}
 }

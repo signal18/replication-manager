@@ -465,3 +465,4 @@ func (q *S3Queue) StreamManifest() (wire.S3StreamManifest, bool, error) {
 	}
 	return m, true, nil
 }
+

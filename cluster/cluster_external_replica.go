@@ -5,8 +5,20 @@
 package cluster
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/s3helper"
 )
 
 // An external replica (#2473, "a replication is a replication"): a replica of this cluster's
@@ -31,8 +43,14 @@ type ExternalReplica struct {
 	CopyRunning  bool   `json:"copyRunning"`
 	ApplyRunning bool   `json:"applyRunning"`
 	LagSeconds   int64  `json:"lagSeconds"`
-	GTID         string `json:"gtid,omitempty"`
-	LastError    string `json:"lastError,omitempty"`
+	// LagCheckpoints, LastSeen, Account: a remote child (an S3 subscriber): the checkpoints it
+	// has not applied yet, when its subscriber object was written, the account it runs as
+	LagCheckpoints int64  `json:"lagCheckpoints,omitempty"`
+	LastSeen       string `json:"lastSeen,omitempty"`
+	Account        string `json:"account,omitempty"`
+	Link           string `json:"link,omitempty"` // the remote replication-manager's public address
+	GTID           string `json:"gtid,omitempty"`
+	LastError      string `json:"lastError,omitempty"`
 }
 
 // externalReplicas are the external replicas of this cluster's master, now.
@@ -52,6 +70,15 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 	}
 	for _, s := range cluster.ReplicationStreams() {
 		if s.Side != "publish" {
+			continue
+		}
+		// its remote children, from their subscriber objects; the publish itself (the bucket)
+		// while none has subscribed yet
+		if subs := cluster.GetRemoteChildClusters(); len(subs) > 0 {
+			now := time.Now()
+			for _, sub := range subs {
+				out = append(out, cluster.subscriberReplica(sub, s.PublishedSeq, now))
+			}
 			continue
 		}
 		e := ExternalReplica{Name: s.Name, Server: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
@@ -105,6 +132,8 @@ func (cluster *Cluster) refreshExternalReplicas() {
 		}
 	}
 	cluster.ExternalReplicas = cur
+	cluster.Parents = cluster.ParentClusters()
+	cluster.publishReplSubscriber()
 	if m := cluster.GetMaster(); m != nil {
 		m.ExternalReplicas = cur
 	}
@@ -114,4 +143,247 @@ func (cluster *Cluster) refreshExternalReplicas() {
 // open question: no state yet, a log line).
 func (cluster *Cluster) externalReplicaGone(e ExternalReplica) {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "External replica %s of %s (%s, %s) no longer follows this master", e.Server, cluster.Name, e.Cluster, e.PluginLabel)
+}
+
+// The child discovery across replication-manager instances, through an S3 stream (#2473): the
+// same family as GetChildClusters, by the stream instead of a cluster of this instance.
+//   - GetRemoteChildClusters: the apply ends of this cluster's S3 publish, from the subscriber
+//     objects they write in the bucket (<prefix>/subscribers/<uri>/<cluster>), listed at the
+//     stream's checkpoint interval, out of the monitor tick (F2), bounded (T18);
+//   - GetRemoteParentCluster: the source an S3 feed names (its URI and cluster).
+
+// replStreamMaxSubscribers bounds the subscribers listed and read per refresh (T18).
+const replStreamMaxSubscribers = 64
+
+// replStreamSubscriberStaleIntervals: a subscriber object older than this many checkpoint
+// intervals is shown as stale.
+const replStreamSubscriberStaleIntervals = 6
+
+// RemoteCluster is a cluster of another replication-manager: its name, its instance's URI.
+type RemoteCluster struct {
+	Name  string `json:"name"`
+	URI   string `json:"uri,omitempty"`
+	Label string `json:"label"` // "<cluster> on <uri>"
+}
+
+func remoteLabel(name, uri string) string {
+	if uri == "" {
+		return name
+	}
+	return name + " on " + uri
+}
+
+// GetRemoteParentCluster is the source the cluster's S3 feed names, nil without one.
+func (cluster *Cluster) GetRemoteParentCluster() *RemoteCluster {
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) == "" || cluster.Conf.ReplicationPluginFeedS3SourceCluster == "" {
+		return nil
+	}
+	return &RemoteCluster{Name: cluster.Conf.ReplicationPluginFeedS3SourceCluster, URI: cluster.Conf.ReplicationPluginFeedS3SourceUri,
+		Label: remoteLabel(cluster.Conf.ReplicationPluginFeedS3SourceCluster, cluster.Conf.ReplicationPluginFeedS3SourceUri)}
+}
+
+// ParentClusters are the cluster's parents: its cluster head (a child of this instance) and
+// the source of its S3 feed (a child of another instance).
+func (cluster *Cluster) ParentClusters() []RemoteCluster {
+	out := []RemoteCluster{}
+	if h := strings.TrimSpace(cluster.Conf.ClusterHead); h != "" {
+		out = append(out, RemoteCluster{Name: h, Label: h})
+	}
+	if p := cluster.GetRemoteParentCluster(); p != nil {
+		out = append(out, *p)
+	}
+	return out
+}
+
+// replSubscribers is the last listing of the publish's subscribers, and when it ran.
+type replSubscribers struct {
+	at   time.Time
+	subs []wire.S3Subscriber
+	err  string
+}
+
+// GetRemoteChildClusters are the subscribers of the cluster's S3 publish, as last listed; it
+// starts a new listing in the background when the last one is older than the checkpoint
+// interval (never on the monitor's goroutine: a slow bucket never stalls the tick).
+func (cluster *Cluster) GetRemoteChildClusters() []wire.S3Subscriber {
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) == "" {
+		return nil
+	}
+	last, _ := cluster.replSubscribers.Load().(*replSubscribers)
+	interval := time.Duration(cluster.replPluginCheckpointMs()) * time.Millisecond
+	if (last == nil || time.Since(last.at) >= interval) && cluster.replSubscribersRunning.CompareAndSwap(false, true) {
+		go func() {
+			defer cluster.replSubscribersRunning.Store(false)
+			subs, err := cluster.listReplSubscribers()
+			r := &replSubscribers{at: time.Now(), subs: subs}
+			if err != nil {
+				r.err = err.Error()
+				if last != nil {
+					r.subs = last.subs // a failed listing keeps the last one seen
+				}
+			}
+			cluster.replSubscribers.Store(r)
+		}()
+	}
+	if last == nil {
+		return nil
+	}
+	return last.subs
+}
+
+// listReplSubscribers lists and reads the subscriber objects of the publish (bounded).
+func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
+	path := cluster.replPublishPath()
+	var cfg wire.Config
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		return nil, err
+	}
+	v, ok := cluster.replStreamKeys.Load(path)
+	if !ok {
+		return nil, errors.New("the stream's keys are not resolved yet")
+	}
+	k, err := v.(replStreamKeys)()
+	if err != nil {
+		return nil, err
+	}
+	client, err := s3helper.NewClient(k.AccessKey, k.SecretKey, k.SessionToken, cfg.S3.Region, cfg.S3.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	dir := strings.Trim(cfg.S3.Prefix, "/") + "/" + wire.S3SubscribersDir + "/"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(cfg.S3.Bucket), Prefix: aws.String(dir), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
+	if err != nil {
+		return nil, err
+	}
+	var subs []wire.S3Subscriber
+	for _, o := range out.Contents {
+		if len(subs) >= replStreamMaxSubscribers {
+			break
+		}
+		g, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(cfg.S3.Bucket), Key: o.Key})
+		if err != nil {
+			continue
+		}
+		var sub wire.S3Subscriber
+		err = json.NewDecoder(io.LimitReader(g.Body, 64<<10)).Decode(&sub)
+		g.Body.Close()
+		if err == nil && sub.Cluster != "" {
+			subs = append(subs, sub)
+		}
+	}
+	return subs, nil
+}
+
+// subscriberReplica is a remote child as an external replica of the master, with the fields of
+// a local child read from its subscriber object (its replication row for the link), its
+// cluster "<cluster> on <uri>", a link to its replication-manager, when it was last seen; stale
+// when the object is older than replStreamSubscriberStaleIntervals checkpoint intervals.
+func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq int64, now time.Time) ExternalReplica {
+	label := remoteLabel(sub.Cluster, sub.URI)
+	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Cluster: label, Server: label, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: "running"}
+	var r replicationJSON
+	if len(sub.Replication) > 0 && json.Unmarshal(sub.Replication, &r) == nil {
+		row := r.SlaveStatus
+		if row.ConnectionName.String != "" {
+			e.Name = row.ConnectionName.String
+		}
+		e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = r.Plugin, r.PluginType, r.PluginLabel, r.PluginIcon
+		if r.Transport != "" {
+			e.Transport = r.Transport
+		}
+		e.CopyRunning, e.ApplyRunning, e.GTID = row.SlaveIORunning.String == "Yes", row.SlaveSQLRunning.String == "Yes", row.GtidSlavePos.String
+		if row.SecondsBehindMaster.Valid {
+			e.LagSeconds = row.SecondsBehindMaster.Int64
+		}
+		if row.LastIOError.String != "" {
+			e.LastError = row.LastIOError.String
+		} else if row.LastSQLError.String != "" {
+			e.LastError = row.LastSQLError.String
+		}
+		if !e.CopyRunning || !e.ApplyRunning {
+			e.State = "stopped"
+		}
+	}
+	if e.PluginLabel == "" {
+		m := cluster.cdcManifestOf(replStreamPlugin)
+		e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = m.Name, m.Type, m.Label, m.Icon
+	}
+	if publishedSeq > sub.AppliedSeq {
+		e.LagCheckpoints = publishedSeq - sub.AppliedSeq
+	}
+	interval := time.Duration(cluster.replPluginCheckpointMs()) * time.Millisecond
+	if t, err := time.Parse(time.RFC3339, sub.Time); err != nil || now.Sub(t) > replStreamSubscriberStaleIntervals*interval {
+		e.State, e.CopyRunning, e.ApplyRunning = "stale", false, false
+	}
+	return e
+}
+
+// publishReplSubscriber writes this cluster's subscriber object for its S3 feed: its URI, its
+// public address, its replication row for the link, at the checkpoint interval, in the
+// background (never on the monitor's goroutine). The source lists them (GetRemoteChildClusters).
+func (cluster *Cluster) publishReplSubscriber() {
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) == "" || !cluster.Conf.ReplicationPluginFeedEnabled {
+		return
+	}
+	uri := cluster.Conf.Cloud18InstanceURI()
+	if CheckReplicationStreamName(uri) != nil || uri == "" {
+		return // the source shows no remote child without the destination's URI
+	}
+	interval := time.Duration(cluster.replPluginCheckpointMs()) * time.Millisecond
+	last, _ := cluster.replSubscriberWritten.Load().(time.Time)
+	if time.Since(last) < interval || !cluster.replSubscriberWriting.CompareAndSwap(false, true) {
+		return
+	}
+	m := cluster.GetMaster()
+	if m == nil {
+		cluster.replSubscriberWriting.Store(false)
+		return
+	}
+	row, _ := json.Marshal(m.Replications.Named(cdcLinkPrefix + strings.TrimSuffix(feedTOMLName, ".toml")))
+	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
+	for _, s := range cluster.ReplicationStreams() {
+		if s.Side == "feed" {
+			sub.AppliedSeq = s.AppliedSeq
+		}
+	}
+	go func() {
+		defer cluster.replSubscriberWriting.Store(false)
+		if err := cluster.writeReplSubscriber(sub); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "S3 CDC feed of %s: subscriber object not written: %s", cluster.Name, err)
+			return
+		}
+		cluster.replSubscriberWritten.Store(time.Now())
+	}()
+}
+
+func (cluster *Cluster) writeReplSubscriber(sub wire.S3Subscriber) error {
+	path := cluster.replFeedPath()
+	var cfg wire.Config
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		return err
+	}
+	v, ok := cluster.replStreamKeys.Load(path)
+	if !ok {
+		return errors.New("the stream's keys are not resolved yet")
+	}
+	k, err := v.(replStreamKeys)()
+	if err != nil {
+		return err
+	}
+	client, err := s3helper.NewClient(k.AccessKey, k.SecretKey, k.SessionToken, cfg.S3.Region, cfg.S3.Endpoint)
+	if err != nil {
+		return err
+	}
+	sub.Time = time.Now().UTC().Format(time.RFC3339)
+	b, err := json.Marshal(sub)
+	if err != nil {
+		return err
+	}
+	key := strings.Trim(cfg.S3.Prefix, "/") + "/" + wire.S3SubscribersDir + "/" + sub.URI + "/" + sub.Cluster
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err = client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(cfg.S3.Bucket), Key: aws.String(key), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))})
+	return err
 }
