@@ -214,6 +214,7 @@ type ReplicationManager struct {
 	cloud18PasswordRefused      atomic.Bool      // GitLab refused the password of an instance registered with it (#2159)
 	cloud18GitHealing           atomic.Bool      // a recovery of refused Cloud18 git tokens runs (GWARN026)
 	cloud18GitHealedAt          atomic.Int64     // when the Cloud18 git tokens were last recovered (GINF006), unix seconds
+	meetAuthRequired            meetAuthState    // GitLab accounts whose support chat login waits on a person (GWARN028, server_meet_state.go)
 	cloud18Pull                 cloud18PullState // the back office's answer, pull repository cloud18.toml (#2159)
 	isStarted                   bool
 	// Confs holds every cluster's full config, used only INTERNALLY (config build,

@@ -2970,6 +2970,7 @@ func (repman *ReplicationManager) instanceMeetUser() string {
 	meetPassword := repman.Conf.GetDecryptedPassword("cloud18-gitlab-password", repman.Conf.Cloud18GitPassword)
 	meetUserID, err := meethelper.CreateMeetUserClient(repman.Conf.Cloud18GitUser, meetPassword,
 		repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
+	repman.meetAuthRequired.track(repman.Conf.Cloud18GitUser, err)
 	if err != nil && repman.Conf.LogSupport {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlErr, "Error retrieving meet token: %v", err)
 	}

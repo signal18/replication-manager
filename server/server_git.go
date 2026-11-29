@@ -528,6 +528,7 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 
 		//to get meet token and create a client while login
 		userID, err := meethelper.CreateMeetUserClient(gituser, gitpassword, repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
+		repman.meetAuthRequired.track(gituser, err)
 		if err != nil {
 			if repman.Conf.LogSupport {
 				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlWarn, "Error retrieving meet token: %s", err)

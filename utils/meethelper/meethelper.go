@@ -8,11 +8,14 @@ package meethelper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -161,6 +164,10 @@ func createMeetUserClient(userName string, password string, getToken func() (str
 		return userID, nil
 
 	case err := <-errChan:
+		var authErr *MeetAuthRequiredError
+		if errors.As(err, &authErr) {
+			authErr.User = userName
+		}
 		return "", fmt.Errorf("error while getting MeetToken: %w", err)
 
 	case <-ctx.Done():
@@ -343,61 +350,152 @@ func GetMeetToken(gitlabUser string, gitlabPassword string, isLogSupport bool) (
 // meetTokenWith logs in to meet with a client already logged in to GitLab (its cookies): meet
 // uses GitLab as its login, so no password is needed here.
 func meetTokenWith(client *http.Client, isLogSupport bool) (string, error) {
+	return meetTokenAt(client, meetUrl, isLogSupport)
+}
+
+// MeetAuthRequiredError is returned when GitLab, instead of sending the login back to meet, shows
+// a page that only the person can answer: its OAuth consent page ("Authorize Meet to use your
+// account?") or its sign-in page (no GitLab session). repman never submits that page for them:
+// the caller turns it into a support state (GWARN028).
+type MeetAuthRequiredError struct {
+	User   string // the GitLab account, filled by createMeetUserClient
+	Reason string // MeetAuthConsent or MeetAuthSignIn
+}
+
+const (
+	// MeetAuthConsent: GitLab asks the person to authorize the Meet application.
+	MeetAuthConsent = "consent"
+	// MeetAuthSignIn: GitLab has no session for the person and shows its sign-in page.
+	MeetAuthSignIn = "signin"
+)
+
+func (e *MeetAuthRequiredError) Error() string {
+	user := e.User
+	if user == "" {
+		user = "this account"
+	}
+	if e.Reason == MeetAuthConsent {
+		return fmt.Sprintf("GitLab asks to authorize Meet for %s; an admin can mark the Meet application trusted in GitLab", user)
+	}
+	return fmt.Sprintf("GitLab asks %s to sign in before Meet; sign in to GitLab again", user)
+}
+
+// meetLoginMaxBody bounds what is read of a login page (the GitLab pages are a few hundred KB).
+const meetLoginMaxBody = 2 << 20
+
+// meetLoginMaxHops bounds the redirect pages (an HTML "you are being redirected" link) followed
+// by hand, on top of the HTTP redirects the client follows itself.
+const meetLoginMaxHops = 3
+
+// meetRedirectLink matches the link of a redirect page only: a meta refresh, or the
+// "You are being <a href=...>redirected</a>" body of a Rails or Go redirect. Never the first href
+// of any page: on a full GitLab page that is a CSS asset.
+var meetRedirectLink = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>]+)`),
+	regexp.MustCompile(`(?i)<a\s+href="([^"]+)"[^>]*>\s*(?:redirected|found|see other|moved permanently|temporary redirect)\s*</a>`),
+}
+
+// meetTokenAt walks meet's GitLab login from meetBase: the HTTP client follows the redirects
+// (meet -> GitLab /oauth/authorize -> meet /signup/gitlab/complete -> redirect_to), and the page it
+// ends on tells what happened: meet with its MMAUTHTOKEN cookie (logged in), GitLab's consent page
+// or GitLab's sign-in page (MeetAuthRequiredError), or a redirect page whose link is followed,
+// resolved against the URL of the response that carried it.
+func meetTokenAt(client *http.Client, meetBase string, isLogSupport bool) (string, error) {
 	if client == nil || client.Jar == nil {
 		return "", fmt.Errorf("no GitLab session to log in to meet with")
 	}
-	jar := client.Jar
-	// 2. Login meet
-	// 2.1 Request login with gitlab account and land on mattermost meetlogin channel
-	meetLoginPageURL := fmt.Sprintf("%s/oauth/gitlab/login?redirect_to=%s/signal18/channels/meetlogin", meetUrl, meetUrl)
-
-	body, err := misc.GetRequest(client, meetLoginPageURL)
+	meetParsedUrl, err := url.Parse(meetBase)
 	if err != nil {
-		if isLogSupport {
-			fmt.Println("GetMeetToken: cannot get login request from mattermost:", err)
-		}
-		return "", err
+		return "", fmt.Errorf("meet URL %q: %w", meetBase, err)
 	}
+	next := fmt.Sprintf("%s/oauth/gitlab/login?redirect_to=%s", meetBase, url.QueryEscape(meetBase+"/signal18/channels/meetlogin"))
 
-	// fmt.Printf("GetMeetToken: login request body: %s\n", body)
+	for hop := 0; hop <= meetLoginMaxHops; hop++ {
+		final, body, err := meetGet(client, next)
+		if err != nil {
+			if isLogSupport {
+				fmt.Println("GetMeetToken: meet login request failed:", err)
+			}
+			return "", err
+		}
+		if tok := meetCookie(client.Jar, meetParsedUrl); tok != "" {
+			return tok, nil
+		}
+		link := meetRedirectTarget(body)
+		if reason := meetLoginPage(final, body, link != ""); reason != "" {
+			return "", &MeetAuthRequiredError{Reason: reason}
+		}
+		if link == "" {
+			break
+		}
+		target, err := final.Parse(link)
+		if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
+			return "", fmt.Errorf("meet login: bad redirect link %q on %s", link, final.Redacted())
+		}
+		next = target.String()
+	}
+	if isLogSupport {
+		fmt.Println("GetMeetToken: Failed to retrieve meet token")
+	}
+	return "", fmt.Errorf("Failed to retrieve meet token")
+}
 
-	// 2.2 Extract RedirectUrl and unescape it
-	redirectUrl, err := misc.ExtractValue(body, "href=\"([^\"]+)")
+// meetGet GETs u, following the HTTP redirects, and returns the URL of the final response with
+// its body (bounded).
+func meetGet(client *http.Client, u string) (*url.URL, string, error) {
+	resp, err := client.Get(u)
 	if err != nil {
-		if isLogSupport {
-			fmt.Println("GetMeetToken: cannot extract redirectUrl from mattermost login request", err)
-		}
-		return "", err
+		return nil, "", fmt.Errorf("failed GET request to %s: %v", u, err)
 	}
-
-	decodedValue, _ := url.QueryUnescape(redirectUrl)
-	meetAuthURL := html.UnescapeString(decodedValue)
-
-	// 2.3 Forward Oauth code to meet
-	_, err = misc.GetRequest(client, meetAuthURL)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, meetLoginMaxBody))
 	if err != nil {
-		if isLogSupport {
-			fmt.Println("GetMeetToken: Oauth code forwarding failed:", err)
-		}
-		return "", err
+		return nil, "", fmt.Errorf("failed to read response body: %v", err)
 	}
+	return resp.Request.URL, string(b), nil
+}
 
-	// 2.4 Get MMAUTHTOKEN from cookies (this login's, never another login's)
-	meetToken := ""
-	meetParsedUrl, _ := url.Parse(meetUrl)
-	for _, cookie := range jar.Cookies(meetParsedUrl) {
-		if cookie.Name == "MMAUTHTOKEN" {
-			meetToken = cookie.Value
+// meetCookie is the MMAUTHTOKEN meet set in this login's jar, "" when none.
+func meetCookie(jar http.CookieJar, meet *url.URL) string {
+	for _, cookie := range jar.Cookies(meet) {
+		if cookie.Name == "MMAUTHTOKEN" && cookie.Value != "" {
+			return cookie.Value
 		}
 	}
+	return ""
+}
 
-	if meetToken == "" {
-		if isLogSupport {
-			fmt.Println("GetMeetToken: Failed to retrieve meet token")
-		}
-		return "", fmt.Errorf("Failed to retrieve meet token")
+// meetLoginPage recognizes the GitLab page a login ended on: MeetAuthConsent for the OAuth
+// authorize page (its form posts to /oauth/authorize), MeetAuthSignIn for the sign-in page, ""
+// for anything else. The form decides first; the URL path alone decides only for a page that is
+// no redirect page (redirect: the page carries a redirect link to follow).
+func meetLoginPage(final *url.URL, body string, redirect bool) string {
+	switch {
+	case strings.Contains(body, `action="/oauth/authorize"`):
+		return MeetAuthConsent
+	case strings.Contains(body, `action="/users/sign_in"`):
+		return MeetAuthSignIn
+	case redirect:
+		return ""
 	}
-	return meetToken, nil
+	path := strings.TrimRight(final.Path, "/")
+	switch {
+	case strings.HasSuffix(path, "/oauth/authorize"):
+		return MeetAuthConsent
+	case strings.HasSuffix(path, "/users/sign_in"):
+		return MeetAuthSignIn
+	}
+	return ""
+}
+
+// meetRedirectTarget is the link of a redirect page, unescaped, "" when the page is no redirect page.
+func meetRedirectTarget(body string) string {
+	for _, re := range meetRedirectLink {
+		if m := re.FindStringSubmatch(body); len(m) == 2 {
+			return html.UnescapeString(strings.TrimSpace(m[1]))
+		}
+	}
+	return ""
 }
 
 func (c *MeetChatClient) GetMeetUserInfo() (string, error) {
