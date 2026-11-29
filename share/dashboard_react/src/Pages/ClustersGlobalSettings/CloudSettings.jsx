@@ -1,11 +1,11 @@
 import {
-  Box, Checkbox, Flex, FormControl, FormErrorMessage, FormLabel,
+  Box, Flex, FormControl, FormErrorMessage, FormLabel,
   HStack, Input, InputGroup, InputRightElement, Link, Radio, RadioGroup,
   Spinner, Text, VStack
 } from '@chakra-ui/react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import styles from './styles.module.scss'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import TableType2 from '../../components/TableType2'
 import SectionFrame from '../../components/SectionFrame'
 import { PlanLockButton } from '../../components/SettingLock'
@@ -236,12 +236,7 @@ Start create an account in https://gitlab.signal18.io
     const errors = {}
     if (!form.email.trim()) errors.email = 'Cloud18 email is required'
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address'
-    if (form.newAccount) {
-      if (!form.firstName.trim()) errors.firstName = 'Required'
-      if (!form.lastName.trim()) errors.lastName = 'Required'
-      if (!form.company.trim()) errors.company = 'Required'
-      if (!form.phone.trim()) errors.phone = 'Required'
-    } else if (!form.password) errors.password = 'Cloud18 password is required'
+    if (!form.password) errors.password = 'Cloud18 password is required'
     if (!form.domain.trim()) errors.domain = 'Domain is required'
     else if (!/^[a-z0-9-]+$/.test(form.domain.trim())) errors.domain = 'Only lowercase letters, digits and hyphens'
     if (!form.subdomain.trim()) errors.subdomain = 'Subdomain is required'
@@ -257,10 +252,8 @@ Start create an account in https://gitlab.signal18.io
     if (Object.keys(errors).length > 0) { setRegisterErrors(errors); return }
     setIsSendingCode(true)
     const uri = `${registerForm.domain.trim()}.${registerForm.subdomain.trim()}.${registerForm.zone.trim()}`
-    const signUp = registerForm.newAccount
-      ? { firstName: registerForm.firstName.trim(), lastName: registerForm.lastName.trim(), company: registerForm.company.trim(), phone: registerForm.phone.trim() }
-      : undefined
-    const result = await dispatch(registerInstance({ uri, email: registerForm.email.trim(), password: registerForm.password, signUp }))
+    // no account creation from an instance (removed after the October attack): an existing Cloud18 account only
+    const result = await dispatch(registerInstance({ uri, email: registerForm.email.trim(), password: registerForm.password }))
     setIsSendingCode(false)
     if (result?.payload?.status === 202) {
       setRegisterStep(2)
@@ -270,9 +263,9 @@ Start create an account in https://gitlab.signal18.io
   const registerFormBody = registerStep === 1 ? (
     <VStack spacing={3} align='stretch' pb={2}>
       <Text fontSize='sm' color='gray.500'>
-        Registers this replication-manager to Cloud18 with your Cloud18 account. No account yet: tick the box, Cloud18 creates it and
-        sends a confirmation email whose link lets you choose your password; then register again with it.
+        Registers this replication-manager to Cloud18 with your Cloud18 account.
         A URI already registered by this instance or one of its peers is reconnected.
+        No account yet: <Link href='https://cloud18.io/signup' isExternal color='teal.500'><u>create it on cloud18.io</u></Link>, then come back here.
       </Text>
       <FormControl isInvalid={!!registerErrors.email} isRequired>
         <FormLabel fontSize='sm'>Cloud18 email</FormLabel>
@@ -280,32 +273,17 @@ Start create an account in https://gitlab.signal18.io
           onChange={(e) => setRegisterForm(f => ({ ...f, email: e.target.value }))} />
         <FormErrorMessage>{registerErrors.email}</FormErrorMessage>
       </FormControl>
-      <Checkbox size='sm' isChecked={registerForm.newAccount} onChange={(e) => setRegisterForm(f => ({ ...f, newAccount: e.target.checked }))}>
-        I have no Cloud18 account yet: create it
-      </Checkbox>
-      {registerForm.newAccount ? (
-        <>
-          {[['firstName', 'First name'], ['lastName', 'Last name'], ['company', 'Company'], ['phone', 'Phone']].map(([k, label]) => (
-            <FormControl key={k} isInvalid={!!registerErrors[k]} isRequired>
-              <FormLabel fontSize='sm'>{label}</FormLabel>
-              <Input size='sm' type={k === 'phone' ? 'tel' : 'text'} value={registerForm[k]} onChange={(e) => setRegisterForm(f => ({ ...f, [k]: e.target.value }))} />
-              <FormErrorMessage>{registerErrors[k]}</FormErrorMessage>
-            </FormControl>
-          ))}
-        </>
-      ) : (
-        <FormControl isInvalid={!!registerErrors.password} isRequired>
-          <FormLabel fontSize='sm'>Cloud18 password</FormLabel>
-          <InputGroup size='sm'>
-            <Input type={showPassword ? 'text' : 'password'} value={registerForm.password}
-              onChange={(e) => setRegisterForm(f => ({ ...f, password: e.target.value }))} />
-            <InputRightElement>
-              <Box as={showPassword ? HiEyeOff : HiEye} cursor='pointer' onClick={() => setShowPassword(v => !v)} />
-            </InputRightElement>
-          </InputGroup>
-          <FormErrorMessage>{registerErrors.password}</FormErrorMessage>
-        </FormControl>
-      )}
+      <FormControl isInvalid={!!registerErrors.password} isRequired>
+        <FormLabel fontSize='sm'>Cloud18 password</FormLabel>
+        <InputGroup size='sm'>
+          <Input type={showPassword ? 'text' : 'password'} value={registerForm.password}
+            onChange={(e) => setRegisterForm(f => ({ ...f, password: e.target.value }))} />
+          <InputRightElement>
+            <Box as={showPassword ? HiEyeOff : HiEye} cursor='pointer' onClick={() => setShowPassword(v => !v)} />
+          </InputRightElement>
+        </InputGroup>
+        <FormErrorMessage>{registerErrors.password}</FormErrorMessage>
+      </FormControl>
       <FormControl isInvalid={!!registerErrors.domain} isRequired>
         <FormLabel fontSize='sm'>Domain <Text as='span' fontWeight='normal' color='gray.400'>(company namespace)</Text></FormLabel>
         <Input size='sm' placeholder='mycompany'
@@ -483,6 +461,11 @@ Start create an account in https://gitlab.signal18.io
   // on before any Register, and reading it as connected locked the user/password fields and hid
   // Register on an instance that never registered.
   const isConnected = !!config?.cloud18 && !!config?.cloud18GitUser
+  // GWARN022: GitLab refuses this instance's git token (or Cloud18 its account): the fix is to
+  // register again with the same URI, which reconnects to its repositories. A connected instance
+  // shows Disconnect/Unregister only, so Register is offered next to them while the state is open.
+  const globalAlerts = useSelector((state) => state?.globalClusters?.globalAlerts)
+  const mustRegisterAgain = (globalAlerts?.warnings || []).some((w) => (w?.number || '').split('@')[0] === 'GWARN022')
   const hLicensePull = `**Load licence package**\n\nFor a replication-manager without internet access: copy the package (tar.gz) you received into the datadir and give its path, relative to the datadir or absolute. The package is loaded as a git pull of the -pull repo would load it: its plugins are verified with the Signal18 key and loaded, its settings applied. The same package loaded again changes nothing. A refused package raises the GWARN023 warning.\n\nNot available when this replication-manager pulls its -pull repo (\`git-url-pull\`): the package comes through it.`
 
   // Reset URI unlock when connection is re-established (new registration completed)
@@ -504,14 +487,23 @@ Start create an account in https://gitlab.signal18.io
   // both the GitLab projects and the subscription DB record for this URI).
   const uriLocked = isConnected || (!uriUnlocked && !!(config?.cloud18Domain && config?.cloud18SubDomain && config?.cloud18SubDomainZone))
 
+  const registeredFieldLock = 'The Cloud18 user and password are set by **Register** (Connect row), which checks them with Cloud18. They are not typed here.'
+
   const registrationData = [
     { key: 'Status',         help: h(hStatus,    'Cloud18 Status'),    value: <TagPill colorScheme={isConnected ? 'green' : 'gray'} text={isConnected ? 'ONLINE' : 'OFFLINE'} /> },
-    { globalSetting: 'cloud18-gitlab-user', key: 'Cloud18 User',   help: h(hGitUser,   'Cloud18 User'),          value: isConnected
-        ? <Text fontSize='sm'>{config?.cloud18GitUser}</Text>
-        : <TextForm value={config?.cloud18GitUser}        confirmTitle='Confirm Cloud18 user to '   onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-gitlab-user', value: v }))} /> },
-    { globalSetting: 'cloud18-gitlab-password', key: 'Cloud18 Password', help: h(hGitPass, 'Cloud18 Password'),   value: isConnected
-        ? <Text fontSize='sm'>••••••••</Text>
-        : <TextForm value={config?.cloud18GitlabPassword} type='password' confirmTitle='Confirm Cloud18 password to ' onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-gitlab-password', value: btoa(v) }))} /> },
+    { globalSetting: 'cloud18-gitlab-user', key: 'Cloud18 User',   help: h(hGitUser,   'Cloud18 User'),          value: (
+        // set by Register only (the Cloud18 account checks it): never typed here
+        <HStack spacing={1}>
+          <Text fontSize='sm'>{config?.cloud18GitUser || '—'}</Text>
+          <PlanLockButton title='Set by Register' text={registeredFieldLock} />
+        </HStack>
+      ) },
+    { globalSetting: 'cloud18-gitlab-password', key: 'Cloud18 Password', help: h(hGitPass, 'Cloud18 Password'),   value: (
+        <HStack spacing={1}>
+          <Text fontSize='sm'>{config?.cloud18GitUser ? '••••••••' : '—'}</Text>
+          <PlanLockButton title='Set by Register' text={registeredFieldLock} />
+        </HStack>
+      ) },
     { key: 'Identity', help: h(hIdentity, 'Identity'), value: <Cloud18Identity /> },
     { key: 'URI', help: h(`**URI**\n\nThis instance's Cloud18 identity — **domain / sub-domain / zone**. It forms the GitLab repos it syncs config and the peer catalog through.\n\nExamples: \`mycompany.headquarter.us1\`, \`signal18.ovh.fr-2\`.\n\nConfig: \`cloud18-domain\`, \`cloud18-sub-domain\`, \`cloud18-sub-domain-zone\``, 'URI'),
       // Credit-card style: the 3 URI parts as distinct fields on one line, with a SINGLE
@@ -562,6 +554,15 @@ Start create an account in https://gitlab.signal18.io
               >
                 Unregister
               </RMButton>
+              {mustRegisterAgain && (
+                <RMButton
+                  colorScheme='orange'
+                  onClick={openRegisterModal}
+                  title='GitLab refuses this instance token: register again with the same URI, it reconnects to its repositories'
+                >
+                  Register again
+                </RMButton>
+              )}
             </>
           ) : hasCredentials ? (
             <RMButton
