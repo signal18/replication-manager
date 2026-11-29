@@ -386,7 +386,7 @@ plugins-enterprise:
 				continue;; esac; \
 			echo "Building enterprise plugin: $$name"; \
 			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
-			sed -E 's#=>[[:space:]]+(\.\./)+replication-manager#=> $(CURDIR)#' "$$dir/go.mod" > "$$mod"; \
+			sed -E 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' "$$dir/go.mod" > "$$mod"; \
 			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
