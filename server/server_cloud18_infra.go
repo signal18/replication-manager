@@ -700,7 +700,7 @@ func (repman *ReplicationManager) peerLoginAs(p *repmanmcp.Principal, infra stri
 	}
 	id := peerIdentityFor(p, func(v string) string { return repman.Conf.GetDecryptedPassword("peer-login", v) }, cloud18,
 		repman.mcpMayActAsInstance(p), repman.Conf.Cloud18GitUser,
-		repman.Conf.GetDecryptedPassword("git-password", repman.Conf.Secrets.Get("cloud18-gitlab-password").Value))
+		repman.instancePeerPassword())
 	if id.mode == "refused" {
 		return nil, "", errors.New(id.reason)
 	}
@@ -1039,4 +1039,14 @@ func postgresMemberTemplate(spec Cloud18ClusterSpec, i int) string {
 	default:
 		return "postgres/postgres-standby"
 	}
+}
+
+// instancePeerPassword is the instance's Cloud18 password a peer may get when it refuses the realm
+// token (an older release): "" on an instance registered with project tokens, whose kept password
+// goes to the realm only (config.Cloud18PasswordRealmOnly).
+func (repman *ReplicationManager) instancePeerPassword() string {
+	if repman.Conf.Cloud18PasswordRealmOnly() {
+		return ""
+	}
+	return repman.Conf.GetDecryptedPassword("git-password", repman.Conf.Secrets.Get("cloud18-gitlab-password").Value)
 }

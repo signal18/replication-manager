@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
@@ -20,9 +21,11 @@ import (
 // instance in GitLab: the domain group (created, or the person must be a member), the config and
 // pull projects (GitLab refusing an existing path is the URI's uniqueness), one project token per
 // project. No account yet: the realm's sign-up (config.Cloud18SignUp), the person confirms the
-// email (and chooses the password there) and registers again. Neither the password nor that GitLab
-// token is stored. The business side (subscription, billing, chat user) is the BO's, from GitLab.
-// No CRM call, no browser.
+// email (and chooses the password there) and registers again. That GitLab token is never stored;
+// the account's user and password of a successful registration are kept in the config, encrypted
+// with the instance key (keepCloud18Account), so the instance registers again by itself when GitLab
+// refuses its git token (server_cloud18_reregister.go). The business side (subscription, billing,
+// chat user) is the BO's, from GitLab. No CRM call, no browser.
 
 const (
 	// RegStateVerify: the Cloud18 account waits for its email confirmation (sign-up done)
@@ -69,8 +72,10 @@ func (repman *ReplicationManager) cloud18ProjectOwnedHere(conf *config.Config, g
 
 // cloud18Register runs a registration through Cloud18 for the URI domain.subdomain.zone with the
 // admin's Cloud18 email and password, reporting each step in RegStatus. signUp, when given, creates
-// the Cloud18 account if the realm does not know the email.
-func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan, email, password string, signUp *config.Cloud18SignUpForm) {
+// the Cloud18 account if the realm does not know the email. It returns the final registration state
+// and the error of the Cloud18 login when the login itself failed (nil once the realm accepted
+// the email and password): the automatic re-registration tells a refused password from an outage.
+func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan, email, password string, signUp *config.Cloud18SignUpForm) (string, error) {
 	uri := domain + "." + subdomain + "." + zone
 	res := cloud18RegisterResult{URI: uri, User: email}
 	conf := repman.Conf
@@ -80,7 +85,7 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 	// the config no longer leaves the instance)
 	if current := repman.registeredInstanceURI(); conf.Cloud18 && current != "" && current != uri {
 		repman.setRegStatus(RegStateError, "this replication-manager is registered as "+current+": unregister it first to register it as "+uri, res)
-		return
+		return RegStateError, nil
 	}
 
 	// 1. the GitLab token of the Cloud18 account, GitLab logging the person in with Cloud18
@@ -88,37 +93,48 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 	switch {
 	case errors.Is(err, config.ErrCloud18AccountNotReady):
 		repman.setRegStatus(RegStateVerify, err.Error()+", then register again with that password", res)
-		return
+		return RegStateVerify, err
 	case errors.Is(err, config.ErrCloud18BadCredentials) && signUp != nil:
 		signUp.Email = email
 		err = conf.Cloud18SignUp(*signUp)
 		if errors.Is(err, config.ErrCloud18AccountExists) {
 			repman.setRegStatus(RegStateCredentials, "a Cloud18 account exists for "+email+": the password is wrong (reset it on the Cloud18 login page)", res)
-			return
+			return RegStateCredentials, config.ErrCloud18BadCredentials
 		}
 		if err != nil {
 			repman.setRegStatus(RegStateError, err.Error(), res)
-			return
+			return RegStateError, err
 		}
 		repman.setRegStatus(RegStateVerify, "Cloud18 account created for "+email+": confirm the email Cloud18 sent (its link lets you choose your password), then register again with that password", res)
-		return
+		return RegStateVerify, config.ErrCloud18AccountNotReady
 	case errors.Is(err, config.ErrCloud18BadCredentials):
 		repman.setRegStatus(RegStateCredentials, "Cloud18 refused the email and password of "+email+" (no account yet: register with the account details to create it)", res)
-		return
+		return RegStateCredentials, err
 	case err != nil:
 		repman.setRegStatus(RegStateError, "Cloud18 login: "+err.Error(), res)
-		return
+		return RegStateError, err
 	}
-	if repman.cloud18Declare(conf, glToken, domain, subdomain, zone, plan, res) == RegStateOK {
-		// the Cloud18 login, with the password just given (used for this sign-in, never kept): the
-		// S3 SSO storages and the Cloud18 vault use it from now on. The password is gone after
-		// this: a realm out of reach is asked again a few times, and a login not made is said in
-		// the registration's result, not only in the log
-		if err := repman.keepCloud18LoginAtRegistration(conf, email, password); err != nil {
-			_, msg, _ := repman.RegStatus.snapshot()
-			repman.setRegStatus(RegStateOK, msg+"; the Cloud18 login was not made ("+err.Error()+"): register again under the same URI to make it", res)
-		}
+	if repman.cloud18Declare(conf, glToken, domain, subdomain, zone, plan, res) != RegStateOK {
+		return repman.regState(), nil
 	}
+	var notes []string
+	// the account's user and password, encrypted with the instance key, through the same save
+	// path as when they are written in the config: the instance registers again by itself with
+	// them when GitLab refuses its git token (cloud18Reregister)
+	if err := repman.keepCloud18Account(conf, password); err != nil {
+		notes = append(notes, "the Cloud18 password was not kept ("+err.Error()+"): this instance cannot register again by itself")
+	}
+	// the Cloud18 login, with the password just given: the S3 SSO storages and the Cloud18 vault
+	// use it from now on. A realm out of reach is asked again a few times, and a login not made is
+	// said in the registration's result, not only in the log
+	if err := repman.keepCloud18LoginAtRegistration(conf, email, password); err != nil {
+		notes = append(notes, "the Cloud18 login was not made ("+err.Error()+"): register again under the same URI to make it")
+	}
+	if len(notes) > 0 {
+		_, msg, _ := repman.RegStatus.snapshot()
+		repman.setRegStatus(RegStateOK, msg+"; "+strings.Join(notes, "; "), res)
+	}
+	return RegStateOK, nil
 }
 
 // cloud18RegistrationLoginWaits are the waits before asking the realm again for the login a
@@ -257,8 +273,8 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 }
 
 // rotateCloud18GitTokens renews the project tokens of an instance registered through Cloud18 when
-// they end soon (or force). A token GitLab refuses raises the request to register again
-// (GWARN022, from the state checks: config.Cloud18GitTokenLost).
+// they end soon (or force). A token GitLab refuses makes the instance register again through the
+// Cloud18 realm (cloud18Reregister); GWARN022 only when a person is needed.
 func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, force bool) error {
 	if conf.Cloud18 && !conf.Cloud18GitProjects() {
 		return repman.rotateCloud18PersonalToken(conf)
@@ -273,9 +289,7 @@ func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, fo
 	err := conf.RotateCloud18GitTokens(time.Now())
 	// what GitLab gave (both, or a new main token with the old pull one) through the one writer
 	repman.keepCloud18GitTokens(conf, conf.GetDecryptedValue("git-acces-token"), conf.GetDecryptedValue("git-pull-access-token"), conf.Cloud18GitTokenExpires)
-	if errors.Is(err, config.ErrCloud18GitTokenLost) && repman.healCloud18GitTokens(conf) {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 git tokens recovered and renewed until %s", conf.Cloud18GitTokenExpires)
-		repman.saveRenewedToken(conf)
+	if errors.Is(err, config.ErrCloud18GitTokenLost) && repman.cloud18Reregister(conf, err) {
 		return nil
 	}
 	if err != nil {
@@ -290,7 +304,9 @@ func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, fo
 
 // rotateCloud18PersonalToken renews the personal token of an instance registered with the GitLab
 // password, with itself (#2159): its git never depends on the password grant GitLab ends. A
-// refused token is left to the password path (it mints a new one while the grant exists).
+// refused token makes the instance register again through the Cloud18 realm with its user and
+// password (cloud18Reregister: the reconnect gives it project tokens), never through the password
+// grant.
 func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config) error {
 	// one renewal at a time, personal or project tokens: the flag is shared on purpose
 	if !repman.cloud18GitRotating.CompareAndSwap(false, true) {
@@ -300,6 +316,9 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 	rotated, err := conf.RotateCloud18PersonalToken(time.Now())
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlWarn, "Cloud18 personal git token not renewed: %s", err)
+		if errors.Is(err, config.ErrCloud18GitTokenLost) && repman.cloud18Reregister(conf, err) {
+			return nil
+		}
 		return err
 	}
 	if rotated {

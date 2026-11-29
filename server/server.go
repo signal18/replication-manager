@@ -212,9 +212,8 @@ type ReplicationManager struct {
 	exit                        atomic.Bool
 	cloud18GitRotating          atomic.Bool      // a rotation of the Cloud18 project tokens runs (#2159)
 	cloud18PasswordRefused      atomic.Bool      // GitLab refused the password of an instance registered with it (#2159)
+	cloud18Rereg                cloud18Rereg     // the automatic re-registration when GitLab refuses the git token (GWARN022 when a person is needed)
 	meetAuthRequired            meetAuthState    // GitLab accounts whose support chat login waits on a person (GWARN028, server_meet_state.go)
-	cloud18GitHealing           atomic.Bool      // a recovery of refused Cloud18 git tokens runs (GWARN026)
-	cloud18GitHealedAt          atomic.Int64     // when the Cloud18 git tokens were last recovered (GINF006), unix seconds
 	cloud18Pull                 cloud18PullState // the back office's answer, pull repository cloud18.toml (#2159)
 	isStarted                   bool
 	// Confs holds every cluster's full config, used only INTERNALLY (config build,
@@ -1330,6 +1329,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.Cloud18GitPassword, "cloud18-gitlab-password", "", "Cloud 18 GitLab password")
 	flags.StringVar(&conf.Cloud18IdentityURL, "cloud18-identity-url", config.ConstCloud18IdentityURL, "Cloud18 identity realm (OpenID Connect issuer): a person connects this replication-manager to it once (device login), for the S3 SSO storages, the Cloud18 vault and the Cloud18 GitLab token")
 	flags.BoolVar(&conf.Cloud18SSOLogin, "cloud18-sso-login", false, "On a registered repman with a public https address (api-public-url) whose callback (<api-public-url>/api/auth/cloud18/callback) the Cloud18 realm accepts, the login page offers Sign in and Sign up with Cloud18 and checks the realm session silently (#2185). Off by default: no repman is declared in the realm unless it registers its own address; the Sign in form checks Cloud18 server-side without it")
+	flags.BoolVar(&conf.Cloud18AutoReregister, "cloud18-auto-reregister", true, "When GitLab refuses the git token of an instance registered on Cloud18, it registers again by itself through the Cloud18 realm with the user and password kept by Register (encrypted with the instance key), under the same URI: the Register button's path, never GitLab's password grant. One attempt at a time, at most every 5 minutes while the realm or GitLab does not answer, none for 24 hours after Cloud18 refused the password. Off: a person registers again (GWARN022)")
 	flags.BoolVar(&conf.Cloud18LoginResume, "cloud18-login-resume", true, "Keep the Cloud18 (OIDC) logins across a restart: the live logins are kept encrypted in the data directory (cloud18-logins.json, never pushed to git) and a session the restart left unverifiable is given again when the realm still accepts its login (#2341). Off: every restart signs the Cloud18 users out, the file is removed")
 	flags.StringVar(&conf.Cloud18LoginACR, "cloud18-login-acr", "", "Authentication levels (OpenID Connect acr values, comma-separated) a Cloud18 login must reach on this repman, e.g. mfa for the password and a one-time code: repman asks the realm for them and refuses a realm token whose acr claim is not literally one of them (Sign in with Cloud18, the Sign in form, a bearer at the API or the MCP, a peer). Set for the Cloud18 Keycloak realm (acr as a string). Empty: any level")
 	flags.StringVar(&conf.Cloud18PlatformDescription, "cloud18-platform-description", "", "Marketing banner display on the cloud18 portal describing the infrastucture")
@@ -1820,7 +1820,8 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	}
 	if repman.ConfigManager == nil {
 		repman.ConfigManager = manager.NewConfigManager(config.NewLogrusWrapper(repman.Conf, repman.Logrus))
-		// a push GitLab refuses asks the tokens' one owner to renew or recover them
+		// a push GitLab refuses asks the tokens' one owner to renew them, or to register the
+		// instance again through the Cloud18 realm (cloud18Reregister)
 		repman.ConfigManager.OnCloud18GitTokenRefused = func(conf *config.Config) {
 			if conf == repman.Conf {
 				repman.rotateCloud18GitTokens(conf, true)
@@ -2256,7 +2257,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		repman.InitGitConfig(&conf)
 	}
 
-	repman.PeerManager.SetPeerCredentials(conf.Cloud18GitUser, conf.GetDecryptedPassword("git-password", conf.Secrets.Get("cloud18-gitlab-password").Value))
+	peerPassword := conf.GetDecryptedPassword("git-password", conf.Secrets.Get("cloud18-gitlab-password").Value)
+	if conf.Cloud18PasswordRealmOnly() {
+		peerPassword = "" // the kept Cloud18 password goes to the realm only
+	}
+	repman.PeerManager.SetPeerCredentials(conf.Cloud18GitUser, peerPassword)
 	repman.PeerManager.SetPeerBearer(repman.instancePeerLogin)
 	repman.PeerManager.SetApiPublicURL(conf.APIPublicURL)
 
@@ -3818,7 +3823,7 @@ func (repman *ReplicationManager) initCluster(clusterName string) (*cluster.Clus
 
 	repman.AddLocalAdminUserACL(repman.currentCluster, false)
 
-	if repman.Conf.Cloud18GitUser != "" && repman.Conf.Cloud18GitPassword != "" && repman.Conf.Cloud18 {
+	if repman.Conf.Cloud18GitUser != "" && repman.Conf.Cloud18GitPassword != "" && repman.Conf.Cloud18 && !repman.Conf.Cloud18PasswordRealmOnly() {
 		repman.AddCloud18GitUser(repman.currentCluster, false)
 	}
 

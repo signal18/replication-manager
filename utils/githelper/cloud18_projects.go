@@ -298,22 +298,3 @@ func GitLabRotatePersonalToken(token string, expires time.Time) (ProjectToken, e
 	}
 	return t, err
 }
-
-// GitLabProjectTokenWorks says whether GitLab accepts token on the project projectID (a read of
-// the project with it). False with a nil error when GitLab refuses it (401, 403, or 404: a token
-// of another project); an error for any other failure (network, 5xx): the token is then neither
-// accepted nor refused.
-func GitLabProjectTokenWorks(token string, projectID int) (bool, error) {
-	if token == "" || projectID <= 0 {
-		return false, nil
-	}
-	err := gitlabCall(http.MethodGet, "/projects/"+strconv.Itoa(projectID), token, false, nil, nil)
-	switch s := GitLabStatus(err); {
-	case err == nil:
-		return true, nil
-	case s == http.StatusUnauthorized || s == http.StatusForbidden || s == http.StatusNotFound:
-		return false, nil
-	default:
-		return false, err
-	}
-}

@@ -1078,6 +1078,7 @@ type Config struct {
 	Cloud18IdentityURL               string  `scope:"server" mapstructure:"cloud18-identity-url" toml:"cloud18-identity-url" json:"cloud18IdentityUrl"`
 	Cloud18SSOLogin                  bool    `scope:"server" mapstructure:"cloud18-sso-login" toml:"cloud18-sso-login" json:"cloud18SsoLogin"`
 	Cloud18LoginResume               bool    `scope:"server" mapstructure:"cloud18-login-resume" toml:"cloud18-login-resume" json:"cloud18LoginResume"`
+	Cloud18AutoReregister            bool    `scope:"server" mapstructure:"cloud18-auto-reregister" toml:"cloud18-auto-reregister" json:"cloud18AutoReregister"`
 	Cloud18LoginACR                  string  `scope:"server" mapstructure:"cloud18-login-acr" toml:"cloud18-login-acr" json:"cloud18LoginAcr"`
 	Cloud18GatewayDomainName         string  `scope:"server" mapstructure:"cloud18-gateway-domain-name" toml:"cloud18-gateway-domain-name"  json:"cloud18GatewayDomainName"`
 	Cloud18GatewayService            string  `scope:"server" mapstructure:"cloud18-gateway-service" toml:"Cloud18-gateway-service" json:"cloud18GatewayService"`
@@ -4210,6 +4211,11 @@ func (conf *Config) GetSecretChecksum() (hash.Hash, error) {
 }
 
 func (conf *Config) CreateGitlabProjects() {
+	if conf.Cloud18PasswordRealmOnly() {
+		// registered with project tokens: the kept password never goes to GitLab's password grant
+		// (the reconnect declares the projects)
+		return
+	}
 	acces_tok, err := githelper.GetGitLabTokenBasicAuth(conf.Cloud18GitUser, conf.GetDecryptedValue("cloud18-gitlab-password"), conf.IsEligibleForPrinting(ConstLogModGit, LvlDbg))
 	if err != nil {
 		if conf.Verbose || conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {

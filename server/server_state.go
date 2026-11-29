@@ -472,15 +472,12 @@ func (repman *ReplicationManager) ProduceClusterAggregateStates() {
 				ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], "Cloud18 refuses the account it was registered with: "+st.Reason), ErrFrom: "REPMAN"})
 		}
 	}
-	if repman.cloud18GitHealing.Load() {
-		repman.SetState("GWARN026", state.State{ErrType: "WARNING", ErrKey: "GWARN026", ErrDesc: config.GlobalError["GWARN026"], ErrFrom: "REPMAN"})
-	}
-	if repman.cloud18GitHealedRecently() {
-		repman.SetState("GINF006", state.State{ErrType: "INFO", ErrKey: "GINF006", ErrDesc: config.GlobalError["GINF006"], ErrFrom: "REPMAN"})
-	}
-	if repman.Conf != nil && repman.Conf.Cloud18GitTokenLost() {
+	// GitLab refusing the git token makes the instance register again by itself through the realm
+	// (cloud18Reregister): GWARN022 only when a person is needed (no password kept, the password
+	// refused, the reconnect refused, the switch off)
+	if why := repman.cloud18Rereg.personNeeded(); why != "" && repman.Conf != nil && repman.Conf.Cloud18 {
 		repman.SetState("GWARN022", state.State{ErrType: "WARNING", ErrKey: "GWARN022",
-			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], "GitLab refuses its git token"), ErrFrom: "REPMAN"})
+			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], why), ErrFrom: "REPMAN"})
 	} else if repman.cloud18PasswordRefused.Load() && repman.Conf != nil && !repman.Conf.Cloud18GitProjects() {
 		repman.SetState("GWARN022", state.State{ErrType: "WARNING", ErrKey: "GWARN022",
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], "GitLab refuses the password it was registered with"), ErrFrom: "REPMAN"})

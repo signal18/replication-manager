@@ -48,9 +48,17 @@ func (conf *Config) Cloud18GitTokenLost() bool {
 }
 
 // ClearCloud18GitTokenLost ends the request to register again: the instance's tokens work again
-// (recovered from a copy it held).
+// (registered again).
 func (conf *Config) ClearCloud18GitTokenLost() {
 	cloud18GitLost.Delete(conf.WorkingDir)
+}
+
+// Cloud18PasswordRealmOnly: on an instance registered with project tokens the kept Cloud18 password
+// (cloud18-gitlab-password, kept by Register for the automatic re-registration) goes to the Cloud18
+// realm only: never to GitLab's password grant or sign-in, the support chat or a peer. The paths
+// that send it elsewhere test this and act as if no password were kept, as before Register kept it.
+func (conf *Config) Cloud18PasswordRealmOnly() bool {
+	return conf.Cloud18GitProjects()
 }
 
 // Cloud18GitProjects says the instance was registered through Cloud18 (project tokens).
