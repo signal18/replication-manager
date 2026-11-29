@@ -51,6 +51,18 @@ export const getUsingGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
 }
 
+// The one GTID column of the servers table: a replica shows where it is (its slave
+// position), any other server what it has written (its current GTID); without GTID, the
+// binary log file:position the same way. The grid card keeps both, current and slave.
+export const getServerGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
+  if (!hasMariadbGtid && !hasMysqlGtid) {
+    return `${getCurrentGtid(rowData, false, false)}:${getSlaveGtid(rowData, false, false)}`
+  }
+  return rowData.isSlave
+    ? getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+    : getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+}
+
 export const getCurrentGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return hasMariadbGtid ? 'Current GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File' : ''
 }

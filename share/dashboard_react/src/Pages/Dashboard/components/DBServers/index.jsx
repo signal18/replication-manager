@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { channelsOf, getDelay, getFailCount, getServerDisplayName, getServerGtid, getUsingGtid } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -116,29 +116,13 @@ function DBServers({ selectedCluster, user }) {
         id: 'usingGtid'
       }),
       columnHelper.accessor(
-        (row) => {
-          const gtids = getCurrentGtid(row, hasMariadbGtid, hasMysqlGtid)
-          return <CopyToClipboard text={gtids} textType='GTID' />
-        },
+        (row) => <CopyToClipboard text={getServerGtid(row, hasMariadbGtid, hasMysqlGtid)} textType='GTID' />,
         {
           cell: (info) => info.getValue(),
           header: () => {
-            return hasMariadbGtid ? 'Current GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File' : ''
+            return hasMariadbGtid ? 'GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File:Pos' : ''
           },
-          id: 'currentGtid',
-          minWidth: () => {
-            return hasMysqlGtid ? 0 : 250
-          }
-        }
-      ),
-      columnHelper.accessor(
-        (row) => <CopyToClipboard text={getSlaveGtid(row, hasMariadbGtid, hasMysqlGtid)} textType='GTID' />,
-        {
-          cell: (info) => info.getValue(),
-          header: () => {
-            return hasMariadbGtid ? 'Slave GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'Pos' : ''
-          },
-          id: 'slaveGtid',
+          id: 'gtid',
           minWidth: () => {
             return hasMysqlGtid ? 0 : 250
           }
