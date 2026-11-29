@@ -137,7 +137,8 @@ URI" that takes the instance's realm access token as bearer, verifies it (issuer
 email), checks with its own GitLab token that the account is Maintainer of the URI's project, creates one
 project token per project under the instance's token name (revoking the previous ones of that name), and
 returns them over TLS. The instance calls it after a failed recovery, before GWARN022. Nothing stores the
-person's password.
+person's password. Design: `CLOUD18_GIT_TOKEN_REISSUE.md` (instance key, request through the CRM's instance API,
+executed by the back office, tokens sealed to a one-time key).
 
 **Registration state in the clusters.** A cluster's checks of the registration (CINF0001, the Cloud18
 S3 provider, the Cloud18 vault offers) read the server's rule (`ServerGlobals.Cloud18Registered` =
