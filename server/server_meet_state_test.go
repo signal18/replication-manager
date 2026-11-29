@@ -12,7 +12,7 @@ import (
 	"github.com/signal18/replication-manager/utils/meethelper"
 )
 
-// A chat login GitLab holds on its consent page opens GWARN026 naming the account, and the next
+// A chat login GitLab holds on its consent page opens GWARN028 naming the account, and the next
 // login of that account that gets its token closes it.
 func TestMeetAuthRequiredState(t *testing.T) {
 	repman := &ReplicationManager{}
@@ -37,7 +37,7 @@ func TestMeetAuthRequiredState(t *testing.T) {
 		}
 	}
 	if found != 1 {
-		t.Fatalf("%d GWARN026 states, want 1", found)
+		t.Fatalf("%d GWARN028 states, want 1", found)
 	}
 
 	repman.meetAuthRequired.track("ops@example.com", nil)

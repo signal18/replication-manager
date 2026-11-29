@@ -356,7 +356,7 @@ func meetTokenWith(client *http.Client, isLogSupport bool) (string, error) {
 // MeetAuthRequiredError is returned when GitLab, instead of sending the login back to meet, shows
 // a page that only the person can answer: its OAuth consent page ("Authorize Meet to use your
 // account?") or its sign-in page (no GitLab session). repman never submits that page for them:
-// the caller turns it into a support state (GWARN026).
+// the caller turns it into a support state (GWARN028).
 type MeetAuthRequiredError struct {
 	User   string // the GitLab account, filled by createMeetUserClient
 	Reason string // MeetAuthConsent or MeetAuthSignIn
