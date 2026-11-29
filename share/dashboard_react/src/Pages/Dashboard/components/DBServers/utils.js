@@ -84,8 +84,4 @@ export const getServerDisplayName = (rowData) =>
 // replication-manager, its cluster, the replication plugin of the link); an S3 publish no one
 // subscribed to yet: its bucket path
 export const externalReplicaName = (e) =>
-  e?.cluster ? [e.uri, e.cluster, e.plugin].filter(Boolean).join('/') : e?.destination || e?.server || '-'
-
-// ReplicatesTowardsMark: the small ">" on an external replica's engine logo: this master
-// replicates towards it (never in its name)
-export const replicatesTowardsMark = '>'
+  e?.cluster ? [e.uri, e.cluster, e.plugin].filter(Boolean).join('/') : e?.destination || e?.server || ''

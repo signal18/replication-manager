@@ -6,11 +6,11 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { linksOf, externalReplicaName, replicatesTowardsMark, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { linksOf, externalReplicaName, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
-import { HiChevronDown, HiChevronRight } from 'react-icons/hi'
+import { HiChevronDown, HiChevronRight, HiStatusOnline } from 'react-icons/hi'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -330,9 +330,9 @@ function externalCell(id, e, ctx) {
       return <ExternalReplicaMenu e={e} clusterName={ctx.clusterName} publishEnabled={ctx.publishEnabled} user={ctx.user} from='tableView' />
     case 'dbFlavor':
       return (
-        <Box position='relative' display='inline-block'>
+        <Box display='inline-flex' alignItems='center' gap='2px'>
           <DBFlavourIcon dbFlavor={e.flavor} />
-          <Box position='absolute' bottom='-6px' right='-6px' fontSize='11px' fontWeight='bold' lineHeight='1' title='replicates towards'>{replicatesTowardsMark}</Box>
+          <CustomIcon icon={HiStatusOnline} fontSize='0.9rem' />
         </Box>
       )
     case 'serverName':
@@ -347,8 +347,11 @@ function externalCell(id, e, ctx) {
       return <CheckOrCrossIcon isValid={e.copyRunning} isInvalid={true} />
     case 'sqlThr':
       return <CheckOrCrossIcon isValid={e.applyRunning} isInvalid={true} />
+    case 'prfIgn':
+      // shown ignored, as a child cluster's server: not an election candidate
+      return <CheckOrCrossIcon isValid={false} isInvalid={true} variant='thumb' />
     default:
-      return '-'
+      return null
   }
 }
 

@@ -1,7 +1,7 @@
 import { Box, Flex, HStack, Image, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
 import { useSelector } from 'react-redux'
 import ServerMenu from '../ServerMenu'
-import { HiCheck, HiTable, HiX } from 'react-icons/hi'
+import { HiCheck, HiTable, HiX, HiStatusOnline } from 'react-icons/hi'
 import { TbAlertCircle } from 'react-icons/tb'
 import { MdCompare } from 'react-icons/md'
 import TableType3 from '../../../../../components/TableType3'
@@ -11,7 +11,6 @@ import {
   channelsOf,
   linksOf,
   externalReplicaName,
-  replicatesTowardsMark,
   getCurrentGtid,
   getCurrentGtidHeader,
   getDelay,
@@ -303,8 +302,8 @@ function DBServerGrid({
                                 ? `Replication Status (${replication.connectionName.String})`
                                 : 'Unnamed Replication Status'}
                             </span>
-                            {/* the one marker of a plugin link: ">" (replicates towards), the plugin in its tooltip */}
-                            {feed && <Box as='span' fontWeight='bold' title={replication.pluginLabel || replication.plugin}>{replicatesTowardsMark}</Box>}
+                            {/* the one marker of a plugin link: the signal icon, the plugin in its tooltip */}
+                            {feed && <Tooltip label={replication.pluginLabel || replication.plugin}><span><CustomIcon icon={HiStatusOnline} fontSize='1rem' /></span></Tooltip>}
                           </HStack>
                         }
                         body={
@@ -442,11 +441,11 @@ function DBServerGrid({
           <VStack width='100%' key={`external-${i}`} className={styles.card}>
             <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
               <HStack>
-                {/* the engine's logo, as any server of that engine, with a small ">": this master replicates towards it */}
-                <Box position='relative'>
+                {/* the engine's logo, as any server of that engine, then the signal icon: a replica in another cluster */}
+                <HStack spacing={0.5}>
                   <DBFlavourIcon dbFlavor={e.flavor} isBlocking={gridColor.length > 0} from='gridView' />
-                  <Box position='absolute' bottom='-6px' right='-6px' fontSize='13px' fontWeight='bold' lineHeight='1' title='replicates towards'>{replicatesTowardsMark}</Box>
-                </Box>
+                  <CustomIcon icon={HiStatusOnline} fontSize='1rem' />
+                </HStack>
                 <Tooltip label={e.server || e.destination || ''}>
                   <Box whiteSpace='nowrap' overflow='hidden' textOverflow='ellipsis'>
                     <ServerName as='h4' name={externalReplicaName(e)} isBlocking={gridColor.length > 0} />
