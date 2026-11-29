@@ -118,7 +118,10 @@ const ConstCloud18Provider = "cloud18"
 
 // cloud18Registered: this replication-manager is registered to Cloud18 with its own identity.
 func (cluster *Cluster) cloud18Registered() bool {
-	return cluster.Conf.Cloud18 && cluster.Conf.Cloud18GitUser != ""
+	if g := cluster.ServerGlobals; g != nil && g.Cloud18Registered != nil {
+		return g.Cloud18Registered()
+	}
+	return cluster.Conf.Cloud18RegistrationActive()
 }
 
 // ensureCloud18Provider: registered to Cloud18, the cluster's S3 providers hold the Cloud18

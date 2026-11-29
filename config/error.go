@@ -459,6 +459,7 @@ var GlobalError = map[string]string{
 	"GWARN025": "The configuration file under /etc still holds the old value of %s: %s -- a rotation wrote the new value to the versioned store, which wins at the start, but the file keeps the banned password; fix the cause and rotate again, or edit the file",
 	"GWARN024": "Server credential store %s is behind (%s) -- the server secrets (api-credentials, SMTP, GitLab...) it holds are not the current ones; written again every secret-kv-retry-interval, check the entry's address and sign-in, and that the instance is named",
 	"GWARN028": "support chat: %s",
+	"GWARN026": "Cloud18 git token refused by GitLab: recovering it from the copies this instance holds",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",
@@ -466,4 +467,5 @@ var GlobalError = map[string]string{
 	"GINF003": "ReplicationManager has %d unmonitored cluster(s): %s",
 	"GINF004": "ReplicationManager registered on Cloud18 as %s (plan %s)",
 	"GINF005": "Support chat connected",
+	"GINF006": "Cloud18 git tokens recovered: GitLab refused the current one, a copy this instance held was accepted and renewed; nothing to do",
 }

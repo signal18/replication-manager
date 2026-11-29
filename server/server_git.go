@@ -600,6 +600,11 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 			}
 		}
 
+		if guard := conf.PersonalGitTokenRefused(); guard != nil && personal_access_token != "" {
+			// never reached (the project-token branch returned above): the guard of the one owner
+			repman.Logrus.Errorf("%v", guard)
+			return guard
+		}
 		if personal_access_token != "" {
 			var Secrets config.Secret
 			Secrets.Value = personal_access_token
@@ -2020,7 +2025,13 @@ func (repman *ReplicationManager) PushUnitsLogToGit(ctx context.Context, path, m
 // drops the immutable keys from default.toml and writes the dynamic secrets there encrypted, so
 // the token is held as a dynamic secret. An immutable mark left by an older version, which made
 // every start mint a new token, is removed here.
+//
+// A personal or OAuth token only: an instance registered with project tokens refuses it
+// (config.PersonalGitTokenRefused), its tokens are written by keepCloud18GitTokens alone.
 func keepGitAccessToken(conf *config.Config, token string) {
+	if conf.PersonalGitTokenRefused() != nil {
+		return
+	}
 	conf.GitAccesToken = token
 	conf.DeleteImmuableFlag("git-acces-token")
 	conf.SetDynamicFlag("git-acces-token", conf.EncryptSecretValue(token))

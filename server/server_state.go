@@ -436,7 +436,7 @@ func (repman *ReplicationManager) ProduceClusterAggregateStates() {
 	// in the config. Not registered surfaces as a warning: community
 	// features (support chat, marketplace, arbitration, peers) may be
 	// disabled without registration.
-	registered := repman.Conf != nil && repman.Conf.Cloud18 && repman.Conf.Cloud18GitUser != "" && repman.Conf.GetDecryptedValue("git-acces-token") != ""
+	registered := repman.Conf != nil && repman.cloud18Registered()
 	if registered {
 		repman.SetState("GINF004", state.State{
 			ErrType: "INFO",
@@ -471,6 +471,12 @@ func (repman *ReplicationManager) ProduceClusterAggregateStates() {
 			repman.SetState("GWARN022", state.State{ErrType: "WARNING", ErrKey: "GWARN022",
 				ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], "Cloud18 refuses the account it was registered with: "+st.Reason), ErrFrom: "REPMAN"})
 		}
+	}
+	if repman.cloud18GitHealing.Load() {
+		repman.SetState("GWARN026", state.State{ErrType: "WARNING", ErrKey: "GWARN026", ErrDesc: config.GlobalError["GWARN026"], ErrFrom: "REPMAN"})
+	}
+	if repman.cloud18GitHealedRecently() {
+		repman.SetState("GINF006", state.State{ErrType: "INFO", ErrKey: "GINF006", ErrDesc: config.GlobalError["GINF006"], ErrFrom: "REPMAN"})
 	}
 	if repman.Conf != nil && repman.Conf.Cloud18GitTokenLost() {
 		repman.SetState("GWARN022", state.State{ErrType: "WARNING", ErrKey: "GWARN022",
