@@ -497,15 +497,9 @@ function DBServerGrid({
                 body={
                   <TableType2
                     dataArray={[
-                      ...(e.destination ? [{ key: 'Destination', value: e.destination }] : []),
                       { key: 'State', value: <ServerStatus state={e.state} /> },
-                      { key: 'Copy', value: running(e.copyRunning) },
-                      { key: 'Apply', value: running(e.applyRunning) },
                       { key: 'Delay', value: e.lagSeconds },
                       { key: 'GTID', value: <CopyToClipboard text={e.gtid || ''} textType='GTID' /> },
-                      ...(e.lagCheckpoints ? [{ key: 'Checkpoints behind', value: e.lagCheckpoints }] : []),
-                      ...(e.lastSeen ? [{ key: 'Last seen', value: e.lastSeen }] : []),
-                      ...(e.link ? [{ key: 'Open', value: <a href={e.link} target='_blank' rel='noreferrer'>{`open on ${e.link.replace(/^https?:\/\//, '')}`}</a> }] : []),
                       { key: 'Last error', value: e.lastError }
                     ]}
                     templateColumns='30% auto'

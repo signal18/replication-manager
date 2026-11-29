@@ -107,6 +107,12 @@ function DBServers({ selectedCluster, user }) {
         }
       ),
 
+      // the details of a replica in another cluster (plugin, transport, account, server, checkpoints, last seen, link); this cluster's own servers: a dash
+      columnHelper.accessor(() => '-', {
+        cell: (info) => info.getValue(),
+        header: 'Link',
+        id: 'externalDetails'
+      }),
       columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
         cell: (info) => info.getValue(),
         header: 'Status',
@@ -353,6 +359,20 @@ function externalCell(id, e, ctx) {
       return replicationType(e)
     case 'slaveGtid':
       return <CopyToClipboard text={e.gtid || ''} textType='GTID' />
+    case 'externalDetails':
+      return (
+        <Box fontSize='xs' lineHeight='1.3'>
+          <div>{`${e.pluginLabel || ''}${e.plugin ? ` (${e.plugin})` : ''}`}</div>
+          {e.transport && <div>{`${String(e.transport).toUpperCase()}${e.destination ? `: ${e.destination}` : ''}`}</div>}
+          {e.account && <div>{`runs as ${e.account}`}</div>}
+          {e.server && <div>{`server ${e.server}`}</div>}
+          {e.lagCheckpoints > 0 && <div>{`${e.lagCheckpoints} checkpoints behind`}</div>}
+          {e.lastSeen && <div>{`last seen ${e.lastSeen}`}</div>}
+          {e.link && (
+            <a href={e.link} target='_blank' rel='noreferrer'>{`open on ${e.link.replace(/^https?:\/\//, '')}`}</a>
+          )}
+        </Box>
+      )
     case 'delay':
       return e.lagSeconds
     case 'ioThr':
