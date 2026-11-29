@@ -461,7 +461,8 @@ function DBServerGrid({
         })}
       {/* the master's replicas in other clusters and the S3 publish (#2473): a card each, as a replica */}
       {externalReplicas.map((e, i) => {
-        const gridColor = e.lastError ? 'orange' : e.copyRunning && e.applyRunning ? '' : 'red'
+        // the state words of this cluster's replicas (Slave, SlaveLate, SlaveErr, Suspect), the same colors
+        const gridColor = e.state === 'Slave' ? '' : e.state === 'Failed' ? 'red' : 'orange'
         const running = (v) => (v ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' />)
         return (
           <VStack width='100%' key={`external-${i}`} className={styles.card}>
@@ -484,7 +485,7 @@ function DBServerGrid({
                       { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(e)} /> },
                       { key: 'Cluster', value: e.cluster || '-' },
                       { key: e.cluster ? 'Server' : 'Destination', value: e.server },
-                      { key: 'State', value: e.state },
+                      { key: 'State', value: <ServerStatus state={e.state} /> },
                       { key: 'Copy', value: running(e.copyRunning) },
                       { key: 'Apply', value: running(e.applyRunning) },
                       { key: 'Delay', value: e.lagSeconds },

@@ -63,7 +63,7 @@ func TestExternalReplicasFollowTheChildDiscovery(t *testing.T) {
 		byServer[e.Server] = e
 	}
 	n := byServer["db1.child:3306"]
-	if n.Cluster != "child" || n.PluginLabel != "Native" || n.LagSeconds != 3 || n.GTID != "0-1-42" || !n.CopyRunning || !n.ApplyRunning {
+	if n.State != stateSlave || n.Cluster != "child" || n.PluginLabel != "Native" || n.LagSeconds != 3 || n.GTID != "0-1-42" || !n.CopyRunning || !n.ApplyRunning {
 		t.Errorf("native child master %+v", n)
 	}
 	if d := byServer["db1.dwh:3306"]; d.Cluster != "dwh" || d.PluginLabel != "MariaDB (InnoDB) CDC" || d.PluginType != string(ReplicationKindCDC) {
@@ -100,7 +100,7 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
 	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(fresh, 544, now)
-	if e.Cluster != "dev4-tpcc on a.dev4.z" || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != "running" || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
+	if e.Cluster != "dev4-tpcc on a.dev4.z" || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
 		t.Errorf("fresh subscriber %+v", e)
 	}
 	caught := fresh
@@ -110,12 +110,37 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	}
 	old := fresh
 	old.Time = now.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	if e := src.subscriberReplica(old, 544, now); e.State != "stale" || e.CopyRunning || e.ApplyRunning {
+	if e := src.subscriberReplica(old, 544, now); e.State != stateSuspect || e.CopyRunning || e.ApplyRunning {
 		t.Errorf("stale subscriber %+v", e)
 	}
 	// the last listing is what the tick reads (a recent one: no listing started)
 	src.replSubscribers.Store(&replSubscribers{at: now, subs: []wire.S3Subscriber{fresh}})
 	if subs := src.GetRemoteChildClusters(); len(subs) != 1 || subs[0].Cluster != "dev4-tpcc" {
 		t.Fatalf("remote children %+v", subs)
+	}
+}
+
+// The state of an external replica is the monitor's own rule for its replicas: checked against
+// checkStoppedReplication then checkLateReplication on a server of the cluster, row by row.
+func TestReplicaRowStateIsTheMonitorRule(t *testing.T) {
+	c := &Cluster{Name: "c", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	row := func(io, sq string, lag int64) dbhelper.SlaveStatus {
+		r := channel("c", "db1", io, sq)
+		r.SecondsBehindMaster = sql.NullInt64{Int64: lag, Valid: true}
+		return r
+	}
+	for _, r := range []dbhelper.SlaveStatus{row("Yes", "Yes", 0), row("Yes", "Yes", 31), row("No", "Yes", 0), row("Yes", "No", 0), row("No", "No", 0), row("Connecting", "Yes", 0), row("Yes", "Yes", 30)} {
+		sv := &ServerMonitor{URL: "db2:3306", ClusterGroup: c, State: stateSlave}
+		if sv.checkStoppedReplication(&r) == "Running OK" {
+			sv.checkLateReplication(&r)
+		}
+		if got := replicaRowState(r, c.Conf.FailMaxDelay, c.Conf.RplChecks); got != sv.State {
+			t.Errorf("io %s sql %s lag %d: %s, the monitor says %s", r.SlaveIORunning.String, r.SlaveSQLRunning.String, r.SecondsBehindMaster.Int64, got, sv.State)
+		}
+	}
+	errRow := row("Yes", "Yes", 0)
+	errRow.LastSQLError = sql.NullString{String: "apply retried", Valid: true}
+	if c.externalReplicaState(errRow) != stateSlaveErr {
+		t.Error("a last error is SlaveErr")
 	}
 }
