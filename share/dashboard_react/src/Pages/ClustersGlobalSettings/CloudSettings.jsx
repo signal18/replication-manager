@@ -1,5 +1,5 @@
 import {
-  Box, Checkbox, Flex, FormControl, FormErrorMessage, FormLabel,
+  Box, Flex, FormControl, FormErrorMessage, FormLabel,
   HStack, Input, InputGroup, InputRightElement, Link, Radio, RadioGroup,
   Spinner, Text, VStack
 } from '@chakra-ui/react'
@@ -236,12 +236,7 @@ Start create an account in https://gitlab.signal18.io
     const errors = {}
     if (!form.email.trim()) errors.email = 'Cloud18 email is required'
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address'
-    if (form.newAccount) {
-      if (!form.firstName.trim()) errors.firstName = 'Required'
-      if (!form.lastName.trim()) errors.lastName = 'Required'
-      if (!form.company.trim()) errors.company = 'Required'
-      if (!form.phone.trim()) errors.phone = 'Required'
-    } else if (!form.password) errors.password = 'Cloud18 password is required'
+    if (!form.password) errors.password = 'Cloud18 password is required'
     if (!form.domain.trim()) errors.domain = 'Domain is required'
     else if (!/^[a-z0-9-]+$/.test(form.domain.trim())) errors.domain = 'Only lowercase letters, digits and hyphens'
     if (!form.subdomain.trim()) errors.subdomain = 'Subdomain is required'
@@ -257,10 +252,8 @@ Start create an account in https://gitlab.signal18.io
     if (Object.keys(errors).length > 0) { setRegisterErrors(errors); return }
     setIsSendingCode(true)
     const uri = `${registerForm.domain.trim()}.${registerForm.subdomain.trim()}.${registerForm.zone.trim()}`
-    const signUp = registerForm.newAccount
-      ? { firstName: registerForm.firstName.trim(), lastName: registerForm.lastName.trim(), company: registerForm.company.trim(), phone: registerForm.phone.trim() }
-      : undefined
-    const result = await dispatch(registerInstance({ uri, email: registerForm.email.trim(), password: registerForm.password, signUp }))
+    // no account creation from an instance (removed after the October attack): an existing Cloud18 account only
+    const result = await dispatch(registerInstance({ uri, email: registerForm.email.trim(), password: registerForm.password }))
     setIsSendingCode(false)
     if (result?.payload?.status === 202) {
       setRegisterStep(2)
@@ -270,9 +263,9 @@ Start create an account in https://gitlab.signal18.io
   const registerFormBody = registerStep === 1 ? (
     <VStack spacing={3} align='stretch' pb={2}>
       <Text fontSize='sm' color='gray.500'>
-        Registers this replication-manager to Cloud18 with your Cloud18 account. No account yet: tick the box, Cloud18 creates it and
-        sends a confirmation email whose link lets you choose your password; then register again with it.
+        Registers this replication-manager to Cloud18 with your Cloud18 account.
         A URI already registered by this instance or one of its peers is reconnected.
+        No account yet: <Link href='https://cloud18.io/signup' isExternal color='teal.500'><u>create it on cloud18.io</u></Link>, then come back here.
       </Text>
       <FormControl isInvalid={!!registerErrors.email} isRequired>
         <FormLabel fontSize='sm'>Cloud18 email</FormLabel>
@@ -280,32 +273,17 @@ Start create an account in https://gitlab.signal18.io
           onChange={(e) => setRegisterForm(f => ({ ...f, email: e.target.value }))} />
         <FormErrorMessage>{registerErrors.email}</FormErrorMessage>
       </FormControl>
-      <Checkbox size='sm' isChecked={registerForm.newAccount} onChange={(e) => setRegisterForm(f => ({ ...f, newAccount: e.target.checked }))}>
-        I have no Cloud18 account yet: create it
-      </Checkbox>
-      {registerForm.newAccount ? (
-        <>
-          {[['firstName', 'First name'], ['lastName', 'Last name'], ['company', 'Company'], ['phone', 'Phone']].map(([k, label]) => (
-            <FormControl key={k} isInvalid={!!registerErrors[k]} isRequired>
-              <FormLabel fontSize='sm'>{label}</FormLabel>
-              <Input size='sm' type={k === 'phone' ? 'tel' : 'text'} value={registerForm[k]} onChange={(e) => setRegisterForm(f => ({ ...f, [k]: e.target.value }))} />
-              <FormErrorMessage>{registerErrors[k]}</FormErrorMessage>
-            </FormControl>
-          ))}
-        </>
-      ) : (
-        <FormControl isInvalid={!!registerErrors.password} isRequired>
-          <FormLabel fontSize='sm'>Cloud18 password</FormLabel>
-          <InputGroup size='sm'>
-            <Input type={showPassword ? 'text' : 'password'} value={registerForm.password}
-              onChange={(e) => setRegisterForm(f => ({ ...f, password: e.target.value }))} />
-            <InputRightElement>
-              <Box as={showPassword ? HiEyeOff : HiEye} cursor='pointer' onClick={() => setShowPassword(v => !v)} />
-            </InputRightElement>
-          </InputGroup>
-          <FormErrorMessage>{registerErrors.password}</FormErrorMessage>
-        </FormControl>
-      )}
+      <FormControl isInvalid={!!registerErrors.password} isRequired>
+        <FormLabel fontSize='sm'>Cloud18 password</FormLabel>
+        <InputGroup size='sm'>
+          <Input type={showPassword ? 'text' : 'password'} value={registerForm.password}
+            onChange={(e) => setRegisterForm(f => ({ ...f, password: e.target.value }))} />
+          <InputRightElement>
+            <Box as={showPassword ? HiEyeOff : HiEye} cursor='pointer' onClick={() => setShowPassword(v => !v)} />
+          </InputRightElement>
+        </InputGroup>
+        <FormErrorMessage>{registerErrors.password}</FormErrorMessage>
+      </FormControl>
       <FormControl isInvalid={!!registerErrors.domain} isRequired>
         <FormLabel fontSize='sm'>Domain <Text as='span' fontWeight='normal' color='gray.400'>(company namespace)</Text></FormLabel>
         <Input size='sm' placeholder='mycompany'
