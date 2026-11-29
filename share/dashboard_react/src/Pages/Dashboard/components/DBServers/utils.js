@@ -7,7 +7,7 @@ import { gtidstring } from '../../../../utility/common'
 export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
 export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
 
-// The servers table keeps the detail: the replica's GTID mode as MariaDB reports it
+// The server card shows the detail: the replica's GTID mode as MariaDB reports it
 // (Slave_Pos, Current_Pos), or MySQL's executed GTID set.
 export const getUsingGtidText = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
@@ -17,8 +17,8 @@ export const getUsingGtidText = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   }
 }
 
-// In the server card, Using GTID is a yes/no: which position MariaDB replicates from
-// (Slave_Pos or Current_Pos) does not matter there; the table keeps the detail. A MariaDB replica whose channel uses GTID gets the green check, any
+// In the servers table, Using GTID is a yes/no: which position MariaDB replicates from
+// (Slave_Pos or Current_Pos) does not matter there; the card shows the detail. A MariaDB replica whose channel uses GTID gets the green check, any
 // other server nothing. MySQL keeps its executed GTID set (a value, not a mode).
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {

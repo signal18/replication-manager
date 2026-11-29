@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getDelay, getFailCount, getServerDisplayName, getServerGtid, getUsingGtidText } from './utils'
+import { channelsOf, getDelay, getFailCount, getServerDisplayName, getServerGtid, getUsingGtid } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -114,7 +114,7 @@ function DBServers({ selectedCluster, user }) {
         maxWidth: '80px',
         id: 'status'
       }),
-      columnHelper.accessor((row) => getUsingGtidText(row, hasMariadbGtid, hasMysqlGtid), {
+      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
         cell: (info) => info.getValue(),
         header: () => {
           return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`

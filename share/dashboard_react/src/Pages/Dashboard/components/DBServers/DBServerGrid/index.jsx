@@ -16,7 +16,7 @@ import {
   getFailCount,
   getSlaveGtid,
   getSlaveGtidHeader,
-  getUsingGtid,
+  getUsingGtidText,
   getUsingGtidHeader,
   getVersion,
   getServerDisplayName
@@ -218,10 +218,7 @@ function DBServerGrid({
                           (rowData.state === 'Master' && rowData.semiSyncMasterStatus) ? (
                             <CustomIcon icon={HiCheck} color='green' />
                           ) : null
-                      },
-                      ...(hasMariadbGtid
-                        ? [{ key: 'Use GTID', value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid) }]
-                        : [])
+                      }
                     ]
 
                     const replicationTableData2 = [
@@ -229,16 +226,12 @@ function DBServerGrid({
                         key: 'Master',
                         value: `${replication?.masterHost?.String} ${replication?.masterPort?.String}`
                       },
-                      // MySQL's executed GTID set is a value: it stays with the values; MariaDB's
-                      // Using GTID is a yes/no and sits with the threads above
-                      ...(hasMariadbGtid
-                        ? []
-                        : [
-                            {
-                              key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
-                              value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
-                            }
-                          ]),
+                      // the card shows the GTID mode in full (Slave_Pos, Current_Pos, or MySQL's
+                      // executed set); the servers table shows it as a check
+                      {
+                        key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
+                        value: getUsingGtidText(rowData, hasMariadbGtid, hasMysqlGtid)
+                      },
                       {
                         key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
                         value: (
@@ -333,7 +326,7 @@ function DBServerGrid({
                           dataArray={[
                             {
                               key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
-                              value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+                              value: getUsingGtidText(rowData, hasMariadbGtid, hasMysqlGtid)
                             },
                             {
                               key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
