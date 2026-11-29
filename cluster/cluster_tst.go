@@ -147,7 +147,8 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 	scale := "--scale=" + strconv.Itoa(cluster.Conf.SysbenchScale)
 	time := "--time=" + strconv.Itoa(cluster.Conf.SysbenchTime)
 	threads := "--threads=" + strconv.Itoa(cluster.Conf.SysbenchThreads)
-	tablesize := "--table-size=1000000"
+	// no --table-size: tpcc.lua has no such option, sysbench 1.1 refuses an unknown one and
+	// every TPC-C run failed (#2473); its size is --scale (warehouses)
 
 	for k, v := range override {
 		switch k {
@@ -159,8 +160,6 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 			time = "--time=" + v
 		case "threads":
 			threads = "--threads=" + v
-		case "tablesize":
-			tablesize = "--table-size=" + v
 		}
 	}
 
@@ -172,9 +171,6 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 	if command == "prepare" || command == "run" {
 		params = append(params, time, threads)
 		if command == "run" {
-			if tablesize != "" {
-				params = append(params, tablesize)
-			}
 			params = append(params, "--report-interval=1")
 		}
 	}
@@ -404,7 +400,7 @@ func (cluster *Cluster) RunSysBench(myTest string, myThreads string, mySize stri
 		time = "--time=" + myTime
 		cmdrun = exec.Command(cluster.Conf.SysbenchBinaryPath, append(append([]string{test, tablesize, cluster.sysbenchTablesArg()}, cluster.sysbenchConnectionArgs(prx)...), time, threads, "--report-interval=1", "run")...)
 		if cluster.Conf.SysbenchTest == "tpcc" {
-			override := map[string]string{"time": myTime, "threads": myThreads, "tablesize": mySize}
+			override := map[string]string{"time": myTime, "threads": myThreads}
 			cmdrun = exec.Command(cluster.Conf.SysbenchBinaryPath, cluster.prepareTpccParams(prx, "run", override)...)
 			cmdrun.Dir = cluster.Conf.ShareDir + "/submodule/sysbench-tpcc"
 		}
