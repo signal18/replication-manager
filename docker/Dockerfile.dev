@@ -26,7 +26,9 @@ COPY . .
 # Build the application
 ARG PLUGIN_SIGNER_USER=""
 ARG PLUGIN_SIGNER_TOKEN=""
-RUN make pro cli PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
+# PLUGIN_ENTERPRISE=ON: with the signer credentials, the enterprise plugins are built from the
+# signer repo source next to the public ones (#2475); without them, public plugins only.
+RUN make pro cli PLUGIN_ENTERPRISE=ON PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
 # client certificate (#2235)
@@ -65,6 +67,10 @@ WORKDIR /go/src/github.com/signal18/replication-manager
 
 # Copy source and binaries from builder
 COPY --from=builder /go/src/github.com/signal18/replication-manager/build/binaries /go/src/github.com/signal18/replication-manager/build/binaries
+# The plugin binaries (public and enterprise) and their manifests; their .sig and the public key
+# are in share/plugins. Hidden on an instance that mounts its own source tree here: its
+# restart.sh rebuilds them.
+COPY --from=builder /go/src/github.com/signal18/replication-manager/build/plugins /go/src/github.com/signal18/replication-manager/build/plugins
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc /go/src/github.com/signal18/replication-manager/etc
 COPY --from=builder /go/src/github.com/signal18/replication-manager/share /go/src/github.com/signal18/replication-manager/share
 COPY --from=builder /go/src/github.com/signal18/replication-manager/scripts /go/src/github.com/signal18/replication-manager/scripts
