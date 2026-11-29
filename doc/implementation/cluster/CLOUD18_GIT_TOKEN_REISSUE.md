@@ -1,7 +1,8 @@
 # Cloud18 git tokens re-issued without a person (design, not implemented)
 
-*Status: design for validation. No code before the decisions at the end are taken. Follows
-`CLOUD18_REGISTRATION.md`, section "One owner of the git tokens", which sketched this re-issue.*
+*Status: **REJECTED by the maintainer (2026-11-29). Not to be coded.** A replication-manager
+never talks to the Signal18 back-office tools, in either direction: the path through them is
+excluded by rule. Kept so the idea does not come back without this reason.*
 
 ## Why
 
