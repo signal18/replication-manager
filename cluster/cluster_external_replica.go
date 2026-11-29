@@ -10,7 +10,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"hash/crc64"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/s3helper"
 )
 
@@ -96,7 +99,14 @@ func (cluster *Cluster) externalReplicaState(ss dbhelper.SlaveStatus) string {
 
 // externalReplicas are the external replicas of this cluster's master, now.
 func (cluster *Cluster) externalReplicas() []ExternalReplica {
+	out, _ := cluster.externalReplicasAndServers()
+	return out
+}
+
+// externalReplicasAndServers are the external replicas and their server shapes, in one pass.
+func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []ExternalServer) {
 	out := []ExternalReplica{}
+	servers := []ExternalServer{}
 	for _, c := range cluster.GetChildClusters() {
 		cm := c.GetMaster()
 		if cm == nil {
@@ -113,6 +123,12 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 			}
 			e.State = cluster.externalReplicaState(rep.Row())
 			out = append(out, e)
+			row, _ := json.Marshal(rep)
+			var ver json.RawMessage
+			if cm.DBVersion != nil {
+				ver, _ = json.Marshal(cm.DBVersion)
+			}
+			servers = append(servers, externalServerOf(e, row, ver))
 		}
 	}
 	for _, s := range cluster.ReplicationStreams() {
@@ -124,7 +140,9 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 		if subs := cluster.GetRemoteChildClusters(); len(subs) > 0 {
 			now := time.Now()
 			for _, sub := range subs {
-				out = append(out, cluster.subscriberReplica(sub, s.PublishedSeq, now))
+				e := cluster.subscriberReplica(sub, s.PublishedSeq, now)
+				out = append(out, e)
+				servers = append(servers, externalServerOf(e, sub.Replication, sub.DBVersion))
 			}
 			continue
 		}
@@ -137,8 +155,9 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 			SecondsBehindMaster: sql.NullInt64{Int64: s.LagSeconds, Valid: true}, LastSQLError: sql.NullString{String: s.LastError, Valid: s.LastError != ""}}
 		e.State = cluster.externalReplicaState(pubRow)
 		out = append(out, e)
+		servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil))
 	}
-	return out
+	return out, servers
 }
 
 func externalReplicaOf(clusterName, url string, rep Replication) ExternalReplica {
@@ -166,7 +185,8 @@ func externalReplicaOf(clusterName, url string, rep Replication) ExternalReplica
 // child servers' discovery; an external replica gone since the last tick goes through
 // externalReplicaGone, the one place a state for it would be raised.
 func (cluster *Cluster) refreshExternalReplicas() {
-	cur := cluster.externalReplicas()
+	cur, servers := cluster.externalReplicasAndServers()
+	cluster.ExternalServers = servers
 	prev := cluster.ExternalReplicas
 	for _, p := range prev {
 		found := false
@@ -392,7 +412,8 @@ func (cluster *Cluster) publishReplSubscriber() {
 	if m.DBVersion != nil {
 		flavor = m.DBVersion.Flavor
 	}
-	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
+	ver, _ := json.Marshal(m.DBVersion)
+	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
 	for _, s := range cluster.ReplicationStreams() {
 		if s.Side == "feed" {
 			sub.AppliedSeq = s.AppliedSeq
@@ -436,4 +457,83 @@ func (cluster *Cluster) writeReplSubscriber(sub wire.S3Subscriber) error {
 	defer cancel()
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(cfg.S3.Bucket), Key: aws.String(key), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))})
 	return err
+}
+
+// ExternalServer is an external replica in the shape of a server of the cluster's JSON (the
+// fields the GUI reads for any server), built here so the GUI renders it with its server
+// components (#2473): its name <uri>/<cluster>/<plugin> as its host (no port), its state by
+// the replicas' rule, ignored as a child cluster's server (not an election candidate), its
+// engine version, its replication row in the structure of a native channel; IsExternal and
+// External (the link's details) for the signal mark and its menu.
+type ExternalServer struct {
+	ID                   string            `json:"id"`
+	Name                 string            `json:"name"`
+	URL                  string            `json:"url"`
+	Host                 string            `json:"host"`
+	Port                 string            `json:"port"`
+	State                string            `json:"state"`
+	PrevState            string            `json:"prevState"`
+	FailCount            int               `json:"failCount"`
+	FailSuspectHeartbeat int64             `json:"failSuspectHeartbeat"`
+	IsSlave              bool              `json:"isSlave"`
+	Ignored              bool              `json:"ignored"`
+	Prefered             bool              `json:"prefered"`
+	DBVersion            json.RawMessage   `json:"dbVersion"`
+	Replications         []json.RawMessage `json:"replications"`
+	CurrentGtid          *gtid.List        `json:"currentGtid"`
+	SlaveGtid            *gtid.List        `json:"slaveGtid"`
+	ReplicationTags      string            `json:"replicationTags"`
+	// ReplicationType: the replication plugin type of its link (native, cdc: the manifest's),
+	// what chooses its logo in the GUI; never shown as text
+	ReplicationType string          `json:"replicationType"`
+	IsExternal      bool            `json:"isExternal"`
+	External        ExternalReplica `json:"external"`
+}
+
+// externalServerName is <uri>/<cluster>/<plugin>; the bucket path of an S3 publish no one
+// subscribed to yet.
+func externalServerName(e ExternalReplica) string {
+	if e.Cluster == "" {
+		return e.Destination
+	}
+	parts := []string{}
+	for _, p := range []string{e.URI, e.Cluster, e.Plugin} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// externalServerOf builds the server shape of e from its replication row (row, in the JSON of a
+// replication) and its engine version (dbVersion, a version's JSON; nil: its flavour only).
+func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.RawMessage) ExternalServer {
+	name := externalServerName(e)
+	s := ExternalServer{ID: "external-" + strconv.FormatUint(crc64.Checksum([]byte(name), crc64.MakeTable(crc64.ISO)), 10), Name: name, URL: name, Host: name,
+		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType}
+	if len(s.DBVersion) == 0 {
+		s.DBVersion, _ = json.Marshal(map[string]string{"flavor": e.Flavor})
+	}
+	if len(row) > 0 {
+		s.Replications = []json.RawMessage{row}
+	} else {
+		s.Replications = []json.RawMessage{}
+	}
+	if e.GTID != "" {
+		s.SlaveGtid = gtid.NewList(e.GTID)
+		s.CurrentGtid = gtid.NewList(e.GTID)
+	}
+	return s
+}
+
+// externalReplicaRow is the replication row of an external replica built from its fields (the
+// S3 publish, which has no replica side here), in the JSON of a replication.
+func externalReplicaRow(e ExternalReplica) json.RawMessage {
+	yes := map[bool]string{true: "Yes", false: "No"}
+	row := dbhelper.SlaveStatus{ConnectionName: sql.NullString{String: e.Name, Valid: true}, Kind: string(ReplicationKindCDC),
+		SlaveIORunning: sql.NullString{String: yes[e.CopyRunning], Valid: true}, SlaveSQLRunning: sql.NullString{String: yes[e.ApplyRunning], Valid: true},
+		SecondsBehindMaster: sql.NullInt64{Int64: e.LagSeconds, Valid: true}, GtidIOPos: sql.NullString{String: e.GTID, Valid: e.GTID != ""},
+		GtidSlavePos: sql.NullString{String: e.GTID, Valid: e.GTID != ""}, LastSQLError: sql.NullString{String: e.LastError, Valid: e.LastError != ""}}
+	b, _ := json.Marshal(replicationJSON{SlaveStatus: row, Plugin: e.Plugin, PluginType: e.PluginType, PluginLabel: e.PluginLabel, PluginIcon: e.PluginIcon, Transport: e.Transport})
+	return b
 }

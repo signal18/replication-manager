@@ -62,7 +62,7 @@ export const getSlaveGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
 }
 
 export const getDelay = (rowData) => {
-  return channelsOf(rowData).length > 0 && channelsOf(rowData)[0].secondsBehindMaster.Int64
+  return linksOf(rowData).length > 0 && linksOf(rowData)[0].secondsBehindMaster.Int64
 }
 
 export const getFailCount = (rowData) => {
@@ -78,10 +78,8 @@ export const getVersion = (rowData) => {
 export const getServerDisplayName = (rowData) =>
   rowData?.monitorPort && rowData.monitorPort !== rowData.port
     ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`
-    : `${rowData?.host}:${rowData?.port}`
+    : rowData?.port ? `${rowData?.host}:${rowData?.port}` : rowData?.host
 
-// externalReplicaName: an external replica's server name: <uri>/<cluster>/<plugin> (its
-// replication-manager, its cluster, the replication plugin of the link); an S3 publish no one
-// subscribed to yet: its bucket path
-export const externalReplicaName = (e) =>
-  e?.cluster ? [e.uri, e.cluster, e.plugin].filter(Boolean).join('/') : e?.destination || e?.server || ''
+// isLinkMarked: the signal icon after the engine logo: a server of another cluster this master
+// replicates towards, or a link of a replication plugin (its type, from the back end, not native)
+export const isLinkMarked = (row) => !!row?.isExternal || (!!row?.replicationType && row.replicationType !== 'native')

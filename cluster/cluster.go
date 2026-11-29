@@ -676,6 +676,9 @@ type Cluster struct {
 	// ExternalReplicas: the replicas of the master that are servers of other clusters (child
 	// clusters' masters, CDC feeds) and the S3 publish, refreshed each tick (cluster_external_replica.go)
 	ExternalReplicas []ExternalReplica `json:"externalReplicas"`
+	// ExternalServers: the same replicas in the shape of a server (ExternalServer), what the GUI
+	// renders with its server components
+	ExternalServers []ExternalServer `json:"externalServers"`
 	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
 	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
 	Parents []RemoteCluster `json:"parents"`

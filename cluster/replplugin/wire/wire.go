@@ -153,8 +153,9 @@ const S3SubscribersDir = "subscribers"
 type S3Subscriber struct {
 	URI          string          `json:"uri"`
 	Cluster      string          `json:"cluster"`
-	Server       string          `json:"server,omitempty"` // the destination master, as its replication-manager names it (host:port)
-	Flavor       string          `json:"flavor,omitempty"` // its engine (utils/version flavor), for its icon
+	Server       string          `json:"server,omitempty"`    // the destination master, as its replication-manager names it (host:port)
+	Flavor       string          `json:"flavor,omitempty"`    // its engine (utils/version flavor), for its icon
+	DBVersion    json.RawMessage `json:"dbVersion,omitempty"` // its engine's version, as its servers JSON carries it
 	APIPublicURL string          `json:"apiPublicUrl,omitempty"`
 	Account      string          `json:"account,omitempty"`
 	AppliedSeq   int64           `json:"appliedSeq"`
@@ -440,11 +441,11 @@ type State struct {
 	// the source server for this feed and may remove (e.g. "slot:<name>",
 	// "publication:<name>"), never anything else
 	// InitStartedAt, InitDoneAt: the initial copy of the stream's tables (RFC 3339)
-	InitStartedAt string `json:"initStartedAt,omitempty"`
-	InitDoneAt    string `json:"initDoneAt,omitempty"`
-	NeedsInit     bool   `json:"needsInit,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
-	Owned     []string `json:"owned,omitempty"`
+	InitStartedAt string   `json:"initStartedAt,omitempty"`
+	InitDoneAt    string   `json:"initDoneAt,omitempty"`
+	NeedsInit     bool     `json:"needsInit,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	Owned         []string `json:"owned,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
 	// publishes again only the others
 	Inits map[string]string `json:"inits,omitempty"`
@@ -626,7 +627,7 @@ type Manifest struct {
 	// SourceTime: unix time of the last source transaction it carries (the delta), or of its
 	// read (an init part); what the apply end's lag is measured from
 	SourceTime int64        `json:"sourceTime,omitempty"`
-	Tables []TableFiles `json:"tables"`
+	Tables     []TableFiles `json:"tables"`
 	// Packs: a micro_checkpoint_pack (denormalize mode): per source table, the primary keys to
 	// replace and to delete; its unpack gives the micro checkpoint of each index
 	Packs []PackTable `json:"packs,omitempty"`
