@@ -99,7 +99,9 @@ function DBServers({ selectedCluster, user }) {
         {
           cell: (info) => info.getValue(),
           header: 'Server',
-          width: 280,
+          // the server name takes the space the narrow columns leave, never less than 280
+          width: '100%',
+          minWidth: 280,
           id: 'serverName'
         }
       ),
@@ -124,7 +126,6 @@ function DBServers({ selectedCluster, user }) {
             return hasMariadbGtid ? 'GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File:Pos' : ''
           },
           id: 'gtid',
-          width: '100%',
           minWidth: () => {
             return hasMysqlGtid ? 0 : 250
           }
