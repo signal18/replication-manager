@@ -11,7 +11,7 @@ import {
   channelsOf,
   feedsOf,
   replicationType,
-  externalClusterLabel,
+  externalReplicaName,
   repmanBadgeSrc,
   getCurrentGtid,
   getCurrentGtidHeader,
@@ -478,7 +478,11 @@ function DBServerGrid({
                   <DBFlavourIcon dbFlavor={e.flavor} isBlocking={gridColor.length > 0} from='gridView' />
                   <Image position='absolute' bottom='-4px' right='-6px' height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt='replication-manager' />
                 </Box>
-                <ServerName as='h4' name={e.server || 'no subscriber yet'} isBlocking={gridColor.length > 0} />
+                <Tooltip label={e.server || e.destination || ''}>
+                  <Box whiteSpace='nowrap' overflow='hidden' textOverflow='ellipsis'>
+                    <ServerName as='h4' name={externalReplicaName(e)} isBlocking={gridColor.length > 0} />
+                  </Box>
+                </Tooltip>
               </HStack>
               <Spacer />
               <ExternalReplicaMenu e={e} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
@@ -493,8 +497,6 @@ function DBServerGrid({
                 body={
                   <TableType2
                     dataArray={[
-                      { key: 'Cluster', value: externalClusterLabel(e) || '-' },
-                      ...(e.server ? [{ key: 'Server', value: e.server }] : []),
                       ...(e.destination ? [{ key: 'Destination', value: e.destination }] : []),
                       { key: 'State', value: <ServerStatus state={e.state} /> },
                       { key: 'Copy', value: running(e.copyRunning) },

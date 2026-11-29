@@ -20,9 +20,9 @@ function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, from = 'gri
   const [confirm, setConfirm] = useState(null)
   const [status, setStatus] = useState(null)
   const g = user?.grants || {}
-  const localChild = !!e.serverId && !!e.cluster && !e.uri
+  const localChild = !!e.serverId && !!e.cluster && !e.remote
   const ownPublish = !e.server && !!e.destination
-  const remote = !!e.uri
+  const remote = !!e.remote
 
   const showStatus = async () => {
     let body = { ...e }

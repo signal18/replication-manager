@@ -40,7 +40,9 @@ type ExternalReplica struct {
 	ServerID string `json:"serverId,omitempty"`
 	Flavor   string `json:"flavor,omitempty"`  // its engine (utils/version flavor), for its icon
 	Cluster  string `json:"cluster,omitempty"` // its cluster
-	URI      string `json:"uri,omitempty"`     // its replication-manager's URI, for a cluster of another instance
+	URI      string `json:"uri,omitempty"`     // its replication-manager's URI (this instance's for a local child)
+	// Remote: a cluster of another replication-manager (an S3 subscriber): no action from here
+	Remote bool `json:"remote,omitempty"`
 	// Destination: where an S3 publish no one subscribed to yet writes (s3://bucket/prefix)
 	Destination  string `json:"destination,omitempty"`
 	Plugin       string `json:"plugin"`
@@ -105,7 +107,7 @@ func (cluster *Cluster) externalReplicas() []ExternalReplica {
 				continue
 			}
 			e := externalReplicaOf(c.Name, cm.URL, rep)
-			e.ServerID = cm.Id
+			e.ServerID, e.URI = cm.Id, cluster.Conf.Cloud18InstanceURI()
 			if cm.DBVersion != nil {
 				e.Flavor = cm.DBVersion.Flavor
 			}
@@ -328,7 +330,7 @@ func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
 // cluster "<cluster> on <uri>", a link to its replication-manager, when it was last seen; stale
 // when the object is older than replStreamSubscriberStaleIntervals checkpoint intervals.
 func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq int64, now time.Time) ExternalReplica {
-	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: stateSlave}
+	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Remote: true, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: stateSlave}
 	var r replicationJSON
 	if len(sub.Replication) > 0 && json.Unmarshal(sub.Replication, &r) == nil {
 		row := r.SlaveStatus

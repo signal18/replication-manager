@@ -92,9 +92,13 @@ export const getServerDisplayName = (rowData) =>
     ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`
     : `${rowData?.host}:${rowData?.port}`
 
-// externalClusterLabel: the cluster of an external replica, "<cluster> on <uri>" for another
-// replication-manager's
-export const externalClusterLabel = (e) => (e?.uri ? `${e.cluster} on ${e.uri}` : e?.cluster || '')
+// externalReplicaName: an external replica's name, once, on one line: <uri>/<cluster> (the
+// replication-manager and the cluster it is a server of) then its plugin type in short
+// ("· InnoDB CDC"); an S3 publish no one subscribed to yet: its bucket path
+export const externalShortType = (e) => String(e?.pluginLabel || e?.plugin || '').replace(/^MariaDB \((.+)\) /, '$1 ')
+export const externalReplicaName = (e) =>
+  e?.cluster ? `${e.uri ? `${e.uri}/` : ''}${e.cluster} · ${externalShortType(e)}` : e?.destination || e?.server || '-'
+export const externalClusterLabel = externalReplicaName
 
 // repmanBadge: the replication-manager logo the GUI ships (the navbar's), as a small badge on an
 // external replica's engine logo: the replica is a server of another cluster

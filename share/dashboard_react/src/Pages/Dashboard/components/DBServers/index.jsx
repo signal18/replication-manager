@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, externalClusterLabel, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
+import { channelsOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
@@ -107,12 +107,6 @@ function DBServers({ selectedCluster, user }) {
         }
       ),
 
-      // the cluster of a replica in another cluster (an external replica); this cluster's own servers: a dash
-      columnHelper.accessor(() => '-', {
-        cell: (info) => info.getValue(),
-        header: 'Cluster',
-        id: 'externalCluster'
-      }),
       columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
         cell: (info) => info.getValue(),
         header: 'Status',
@@ -346,9 +340,13 @@ function externalCell(id, e, ctx) {
         </Box>
       )
     case 'serverName':
-      return <ServerName name={e.server || e.destination || '-'} />
-    case 'externalCluster':
-      return externalClusterLabel(e) || '-'
+      return (
+        <Tooltip label={e.server || e.destination || ''}>
+          <Box whiteSpace='nowrap'>
+            <ServerName name={externalReplicaName(e)} />
+          </Box>
+        </Tooltip>
+      )
     case 'status':
       return <ServerStatus state={e.state} />
     case 'replicationType':
