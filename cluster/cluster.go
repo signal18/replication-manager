@@ -671,8 +671,7 @@ type Cluster struct {
 	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
 	replStreamKeys       sync.Map                             `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
 	// ReplicationStreamsStatus: the S3 CDC stream ends of the cluster (ReplicationStreams), refreshed
-	// each tick: the GUI shows the publish beside the master's replicas, never a server of the
-	// cluster (no election, no failover reads it)
+	// each tick: the GUI shows the publish as a replica of the master
 	ReplicationStreamsStatus []ReplicationStreamStatus `json:"replicationStreams"`
 	analyticCreating     atomic.Pointer[time.Time]            `json:"-"` // the analytic child's -create running since (CINF0031)
 	replManifests        sync.Map                             `json:"-"` // replication plugin manifests read, by binary path, with its modification time

@@ -459,8 +459,7 @@ function DBServerGrid({
             </VStack>
           )
         })}
-      {/* the S3 publish of this cluster (#2473): a downstream consumer of the master shown beside
-          its replicas, never a server of the cluster (no election, no failover reads it) */}
+      {/* the S3 publish of this cluster (#2473): a replica of the master shown beside its replicas */}
       {streams
         .filter((s) => s.side === 'publish')
         .map((s) => {
@@ -468,7 +467,7 @@ function DBServerGrid({
           return (
             <VStack width='100%' key={`stream-${s.name}`} className={styles.card}>
               <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
-                <Tooltip label='A replica of the master that publishes its binlog into a bucket for another replication-manager. Never an election or failover candidate: it is not a server of this cluster.'>
+                <Tooltip label='A replica of the master that publishes its binlog into a bucket for another replication-manager.'>
                   <HStack>
                     <ServerName as='h4' name={`${s.name} (replica, S3 publisher)`} isBlocking={gridColor.length > 0} />
                     <TagPill colorScheme='blue' text={replicationType(s)} />
@@ -488,7 +487,6 @@ function DBServerGrid({
                         { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(s)} /> },
                         { key: 'Source', value: s.source },
                         { key: 'Destination', value: `s3://${s.bucket || ''}/${s.prefix || ''}` },
-                        { key: 'Election', value: 'never a candidate (not a server of the cluster)' },
                         { key: 'Runs as', value: s.cloud18User },
                         { key: 'State', value: s.running ? s.state : `stopped${s.enabled ? '' : ' (disabled)'}` },
                         { key: 'Delay', value: s.lagSeconds },
