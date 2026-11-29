@@ -4,6 +4,20 @@ import { gtidstring } from '../../../../utility/common'
 // (kind 'cdc'); the channel columns read the channels, the feed block the feeds
 export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
 export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
+// replicationType is a link's replication plugin type as the GUI shows it: the label of the
+// plugin's manifest (Native, MariaDB (InnoDB) CDC, DuckDB...), its transport when not direct
+// (via S3); a plugin without a label shows its name, so a new plugin needs no GUI change
+export const replicationType = (r) => {
+  const label = r?.pluginLabel || r?.plugin || (r?.kind === 'cdc' ? 'CDC' : 'Native')
+  return r?.transport ? `${label} via ${String(r.transport).toUpperCase()}` : label
+}
+// replicationTypes: the types of a server's links, its channels first (in multi-source, with
+// the channel name)
+export const replicationTypes = (rowData) =>
+  [
+    ...channelsOf(rowData).map((r) => (r.connectionName?.String ? `${replicationType(r)} (${r.connectionName.String})` : replicationType(r))),
+    ...feedsOf(rowData).map((r) => replicationType(r))
+  ].join(', ')
 
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {

@@ -1,5 +1,6 @@
 import {
   Box,
+  Checkbox,
   FormControl,
   FormHelperText,
   FormLabel,
@@ -37,17 +38,30 @@ import { createChildCluster, selectClusterS3Providers } from '../../redux/cluste
 // Analytic makes an analytic child: the chosen tables made at the seed by a destination plugin,
 // which feeds them from the parent's binlog.
 
-function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeModal }) {
+// The kinds of child, by replication plugin type: what each is for and the minimum it reserves.
+// Staging is an option of the Native kind (one replica detached for the dev team).
+const CHILD_KINDS = [
+  { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master with MariaDB replication, to test a migration (another release) under its real writes. 2 databases.' },
+  { value: 'innodb', label: 'MariaDB (InnoDB) CDC', help: 'DWH child: copies of chosen tables and denormalized tables kept up to date from the parent\'s binlog, in InnoDB. At least 4 DBU, 1 database.' },
+  { value: 'duckdb', label: 'DuckDB', help: 'DWH child: columnar copies in MariaDB\'s DuckDB engine, queried with plain MariaDB SQL (enterprise plugin). At least 4 DBU, 1 database.' },
+  { value: 'columnstore', label: 'ColumnStore', help: 'The parent\'s tables converted to ColumnStore at the seed, fed by replication. At least 2 DBU per server, 1 database.' }
+]
+
+function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canStage = true, isOpen, closeModal }) {
+  // the replication plugin type of the child, and the staging option of the Native type
+  const [childType, setChildType] = useState('native')
+  const [staging, setStaging] = useState(initialKind === 'staging')
+  const kind = childType === 'native' && staging ? 'staging' : 'child'
+  const topology = childType === 'columnstore' ? 'columnstore' : childType === 'innodb' || childType === 'duckdb' ? 'analytic' : ''
+  const destination = childType === 'innodb' || childType === 'duckdb' ? childType : ''
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const parent = selectedCluster?.name
   const [name, setName] = useState('')
   const [dbImage, setDbImage] = useState(selectedCluster?.config?.provDbDockerImg || '')
-  const [dbCount, setDbCount] = useState(kind === 'staging' ? 3 : 2)
+  const [dbCount, setDbCount] = useState(initialKind === 'staging' ? 3 : 2)
   // DBU of each database, 0 = the parent's; the plan raises an analytic child to 4, a ColumnStore one to 2
   const [dbu, setDbu] = useState(0)
-  const [topology, setTopology] = useState('')
-  const [destination, setDestination] = useState('')
   const [tables, setTables] = useState('')
   // the parent's S3 provider copied as the child's S3 engine backend (prov-db-s3-provider, s3 tag)
   const [s3Provider, setS3Provider] = useState('')
@@ -57,18 +71,18 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
   // the plan gives the image of the plugin's manifest
   const analytic = topology === 'analytic'
   const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, dbu: Number(dbu) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '', s3Provider: kind === 'child' ? s3Provider : '' })
-  const changeTopology = (t) => {
-    setTopology(t)
+  const changeType = (t, stage = staging) => {
+    setChildType(t)
     setPlan(null)
     if (t === 'columnstore') {
       setDbImage('signal18/mariadb-columnstore:11.8')
       setDbCount(1)
-    } else if (t === 'analytic') {
+    } else if (t === 'innodb' || t === 'duckdb') {
       setDbImage('')
       setDbCount(1)
     } else {
       setDbImage(selectedCluster?.config?.provDbDockerImg || '')
-      setDbCount(2)
+      setDbCount(stage ? 3 : 2)
     }
   }
   const [plan, setPlan] = useState(null)
@@ -107,7 +121,7 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
     <Modal isOpen={isOpen} size={'lg'} onClose={closeModal}>
       <ModalOverlay />
       <ModalContent className={theme === 'light' ? parentStyles.modalLightContent : parentStyles.modalDarkContent}>
-        <ModalHeader>{`New ${kind} cluster of ${parent}`}</ModalHeader>
+        <ModalHeader>{`New child cluster of ${parent}`}</ModalHeader>
         <ModalCloseButton />
         <ModalBody>
           <Stack spacing={3}>
@@ -115,27 +129,24 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
               <FormLabel fontSize='sm'>Name</FormLabel>
               <Input id='staging-name' size='sm' value={name} placeholder={`${parent}-${kind}`} onChange={(e) => { setName(e.target.value); setPlan(null) }} />
             </FormControl>
-            {kind === 'child' && (
+            <FormControl>
+              <FormLabel fontSize='sm'>Replication type</FormLabel>
+              <Select id='child-type' size='sm' value={childType} onChange={(e) => changeType(e.target.value)}>
+                {CHILD_KINDS.map((k) => (
+                  <option key={k.value} value={k.value}>{k.label}</option>
+                ))}
+              </Select>
+              <FormHelperText fontSize='xs'>{CHILD_KINDS.find((k) => k.value === childType)?.help}</FormHelperText>
+            </FormControl>
+            {childType === 'native' && (
               <FormControl>
-                <FormLabel fontSize='sm'>Topology</FormLabel>
-                <Select id='child-topology' size='sm' value={topology} onChange={(e) => changeTopology(e.target.value)}>
-                  <option value=''>Same as a usual child</option>
-                  <option value='columnstore'>ColumnStore (tables converted at the seed)</option>
-                  <option value='analytic'>Analytic copies (chosen tables made by a destination plugin)</option>
-                </Select>
+                <Checkbox id='child-staging' size='sm' isChecked={staging} isDisabled={!canStage} onChange={(e) => { setStaging(e.target.checked); changeType('native', e.target.checked) }}>
+                  Staging: one replica detached as the server the dev team tests on (3 databases)
+                </Checkbox>
               </FormControl>
             )}
-            {kind === 'child' && analytic && (
+            {analytic && (
               <>
-                <FormControl>
-                  <FormLabel fontSize='sm'>Destination plugin (replplugin-&lt;name&gt;)</FormLabel>
-                  <Input id='child-destination' size='sm' value={destination} placeholder='duckdb' list='child-destinations' onChange={(e) => { setDestination(e.target.value); setPlan(null) }} />
-                  <datalist id='child-destinations'>
-                    <option value='duckdb'>DuckDB: columnar copies in MariaDB's DuckDB engine, image ghcr.io/mariadb/duckdb at the parent's release, 1 database</option>
-                    <option value='innodb'>InnoDB: copies and denormalized tables kept InnoDB</option>
-                  </datalist>
-                  <FormHelperText fontSize='xs'>duckdb: a DuckDB analytic child (enterprise plugin). The plan below says whether the plugin is installed and granted.</FormHelperText>
-                </FormControl>
                 <FormControl>
                   <FormLabel fontSize='sm'>Tables (schema.table or schema.*, comma separated)</FormLabel>
                   <Input id='child-tables' size='sm' value={tables} placeholder='shop.orders, shop.*' onChange={(e) => { setTables(e.target.value); setPlan(null) }} />

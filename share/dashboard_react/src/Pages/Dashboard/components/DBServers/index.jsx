@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationTypes } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -107,6 +107,12 @@ function DBServers({ selectedCluster, user }) {
         cell: (info) => info.getValue(),
         header: 'Status',
         id: 'status'
+      }),
+      // the replication plugin type of each of the server's links (Native, a CDC plugin, via S3)
+      columnHelper.accessor((row) => replicationTypes(row), {
+        cell: (info) => info.getValue(),
+        header: 'Type',
+        id: 'replicationType'
       }),
       columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
         cell: (info) => info.getValue(),

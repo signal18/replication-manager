@@ -10,6 +10,7 @@ import TableType2 from '../../../../../components/TableType2'
 import {
   channelsOf,
   feedsOf,
+  replicationType,
   getCurrentGtid,
   getCurrentGtidHeader,
   getDelay,
@@ -291,8 +292,8 @@ function DBServerGrid({
                         onToggle={onReplicationStatusToggle}
                         heading={
                           replication.connectionName.String
-                            ? `Replication Status (${replication.connectionName.String})`
-                            : 'Unnamed Replication Status'
+                            ? `Replication Status (${replicationType(replication)}, ${replication.connectionName.String})`
+                            : `Replication Status (${replicationType(replication)})`
                         }
                         body={
                           <Flex key={index} direction='column' mt={1}>
@@ -370,12 +371,12 @@ function DBServerGrid({
                         panelClassName={styles.accordionPanel}
                         isOpen={isReplicationStatusOpen}
                         onToggle={onReplicationStatusToggle}
-                        heading={`Replication Status (${feed.connectionName?.String}, ${feed.kind || 'cdc'})`}
+                        heading={`Replication Status (${replicationType(feed)}, ${feed.connectionName?.String})`}
                         body={
                           <Flex direction='column' mt={1}>
                             <TableType2
                               dataArray={[
-                                { key: 'Kind', value: <TagPill colorScheme='blue' text={(feed.kind || 'cdc').toUpperCase()} /> },
+                                { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(feed)} /> },
                                 { key: 'Source', value: `${feed.masterHost?.String} ${feed.masterPort?.String}` },
                                 { key: 'Capture', value: running(feed.slaveIoRunning?.String) },
                                 { key: 'Apply', value: running(feed.slaveSqlRunning?.String) },
@@ -467,10 +468,12 @@ function DBServerGrid({
           return (
             <VStack width='100%' key={`stream-${s.name}`} className={styles.card}>
               <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
-                <HStack>
-                  <ServerName as='h4' name={`${s.name} (S3 publisher)`} isBlocking={gridColor.length > 0} />
-                  <TagPill colorScheme='blue' text='S3' />
-                </HStack>
+                <Tooltip label='A replica of the master that publishes its binlog into a bucket for another replication-manager. Never an election or failover candidate: it is not a server of this cluster.'>
+                  <HStack>
+                    <ServerName as='h4' name={`${s.name} (replica, S3 publisher)`} isBlocking={gridColor.length > 0} />
+                    <TagPill colorScheme='blue' text={replicationType(s)} />
+                  </HStack>
+                </Tooltip>
               </Flex>
               <Flex direction='column' width='100%' mb={2}>
                 <AccordionComponent
@@ -478,13 +481,14 @@ function DBServerGrid({
                   panelClassName={styles.accordionPanel}
                   isOpen={isReplicationStatusOpen}
                   onToggle={onReplicationStatusToggle}
-                  heading={`Replication Status (${s.name}, s3)`}
+                  heading={`Replication Status (${replicationType(s)}, ${s.name})`}
                   body={
                     <TableType2
                       dataArray={[
-                        { key: 'Kind', value: <TagPill colorScheme='blue' text='CDC' /> },
+                        { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(s)} /> },
                         { key: 'Source', value: s.source },
-                        { key: 'Bucket', value: `${s.bucket || ''}/${s.prefix || ''}` },
+                        { key: 'Destination', value: `s3://${s.bucket || ''}/${s.prefix || ''}` },
+                        { key: 'Election', value: 'never a candidate (not a server of the cluster)' },
                         { key: 'Runs as', value: s.cloud18User },
                         { key: 'State', value: s.running ? s.state : `stopped${s.enabled ? '' : ' (disabled)'}` },
                         { key: 'Delay', value: s.lagSeconds },

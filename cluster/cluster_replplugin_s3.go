@@ -462,8 +462,14 @@ func (cluster *Cluster) S3ProviderNamed(name string) (config.S3Provider, bool) {
 // Read from the settings, the plugin's TOML, its last status line and its State: never a
 // database, never the bucket (cheap, callable from any goroutine).
 type ReplicationStreamStatus struct {
-	Side        string `json:"side"` // publish (the source) or feed (the destination)
-	Name        string `json:"name"` // the link: cdc:publish, cdc:feed
+	Side string `json:"side"` // publish (the source) or feed (the destination)
+	Name string `json:"name"` // the link: cdc:publish, cdc:feed
+	// the link's plugin as the GUI shows every replication (its manifest's label and icon), and
+	// its transport: s3
+	Plugin      string `json:"plugin"`
+	PluginLabel string `json:"pluginLabel"`
+	PluginIcon  string `json:"pluginIcon,omitempty"`
+	Transport   string `json:"transport"`
 	Enabled     bool   `json:"enabled"`
 	Running     bool   `json:"running"`
 	State       string `json:"state"` // the plugin's last state (starting, running, error...), "" none yet
@@ -505,7 +511,8 @@ func (cluster *Cluster) ReplicationStreams() []ReplicationStreamStatus {
 }
 
 func (cluster *Cluster) replStreamStatus(side, path string, enabled bool, user string) ReplicationStreamStatus {
-	s := ReplicationStreamStatus{Side: side, Name: cdcLinkPrefix + side, Enabled: enabled, Cloud18User: user}
+	m := cluster.cdcManifestOf(replStreamPlugin)
+	s := ReplicationStreamStatus{Side: side, Name: cdcLinkPrefix + side, Enabled: enabled, Cloud18User: user, Plugin: m.Name, PluginLabel: m.Label, PluginIcon: m.Icon, Transport: wire.TransportS3}
 	var cfg wire.Config
 	if _, err := toml.DecodeFile(path, &cfg); err == nil {
 		s.Bucket, s.Prefix = cfg.S3.Bucket, cfg.S3.Prefix

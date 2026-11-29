@@ -58,25 +58,25 @@ func withTopologies(extra ...ReplicationTopology) []ReplicationTopology {
 
 var (
 	mariadbNativeManifest = ReplicationManifest{
-		Name: ReplicationPluginMariaDBNative, Type: string(ReplicationKindNative),
+		Name: ReplicationPluginMariaDBNative, Type: string(ReplicationKindNative), Label: "Native", Icon: "native",
 		Source: []string{"MariaDB"}, Target: []string{"MariaDB"},
 		Topologies: withTopologies(ReplicationTopology{Name: config.TopoMultiMasterWsrep, Transport: ReplicationTransportLogical, Consistency: ReplicationConsistencyGroup}),
 		Actions:    binlogActions,
 	}
 	mysqlNativeManifest = ReplicationManifest{
-		Name: ReplicationPluginMySQLNative, Type: string(ReplicationKindNative),
+		Name: ReplicationPluginMySQLNative, Type: string(ReplicationKindNative), Label: "Native", Icon: "native",
 		Source: []string{"MySQL", "Percona"}, Target: []string{"MySQL", "Percona"},
 		Topologies: withTopologies(ReplicationTopology{Name: config.TopoMultiMasterGrouprep, Transport: ReplicationTransportLogical, Consistency: ReplicationConsistencyGroup}),
 		Actions:    binlogActions,
 	}
 	mysqlMariaDBNativeManifest = ReplicationManifest{
-		Name: ReplicationPluginMySQLMariaDBNative, Type: string(ReplicationKindNative),
+		Name: ReplicationPluginMySQLMariaDBNative, Type: string(ReplicationKindNative), Label: "Native", Icon: "native",
 		Source: []string{"MySQL", "Percona"}, Target: []string{"MariaDB"},
 		Topologies: withTopologies(),
 		Actions:    binlogActions,
 	}
 	columnstoreNativeManifest = ReplicationManifest{
-		Name: ReplicationPluginColumnStoreNative, Type: string(ReplicationKindNative),
+		Name: ReplicationPluginColumnStoreNative, Type: string(ReplicationKindNative), Label: "Native", Icon: "native",
 		Source: []string{"MariaDB"}, Target: []string{"MariaDB"},
 		Topologies: []ReplicationTopology{{Name: config.TopoColumnstore, Transport: ReplicationTransportLogical, Consistency: ReplicationConsistencyAsync}},
 		Actions:    binlogActions,

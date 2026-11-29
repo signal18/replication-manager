@@ -94,18 +94,18 @@ var cdcSupervisorActions = []string{ReplicationActionStatus, ReplicationActionSt
 // cdcBinaryActions: the actions a binary may add in its manifest, run as `<binary> <action>`.
 var cdcBinaryActions = []string{ReplicationActionStartCopyEvents, ReplicationActionStopCopyEvents, ReplicationActionStartApplyEvents, ReplicationActionStopApplyEvents}
 
-func cdcDef(name, short string, source, target []string, topologies ...string) cdcPluginDef {
+func cdcDef(name, short, label, icon string, source, target []string, topologies ...string) cdcPluginDef {
 	return cdcPluginDef{name: name, short: short, manifest: ReplicationManifest{
-		Name: name, Type: string(ReplicationKindCDC), Source: source, Target: target,
+		Name: name, Type: string(ReplicationKindCDC), Label: label, Icon: icon, Source: source, Target: target,
 		Topologies: cdcTopologies(topologies...), Actions: cdcSupervisorActions,
 	}}
 }
 
 var cdcPlugins = []cdcPluginDef{
-	cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
+	cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB (InnoDB) CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
 }
 
 // cdcManifest is the manifest of a CDC plugin no name is known for (a binary of another name
@@ -228,6 +228,12 @@ func (cluster *Cluster) cdcManifestOf(plugin string) ReplicationManifest {
 	if len(bm.Topologies) > 0 {
 		m.Topologies = bm.Topologies
 	}
+	if bm.Label != "" { // the plugin's own: a new plugin is shown as it says, no GUI change
+		m.Label = bm.Label
+	}
+	if bm.Icon != "" {
+		m.Icon = bm.Icon
+	}
 	for _, st := range bm.Settings {
 		// a name the environment carries as REPMAN_REPL_SETTING_<NAME>, nothing else
 		if cdcSettingName.MatchString(st.Name) {
@@ -292,6 +298,7 @@ func (cluster *Cluster) cdcFeedReplication(server *ServerMonitor, path string, c
 	f := &cdcFeed{cluster: cluster, path: path, cfg: cfg}
 	r := &cdcReplication{feed: f}
 	r.replicationBase = newReplicationBase(cluster.cdcManifestOf(cfg.Plugin), server, name, cdcRow(name, f), cdcSourceOf(cfg), cdcSourcePortOf(cfg))
+	r.replicationBase.transport = cfg.Transport
 	return r
 }
 

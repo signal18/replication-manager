@@ -157,8 +157,13 @@ func (o LinkOptions) empty() bool {
 // ReplicationManifest declares a plugin: its name (repl-<source>-<target>-<type>), the engines it
 // reads and writes, the topologies it sets up and the actions it implements.
 type ReplicationManifest struct {
-	Name       string                `json:"name"`           // repl-<source>-<target>-<type>
-	Type       string                `json:"type"`           // ReplicationKind*: native | cdc | trigger
+	Name string `json:"name"` // repl-<source>-<target>-<type>
+	Type string `json:"type"` // ReplicationKind*: native | cdc | trigger
+	// Label and Icon: what the GUI shows for a link of this plugin ("Native", "MariaDB (InnoDB)
+	// CDC"...) and the icon key it draws (an unknown key: a generic one); an external plugin
+	// gives its own in its manifest, so a new plugin needs no GUI change
+	Label      string                `json:"label,omitempty"`
+	Icon       string                `json:"icon,omitempty"`
 	Tier       string                `json:"tier,omitempty"` // config.ConstArchiveTierEnterprise, "" for every plan
 	Source     []string              `json:"source"`         // the engines it reads (utils/version flavors)
 	Target     []string              `json:"target"`         // the engines it writes
@@ -329,6 +334,10 @@ func (l *ReplicationList) UnmarshalJSON(b []byte) error {
 type replicationJSON struct {
 	dbhelper.SlaveStatus
 	Plugin        string `json:"plugin"`
+	PluginType    string `json:"pluginType,omitempty"`  // native, cdc, trigger
+	PluginLabel   string `json:"pluginLabel,omitempty"` // the manifest's label, the plugin's name without one
+	PluginIcon    string `json:"pluginIcon,omitempty"`
+	Transport     string `json:"transport,omitempty"` // "" direct, s3 through a bucket
 	SourceCluster string `json:"sourceCluster"`
 	SourceServer  string `json:"sourceServer"`
 	TargetCluster string `json:"targetCluster"`
@@ -352,6 +361,7 @@ type replicationBase struct {
 	name          string
 	row           dbhelper.SlaveStatus
 	ends          replicationEnds
+	transport     string // "" direct; wire.TransportS3 for the apply end of an S3 stream
 }
 
 // newReplicationBase builds the common part, the source resolved among the monitored servers
@@ -381,7 +391,10 @@ func (r *replicationBase) TargetCluster() *Cluster {
 
 // MarshalJSON: the row with today's keys, plus the plugin and the ends.
 func (r *replicationBase) MarshalJSON() ([]byte, error) {
-	j := replicationJSON{SlaveStatus: r.row, Plugin: r.manifest.Name}
+	j := replicationJSON{SlaveStatus: r.row, Plugin: r.manifest.Name, PluginType: r.manifest.Type, PluginLabel: r.manifest.Label, PluginIcon: r.manifest.Icon, Transport: r.transport}
+	if j.PluginLabel == "" {
+		j.PluginLabel = r.manifest.Name
+	}
 	j.SourceCluster, j.SourceServer, j.TargetCluster, j.TargetServer = r.ends.SourceCluster, r.ends.SourceServer, r.ends.TargetCluster, r.ends.TargetServer
 	if r.sourceCluster != nil {
 		j.SourceCluster = r.sourceCluster.Name

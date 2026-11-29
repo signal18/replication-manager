@@ -364,14 +364,16 @@ func TestReplicationJSONKeepsTheRowKeys(t *testing.T) {
 			t.Errorf("key %q: %s, today %s", k, e[k], v)
 		}
 	}
-	for k, v := range map[string]string{"plugin": ReplicationPluginMariaDBNative, "sourceCluster": "belair", "sourceServer": "db2.belair:3306", "targetCluster": "belair", "targetServer": "db1.child:3306"} {
+	for k, v := range map[string]string{"plugin": ReplicationPluginMariaDBNative, "pluginType": "native", "pluginLabel": "Native", "pluginIcon": "native", "sourceCluster": "belair", "sourceServer": "db2.belair:3306", "targetCluster": "belair", "targetServer": "db1.child:3306"} {
 		var s string
 		if err := json.Unmarshal(e[k], &s); err != nil || s != v {
 			t.Errorf("%s: %s, want %q", k, e[k], v)
 		}
 	}
-	if len(e) != len(rowKeys)+5 {
-		t.Errorf("%d keys, want the row's %d and 5", len(e), len(rowKeys))
+	// the plugin, its type, label and icon (the GUI's, from the manifest), the four ends; the
+	// transport only when not direct
+	if len(e) != len(rowKeys)+8 {
+		t.Errorf("%d keys, want the row's %d and 8", len(e), len(rowKeys))
 	}
 
 	// the API clients and the gRPC double marshal decode it back

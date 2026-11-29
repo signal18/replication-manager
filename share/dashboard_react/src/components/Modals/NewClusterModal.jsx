@@ -10,7 +10,9 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Stack
+  Stack,
+  Text,
+  Link
 } from '@chakra-ui/react'
 import React, { useEffect, useMemo, useState } from 'react'
 import { useDispatch } from 'react-redux'
@@ -134,10 +136,16 @@ function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, cl
     <Modal isOpen={isOpen} size={"lg"} onClose={closeModal}>
       <ModalOverlay />
       <ModalContent className={theme === 'light' ? parentStyles.modalLightContent : parentStyles.modalDarkContent}>
-        <ModalHeader>{'New Cluster'}</ModalHeader>
+        <ModalHeader>{clusterHead ? `Sharded cluster (Spider) of ${clusterHead}` : 'New Cluster'}</ModalHeader>
         <ModalCloseButton />
         <ModalBody>
           <Stack spacing='5'>
+            {clusterHead && (
+              <Text fontSize='sm'>
+                A new cluster whose masters become a shard of {clusterHead}: a Spider proxy federates each table across the shards' masters and keeps the federation pointed at the new master after a failover or switchover.{' '}
+                <Link href='https://docs.signal18.io/architecture/topologies/sharding' isExternal textDecoration='underline'>Sharding documentation</Link>
+              </Text>
+            )}
             <FormControl isInvalid={clusterNameError}>
               <FormLabel htmlFor='clustername'>Cluster Name</FormLabel>
               <Input id='clustername' type='text' isRequired={true} value={clusterName} onChange={(e) => setClusterName(e.target.value)} />
