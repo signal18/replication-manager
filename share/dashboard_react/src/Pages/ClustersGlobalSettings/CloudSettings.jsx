@@ -478,7 +478,11 @@ Start create an account in https://gitlab.signal18.io
   const hConnect = `**Connect / Disconnect / Register**\n\nWhen credentials are stored: **Connect** activates Cloud18 using the stored GitLab credentials, or **Disconnect** deactivates it (credentials are preserved). When connected, **Unregister** drops the GitLab projects for this URI and unlocks fields so you can change the URI.\n\nWhen no credentials are stored: **Register** creates a GitLab account and links this instance.\n\nConfig: \`cloud18\``
   const hSubscription = `**Subscription Plan**\n\nYour Signal18 Cloud18 subscription level. Clicking **Change** verifies your registration with the CRM using your GitLab token and lets you switch plan.\n\nIf CRM is unreachable (for example behind a firewall), replication-manager can still queue known plans locally for later git-based processing.\n\n| Plan | Description |\n|------|-------------|\n| Free | Community access, config backup, basic alerting |\n| Contributing under Support | Support tickets, SLA |\n| Contributing under Support and Services | Full support + managed services |\n| Market Place Partner | Marketplace listing, revenue sharing, partner API |\n| Developer | Developer-focused self-managed plan |\n\nConfig: \`cloud18-subscription-plan\``
 
-  const isConnected = !!config?.cloud18
+  // Connected = Cloud18 on AND an instance user stored, the server's own rule for GINF004/GWARN014
+  // (server_state.go). cloud18 alone is not a registration: set in the system config (/etc) it is
+  // on before any Register, and reading it as connected locked the user/password fields and hid
+  // Register on an instance that never registered.
+  const isConnected = !!config?.cloud18 && !!config?.cloud18GitUser
   const hLicensePull = `**Load licence package**\n\nFor a replication-manager without internet access: copy the package (tar.gz) you received into the datadir and give its path, relative to the datadir or absolute. The package is loaded as a git pull of the -pull repo would load it: its plugins are verified with the Signal18 key and loaded, its settings applied. The same package loaded again changes nothing. A refused package raises the GWARN023 warning.\n\nNot available when this replication-manager pulls its -pull repo (\`git-url-pull\`): the package comes through it.`
 
   // Reset URI unlock when connection is re-established (new registration completed)
