@@ -3852,7 +3852,10 @@ func (repman *ReplicationManager) initCluster(clusterName string) (*cluster.Clus
 
 	repman.AddLocalAdminUserACL(repman.currentCluster, false)
 
-	if repman.Conf.Cloud18GitUser != "" && repman.Conf.Cloud18GitPassword != "" && repman.Conf.Cloud18 && !repman.Conf.Cloud18PasswordRealmOnly() {
+	// The registered Cloud18 account is the instance's owner: sysops and dbops on every
+	// cluster at each start, like admin, whatever way it registered (realm or older), and
+	// without a stored password (it signs in through Cloud18, cluster.IsCloud18Identity).
+	if repman.Conf.Cloud18GitUser != "" && repman.Conf.Cloud18 {
 		repman.AddCloud18GitUser(repman.currentCluster, false)
 	}
 
