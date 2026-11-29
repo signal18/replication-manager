@@ -86,6 +86,7 @@ function DBServers({ selectedCluster, user }) {
           cell: (info) => info.getValue(),
           header: 'Db',
           maxWidth: 40,
+        width: 40,
           id: 'dbFlavor'
         }
       ),
@@ -123,6 +124,7 @@ function DBServers({ selectedCluster, user }) {
             return hasMariadbGtid ? 'GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File:Pos' : ''
           },
           id: 'gtid',
+          width: '100%',
           minWidth: () => {
             return hasMysqlGtid ? 0 : 250
           }
@@ -144,13 +146,16 @@ function DBServers({ selectedCluster, user }) {
           cell: (info) => info.getValue(),
           header: 'Prf Ign',
           maxWidth: 40,
+        width: 40,
           id: 'prfIgn'
         }
       ),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'In Mnt',
-        id: 'inMaintenance'
+        id: 'inMaintenance',
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor(
         (row) => (
@@ -163,7 +168,8 @@ function DBServers({ selectedCluster, user }) {
           cell: (info) => info.getValue(),
           header: 'IO Thr',
           id: 'ioThr',
-          maxWidth: 40
+          maxWidth: 40,
+        width: 40
         }
       ),
       columnHelper.accessor(
@@ -177,38 +183,44 @@ function DBServers({ selectedCluster, user }) {
           cell: (info) => info.getValue(),
           header: 'SQL Thr',
           id: 'sqlThr',
-          maxWidth: 40
+          maxWidth: 40,
+        width: 40
         }
       ),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly == 'ON'} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Ro Sts',
         id: 'roSts',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Ign RO',
         id: 'ignRO',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Evt Sch',
         id: 'evtSch',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMasterStatus} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Mst Syn',
         id: 'mstSyn',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlaveStatus} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Rep Syn',
         id: 'repSyn',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       }),
       columnHelper.accessor((row) => {
         if (row.hasConfigDiff) {
@@ -225,7 +237,8 @@ function DBServers({ selectedCluster, user }) {
         cell: (info) => info.getValue(),
         header: 'Cfg Diff',
         id: 'cfgDiff',
-        maxWidth: 40
+        maxWidth: 40,
+        width: 40
       })
     ],
     [
