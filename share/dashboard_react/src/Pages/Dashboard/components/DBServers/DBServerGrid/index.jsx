@@ -218,7 +218,10 @@ function DBServerGrid({
                           (rowData.state === 'Master' && rowData.semiSyncMasterStatus) ? (
                             <CustomIcon icon={HiCheck} color='green' />
                           ) : null
-                      }
+                      },
+                      ...(hasMariadbGtid
+                        ? [{ key: 'Use GTID', value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid) }]
+                        : [])
                     ]
 
                     const replicationTableData2 = [
@@ -226,10 +229,16 @@ function DBServerGrid({
                         key: 'Master',
                         value: `${replication?.masterHost?.String} ${replication?.masterPort?.String}`
                       },
-                      {
-                        key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
-                        value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
-                      },
+                      // MySQL's executed GTID set is a value: it stays with the values; MariaDB's
+                      // Using GTID is a yes/no and sits with the threads above
+                      ...(hasMariadbGtid
+                        ? []
+                        : [
+                            {
+                              key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
+                              value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+                            }
+                          ]),
                       {
                         key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
                         value: (
