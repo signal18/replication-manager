@@ -461,7 +461,7 @@ func (cluster *Cluster) writeReplSubscriber(sub wire.S3Subscriber) error {
 
 // ExternalServer is an external replica in the shape of a server of the cluster's JSON (the
 // fields the GUI reads for any server), built here so the GUI renders it with its server
-// components (#2473): its name <uri>/<cluster>/<plugin> as its host (no port), its state by
+// components (#2473): its name <uri>/<cluster> as its host (no port), its state by
 // the replicas' rule, ignored as a child cluster's server (not an election candidate), its
 // engine version, its replication row in the structure of a native channel; IsExternal and
 // External (the link's details) for the signal mark and its menu.
@@ -493,19 +493,16 @@ type ExternalServer struct {
 	External        ExternalReplica `json:"external"`
 }
 
-// externalServerName is <uri>/<cluster>/<plugin>; the bucket path of an S3 publish no one
-// subscribed to yet.
+// externalServerName is <uri>/<cluster> (the plugin travels in ReplicationType, which picks the
+// logo); the bucket path of an S3 publish no one subscribed to yet.
 func externalServerName(e ExternalReplica) string {
 	if e.Cluster == "" {
 		return e.Destination
 	}
-	parts := []string{}
-	for _, p := range []string{e.URI, e.Cluster, e.Plugin} {
-		if p != "" {
-			parts = append(parts, p)
-		}
+	if e.URI == "" {
+		return e.Cluster
 	}
-	return strings.Join(parts, "/")
+	return e.URI + "/" + e.Cluster
 }
 
 // externalServerOf builds the server shape of e from its replication row (row, in the JSON of a
