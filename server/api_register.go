@@ -1500,6 +1500,9 @@ func (repman *ReplicationManager) ensureCRMSessionBootstrappedAsync(gitlabToken 
 func (repman *ReplicationManager) gitlabTokenFromConfig() (string, error) {
 	email := repman.Conf.Cloud18GitUser
 	password := repman.Conf.GetDecryptedValue("cloud18-gitlab-password")
+	if repman.Conf.Cloud18PasswordRealmOnly() {
+		password = "" // never to GitLab's password grant
+	}
 	if email == "" || password == "" {
 		return "", fmt.Errorf("cloud18 credentials not configured")
 	}

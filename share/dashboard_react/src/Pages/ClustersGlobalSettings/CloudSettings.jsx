@@ -631,6 +631,18 @@ Start create an account in https://gitlab.signal18.io
       )
     }] : []),
     ...(config?.cloud18 ? [{
+      globalSetting: 'cloud18-auto-reregister',
+      key: 'Register Again By Itself',
+      help: h(`**Register Again By Itself**\n\nWhen GitLab refuses this instance's git token, it registers again by itself through Cloud18, under the same URI, with the user and password kept by Register (encrypted with this instance's key): the same path as the Register button, new project tokens on the same repositories.\n\n- One attempt at a time; while Cloud18 or GitLab does not answer, tried again at the next refused push, at most every 5 minutes.\n- When Cloud18 refuses the password (changed, account disabled), no new attempt for 24 hours, and the instance asks to register again.\n- Unregister erases the kept user and password.\n\nOff: a person registers again when GitLab refuses the token.\n\nConfig: \`cloud18-auto-reregister\``, 'Register Again By Itself'),
+      value: (
+        <RMSwitch
+          confirmTitle='Confirm switch global settings for cloud18-auto-reregister?'
+          onChange={() => dispatch(switchGlobalSetting({ setting: 'cloud18-auto-reregister' }))}
+          isChecked={config?.cloud18AutoReregister}
+        />
+      )
+    }] : []),
+    ...(config?.cloud18 ? [{
       globalSetting: 'cloud18-login-resume',
       key: 'Keep Sessions Across Restarts',
       help: h(`**Keep Sessions Across Restarts**\n\nA restart of replication-manager no longer signs out the people signed in with their Cloud18 account (#2341).\n\n- The live Cloud18 logins are kept, encrypted with this instance's key, in the data directory (\`cloud18-logins.json\`, never pushed to git).\n- After a restart, a session comes back only when the Cloud18 realm still accepts its login, and it ends when it would have ended.\n- Local (password) logins still end at a restart.\n\nOff: every restart signs everyone out, and the kept logins are removed at once.\n\nConfig: \`cloud18-login-resume\``, 'Keep Sessions Across Restarts'),

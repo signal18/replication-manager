@@ -33,8 +33,9 @@ enough: no second sign-up on GitLab.
    `ConstCloud18GitLabOAuthClientID`, PKCE S256, trusted so no consent page, redirect
    `http://127.0.0.1/cloud18-register` never opened: GitLab answers a non-https redirect with its
    "Redirecting" page carrying the code), "Sign in with Cloud18", the realm's login form with the email
-   and password, back to GitLab, the code traded for a GitLab token (scope `api`, 2 h). The password and
-   that token are **never stored**, also for a GitLab admin. The password is posted only to a form of
+   and password, back to GitLab, the code traded for a GitLab token (scope `api`, 2 h). That token is
+   **never stored**, also for a GitLab admin; the user and password of a successful registration are kept
+   encrypted (see "Register again by itself"). The password is posted only to a form of
    the realm's own host over https, and no redirect may leave https (the loopback alone in clear); a page
    whose form is missing reports that the GitLab or realm page layout changed.
    - the realm refuses the password: state `credentials`; with `signUp` (first name, last name, company,
@@ -88,8 +89,8 @@ No CRM call and no GitLab password after the registration either:
 
 `RotateCloud18GitTokens` (`/projects/:id/access_tokens/self/rotate` with the token itself): daily check
 (30 days before the end) and when GitLab refuses a push (`RotateGitAccessToken`). No password, no realm,
-no CRM. A token GitLab already refuses cannot renew itself: the instance first recovers a held copy (see "One
-owner of the git tokens"), then `GWARN022` asks to register again (same URI: a reconnect).
+no CRM. A token GitLab already refuses cannot renew itself: the instance registers again by itself through
+the Cloud18 realm (see "Register again by itself"); `GWARN022` asks a person only when that cannot work.
 
 ## One owner of the git tokens (`server/server_cloud18_git_tokens.go`)
 
@@ -108,7 +109,7 @@ old personal token back, and the next save wrote it everywhere. Reproduced by
 
 **The fix.**
 - `keepCloud18GitTokens` is the one writer of `git-acces-token` / `git-pull-access-token` on a
-  project-token instance (registration, reconnect, renewal, recovery): through the server's chain
+  project-token instance (registration, reconnect, automatic re-registration, renewal): through the server's chain
   (`SetAll`, a new version as the newest, the server's file written at once), then the registration given
   to every cluster (`shareCloud18Registration`). An unchanged token makes no version.
 - The adoption of the server secrets kept in a cluster's file skips the git tokens (dropped with the copy).
@@ -118,14 +119,10 @@ old personal token back, and the next save wrote it everywhere. Reproduced by
 - A push GitLab refuses no longer renews from `config/manager`: it asks the server's renewal
   (`ConfigManager.OnCloud18GitTokenRefused`), outside the push.
 
-**Self-healing.** When GitLab refuses a token (401/403 at a renewal or a push), `healCloud18GitTokens`
-checks every value the instance holds, without ever logging one: the current value and its previous one,
-the server's versions (newest first), the clusters' copies, `default.toml` of the recover dir
-(`monitoring-confdir-backup`), and `default.toml` in the last 2000 commits of the local config repository (each distinct version once).
-Each is tried on its own project (`GET /projects/:id`, `GitLabProjectTokenWorks`); the first one GitLab
-accepts replaces the current one (only a token GitLab accepted ever replaces another) and is renewed at
-once. `GWARN026` while it runs, `GINF006` for a day after a recovery, `GWARN022` only when no held token
-works. A GitLab out of reach asks nothing (no GWARN022 for an unchecked token).
+**No self-healing from held copies.** An earlier version of this fix tried, on a refused token, every
+value the instance held (previous value, server versions, cluster copies, recover dir, config history) and
+kept the first one GitLab accepted (`healCloud18GitTokens`, `GWARN026`, `GINF006`). It was removed: one
+path only, a refused token makes the instance register again through the realm (next section).
 
 **Re-issue with the instance's Cloud18 identity: not possible today.** The instance keeps a realm login
 (`KeepCloud18Login`, refreshed daily): a refresh token of the realm's clients, audience
@@ -136,21 +133,58 @@ itself. Smallest design that makes it possible: a back-office endpoint "re-issue
 URI" that takes the instance's realm access token as bearer, verifies it (issuer, audience, verified
 email), checks with its own GitLab token that the account is Maintainer of the URI's project, creates one
 project token per project under the instance's token name (revoking the previous ones of that name), and
-returns them over TLS. The instance calls it after a failed recovery, before GWARN022. Nothing stores the
-person's password. Design: `CLOUD18_GIT_TOKEN_REISSUE.md` (instance key, request through the CRM's instance API,
-executed by the back office, tokens sealed to a one-time key).
+returns them over TLS. Design: `CLOUD18_GIT_TOKEN_REISSUE.md` (rejected: a replication-manager never talks to
+the back-office tools); the kept password and the automatic re-registration below replace it.
 
 **Registration state in the clusters.** A cluster's checks of the registration (CINF0001, the Cloud18
 S3 provider, the Cloud18 vault offers) read the server's rule (`ServerGlobals.Cloud18Registered` =
 `config.Cloud18RegistrationActive` on the running config, the rule of GINF004), never the cluster's own
 copy: a registration or unregistration made after the start is seen on the next tick, without restart.
 `shareCloud18Registration` also gives the clusters the settings (Cloud18, the account, URI parts, project
-ids, token end, plan) at every register, reconnect, renewal, recovery and unregister.
+ids, token end, plan) at every register, reconnect, automatic re-registration, renewal and unregister.
 
-**An affected instance** (old token in force, GWARN022): once it runs this release, the next renewal or
-refused push tries the held copies; if the project token is still in one of them (its config history
-above all) it heals by itself. If none is left, it must be registered again under the same URI (a
-reconnect) until the back-office re-issue exists.
+## Register again by itself (`server/server_cloud18_reregister.go`)
+
+**What is kept.** A successful register or reconnect (GUI or API, both `cloud18Register`) keeps the
+account's user (`cloud18-gitlab-user`, as before) and its password (`cloud18-gitlab-password`,
+`keepCloud18Account`): the same write as a password set in the global settings (`SetServerSecret`: the
+server's credential chain, a version encrypted with the instance key, every cluster), never in cleartext
+in the config, a log, an API JSON (`json:"-"`) or the event log. Unregister erases both
+(`eraseCloud18Account`: the current value emptied, the older versions dropped). The kept password goes to
+the Cloud18 realm only: on a project-token instance (`config.Cloud18PasswordRealmOnly`) the paths that
+would send it elsewhere act as if none were kept, as before Register kept it: GitLab's password grant
+(`gitlabTokenFromConfig`, `CreateGitlabProjects`), the support chat's GitLab sign-in, the peers' password
+fallback, the Cloud18 user added to the clusters and the peer's "cloud18 setup" check.
+
+**When GitLab refuses the git token** (401/403 at a refused push, `RotateGitAccessToken` asking the server
+through `OnCloud18GitTokenRefused`, or at the renewal), `rotateCloud18GitTokens` (project tokens) or
+`rotateCloud18PersonalToken` (an instance registered the old way) calls `cloud18Reregister`, which runs
+Register's path with the kept account under the instance's own URI, plan unchanged, no sign-up:
+`cloud18Register` -> `Cloud18GitLabLogin` (the realm's login form, the GitLab token the realm brokers for
+that person) -> `cloud18Declare` (the same domain and projects: a reconnect; new project tokens, the old
+ones of this instance revoked; `keepCloud18GitTokens`; `InitGitConfig`; the push tried again) ->
+`keepCloud18Account` -> `keepCloud18LoginAtRegistration` (`KeepCloud18Login`, the realm's password grant
+of its public client). Never GitLab's own password grant (ROPC): a Cloud18 instance's refused push no
+longer reaches it in `RotateGitAccessToken`.
+
+**Bounds.** One attempt at a time (none while a person's registration runs). After the realm refused the
+password (changed, account disabled, not activated, second factor), or the reconnect needs a person (the
+URI is another instance's, the account is not Maintainer of its domain): `GWARN022` with that reason and
+no new attempt before 24 hours, so nothing can lock the account. An attempt without an answer (the realm or
+GitLab out of reach, a page that changed): tried again at the next refused push, at most every 5 minutes,
+no `GWARN022`. No password kept (registered before Register kept it): `GWARN022` says so, nothing tried;
+registering once keeps it. A successful registration, by a person or by itself, ends the request.
+Off switch (T14): `cloud18-auto-reregister` (default on, global settings, Cloud18 section): off, a refused
+token asks a person (`GWARN022`).
+
+**Instances registered the old way** (user and password in the config, a personal token, no project ids)
+go the same way: the reconnect converts them to project tokens on their repositories. It works only when
+their password is the realm's password of that email and the account is Maintainer of its domain group;
+the accounts an older registration made are often Developer (see below), and then `GWARN022` names the
+reason ("not Maintainer") after one realm login.
+
+Tests: `server/server_cloud18_reregister_test.go` (mocked realm and GitLab; every test fails on any use of
+GitLab's password grant or password sign-in).
 
 ## Older releases and older instances
 

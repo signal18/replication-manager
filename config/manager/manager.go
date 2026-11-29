@@ -1758,10 +1758,11 @@ func (cm *ConfigManager) ShallowClone(conf *config.Config) error {
 }
 
 func (cm *ConfigManager) RotateGitAccessToken(conf *config.Config) error {
-	if conf.Cloud18GitProjects() {
-		// registered through Cloud18 (#2159): the project tokens have one owner, the server's
-		// renewal (it writes them through the credential chain and recovers a refused token from
-		// the copies it holds); here it is only asked to run, outside the push
+	if conf.Cloud18GitProjects() || conf.Cloud18 {
+		// registered through Cloud18 (#2159), with project tokens or the old way: the server owns
+		// the tokens (its renewal, and on a refused token the automatic re-registration through the
+		// Cloud18 realm); here it is only asked to run, outside the push. Never GitLab's password
+		// grant for a Cloud18 instance
 		if cm.OnCloud18GitTokenRefused == nil {
 			return config.ErrCloud18GitTokenLost
 		}

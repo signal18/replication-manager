@@ -45,10 +45,14 @@ type registerFakes struct {
 	files      map[int]string
 	logins     int
 	revoked    []string
-	signIns    int                     // POSTs to GitLab's password sign-in
-	evilAction string                  // the realm login page posts there instead (a page that changed hands)
-	failCreate int                     // the next project token creations that fail
-	tokens     map[string][]*fakeToken // ".../projects/<id>/access_tokens" -> the project's tokens
+	signIns    int // POSTs to GitLab's password sign-in
+	authPosts  int // posts of an email and password to the realm's login form
+	domainRole int // the person's access level on an existing domain group (0: Owner)
+	// project tokens accepted by GitLab (PRIVATE-TOKEN) for their own renewal; off: every renewal refused
+	acceptProjectTokens bool
+	evilAction          string                  // the realm login page posts there instead (a page that changed hands)
+	failCreate          int                     // the next project token creations that fail
+	tokens              map[string][]*fakeToken // ".../projects/<id>/access_tokens" -> the project's tokens
 	// the realm's login client (#2182)
 	noLoginClient  bool              // the realm has no replication-manager-login client (not set up yet)
 	realmKey       *rsa.PrivateKey   // signs the realm tokens, published at .../certs
@@ -71,6 +75,7 @@ type fakeToken struct {
 	id     int
 	name   string
 	active bool
+	secret string
 }
 
 func newRegisterFakes(t *testing.T) (*registerFakes, string) {
@@ -95,6 +100,9 @@ func newRegisterFakes(t *testing.T) (*registerFakes, string) {
 			}
 			fmt.Fprintf(w, `<form id="kc-form-login" action="%s/realms/cloud18/login-actions/authenticate?session_code=1&amp;tab_id=2" method="post">`, action)
 		case "/realms/cloud18/login-actions/authenticate":
+			if r.Form.Get("password") != "" {
+				f.authPosts++
+			}
 			pw, ok := f.accounts[r.Form.Get("username")]
 			switch {
 			case ok && pw == "":
@@ -305,6 +313,22 @@ func signRealmTokenACR(key *rsa.PrivateKey, issuer, email, aud, acr string, veri
 
 // api is the GitLab API part: only the person's token (gl-<email>) is accepted.
 func (f *registerFakes) api(w http.ResponseWriter, r *http.Request, path string) {
+	if pt := r.Header.Get("PRIVATE-TOKEN"); pt != "" && f.acceptProjectTokens && strings.HasSuffix(path, "/access_tokens/self/rotate") {
+		// a project token's renewal with itself (GitLab accepting the token in force)
+		project := strings.TrimSuffix(path, "/self/rotate")
+		for _, tk := range f.tokens[project] {
+			if tk.active && tk.secret == pt {
+				tk.active = false
+				f.nextID++
+				renewed := &fakeToken{id: 1000 + f.nextID, name: tk.name, active: true, secret: fmt.Sprintf("glpat-%d", f.nextID)}
+				f.tokens[project] = append(f.tokens[project], renewed)
+				fmt.Fprintf(w, `{"id":%d,"token":%q,"expires_at":%q}`, renewed.id, renewed.secret, r.URL.Query().Get("expires_at"))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	auth := r.Header.Get("Authorization")
 	if !strings.HasPrefix(auth, "Bearer gl-") {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -318,7 +342,11 @@ func (f *registerFakes) api(w http.ResponseWriter, r *http.Request, path string)
 		email, _ := url.QueryUnescape(strings.TrimPrefix(auth, "Bearer gl-"))
 		fmt.Fprintf(w, `{"id":2,"username":"acme","email":%q}`, email)
 	case strings.Contains(path, "/members/all/"):
-		fmt.Fprint(w, `{"access_level":50}`)
+		level := 50
+		if f.domainRole > 0 {
+			level = f.domainRole
+		}
+		fmt.Fprintf(w, `{"access_level":%d}`, level)
 	case strings.HasPrefix(path, "/groups/"):
 		if id, ok := f.groups[strings.TrimPrefix(path, "/groups/")]; ok {
 			fmt.Fprintf(w, `{"id":%d}`, id)
@@ -361,7 +389,7 @@ func (f *registerFakes) api(w http.ResponseWriter, r *http.Request, path string)
 		w.WriteHeader(http.StatusInternalServerError)
 	case strings.HasSuffix(path, "/access_tokens"):
 		id := 1000 + f.nextID
-		f.tokens[path] = append(f.tokens[path], &fakeToken{id: id, name: fmt.Sprint(body["name"]), active: true})
+		f.tokens[path] = append(f.tokens[path], &fakeToken{id: id, name: fmt.Sprint(body["name"]), active: true, secret: fmt.Sprintf("glpat-%d", f.nextID)})
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"id":%d,"token":"glpat-%d","expires_at":%q}`, id, f.nextID, body["expires_at"])
 	case strings.Contains(path, "/repository/files/"):
@@ -426,10 +454,10 @@ func TestCloud18Register(t *testing.T) {
 	if c.GitUrl != "https://gitlab.example/acme/ovh-fr-1.git" || c.GitUrlPull != "https://gitlab.example/acme/ovh-fr-1-pull.git" {
 		t.Fatalf("git urls %q %q", c.GitUrl, c.GitUrlPull)
 	}
-	if c.GetDecryptedValue("cloud18-gitlab-password") != "" || strings.HasPrefix(main, "gl-") {
-		t.Fatal("neither the Cloud18 password nor the person's GitLab token may be kept")
+	if c.GetDecryptedValue("cloud18-gitlab-password") != "s3cr3t-cloud18" || strings.HasPrefix(main, "gl-") {
+		t.Fatal("the Cloud18 password is kept (encrypted, for the automatic re-registration), the person's GitLab token never")
 	}
-	// the registration made the instance's Cloud18 login with the password given, not kept
+	// the registration made the instance's Cloud18 login with the password given
 	if f.passwordGrants != 1 || c.Cloud18IdentityStatus().State != "connected" {
 		t.Fatalf("the Cloud18 login of the registration: %d sign-ins, %+v", f.passwordGrants, c.Cloud18IdentityStatus())
 	}

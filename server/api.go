@@ -1885,7 +1885,7 @@ func (repman *ReplicationManager) handlerMuxClusterSubscribe(w http.ResponseWrit
 		}
 	}
 
-	if repman.Conf.Cloud18GitUser == "" || repman.Conf.Cloud18GitPassword == "" || !repman.Conf.Cloud18 {
+	if repman.Conf.Cloud18GitUser == "" || repman.Conf.Cloud18GitPassword == "" || !repman.Conf.Cloud18 || repman.Conf.Cloud18PasswordRealmOnly() {
 		http.Error(w, "Peer does not have cloud18 setup!", http.StatusInternalServerError)
 		return
 	}
@@ -2495,7 +2495,7 @@ func (repman *ReplicationManager) DynamicPeerHandler(w http.ResponseWriter, r *h
 			var sendPassword bool
 			id.bearer, sendPassword = repman.instancePeerLogin()
 			if sendPassword {
-				id.password = repman.Conf.GetDecryptedPassword("git-password", repman.Conf.Secrets.Get("cloud18-gitlab-password").Value)
+				id.password = repman.instancePeerPassword()
 			}
 			if id.bearer == "" && id.password == "" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -2968,6 +2968,9 @@ func (repman *ReplicationManager) instanceMeetUser() string {
 		return "" // not registered: no instance account to open the chat with
 	}
 	meetPassword := repman.Conf.GetDecryptedPassword("cloud18-gitlab-password", repman.Conf.Cloud18GitPassword)
+	if repman.Conf.Cloud18PasswordRealmOnly() {
+		meetPassword = "" // the kept Cloud18 password goes to the realm only, never to GitLab's sign-in
+	}
 	meetUserID, err := meethelper.CreateMeetUserClient(repman.Conf.Cloud18GitUser, meetPassword,
 		repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
 	repman.meetAuthRequired.track(repman.Conf.Cloud18GitUser, err)

@@ -5,23 +5,15 @@
 package server
 
 import (
-	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/utils/githelper"
 )
 
 const (
@@ -98,61 +90,6 @@ func TestCloud18ClusterCopiesOfGitTokensNotAdopted(t *testing.T) {
 	}
 }
 
-// fakeProjectGitLab accepts on each project the tokens listed for it and renews one with itself.
-type fakeProjectGitLab struct {
-	mu       sync.Mutex
-	accepted map[int]map[string]bool
-	next     int
-}
-
-func newFakeProjectGitLab(t *testing.T, accepted map[int][]string) *fakeProjectGitLab {
-	f := &fakeProjectGitLab{accepted: map[int]map[string]bool{}}
-	for id, toks := range accepted {
-		f.accepted[id] = map[string]bool{}
-		for _, tk := range toks {
-			f.accepted[id][tk] = true
-		}
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		var id int
-		rest := ""
-		fmt.Sscanf(strings.TrimPrefix(r.URL.Path, "/api/v4/projects/"), "%d", &id)
-		if i := strings.Index(r.URL.Path, fmt.Sprintf("/projects/%d", id)); i >= 0 {
-			rest = r.URL.Path[i+len(fmt.Sprintf("/projects/%d", id)):]
-		}
-		tok := r.Header.Get("PRIVATE-TOKEN")
-		if !f.accepted[id][tok] {
-			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"message":"401 Unauthorized"}`)
-			return
-		}
-		switch {
-		case rest == "" && r.Method == http.MethodGet:
-			fmt.Fprintf(w, `{"id":%d}`, id)
-		case rest == "/access_tokens/self/rotate" && r.Method == http.MethodPost:
-			f.next++
-			renewed := fmt.Sprintf("glpat-renewed-%d-%d", id, f.next)
-			delete(f.accepted[id], tok)
-			f.accepted[id][renewed] = true
-			fmt.Fprintf(w, `{"id":%d,"token":%q,"expires_at":%q}`, 1000+f.next, renewed, r.URL.Query().Get("expires_at"))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	old := githelper.GitLabURL
-	githelper.GitLabURL = srv.URL
-	t.Cleanup(func() { githelper.GitLabURL = old; srv.Close() })
-	return f
-}
-
-func (f *fakeProjectGitLab) accepts(id int, tok string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.accepted[id][tok]
-}
-
 // registeredRepman is a server registered with project tokens 111 and 112 whose git tokens went
 // through the one writer once (the working ones), then main was overwritten by an expired one.
 func registeredRepman(t *testing.T, goodMain, goodPull, current string) *ReplicationManager {
@@ -170,57 +107,6 @@ func registeredRepman(t *testing.T, goodMain, goodPull, current string) *Replica
 	}
 	conf.ClearCloud18GitTokenLost()
 	return repman
-}
-
-// GitLab refuses the current main token: the working one the instance still holds (a version of
-// the server's store) is found, kept and renewed; no request to register again.
-func TestCloud18GitTokenHealsFromAHeldCopy(t *testing.T) {
-	f := newFakeProjectGitLab(t, map[int][]string{111: {projectMainToken}, 112: {projectPullToken}})
-	repman := registeredRepman(t, projectMainToken, projectPullToken, oldPersonalToken)
-	conf := repman.Conf
-	if err := repman.rotateCloud18GitTokens(conf, true); err != nil {
-		t.Fatalf("not healed: %v", err)
-	}
-	main, pull := conf.GetDecryptedValue("git-acces-token"), conf.GetDecryptedValue("git-pull-access-token")
-	if !f.accepts(111, main) || !f.accepts(112, pull) {
-		t.Fatal("the tokens in force are not the ones GitLab accepts")
-	}
-	if main == projectMainToken {
-		t.Fatal("the recovered token was not renewed")
-	}
-	if conf.Cloud18GitTokenLost() {
-		t.Fatal("GWARN022 raised although a held token worked")
-	}
-	if !repman.cloud18GitHealedRecently() {
-		t.Fatal("no GINF006 after the recovery")
-	}
-	repman.CredentialChain().Refresh()
-	if conf.GetDecryptedValue("git-acces-token") != main {
-		t.Fatal("the renewed token did not survive a refresh")
-	}
-	for _, cl := range repman.Clusters {
-		if cl.Conf.GetDecryptedValue("git-acces-token") != main || !cl.Conf.Cloud18 || cl.Conf.Cloud18GitProjectID != 111 {
-			t.Fatalf("%s did not get the registration", cl.Name)
-		}
-	}
-}
-
-// No token the instance holds works any more: GWARN022 (register again) stays.
-func TestCloud18GitTokenNoCopyLeftAsksToRegisterAgain(t *testing.T) {
-	newFakeProjectGitLab(t, map[int][]string{111: {"glpat-someone-else"}, 112: {projectPullToken}})
-	repman := registeredRepman(t, "glpat-expired-main", projectPullToken, oldPersonalToken)
-	repman.InitAlertStateMachine()
-	if err := repman.rotateCloud18GitTokens(repman.Conf, true); !errors.Is(err, config.ErrCloud18GitTokenLost) {
-		t.Fatalf("want the token lost, got %v", err)
-	}
-	if !repman.Conf.Cloud18GitTokenLost() {
-		t.Fatal("no request to register again")
-	}
-	repman.ProduceClusterAggregateStates()
-	repman.StateMachine.ClearState()
-	if !repman.StateMachine.IsInState("GWARN022") {
-		t.Fatal("GWARN022 not raised")
-	}
 }
 
 // The guard: an instance registered with project tokens never takes a personal token.
