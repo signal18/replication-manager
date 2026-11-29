@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { linksOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { linksOf, externalReplicaName, replicatesTowardsMark, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
@@ -332,7 +332,7 @@ function externalCell(id, e, ctx) {
       return (
         <Box position='relative' display='inline-block'>
           <DBFlavourIcon dbFlavor={e.flavor} />
-          <Image position='absolute' bottom='-4px' right='-6px' height='12px' width='12px' objectFit='contain' src={repmanBadgeSrc(ctx.theme)} alt='replication-manager' />
+          <Box position='absolute' bottom='-6px' right='-6px' fontSize='11px' fontWeight='bold' lineHeight='1' title='replicates towards'>{replicatesTowardsMark}</Box>
         </Box>
       )
     case 'serverName':

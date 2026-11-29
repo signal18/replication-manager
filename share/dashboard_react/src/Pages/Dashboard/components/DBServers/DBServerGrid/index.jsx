@@ -11,7 +11,7 @@ import {
   channelsOf,
   linksOf,
   externalReplicaName,
-  repmanBadgeSrc,
+  replicatesTowardsMark,
   getCurrentGtid,
   getCurrentGtidHeader,
   getDelay,
@@ -303,8 +303,8 @@ function DBServerGrid({
                                 ? `Replication Status (${replication.connectionName.String})`
                                 : 'Unnamed Replication Status'}
                             </span>
-                            {/* the one marker of a plugin link: the replication-manager badge */}
-                            {feed && <Image height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt={replication.pluginLabel || replication.plugin || 'replication plugin'} title={replication.pluginLabel || replication.plugin} />}
+                            {/* the one marker of a plugin link: ">" (replicates towards), the plugin in its tooltip */}
+                            {feed && <Box as='span' fontWeight='bold' title={replication.pluginLabel || replication.plugin}>{replicatesTowardsMark}</Box>}
                           </HStack>
                         }
                         body={
@@ -442,10 +442,10 @@ function DBServerGrid({
           <VStack width='100%' key={`external-${i}`} className={styles.card}>
             <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
               <HStack>
-                {/* the engine's logo, as any server of that engine, with the replication-manager badge: it lives in another cluster */}
+                {/* the engine's logo, as any server of that engine, with a small ">": this master replicates towards it */}
                 <Box position='relative'>
                   <DBFlavourIcon dbFlavor={e.flavor} isBlocking={gridColor.length > 0} from='gridView' />
-                  <Image position='absolute' bottom='-4px' right='-6px' height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt='replication-manager' />
+                  <Box position='absolute' bottom='-6px' right='-6px' fontSize='13px' fontWeight='bold' lineHeight='1' title='replicates towards'>{replicatesTowardsMark}</Box>
                 </Box>
                 <Tooltip label={e.server || e.destination || ''}>
                   <Box whiteSpace='nowrap' overflow='hidden' textOverflow='ellipsis'>
