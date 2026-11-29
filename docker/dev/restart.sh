@@ -1,22 +1,36 @@
 #!/bin/bash
 arg="${1:-pro}"
 
+# The Go release go.mod requires: the image may carry an older Go with GOTOOLCHAIN=local,
+# which refuses the build (go.mod requires go >= ...). auto fetches the toolchain go.mod names.
+if [ -z "$GOTOOLCHAIN" ] || [ "$GOTOOLCHAIN" = "local" ]; then
+    export GOTOOLCHAIN=auto
+fi
+
+# A failed build never restarts: the running process stays as it is, the error says why.
+build() {
+    if ! make "$@"; then
+        echo "restart.sh: the build failed (make $*): nothing restarted, the running replication-manager is unchanged" >&2
+        exit 1
+    fi
+}
+
 # Build first while the old process is still running
 case "$arg" in
     run|RUN|run-osc|RUN-OSC)
         # No build needed
         ;;
     skip|SKIP)
-        make cli pro WITH_REACT=OFF
+        build cli pro WITH_REACT=OFF
         ;;
     v2|V2)
-        make cli pro osc WITH_REACT=OFF
+        build cli pro osc WITH_REACT=OFF
         ;;
     osc|OSC)
-        make cli osc
+        build cli osc
         ;;
     *)
-        make cli pro
+        build cli pro
         ;;
 esac
 

@@ -167,7 +167,7 @@ function DBServers({ selectedCluster, user }) {
           id: 'prfIgn'
         }
       ),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'In Mnt',
         id: 'inMaintenance'
@@ -176,6 +176,7 @@ function DBServers({ selectedCluster, user }) {
         (row) => (
           <CheckOrCrossIcon
             isValid={channelsOf(row).length > 0 && channelsOf(row)[0].slaveIoRunning.String == 'Yes'}
+            isInvalid={channelsOf(row).length > 0}
           />
         ),
         {
@@ -189,6 +190,7 @@ function DBServers({ selectedCluster, user }) {
         (row) => (
           <CheckOrCrossIcon
             isValid={channelsOf(row).length > 0 && channelsOf(row)[0].slaveSqlRunning.String == 'Yes'}
+            isInvalid={channelsOf(row).length > 0}
           />
         ),
         {
@@ -198,31 +200,31 @@ function DBServers({ selectedCluster, user }) {
           maxWidth: 40
         }
       ),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly == 'ON'} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly == 'ON'} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Ro Sts',
         id: 'roSts',
         maxWidth: 40
       }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Ign RO',
         id: 'ignRO',
         maxWidth: 40
       }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Evt Sch',
         id: 'evtSch',
         maxWidth: 40
       }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMasterStatus} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMasterStatus} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Mst Syn',
         id: 'mstSyn',
         maxWidth: 40
       }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlaveStatus} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlaveStatus} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'Rep Syn',
         id: 'repSyn',

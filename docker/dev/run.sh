@@ -1,4 +1,8 @@
 #!/bin/bash
+# The Go release go.mod requires (see restart.sh): an older Go with GOTOOLCHAIN=local refuses the build.
+if [ -z "$GOTOOLCHAIN" ] || [ "$GOTOOLCHAIN" = "local" ]; then
+    export GOTOOLCHAIN=auto
+fi
 set -e
 arg="$1"
 
