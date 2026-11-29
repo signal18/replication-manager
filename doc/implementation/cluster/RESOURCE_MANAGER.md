@@ -29,6 +29,8 @@ per workload is the **ratio**, not just the price:
 | **Storage / Backup** (BKU) | 0 | 0 | **20 GB** (= the DBU disk axis) | 0 |
 | **Remote archive** (BAU) | 0 | 0 | **20 GB** (same quantity as the BKU) | 0 |
 
+**One DBU definition (2026-11-29):** `ResourceManager.DBUReservation(now, n)` is what n DBU reserve on each axis (n × the Database ratio, iops included); every path that reserves, checks or records DBU calls it (database plan, stateful app plan and add gate, child cluster gate, plan/borrow gates, ledger pot, plan alignment, container caps, dynamic steps, GWARN016), none multiplies a ratio itself. Test: `TestDBUReservationIsTheOneDefinition`.
+
 The **BKU** (backup unit, 2026-09-22) is storage ONLY: it bills the REAL disk used by backups
 (backup catalog sizes, restic repository size), never a flat "+1 DBU when a backup schedule is
 on". The BKU has its **own plan** per database, like the DBU plan (client-set); its default is
@@ -67,8 +69,8 @@ and the surcharge/reduction), a storage app's (`app-s3-provider`, the profile, s
 `app-stateful` (config.AppConfig, TOML/JSON, so a TEMPLATE seeds it: cloud18-templates `minio/minio.toml` carries
 `app-stateful = true` + `app-s3-provider = true`; an existing app takes it through *reset from template* or the
 per-app switch, App → Overview → Stateful, `app_set.go`). When on, `RefreshComputePlanAPU` projects the SAME
-declared shape with the Database ratio (`computePlanDBUReading`, io axis 0, floor 1 DBU, × `appInstanceCount`)
-and stores it on the ResourceManager's stateful track (`statefulPlan`/`statefulConsumed`, `DBUReading`-typed,
+declared shape with the Database ratio to count its DBU (`computePlanDBUReading`, floor 1 DBU, × `appInstanceCount`), reserves
+what those DBU reserve (`DBUReservation`, 1000 iops per DBU included, like a database) and stores it on the ResourceManager's stateful track (`statefulPlan`/`statefulConsumed`, `DBUReading`-typed,
 same `AppKey`/`appAgent` placement) while clearing the APU plan of that key; the compute sensor's push is routed
 there too (`IngestAppConsumedAPU` → `ComputeUsedDBU`). The ledger reserves it in the **DBU pool**
 (`ReservedUnits.Dbu`, physical axes incl. io), every physical rollup (cluster/agent plan + consumed,
@@ -164,14 +166,13 @@ borrowing clusters, `CanBorrow` refuses any further loan; the automatic shrink-b
 follow-up (today the dynamic driver only shrinks on under-use). The archive class (BAU) has no capacity source yet, no
 BAU pot. `/api/global/resources` carries `ledger`; the Resource Manager page shows the table and the three unit pots;
 `infraUnitPool` (self-service gate) takes its free DBU/APU from the ledger's plan pot instead of per-unit double counts.
-**An app add is gated on the shape it reserves (2026-11-29).** `appPlanIncreaseAllowed` and `RefreshComputePlanAPU`
-share one computation, `appPlanReservation` (declared shape, floor 1 unit, × instances): APU for an app, DBU for a
-stateful app, io 0 in both. The gate is `ResourceManager.CanPlanReserve` on that physical shape, not
-`CanPlanIncrease` on whole profile units: a stateful app (rustfs) used to be charged a database's DBU unit, 1000 iops
-it never reserves, and was refused on an exhausted io pot as "1 more database". The refusal names the unit
-(`WorkloadProfile.Unit()`: DBU, APU, BKU) and the kind: "stateful app, counted in DBU: no room in the plan pot for
-1 more DBU: ...". Create-staging and create-child run the plan gate too (`childCapacityCheck`, CHILD_CLUSTERS.md).
-Tests: `TestAppPlanIncreaseUnitAndWording` (resource_ledger_test.go).
+**An app add is gated on what it reserves (2026-11-29).** `appPlanIncreaseAllowed` and `RefreshComputePlanAPU`
+share one computation, `appPlanReservation` (declared shape, floor 1 unit, × instances): the app's APU shape
+(`ResourceManager.CanPlanReserve`), or for a stateful app its DBU through `DBUReservation`, iops included, gated by
+`CanPlanIncrease(ProfileDatabase, …)`: on an exhausted io pot a stateful app is refused, like a database. The refusal
+names the unit (`WorkloadProfile.Unit()`: DBU, APU, BKU) and the kind: "stateful app, counted in DBU: no room in the
+plan pot for 1 more DBU: ..." / "app, counted in APU: ...". Create-staging and create-child run the plan gate too
+(`childCapacityCheck`, CHILD_CLUSTERS.md). Tests: `TestStatefulAppReservesDBUIops` (dbu_reservation_test.go).
 **A cluster for sale does not block self-service (#2144, Stéphane 2026-10-22: a self-service client is preferred over
 an offer):** an offer is provisioned, so it never counts 0: it keeps what its plans hold once given back to their
 floors, a simulation of `ChangePlanUnits` that moves nothing (`Cluster.PlanFloorUnits`, #2189): the plan rules of

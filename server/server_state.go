@@ -597,7 +597,6 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 	if repman == nil || repman.StateMachine == nil || repman.resourceManager == nil {
 		return
 	}
-	dbuR := repman.resourceManager.Ratios(cluster.ProfileDatabase)
 	apuR := repman.resourceManager.Ratios(cluster.ProfileCompute)
 
 	repman.Lock()
@@ -620,8 +619,9 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 		// + Σ apps at their own config (AppPlanByCluster).
 		dbu := repman.resourceManager.PlanByCluster(cl.Name).Dbu
 		apu := repman.resourceManager.AppPlanByCluster(cl.Name).Apu
-		cCores += dbu*dbuR.CoresPerUnit + apu*apuR.CoresPerUnit
-		cMemMB += dbu*dbuR.MemMBPerUnit + apu*apuR.MemMBPerUnit
+		dbuRes := repman.resourceManager.DBUReservation(time.Time{}, dbu) // the one DBU definition
+		cCores += dbuRes.CpuMaxCores + apu*apuR.CoresPerUnit
+		cMemMB += float64(dbuRes.MemMaxBytes)/(1024*1024) + apu*apuR.MemMBPerUnit
 		for _, a := range cl.Agents {
 			key := a.HostName
 			if key == "" {

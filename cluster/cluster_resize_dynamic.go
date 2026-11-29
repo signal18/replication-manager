@@ -1295,16 +1295,24 @@ func (cluster *Cluster) raiseCPUToPlan() bool {
 	return true
 }
 
-// dbuRatioInts is the Database (DBU) ratio as whole cores / MB per unit for the dynamic
-// moves, from the ResourceManager (resource-manager-ratio-dbu), never a constant.
-func (cluster *Cluster) dbuRatioInts() (coresPerDBU, memMBPerDBU int) {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.CoresPerUnit > 0 || rr.MemMBPerUnit > 0 {
-			r = rr
-		}
+// oneDBU is what one DBU reserves (the one DBU definition, ResourceManager.DBUReservation),
+// the unit step of every dynamic move. The built-in default without a manager.
+func (cluster *Cluster) oneDBU() DBUReading {
+	var m *ResourceManager
+	if cluster != nil {
+		m = cluster.resources
 	}
-	return int(r.CoresPerUnit + 0.5), int(r.MemMBPerUnit + 0.5)
+	return m.DBUReservation(time.Now(), 1)
+}
+
+// dbuRatioInts is one DBU as whole cores / MB for the dynamic moves (oneDBU), never a constant.
+// An axis the ratio leaves at 0 keeps the built-in default step, as before.
+func (cluster *Cluster) dbuRatioInts() (coresPerDBU, memMBPerDBU int) {
+	u := cluster.oneDBU()
+	if u.CpuMaxCores <= 0 && u.MemMaxBytes <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
+	}
+	return int(u.CpuMaxCores + 0.5), int(float64(u.MemMaxBytes)/(1024*1024) + 0.5)
 }
 
 // dynamicShrinkTarget is the pure decision of the aligned move down on an axis: from the
@@ -1405,26 +1413,23 @@ func (cluster *Cluster) dynamicShrinkTarget(axis string) (from, to string, ok bo
 	return "", "", false
 }
 
-// dbuIopsPerUnit is the Database ratio's IOPS per DBU (resource-manager-ratio-dbu).
+// dbuIopsPerUnit is one DBU's IOPS (oneDBU); a ratio without iops keeps the built-in default step.
 func (cluster *Cluster) dbuIopsPerUnit() int {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.IopsPerUnit > 0 {
-			r = rr
-		}
+	u := cluster.oneDBU()
+	if u.IoMaxIops <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
 	}
-	return int(r.IopsPerUnit + 0.5)
+	return int(u.IoMaxIops + 0.5)
 }
 
-// dbuDiskGBPerUnit is the Database ratio's disk per DBU in whole GB (resource-manager-ratio-dbu).
+// dbuDiskGBPerUnit is one DBU's disk in whole GB (oneDBU); a ratio without disk keeps the
+// built-in default step.
 func (cluster *Cluster) dbuDiskGBPerUnit() int {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.DiskGBPerUnit > 0 {
-			r = rr
-		}
+	u := cluster.oneDBU()
+	if u.DiskMaxBytes <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
 	}
-	return int(r.DiskGBPerUnit + 0.5)
+	return int(float64(u.DiskMaxBytes)/(1024*1024*1024) + 0.5)
 }
 
 // shrinkAxisInPlan applies the aligned move down on an axis through its setter (which runs
@@ -1498,7 +1503,8 @@ func (cluster *Cluster) growAxisInPlan(axis string, qps float64) bool {
 		if cur < 0 {
 			cur = 0
 		}
-		newC := cur + 1 // +1 DBU of cpu (1 core per DBU)
+		coresPerDBU, _ := cluster.dbuRatioInts()
+		newC := cur + coresPerDBU // +1 DBU of cpu
 		target := cluster.projectConfigDBUPerNode(float64(newC), -1).Dbu
 		if ok, reason := cluster.overPlanGrowAllowed(target); !ok {
 			cluster.refuseDynamicGrow("cpu", resizeCPU, strconv.Itoa(cur), strconv.Itoa(newC), target, reason)
@@ -1514,7 +1520,7 @@ func (cluster *Cluster) growAxisInPlan(axis string, qps float64) bool {
 		if cur < 0 {
 			cur = 0
 		}
-		newI := cur + 1000 // +1 DBU of IOPS
+		newI := cur + cluster.dbuIopsPerUnit() // +1 DBU of IOPS
 		target := cluster.projectConfigDBUPerNode(-1, float64(newI)).Dbu
 		if ok, reason := cluster.overPlanGrowAllowed(target); !ok {
 			cluster.refuseDynamicGrow("io", resizeIO, strconv.Itoa(cur), strconv.Itoa(newI), target, reason)

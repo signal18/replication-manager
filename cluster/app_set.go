@@ -582,15 +582,9 @@ func (app *App) applyUnitShape(units int) {
 // for a stateful app (DBU), the Compute ratio otherwise (APU).
 func (app *App) unitRatioInts() (cores, memMB, diskGB int) {
 	if app.AppConfig != nil && app.AppConfig.AppStateful {
+		// one DBU (DBUReservation through the dynamic-move helpers), never a ratio read here
 		c, m := app.ClusterGroup.dbuRatioInts()
-		d := 0
-		if app.ClusterGroup.resources != nil {
-			d = int(app.ClusterGroup.resources.Ratios(ProfileDatabase).DiskGBPerUnit + 0.5)
-		}
-		if d <= 0 {
-			d = int(mustRatio(DefaultRatioDBU).DiskGBPerUnit + 0.5)
-		}
-		return c, m, d
+		return c, m, app.ClusterGroup.dbuDiskGBPerUnit()
 	}
 	return app.ClusterGroup.computeRatioInts()
 }

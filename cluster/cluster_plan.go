@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 )
@@ -151,20 +152,20 @@ func (cluster *Cluster) AlignDBResourceToPlan(perNodeDBU int) {
 }
 
 // alignDBResourceToPlan sets the per-node DB resource (cores/mem/disk/iops) from the PER-NODE DBU
-// reservation (prov-db-dbu) via the ResourceManager ProfileDatabase ratios (the single ratio
-// source -- no hardcoded unit constants). All DB nodes are identical, so one per-node value sizes
+// reservation (prov-db-dbu) via the one DBU definition (ResourceManager.DBUReservation -- no
+// hardcoded unit constants, no ratio multiplied here). All DB nodes are identical, so one per-node value sizes
 // every node (mirror of alignProxyResourceToPlan).
 func (cluster *Cluster) alignDBResourceToPlan(perNodeDBU int) {
 	if perNodeDBU < 1 {
 		perNodeDBU = 1
 	}
-	r := cluster.resources.Ratios(ProfileDatabase)
-	cores := int(math.Round(float64(perNodeDBU) * r.CoresPerUnit))
+	res := cluster.resources.DBUReservation(time.Now(), float64(perNodeDBU))
+	cores := int(math.Round(res.CpuMaxCores))
 	if cores < 1 {
 		cores = 1
 	}
-	memMB := int(math.Round(float64(perNodeDBU) * r.MemMBPerUnit))
-	diskGB := int(math.Round(float64(perNodeDBU) * r.DiskGBPerUnit))
+	memMB := int(math.Round(float64(res.MemMaxBytes) / (1024 * 1024)))
+	diskGB := int(math.Round(float64(res.DiskMaxBytes) / (1024 * 1024 * 1024)))
 	// an axis set in /etc is kept: each start would read it back (ERR00119 / WARN0266, #2142)
 	align := func(axis string, set func()) {
 		if cluster.resourceAxisPinned(axis) {
@@ -177,8 +178,8 @@ func (cluster *Cluster) alignDBResourceToPlan(perNodeDBU int) {
 	align("cpu", func() { cluster.SetDBCores(strconv.Itoa(cores)) })
 	align("mem", func() { cluster.SetDBMemorySize(strconv.Itoa(memMB)) })
 	align("disk", func() { cluster.SetDBDiskSize(strconv.Itoa(diskGB)) })
-	if r.IopsPerUnit > 0 {
-		align("io", func() { cluster.SetDBDiskIOPS(strconv.Itoa(int(math.Round(float64(perNodeDBU) * r.IopsPerUnit)))) })
+	if res.IoMaxIops > 0 {
+		align("io", func() { cluster.SetDBDiskIOPS(strconv.Itoa(int(math.Round(res.IoMaxIops)))) })
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
 		"Plan DBU %d/node -> DB resource aligned to %dc/%dMB/%dGB per node", perNodeDBU, cores, memMB, diskGB)

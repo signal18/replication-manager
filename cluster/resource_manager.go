@@ -168,18 +168,6 @@ func NewResourceManager() *ResourceManager {
 	}
 }
 
-// DBMemMBPerUnit is the Database-profile memory ratio (MB per DBU) -- the single source used
-// to size the DBU-aligned container memory cap. Keeps the ratio owned by the ResourceManager.
-func (m *ResourceManager) DBMemMBPerUnit() float64 {
-	return m.ratios[ProfileDatabase].MemMBPerUnit
-}
-
-// DBCoresPerUnit is the Database-profile CPU ratio (cores per DBU), the single source used
-// to size the DBU-aligned container CPU cap.
-func (m *ResourceManager) DBCoresPerUnit() float64 {
-	return m.ratios[ProfileDatabase].CoresPerUnit
-}
-
 // SetProfileRatios reconfigures one workload profile's unit ratios -- the operator's
 // rule for that profile. The product does not lock these; nothing is contracted or
 // billed outside the ratios the operator sets here.
@@ -206,6 +194,44 @@ func (m *ResourceManager) ComputeUsedDBU(start, end time.Time, memMaxBytes int64
 	m.mu.RLock()
 	ratios := m.ratios[ProfileDatabase]
 	m.mu.RUnlock()
+	return dbuReadingOf(ratios, start, end, memMaxBytes, cpuMaxCores, ioMaxIops, diskMaxBytes)
+}
+
+// DBUReservation is THE definition of a DBU reservation: what n DBU reserve on each axis, the
+// Database ratio (resource-manager-ratio-dbu, default 1 core / 4 GB / 20 GB / 1000 iops, the io
+// axis locked) times n, as the reading that records it (pivot = n). Every path that reserves,
+// checks or records DBU goes through it (RESOURCE_MANAGER.md, "One DBU definition"): the
+// database plan (RefreshDBUPlan), a stateful app's plan and its add gate (appPlanReservation),
+// the plan and borrow gates (CanPlanIncrease / CanBorrow on ProfileDatabase, which a child
+// cluster's childCapacityCheck calls), the ledger's DBU pot, the plan alignment of the DB
+// resource, the DB container caps and the dynamic resize steps. Never multiply a ratio by DBU
+// anywhere else. A nil manager uses the built-in default ratio.
+func (m *ResourceManager) DBUReservation(now time.Time, n float64) DBUReading {
+	var r UnitRatios
+	if m != nil {
+		m.mu.RLock()
+		r = m.ratios[ProfileDatabase]
+		m.mu.RUnlock()
+	}
+	return dbuReservationOf(r, now, n)
+}
+
+// dbuReservationOf is DBUReservation's arithmetic on given ratios, for the callers that already
+// hold the manager's lock (the ledger): the one place where a DBU becomes resources. An unset
+// (zero) Database ratio is the built-in default.
+func dbuReservationOf(r UnitRatios, now time.Time, n float64) DBUReading {
+	if r == (UnitRatios{}) {
+		r = mustRatio(DefaultRatioDBU)
+	}
+	return dbuReadingOf(r, now, now,
+		int64(math.Round(n*r.MemMBPerUnit*1024*1024)),
+		n*r.CoresPerUnit,
+		n*r.IopsPerUnit,
+		int64(math.Round(n*r.DiskGBPerUnit*1024*1024*1024)))
+}
+
+// dbuReadingOf builds a DBUReading from native maxima on the given Database ratios.
+func dbuReadingOf(ratios UnitRatios, start, end time.Time, memMaxBytes int64, cpuMaxCores, ioMaxIops float64, diskMaxBytes int64) DBUReading {
 	cpu, mem, io, disk, pivot, binding := ratios.project(memMaxBytes, cpuMaxCores, ioMaxIops, diskMaxBytes)
 	return DBUReading{
 		WindowStart:  start,

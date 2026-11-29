@@ -6,6 +6,7 @@ package cluster
 import (
 	"fmt"
 	"math"
+	"time"
 )
 
 // The physical ledger (Stéphane 2026-09-28): DBU, APU and BKU are strongly correlated, they
@@ -120,10 +121,21 @@ func (m *ResourceManager) BorrowedByCluster(clusterName string) PhysicalUsage {
 	return p
 }
 
-// unitAxes is one unit of a profile in physical terms.
+// unitAxes is one unit of a profile in physical terms (the caller holds m.mu).
 func (m *ResourceManager) unitAxes(profile WorkloadProfile) LedgerAxes {
+	return m.unitsAxes(profile, 1)
+}
+
+// unitsAxes is what `units` of a profile reserve in physical terms (the caller holds m.mu). A
+// DBU goes through the one DBU definition (dbuReservationOf, DBUReservation's arithmetic); the
+// APU and BKU keep their ratio times the units.
+func (m *ResourceManager) unitsAxes(profile WorkloadProfile, units float64) LedgerAxes {
 	r := m.ratios[profile]
-	return LedgerAxes{Cores: r.CoresPerUnit, MemBytes: r.MemMBPerUnit * 1024 * 1024, Iops: r.IopsPerUnit, DiskBytes: r.DiskGBPerUnit * 1024 * 1024 * 1024}
+	if profile == ProfileDatabase {
+		d := dbuReservationOf(r, time.Time{}, units)
+		return axesOf(d.Physical())
+	}
+	return LedgerAxes{Cores: r.CoresPerUnit, MemBytes: r.MemMBPerUnit * 1024 * 1024, Iops: r.IopsPerUnit, DiskBytes: r.DiskGBPerUnit * 1024 * 1024 * 1024}.scale(units)
 }
 
 // potUnits projects a physical pot into units of a profile: the smallest axis after the
@@ -253,7 +265,7 @@ func (m *ResourceManager) CanPlanIncrease(profile WorkloadProfile, units float64
 		return true, ""
 	}
 	m.mu.RLock()
-	req := m.unitAxes(profile).scale(units)
+	req := m.unitsAxes(profile, units)
 	m.mu.RUnlock()
 	return planPotFits(l, profile, units, req)
 }
@@ -287,7 +299,7 @@ func (m *ResourceManager) CanBorrow(profile WorkloadProfile, units float64) (boo
 		return true, ""
 	}
 	m.mu.RLock()
-	req := m.unitAxes(profile).scale(units)
+	req := m.unitsAxes(profile, units)
 	m.mu.RUnlock()
 	if ok, why := fits(req, l.OverCommitPot, l.Capacity); !ok {
 		return false, fmt.Sprintf("no unreserved capacity to borrow %.2f %s: %s (capacity minus every plan minus what is already borrowed; plans take precedence)", units, profile.Unit(), why)

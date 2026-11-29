@@ -158,3 +158,29 @@ func TestChildCapacityCheckPlanAndCreation(t *testing.T) {
 		t.Fatalf("a refused creation created %v", repman.Clusters)
 	}
 }
+
+// A child cluster's reservation is what its DBU reserve by the one DBU definition
+// (ResourceManager.DBUReservation): on an infrastructure exactly 2 DBU large (a ratio no code can
+// hard-code), a 1-node 2-DBU child fits, and it is refused once one iops is missing.
+func TestChildCapacityCheckUsesDBUReservation(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		m := cluster.NewResourceManager()
+		m.SetProfileRatios(cluster.ProfileDatabase, cluster.UnitRatios{CoresPerUnit: 2, MemMBPerUnit: 3072, DiskGBPerUnit: 7, IopsPerUnit: 500})
+		d := m.DBUReservation(time.Now(), 2)
+		p := d.Physical()
+		if short {
+			p.IoIops--
+		}
+		m.SetQuotaPct(100)
+		m.SetInfraCapacity(&cluster.AgentCapacity{Cores: p.CpuCores, MemMB: float64(p.MemBytes) / (1024 * 1024),
+			DiskGB: float64(p.DiskBytes) / (1024 * 1024 * 1024), Iops: p.IoIops})
+		repman := &ReplicationManager{resourceManager: m, Conf: &config.Config{}, Clusters: map[string]*cluster.Cluster{}}
+		err := repman.childCapacityCheck(ChildPlan{Kind: "Child", Name: "c", DBCount: 1, DBUPerNode: 2})
+		if (err != nil) != short {
+			t.Fatalf("short of 1 iops=%v: childCapacityCheck = %v", short, err)
+		}
+		if short && !strings.Contains(err.Error(), "io:") {
+			t.Fatalf("refused on io expected, got %v", err)
+		}
+	}
+}

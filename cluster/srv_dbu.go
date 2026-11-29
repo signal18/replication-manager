@@ -442,7 +442,6 @@ func (cluster *Cluster) RefreshDBUPlan() {
 	if dbu < 1 {
 		dbu = 1
 	}
-	r := cluster.resources.Ratios(ProfileDatabase)
 	for _, server := range cluster.Servers {
 		if server == nil {
 			continue
@@ -454,11 +453,7 @@ func (cluster *Cluster) RefreshDBUPlan() {
 			cluster.resources.SetPlan(ResourceKey{Cluster: cluster.Name, Server: server.URL}, nil)
 			continue
 		}
-		reading := cluster.resources.ComputeUsedDBU(now, now,
-			int64(float64(dbu)*r.MemMBPerUnit)*1024*1024,
-			float64(dbu)*r.CoresPerUnit,
-			float64(dbu)*r.IopsPerUnit,
-			int64(float64(dbu)*r.DiskGBPerUnit)*1024*1024*1024)
+		reading := cluster.resources.DBUReservation(now, float64(dbu))
 		k := ResourceKey{Cluster: cluster.Name, Server: server.URL}
 		cluster.resources.SetPlan(k, &reading)
 		// Placement: attribute this server to the agent it RUNS on (working node), falling back to
@@ -555,7 +550,7 @@ func (cluster *Cluster) GetDBContainerMemoryCapMB() int {
 	if tier <= 0 {
 		return int(provMemMB)
 	}
-	capMB := int(math.Ceil(tier * cluster.resources.DBMemMBPerUnit()))
+	capMB := int(math.Ceil(float64(cluster.resources.DBUReservation(time.Now(), tier).MemMaxBytes)/(1024*1024) - 1e-6))
 	if capMB < int(provMemMB) {
 		capMB = int(provMemMB)
 	}
@@ -574,7 +569,7 @@ func (cluster *Cluster) GetDBContainerCPUCapCores() float64 {
 	if tier <= 0 {
 		return provCores
 	}
-	capCores := tier * cluster.resources.DBCoresPerUnit()
+	capCores := cluster.resources.DBUReservation(time.Now(), tier).CpuMaxCores
 	if capCores < provCores {
 		capCores = provCores
 	}
