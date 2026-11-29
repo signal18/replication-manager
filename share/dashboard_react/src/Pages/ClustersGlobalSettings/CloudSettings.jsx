@@ -5,7 +5,7 @@ import {
 } from '@chakra-ui/react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import styles from './styles.module.scss'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import TableType2 from '../../components/TableType2'
 import SectionFrame from '../../components/SectionFrame'
 import { PlanLockButton } from '../../components/SettingLock'
@@ -483,6 +483,11 @@ Start create an account in https://gitlab.signal18.io
   // on before any Register, and reading it as connected locked the user/password fields and hid
   // Register on an instance that never registered.
   const isConnected = !!config?.cloud18 && !!config?.cloud18GitUser
+  // GWARN022: GitLab refuses this instance's git token (or Cloud18 its account): the fix is to
+  // register again with the same URI, which reconnects to its repositories. A connected instance
+  // shows Disconnect/Unregister only, so Register is offered next to them while the state is open.
+  const globalAlerts = useSelector((state) => state?.globalClusters?.globalAlerts)
+  const mustRegisterAgain = (globalAlerts?.warnings || []).some((w) => (w?.number || '').split('@')[0] === 'GWARN022')
   const hLicensePull = `**Load licence package**\n\nFor a replication-manager without internet access: copy the package (tar.gz) you received into the datadir and give its path, relative to the datadir or absolute. The package is loaded as a git pull of the -pull repo would load it: its plugins are verified with the Signal18 key and loaded, its settings applied. The same package loaded again changes nothing. A refused package raises the GWARN023 warning.\n\nNot available when this replication-manager pulls its -pull repo (\`git-url-pull\`): the package comes through it.`
 
   // Reset URI unlock when connection is re-established (new registration completed)
@@ -562,6 +567,15 @@ Start create an account in https://gitlab.signal18.io
               >
                 Unregister
               </RMButton>
+              {mustRegisterAgain && (
+                <RMButton
+                  colorScheme='orange'
+                  onClick={openRegisterModal}
+                  title='GitLab refuses this instance token: register again with the same URI, it reconnects to its repositories'
+                >
+                  Register again
+                </RMButton>
+              )}
             </>
           ) : hasCredentials ? (
             <RMButton
