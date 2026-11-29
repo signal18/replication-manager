@@ -531,12 +531,14 @@ func (repman *ReplicationManager) handlerRegister(w http.ResponseWriter, r *http
 		return
 	}
 
-	if req.URI == "" || req.Email == "" || (req.Password == "" && req.SignUp == nil) {
-		http.Error(w, `{"error":"uri, email and the Cloud18 password are required"}`, http.StatusBadRequest)
+	// No Cloud18 account is ever created from an instance (removed after the October 2026
+	// attack): an existing account and its password only.
+	if req.SignUp != nil {
+		http.Error(w, `{"error":"a Cloud18 account is not created from replication-manager: register with an existing Cloud18 account"}`, http.StatusBadRequest)
 		return
 	}
-	if req.SignUp != nil && (req.SignUp.FirstName == "" || req.SignUp.LastName == "" || req.SignUp.Company == "" || req.SignUp.Phone == "") {
-		http.Error(w, `{"error":"a new Cloud18 account needs first name, last name, company and phone"}`, http.StatusBadRequest)
+	if req.URI == "" || req.Email == "" || req.Password == "" {
+		http.Error(w, `{"error":"uri, email and the Cloud18 password are required"}`, http.StatusBadRequest)
 		return
 	}
 
