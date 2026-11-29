@@ -48,7 +48,7 @@ function DBServerGrid({
   openCompareModal,
   hasMariadbGtid,
   hasMysqlGtid,
-  streams = [],
+  externalReplicas = [],
   defaultOpenAll = false
 }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
@@ -459,53 +459,49 @@ function DBServerGrid({
             </VStack>
           )
         })}
-      {/* the S3 publish of this cluster (#2473): a replica of the master shown beside its replicas */}
-      {streams
-        .filter((s) => s.side === 'publish')
-        .map((s) => {
-          const gridColor = s.lastError ? 'orange' : s.running ? '' : 'red'
-          return (
-            <VStack width='100%' key={`stream-${s.name}`} className={styles.card}>
-              <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
-                <Tooltip label='A replica of the master that publishes its binlog into a bucket for another replication-manager.'>
-                  <HStack>
-                    <ServerName as='h4' name={`${s.name} (replica, S3 publisher)`} isBlocking={gridColor.length > 0} />
-                    <TagPill colorScheme='blue' text={replicationType(s)} />
-                  </HStack>
-                </Tooltip>
-              </Flex>
-              <Flex direction='column' width='100%' mb={2}>
-                <AccordionComponent
-                  headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
-                  panelClassName={styles.accordionPanel}
-                  isOpen={isReplicationStatusOpen}
-                  onToggle={onReplicationStatusToggle}
-                  heading={`Replication Status (${replicationType(s)}, ${s.name})`}
-                  body={
-                    <TableType2
-                      dataArray={[
-                        { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(s)} /> },
-                        { key: 'Source', value: s.source },
-                        { key: 'Destination', value: `s3://${s.bucket || ''}/${s.prefix || ''}` },
-                        { key: 'Runs as', value: s.cloud18User },
-                        { key: 'State', value: s.running ? s.state : `stopped${s.enabled ? '' : ' (disabled)'}` },
-                        { key: 'Delay', value: s.lagSeconds },
-                        { key: 'Checkpoints', value: `${s.publishedSeq} published, ${s.pendingMb} MB waiting` },
-                        { key: 'Initial copy', value: s.initDoneAt ? `${s.initStartedAt} - ${s.initDoneAt}` : s.initStartedAt ? `since ${s.initStartedAt}` : '' },
-                        { key: 'GTID read', value: <CopyToClipboard text={s.gtidRead || ''} textType='GTID' /> },
-                        { key: 'Last error', value: s.lastError }
-                      ]}
-                      templateColumns='30% auto'
-                      className={parentStyles.table}
-                      labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}
-                      valueClassName={parentStyles.rowValue}
-                    />
-                  }
-                />
-              </Flex>
-            </VStack>
-          )
-        })}
+      {/* the master's replicas in other clusters and the S3 publish (#2473): a card each, as a replica */}
+      {externalReplicas.map((e, i) => {
+        const gridColor = e.lastError ? 'orange' : e.copyRunning && e.applyRunning ? '' : 'red'
+        const running = (v) => (v ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' />)
+        return (
+          <VStack width='100%' key={`external-${i}`} className={styles.card}>
+            <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
+              <HStack>
+                <ServerName as='h4' name={e.cluster ? `${e.server} (${e.cluster})` : e.name} isBlocking={gridColor.length > 0} />
+                <TagPill colorScheme='blue' text={replicationType(e)} />
+              </HStack>
+            </Flex>
+            <Flex direction='column' width='100%' mb={2}>
+              <AccordionComponent
+                headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                panelClassName={styles.accordionPanel}
+                isOpen={isReplicationStatusOpen}
+                onToggle={onReplicationStatusToggle}
+                heading={`Replication Status (${replicationType(e)}${e.name ? `, ${e.name}` : ''})`}
+                body={
+                  <TableType2
+                    dataArray={[
+                      { key: 'Type', value: <TagPill colorScheme='blue' text={replicationType(e)} /> },
+                      { key: 'Cluster', value: e.cluster || '-' },
+                      { key: e.cluster ? 'Server' : 'Destination', value: e.server },
+                      { key: 'State', value: e.state },
+                      { key: 'Copy', value: running(e.copyRunning) },
+                      { key: 'Apply', value: running(e.applyRunning) },
+                      { key: 'Delay', value: e.lagSeconds },
+                      { key: 'GTID', value: <CopyToClipboard text={e.gtid || ''} textType='GTID' /> },
+                      { key: 'Last error', value: e.lastError }
+                    ]}
+                    templateColumns='30% auto'
+                    className={parentStyles.table}
+                    labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}
+                    valueClassName={parentStyles.rowValue}
+                  />
+                }
+              />
+            </Flex>
+          </VStack>
+        )
+      })}
     </SimpleGrid>
   )
 }

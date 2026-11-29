@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationTypes } from './utils'
+import { channelsOf, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid, replicationType, replicationTypes } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -265,10 +265,27 @@ function DBServers({ selectedCluster, user }) {
     ]
   )
 
+  // the master's replicas in other clusters and the S3 publish (#2473): a row each, its own
+  // values in the columns that apply to a replica, a dash in the others
+  const externalReplicas = selectedCluster?.externalReplicas || []
+  const tableData = useMemo(
+    () => [...(clusterServers || []), ...externalReplicas.map((e, i) => ({ ...e, isExternal: true, id: `external-${i}` }))],
+    [clusterServers, externalReplicas]
+  )
+  const tableColumns = useMemo(
+    () =>
+      columns.map((c) => ({
+        ...c,
+        accessorFn: c.accessorFn ? (row, i) => (row.isExternal ? null : c.accessorFn(row, i)) : c.accessorFn,
+        cell: (info) => (info.row.original.isExternal ? externalCell(c.id, info.row.original) : c.cell ? c.cell(info) : info.getValue())
+      })),
+    [columns]
+  )
+
   return clusterServers?.length > 0 ? (
     <>
       {viewType === 'table' ? (
-        <DataTable data={clusterServers} columns={columns} />
+        <DataTable data={tableData} columns={tableColumns} />
       ) : (
         <DBServerGrid
           allDBServers={clusterServers}
@@ -284,7 +301,7 @@ function DBServers({ selectedCluster, user }) {
           hasMariadbGtid={hasMariadbGtid}
           hasMysqlGtid={hasMysqlGtid}
           showTerminal={selectedCluster?.config?.terminalSessionEnabled}
-          streams={selectedCluster?.replicationStreams || []}
+          externalReplicas={selectedCluster?.externalReplicas || []}
         />
       )}
 
@@ -300,6 +317,29 @@ function DBServers({ selectedCluster, user }) {
       )}
     </>
   ) : null
+}
+
+// externalCell is a column's value for an external replica: a replica of the master in another
+// cluster (or the S3 publish), shown with what a replica shows, a dash elsewhere
+function externalCell(id, e) {
+  switch (id) {
+    case 'serverName':
+      return <ServerName name={e.cluster ? `${e.server} (${e.cluster})` : e.server} />
+    case 'status':
+      return <ServerStatus state={e.state} />
+    case 'replicationType':
+      return replicationType(e)
+    case 'slaveGtid':
+      return <CopyToClipboard text={e.gtid || ''} textType='GTID' />
+    case 'delay':
+      return e.lagSeconds
+    case 'ioThr':
+      return <CheckOrCrossIcon isValid={e.copyRunning} />
+    case 'sqlThr':
+      return <CheckOrCrossIcon isValid={e.applyRunning} />
+    default:
+      return '-'
+  }
 }
 
 export default DBServers

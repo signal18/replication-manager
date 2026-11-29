@@ -1258,17 +1258,32 @@ func (cluster *Cluster) GetChildClusters() map[string]*Cluster {
 		}
 		condidateclustermaster := c.GetMaster()
 		if condidateclustermaster != nil && c.Name != cluster.Name {
-			for _, rep := range condidateclustermaster.NativeReplications().Rows() {
-				// is a source name has my cluster name or is any child cluster master point to my master
-				master := cluster.GetMaster()
-				if rep.ConnectionName.String == cluster.Name || (master != nil && master.Host == rep.MasterHost.String && master.Port == rep.MasterPort.String) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Discovering of a child cluster via multi source %s replication source %s", c.Name, rep.ConnectionName.String)
+			// one rule for every replication plugin (#2473): a native channel or a CDC feed of the
+			// candidate's master that takes this cluster as its source makes it a child
+			for _, rep := range condidateclustermaster.Replications {
+				if cluster.isSourceOf(rep) {
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Discovering of a child cluster via multi source %s replication source %s", c.Name, rep.Row().ConnectionName.String)
 					clusters[c.Name] = c
 				}
 			}
 		}
 	}
 	return clusters
+}
+
+// isSourceOf: rep, a replication of another cluster's server, takes this cluster as its source:
+// its source name is this cluster's name, or it reads this cluster's master (host and port),
+// whatever its plugin (a native channel, a CDC feed).
+func (cluster *Cluster) isSourceOf(rep Replication) bool {
+	if rep == nil {
+		return false
+	}
+	row := rep.Row()
+	if row.ConnectionName.String == cluster.Name {
+		return true
+	}
+	master := cluster.GetMaster()
+	return master != nil && master.Host == row.MasterHost.String && master.Port == row.MasterPort.String
 }
 
 func (cluster *Cluster) GetParentClusterFromReplicationSource(rep dbhelper.SlaveStatus) *Cluster {

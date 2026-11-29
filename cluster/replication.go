@@ -375,6 +375,7 @@ func newReplicationBase(m ReplicationManifest, target *ServerMonitor, name strin
 }
 
 func (r *replicationBase) Plugin() ReplicationManifest   { return r.manifest }
+func (r *replicationBase) transportName() string         { return r.transport }
 func (r *replicationBase) SourceCluster() *Cluster       { return r.sourceCluster }
 func (r *replicationBase) SourceServer() Endpoint        { return r.source }
 func (r *replicationBase) TargetServer() *ServerMonitor  { return r.target }

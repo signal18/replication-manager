@@ -195,6 +195,7 @@ type ServerMonitor struct {
 	RelayLogSize                uint64                   `json:"relayLogSize"`
 	Replications                ReplicationList          `json:"replications"`         // every replication writing into this server: its native channels, then the CDC feeds (replication.go); filled by Refresh only
 	LastSeenReplications        ReplicationList          `json:"lastSeenReplications"` // Replications when the server was last seen up
+	ExternalReplicas            []ExternalReplica        `json:"externalReplicas"`     // on the master: its replicas in other clusters (cluster_external_replica.go)
 	MasterStatus                dbhelper.MasterStatus    `json:"masterStatus"`
 	SlaveStatus                 *dbhelper.SlaveStatus    `json:"-"`
 	ReplicationSourceName       string                   `json:"replicationSourceName"`

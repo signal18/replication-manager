@@ -673,6 +673,9 @@ type Cluster struct {
 	// ReplicationStreamsStatus: the S3 CDC stream ends of the cluster (ReplicationStreams), refreshed
 	// each tick: the GUI shows the publish as a replica of the master
 	ReplicationStreamsStatus []ReplicationStreamStatus `json:"replicationStreams"`
+	// ExternalReplicas: the replicas of the master that are servers of other clusters (child
+	// clusters' masters, CDC feeds) and the S3 publish, refreshed each tick (cluster_external_replica.go)
+	ExternalReplicas []ExternalReplica `json:"externalReplicas"`
 	analyticCreating     atomic.Pointer[time.Time]            `json:"-"` // the analytic child's -create running since (CINF0031)
 	replManifests        sync.Map                             `json:"-"` // replication plugin manifests read, by binary path, with its modification time
 	// backupVerifying holds the backups being verified (#2023): backup id -> level.
@@ -1583,6 +1586,8 @@ func (cluster *Cluster) tickBody() {
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Fail of AddChildServers %s", err)
 		}
+		// the master's replicas in other clusters, found as the child clusters are (#2473)
+		cluster.refreshExternalReplicas()
 
 		cluster.IsFailable = cluster.GetStatus()
 		cluster.IsMasterDown = cluster.GetMaster() == nil || cluster.GetMaster().IsFailed()
