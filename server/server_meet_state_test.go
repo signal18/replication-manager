@@ -45,3 +45,20 @@ func TestMeetAuthRequiredState(t *testing.T) {
 		t.Fatalf("after a login that got its token: %v, want none", got)
 	}
 }
+
+// A failure for another reason keeps the account held; the tracked accounts stay bounded (F4).
+func TestMeetAuthRequiredStateKeptAndBounded(t *testing.T) {
+	var m meetAuthState
+	held := &meethelper.MeetAuthRequiredError{User: "a", Reason: meethelper.MeetAuthSignIn}
+	m.track("a", held)
+	m.track("a", errors.New("timeout while getting MeetToken"))
+	if _, ok := m.snapshot()["a"]; !ok {
+		t.Fatalf("a timeout proves nothing about the consent: a must stay held")
+	}
+	for i := 0; i < 2*meetAuthMax; i++ {
+		m.track(fmt.Sprintf("u%d", i), held)
+	}
+	if n := len(m.snapshot()); n > meetAuthMax {
+		t.Fatalf("%d accounts tracked, bound %d", n, meetAuthMax)
+	}
+}

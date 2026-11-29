@@ -25,7 +25,8 @@ const meetAuthRequiredKey = "GWARN026"
 const meetAuthMax = 64
 
 // meetAuthState holds, per GitLab account, why its last support chat login was held by GitLab. A
-// login of that account that gets its meet token, or fails for another reason, clears it.
+// login of that account that gets its meet token clears it; a login that fails for another
+// reason (a timeout) leaves it as it is: it proves nothing about the consent.
 type meetAuthState struct {
 	mu    sync.Mutex
 	users map[string]string // account -> the plain message of meethelper.MeetAuthRequiredError
@@ -37,8 +38,11 @@ func (m *meetAuthState) track(user string, err error) {
 	held := errors.As(err, &authErr)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !held {
+	if err == nil {
 		delete(m.users, user)
+		return
+	}
+	if !held {
 		return
 	}
 	if m.users == nil {

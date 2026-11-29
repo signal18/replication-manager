@@ -57,7 +57,10 @@ Every meet login (`ssoMeetUser`, `instanceMeetUser`, the registration login in `
 its result to `repman.meetAuthRequired` (`server/server_meet_state.go`, bounded to 64 accounts); while
 an account is held, `GWARN026` "support chat: GitLab asks to authorize Meet for <user>; an admin can
 mark the Meet application trusted in GitLab" is open on the server state machine. The next login of
-that account that gets its token, or fails for another reason, clears it.
+that account that gets its token clears it (a failure for another reason, a timeout, keeps it). The
+page is recognized by its form action first (`action="/oauth/authorize"`, `action="/users/sign_in"`),
+then, for a page that is no redirect page, by the final URL path: a GitLab markup change falls back
+to the path.
 Tests: `utils/meethelper/meethelper_login_test.go` (redirects, consent, sign-in, relative link),
 `server/server_meet_state_test.go`.
 
