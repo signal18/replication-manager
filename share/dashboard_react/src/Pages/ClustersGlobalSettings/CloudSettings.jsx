@@ -487,14 +487,23 @@ Start create an account in https://gitlab.signal18.io
   // both the GitLab projects and the subscription DB record for this URI).
   const uriLocked = isConnected || (!uriUnlocked && !!(config?.cloud18Domain && config?.cloud18SubDomain && config?.cloud18SubDomainZone))
 
+  const registeredFieldLock = 'The Cloud18 user and password are set by **Register** (Connect row), which checks them with Cloud18. They are not typed here.'
+
   const registrationData = [
     { key: 'Status',         help: h(hStatus,    'Cloud18 Status'),    value: <TagPill colorScheme={isConnected ? 'green' : 'gray'} text={isConnected ? 'ONLINE' : 'OFFLINE'} /> },
-    { globalSetting: 'cloud18-gitlab-user', key: 'Cloud18 User',   help: h(hGitUser,   'Cloud18 User'),          value: isConnected
-        ? <Text fontSize='sm'>{config?.cloud18GitUser}</Text>
-        : <TextForm value={config?.cloud18GitUser}        confirmTitle='Confirm Cloud18 user to '   onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-gitlab-user', value: v }))} /> },
-    { globalSetting: 'cloud18-gitlab-password', key: 'Cloud18 Password', help: h(hGitPass, 'Cloud18 Password'),   value: isConnected
-        ? <Text fontSize='sm'>••••••••</Text>
-        : <TextForm value={config?.cloud18GitlabPassword} type='password' confirmTitle='Confirm Cloud18 password to ' onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-gitlab-password', value: btoa(v) }))} /> },
+    { globalSetting: 'cloud18-gitlab-user', key: 'Cloud18 User',   help: h(hGitUser,   'Cloud18 User'),          value: (
+        // set by Register only (the Cloud18 account checks it): never typed here
+        <HStack spacing={1}>
+          <Text fontSize='sm'>{config?.cloud18GitUser || '—'}</Text>
+          <PlanLockButton title='Set by Register' text={registeredFieldLock} />
+        </HStack>
+      ) },
+    { globalSetting: 'cloud18-gitlab-password', key: 'Cloud18 Password', help: h(hGitPass, 'Cloud18 Password'),   value: (
+        <HStack spacing={1}>
+          <Text fontSize='sm'>{config?.cloud18GitUser ? '••••••••' : '—'}</Text>
+          <PlanLockButton title='Set by Register' text={registeredFieldLock} />
+        </HStack>
+      ) },
     { key: 'Identity', help: h(hIdentity, 'Identity'), value: <Cloud18Identity /> },
     { key: 'URI', help: h(`**URI**\n\nThis instance's Cloud18 identity — **domain / sub-domain / zone**. It forms the GitLab repos it syncs config and the peer catalog through.\n\nExamples: \`mycompany.headquarter.us1\`, \`signal18.ovh.fr-2\`.\n\nConfig: \`cloud18-domain\`, \`cloud18-sub-domain\`, \`cloud18-sub-domain-zone\``, 'URI'),
       // Credit-card style: the 3 URI parts as distinct fields on one line, with a SINGLE
