@@ -166,14 +166,6 @@ function DBServers({ selectedCluster, user }) {
         maxWidth: '56px',
         id: 'delay'
       }),
-      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
-        cell: (info) => info.getValue(),
-        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
-        width: '40px',
-        minWidth: '40px',
-        maxWidth: '40px',
-        id: 'usingGtid'
-      }),
       columnHelper.accessor(
         (row) => <CheckOrCrossIcon isValid={row.prefered} isInvalid={row.ignored} variant='thumb' />,
         {
@@ -220,6 +212,14 @@ function DBServers({ selectedCluster, user }) {
         id: 'roSts',
         maxWidth: '40px',
         width: '40px'
+      }),
+      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
+        cell: (info) => info.getValue(),
+        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
+        width: '40px',
+        minWidth: '40px',
+        maxWidth: '40px',
+        id: 'usingGtid'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} isInvalid={false} />, {
         cell: (info) => info.getValue(),
