@@ -83,6 +83,20 @@ const (
 	ProfileStorage  WorkloadProfile = "storage"  // BKU, backup unit: storage ONLY (disk = the DBU disk axis, zero cpu/mem/iops)
 )
 
+// Unit is the name of the unit a profile is sold in (DBU, APU, BKU): what a capacity refusal
+// names, never the profile ("1 more database" read as a database for a stateful app's DBU).
+func (p WorkloadProfile) Unit() string {
+	switch p {
+	case ProfileDatabase:
+		return "DBU"
+	case ProfileCompute:
+		return "APU"
+	case ProfileStorage:
+		return "BKU"
+	}
+	return string(p)
+}
+
 // UnitRatios is one profile's resource-per-unit lock: how much of each native axis
 // equals one unit. A zero axis means "not part of this unit" (e.g. Compute has no
 // IOPS lock) -- that axis is excluded from the projection and never binds.

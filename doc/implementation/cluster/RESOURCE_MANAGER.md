@@ -164,6 +164,14 @@ borrowing clusters, `CanBorrow` refuses any further loan; the automatic shrink-b
 follow-up (today the dynamic driver only shrinks on under-use). The archive class (BAU) has no capacity source yet, no
 BAU pot. `/api/global/resources` carries `ledger`; the Resource Manager page shows the table and the three unit pots;
 `infraUnitPool` (self-service gate) takes its free DBU/APU from the ledger's plan pot instead of per-unit double counts.
+**An app add is gated on the shape it reserves (2026-11-29).** `appPlanIncreaseAllowed` and `RefreshComputePlanAPU`
+share one computation, `appPlanReservation` (declared shape, floor 1 unit, × instances): APU for an app, DBU for a
+stateful app, io 0 in both. The gate is `ResourceManager.CanPlanReserve` on that physical shape, not
+`CanPlanIncrease` on whole profile units: a stateful app (rustfs) used to be charged a database's DBU unit, 1000 iops
+it never reserves, and was refused on an exhausted io pot as "1 more database". The refusal names the unit
+(`WorkloadProfile.Unit()`: DBU, APU, BKU) and the kind: "stateful app, counted in DBU: no room in the plan pot for
+1 more DBU: ...". Create-staging and create-child run the plan gate too (`childCapacityCheck`, CHILD_CLUSTERS.md).
+Tests: `TestAppPlanIncreaseUnitAndWording` (resource_ledger_test.go).
 **A cluster for sale does not block self-service (#2144, Stéphane 2026-10-22: a self-service client is preferred over
 an offer):** an offer is provisioned, so it never counts 0: it keeps what its plans hold once given back to their
 floors, a simulation of `ChangePlanUnits` that moves nothing (`Cluster.PlanFloorUnits`, #2189): the plan rules of

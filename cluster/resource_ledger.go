@@ -255,8 +255,24 @@ func (m *ResourceManager) CanPlanIncrease(profile WorkloadProfile, units float64
 	m.mu.RLock()
 	req := m.unitAxes(profile).scale(units)
 	m.mu.RUnlock()
+	return planPotFits(l, profile, units, req)
+}
+
+// CanPlanReserve is CanPlanIncrease for a reservation known by its physical shape (an app's
+// declared shape, appPlanReservation) rather than by whole units of the profile: the shape is
+// what the ledger will reserve, so it is what must fit. units names it in the refusal.
+func (m *ResourceManager) CanPlanReserve(profile WorkloadProfile, units float64, p PhysicalUsage) (bool, string) {
+	l := m.Ledger()
+	if !l.Known {
+		return true, ""
+	}
+	return planPotFits(l, profile, units, axesOf(p))
+}
+
+// planPotFits is the plan gate's check and message, one for both callers.
+func planPotFits(l ResourceLedger, profile WorkloadProfile, units float64, req LedgerAxes) (bool, string) {
 	if ok, why := fits(req, l.PlanPot, l.Capacity); !ok {
-		return false, fmt.Sprintf("no room in the plan pot for %.0f more %s: %s (sellable = capacity × %.0f%% quota, minus every plan sold)", units, profile, why, l.QuotaPct)
+		return false, fmt.Sprintf("no room in the plan pot for %.4g more %s: %s (sellable = capacity × %.0f%% quota, minus every plan sold)", units, profile.Unit(), why, l.QuotaPct)
 	}
 	return true, ""
 }
@@ -274,7 +290,7 @@ func (m *ResourceManager) CanBorrow(profile WorkloadProfile, units float64) (boo
 	req := m.unitAxes(profile).scale(units)
 	m.mu.RUnlock()
 	if ok, why := fits(req, l.OverCommitPot, l.Capacity); !ok {
-		return false, fmt.Sprintf("no unreserved capacity to borrow %.2f %s: %s (capacity minus every plan minus what is already borrowed; plans take precedence)", units, profile, why)
+		return false, fmt.Sprintf("no unreserved capacity to borrow %.2f %s: %s (capacity minus every plan minus what is already borrowed; plans take precedence)", units, profile.Unit(), why)
 	}
 	return true, ""
 }

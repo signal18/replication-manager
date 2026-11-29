@@ -1,9 +1,11 @@
 package cluster
 
 import (
-	"github.com/signal18/replication-manager/config"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/signal18/replication-manager/config"
 )
 
 // Preprod-like ledger: 64 cores / 576 GB / 4050 GB / 60000 iops, quota 40 %; plans = 20 DBU
@@ -137,5 +139,58 @@ func TestAppPlanIncreaseAllowed(t *testing.T) {
 	}
 	if ok, _ := (&Cluster{Name: "t", Conf: &config.Config{}}).appPlanIncreaseAllowed(cnf, nil); !ok {
 		t.Fatalf("no ledger: never gated")
+	}
+}
+
+// The dev case: io is the only exhausted axis (quota 10 % of 10000 iops, one database DBU sold).
+// A stateful app (app-stateful, rustfs) is sold in DBU but reserves its own shape, no io: it fits,
+// where the old gate charged it a database's DBU unit (1000 iops) and refused it as "1 more
+// database". With cpu exhausted too it is refused, and the refusal names a stateful app's DBU.
+func TestAppPlanIncreaseUnitAndWording(t *testing.T) {
+	m := NewResourceManager()
+	m.SetQuotaPct(10)
+	m.SetInfraCapacity(&AgentCapacity{Cores: 640, MemMB: 5760 * 1024, DiskGB: 40500, Iops: 10000})
+	dbu := m.Ratios(ProfileDatabase)
+	now := time.Now()
+	r := m.ComputeUsedDBU(now, now, int64(dbu.MemMBPerUnit)*1024*1024, dbu.CoresPerUnit, 1000, int64(dbu.DiskGBPerUnit)*1024*1024*1024)
+	m.SetPlan(ResourceKey{Cluster: "c", Server: "db1"}, &r)
+	if got := m.Ledger().PlanPot.Iops; got > 1e-9 {
+		t.Fatalf("fixture: the io plan pot must be exhausted, %v free", got)
+	}
+	if ok, _ := m.CanPlanIncrease(ProfileDatabase, 1); ok {
+		t.Fatalf("fixture: a database DBU (1000 iops) must not fit")
+	}
+	cl := &Cluster{Name: "t", resources: m, Conf: &config.Config{}}
+	app := &config.AppConfig{AppHost: "app1", AppPort: "80", ProvAppMem: "1024", ProvAppCpuCores: "1", ProvAppDisk: "10"}
+	if ok, why := cl.appPlanIncreaseAllowed(app, nil); !ok {
+		t.Fatalf("a stateless app (APU, no io) must fit: %s", why)
+	}
+	stateful := *app
+	stateful.AppStateful = true
+	if ok, why := cl.appPlanIncreaseAllowed(&stateful, nil); !ok {
+		t.Fatalf("a stateful app reserves no io: it must fit the exhausted io pot, refused: %s", why)
+	}
+	// What is gated is what is registered (appPlanReservation, T2).
+	d, _ := cl.appPlanReservation(now, &stateful, 1)
+	if d == nil || d.IoMaxIops != 0 || d.Dbu != 1 {
+		t.Fatalf("a 1 core / 1 GB stateful app reserves 1 DBU, no io: %+v", d)
+	}
+	// Exhaust cpu: now refused, worded as a stateful app's DBU.
+	big := m.ComputeUsedDBU(now, now, 0, 64, 0, 0)
+	m.SetPlan(ResourceKey{Cluster: "c", Server: "db2"}, &big)
+	ok, why := cl.appPlanIncreaseAllowed(&stateful, nil)
+	if ok {
+		t.Fatalf("cpu exhausted: the stateful app must be refused")
+	}
+	for _, want := range []string{"stateful app, counted in DBU", "1 more DBU", "cpu:"} {
+		if !strings.Contains(why, want) {
+			t.Fatalf("refusal %q lacks %q", why, want)
+		}
+	}
+	if strings.Contains(why, "database") {
+		t.Fatalf("refusal %q calls the app a database", why)
+	}
+	if ok, why := cl.appPlanIncreaseAllowed(app, nil); ok || !strings.Contains(why, "app, counted in APU") || !strings.Contains(why, "more APU") {
+		t.Fatalf("cpu exhausted: a stateless app is refused in APU, got %v %q", ok, why)
 	}
 }

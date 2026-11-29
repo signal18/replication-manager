@@ -1084,9 +1084,8 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 }
 
 // appPlanIncreaseAllowed asks the physical ledger whether the reservation this app will
-// register (RefreshComputePlanAPU: Compute profile from its memory, cores and disk, at
-// least 1 APU; Database profile for a stateful app, at least 1 DBU; times its instances)
-// fits the plan pot. A monitored engine server (PostgreSQL app) reserves through the
+// register (appPlanReservation, the one RefreshComputePlanAPU registers) fits the plan pot,
+// on its own shape: APU for an app, DBU for a stateful app. A monitored engine server (PostgreSQL app) reserves through the
 // cluster's DBU plan, not here. Unknown capacity never gates.
 func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *App) (bool, string) {
 	if cluster.resources == nil || appcnf == nil || appcnf.IsMonitorOnly() {
@@ -1095,27 +1094,63 @@ func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *Ap
 	if app != nil && cluster.engineServerOfApp(app) != nil {
 		return true, ""
 	}
-	n := 1.0
+	n := 1
 	if app != nil {
-		if c := cluster.appInstanceCount(app); c > 1 {
-			n = float64(c)
-		}
+		n = cluster.appInstanceCount(app)
 	}
-	now := time.Now()
-	if appcnf.AppStateful {
-		d := cluster.computePlanDBUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf))
-		units := d.Dbu
-		if units < 1 {
-			units = 1
+	d, r := cluster.appPlanReservation(time.Now(), appcnf, n)
+	if d != nil {
+		// A stateful app (app-stateful: minio, rustfs) is sold in DBU (RESOURCE_MANAGER.md,
+		// "Stateful apps are DBU"), gated on the shape it reserves (no io), not on a database's
+		// DBU unit (1000 iops each): the refusal says it is a stateful app, never a database.
+		if ok, why := cluster.resources.CanPlanReserve(ProfileDatabase, d.Dbu, d.Physical()); !ok {
+			return false, "stateful app, counted in DBU: " + why
 		}
-		return cluster.resources.CanPlanIncrease(ProfileDatabase, units*n)
+		return true, ""
+	}
+	if ok, why := cluster.resources.CanPlanReserve(ProfileCompute, r.Apu, r.Physical()); !ok {
+		return false, "app, counted in APU: " + why
+	}
+	return true, ""
+}
+
+// appPlanReservation is the plan an app reserves: the one RefreshComputePlanAPU registers and the
+// one its add is gated on (appPlanIncreaseAllowed), a single computation (T2). A stateful app
+// (app-stateful) returns its DBU reading, any other app its APU reading.
+//
+// PER-APP sizing: each app reserves from its OWN AppConfig (GetApp* fall back to the cluster
+// default only when the app sets nothing). A STATEFUL app (e.g. minio) takes the same declared
+// shape on the DATABASE profile -> whole DBU, reserved in the DBU pool and billed at the DBU price
+// (Stéphane 2026-09-29: "minio should account as DBU because it is a stateful service"), io 0.
+// Floor 1 unit (1 DBU, or 1 APU like a proxy): a sub-1 shape is the unit's. The shape is PER
+// INSTANCE: a flex app runs one instance per agent (n x the shape), a failover app runs ONE (its
+// standby agents only hold a copy of its volume, billed as disk in BKU; Stéphane 2026-09-28:
+// "failover consume disk, no memory, no cpu").
+func (cluster *Cluster) appPlanReservation(now time.Time, appcnf *config.AppConfig, n int) (*DBUReading, *APUReading) {
+	if appcnf != nil && appcnf.AppStateful {
+		d := cluster.computePlanDBUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf))
+		if d.Dbu < 1 {
+			dr := cluster.resources.Ratios(ProfileDatabase)
+			d = cluster.resources.ComputeUsedDBU(now, now,
+				int64(dr.MemMBPerUnit)*1024*1024, dr.CoresPerUnit, 0, int64(dr.DiskGBPerUnit)*1024*1024*1024)
+		}
+		if n > 1 {
+			d = cluster.resources.ComputeUsedDBU(now, now,
+				d.MemMaxBytes*int64(n), d.CpuMaxCores*float64(n), 0, d.DiskMaxBytes*int64(n))
+		}
+		return &d, nil
 	}
 	r := cluster.computePlanAPUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf))
-	units := r.Apu
-	if units < 1 {
-		units = 1
+	if r.Apu < 1 {
+		cr := cluster.resources.Ratios(ProfileCompute)
+		r = cluster.resources.ComputeUsedAPU(now, now,
+			int64(cr.MemMBPerUnit)*1024*1024, cr.CoresPerUnit, int64(cr.DiskGBPerUnit)*1024*1024*1024)
 	}
-	return cluster.resources.CanPlanIncrease(ProfileCompute, units*n)
+	if n > 1 {
+		r = cluster.resources.ComputeUsedAPU(now, now,
+			r.MemMaxBytes*int64(n), r.CpuMaxCores*float64(n), r.DiskMaxBytes*int64(n))
+	}
+	return nil, &r
 }
 
 // registerEngineAppAsServer adds an engine app to the cluster's monitored servers
@@ -1410,22 +1445,8 @@ func (cluster *Cluster) RefreshComputePlanAPU() {
 			continue
 		}
 		if app.AppConfig != nil && app.AppConfig.AppStateful {
-			// STATEFUL app (app-stateful, e.g. minio): the same declared shape and the same
-			// instance rule, but on the DATABASE profile -> whole DBU, reserved in the DBU
-			// pool and billed at the DBU price (Stéphane 2026-09-29: "minio should account
-			// as DBU because it is a stateful service"). Floor 1 DBU per instance.
-			d := cluster.computePlanDBUReading(now,
-				cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig), cluster.GetAppDisk(app.AppConfig))
-			if d.Dbu < 1 {
-				dr := cluster.resources.Ratios(ProfileDatabase)
-				d = cluster.resources.ComputeUsedDBU(now, now,
-					int64(dr.MemMBPerUnit)*1024*1024, dr.CoresPerUnit, 0, int64(dr.DiskGBPerUnit)*1024*1024*1024)
-			}
-			if n := cluster.appInstanceCount(app); n > 1 {
-				d = cluster.resources.ComputeUsedDBU(now, now,
-					d.MemMaxBytes*int64(n), d.CpuMaxCores*float64(n), 0, d.DiskMaxBytes*int64(n))
-			}
-			cluster.resources.SetStatefulPlan(k, &d)
+			d, _ := cluster.appPlanReservation(now, app.AppConfig, cluster.appInstanceCount(app))
+			cluster.resources.SetStatefulPlan(k, d)
 			cluster.resources.SetAppPlan(k, nil)
 			if app.Agent != "" {
 				cluster.resources.SetAppAgent(k, app.Agent)
@@ -1433,29 +1454,8 @@ func (cluster *Cluster) RefreshComputePlanAPU() {
 			continue
 		}
 		cluster.resources.SetStatefulPlan(k, nil)
-		// PER-APP sizing: each app reserves from its OWN AppConfig (GetApp* fall back to the
-		// cluster default only when the app sets nothing), so a dev php (~0) and a prod php
-		// (large) are distinct reservations -- not a cluster average. This is the app class:
-		// client-defined, repman tracks + scales its reservation, never reshapes its definition.
-		r := cluster.computePlanAPUReading(now,
-			cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig), cluster.GetAppDisk(app.AppConfig))
-		// Every app contracts a MINIMUM of 1 APU (same floor as a proxy) -- a tiny app
-		// still reserves one Compute unit; a bigger app contracts more. Floor a sub-1
-		// computed plan to exactly the 1-APU unit (the Compute ratios).
-		if r.Apu < 1 {
-			cr := cluster.resources.Ratios(ProfileCompute)
-			r = cluster.resources.ComputeUsedAPU(now, now,
-				int64(cr.MemMBPerUnit)*1024*1024, cr.CoresPerUnit, int64(cr.DiskGBPerUnit)*1024*1024*1024)
-		}
-		// The shape is PER INSTANCE: a flex app runs one instance per agent behind the load
-		// balancer (N x the shape), a failover app runs ONE instance (its standby agents only
-		// hold a copy of its volume, billed as disk in BKU, never as cpu/memory here).
-		// Stéphane 2026-09-28: "failover consume disk, no memory, no cpu".
-		if n := cluster.appInstanceCount(app); n > 1 {
-			r = cluster.resources.ComputeUsedAPU(now, now,
-				r.MemMaxBytes*int64(n), r.CpuMaxCores*float64(n), r.DiskMaxBytes*int64(n))
-		}
-		cluster.resources.SetAppPlan(k, &r)
+		_, r := cluster.appPlanReservation(now, app.AppConfig, cluster.appInstanceCount(app))
+		cluster.resources.SetAppPlan(k, r)
 		if app.Agent != "" {
 			cluster.resources.SetAppAgent(k, app.Agent)
 		}
