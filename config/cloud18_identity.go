@@ -743,3 +743,65 @@ func tokenClaim(token, claim string) string {
 	v, _ := claims[claim].(string)
 	return v
 }
+
+// Cloud18AccountToken signs in to the Cloud18 realm with user and password (the realm's
+// password grant, no offline login kept) and returns an access token and its sub claim (the
+// account's folder on the S3 SSO storages). It is the identity of a link given another
+// account's login (the destination of an S3 CDC stream, #2473), never the instance's own: the
+// token is cached in memory until it nears its end, nothing is written. The password is never
+// logged (F10).
+func (conf *Config) Cloud18AccountToken(user, password string) (string, string, error) {
+	user = strings.TrimSpace(user)
+	if user == "" || password == "" {
+		return "", "", cloud18Refused("Cloud18 identity: no user or no password for the link's account")
+	}
+	issuer, err := conf.cloud18Issuer()
+	if err != nil {
+		return "", "", err
+	}
+	key := "account:" + issuer + ":" + cloud18AccountFingerprint(user, password)
+	if t, ok := cachedCloud18IdentityToken(key); ok {
+		return t.token, t.sub, nil
+	}
+	fetch := cloud18FetchLock(key)
+	fetch.Lock()
+	defer fetch.Unlock()
+	if t, ok := cachedCloud18IdentityToken(key); ok {
+		return t.token, t.sub, nil
+	}
+	code, body, err := postCloud18Realm(issuer+"/protocol/openid-connect/token", url.Values{
+		"grant_type": {"password"},
+		"client_id":  {ConstCloud18IdentityClientID},
+		"username":   {user},
+		"password":   {password},
+		"scope":      {"openid"},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if code != http.StatusOK {
+		return "", "", fmt.Errorf("Cloud18 identity: the realm refused the account %s: %w", user, cloud18Status("the realm", code, ": "+cloud18RealmError(body)))
+	}
+	var a cloud18TokenAnswer
+	if err := json.Unmarshal(body, &a); err != nil {
+		return "", "", errors.New("Cloud18 identity: the realm gave no token")
+	}
+	lifetime, err := a.lifetime()
+	if err != nil {
+		return "", "", err
+	}
+	sub, err := TokenSubject(a.AccessToken)
+	if err != nil {
+		return "", "", err
+	}
+	cacheCloud18IdentityToken(key, cloud18IdentityToken{token: a.AccessToken, sub: sub, expires: time.Now().Add(lifetime)})
+	return a.AccessToken, sub, nil
+}
+
+// Cloud18RegisteredUser is the account this instance is registered to Cloud18 with, "" when none.
+func (conf *Config) Cloud18RegisteredUser() string {
+	if !conf.Cloud18 {
+		return ""
+	}
+	return conf.Cloud18GitUser
+}

@@ -184,3 +184,27 @@ func TestChildCapacityCheckUsesDBUReservation(t *testing.T) {
 		}
 	}
 }
+
+// The dbu of a child: the request's, else the parent's; an analytic child at least 4 (#2473).
+func TestChildDBU(t *testing.T) {
+	for _, tc := range []struct {
+		parent, req           int
+		analytic, columnstore bool
+		want                  int
+		err                   bool
+	}{
+		{1, 0, false, false, 1, false},
+		{1, 3, false, false, 3, false},
+		{1, 0, true, false, AnalyticChildMinDBU, false},
+		{1, 2, true, false, AnalyticChildMinDBU, false},
+		{1, 8, true, false, 8, false},
+		{1, 0, false, true, 2, false},
+		{1, -1, false, false, 0, true},
+		{1, maxChildDBU + 1, false, false, 0, true},
+	} {
+		got, _, err := childDBU(tc.parent, tc.req, tc.analytic, tc.columnstore)
+		if (err != nil) != tc.err || (!tc.err && got != tc.want) {
+			t.Errorf("%+v: %d %v", tc, got, err)
+		}
+	}
+}

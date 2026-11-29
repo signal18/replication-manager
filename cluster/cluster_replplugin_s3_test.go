@@ -1,0 +1,82 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+)
+
+func TestReplStreamIndexes(t *testing.T) {
+	dict := []string{"tpcc.warehouse1", "tpcc.item1", "other.t", "TPCC.stock1"}
+	got := replStreamIndexes("tpcc.*, other.t, tpcc.item1", dict)
+	var names []string
+	for _, i := range got {
+		if i.Mode != "table" || len(i.Tables) != 1 || i.Init != "select" || i.Schema+"."+i.Tables[0][len(i.Schema)+1:] != i.Tables[0] {
+			t.Fatalf("index %+v", i)
+		}
+		names = append(names, i.Name)
+	}
+	want := []string{"tpcc.item1", "tpcc.warehouse1", "other.t"} // TPCC is another schema
+	if len(names) != len(want) {
+		t.Fatalf("indexes %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("indexes %v, want %v", names, want)
+		}
+	}
+	if len(replStreamIndexes("nothing.*", dict)) != 0 {
+		t.Fatal("a schema with no table gave indexes")
+	}
+}
+
+func TestReplStreamSettingChecks(t *testing.T) {
+	for p, ok := range map[string]bool{"": true, "cdc/dev-a": true, "a/b.c_d": true, "../x": false, "a//b": false, "a b": false, "/a": false} {
+		if (CheckReplicationStreamPrefix(p) == nil) != ok {
+			t.Errorf("prefix %q", p)
+		}
+	}
+	for v, ok := range map[string]bool{"tpcc.*": true, "a.b, c.d": true, "": true, "a": false, "*.t": false, "a.b.c": false} {
+		if (CheckReplicationTablePatterns(v) == nil) != ok {
+			t.Errorf("tables %q", v)
+		}
+	}
+}
+
+// The keys go to the running plugin's stdin as frames, never anywhere else.
+func TestRenewReplStreamKeys(t *testing.T) {
+	old := replStreamKeysRenew
+	replStreamKeysRenew = 10 * time.Millisecond
+	defer func() { replStreamKeysRenew = old }()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	n := 0
+	keys := func() (wire.S3Credentials, error) { n++; return wire.S3Credentials{AccessKey: "a", SecretKey: "s", SessionToken: "t"}, nil }
+	go renewReplStreamKeys(&lockedWriter{&mu, &buf}, func() func() { return func() {} }, keys, done, func(err error) { t.Error(err) })
+	time.Sleep(60 * time.Millisecond)
+	close(done)
+	mu.Lock()
+	defer mu.Unlock()
+	in, payload, err := wire.ReadInput(bufio.NewReader(bytes.NewReader(buf.Bytes())))
+	var c wire.S3Credentials
+	if err != nil || in.Type != wire.InputS3Credentials || json.Unmarshal(payload, &c) != nil || c.SessionToken != "t" {
+		t.Fatalf("frame %+v %v", in, err)
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.b.Write(p) }

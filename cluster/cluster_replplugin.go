@@ -164,7 +164,8 @@ func (cluster *Cluster) readReplPluginConfigs() (map[string]wire.Config, map[str
 func (cluster *Cluster) CheckReplicationPlugins() {
 	active := cluster.IsActive() && !cluster.exit.Load()
 	if active {
-		cluster.syncReplicationFeed() // the CDC feed's TOML from its settings (cluster_replplugin_feed.go)
+		cluster.syncReplicationFeed()    // the CDC feed's TOML from its settings (cluster_replplugin_feed.go)
+		cluster.syncReplicationPublish() // the S3 stream's capture end (cluster_replplugin_s3.go)
 	}
 	cfgs, mods, errs := cluster.readReplPluginConfigs()
 	if active {
@@ -497,6 +498,11 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = replPluginStopGrace
 	cmd.Env = cluster.replPluginEnv(r.cfg)
+	streamEnv, streamKeys, err := cluster.replStreamEnv(r.path, r.cfg)
+	if err != nil {
+		return err
+	}
+	cmd.Env = append(cmd.Env, streamEnv...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -520,6 +526,14 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 		r.stdin = nil
 		r.inMu.Unlock()
 	}()
+	if streamKeys != nil {
+		done := make(chan struct{})
+		defer close(done)
+		lock := func() func() { r.inMu.Lock(); return r.inMu.Unlock }
+		go renewReplStreamKeys(stdin, lock, streamKeys, done, func(err error) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s: the S3 keys not renewed, tried again: %s", r.cfg.Plugin, cluster.Name, err)
+		})
+	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {

@@ -103,7 +103,10 @@ type ChildClusterSpec struct {
 	// child's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A
 	// destination whose plugin needs the s3 tag (the S3 CDC destination) requires it
 	S3Provider string `json:"s3Provider,omitempty"`
-	Confirm    bool   `json:"confirm"` // false: the plan only
+	// DBU: the DBU of each database of the new cluster; 0 the parent's (prov-db-dbu). An
+	// analytic (DWH) child has at least AnalyticChildMinDBU, a ColumnStore child its minimum
+	DBU     int  `json:"dbu,omitempty"`
+	Confirm bool `json:"confirm"` // false: the plan only
 }
 
 // Cloud18ClusterSpec is a self-service cluster request on an infrastructure.

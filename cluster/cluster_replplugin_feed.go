@@ -113,6 +113,16 @@ func (cluster *Cluster) replFeedConfig() (wire.Config, bool) {
 // the file.
 func (cluster *Cluster) syncReplicationFeed() {
 	path := cluster.replFeedPath()
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) != "" {
+		// the S3 feed: the apply end of a stream another replication-manager publishes (#2473)
+		off := !cluster.Conf.ReplicationPluginFeedEnabled
+		want, keys, ok := wire.Config{}, replStreamKeys(nil), false
+		if !off {
+			want, keys, ok = cluster.replFeedS3Config()
+		}
+		cluster.syncReplStreamTOML(path, want, keys, ok, off, "feed", "# replication-manager: the S3 CDC feed of the replication-plugin-feed-s3-* settings (#2473), rewritten from them\n")
+		return
+	}
 	var cur wire.Config
 	_, statErr := os.Stat(path)
 	exists := statErr == nil

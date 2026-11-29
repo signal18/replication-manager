@@ -346,6 +346,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 				mcp.WithString("destination", mcp.Description("child only: an analytic child, the destination plugin (replplugin-<name>) that makes and feeds the copies of tables at the seed; its manifest gives the default image. duckdb makes a DuckDB analytic child: the tables become MariaDB DuckDB-engine tables, image ghcr.io/mariadb/duckdb at the parent's exact release, 1 database (an enterprise plugin)")),
 				mcp.WithString("tables", mcp.Description("child only, with destination: the tables to copy, schema.table or schema.*, comma separated")),
 				mcp.WithString("s3_provider", mcp.Description("child only: an S3 provider of the parent (list-cluster-s3-providers on the parent), copied into the child and set as the backend of its MariaDB S3 engine (prov-db-s3-provider, s3 db tag added). Required by a destination that writes S3 tables (the S3 CDC destination); the provider needs a bucket")),
+				mcp.WithNumber("dbu", mcp.Description("DBU of each database of the new cluster, default the parent's (prov-db-dbu); an analytic child (destination) has at least 4, a ColumnStore child at least 2")),
 				mcp.WithBoolean("confirm", mcp.Description("false (default): plan only; true: create")),
 			),
 			func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -361,6 +362,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 					Destination: req.GetString("destination", ""),
 					Tables:      req.GetString("tables", ""),
 					S3Provider:  req.GetString("s3_provider", ""),
+					DBU:         req.GetInt("dbu", 0),
 					Confirm:     req.GetBool("confirm", false),
 				}
 				status, body, err := s.repman.CreateChildClusterAs(principalFrom(ctx), parent, kind, spec)
@@ -764,6 +766,9 @@ func (s *MCPServer) registerClusterWriteTools() {
 			if err != nil {
 				return mcp.NewToolResultErrorf("failed to set setting: %v", err), nil
 			}
+			if secretSettingName(key) {
+				val = "****" // a secret is never echoed back (F10)
+			}
 			return mcp.NewToolResultText(toJSON(map[string]string{
 				"status": "setting updated",
 				"key":    key,
@@ -922,4 +927,15 @@ func s3ProviderViews(providers []config.S3Provider) []s3ProviderView {
 		out = append(out, v)
 	}
 	return out
+}
+
+// secretSettingName: a setting whose value is a secret (a password, a credential, a key or a
+// token), never echoed in a tool's answer.
+func secretSettingName(key string) bool {
+	for _, suffix := range []string{"-password", "-credential", "-credentials", "-secret", "-token", "-private-key", "-access-key-id", "-access-secret"} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
 }

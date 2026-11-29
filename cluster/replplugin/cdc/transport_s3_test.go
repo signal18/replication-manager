@@ -7,6 +7,7 @@ package cdc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
@@ -318,3 +319,53 @@ func TestS3QueueListPagesAndClear(t *testing.T) {
 		t.Fatalf("marker lost by Clear: %d", last)
 	}
 }
+
+// The roles need the S3 transport; through S3, the table mode only (the denormalize mode's
+// unpack queries the source at the apply).
+func TestCheckRoleTransport(t *testing.T) {
+	table := wire.Index{Name: "t", Mode: "table", Schema: "s", Tables: []string{"s.t"}}
+	index := wire.Index{Name: "i", SQL: "select 1"}
+	for _, tc := range []struct {
+		cfg wire.Config
+		ok  bool
+	}{
+		{wire.Config{}, true},
+		{wire.Config{Role: wire.RoleCapture}, false},
+		{wire.Config{Transport: "ftp"}, false},
+		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Indexes: []wire.Index{table}}, true},
+		{wire.Config{Role: wire.RoleApply, Transport: wire.TransportS3, Indexes: []wire.Index{table}}, true},
+		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Indexes: []wire.Index{index}}, false},
+		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Rules: []wire.Rule{{Schema: "s"}}}, false},
+		{wire.Config{Role: "both", Transport: wire.TransportS3}, false},
+	} {
+		if err := checkRoleTransport(tc.cfg, false); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc.cfg, err)
+		}
+	}
+	// through S3 a table keeps its schema and name on the other instance's server
+	cfg := wire.Config{Transport: wire.TransportS3, Indexes: []wire.Index{{Name: "tpcc.item", Mode: "table", Schema: "tpcc", Tables: []string{"tpcc.item"}}}}
+	if d, err := copyDests(cfg); err != nil || len(d) != 1 || d[0].destSchema != "tpcc" {
+		t.Fatalf("copyDests through S3: %v %v", d, err)
+	}
+	cfg.Transport = ""
+	if _, err := copyDests(cfg); err == nil {
+		t.Fatal("a local copy onto itself accepted")
+	}
+}
+
+// The renewed keys arrive as frames on stdin; another frame is ignored.
+func TestReadS3Credentials(t *testing.T) {
+	var buf bytes.Buffer
+	wire.WriteInput(&buf, wire.Input{Type: "row"}, []byte("x"))
+	b, _ := jsonMarshal(wire.S3Credentials{AccessKey: "a2", SecretKey: "s2", SessionToken: "t2"})
+	wire.WriteInput(&buf, wire.Input{Type: wire.InputS3Credentials}, b)
+	keys := &S3Keys{}
+	keys.Set(wire.S3Credentials{AccessKey: "a1", SecretKey: "s1"})
+	readS3Credentials(&buf, keys)
+	c, err := keys.Retrieve(context.Background())
+	if err != nil || c.AccessKeyID != "a2" || c.SessionToken != "t2" {
+		t.Fatalf("keys not renewed: %v", err)
+	}
+}
+
+var jsonMarshal = json.Marshal

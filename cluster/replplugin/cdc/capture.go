@@ -427,6 +427,8 @@ func (c *capture) statusLocked(state, errText string) {
 	c.st.Description = pausedDescription(c.st.Description, c.pausedMB.Load(), c.cfg.MaxPendingMB)
 	if c.ap != nil {
 		c.ap.fill(&c.st)
+	} else if c.w != nil {
+		c.st.PendingMB = c.w.PendingBytes() >> 20 // a capture-only end: what waits in its transport
 	}
 	if c.lastTS > 0 {
 		c.st.LagSeconds = time.Now().Unix() - int64(c.lastTS)
@@ -591,6 +593,9 @@ func MainSource(dest Destination, src Source) {
 	case src != nil && len(cfg.Indexes) > 0:
 		fail(nil, fmt.Errorf("the denormalize mode needs a MariaDB source"))
 	}
+	if err := checkRoleTransport(cfg, src != nil); err != nil {
+		fail(nil, err)
+	}
 	statePath := wire.StatePath(*configPath)
 	if *create {
 		if src != nil {
@@ -623,9 +628,36 @@ func MainSource(dest Destination, src Source) {
 	// a crash between a checkpoint's file and the State that records it: the next checkpoint
 	// must not reuse that number (one applied would be skipped), it carries the re-read
 	// changes again under a new one (applied twice gives the same table)
-	// the transport: the local-disk queue of the checkpoints, the only one today
-	tr := &diskQueue{dir: wire.CheckpointDir(*configPath), maxPending: mbBytes(cfg.MaxPendingMB)}
+	// the transport: the local-disk queue of the checkpoints (the default), or a bucket prefix
+	var tr Transport
+	var setPaused func(func(int64))
+	var s3q *S3Queue
+	if cfg.Transport == wire.TransportS3 {
+		keys := S3KeysFromEnv()
+		if s3q, err = NewS3Queue(cfg.S3, keys, mbBytes(cfg.MaxPendingMB)); err != nil {
+			fail(nil, err)
+		}
+		go readS3Credentials(os.Stdin, keys) // the short-lived keys renewed by replication-manager
+		tr, setPaused = s3q, func(f func(int64)) { s3q.paused = f }
+	} else {
+		dq := &diskQueue{dir: wire.CheckpointDir(*configPath), maxPending: mbBytes(cfg.MaxPendingMB)}
+		tr, setPaused = dq, func(f func(int64)) { dq.paused = f }
+	}
+	if cfg.Role == wire.RoleApply {
+		runApplyOnly(cfg, dest, *configPath, statePath, state, s3q)
+		return
+	}
 	state.Seq = nextSeqBase(state.Seq, wire.AppliedPath(*configPath), tr)
+	if s3q != nil {
+		// the apply is on another replication-manager: its applied marker in the bucket
+		last, err := s3q.LastSeq()
+		if err != nil {
+			fail(nil, err)
+		}
+		if last > state.Seq {
+			state.Seq = last
+		}
+	}
 	if state.RestoreDone && len(cfg.Rules) == 0 {
 		cfg.Rules = wire.RulesOf(state.Tables)
 	}
@@ -670,10 +702,17 @@ func MainSource(dest Destination, src Source) {
 		}
 	}
 	c.txCap = mbBytes(cfg.MaxPendingMB)
-	tr.paused = func(p int64) {
+	setPaused(func(p int64) {
 		c.pausedMB.Store(p >> 20) // c.mu is held by the caller: never taken here
-	}
+	})
 	c.w = tr
+	if cfg.Role == wire.RoleCapture {
+		// the apply is the other end of the stream: what this capture publishes, for it
+		if err := s3q.PutStreamManifest(wire.S3StreamManifest{Cluster: cfg.SourceCluster, Indexes: cfg.Indexes}); err != nil {
+			fail(c, err)
+		}
+		c.ap = nil
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -733,7 +772,9 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 
 	applyCtx, stopApply := context.WithCancel(context.Background())
 	defer stopApply()
-	go ap.run(applyCtx)
+	if cfg.Role != wire.RoleCapture {
+		go ap.run(applyCtx)
+	}
 
 	started := make(chan struct{})
 	if state.RestoreDone {

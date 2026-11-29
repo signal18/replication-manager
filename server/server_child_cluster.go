@@ -84,6 +84,34 @@ type ChildPlan struct {
 	Notes             []string `json:"notes,omitempty"`
 }
 
+// AnalyticChildMinDBU: the DBU of each database of an analytic (DWH) child at least (#2473)
+const AnalyticChildMinDBU = 4
+
+// maxChildDBU bounds the dbu a child request may ask; the plan pot is checked after
+const maxChildDBU = 64
+
+// childDBU is the DBU of each database of a child: the request's, else the parent's, raised
+// to the minimum of an analytic child or of a ColumnStore one, with the note that says so.
+func childDBU(parentDBU, reqDBU int, analytic, columnstore bool) (int, []string, error) {
+	if reqDBU < 0 || reqDBU > maxChildDBU {
+		return 0, nil, fmt.Errorf("dbu %d: 1 to %d DBU per database, 0 for the parent's", reqDBU, maxChildDBU)
+	}
+	dbu := parentDBU
+	if reqDBU > 0 {
+		dbu = reqDBU
+	}
+	var notes []string
+	if analytic && dbu < AnalyticChildMinDBU {
+		dbu = AnalyticChildMinDBU
+		notes = append(notes, fmt.Sprintf("%d DBU per server: the minimum of an analytic (DWH) child, whose copies and denormalized tables are rebuilt and queried on it", dbu))
+	}
+	if columnstore && dbu < cluster.ColumnstoreMinDBU {
+		dbu = cluster.ColumnstoreMinDBU
+		notes = append(notes, fmt.Sprintf("%d DBU per server: a ColumnStore server runs a UM and a PM, 1 DBU each", dbu))
+	}
+	return dbu, notes, nil
+}
+
 // childProxyType is the parent's first provisionable proxy type, "" when it has none.
 func childProxyType(parent *cluster.Cluster) string {
 	for _, prx := range parent.GetProxies() {
@@ -214,11 +242,12 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		}
 		plan.Notes = append(plan.Notes, "replication-plugin-merge-interval 0 applies each checkpoint to the copies; more accumulates them in an InnoDB staging merged at that period, cheaper for large or busy tables")
 	}
-	plan.DBUPerNode = parent.Conf.ProvDbDbu
-	if columnstore && plan.DBUPerNode < cluster.ColumnstoreMinDBU {
-		plan.DBUPerNode = cluster.ColumnstoreMinDBU
-		plan.Notes = append(plan.Notes, fmt.Sprintf("%d DBU per server: a ColumnStore server runs a UM and a PM, 1 DBU each", plan.DBUPerNode))
+	dbu, notes, err := childDBU(parent.Conf.ProvDbDbu, req.DBU, plan.Destination != "", columnstore)
+	if err != nil {
+		return plan, err
 	}
+	plan.DBUPerNode = dbu
+	plan.Notes = append(plan.Notes, notes...)
 	plan.Proxy = childProxyType(parent)
 	// Its own GTID domain: the child master replicates from the parent and takes its own
 	// writes (staging doc, prov-db-domain). The domain of its name, the rule of every

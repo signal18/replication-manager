@@ -44,6 +44,8 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
   const [name, setName] = useState('')
   const [dbImage, setDbImage] = useState(selectedCluster?.config?.provDbDockerImg || '')
   const [dbCount, setDbCount] = useState(kind === 'staging' ? 3 : 2)
+  // DBU of each database, 0 = the parent's; the plan raises an analytic child to 4, a ColumnStore one to 2
+  const [dbu, setDbu] = useState(0)
   const [topology, setTopology] = useState('')
   const [destination, setDestination] = useState('')
   const [tables, setTables] = useState('')
@@ -54,7 +56,7 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
   // the choice 'analytic' is a child of the usual topology with a destination plugin (CDC_CORE.md);
   // the plan gives the image of the plugin's manifest
   const analytic = topology === 'analytic'
-  const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '', s3Provider: kind === 'child' ? s3Provider : '' })
+  const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, dbu: Number(dbu) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '', s3Provider: kind === 'child' ? s3Provider : '' })
   const changeTopology = (t) => {
     setTopology(t)
     setPlan(null)
@@ -159,6 +161,12 @@ function CreateStagingModal({ selectedCluster, kind = 'staging', isOpen, closeMo
             <FormControl>
               <FormLabel fontSize='sm'>Databases</FormLabel>
               <NumberInput id='staging-db-count' size='sm' min={1} max={5} value={dbCount} onChange={(v) => { setDbCount(v); setPlan(null) }} maxW='120px'>
+                <NumberInputField />
+              </NumberInput>
+            </FormControl>
+            <FormControl>
+              <FormLabel fontSize='sm'>DBU per database (0: the parent's; an analytic child has at least 4)</FormLabel>
+              <NumberInput id='staging-dbu' size='sm' min={0} max={64} value={dbu} onChange={(v) => { setDbu(v); setPlan(null) }} maxW='120px'>
                 <NumberInputField />
               </NumberInput>
             </FormControl>

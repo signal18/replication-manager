@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -72,29 +74,50 @@ type S3Queue struct {
 	paused     func(pending int64) // as diskQueue's: told while Create waits, 0 when it ends
 }
 
-// S3Endpoint is where a stream lives: the provider's endpoint, region and keys, the bucket and
-// the stream's prefix. The keys come from the plugin's environment, never from its TOML.
-type S3Endpoint struct {
-	Endpoint, Region, AccessKey, SecretKey, SessionToken string
-	Bucket, Prefix                                       string
+// S3Keys are the stream's keys, renewed while the plugin runs (InputS3Credentials frames on
+// its stdin: a storage reached with the Cloud18 SSO gives keys of an hour). The S3 client asks
+// them at each request.
+type S3Keys struct {
+	v atomic.Pointer[aws.Credentials]
 }
 
-// NewS3Queue opens the stream of e, bounded at maxPending bytes. With ensure, the bucket is
-// created when it is missing (s3helper.EnsureBucket).
-func NewS3Queue(e S3Endpoint, maxPending int64, ensure bool) (*S3Queue, error) {
-	client, err := s3helper.NewUploadClient(e.AccessKey, e.SecretKey, e.SessionToken, e.Region, e.Endpoint)
-	if err != nil {
-		return nil, err
+// Set replaces the keys.
+func (k *S3Keys) Set(c wire.S3Credentials) {
+	k.v.Store(&aws.Credentials{AccessKeyID: c.AccessKey, SecretAccessKey: c.SecretKey, SessionToken: c.SessionToken, Source: "replication-manager"})
+}
+
+// Retrieve is aws.CredentialsProvider.
+func (k *S3Keys) Retrieve(context.Context) (aws.Credentials, error) {
+	c := k.v.Load()
+	if c == nil || c.AccessKeyID == "" || c.SecretAccessKey == "" {
+		return aws.Credentials{}, fmt.Errorf("S3 transport: no keys")
 	}
-	if strings.TrimSpace(e.Bucket) == "" {
+	return *c, nil
+}
+
+// S3KeysFromEnv are the keys of the plugin's environment.
+func S3KeysFromEnv() *S3Keys {
+	k := &S3Keys{}
+	k.Set(wire.S3Credentials{AccessKey: os.Getenv(wire.EnvS3AccessKey), SecretKey: os.Getenv(wire.EnvS3SecretKey), SessionToken: os.Getenv(wire.EnvS3SessionToken)})
+	return k
+}
+
+// NewS3Queue opens the stream st with keys, bounded at maxPending bytes; the bucket made when
+// missing when st says so (s3helper.EnsureBucket).
+func NewS3Queue(st wire.S3Stream, keys *S3Keys, maxPending int64) (*S3Queue, error) {
+	if strings.TrimSpace(st.Bucket) == "" {
 		return nil, fmt.Errorf("S3 transport: no bucket")
 	}
-	if ensure {
-		if _, err := s3helper.EnsureBucket(client, e.Bucket); err != nil {
-			return nil, fmt.Errorf("S3 transport: bucket %s: %w", e.Bucket, err)
+	if _, err := keys.Retrieve(context.Background()); err != nil {
+		return nil, err
+	}
+	client := s3helper.NewUploadClientWith(keys, st.Region, st.Endpoint)
+	if st.EnsureBucket {
+		if _, err := s3helper.EnsureBucket(client, st.Bucket); err != nil {
+			return nil, fmt.Errorf("S3 transport: bucket %s: %w", st.Bucket, err)
 		}
 	}
-	return newS3Queue(client, e.Bucket, e.Prefix, maxPending), nil
+	return newS3Queue(client, st.Bucket, st.Prefix, maxPending), nil
 }
 
 func newS3Queue(client s3API, bucket, prefix string, maxPending int64) *S3Queue {
@@ -403,4 +426,42 @@ func isNotFound(err error) bool {
 		}
 	}
 	return false
+}
+
+// S3StreamManifestName is the object, under the prefix, that holds what the capture publishes.
+const S3StreamManifestName = "stream.json"
+
+// PutStreamManifest writes what the capture publishes.
+func (q *S3Queue) PutStreamManifest(m wire.S3StreamManifest) error {
+	m.Wire = wire.WireVersion
+	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := q.ctx()
+	defer cancel()
+	if _, err := q.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(S3StreamManifestName)), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))}); err != nil {
+		return fmt.Errorf("S3 transport: %s: %w", S3StreamManifestName, err)
+	}
+	return nil
+}
+
+// StreamManifest reads what the capture publishes; ok false when it has not written it yet.
+func (q *S3Queue) StreamManifest() (wire.S3StreamManifest, bool, error) {
+	var m wire.S3StreamManifest
+	ctx, cancel := q.ctx()
+	defer cancel()
+	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(S3StreamManifestName))})
+	if err != nil {
+		if isNotFound(err) {
+			return m, false, nil
+		}
+		return m, false, fmt.Errorf("S3 transport: %s: %w", S3StreamManifestName, err)
+	}
+	defer out.Body.Close()
+	if err := json.NewDecoder(io.LimitReader(out.Body, 16<<20)).Decode(&m); err != nil {
+		return m, false, fmt.Errorf("S3 transport: %s: %w", S3StreamManifestName, err)
+	}
+	return m, true, nil
 }

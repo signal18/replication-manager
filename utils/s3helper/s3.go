@@ -31,7 +31,16 @@ func newClient(accessKey, secretKey, sessionToken, region, endpoint string, time
 	if accessKey == "" || secretKey == "" {
 		return nil, fmt.Errorf("AWS credentials not found (set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)")
 	}
+	return newClientWith(credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken), region, endpoint, timeout), nil
+}
 
+// NewUploadClientWith is NewUploadClient with keys that change while it runs (short-lived keys
+// renewed by their owner): the client asks creds at each request.
+func NewUploadClientWith(creds aws.CredentialsProvider, region, endpoint string) *s3.Client {
+	return newClientWith(creds, region, endpoint, UploadPartTimeout)
+}
+
+func newClientWith(creds aws.CredentialsProvider, region, endpoint string, timeout time.Duration) *s3.Client {
 	httpClient := &http.Client{
 		Timeout: timeout,
 	}
@@ -46,7 +55,7 @@ func newClient(accessKey, secretKey, sessionToken, region, endpoint string, time
 
 	awsConfig := aws.Config{
 		Region:      awsRegion,
-		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken),
+		Credentials: creds,
 		HTTPClient:  httpClient,
 	}
 
@@ -55,7 +64,7 @@ func newClient(accessKey, secretKey, sessionToken, region, endpoint string, time
 		if endpoint != "" {
 			options.BaseEndpoint = aws.String(endpoint)
 		}
-	}), nil
+	})
 }
 
 // CheckObjectExists checks if an object exists in an S3 bucket.

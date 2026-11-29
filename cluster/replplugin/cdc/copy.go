@@ -58,7 +58,8 @@ func copyDests(cfg wire.Config) ([]copyDest, error) {
 			if idx.Table != "" {
 				d.destTable = idx.Table
 			}
-			if strings.EqualFold(d.srcSchema, d.destSchema) && strings.EqualFold(d.srcTable, d.destTable) {
+			// through S3 the destination is another replication-manager's server: the same name is its own table
+			if cfg.Transport != wire.TransportS3 && strings.EqualFold(d.srcSchema, d.destSchema) && strings.EqualFold(d.srcTable, d.destTable) {
 				return nil, fmt.Errorf("index %s: %s.%s would be copied onto itself: give the index another slave_schema", idx.Name, s, n)
 			}
 			dest := strings.ToLower(d.destSchema + "." + d.destTable)

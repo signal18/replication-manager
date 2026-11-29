@@ -121,6 +121,59 @@ type Config struct {
 	SourceOptions map[string]string `toml:"source_options" json:"sourceOptions,omitempty"`
 	// Threads: the workers that apply an init's rows, one partition each at a time; 0: 2
 	Threads int `toml:"threads" json:"threads,omitempty"`
+	// Role: "" capture and apply in this process (the default); RoleCapture publishes into the
+	// transport only (no target); RoleApply reads the transport only (no source connection):
+	// the two ends of a stream that travels between replication-manager instances
+	Role string `toml:"role" json:"role,omitempty"`
+	// Transport: "" the local-disk queue (the default); TransportS3 a bucket prefix (S3)
+	Transport string `toml:"transport" json:"transport,omitempty"`
+	// S3: where the stream lives with TransportS3; the keys come in the environment
+	// (EnvS3AccessKey...) and are renewed by InputS3Credentials frames, never in this file
+	S3 S3Stream `toml:"s3" json:"s3,omitempty"`
+}
+
+// S3Stream is a stream's place in a bucket. EnsureBucket: the bucket is made when missing (a
+// provider with its own keys; a storage reached with the Cloud18 SSO delivers its bucket).
+type S3Stream struct {
+	Endpoint     string `toml:"endpoint" json:"endpoint,omitempty"`
+	Region       string `toml:"region" json:"region,omitempty"`
+	Bucket       string `toml:"bucket" json:"bucket,omitempty"`
+	Prefix       string `toml:"prefix" json:"prefix,omitempty"`
+	EnsureBucket bool   `toml:"ensure_bucket" json:"ensureBucket,omitempty"`
+}
+
+const (
+	RoleCapture = "capture"
+	RoleApply   = "apply"
+	TransportS3 = "s3"
+)
+
+// The S3 keys of a stream, in the plugin's environment only (F9, F10)
+const (
+	EnvS3AccessKey    = "REPMAN_REPLPLUGIN_S3_ACCESS_KEY"
+	EnvS3SecretKey    = "REPMAN_REPLPLUGIN_S3_SECRET_KEY"
+	EnvS3SessionToken = "REPMAN_REPLPLUGIN_S3_SESSION_TOKEN"
+)
+
+// InputS3Credentials is the frame on the plugin's stdin that renews the stream's short-lived
+// S3 keys (a storage reached with the Cloud18 SSO): its payload an S3Credentials JSON.
+const InputS3Credentials = "s3-credentials"
+
+// S3Credentials is the payload of an InputS3Credentials frame.
+type S3Credentials struct {
+	AccessKey    string `json:"accessKey"`
+	SecretKey    string `json:"secretKey"`
+	SessionToken string `json:"sessionToken,omitempty"`
+}
+
+// S3StreamManifest is the object <prefix>/stream.json the capture writes at its start: the
+// table-mode indexes it publishes, which the apply end of the stream takes as its own (the
+// consumer can not read the source).
+type S3StreamManifest struct {
+	Wire      int     `json:"wire"`
+	Cluster   string  `json:"cluster,omitempty"`
+	Indexes   []Index `json:"indexes"`
+	UpdatedAt string  `json:"updatedAt"`
 }
 
 // Index is one denormalization: the denormalizing query, run on the source, and the
