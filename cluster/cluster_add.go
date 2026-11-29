@@ -27,8 +27,8 @@ import (
 func (cluster *Cluster) AddSeededServer(srv string) error {
 	fmt.Printf("ADD SEEDED SERVER\n")
 
-	if strings.Contains(cluster.Conf.Hosts, srv) {
-		return errors.New("Server already exists")
+	if existing := cluster.declaredDBServer(srv); existing != "" {
+		return fmt.Errorf("server %s is already declared in the cluster as %s", srv, existing)
 	}
 	if host, port, ok := strings.Cut(srv, ":"); ok {
 		if err := cluster.RunAddMonitorScript(cluster.monitorHookDatabase(host, port, nil)); err != nil {
@@ -60,6 +60,23 @@ func (cluster *Cluster) AddSeededServer(srv string) error {
 	wg.Wait()
 	cluster.StateMachine.RemoveFailoverState()
 	return nil
+}
+
+// declaredDBServer returns the entry of db-servers-hosts that names the same database as srv
+// ("" when none): host and port compared exactly, a missing port being the default one, so
+// "db1" and "db1:3306" are the same server and "db1" is not "db11". Adding a server twice
+// under two spellings made it a replica of itself at the next bootstrap.
+func (cluster *Cluster) declaredDBServer(srv string) string {
+	host, port := misc.SplitHostPort(strings.TrimSpace(srv))
+	for _, h := range strings.Split(cluster.Conf.Hosts, ",") {
+		if h = strings.TrimSpace(h); h == "" {
+			continue
+		}
+		if eh, ep := misc.SplitHostPort(h); strings.EqualFold(eh, host) && ep == port {
+			return h
+		}
+	}
+	return ""
 }
 
 func (cluster *Cluster) AddDBTagConfig(tag string) {
