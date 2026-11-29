@@ -227,15 +227,8 @@ func (cluster *Cluster) PrepareBench() error {
 		return err
 	}
 	if cluster.benchmarkType == "sysbench" {
-		// sysbench writes into replication_manager_schema (--mysql-db) and does not create
-		// it: on a MySQL cluster nothing else had, and every prepare failed with error 1049
-		// (#2228)
-		if master := cluster.GetMaster(); master != nil && master.Conn != nil {
-			logs, err := dbhelper.CreateReplicationManagerSchema(master.Conn, master.DBVersion)
-			cluster.LogSQL(logs, err, master.URL, "Benchmark", config.LvlErr, "Could not create the benchmark schema on %s: %s", master.URL, err)
-			if err != nil {
-				return fmt.Errorf("benchmark schema on %s: %w", master.URL, err)
-			}
+		if err := cluster.ensureBenchSchema(); err != nil {
+			return err
 		}
 		test := "--test=oltp"
 		threads := "--threads=" + strconv.Itoa(cluster.Conf.SysbenchThreads)
@@ -299,12 +292,30 @@ func (cluster *Cluster) ResetBench() error {
 	return cluster.PrepareBench()
 }
 
+// ensureBenchSchema creates replication_manager_schema on the master: sysbench writes into it
+// (--mysql-db) and does not create it. On a MySQL cluster nothing else had, and every prepare
+// failed with error 1049 (#2228); on a new cluster the cleanup that runs before the prepare
+// failed the same way, so no benchmark ever started there (#2473).
+func (cluster *Cluster) ensureBenchSchema() error {
+	if master := cluster.GetMaster(); master != nil && master.Conn != nil {
+		logs, err := dbhelper.CreateReplicationManagerSchema(master.Conn, master.DBVersion)
+		cluster.LogSQL(logs, err, master.URL, "Benchmark", config.LvlErr, "Could not create the benchmark schema on %s: %s", master.URL, err)
+		if err != nil {
+			return fmt.Errorf("benchmark schema on %s: %w", master.URL, err)
+		}
+	}
+	return nil
+}
+
 func (cluster *Cluster) CleanupBench() error {
 	prx, err := cluster.getFirstProxy()
 	if err != nil {
 		return err
 	}
 	if cluster.benchmarkType == "sysbench" {
+		if err := cluster.ensureBenchSchema(); err != nil {
+			return err
+		}
 		if err := cluster.ensureSysbenchVersionAvailable(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Sysbench version check failed: %s", err)
 			return err

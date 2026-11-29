@@ -132,8 +132,42 @@ consumer's.
   round trip in one put and in parts, a partial or aborted checkpoint never listed, ack deletes and a
   restarted transport numbers past it, the bound waits then resumes after an ack (and a listing
   error keeps it paused), paged listings, `Clear` keeps the marker.
-- Not wired yet: the link settings that choose this transport, and the capture-only and apply-only
-  runs of the plugin (#2473, open questions).
+- `stream.json` (`wire.S3StreamManifest`): written by the capture at its start, the table-mode
+  indexes it publishes; the apply end takes them as its own.
+
+### The S3 stream between instances (#2473)
+
+- **Roles** (`wire.Config.Role`, `role.go`): empty, the plugin captures and applies as before;
+  `capture` publishes into the S3 transport and runs no apply; `apply` waits for `stream.json`,
+  applies, and never connects to the source. A role needs the S3 transport; through S3 the table
+  mode only (`checkRoleTransport`: the denormalize mode's unpack queries the source at the apply;
+  the rules' copy needs a seed restore on the capture side). Through S3 a table keeps its schema and
+  name: the destination is another instance's server (`copyDests`).
+- **Layout**: `publishers/<replication plugin>/<source instance uri>/<source cluster>/`
+  (`ReplicationStreamRoot`, `ReplicationStreamPath`; the URI is `Config.Cloud18InstanceURI`,
+  domain.subdomain.zone), under the Cloud18 account's folder (the token's sub) on a Cloud18 SSO
+  storage, whose policy opens that folder only.
+- **Settings** (`cluster/cluster_replplugin_s3.go`): the source's `replication-plugin-publish-*`
+  write `publish.toml` (capture role, the master as source, one table-mode index per table of
+  `replication-plugin-publish-tables`, `schema.*` read from the master's table dictionary, schema
+  names case-sensitive); the destination's `replication-plugin-feed-s3-*` write `feed.toml` (apply
+  role, the master as target, merge interval and threads of the cluster). An empty provider is the
+  off switch; `...-enabled` starts and stops. A first start writes a State whose restore is done
+  (the init is the plugin's own, by SELECT on a consistent snapshot). A refusal is ERR00132 with the
+  reason (no instance URI, no account, a denormalize index on the cluster, both feed sources set).
+- **Identity** (`server/server_repl_stream.go`): on a Cloud18 SSO storage the link runs as the
+  Cloud18 account of the user who starts it (sets its provider or switches it on), on both sides:
+  recorded in `replication-plugin-publish-cloud18-user` / `replication-plugin-feed-cloud18-user`,
+  only cleared through the API, never set; another account than the recorded one, or a local user,
+  is refused. The account the instance is registered with signs in with the instance's own login
+  (`Cloud18IdentityToken`); another one with `...-cloud18-password` (credential store, F9) through
+  `Config.Cloud18AccountToken` (password grant, the token cached in memory, nothing written). A
+  provider with its own keys has no account; its bucket is made when missing.
+- **Keys**: replication-manager trades the token at the storage's STS (`cluster_s3_sso.go`,
+  `newCloud18SSOCredentialsFor`), gives the keys to the plugin in its environment
+  (`wire.EnvS3*`) and writes fresh ones every 20 minutes to its stdin
+  (`wire.InputS3Credentials`, `renewReplStreamKeys`): the plugin is never restarted for them, they
+  never reach a file or a log. Keys of another folder than the stream's are refused.
 
 The transport carries **one ordered sequence of elements**, all with the same sequence numbers:
 
