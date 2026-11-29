@@ -7,6 +7,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -124,5 +125,36 @@ func TestChildS3Provider(t *testing.T) {
 	}
 	if got, err := childS3Provider(parent, "", childModeChild, "duckdb", wire.PluginManifest{Tags: []string{"duckdb"}}); err != nil || got != "" {
 		t.Fatalf("another destination needs none, got %q, %v", got, err)
+	}
+}
+
+// An exhausted plan pot refuses the create-child plan and the creation with one message, and the
+// creation creates nothing; a pot with room lets the plan through.
+func TestChildCapacityCheckPlanAndCreation(t *testing.T) {
+	m := cluster.NewResourceManager()
+	m.SetQuotaPct(10)
+	m.SetInfraCapacity(&cluster.AgentCapacity{Cores: 640, MemMB: 5760 * 1024, DiskGB: 40500, Iops: 10000})
+	repman := &ReplicationManager{resourceManager: m, Conf: &config.Config{ProvProxyApu: 1}, Clusters: map[string]*cluster.Cluster{}}
+	plan := ChildPlan{Kind: "Child", Name: "prod-child", DBCount: 1, DBUPerNode: 1}
+	if err := repman.childCapacityCheck(plan); err != nil {
+		t.Fatalf("1000 iops sellable, 1 DBU fits: %v", err)
+	}
+	dbu := m.Ratios(cluster.ProfileDatabase)
+	r := m.ComputeUsedDBU(time.Now(), time.Now(), int64(dbu.MemMBPerUnit)*1024*1024, dbu.CoresPerUnit, 1000, int64(dbu.DiskGBPerUnit)*1024*1024*1024)
+	m.SetPlan(cluster.ResourceKey{Cluster: "prod", Server: "db1"}, &r) // the io pot is now exhausted
+	planErr := repman.childCapacityCheck(plan)
+	if planErr == nil || !strings.Contains(planErr.Error(), "no room in the plan pot for 1 more DBU") || !strings.Contains(planErr.Error(), "io:") {
+		t.Fatalf("exhausted pot: the plan must be refused on io, got %v", planErr)
+	}
+	parent := &cluster.Cluster{Name: "prod", Conf: &config.Config{}}
+	cl, err := repman.CreateChildCluster(parent, plan, childModeChild, "admin", false, false, "")
+	if err == nil || cl != nil {
+		t.Fatalf("exhausted pot: the creation must be refused before anything is created, got %v, %v", cl, err)
+	}
+	if err.Error() != planErr.Error() {
+		t.Fatalf("plan and creation must refuse with the same message: %q vs %q", planErr, err)
+	}
+	if len(repman.Clusters) != 0 {
+		t.Fatalf("a refused creation created %v", repman.Clusters)
 	}
 }

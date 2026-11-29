@@ -239,7 +239,39 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		return plan, fmt.Errorf("parent %s replicates through replication-source-name %q, the name the %s cluster's own channel would take: change the parent's", parent.Name, plan.SourceName, strings.ToLower(mode.kind))
 	}
 	plan.BackupLogicalType = parent.Conf.BackupLogicalType
+	// last: the plan says yes only when the creation would (childCapacityCheck, both)
+	if err := repman.childCapacityCheck(plan); err != nil {
+		return plan, err
+	}
 	return plan, nil
+}
+
+// childCapacityCheck is the plan gate of a create-staging or create-child, run by the plan
+// (confirm false) and by the creation, before anything is created: the new cluster's
+// reservation, DBU per node × databases and the proxy's APU, must fit the plan pot like any
+// plan sold (ResourceManager.CanPlanIncrease, the gate of ChangePlanUnits and of an app add).
+// An unknown capacity never gates.
+func (repman *ReplicationManager) childCapacityCheck(plan ChildPlan) error {
+	if repman.resourceManager == nil {
+		return nil
+	}
+	dbu := plan.DBUPerNode
+	if dbu < 1 {
+		dbu = 1 // the floor of a node's plan (planUnitSpec)
+	}
+	if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileDatabase, float64(dbu*plan.DBCount)); !ok {
+		return fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why)
+	}
+	if plan.Proxy != "" && repman.Conf != nil {
+		apu := repman.Conf.ProvProxyApu
+		if apu < 1 {
+			apu = 1
+		}
+		if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileCompute, float64(apu)); !ok {
+			return fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why)
+		}
+	}
+	return nil
 }
 
 // childS3Provider checks a create-child's s3Provider: a provider of the parent that can back
@@ -302,6 +334,10 @@ func childXtrabackupImage(parent *config.Config, image string) string {
 // runs, WARN0239 where it stopped); a cluster left half-built is kept, never dropped
 // behind the creator's back.
 func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, plan ChildPlan, mode childMode, username string, sso bool, selfService bool, remoteAddr string) (*cluster.Cluster, error) {
+	// the capacity again: the pot may have moved since the plan; a refusal creates nothing
+	if err := repman.childCapacityCheck(plan); err != nil {
+		return nil, err
+	}
 	cl, err := repman.createCluster(plan.Name, cluster.ClusterForm{ClusterName: plan.Name, Orchestrator: plan.Orchestrator}, username, sso, selfService, remoteAddr)
 	if err != nil {
 		return nil, err
