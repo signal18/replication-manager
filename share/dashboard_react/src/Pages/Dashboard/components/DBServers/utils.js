@@ -101,6 +101,16 @@ export const getVersion = (rowData) => {
 
 // host:port of a server, with the port repman monitors it on when that is another
 // one: db-servers-monitor-extra-port, MariaDB extra_port (#2150)
+// The servers table names a server by its host alone: the port says nothing more, except
+// when two servers of the cluster share a host. The card keeps host:port.
+export const getServerTableName = (rowData, servers) => {
+  const shared = (servers || []).filter((s) => s?.host === rowData?.host).length > 1
+  if (shared || !rowData?.port) return getServerDisplayName(rowData)
+  return rowData?.monitorPort && rowData.monitorPort !== rowData.port
+    ? `${rowData.host} (monitored on :${rowData.monitorPort})`
+    : rowData?.host
+}
+
 export const getServerDisplayName = (rowData) =>
   rowData?.monitorPort && rowData.monitorPort !== rowData.port
     ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`

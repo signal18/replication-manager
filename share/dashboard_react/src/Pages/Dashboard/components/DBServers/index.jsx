@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, getDelay, getFailCount, getServerDisplayName, getServerGtid, getUsingGtid } from './utils'
+import { channelsOf, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -93,7 +93,7 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor(
         (row) => (
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
-            <ServerName name={getServerDisplayName(row)} />
+            <ServerName name={getServerTableName(row, clusterServers)} />
           </Link>
         ),
         {
@@ -267,6 +267,7 @@ function DBServers({ selectedCluster, user }) {
       user,
       openCompareModal,
       showGridView,
+      clusterServers,
     ]
   )
 
