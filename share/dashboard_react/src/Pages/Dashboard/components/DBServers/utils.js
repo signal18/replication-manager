@@ -4,6 +4,9 @@ import { gtidstring } from '../../../../utility/common'
 // (kind 'cdc'); the channel columns read the channels, the feed block the feeds
 export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
 export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
+// linksOf: every replication of a server, its native channels then its plugin feeds, one block
+// each in the grid (a replication is a replication)
+export const linksOf = (rowData) => [...channelsOf(rowData), ...feedsOf(rowData)]
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
     return channelsOf(rowData).length > 0 && channelsOf(rowData)[0].usingGtid.String

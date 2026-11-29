@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { linksOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
@@ -175,8 +175,8 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor(
         (row) => (
           <CheckOrCrossIcon
-            isValid={channelsOf(row).length > 0 && channelsOf(row)[0].slaveIoRunning.String == 'Yes'}
-            isInvalid={channelsOf(row).length > 0}
+            isValid={linksOf(row).length > 0 && linksOf(row)[0].slaveIoRunning.String == 'Yes'}
+            isInvalid={linksOf(row).length > 0}
           />
         ),
         {
@@ -189,8 +189,8 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor(
         (row) => (
           <CheckOrCrossIcon
-            isValid={channelsOf(row).length > 0 && channelsOf(row)[0].slaveSqlRunning.String == 'Yes'}
-            isInvalid={channelsOf(row).length > 0}
+            isValid={linksOf(row).length > 0 && linksOf(row)[0].slaveSqlRunning.String == 'Yes'}
+            isInvalid={linksOf(row).length > 0}
           />
         ),
         {
@@ -344,9 +344,9 @@ function externalCell(id, e, ctx) {
     case 'delay':
       return e.lagSeconds
     case 'ioThr':
-      return <CheckOrCrossIcon isValid={e.copyRunning} />
+      return <CheckOrCrossIcon isValid={e.copyRunning} isInvalid={true} />
     case 'sqlThr':
-      return <CheckOrCrossIcon isValid={e.applyRunning} />
+      return <CheckOrCrossIcon isValid={e.applyRunning} isInvalid={true} />
     default:
       return '-'
   }

@@ -9,7 +9,7 @@ import CustomIcon from '../../../../../components/Icons/CustomIcon'
 import TableType2 from '../../../../../components/TableType2'
 import {
   channelsOf,
-  feedsOf,
+  linksOf,
   externalReplicaName,
   repmanBadgeSrc,
   getCurrentGtid,
@@ -197,8 +197,11 @@ function DBServerGrid({
                       <TagPill key={index} colorScheme={tag.startsWith('NO_') ? 'red' : 'green'} text={tag} />
                     ))}
                 </Flex>
-                {channelsOf(rowData).length > 0 ? (
-                  channelsOf(rowData).map((replication, index) => {
+                {linksOf(rowData).length > 0 ? (
+                  linksOf(rowData).map((replication, index) => {
+                    // a replication is a replication (#2473): a CDC feed is this same block, its
+                    // capture and apply as the IO and SQL threads, its own position and delay
+                    const feed = replication.kind === 'cdc'
                     const replicationTableData = [
                       {
                         key: 'IO Thread',
@@ -221,8 +224,8 @@ function DBServerGrid({
                       {
                         key: 'Semi Sync',
                         value:
-                          (rowData.state === 'Slave' && rowData.semiSyncSlaveStatus) ||
-                          (rowData.state === 'Master' && rowData.semiSyncMasterStatus) ? (
+                          !feed && ((rowData.state === 'Slave' && rowData.semiSyncSlaveStatus) ||
+                          (rowData.state === 'Master' && rowData.semiSyncMasterStatus)) ? (
                             <CustomIcon icon={HiCheck} color='green' />
                           ) : null
                       }
@@ -241,7 +244,7 @@ function DBServerGrid({
                         key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
                         value: (
                           <CopyToClipboard
-                            text={getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)}
+                            text={feed ? replication?.gtidIoPos?.String || '' : getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)}
                             // copyIconPosition='end'
                             textType='GTID'
                           />
@@ -251,7 +254,7 @@ function DBServerGrid({
                         key: getSlaveGtidHeader(hasMariadbGtid, hasMysqlGtid),
                         value: (
                           <CopyToClipboard
-                            text={getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)}
+                            text={feed ? replication?.gtidSlavePos?.String || '' : getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)}
                             // copyIconPosition='end'
                             textType='GTID'
                           />
@@ -259,7 +262,7 @@ function DBServerGrid({
                       },
                       {
                         key: 'Delay',
-                        value: getDelay(rowData)
+                        value: feed ? (replication?.secondsBehindMaster?.Valid ? replication.secondsBehindMaster.Int64 : '') : getDelay(rowData)
                       },
                       {
                         key: 'Master last event',
@@ -294,9 +297,15 @@ function DBServerGrid({
                         isOpen={isReplicationStatusOpen}
                         onToggle={onReplicationStatusToggle}
                         heading={
-                          replication.connectionName.String
-                            ? `Replication Status (${replication.connectionName.String})`
-                            : 'Unnamed Replication Status'
+                          <HStack spacing={1}>
+                            <span>
+                              {replication.connectionName.String
+                                ? `Replication Status (${replication.connectionName.String})`
+                                : 'Unnamed Replication Status'}
+                            </span>
+                            {/* the one marker of a plugin link: the replication-manager badge */}
+                            {feed && <Image height='14px' width='14px' objectFit='contain' src={repmanBadgeSrc(theme)} alt={replication.pluginLabel || replication.plugin || 'replication plugin'} title={replication.pluginLabel || replication.plugin} />}
+                          </HStack>
                         }
                         body={
                           <Flex key={index} direction='column' mt={1}>
@@ -363,43 +372,6 @@ function DBServerGrid({
                     }
                   />
                 )}
-                {feedsOf(rowData).length > 0 &&
-                  feedsOf(rowData).map((feed, index) => {
-                    const running = (v) =>
-                      v == 'Yes' ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' />
-                    return (
-                      <AccordionComponent
-                        key={`feed-${index}`}
-                        headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
-                        panelClassName={styles.accordionPanel}
-                        isOpen={isReplicationStatusOpen}
-                        onToggle={onReplicationStatusToggle}
-                        heading={`Replication Status (${feed.connectionName?.String}, ${feed.kind || 'cdc'})`}
-                        body={
-                          <Flex direction='column' mt={1}>
-                            <TableType2
-                              dataArray={[
-                                { key: 'Kind', value: <TagPill colorScheme='blue' text={(feed.kind || 'cdc').toUpperCase()} /> },
-                                { key: 'Source', value: `${feed.masterHost?.String} ${feed.masterPort?.String}` },
-                                { key: 'Capture', value: running(feed.slaveIoRunning?.String) },
-                                { key: 'Apply', value: running(feed.slaveSqlRunning?.String) },
-                                { key: 'Delay', value: feed.secondsBehindMaster?.Valid ? feed.secondsBehindMaster.Int64 : '' },
-                                { key: 'GTID captured', value: <CopyToClipboard text={feed.gtidIoPos?.String || ''} textType='GTID' /> },
-                                { key: 'GTID applied', value: <CopyToClipboard text={feed.gtidSlavePos?.String || ''} textType='GTID' /> },
-                                { key: 'State', value: feed.slaveSQLRunningState?.String },
-                                { key: 'Capture error', value: feed.lastIoError?.String },
-                                { key: 'Apply error', value: feed.lastSqlError?.String }
-                              ]}
-                              templateColumns='30% auto'
-                              className={parentStyles.table}
-                              labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}
-                              valueClassName={parentStyles.rowValue}
-                            />
-                          </Flex>
-                        }
-                      />
-                    )
-                  })}
                 <AccordionComponent
                   heading={'Server Information'}
                   headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
@@ -484,26 +456,46 @@ function DBServerGrid({
               <Spacer />
               <ExternalReplicaMenu e={e} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
             </Flex>
-            <Flex direction='column' width='100%' mb={2}>
+            <Flex direction='column' width='100%' mb={2} gap='0' className={`${styles.body} ${styles[gridColor]}`}>
+              <Flex gap='1' wrap='wrap' p='2'>
+                <ServerStatus state={e.state} isBlinking={true} />
+              </Flex>
               <AccordionComponent
                 headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
                 panelClassName={styles.accordionPanel}
                 isOpen={isReplicationStatusOpen}
                 onToggle={onReplicationStatusToggle}
-                heading={`Replication Status${e.name ? ` (${e.name})` : ''}`}
+                heading={e.name ? `Replication Status (${e.name})` : 'Unnamed Replication Status'}
                 body={
-                  <TableType2
-                    dataArray={[
-                      { key: 'State', value: <ServerStatus state={e.state} /> },
-                      { key: 'Delay', value: e.lagSeconds },
-                      { key: 'GTID', value: <CopyToClipboard text={e.gtid || ''} textType='GTID' /> },
-                      { key: 'Last error', value: e.lastError }
-                    ]}
-                    templateColumns='30% auto'
-                    className={parentStyles.table}
-                    labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}
-                    valueClassName={parentStyles.rowValue}
-                  />
+                  <Flex direction='column' mt={1}>
+                    <TableType3
+                      dataArray={[
+                        { key: 'IO Thread', value: e.copyRunning ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' /> },
+                        { key: 'SQL Thread', value: e.applyRunning ? <CustomIcon icon={HiCheck} color='green' /> : <CustomIcon icon={HiX} color='red' /> },
+                        { key: 'Semi Sync', value: null }
+                      ]}
+                      isBlocking={gridColor.length > 0}
+                      color={gridColor}
+                    />
+                    <TableType2
+                      dataArray={[
+                        { key: 'Master', value: '' },
+                        { key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid), value: '' },
+                        { key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid), value: '' },
+                        { key: getSlaveGtidHeader(hasMariadbGtid, hasMysqlGtid), value: <CopyToClipboard text={e.gtid || ''} textType='GTID' /> },
+                        { key: 'Delay', value: e.lagSeconds },
+                        { key: 'Master last event', value: '' },
+                        { key: 'Slave last event', value: '' },
+                        { key: 'Master-Slave diff', value: '' },
+                        { key: 'SQL error', value: e.lastError },
+                        { key: 'IO error', value: '' }
+                      ]}
+                      templateColumns='30% auto'
+                      className={parentStyles.table}
+                      labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}
+                      valueClassName={parentStyles.rowValue}
+                    />
+                  </Flex>
                 }
               />
             </Flex>
