@@ -291,7 +291,7 @@ func (cluster *Cluster) cdcFeedReplication(server *ServerMonitor, path string, c
 	name := cdcLinkPrefix + strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	f := &cdcFeed{cluster: cluster, path: path, cfg: cfg}
 	r := &cdcReplication{feed: f}
-	r.replicationBase = newReplicationBase(cluster.cdcManifestOf(cfg.Plugin), server, name, cdcRow(name, f), cfg.Source.Host, fmt.Sprint(cfg.Source.Port))
+	r.replicationBase = newReplicationBase(cluster.cdcManifestOf(cfg.Plugin), server, name, cdcRow(name, f), cdcSourceOf(cfg), cdcSourcePortOf(cfg))
 	return r
 }
 
@@ -509,9 +509,9 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	ss := dbhelper.SlaveStatus{
 		Kind:           string(ReplicationKindCDC),
 		ConnectionName: cdcNull(name),
-		MasterHost:     cdcNull(f.cfg.Source.Host),
+		MasterHost:     cdcNull(cdcSourceOf(f.cfg)),
 		MasterUser:     cdcNull(f.cfg.Source.User),
-		MasterPort:     cdcNull(fmt.Sprint(f.cfg.Source.Port)),
+		MasterPort:     cdcNull(cdcSourcePortOf(f.cfg)),
 	}
 	st, stop, running := f.cluster.replPluginRuntime(f.path)
 	switch {
@@ -692,4 +692,34 @@ func readReplPluginApplied(path string) (wire.Applied, error) {
 		return a, err
 	}
 	return a, json.Unmarshal(b, &a)
+}
+
+// cdcSourceOf is a feed's source as the replications list shows it: the stream's origin
+// (<source instance uri>/<source cluster>) for the apply end of an S3 stream, which reads no
+// server, else the source server's host.
+func cdcSourceOf(cfg wire.Config) string {
+	if cfg.Role == wire.RoleApply && cfg.Transport == wire.TransportS3 {
+		if o := streamOrigin(cfg.S3.Prefix); o != "" {
+			return o
+		}
+	}
+	return cfg.Source.Host
+}
+
+func cdcSourcePortOf(cfg wire.Config) string {
+	if cfg.Role == wire.RoleApply && cfg.Transport == wire.TransportS3 {
+		return ""
+	}
+	return fmt.Sprint(cfg.Source.Port)
+}
+
+// streamOrigin is <uri>/<cluster> of a stream prefix ([<sub>/]publishers/<plugin>/<uri>/<cluster>).
+func streamOrigin(prefix string) string {
+	parts := strings.Split(strings.Trim(prefix, "/"), "/")
+	for i, p := range parts {
+		if p == ReplicationStreamRoot && i+3 < len(parts) {
+			return parts[i+2] + "/" + parts[i+3]
+		}
+	}
+	return ""
 }

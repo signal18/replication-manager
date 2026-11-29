@@ -225,6 +225,7 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 	}
 	cluster.replPluginsMu.Unlock()
 	cluster.checkReplPluginStates(runners, errs)
+	cluster.ReplicationStreamsStatus = cluster.ReplicationStreams()
 }
 
 // replPluginRunsHere: a replication plugin binary runs only on the active replication-manager,

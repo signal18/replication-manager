@@ -26,6 +26,7 @@ func (s *MCPServer) registerReadOnlyTools() {
 	s.registerBackupReadTools()
 	s.registerProxyReadTools()
 	s.registerAnalyticChildReadTools()
+	s.registerReplicationStreamReadTools()
 }
 
 // registerWriteTools registers all write/action MCP tools (Phase 2).

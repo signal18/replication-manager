@@ -89,3 +89,24 @@ type lockedWriter struct {
 }
 
 func (w *lockedWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.b.Write(p) }
+
+// The apply end of a stream shows the stream's origin as its source, as a channel shows its master.
+func TestStreamOriginAsSource(t *testing.T) {
+	for p, want := range map[string]string{
+		"2/publishers/repl-mariadb-mariadb-cdc/a.b.c/dev3-tpcc": "a.b.c/dev3-tpcc",
+		"publishers/repl-mariadb-mariadb-cdc/a.b.c/c1":          "a.b.c/c1",
+		"other/prefix":                                          "",
+	} {
+		if got := streamOrigin(p); got != want {
+			t.Errorf("%s: %q", p, got)
+		}
+	}
+	feed := wire.Config{Role: wire.RoleApply, Transport: wire.TransportS3, S3: wire.S3Stream{Prefix: "2/publishers/p/u.v.w/src"}}
+	if cdcSourceOf(feed) != "u.v.w/src" || cdcSourcePortOf(feed) != "" {
+		t.Fatalf("feed source %q", cdcSourceOf(feed))
+	}
+	local := wire.Config{Source: wire.Endpoint{Host: "db1", Port: 3306}}
+	if cdcSourceOf(local) != "db1" || cdcSourcePortOf(local) != "3306" {
+		t.Fatal("a local feed's source changed")
+	}
+}

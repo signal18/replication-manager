@@ -334,6 +334,15 @@ type Status struct {
 	// that change it (a publication, a slot created or dropped), oldest first, at most
 	// MaxSourceStatements: replication-manager logs each one (F11)
 	SourceStatements []string `json:"sourceStatements,omitempty"`
+	// the stream (CDC_CORE.md "The S3 stream", #2473): the checkpoint bytes written into the
+	// transport (capture) or read from it (apply) since the plugin started, the last checkpoint
+	// published, the checkpoints published and not applied yet (apply end), the initial copy's
+	// start and end (RFC 3339, from the State: kept across restarts)
+	StreamBytes    int64  `json:"streamBytes,omitempty"`
+	PublishedSeq   int64  `json:"publishedSeq,omitempty"`
+	LagCheckpoints int64  `json:"lagCheckpoints,omitempty"`
+	InitStartedAt  string `json:"initStartedAt,omitempty"`
+	InitDoneAt     string `json:"initDoneAt,omitempty"`
 	// SourceStatementsTotal counts every such statement the process ran: replication-manager
 	// logs each one once, a repeated statement included
 	SourceStatementsTotal int64 `json:"sourceStatementsTotal,omitempty"`
@@ -410,7 +419,10 @@ type State struct {
 	// (the State, applied file and checkpoints removed); Owned, what the source created on
 	// the source server for this feed and may remove (e.g. "slot:<name>",
 	// "publication:<name>"), never anything else
-	NeedsInit bool     `json:"needsInit,omitempty"`
+	// InitStartedAt, InitDoneAt: the initial copy of the stream's tables (RFC 3339)
+	InitStartedAt string `json:"initStartedAt,omitempty"`
+	InitDoneAt    string `json:"initDoneAt,omitempty"`
+	NeedsInit     bool   `json:"needsInit,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
 	Owned     []string `json:"owned,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
@@ -588,9 +600,12 @@ const ManifestName = "manifest.json"
 // table to delete (by key) then to load. GTID is the source position the target is at once
 // the checkpoint is applied, "" while the restore runs (consistent only at its end).
 type Manifest struct {
-	Wire   int          `json:"wire"`
-	Seq    int64        `json:"seq"`
-	GTID   string       `json:"gtid"`
+	Wire int    `json:"wire"`
+	Seq  int64  `json:"seq"`
+	GTID string `json:"gtid"`
+	// SourceTime: unix time of the last source transaction it carries (the delta), or of its
+	// read (an init part); what the apply end's lag is measured from
+	SourceTime int64        `json:"sourceTime,omitempty"`
 	Tables []TableFiles `json:"tables"`
 	// Packs: a micro_checkpoint_pack (denormalize mode): per source table, the primary keys to
 	// replace and to delete; its unpack gives the micro checkpoint of each index

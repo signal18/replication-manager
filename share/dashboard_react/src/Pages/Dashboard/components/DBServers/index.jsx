@@ -278,6 +278,7 @@ function DBServers({ selectedCluster, user }) {
           hasMariadbGtid={hasMariadbGtid}
           hasMysqlGtid={hasMysqlGtid}
           showTerminal={selectedCluster?.config?.terminalSessionEnabled}
+          streams={selectedCluster?.replicationStreams || []}
         />
       )}
 

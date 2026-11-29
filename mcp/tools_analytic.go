@@ -34,6 +34,23 @@ func (s *MCPServer) registerAnalyticChildReadTools() {
 	)
 }
 
+// registerReplicationStreamReadTools: the S3 CDC stream ends of a cluster (#2473), read only.
+func (s *MCPServer) registerReplicationStreamReadTools() {
+	s.addTool(
+		mcp.NewTool("get-cluster-replication-plugin-status",
+			mcp.WithDescription("Status of the S3 CDC stream ends of a cluster: its publish (the source side, the master's binlog captured into a bucket) and its S3 feed (the destination side, the stream applied to its master), each when its provider is set. For each: the Cloud18 account it runs as, bucket and prefix, checkpoints published and applied, bytes moved since the plugin started, the initial copy's start and end, the GTID read on the source or applied on the destination, lag in seconds and in checkpoints, the last error. Read only. Needs cluster-settings."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			return mcp.NewToolResultText(toJSON(cl.ReplicationStreams())), nil
+		},
+	)
+}
+
 // registerAnalyticChildTools: the changes of the indexes, with the write tools.
 func (s *MCPServer) registerAnalyticChildTools() {
 	s.addTool(

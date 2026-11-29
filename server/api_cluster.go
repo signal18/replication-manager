@@ -247,6 +247,11 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	))
 
 	// the indexes of an analytic child's denormalize mode (CDC_CORE.md "Denormalize")
+	// the S3 CDC stream ends of the cluster, read only (#2473)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-stream", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginStream)),
+	))
 	router.Handle("/api/clusters/{clusterName}/replication-plugin-index-list", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginIndexList)),

@@ -107,3 +107,20 @@ func (repman *ReplicationManager) handlerMuxReplicationPluginIndexRemove(w http.
 		w.Write([]byte("Index removed"))
 	})
 }
+
+// handlerMuxReplicationPluginStream is the read-only status of the cluster's S3 CDC stream ends.
+// @Summary Status of the S3 CDC stream ends of a cluster
+// @Description The publish (source side) and the S3 feed (destination side) of the cluster, each when its provider is set: the Cloud18 account it runs as, the bucket and prefix, checkpoints published and applied, bytes moved since the plugin started, the initial copy's start and end, the GTID read on the source or applied on the destination, the lag in seconds and in checkpoints, the last error. Read only.
+// @Tags ClusterReplicationPlugins
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {array} cluster.ReplicationStreamStatus
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 500 {string} string "No cluster"
+// @Router /api/clusters/{clusterName}/replication-plugin-stream [get]
+func (repman *ReplicationManager) handlerMuxReplicationPluginStream(w http.ResponseWriter, r *http.Request) {
+	repman.withResticCluster(w, r, false, func(mycluster *cluster.Cluster, vars map[string]string) {
+		writeArchiveJSON(w, mycluster.ReplicationStreams())
+	})
+}

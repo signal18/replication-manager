@@ -55,6 +55,8 @@ type applier struct {
 	targetTotal           int64
 	err                   string
 	last                  *merged
+	// lastSourceTime: the source time of the last checkpoint applied (its manifest's)
+	lastSourceTime int64
 }
 
 // fill puts what the apply did into a status line.
@@ -79,6 +81,20 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.PendingMB = a.tr.PendingBytes() >> 20
+	if a.cfg.Role == wire.RoleApply {
+		// the apply end of a stream: what was published and not applied yet, and the lag of
+		// the last applied (0 when nothing waits: an idle source is not late)
+		waiting := a.tr.Pending(a.done.Seq)
+		st.LagCheckpoints = int64(len(waiting))
+		if len(waiting) > 0 {
+			st.PublishedSeq = waiting[len(waiting)-1]
+			if a.lastSourceTime > 0 {
+				st.LagSeconds = time.Now().Unix() - a.lastSourceTime
+			}
+		} else {
+			st.PublishedSeq, st.LagSeconds = a.done.Seq, 0
+		}
+	}
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal
 	if a.last != nil && a.cfg.MergeIntervalMs > 0 {
@@ -263,6 +279,11 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 	m, files, err := readSeq(a.tr, seq)
 	if err != nil {
 		return "", err
+	}
+	if m.SourceTime > 0 {
+		a.mu.Lock()
+		a.lastSourceTime = m.SourceTime
+		a.mu.Unlock()
 	}
 	switch {
 	case m.Schema != nil:

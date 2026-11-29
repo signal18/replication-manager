@@ -456,3 +456,101 @@ func renewReplStreamKeys(stdin io.Writer, lock func() func(), keys replStreamKey
 func (cluster *Cluster) S3ProviderNamed(name string) (config.S3Provider, bool) {
 	return cluster.s3ProviderNamed(strings.TrimSpace(name))
 }
+
+// ReplicationStreamStatus is the read-only status of one end of an S3 CDC stream: what the API
+// (replication-plugin-stream), MCP (get-cluster-replication-plugin-status) and the GUI show.
+// Read from the settings, the plugin's TOML, its last status line and its State: never a
+// database, never the bucket (cheap, callable from any goroutine).
+type ReplicationStreamStatus struct {
+	Side        string `json:"side"` // publish (the source) or feed (the destination)
+	Name        string `json:"name"` // the link: cdc:publish, cdc:feed
+	Enabled     bool   `json:"enabled"`
+	Running     bool   `json:"running"`
+	State       string `json:"state"` // the plugin's last state (starting, running, error...), "" none yet
+	Cloud18User string `json:"cloud18User,omitempty"`
+	Bucket      string `json:"bucket,omitempty"`
+	Prefix      string `json:"prefix,omitempty"`
+	// Source: the source master read (publish) or the stream's origin, <uri>/<cluster> (feed)
+	Source string `json:"source,omitempty"`
+	// Target: the master written (feed)
+	Target         string `json:"target,omitempty"`
+	PublishedSeq   int64  `json:"publishedSeq"`
+	AppliedSeq     int64  `json:"appliedSeq"`
+	StreamBytes    int64  `json:"streamBytes"` // written into the bucket (publish) or read from it (feed), since the plugin started
+	PendingMB      int64  `json:"pendingMb"`
+	InitStartedAt  string `json:"initStartedAt,omitempty"`
+	InitDoneAt     string `json:"initDoneAt,omitempty"`
+	GTIDRead       string `json:"gtidRead,omitempty"`    // publish: the source position captured
+	GTIDApplied    string `json:"gtidApplied,omitempty"` // feed: the position applied
+	LagSeconds     int64  `json:"lagSeconds"`
+	LagCheckpoints int64  `json:"lagCheckpoints"`
+	LastError      string `json:"lastError,omitempty"`
+	StatusTime     string `json:"statusTime,omitempty"`
+}
+
+// ReplicationStreams are the S3 stream ends of the cluster: its publish and its S3 feed, each
+// when its provider is set (none: an empty list).
+func (cluster *Cluster) ReplicationStreams() []ReplicationStreamStatus {
+	var out []ReplicationStreamStatus
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) != "" {
+		out = append(out, cluster.replStreamStatus("publish", cluster.replPublishPath(), cluster.Conf.ReplicationPluginPublishEnabled, cluster.Conf.ReplicationPluginPublishCloud18User))
+	}
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) != "" {
+		out = append(out, cluster.replStreamStatus("feed", cluster.replFeedPath(), cluster.Conf.ReplicationPluginFeedEnabled, cluster.Conf.ReplicationPluginFeedCloud18User))
+	}
+	if out == nil {
+		out = []ReplicationStreamStatus{}
+	}
+	return out
+}
+
+func (cluster *Cluster) replStreamStatus(side, path string, enabled bool, user string) ReplicationStreamStatus {
+	s := ReplicationStreamStatus{Side: side, Name: cdcLinkPrefix + side, Enabled: enabled, Cloud18User: user}
+	var cfg wire.Config
+	if _, err := toml.DecodeFile(path, &cfg); err == nil {
+		s.Bucket, s.Prefix = cfg.S3.Bucket, cfg.S3.Prefix
+		if side == "publish" {
+			s.Source = fmt.Sprintf("%s:%d", cfg.Source.Host, cfg.Source.Port)
+		} else {
+			s.Source, s.Target = streamOrigin(cfg.S3.Prefix), fmt.Sprintf("%s:%d", cfg.Target.Host, cfg.Target.Port)
+		}
+	}
+	if st, err := wire.ReadState(wire.StatePath(path)); err == nil {
+		s.InitStartedAt, s.InitDoneAt = st.InitStartedAt, st.InitDoneAt
+		if side == "publish" {
+			s.PublishedSeq, s.GTIDRead = st.Seq, st.GTID
+		}
+	}
+	if a, err := readReplPluginApplied(path); err == nil && side == "feed" {
+		s.AppliedSeq, s.GTIDApplied = a.Seq, a.GTID
+	}
+	status, stop, running := cluster.replPluginRuntime(path)
+	s.Running = running && stop == nil
+	if status != nil {
+		s.State, s.StatusTime, s.StreamBytes, s.PendingMB, s.LagSeconds = status.State, status.Time, status.StreamBytes, status.PendingMB, status.LagSeconds
+		if status.InitStartedAt != "" {
+			s.InitStartedAt, s.InitDoneAt = status.InitStartedAt, status.InitDoneAt
+		}
+		if status.PublishedSeq > s.PublishedSeq {
+			s.PublishedSeq = status.PublishedSeq
+		}
+		if side == "publish" {
+			if status.GTID != "" {
+				s.GTIDRead = status.GTID
+			}
+		} else {
+			s.LagCheckpoints = status.LagCheckpoints
+			if status.AppliedSeq > s.AppliedSeq {
+				s.AppliedSeq, s.GTIDApplied = status.AppliedSeq, status.AppliedGTID
+			}
+		}
+		s.LastError = status.Error
+		if status.ApplyError != "" {
+			s.LastError = status.ApplyError
+		}
+	}
+	if stop != nil && stop.Reason != "" {
+		s.LastError = stop.Reason
+	}
+	return s
+}

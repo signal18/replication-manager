@@ -11,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gmysql "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/jmoiron/sqlx"
@@ -624,6 +625,8 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 		return err
 	}
 	c.mu.Lock()
+	// the initial copy's start and end, in the State: what the stream's status shows
+	c.state.InitStartedAt, c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339), ""
 	if c.state.GTID == "" {
 		g, err := startGTID(ctx, src, c.cfg, jobs)
 		if err != nil {
@@ -667,6 +670,13 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 		if err != nil {
 			return err
 		}
+	}
+	c.mu.Lock()
+	c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339)
+	err = wire.WriteState(c.statePath, c.state)
+	c.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	c.describe("")
 	return nil

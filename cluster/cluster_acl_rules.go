@@ -238,6 +238,7 @@ var clusterACLRules = []ACLRule{
 	// the vault entries (#2227): an operator adds, edits and removes them; the cluster's
 	// sponsor (db-config-flag) also sees them and turns them on or off
 	{"/replication-plugin-index-list", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-stream", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/put", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/remove/", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-actions/reinit/", nil, []string{config.GrantClusterReplication}},

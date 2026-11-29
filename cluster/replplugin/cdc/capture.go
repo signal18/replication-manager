@@ -385,7 +385,7 @@ func (c *capture) flushLocked() error {
 		return nil
 	}
 	seq := c.state.Seq + 1
-	if err := publish(c.w, wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs}, files); err != nil {
+	if err := publish(c.w, wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files); err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
 	c.state.Seq, c.state.GTID = seq, c.gtid
@@ -429,6 +429,12 @@ func (c *capture) statusLocked(state, errText string) {
 		c.ap.fill(&c.st)
 	} else if c.w != nil {
 		c.st.PendingMB = c.w.PendingBytes() >> 20 // a capture-only end: what waits in its transport
+	}
+	c.st.StreamBytes, c.st.InitStartedAt, c.st.InitDoneAt = streamBytes.Load(), c.state.InitStartedAt, c.state.InitDoneAt
+	if p := publishedSeq.Load(); p > 0 {
+		c.st.PublishedSeq = p
+	} else if c.ap == nil {
+		c.st.PublishedSeq = c.state.Seq
 	}
 	if c.lastTS > 0 {
 		c.st.LagSeconds = time.Now().Unix() - int64(c.lastTS)

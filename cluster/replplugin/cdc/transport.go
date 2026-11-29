@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	gzip "github.com/klauspost/pgzip"
@@ -52,17 +53,51 @@ type CheckpointStream interface {
 	Abort()
 }
 
+// The stream's counters (one plugin process, one stream): plain scalars, bounded by nature.
+var (
+	streamBytes  atomic.Int64 // checkpoint bytes written into the transport, or read from it
+	publishedSeq atomic.Int64 // the last checkpoint published
+)
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n += int64(n)
+	return n, err
+}
+
+type countingReader struct{ r io.Reader }
+
+func (c countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	streamBytes.Add(int64(n))
+	return n, err
+}
+
 // publish writes checkpoint m with its files into tr.
 func publish(tr Transport, m wire.Manifest, files map[string][]byte) error {
+	if m.SourceTime == 0 {
+		m.SourceTime = time.Now().Unix() // an init part: the time it was read
+	}
 	w, err := tr.Create(m.Seq)
 	if err != nil {
 		return err
 	}
-	if err := encodeCheckpoint(w, m, files); err != nil {
+	cw := &countingWriter{w: w}
+	if err := encodeCheckpoint(cw, m, files); err != nil {
 		w.Abort()
 		return err
 	}
-	return w.Close()
+	if err := w.Close(); err != nil {
+		return err
+	}
+	streamBytes.Add(cw.n)
+	publishedSeq.Store(m.Seq)
+	return nil
 }
 
 // readSeq reads checkpoint seq of tr.
@@ -72,7 +107,7 @@ func readSeq(tr Transport, seq int64) (wire.Manifest, map[string][]byte, error) 
 		return wire.Manifest{}, nil, err
 	}
 	defer r.Close()
-	return decodeCheckpoint(r)
+	return decodeCheckpoint(countingReader{r})
 }
 
 // encodeCheckpoint writes the tar.gz of m and its files to w, the manifest last.
