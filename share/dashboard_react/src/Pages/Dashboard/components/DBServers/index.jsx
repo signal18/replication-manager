@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, externalReplicaName, externalShortType, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { channelsOf, externalReplicaName, repmanBadgeSrc, getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import { useTheme } from '../../../../ThemeProvider'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
@@ -352,8 +352,7 @@ function externalCell(id, e, ctx) {
   }
 }
 
-// ExternalServerCell: an external replica's Server cell: "<uri>/<cluster> · <short plugin
-// type>", and its details in an expandable part of its row (plugin, transport and bucket path,
+// ExternalServerCell: an external replica's Server cell: <uri>/<cluster>/<plugin>, and its details in an expandable part of its row (plugin, transport and bucket path,
 // account, destination server, checkpoints, last seen, the link to its instance)
 function ExternalServerCell({ e }) {
   const [open, setOpen] = useState(false)
@@ -361,7 +360,7 @@ function ExternalServerCell({ e }) {
     <Box textAlign='left'>
       <Box as='button' onClick={() => setOpen(!open)} whiteSpace='nowrap' display='flex' alignItems='center' gap='4px'>
         <CustomIcon icon={open ? HiChevronDown : HiChevronRight} fontSize='0.9rem' />
-        <ServerName name={`${externalReplicaName(e)}${e.cluster ? ` · ${externalShortType(e)}` : ''}`} />
+        <ServerName name={externalReplicaName(e)} />
       </Box>
       {open && (
         <Box fontSize='xs' lineHeight='1.4' mt='1' ml='4'>
