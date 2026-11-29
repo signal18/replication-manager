@@ -83,8 +83,9 @@ function DBServers({ selectedCluster, user }) {
       ),
       columnHelper.accessor(
         (row) => (
-          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
+          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
+            {isLinkMarked(row) && <RepmanSignal height={14} />}
           </Link>
         ),
         {
@@ -95,15 +96,6 @@ function DBServers({ selectedCluster, user }) {
           id: 'dbFlavor'
         }
       ),
-      // our signal, for a server the back end marks as an external replica or a plugin link; empty otherwise
-      columnHelper.accessor((row) => (isLinkMarked(row) ? <RepmanSignal height={14} /> : null), {
-        cell: (info) => info.getValue(),
-        header: '',
-        width: 20,
-        maxWidth: 20,
-        minWidth: 20,
-        id: 'linkSignal'
-      }),
       columnHelper.accessor(
         (row) => (
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
