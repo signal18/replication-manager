@@ -104,12 +104,36 @@ the transport gives, in sequence order (`cdc.Transport`, `transport.go`):
 - `Pending(after)`, `Open(seq)`, `Ack(seq)` (applied: the transport may free it), `PendingBytes()`,
   `Clear()`.
 
-The local-disk queue (`<name>.checkpoints`, a temporary file renamed whole) is the only transport.
-**The S3 stream plugs in here** (a later step, not coded): the capturing replication-manager
-publishes each element to a bucket, any other replication-manager reads the stream in order and
-applies it with its own destination plugin and its own position, so a CDC travels across
-replication-manager clusters. The apply's own configuration (which index, where its tables go,
-how its destination is partitioned) is the consumer's.
+The local-disk queue (`<name>.checkpoints`, a temporary file renamed whole) is the default
+transport. **The S3 transport** (`transport_s3.go`, `S3Queue`, issue #2473) is the second: the
+capturing replication-manager publishes each element to a bucket, another replication-manager
+reads the stream in order and applies it with its own destination plugin and its own position, so
+a CDC travels across replication-manager instances that cannot reach each other. The apply's own
+configuration (which index, where its tables go, how its destination is partitioned) is the
+consumer's.
+
+- One stream is one prefix of the bucket; each element the object `<prefix>/<wire.CheckpointName(seq)>`,
+  the name of the local queue. A listing ignores the keys of a deeper prefix (another stream).
+- `Create` buffers in memory up to one part (8 MiB): a smaller checkpoint is one `PutObject` at
+  `Close`, a larger one a multipart upload completed at `Close`. S3 lists an object only once its
+  `PutObject` or `CompleteMultipartUpload` succeeded: a partial checkpoint is never seen by the apply.
+  `Abort` or a failure aborts the multipart upload (no orphan parts). A stream holds one part in
+  memory whatever its size (T18), no local spool.
+- `Create` waits while the checkpoints of the prefix take more than `max_pending_mb`; a bucket that
+  can not be listed counts as no room (the bound is never passed blind): the capture stays paused.
+- `Ack` writes `<prefix>/applied.json` (the last sequence applied), then deletes the checkpoint: the
+  bucket holds only what waits (F4). `LastSeq` (the marker or the highest object waiting) is what a
+  capture numbers past after a restart, the consumer's own `applied.json` being on the other
+  instance; it returns its error rather than a guess (a reused number would be skipped as applied).
+- Every request runs under `s3helper.UploadPartTimeout`; the client is `s3helper.NewUploadClient`,
+  the bucket made by `s3helper.EnsureBucket` when asked. The keys reach the plugin in its
+  environment only (F9, F10).
+- Tests (`transport_s3_test.go`, an in-memory S3 that lists a multipart upload only once completed):
+  round trip in one put and in parts, a partial or aborted checkpoint never listed, ack deletes and a
+  restarted transport numbers past it, the bound waits then resumes after an ack (and a listing
+  error keeps it paused), paged listings, `Clear` keeps the marker.
+- Not wired yet: the link settings that choose this transport, and the capture-only and apply-only
+  runs of the plugin (#2473, open questions).
 
 The transport carries **one ordered sequence of elements**, all with the same sequence numbers:
 
@@ -552,7 +576,8 @@ The ColumnStore destination stays open source, maintained as a community destina
 
 - `cluster/replplugin/cdc/`: the core (capture `capture.go`, checkpoints `checkpoint.go`, apply
   `apply.go`, staging `staging.go`, destination interface `destination.go`, create `create.go`).
-- `cluster/replplugin/cdc/transport.go`: the transport and the local-disk queue.
+- `cluster/replplugin/cdc/transport.go`: the transport and the local-disk queue;
+  `transport_s3.go`: the S3 transport.
 - `cluster/replplugin/cdc/initstream.go`, `copy.go`, `apply_init.go`: the init stream and its
   sources, the table mode, the apply of the `-schema`, init and DDL elements.
 - `cluster/replplugin/cdc/partition.go`, `pool.go`: the partitioning and the pool.
