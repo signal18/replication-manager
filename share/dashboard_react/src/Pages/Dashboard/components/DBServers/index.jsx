@@ -105,7 +105,39 @@ function DBServers({ selectedCluster, user }) {
           id: 'serverName'
         }
       ),
-
+      columnHelper.accessor((row) => getFailCount(row), {
+        cell: (info) => info.getValue(),
+        header: 'Fail Cnt',
+        width: '44px',
+        minWidth: '44px',
+        maxWidth: '44px',
+        id: 'failCount'
+      }),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'In Mnt',
+        id: 'inMaintenance',
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => {
+        if (row.hasConfigDiff) {
+          return (
+            <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
+              <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`} state={{ openTab: 'Variables' }}>
+                <TbAlertCircle color="orange" size={20} style={{ cursor: 'pointer' }} />
+              </Link>
+            </Tooltip>
+          )
+        }
+        return <CheckOrCrossIcon isValid={true} />
+      }, {
+        cell: (info) => info.getValue(),
+        header: 'Cfg Diff',
+        id: 'cfgDiff',
+        maxWidth: '40px',
+        width: '40px'
+      }),
       columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
         cell: (info) => info.getValue(),
         header: 'Status',
@@ -142,14 +174,6 @@ function DBServers({ selectedCluster, user }) {
         maxWidth: '40px',
         id: 'usingGtid'
       }),
-      columnHelper.accessor((row) => getFailCount(row), {
-        cell: (info) => info.getValue(),
-        header: 'Fail Cnt',
-        width: '44px',
-        minWidth: '44px',
-        maxWidth: '44px',
-        id: 'failCount'
-      }),
       columnHelper.accessor(
         (row) => <CheckOrCrossIcon isValid={row.prefered} isInvalid={row.ignored} variant='thumb' />,
         {
@@ -160,13 +184,6 @@ function DBServers({ selectedCluster, user }) {
           id: 'prfIgn'
         }
       ),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
-        header: 'In Mnt',
-        id: 'inMaintenance',
-        maxWidth: '40px',
-        width: '40px'
-      }),
       columnHelper.accessor(
         (row) => (
           <CheckOrCrossIcon
@@ -229,24 +246,6 @@ function DBServers({ selectedCluster, user }) {
         cell: (info) => info.getValue(),
         header: 'Rep Syn',
         id: 'repSyn',
-        maxWidth: '40px',
-        width: '40px'
-      }),
-      columnHelper.accessor((row) => {
-        if (row.hasConfigDiff) {
-          return (
-            <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
-              <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`} state={{ openTab: 'Variables' }}>
-                <TbAlertCircle color="orange" size={20} style={{ cursor: 'pointer' }} />
-              </Link>
-            </Tooltip>
-          )
-        }
-        return <CheckOrCrossIcon isValid={true} />
-      }, {
-        cell: (info) => info.getValue(),
-        header: 'Cfg Diff',
-        id: 'cfgDiff',
         maxWidth: '40px',
         width: '40px'
       })
