@@ -54,7 +54,7 @@ func TestEnginesBundleEngines(t *testing.T) {
 // directory and the library path on the database container, the volume directory; nothing off.
 func TestEnginesBundleOpenSVC(t *testing.T) {
 	off := newEnginesBundleCluster("mariadb:13.0.2")
-	if s := off.openSVCGetEnginesBundleContainerSection(off.enginesBundleEngines()); len(s) != 0 {
+	if s := off.openSVCGetEnginesBundleContainerSection(off.enginesBundleEngines(), "{env.docker_image}"); len(s) != 0 {
 		t.Fatalf("no tag: no init container, got %v", s)
 	}
 	db := map[string]string{"volume_mounts": "a:b", "environment": "X=1"}
@@ -64,7 +64,7 @@ func TestEnginesBundleOpenSVC(t *testing.T) {
 	}
 
 	c := newEnginesBundleCluster("mariadb:13.0.2", "s3", "duckdb")
-	section := c.openSVCGetEnginesBundleContainerSection(c.enginesBundleEngines())
+	section := c.openSVCGetEnginesBundleContainerSection(c.enginesBundleEngines(), "{env.docker_image}")
 	for k, want := range map[string]string{
 		"image": "{env.docker_image}", "detach": "false", "optional": "true", "rm": "true",
 		"run_args": "--user 0:0", "entrypoint": "/bin/sh", "type": "docker",
@@ -271,5 +271,61 @@ func TestEnginesBundleSpec(t *testing.T) {
 	c := newEnginesBundleCluster("mariadb:13.1.2", "tidesdb")
 	if got := strings.Join(c.enginesBundleEngines(), " "); got != "tidesdb" {
 		t.Fatalf("the tidesdb tag: %q", got)
+	}
+}
+
+// The Spider shard proxy: Spider from MariaDB's own package on an official image, no tag needed;
+// the same init container, mount, plugin directory and library path as a database; nothing on
+// another image (the historical signal18/mariadb104-spider ships it) or without a volume.
+func TestEnginesBundleShardProxy(t *testing.T) {
+	c := newEnginesBundleCluster("mariadb:13.0.2")
+	c.Conf.ProvProxType, c.Conf.ProvProxDiskType = "docker", "volume"
+	c.Conf.ProvProxShardingImg = "signal18/mariadb104-spider"
+	if e := c.shardProxyEnginesBundle(); e != nil {
+		t.Fatalf("the historical image ships Spider: %v", e)
+	}
+	c.Conf.ProvProxShardingImg = "mariadb:11.8"
+	if e := c.shardProxyEnginesBundle(); len(e) != 1 || e[0] != "spider" {
+		t.Fatalf("an official image: %v, want spider", e)
+	}
+	c.Conf.ProvProxDiskType = "loopback"
+	if e := c.shardProxyEnginesBundle(); e != nil {
+		t.Fatalf("no volume, no bundle: %v", e)
+	}
+	c.Conf.ProvProxDiskType = "volume"
+	c.Conf.ProvDbDockerEnginesBundle = false
+	if e := c.shardProxyEnginesBundle(); e != nil {
+		t.Fatalf("the switch off: %v", e)
+	}
+	c.Conf.ProvDbDockerEnginesBundle = true
+
+	prx := new(MariadbShardProxy)
+	prx.Type, prx.Host, prx.Port, prx.Name, prx.ClusterGroup = "shardproxy", "10.0.0.5", "3307", "10.0.0.5", c
+	sections := c.OpenSVCGetProxyTemplateSectionMap("", prx)
+	init := sections["container#04"]
+	if init["image"] != "{env.shardproxy_img}" || init["volume_mounts"] != "/etc/localtime:/etc/localtime:ro {name}/engines:/bundle" || !strings.HasSuffix(init["command"], ` | base64 -d | ENGINES='spider' sh"`) {
+		t.Fatalf("the shard proxy's init container: %v", init)
+	}
+	p := sections["container#prx"]
+	if !strings.Contains(p["volume_mounts"], "{name}/engines:"+enginesBundleMount+":ro") || !strings.Contains(p["environment"], "LD_LIBRARY_PATH="+enginesBundleMount+"/lib") ||
+		p["command"] != "--plugin-dir="+enginesBundleMount+"/plugin" {
+		t.Fatalf("the shard proxy container: %v", p)
+	}
+	if !strings.Contains(sections["volume#01"]["directories"], "engines") {
+		t.Fatalf("the volume directory: %v", sections["volume#01"])
+	}
+	c.Conf.ProvProxShardingImg = "signal18/mariadb104-spider"
+	sections = c.OpenSVCGetProxyTemplateSectionMap("", prx)
+	if _, ok := sections["container#04"]; ok || sections["container#prx"]["command"] != "" {
+		t.Fatalf("the historical image: nothing rendered, got %v", sections["container#prx"])
+	}
+}
+
+// Spider through the same script: no extra package, the same release rule.
+func TestEnginesBundleScriptSpider(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("spider")
+	if st := r.read("status"); st != "ok "+r.release+" spider" || r.read("plugin/ha_spider.so") != "engine" {
+		t.Fatalf("status %q", st)
 	}
 }

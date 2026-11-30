@@ -1524,7 +1524,7 @@ func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]strin
 		svcsection["container#03"] = section
 	}
 	engines := server.ClusterGroup.enginesBundleEngines()
-	if section := server.ClusterGroup.openSVCGetEnginesBundleContainerSection(engines); len(section) > 0 {
+	if section := server.ClusterGroup.openSVCGetEnginesBundleContainerSection(engines, "{env.docker_image}"); len(section) > 0 {
 		svcsection["container#04"] = section
 	}
 	svcsection["container#db"] = server.OpenSVCGetDBContainerSection()

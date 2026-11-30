@@ -9,6 +9,7 @@ need are not in the image either. Read on the official `mariadb:13.0.2` image (U
 |---|---|---|---|---|
 | S3 | `mariadb-plugin-s3`, 155 KB | `ha_s3.so`, 144 KB | libcurl.so.4, libz, libstdc++, libgcc_s, libc | libz only: no libcurl (and libcurl pulls libbrotli1, libgssapi-krb5-2, libidn2-0, libldap2, libnghttp2-14, libpsl5t64, librtmp1, libssh2-1t64, libssl3t64, libzstd1) |
 | DuckDB | `mariadb-plugin-duckdb`, 16.5 MB | `ha_duckdb.so`, 60 MB | libatomic.so.1, libstdc++, libm, libgcc_s, libc | no libatomic |
+| Spider | `mariadb-plugin-spider` (13.0.2), 340 KB | `ha_spider.so` | libc, libgcc_s, libstdc++ (no extra) | yes: only the engine is missing |
 | TidesDB | `mariadb-plugin-tidesdb` (13.1.2), 1 MB | `ha_tidesdb.so`, 3.5 MB | libzstd.so.1, liblz4.so.1, libsnappy.so.1, libstdc++, libm, libgcc_s, libc | libzstd and liblz4, no libsnappy |
 
 TidesDB's package is its own source package in MariaDB's repository of each release
@@ -78,6 +79,28 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
 Network: `apt-get` reaches MariaDB's repository (which the official image configures) and the
 distribution's, once per release and engine.
 
+## The Spider shard proxy
+
+A shard proxy is a MariaDB server whose Spider tables front the shards, so it always needs Spider:
+the bundle fetches it **without a tag** (`shardProxyEnginesBundle`), on an official MariaDB image
+(`prov-proxy-docker-shardproxy-img`) whose data is on a volume (`prov-proxy-disk-type` volume, the
+bundle being a directory of that volume), with the same switch. The proxy service
+(`OpenSVCGetProxyTemplateSectionMap`, `prov_opensvc_prx.go`) gets the same init container
+(`container#04`, image `{env.shardproxy_img}`), and `container#prx` the same read-only mount,
+`--plugin-dir` and `LD_LIBRARY_PATH` as a database (`openSVCAddEnginesBundleToDBContainer`, shared).
+The historical default image `signal18/mariadb104-spider` (MariaDB 10.4, 2020) ships Spider itself and
+is not an official image: nothing is rendered for it. The shard proxy has no Kubernetes path; the
+legacy OpenSVC collector template (`GetPodDockerShardproxyTemplate`, v2 collector path) is not wired.
+
+How Spider is loaded: `ShardProxyCreateSystemTable` installs the procedure `spider_plugin_installer`,
+which runs `INSTALL PLUGIN spider SONAME 'ha_spider.so'` when the plugin is not there; the `spider`
+db tag's `mariadb_command` runs `INSTALL SONAME 'ha_spider'`. Both resolve the library in
+`plugin_dir`, the bundle's on an official image, so they work unchanged.
+
+The default image stays `signal18/mariadb104-spider` until the maintainer chooses an official one
+(proposed: the current long-term release line, `mariadb:11.8`, whose repository has
+`mariadb-plugin-spider` with no extra dependency).
+
 ## The configurator tags, for the collector (T21)
 
 The tags are created on the collector, then exported; `share/opensvc` is never edited by hand.
@@ -142,8 +165,10 @@ through the command line's plugin directory.
 - `share/scripts/engines_bundle.sh`: the script (embedded, `share/embed.go`).
 - `cluster/prov_opensvc_db.go`: `container#04`, the database container, the volume directory.
 - `cluster/prov_k8s_db.go`: the Kubernetes counterpart's call.
+- `cluster/prov_opensvc_prx.go`: the shard proxy's init container, container and volume directory.
 - `cluster/prov_xtrabackup_bundle.go`: `bundleScript`, `bundleShellCommand`, shared.
 - Tests: `cluster/prov_engines_bundle_test.go` (the engines, the OpenSVC and Kubernetes sections, the
   ENGINES value with the extras, and the script with stand-ins for dpkg-query, apt-get and dpkg-deb:
   a fetch, a failed download, no network on a second run, TidesDB's versioning, a package of
-  another release refused, an extra downloaded only when missing).
+  another release refused, an extra downloaded only when missing, Spider), and the shard proxy's
+  rendered sections (official image, historical image, no volume, switch off).

@@ -47,6 +47,8 @@ var enginesBundleTagEngines = []struct {
 	{"s3", "S3", nil},
 	{"duckdb", "DUCKDB", nil},
 	{"tidesdb", "TIDESDB", []string{"libsnappy1v5"}},
+	// the shard proxy's engine (shardProxyEnginesBundle), fetched without a tag
+	{"spider", "SPIDER", nil},
 }
 
 // isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
@@ -73,6 +75,17 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 		}
 	}
 	return out
+}
+
+// shardProxyEnginesBundle is what the bundle fetches for the Spider shard proxy: Spider, always (a
+// shard proxy is nothing without it, no tag needed), on an official MariaDB image
+// (prov-proxy-docker-shardproxy-img) with its data on a volume (the bundle is a directory of that
+// volume); nil otherwise or with the switch off.
+func (cluster *Cluster) shardProxyEnginesBundle() []string {
+	if !cluster.Conf.ProvDbDockerEnginesBundle || !isOfficialMariaDBImage(cluster.Conf.ProvProxShardingImg) || cluster.Conf.ProvProxDiskType != "volume" {
+		return nil
+	}
+	return []string{"spider"}
 }
 
 // enginesBundleCommand is the shell pipeline that runs the bundle script in the database image
@@ -113,8 +126,9 @@ func enginesBundleLibraryPath() string {
 }
 
 // openSVCGetEnginesBundleContainerSection is the blocking, optional init container of the bundle
-// (container#04, before container#db): empty when the bundle is off.
-func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string) map[string]string {
+// (container#04, before container#db or container#prx), running image (the service's own database
+// image, "{env.docker_image}" or "{env.shardproxy_img}"): empty when the bundle is off.
+func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string, image string) map[string]string {
 	svccontainer := make(map[string]string)
 	if len(engines) == 0 {
 		return svccontainer
@@ -126,7 +140,7 @@ func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string
 	}
 	svccontainer["detach"] = "false"
 	svccontainer["type"] = cluster.Conf.ProvType
-	svccontainer["image"] = "{env.docker_image}" // the database's own image: its exact release
+	svccontainer["image"] = image // the server's own image: its exact release
 	svccontainer["rm"] = "true"
 	svccontainer["start_timeout"] = "300s"
 	svccontainer["optional"] = "true"
@@ -140,8 +154,8 @@ func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string
 	return svccontainer
 }
 
-// openSVCAddEnginesBundleToDBContainer mounts the bundle read-only in the database container and
-// points its plugin directory and library path there.
+// openSVCAddEnginesBundleToDBContainer mounts the bundle read-only in the database container (or
+// the shard proxy's) and points its plugin directory and library path there.
 func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engines []string) {
 	if len(engines) == 0 || len(svccontainer) == 0 {
 		return
