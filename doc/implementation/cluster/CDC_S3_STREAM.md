@@ -125,78 +125,136 @@ Open, proposed:
 
 ## Crash recovery
 
-What the code does today when replication-manager or the plugin process stops in the middle of
-a micro checkpoint (read from the code, `cluster/replplugin/cdc`).
+Three cases, read from the code (`cluster/replplugin/cdc` and the destination plugins). Each says
+what happens at the moment of the crash, what is found at restart, how it recovers, and what is
+open.
 
-### The publisher
+### 1. The publisher crashes while capturing or writing a checkpoint
 
-1. **The local queue, a crash before the rename.** A checkpoint is written to `<seq>.tar.gz.tmp`
-   and renamed when complete (`diskQueue.Create`, `diskStream.Close`, `transport.go`): a reader
-   never sees a partial one (`pendingCheckpoints` lists complete names only). A failure inside the
-   process removes the `.tmp` (`diskStream.Abort`). **Gap (open):** after a crash of the process
-   the `.tmp` stays; nothing removes it at restart, and the next run of the same sequence truncates
-   it only if it reaches the same number.
-2. **S3, a crash in a multipart upload.** An object is visible only once its upload completes
-   (`S3Queue.Create`, `s3Stream.Close`; `TestS3QueuePartialNeverVisible`). A failure inside the
-   process aborts the upload (`s3Stream.Abort`). **Gap (open):** after a crash of the process the
-   incomplete upload's parts stay in the bucket, billed, until a lifecycle rule of the bucket
-   removes them; nothing lists and aborts them at restart (F3).
-3. **The capture's position.** The binlog position (GTID) and the last sequence are in the plugin's
-   State file, written **after** the checkpoint is visible (`capture.flushLocked`,
-   `publishLocked`: `publish` then `wire.WriteState`). A crash between the two restarts the capture
-   from the previous position, and the sequence after the highest one present (`nextSeqBase`,
-   `S3Queue.LastSeq`; `TestNextSeqBase`): the same binlog events are captured again into the next
-   checkpoint. Nothing is lost; the overlap is applied twice, which the apply's idempotence covers
-   (point 5).
+**At the moment of the crash.**
+- On the local queue, the checkpoint being written is a file `<seq>.tar.gz.tmp`; it is renamed
+  to `<seq>.tar.gz` only once complete.
+- On S3, the checkpoint being written is a multipart upload; S3 shows the object only once the
+  upload is completed.
+- The capture's position (the binlog GTID and the last sequence) is in the plugin's State file. It
+  is written after a checkpoint is visible, never before.
 
-### The reader
+**At restart.**
+- The `.tmp` file is still on disk, and the multipart upload's parts are still in the bucket. A
+  reader sees neither: it lists complete checkpoints only.
+- The State file holds the position of the last checkpoint written before the one that was cut,
+  or of the last one written if the crash came after it was visible and before the State.
 
-The intended design: a checkpoint first lands in InnoDB on the destination server, its rows and
-the reader's position (`replication_manager_staging.replplugin_position`) in one transaction, and
-moves from there to a non-transactional engine (S3, DuckDB), so a crash anywhere is recovered from
-InnoDB. What the code does today, per destination:
+**How it recovers.**
+- The capture restarts from the State's GTID (`runBinlog`) and numbers its next checkpoint after
+  the highest one present: the State's, the reader's position, and the checkpoints still waiting
+  (`nextSeqBase`, `S3Queue.LastSeq`; `TestNextSeqBase`).
+- The binlog events after the State's GTID are captured again. If the crash came after a
+  checkpoint was visible and before the State was written, the same events go into the next
+  checkpoint as well: nothing is lost, and the reader applies the overlap twice, which is safe
+  (case 2, idempotent by key).
+- Files: `capture.go` (`flushLocked`, `publishLocked`), `transport.go` (`diskQueue.Create`,
+  `diskStream.Close`, `diskStream.Abort`), `transport_s3.go` (`S3Queue.Create`, `s3Stream.Close`,
+  `s3Stream.Abort`; `TestS3QueuePartialNeverVisible`).
 
-| Destination, mode | Where a checkpoint lands | Position in the same transaction | Recovered after a crash |
-|---|---|---|---|
-| InnoDB (`repl-mariadb-mariadb-cdc`), direct apply (merge interval 0) | the destination tables, one transaction (`applier.applyOne`) | yes, `replplugin_position` (`InnoDB.SavePosition`) | yes |
-| S3 engine (`repl-mariadb-s3-cdc`, on an unmerged branch of the enterprise plugins) | the InnoDB delta tables `<t>_replace` / `<t>_delete` beside the S3 table | yes: it embeds the InnoDB destination's position | yes, by design; the rebuild below is not crash-tested |
-| DuckDB engine (`replplugin-duckdb`), direct apply | the DuckDB tables, table by table, no transaction | **no**: no position in the database, only the reader's `applied.json` file | by applying the whole checkpoint again (idempotent by key) |
-| any destination, through the staging (merge interval > 0) | `replication_manager_staging` rows and keys tables, one InnoDB transaction (`stage`) | **no**: the staging transaction carries no position, `applied.json` is written after | by staging the checkpoint again (idempotent by key) |
+**Open.**
+- The stale `.tmp` is not removed at restart. It is overwritten only if the capture writes the same
+  sequence again.
+- The parts of an unfinished multipart upload stay in the bucket, billed, until a lifecycle rule of
+  the bucket removes them. Nothing lists and aborts them at restart (F3).
+- A failure inside the running process does remove the `.tmp` and abort the upload; only a crash of
+  the process leaves them.
 
-4. **A crash in the middle of an apply.** Where the position commits with the rows (the first two
-   rows of the table), the checkpoint is applied whole or not at all. Elsewhere (DuckDB direct, the
-   staging) the checkpoint is applied again whole at restart, as below. **Gap (open):** the design
-   says every destination lands in InnoDB with its position in one transaction; DuckDB's direct
-   apply and the staging path do not.
-5. **A crash after the apply, before `applied.json`.** With a position in the database, the
-   reader reads it back at restart and takes it when it is ahead of `applied.json`
-   (`applier.runOnce`): the checkpoint is not applied again. Without one, the checkpoint is applied
-   again; the apply is idempotent by key: each table deletes its keys, then loads its rows
-   (`Destination.Apply`, `ApplyDeleteThenLoad`; `TestPeriodBuffer`). **Gap (open):** no test
-   applies a checkpoint twice on a destination and compares the table; a DDL element applied twice
-   is not covered.
-6. **The move from InnoDB to the analytic engine.**
-   - The staging merge (`mergeTable`, `staging.go`): per table, the staged keys deleted from the
-     destination and the staged rows inserted, then the staging emptied in a second transaction.
-     On a non-transactional destination a crash can cut the first step halfway; the staging is kept
-     until it is emptied, so the next merge deletes and inserts the same keys again: recoverable,
-     idempotent by key. A crash between the destination's commit and the staging's purge merges the
-     same rows again: the same result.
-   - The S3 rebuild (`rebuildIndex`): a partition is copied to an InnoDB work table, its delta
-     applied, converted to S3 and swapped in with `EXCHANGE PARTITION`, then the work table dropped
-     and the partition's delta emptied; a failed partition keeps its S3 data and its delta for the
-     next run. A crash after the swap and before the delta is emptied applies the same delta again
-     at the next run: idempotent by key. **Gap (open):** not crash-tested; a work table left by a
-     crash is dropped by the rebuild's first statement only when that statement is its drop (to
-     check).
-7. **Which `applied.json` is the position.** There are two. The reader's own `applied.json`, a
-   file next to its plugin's TOML on its replication-manager, is its position: with a database
-   position, a fallback the database position overrides when ahead; without one (DuckDB direct, the
-   staging), the only position. The `applied.json` object in the bucket, written by the reader's
-   acknowledgement (`S3Queue.Ack`) just before it deletes the checkpoint, is the notice to the
-   publisher only. **Gap (open):** with the design above, the database position would be the only
-   position and the file only a copy.
-8. **A crash after `applied.json`, before the delete.** The leftover checkpoint is never applied
-   again: the reader lists only the ones above its position (`Pending(done.Seq)`). **Gap (open):**
-   nothing deletes it later; on the local queue it still counts in the bytes that pause the capture
-   (`wire.PendingBytes`), and in S3 it stays until the stream's cap deletes it as the oldest.
+### 2. The reader crashes while applying a checkpoint
+
+Per destination:
+
+| Destination | What one transaction holds | Where the position is read back from |
+|---|---|---|
+| InnoDB, direct apply (merge interval 0) | the checkpoint's rows on every destination table, and the position (`replication_manager_staging.replplugin_position`) | the position table, when it is ahead of the reader's `applied.json` |
+| The staging path, any destination (merge interval above 0) | the checkpoint's rows and keys in the InnoDB staging tables; no position | the reader's `applied.json` only |
+| DuckDB, direct apply | nothing: the tables are applied one after the other, no transaction | the reader's `applied.json` only |
+| S3 (`repl-mariadb-s3-cdc`, on an unmerged branch of the enterprise plugins) | the checkpoint's rows in the InnoDB delta tables `<t>_replace` and `<t>_delete`, and the position (it embeds the InnoDB destination's) | the position table |
+
+**At the moment of the crash.**
+- InnoDB direct and S3: the transaction is not committed; the database rolls it back.
+- The staging path: the staging transaction is committed or not; `applied.json` is written after
+  it, so a crash between the two leaves the rows staged and the position behind.
+- DuckDB direct: some tables of the checkpoint are applied, others not.
+
+**At restart.**
+- The reader reads its `applied.json` (the file next to its plugin's TOML), then, on a destination
+  with a position in the database, reads that position and takes it when it is ahead
+  (`applier.runOnce`).
+- It applies the checkpoints above that position, the one that was cut included.
+
+**How it recovers.**
+- InnoDB direct and S3: the cut checkpoint was rolled back whole; it is applied again whole. A
+  checkpoint committed before the crash is not applied again: the position committed with it says
+  so.
+- The staging path and DuckDB direct: the cut checkpoint, or the one committed but not yet in
+  `applied.json`, is applied again whole.
+- A re-apply is safe because the apply is idempotent by key: each table of a checkpoint deletes the
+  keys it carries, then loads its rows, so a checkpoint applied twice gives the same table
+  (`Destination.Apply`, `ApplyDeleteThenLoad`, `stage`; the buffer's rule in `TestPeriodBuffer`).
+- Files: `apply.go` (`applier.runOnce`, `applier.applyOne`), `staging.go` (`stage`), `innodb.go`
+  (`InnoDB.Position`, `InnoDB.SavePosition`).
+- The reader's `applied.json` file is its position. The `applied.json` object in the bucket,
+  written by the acknowledgement just before the checkpoint is deleted (`S3Queue.Ack`), is only the
+  notice to the publisher.
+- After `applied.json` and before the delete, a crash leaves the applied checkpoint in the queue.
+  It is never applied again: the reader lists only the checkpoints above its position
+  (`Pending(done.Seq)`).
+
+**Open.**
+- The staging transaction carries no position, and DuckDB's direct apply has neither a transaction
+  nor a position in the database. The design wants every checkpoint to land in InnoDB with its
+  position in one transaction.
+- No test applies a checkpoint twice on a destination and compares the table; a DDL element applied
+  twice is not covered.
+- A checkpoint left after `applied.json` and before its delete is never deleted. On the local queue
+  it still counts in the bytes that pause the capture (`wire.PendingBytes`); in S3 it stays until
+  the stream's cap deletes it as the oldest.
+
+### 3. A crash during the move from InnoDB into the analytic engine
+
+**At the moment of the crash.**
+- The staging merge, for DuckDB or any destination with a merge interval (`mergeTable`): per
+  table, a first transaction deletes the staged keys from the destination and inserts the staged
+  rows; a second one empties the staging. On a non-transactional destination such as DuckDB, the
+  first step can be cut halfway: some keys deleted, some rows inserted.
+- The S3 rebuild of a partition (`rebuildIndex`): the partition is copied to an InnoDB work table
+  `<t>_w_<p>`, its delta applied, the work table converted to S3, swapped in with
+  `EXCHANGE PARTITION`, then the work table dropped and the partition's delta emptied. A crash can
+  come at any of these steps.
+
+**At restart.**
+- The staging merge: the staging still holds every key and row it held, as it is emptied only
+  after the destination was written.
+- The S3 rebuild: the partition holds either its old S3 data or the new one, never a mix (the
+  exchange is one statement); the delta is still there until its last step; a work table may be
+  left behind.
+
+**How it recovers.**
+- The staging merge: the next merge deletes the same keys and inserts the same rows again, so a
+  destination cut halfway is completed, and one already written gets the same rows again: the same
+  table (`mergeWhenDue`, `applier.merge`, `mergeAll`, `mergeTable` in `staging.go`).
+- The S3 rebuild: a partition whose rebuild failed keeps its S3 data and its delta for the next
+  run. If the crash came after the exchange and before the delta was emptied, the next run applies
+  the same delta again to the new data: by key, the same result.
+
+**Open.**
+- Neither move is crash-tested.
+- Whether a work table left by a crash is dropped before the next rebuild of its partition is to
+  check: the rebuild runs its first statement again on an error, which drops it only if that
+  statement is the work table's drop.
+
+### Proposals, open (awaiting Stéphane)
+
+- **The position in the staging transaction:** the staging path records the checkpoint's position
+  in `replplugin_position` in the same transaction as its staged rows, so the staging path, and
+  DuckDB through it, recover from InnoDB like the InnoDB and S3 destinations.
+- **Clean up at restart:** the publisher removes a stale `.tmp` from its local queue, and lists and
+  aborts the unfinished multipart uploads under its stream's prefix, when it starts.
+- **A double-apply test:** a test applies the same checkpoint twice on a destination, the staging
+  path included, and compares the table with a single apply.
