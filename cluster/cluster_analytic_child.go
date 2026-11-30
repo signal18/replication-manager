@@ -162,6 +162,10 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
 	}
+	// the indexes of another destination: their own TOMLs beside this one
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		return err
+	}
 	results, err := cluster.runReplPluginCreate(plugin, path, cfg)
 	if err != nil {
 		os.Remove(path)
@@ -328,7 +332,7 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 	if !cluster.HasAnalyticChild() {
 		return nil
 	}
-	return rewriteReplPluginConfigs([]string{cluster.analyticPluginPath()}, func(cfg *wire.Config) { cfg.Threads = n })
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
 }
 
 // replPluginMergeIntervalMax: a merge interval of one day at most (the staging grows on the
@@ -349,7 +353,7 @@ func (cluster *Cluster) SetReplicationPluginIntervals(checkpoint, merge int) err
 	cluster.Conf.ReplicationPluginCheckpointInterval, cluster.Conf.ReplicationPluginMergeInterval = checkpoint, merge
 	paths := []string{cluster.columnstorePluginPath()}
 	if cluster.HasAnalyticChild() {
-		paths = append(paths, cluster.analyticPluginPath())
+		paths = append(paths, cluster.analyticPluginPaths()...)
 	}
 	return rewriteReplPluginConfigs(paths, func(cfg *wire.Config) {
 		cfg.BatchTimeoutMs = cluster.replPluginCheckpointMs()

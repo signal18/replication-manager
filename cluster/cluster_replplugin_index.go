@@ -7,6 +7,9 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -53,11 +56,52 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 	return cluster.writeReplPluginIndexes()
 }
 
-// replPluginIndexes are the cluster's indexes as the plugin TOML holds them; an init from a
-// backup reads the latest split dump of parent (the cluster the feed reads).
+// replPluginIndexDestPrefix names the TOML of an index destination other than the child's own:
+// index-<plugin>.toml in the plugin directory, a process, a binlog reader and a position of its
+// own (the position is keyed by the TOML's name), beside the child's own plugin.
+const replPluginIndexDestPrefix = "index-"
+
+// analyticIndexDest is the destination plugin of index e: its own (canonical name), or the
+// child's (replication-plugin-destination) when it names none or the same one.
+func (cluster *Cluster) analyticIndexDest(e config.ReplicationPluginIndex) string {
+	main := CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
+	if d := CanonicalReplicationPluginName(e.Destination); d != "" {
+		return d
+	}
+	return main
+}
+
+// analyticIndexPath is the TOML of destination dest on this child: the child's own plugin's, or
+// index-<dest>.toml.
+func (cluster *Cluster) analyticIndexPath(dest string) string {
+	if dest == CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination) {
+		return cluster.analyticPluginPath()
+	}
+	return filepath.Join(cluster.replPluginDir(), replPluginIndexDestPrefix+dest+".toml")
+}
+
+// analyticPluginPaths are the child's own plugin TOML and every index destination's there is.
+func (cluster *Cluster) analyticPluginPaths() []string {
+	paths := []string{cluster.analyticPluginPath()}
+	extra, _ := filepath.Glob(filepath.Join(cluster.replPluginDir(), replPluginIndexDestPrefix+"*.toml"))
+	sort.Strings(extra)
+	return append(paths, extra...)
+}
+
+// replPluginIndexes are the cluster's indexes of the child's own destination as its plugin TOML
+// holds them; an init from a backup reads the latest split dump of parent (the cluster the feed
+// reads).
 func (cluster *Cluster) replPluginIndexes(parent string) []wire.Index {
+	return cluster.replPluginIndexesOf(parent, CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination))
+}
+
+// replPluginIndexesOf are the indexes that go through destination dest.
+func (cluster *Cluster) replPluginIndexesOf(parent, dest string) []wire.Index {
 	var out []wire.Index
 	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if cluster.analyticIndexDest(e) != dest {
+			continue
+		}
 		idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
 			Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
 			PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine}
@@ -87,13 +131,61 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	return dir
 }
 
-// writeReplPluginIndexes writes the indexes into the analytic child's plugin TOML, when the
-// child has one (made at its seed with them already).
+// writeReplPluginIndexes writes the indexes into the analytic child's plugin TOMLs, when the
+// child has its own (made at its seed): the child's own destination's indexes into its TOML;
+// those of another destination into index-<plugin>.toml, made from the child's own (the same
+// source, target and settings, no seed tables) and started with a done restore (its indexes init
+// by SELECT on a consistent snapshot, as an S3 stream's); an index destination left without an
+// index is disabled, its position kept. The supervisor (re)starts each one.
 func (cluster *Cluster) writeReplPluginIndexes() error {
 	if !cluster.HasAnalyticChild() {
 		return nil
 	}
-	return rewriteReplPluginConfigs([]string{cluster.analyticPluginPath()}, func(cfg *wire.Config) { cfg.Indexes = cluster.replPluginIndexes(cfg.SourceCluster) })
+	mainPath := cluster.analyticPluginPath()
+	var base wire.Config
+	if _, err := toml.DecodeFile(mainPath, &base); err != nil {
+		return nil // no plugin yet: the seed writes it with its indexes
+	}
+	main := CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
+	base.Indexes = cluster.replPluginIndexesOf(base.SourceCluster, main)
+	if err := writeReplPluginConfig(mainPath, base); err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		dest := cluster.analyticIndexDest(e)
+		path := cluster.analyticIndexPath(dest)
+		if path == mainPath || want[path] {
+			continue
+		}
+		want[path] = true
+		cfg := base
+		cfg.Plugin, cfg.Destination = dest, dest
+		cfg.ServerID = columnstorePluginServerID(cluster.Name + "/" + replPluginIndexDestPrefix + dest)
+		cfg.Rules, cfg.StartGTID, cfg.SourceChannel = nil, "", ""
+		cfg.Indexes = cluster.replPluginIndexesOf(base.SourceCluster, dest)
+		cfg.Enabled = true
+		if sp := wire.StatePath(path); !fileExists(sp) {
+			if err := os.MkdirAll(filepath.Dir(sp), 0755); err != nil {
+				return err
+			}
+			if err := wire.WriteState(sp, wire.State{RestoreDone: true}); err != nil {
+				return err
+			}
+		}
+		if err := writeReplPluginConfig(path, cfg); err != nil {
+			return err
+		}
+	}
+	for _, path := range cluster.analyticPluginPaths()[1:] {
+		if want[path] {
+			continue
+		}
+		if err := rewriteReplPluginConfigs([]string{path}, func(cfg *wire.Config) { cfg.Indexes, cfg.Enabled = nil, false }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rewriteReplPluginConfigs applies change to each plugin TOML of paths that exists and writes it

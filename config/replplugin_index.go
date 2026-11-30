@@ -41,6 +41,11 @@ type ReplicationPluginIndex struct {
 	// TargetEngine: the destination table's engine, as the destination plugin takes them
 	// (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
 	TargetEngine string `mapstructure:"target-engine" toml:"target-engine" json:"targetEngine,omitempty"`
+	// Destination: the destination plugin this index goes through, as replication-plugin-destination
+	// names one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination
+	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
+	// indexes side by side (CDC_S3_STREAM.md)
+	Destination string `mapstructure:"destination" toml:"destination" json:"destination,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -50,9 +55,16 @@ func (idx ReplicationPluginIndex) TableMode() bool { return strings.EqualFold(id
 var replPluginIndexMu sync.Mutex
 
 // ValidateReplicationPluginIndex checks an index before it is stored.
+// ReplicationStreamAll is the stream of a publish with no index named: the whole table
+// pattern (replication-plugin-publish-tables). The name is reserved (CDC_S3_STREAM.md).
+const ReplicationStreamAll = "all"
+
 func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if err := validateEntryName("index", idx.Name); err != nil {
 		return err
+	}
+	if strings.EqualFold(idx.Name, ReplicationStreamAll) {
+		return fmt.Errorf("index %s: %q is reserved for the stream of the whole published table pattern", idx.Name, ReplicationStreamAll)
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":
@@ -132,6 +144,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if idx.MaxKeysPerBatch < 0 {
 		return fmt.Errorf("index %s: max-keys-per-batch is 0 (the default) or more", idx.Name)
 	}
+	if d := idx.Destination; len(d) > 64 || strings.ContainsAny(d, "`./ ;\\") {
+		return fmt.Errorf("index %s: destination %q: a replication plugin's name", idx.Name, d)
+	}
 	return nil
 }
 
@@ -194,7 +209,7 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 	var b strings.Builder
 	for _, e := range conf.ReplicationPluginIndexes {
 		part := map[string]interface{}{"name": e.Name, "slave-schema": e.SlaveSchema}
-		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine} {
+		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "destination": e.Destination} {
 			if v != "" {
 				part[k] = v
 			}

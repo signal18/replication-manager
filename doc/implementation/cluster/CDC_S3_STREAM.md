@@ -51,6 +51,26 @@ publisher and the reader follow.
   last-seen time, written every checkpoint interval, applying, idle or stopped. How the publisher's
   side reads it is "The reader as a replica".
 
+## Indexes and their streams (decided)
+
+- **An index lives on the destination.** It is a user-named index of the destination cluster (a
+  `replication-plugin-index` entry): its tables (table mode) or its query (index mode), its
+  destination schema and table, and the destination plugin it goes through (`destination`, the
+  per-index form of the cluster's `replication-plugin-destination`; empty, the cluster's own). One
+  child holds InnoDB, S3 and DuckDB indexes side by side: each destination plugin is a process of
+  its own, with its own binlog reader and its own position (`index-<plugin>.toml` beside the
+  child's own plugin, `writeReplPluginIndexes`, `cluster_replplugin_index.go`).
+- **The destination names the indexes it reads,** by declaring them in its subscriber object; the
+  publisher captures one stream per declared index, at
+  `publishers/<plugin>/<uri>/<cluster>/<index>/`.
+- **The default index `all`.** With no index named, the whole table pattern
+  (`replication-plugin-publish-tables`) is one stream named `all`. The name is reserved: no index
+  can be called `all`.
+- **An empty destination table keeps the source table's name** (table mode), as today.
+- **The engines on the destination server** come from the server's own plugins, as provisioning
+  loads them (the `s3` configurator tag, the DuckDB engine of MariaDB's DuckDB image): no image of
+  ours.
+
 ## The reader as a replica (decided)
 
 The publisher's side shows a reader exactly as a replica: its link to the stream is its IO thread,
@@ -106,11 +126,6 @@ Open, proposed:
 
 ## Open
 
-- **What an index is (1b, proposed):** a user-named index of the cluster (the
-  `replication-plugin-index` entries, table mode). With no index named, the whole
-  `replication-plugin-publish-tables` pattern is one stream named `all`, a name reserved for that.
-- **How a destination says which streams it reads (2a, proposed):** the destination names the
-  indexes it reads, possibly by declaring them in its subscriber object.
 - **The liveness timeout (3):** `replication-plugin-subscriber-timeout`, in seconds, 0 off; its
   default, 300 in the code for now.
 - **Where a new reader starts.** A reader with no position yet starts at the stream's first
