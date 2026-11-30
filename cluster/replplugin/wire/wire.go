@@ -169,6 +169,9 @@ type S3Subscriber struct {
 	// Index: that index as the destination defines it (table mode), so the publisher captures it
 	Stream string `json:"stream,omitempty"`
 	Index  *Index `json:"index,omitempty"`
+	// Reset: a request of the reader for the stream to restart from zero (its id), until the
+	// publisher's reset marker names it (CDC_S3_STREAM.md)
+	Reset string `json:"reset,omitempty"`
 }
 
 const (

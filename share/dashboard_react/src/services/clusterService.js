@@ -66,6 +66,7 @@ export const clusterService = {
   putReplicationPluginIndex,
   removeReplicationPluginIndex,
   reinitReplicationPlugin,
+  resetReplicationStream,
   dropReplicationFeedSourceObjects,
   putSecretKv,
   switchSecretKv,
@@ -1228,6 +1229,10 @@ function removeReplicationPluginIndex(clusterName, indexName, baseURL) {
 }
 
 // the CDC feed of a source of another engine (CDC_SOURCES.md)
+// the S3 stream of this cluster's feed (all, or an index) restarted from zero (CDC_S3_STREAM.md)
+function resetReplicationStream(clusterName, streamName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reset-stream/${encodeURIComponent(streamName)}`)
+}
 function reinitReplicationPlugin(clusterName, pluginName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reinit/${encodeURIComponent(pluginName)}`)
 }

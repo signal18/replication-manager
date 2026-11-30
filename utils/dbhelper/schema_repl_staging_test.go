@@ -193,3 +193,26 @@ func TestDropTablesWithPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A reset drops the reader's row only, nothing when the position table is not there.
+func TestDeleteCDCPosition(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	x := sqlx.NewDb(db, "sqlmock")
+	exists := regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")
+	mock.ExpectQuery(exists).WithArgs("replication_manager_schema", "cdc_position").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	if _, err := DeleteCDCPosition(context.Background(), x, "replication_manager_schema", "cdc_position", "feed"); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery(exists).WithArgs("replication_manager_schema", "cdc_position").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `replication_manager_schema`.`cdc_position` WHERE `reader` = ?")).WithArgs("feed-orders").WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := DeleteCDCPosition(context.Background(), x, "replication_manager_schema", "cdc_position", "feed-orders"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -10545,6 +10545,68 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}": {
+            "post": {
+                "description": "On the reader's cluster: the feed of the stream (all, or a table-mode index) stops and drops its position (its files and its row of replication_manager_schema.cdc_position on the master), and asks the publisher, in its subscriber object, to reset the stream. The publisher's replication-manager then deletes the stream's checkpoints and markers in the bucket (never the subscribers' objects) and starts its capture again from a new initial load (the source is only read); the feed starts again once the publisher's reset marker names the request (CINF0041 while it waits). Every step is logged.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Restart an S3 CDC stream from zero",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Stream: all, or an index of the feed",
+                        "name": "streamName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.ReplicationStreamResetResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Not an S3 feed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such stream",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/replication-plugin-index-actions/put": {
             "post": {
                 "description": "Stores the index (name, sql, slave-schema, slave-table, max-keys-per-batch) and writes it into the analytic child's plugin configuration: the plugin restarts and a new or changed index starts with its init (the denormalized table made from the query's result, then filled on a consistent snapshot of the source). The query returns the primary key columns of every table it reads.",
@@ -36939,6 +37001,17 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "server.ReplicationStreamResetResult": {
+            "type": "object",
+            "properties": {
+                "request": {
+                    "type": "string"
+                },
+                "stream": {
+                    "type": "string"
                 }
             }
         },

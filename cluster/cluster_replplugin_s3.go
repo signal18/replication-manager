@@ -444,7 +444,11 @@ func (cluster *Cluster) syncReplicationPublish() {
 			cluster.replStreamKeys.Store(replPublishRootKey, keys)
 		}
 	}
-	names, defs := cluster.replPublishIndexes(cluster.GetRemoteChildClusters())
+	subs := cluster.GetRemoteChildClusters()
+	if !off {
+		cluster.handleReplStreamResets(subs)
+	}
+	names, defs := cluster.replPublishIndexes(subs)
 	wanted := map[string]bool{}
 	for _, index := range names {
 		path := cluster.replStreamTOML("publish", index)

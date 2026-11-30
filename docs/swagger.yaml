@@ -6145,6 +6145,13 @@ definitions:
           type: string
         type: array
     type: object
+  server.ReplicationStreamResetResult:
+    properties:
+      request:
+        type: string
+      stream:
+        type: string
+    type: object
   server.ResticCurrentTaskResponse:
     properties:
       current_task:
@@ -13537,6 +13544,55 @@ paths:
           schema:
             type: string
       summary: Start a CDC feed again from a new initial load
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}:
+    post:
+      description: 'On the reader''s cluster: the feed of the stream (all, or a table-mode
+        index) stops and drops its position (its files and its row of replication_manager_schema.cdc_position
+        on the master), and asks the publisher, in its subscriber object, to reset
+        the stream. The publisher''s replication-manager then deletes the stream''s
+        checkpoints and markers in the bucket (never the subscribers'' objects) and
+        starts its capture again from a new initial load (the source is only read);
+        the feed starts again once the publisher''s reset marker names the request
+        (CINF0041 while it waits). Every step is logged.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: 'Stream: all, or an index of the feed'
+        in: path
+        name: streamName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.ReplicationStreamResetResult'
+        "400":
+          description: Not an S3 feed
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: No such stream
+          schema:
+            type: string
+      summary: Restart an S3 CDC stream from zero
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-index-actions/put:

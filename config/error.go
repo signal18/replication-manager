@@ -398,6 +398,7 @@ var ClusterError = map[string]string{
 	"WARN0368":  "Replication of %s from its parent cluster %s, channel %s, stopped: IO thread %s, SQL thread %s, last error: %s -- start replication on the link or rejoin it from the parent; this cluster's own replication, proxies and election are not affected",
 	"WARN0369":  "Server %s: the engine %s of the db tag %s is not loaded -- the engines bundle (prov-db-docker-engines-bundle) did not deliver it (its reason is in the service volume, %s) or the server refused the library",
 	"WARN0360":  "Replication plugin %s of %s: its source %s: %s",
+	"CINF0041":  "Replication plugin feed of stream %s of %s: reset from zero requested (%s), the reader stopped until the publisher %s clears the stream and starts a new initial load",
 	"CINF0040":  "Replication plugin %s of %s: its source %s keeps %d MB of log for the feed (bound %d MB)%s",
 	"CINF0030":  "Replication plugin %s of %s: staging merged into the destination up to checkpoint %d (GTID %s) at %s in %d ms, %d checkpoints staged since, next merge in %s",
 	"WARN0245":  "ColumnStore replica %s has no schema and the oldest binary log of the master %s, %s, starts after GTID %s: the DDL before it is gone, the replica cannot get its schema by replication (a dump would drop the tables every server shares)",

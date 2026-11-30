@@ -36,6 +36,7 @@ func (s *MCPServer) registerWriteTools() {
 	s.registerBackupWriteTools()
 	s.registerProxyWriteTools()
 	s.registerAnalyticChildTools()
+	s.registerReplicationStreamWriteTools()
 }
 
 // registerClusterReadTools registers read-only cluster tools.

@@ -212,6 +212,24 @@ func SaveCDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader
 	return query, err
 }
 
+// DeleteCDCPosition drops reader's row of the CDC's position table schema.table (a reset of its
+// stream: it starts again from the new initial load); nothing when the table or the row is not
+// there. MariaDB and MySQL only, as CDCPosition.
+func DeleteCDCPosition(ctx context.Context, db sqlx.ExtContext, schema, table, reader string) (string, error) {
+	quoted, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	var n int
+	exists := "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+	if err := sqlx.GetContext(ctx, db, &n, exists, schema, table); err != nil || n == 0 {
+		return exists, err
+	}
+	query := "DELETE FROM " + quoted + " WHERE `reader` = ?"
+	_, err = db.ExecContext(ctx, query, reader)
+	return query, err
+}
+
 // GetRowKeyColumns is the key a CDC feed finds a row of schema.table by: its primary key, or
 // when it has none, its first unique key by name whose columns are all NOT NULL and whole (no
 // prefix); none when it has neither (the feed refuses the table). The key's name (PRIMARY, or the

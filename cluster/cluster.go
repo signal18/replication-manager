@@ -7,13 +7,13 @@
 package cluster
 
 import (
-	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -692,8 +692,10 @@ type Cluster struct {
 	// the S3 feed's subscriber object: when last written, and its write running
 	replSubscriberWritten atomic.Value `json:"-"`
 	replSubscriberWriting atomic.Bool  `json:"-"`
-	analyticCreating     atomic.Pointer[time.Time]            `json:"-"` // the analytic child's -create running since (CINF0031)
-	replManifests        sync.Map                             `json:"-"` // replication plugin manifests read, by binary path, with its modification time
+	// replStreamResetReading: the stream resets being read or carried out, by TOML path
+	replStreamResetReading sync.Map                  `json:"-"`
+	analyticCreating       atomic.Pointer[time.Time] `json:"-"` // the analytic child's -create running since (CINF0031)
+	replManifests          sync.Map                  `json:"-"` // replication plugin manifests read, by binary path, with its modification time
 	// backupVerifying holds the backups being verified (#2023): backup id -> level.
 	backupVerificationMu sync.Mutex `json:"-"`
 	backupVerifying      sync.Map   `json:"-"`

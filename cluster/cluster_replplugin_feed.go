@@ -116,12 +116,15 @@ func (cluster *Cluster) syncReplicationFeed() {
 	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) != "" {
 		// the S3 feed: the apply end of a stream another replication-manager publishes (#2473)
 		// one feed per index stream it reads (CDC_S3_STREAM.md): its table-mode indexes, or all
-		off := !cluster.Conf.ReplicationPluginFeedEnabled
+		feedOff := !cluster.Conf.ReplicationPluginFeedEnabled
 		names, _ := cluster.replFeedIndexes()
 		wanted := map[string]bool{}
+		cluster.checkReplStreamResets()
 		for _, index := range names {
 			p := cluster.replStreamTOML("feed", index)
 			wanted[p] = true
+			// a stream being reset from zero stays stopped until its publisher acknowledges
+			off := feedOff || replStreamResetPending(p) != ""
 			want, keys, ok := wire.Config{}, replStreamKeys(nil), false
 			if !off {
 				want, keys, ok = cluster.replFeedS3Config(index)

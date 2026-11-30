@@ -101,6 +101,29 @@ func (s *MCPServer) registerAnalyticChildTools() {
 	)
 }
 
+// registerReplicationStreamWriteTools: the reset of an S3 stream from zero, on the reader's cluster.
+func (s *MCPServer) registerReplicationStreamWriteTools() {
+	s.addTool(
+		mcp.NewTool("cluster-reset-replication-stream",
+			mcp.WithDescription("Restart an S3 CDC stream of a cluster's feed from zero (the reader's cluster): the feed of the stream stops and drops its position, and asks the publisher's replication-manager to clear the stream in the bucket (its checkpoints and markers, never the subscribers' objects) and start a new initial load from the source (only read). The feed starts again once the publisher acknowledges (state CINF0041 meanwhile). Needs cluster-replication."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster whose feed reads the stream")),
+			mcp.WithString("stream_name", mcp.Required(), mcp.Description("The stream: all, or a table-mode index of the feed")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			stream := req.GetString("stream_name", "")
+			id, err := cl.ResetReplicationStream(stream)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return mcp.NewToolResultText(toJSON(map[string]string{"stream": stream, "request": id})), nil
+		},
+	)
+}
+
 // analyticIndexError: a list a config file sets is said as such (the REST route's 409).
 func analyticIndexError(err error) *mcp.CallToolResult {
 	if errors.Is(err, cluster.ErrReplPluginIndexesPinned) {

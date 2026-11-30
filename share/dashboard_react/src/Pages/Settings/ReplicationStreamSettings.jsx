@@ -11,6 +11,8 @@ import Dropdown from '../../components/Dropdown'
 import RMIconButton from '../../components/RMIconButton'
 import RMButton from '../../components/RMButton'
 import CommonModal from '../../components/Modals/CommonModal'
+import ConfirmModal from '../../components/Modals/ConfirmModal'
+import { clusterService } from '../../services/clusterService'
 import modalStyles from '../../components/Modals/styles.module.scss'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -27,6 +29,10 @@ function ReplicationStreamSettings({ selectedCluster, user }) {
   const dispatch = useDispatch()
   const [action, setAction] = useState({ title: '', body: <></> })
   const [isCommonModalOpen, setIsCommonModalOpen] = useState(false)
+  // the restart of a stream of the feed from zero: its name (empty: all), the confirm, the answer
+  const [resetStream, setResetStream] = useState('')
+  const [resetConfirm, setResetConfirm] = useState(false)
+  const [resetResult, setResetResult] = useState('')
   const loadedS3Providers = useSelector(selectClusterS3Providers)
   const s3Providers = selectedCluster?.clusterS3Providers || loadedS3Providers || []
   const conf = selectedCluster?.config || {}
@@ -100,6 +106,29 @@ function ReplicationStreamSettings({ selectedCluster, user }) {
       <Flex justify='space-between' gap='0'>
         <TableType2 dataArray={dataObject} className={styles.tableWithHelp} helpColumn={true} />
       </Flex>
+      {conf.replicationPluginFeedS3Provider && (
+        <Flex gap='2' mt='2' align='center' wrap='wrap'>
+          <Box as='input' value={resetStream} onChange={(e) => setResetStream(e.target.value)} placeholder='all' style={{ width: '10rem', fontSize: '0.85rem', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid gray' }} />
+          <RMButton isDisabled={user?.grants['cluster-replication'] == false} onClick={() => setResetConfirm(true)}>Restart Stream From Zero</RMButton>
+          {resetResult && <Text fontSize='sm'>{resetResult}</Text>}
+        </Flex>
+      )}
+      {resetConfirm && (
+        <ConfirmModal
+          isOpen={resetConfirm}
+          closeModal={() => setResetConfirm(false)}
+          title={`Restart the stream ${resetStream || 'all'} from zero? The feed stops and drops its position; the source's replication-manager clears the stream in the bucket and starts a new initial load (the source is only read). The feed starts again once it is done.`}
+          onConfirmClick={async () => {
+            setResetConfirm(false)
+            try {
+              const { data, status } = await clusterService.resetReplicationStream(name, resetStream || 'all')
+              setResetResult(status === 200 ? `Reset requested (${data?.request}): waiting for the publisher (CINF0041)` : String(data || `HTTP ${status}`))
+            } catch (e) {
+              setResetResult(String(e?.message || 'Request failed'))
+            }
+          }}
+        />
+      )}
       <Text fontSize='sm' opacity='0.7' mt='2'>The stream's state is the cdc link of the source (publish) and of this cluster's master (feed): replication-manager states CINF0017, WARN0242, WARN0243, ERR00132.</Text>
       <CommonModal isOpen={isCommonModalOpen} closeModal={() => setIsCommonModalOpen(false)} title={action.title} body={action.body} size='xl' />
     </>

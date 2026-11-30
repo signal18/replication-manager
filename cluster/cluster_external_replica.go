@@ -584,8 +584,8 @@ func (cluster *Cluster) publishReplSubscriber() {
 		link := strings.TrimSuffix(filepath.Base(path), ".toml")
 		row, _ := json.Marshal(m.Replications.Named(cdcLinkPrefix + link))
 		all = append(all, one{path, wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL,
-			Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row, Stopped: !cluster.Conf.ReplicationPluginFeedEnabled,
-			AppliedSeq: applied[index], Stream: index, Index: defs[index]}})
+			Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row, Stopped: !cluster.Conf.ReplicationPluginFeedEnabled || replStreamResetPending(path) != "",
+			AppliedSeq: applied[index], Stream: index, Index: defs[index], Reset: replStreamResetPending(path)}})
 	}
 	go func() {
 		defer cluster.replSubscriberWriting.Store(false)

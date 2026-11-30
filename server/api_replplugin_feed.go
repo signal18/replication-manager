@@ -19,6 +19,36 @@ type ReplicationFeedDropResult struct {
 	Statements []string `json:"statements"`
 }
 
+// ReplicationStreamResetResult is the reset request of a stream.
+type ReplicationStreamResetResult struct {
+	Stream  string `json:"stream"`
+	Request string `json:"request"`
+}
+
+// handlerMuxReplicationStreamReset restarts an S3 stream of the cluster's feed from zero.
+// @Summary Restart an S3 CDC stream from zero
+// @Description On the reader's cluster: the feed of the stream (all, or a table-mode index) stops and drops its position (its files and its row of replication_manager_schema.cdc_position on the master), and asks the publisher, in its subscriber object, to reset the stream. The publisher's replication-manager then deletes the stream's checkpoints and markers in the bucket (never the subscribers' objects) and starts its capture again from a new initial load (the source is only read); the feed starts again once the publisher's reset marker names the request (CINF0041 while it waits). Every step is logged.
+// @Tags ClusterReplicationPlugins
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param streamName path string true "Stream: all, or an index of the feed"
+// @Success 200 {object} ReplicationStreamResetResult
+// @Failure 400 {string} string "Not an S3 feed"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No such stream"
+// @Router /api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName} [post]
+func (repman *ReplicationManager) handlerMuxReplicationStreamReset(w http.ResponseWriter, r *http.Request) {
+	repman.withResticCluster(w, r, false, func(mycluster *cluster.Cluster, vars map[string]string) {
+		id, err := mycluster.ResetReplicationStream(vars["streamName"])
+		if err != nil {
+			writeReplFeedError(w, err)
+			return
+		}
+		writeArchiveJSON(w, ReplicationStreamResetResult{Stream: vars["streamName"], Request: id})
+	})
+}
+
 func writeReplFeedError(w http.ResponseWriter, err error) {
 	if errors.Is(err, cluster.ErrNoReplicationPlugin) {
 		http.Error(w, err.Error(), http.StatusNotFound)

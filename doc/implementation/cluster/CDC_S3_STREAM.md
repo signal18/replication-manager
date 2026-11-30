@@ -90,6 +90,31 @@ name, and the empty name for the default channel, never a label: in MariaDB `CHA
 server's id and cluster, and the server's own replication rows keep their real channel. Test:
 `TestLinkChannelNames`.
 
+## Restarting a stream from zero
+
+Asked on the reader's cluster (`POST /api/clusters/{cluster}/replication-plugin-actions/reset-stream/{stream}`,
+grant cluster-replication; MCP `cluster-reset-replication-stream`; the GUI's "Restart Stream From
+Zero" on the cluster's S3 stream settings), for one stream of its feed (`all`, or a table-mode index):
+
+1. **The reader** (`ResetReplicationStream`) writes its request (`<feed TOML>.reset`, an id), which
+   keeps its feed stopped from then on (`syncReplicationFeed`); it stops, drops its checkpoints, its
+   applied and merged files and its row of `replication_manager_schema.cdc_position` on the master,
+   and names the request in its subscriber object (`S3Subscriber.Reset`, the link shown stopped).
+   CINF0041 says it waits.
+2. **The publisher's replication-manager** (`handleReplStreamResets`, at its next pass over the
+   subscribers) stops its capture of that stream, deletes every object of the stream but the
+   subscribers' (`deleteReplStreamObjects`: the checkpoints, the manifest, the applied and reset
+   markers), drops its capture's local position (its State then holds no GTID: a new initial load,
+   by select, the source only read), writes the stream's reset marker (`reset.json`, the request's
+   id) and records the request as done (`<publish TOML>.reset-done`), so a request is carried out
+   once. Its capture starts again at the next tick.
+3. **The reader** reads the marker (`checkReplStreamResets`): once it names its request, it removes
+   the request and its feed starts again, from the new initial load (the init empties or makes each
+   destination table first), never from an old checkpoint.
+
+Every step is logged with what it did. Tests: `TestDeleteReplStreamObjects`,
+`TestResetReplicationStreamRefusals`, `TestDeleteCDCPosition`.
+
 ## The reader as a replica (decided)
 
 The publisher's side shows a reader exactly as a replica: its link to the stream is its IO thread,
