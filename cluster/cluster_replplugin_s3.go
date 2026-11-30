@@ -638,6 +638,13 @@ type ReplicationStreamStatus struct {
 	StreamPurged int64  `json:"streamPurged,omitempty"`
 	LastError    string `json:"lastError,omitempty"`
 	StatusTime   string `json:"statusTime,omitempty"`
+	// LastCheckpointBytes, PublishedBytes: publish, the size of its last checkpoint and of every
+	// checkpoint published, across its restarts (its State)
+	LastCheckpointBytes int64 `json:"lastCheckpointBytes,omitempty"`
+	PublishedBytes      int64 `json:"publishedBytes,omitempty"`
+	// Usage: the stream in the bucket as replication-manager counts it with the keys it holds
+	// (replStreamUsageOf), and its cap (publish: the source's binary log purge settings)
+	Usage *ReplicationStreamUsage `json:"usage,omitempty"`
 }
 
 // ReplicationStreams are the S3 stream ends of the cluster: its publish and its S3 feed, each
@@ -726,5 +733,12 @@ func (cluster *Cluster) replStreamStatus(side, path string, enabled bool, user s
 	if stop != nil && stop.Reason != "" {
 		s.LastError = stop.Reason
 	}
+	if st, err := wire.ReadState(wire.StatePath(path)); err == nil && side == "publish" {
+		s.LastCheckpointBytes, s.PublishedBytes = st.LastCheckpointBytes, st.PublishedBytes
+	}
+	if status != nil && status.PublishedBytes > s.PublishedBytes {
+		s.LastCheckpointBytes, s.PublishedBytes = status.LastCheckpointBytes, status.PublishedBytes
+	}
+	s.Usage = cluster.replStreamUsageOf(side, path)
 	return s
 }

@@ -358,10 +358,12 @@ func (c *capture) publishLocked(m wire.Manifest, files map[string][]byte) error 
 	if m.GTID == "" {
 		m.GTID = c.state.GTID
 	}
-	if err := publish(c.w, m, files); err != nil {
+	n, err := publishSized(c.w, m, files)
+	if err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
 	c.state.Seq = seq
+	c.state.CountCheckpoint(n)
 	return nil
 }
 
@@ -385,10 +387,12 @@ func (c *capture) flushLocked() error {
 		return nil
 	}
 	seq := c.state.Seq + 1
-	if err := publish(c.w, wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files); err != nil {
+	n, err := publishSized(c.w, wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files)
+	if err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
 	c.state.Seq, c.state.GTID = seq, c.gtid
+	c.state.CountCheckpoint(n)
 	if err := wire.WriteState(c.statePath, c.state); err != nil {
 		return err
 	}
@@ -432,6 +436,8 @@ func (c *capture) statusLocked(state, errText string) {
 	}
 	c.st.StreamBytes, c.st.InitStartedAt, c.st.InitDoneAt = streamBytes.Load(), c.state.InitStartedAt, c.state.InitDoneAt
 	c.st.StreamPurged = streamPurged.Load()
+	// kept in the State: the size of the last checkpoint and of every one published, across restarts
+	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes
 	if p := publishedSeq.Load(); p > 0 {
 		c.st.PublishedSeq = p
 	} else if c.ap == nil {

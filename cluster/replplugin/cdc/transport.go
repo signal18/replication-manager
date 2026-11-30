@@ -81,24 +81,30 @@ func (c countingReader) Read(b []byte) (int, error) {
 
 // publish writes checkpoint m with its files into tr.
 func publish(tr Transport, m wire.Manifest, files map[string][]byte) error {
+	_, err := publishSized(tr, m, files)
+	return err
+}
+
+// publishSized is publish, with the size of the checkpoint written.
+func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
 	if m.SourceTime == 0 {
 		m.SourceTime = time.Now().Unix() // an init part: the time it was read
 	}
 	w, err := tr.Create(m.Seq)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	cw := &countingWriter{w: w}
 	if err := encodeCheckpoint(cw, m, files); err != nil {
 		w.Abort()
-		return err
+		return 0, err
 	}
 	if err := w.Close(); err != nil {
-		return err
+		return 0, err
 	}
 	streamBytes.Add(cw.n)
 	publishedSeq.Store(m.Seq)
-	return nil
+	return cw.n, nil
 }
 
 // readSeq reads checkpoint seq of tr.

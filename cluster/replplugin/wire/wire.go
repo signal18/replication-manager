@@ -342,6 +342,12 @@ func IsCDCTable(schema, table string) bool {
 	return strings.EqualFold(schema, CDCSchema) && len(table) >= len(CDCTablePrefix) && strings.EqualFold(table[:len(CDCTablePrefix)], CDCTablePrefix)
 }
 
+// CountCheckpoint adds a published checkpoint of n bytes to the State's counters.
+func (s *State) CountCheckpoint(n int64) {
+	s.LastCheckpointBytes = n
+	s.PublishedBytes += n
+}
+
 // Plugin states, in Status.State.
 const (
 	StateStarting = "starting"
@@ -405,6 +411,9 @@ type Status struct {
 	// published, the checkpoints published and not applied yet (apply end), the initial copy's
 	// start and end (RFC 3339, from the State: kept across restarts)
 	StreamBytes  int64 `json:"streamBytes,omitempty"`
+	// LastCheckpointBytes, PublishedBytes: the capture's (State), across its restarts
+	LastCheckpointBytes int64 `json:"lastCheckpointBytes,omitempty"`
+	PublishedBytes      int64 `json:"publishedBytes,omitempty"`
 	PublishedSeq int64 `json:"publishedSeq,omitempty"`
 	// StreamPurged: the checkpoints the publisher deleted past its cap (StreamCap) since it
 	// started, before a reader applied them
@@ -495,6 +504,10 @@ type State struct {
 	InitStartedAt string   `json:"initStartedAt,omitempty"`
 	InitDoneAt    string   `json:"initDoneAt,omitempty"`
 	NeedsInit     bool     `json:"needsInit,omitempty"`
+	// LastCheckpointBytes, PublishedBytes: a capture's last checkpoint size, and the bytes of every
+	// checkpoint it published (kept across its restarts, unlike the status' StreamBytes)
+	LastCheckpointBytes int64 `json:"lastCheckpointBytes,omitempty"`
+	PublishedBytes      int64 `json:"publishedBytes,omitempty"`
 	Reason        string   `json:"reason,omitempty"`
 	Owned         []string `json:"owned,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
