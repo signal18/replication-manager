@@ -107,6 +107,11 @@ type ChildClusterSpec struct {
 	// child's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A
 	// destination whose plugin needs the s3 tag (the S3 CDC destination) requires it
 	S3Provider string `json:"s3Provider,omitempty"`
+	// Mode: an analytic child's mode, "table" (or empty): the Tables copied as they are; "index":
+	// the named Indexes, each a denormalizing query and its destination (the keys of
+	// replication-plugin-index: name, sql, slaveSchema, slaveTable, targetEngine, destination)
+	Mode    string                          `json:"mode,omitempty"`
+	Indexes []config.ReplicationPluginIndex `json:"indexes,omitempty"`
 	// DBU: the DBU of each database of the new cluster; 0 the parent's (prov-db-dbu). An
 	// analytic (DWH) child has at least AnalyticChildMinDBU, a ColumnStore child its minimum
 	DBU     int  `json:"dbu,omitempty"`

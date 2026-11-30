@@ -137,8 +137,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		return fmt.Errorf("the position of %s after the restore is unknown (%v): the plugin cannot know where to start", target.URL, err)
 	}
 	rules := analyticRules(cluster.Conf.ReplicationPluginTables)
-	if len(rules) == 0 {
-		return fmt.Errorf("replication-plugin-tables %q names no table", cluster.Conf.ReplicationPluginTables)
+	indexMode := len(rules) == 0 && len(cluster.Conf.ReplicationPluginIndexList()) > 0
+	if len(rules) == 0 && !indexMode {
+		return fmt.Errorf("replication-plugin-tables %q names no table, and no index is named", cluster.Conf.ReplicationPluginTables)
 	}
 	cfg := wire.Config{
 		Plugin:          plugin,
@@ -165,6 +166,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	// the indexes of another destination: their own TOMLs beside this one
 	if err := cluster.writeReplPluginIndexes(); err != nil {
 		return err
+	}
+	if indexMode {
+		return cluster.startAnalyticIndexMode(path, cfg, target, channel, gtid)
 	}
 	results, err := cluster.runReplPluginCreate(plugin, path, cfg)
 	if err != nil {
@@ -226,6 +230,28 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	}
 	cluster.CheckReplicationPlugins()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analytic child %s: %d tables made by %s, carried from %s at GTID %s, ignored by channel %s; %d left as they were", cluster.Name, len(carried), plugin, source.URL, gtid, channel, len(skipped))
+	return nil
+}
+
+// startAnalyticIndexMode starts an analytic child of index mode (named indexes, no table copied at
+// the seed): the channel keeps replicating every table natively, the plugin fills each index's
+// destination table from its own init (a SELECT on a consistent snapshot of the parent) then the
+// binlog; the channel ignores the parent's staging schema, as in table mode.
+func (cluster *Cluster) startAnalyticIndexMode(path string, cfg wire.Config, target *ServerMonitor, channel, gtid string) error {
+	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replStagingSchema+".%")
+	cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
+	if err != nil {
+		return err
+	}
+	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: gtid, RestoreDone: true, SourceWildIgnore: wild}); err != nil {
+		return err
+	}
+	cfg.Enabled, cfg.Rules = true, nil
+	if err := writeReplPluginConfig(path, cfg); err != nil {
+		return err
+	}
+	cluster.CheckReplicationPlugins()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analytic child %s: index mode, %d indexes filled by %s from GTID %s", cluster.Name, len(cfg.Indexes), cfg.Plugin, gtid)
 	return nil
 }
 

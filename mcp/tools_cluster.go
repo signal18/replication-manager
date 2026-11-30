@@ -345,7 +345,9 @@ func (s *MCPServer) registerClusterWriteTools() {
 				mcp.WithNumber("db_count", mcp.Description("Number of databases, default "+dbCountDefault+", max 5")),
 				mcp.WithString("topology", mcp.Description("child only: the new cluster's topology-target, default the usual; columnstore makes a ColumnStore child, its tables converted at the seed, image signal18/mariadb-columnstore:11.8 and 1 database by default")),
 				mcp.WithString("destination", mcp.Description("child only: an analytic child, the destination plugin (replplugin-<name>) that makes and feeds the copies of tables at the seed; its manifest gives the default image. duckdb makes a DuckDB analytic child: the tables become MariaDB DuckDB-engine tables, image ghcr.io/mariadb/duckdb at the parent's exact release, 1 database (an enterprise plugin)")),
-				mcp.WithString("tables", mcp.Description("child only, with destination: the tables to copy, schema.table or schema.*, comma separated")),
+				mcp.WithString("tables", mcp.Description("child only, with destination, table mode: the tables to copy, schema.table or schema.*, comma separated; each keeps its schema and name on the child")),
+				mcp.WithString("mode", mcp.Description("child only, with destination: table (default): the tables copied as they are; index: the named indexes of indexes")),
+				mcp.WithString("indexes", mcp.Description("child only, index mode: a JSON array of indexes, each with the keys of replication-plugin-index: name (not all), sql (the denormalizing SELECT run on the parent), slaveSchema and slaveTable (its destination table), targetEngine and destination (its own destination plugin; empty: the child's)")),
 				mcp.WithString("s3_provider", mcp.Description("child only: an S3 provider of the parent (list-cluster-s3-providers on the parent), copied into the child and set as the backend of its MariaDB S3 engine (prov-db-s3-provider, s3 db tag added). Required by a destination that writes S3 tables (the S3 CDC destination); the provider needs a bucket")),
 				mcp.WithNumber("dbu", mcp.Description("DBU of each database of the new cluster, default the parent's (prov-db-dbu); an analytic child (destination) has at least 4, a ColumnStore child at least 2")),
 				mcp.WithBoolean("confirm", mcp.Description("false (default): plan only; true: create")),
@@ -364,7 +366,13 @@ func (s *MCPServer) registerClusterWriteTools() {
 					Tables:      req.GetString("tables", ""),
 					S3Provider:  req.GetString("s3_provider", ""),
 					DBU:         req.GetInt("dbu", 0),
+					Mode:        req.GetString("mode", ""),
 					Confirm:     req.GetBool("confirm", false),
+				}
+				if raw := strings.TrimSpace(req.GetString("indexes", "")); raw != "" {
+					if err := json.Unmarshal([]byte(raw), &spec.Indexes); err != nil {
+						return mcp.NewToolResultErrorf("indexes: a JSON array of indexes: %s", err), nil
+					}
 				}
 				status, body, err := s.repman.CreateChildClusterAs(principalFrom(ctx), parent, kind, spec)
 				if err != nil {

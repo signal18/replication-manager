@@ -26,6 +26,19 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   with the caller's own credential (`CreateChildClusterAs`): the same checks as REST.
 - GUI: cluster menu Provision > New Staging Cluster, New Child Cluster: the same modal
   (`CreateStagingModal`, `kind`), the plan or the refusal first, Create after a Check.
+- The kinds of child come from the back end with each plan (`childTypes`, `childTypesOf`): Native,
+  each known CDC destination (MariaDB InnoDB, DuckDB, S3 partitions) and ColumnStore, each
+  enabled, or listed disabled with its reason: "plugin not installed on this instance", "requires
+  the enterprise plan". Never hidden.
+- An analytic (CDC) child has a **mode** (`mode`, `childModeOf`): **table** (default), the
+  `tables` pattern, each table keeping its schema and name on the child; or **index**, named
+  `indexes` with the keys of `replication-plugin-index` (`name`, `sql`, `slaveSchema`,
+  `slaveTable`, `targetEngine`, `destination`): a name and a SELECT each, `all` refused (the
+  reserved stream name), no name twice, an index's own destination installed and granted. The
+  indexes are set on the child before its seed; in index mode the seed copies no table (every table
+  keeps replicating natively) and the plugin fills each index from its own init. The MCP
+  `cluster-create-child` takes `mode` and `indexes` (a JSON array). The child master's card shows
+  the mode, and the tables or the index names.
 
 ## Plan checks, in order
 

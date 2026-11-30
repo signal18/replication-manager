@@ -57,6 +57,14 @@ function DBServerGrid({
 }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
   const clusterAlerts = useSelector((state) => state.cluster.clusterAlerts)
+  // an analytic (CDC) child: its mode, the tables it copies or its named indexes, on its master's card
+  const clusterConfig = useSelector((state) => state.cluster.clusterData?.config)
+  const cdcIndexes = (clusterConfig?.replicationPluginIndexes || []).map((x) => x.name)
+  const cdcMode = clusterConfig?.replicationPluginDestination
+    ? cdcIndexes.length > 0
+      ? `CDC ${clusterConfig.replicationPluginDestination}, index mode: ${cdcIndexes.join(', ')}`
+      : `CDC ${clusterConfig.replicationPluginDestination}, table mode: ${clusterConfig.replicationPluginTables || 'no table'}`
+    : ''
 
   const { isOpen: isServiceInfoOpen, onToggle: onServiceInfoToggle } = useDisclosure({ defaultIsOpen: false })
   const { isOpen: isReplicationVarOpen, onToggle: onReplicationVarToggle } = useDisclosure({ defaultIsOpen: defaultOpenAll })
@@ -190,6 +198,11 @@ function DBServerGrid({
 
               <Flex direction='column' width='100%' mb={2} gap='0' className={`${styles.body} ${styles[gridColor]}`}>
                 {/* the link to the parent (or to this child) stopped: the back end's state, in words */}
+                {cdcMode && rowData?.id === clusterMasterId && (
+                  <Box px='2' pt='2' fontSize='sm' whiteSpace='normal'>
+                    {cdcMode}
+                  </Box>
+                )}
                 {isLinkStopped(rowData, clusterAlerts) && (
                   <Box px='2' pt='2' color='red.500' fontSize='sm' whiteSpace='normal'>
                     {linkStoppedText(rowData, clusterAlerts)}

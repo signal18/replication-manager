@@ -15,8 +15,11 @@ import {
   NumberInput,
   NumberInputField,
   Select,
+  Radio,
+  RadioGroup,
   Stack,
-  Text
+  Text,
+  Textarea
 } from '@chakra-ui/react'
 import React, { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
@@ -38,22 +41,32 @@ import { createChildCluster, selectClusterS3Providers } from '../../redux/cluste
 // Analytic makes an analytic child: the chosen tables made at the seed by a destination plugin,
 // which feeds them from the parent's binlog.
 
-// The kinds of child, by replication plugin type: what each is for and the minimum it reserves.
-// Staging is an option of the Native kind (one replica detached for the dev team).
-const CHILD_KINDS = [
-  { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master with MariaDB replication, to test a migration (another release) under its real writes. 2 databases.' },
-  { value: 'innodb', label: 'MariaDB (InnoDB) CDC', help: 'DWH child: copies of chosen tables and denormalized tables kept up to date from the parent\'s binlog, in InnoDB. At least 4 DBU, 1 database.' },
-  { value: 'duckdb', label: 'DuckDB', help: 'DWH child: columnar copies in MariaDB\'s DuckDB engine, queried with plain MariaDB SQL (enterprise plugin). At least 4 DBU, 1 database.' },
-  { value: 'columnstore', label: 'ColumnStore', help: 'The parent\'s tables converted to ColumnStore at the seed, fed by replication. At least 2 DBU per server, 1 database.' }
-]
+// The kinds of child, by replication plugin type, come from the back end with each plan
+// (plan.childTypes: value, label, help, cdc, enabled, reason): a kind whose plugin is not on this
+// instance, or that the plan does not grant, stays listed, disabled, with its reason. Before the
+// first plan answers, only the native kind is offered.
+const NATIVE_KIND = { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master.', enabled: true }
+
+// an index of index mode, as the child's replication-plugin-index holds it (the config's keys)
+const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', targetEngine: '', destination: '' })
 
 function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canStage = true, isOpen, closeModal }) {
   // the replication plugin type of the child, and the staging option of the Native type
   const [childType, setChildType] = useState('native')
   const [staging, setStaging] = useState(initialKind === 'staging')
   const kind = childType === 'native' && staging ? 'staging' : 'child'
-  const topology = childType === 'columnstore' ? 'columnstore' : childType === 'innodb' || childType === 'duckdb' ? 'analytic' : ''
-  const destination = childType === 'innodb' || childType === 'duckdb' ? childType : ''
+  const [childTypes, setChildTypes] = useState([NATIVE_KIND])
+  const typeOf = (v) => childTypes.find((k) => k.value === v)
+  const cdcType = !!typeOf(childType)?.cdc
+  const topology = childType === 'columnstore' ? 'columnstore' : cdcType ? 'analytic' : ''
+  const destination = cdcType ? childType : ''
+  // a CDC child copies tables as they are (table mode) or fills named denormalized indexes
+  const [mode, setMode] = useState('table')
+  const [indexes, setIndexes] = useState([newIndex()])
+  const setIndex = (i, field, value) => {
+    setIndexes(indexes.map((x, n) => (n === i ? { ...x, [field]: value } : x)))
+    setPlan(null)
+  }
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const parent = selectedCluster?.name
@@ -70,14 +83,25 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
   // the choice 'analytic' is a child of the usual topology with a destination plugin (CDC_CORE.md);
   // the plan gives the image of the plugin's manifest
   const analytic = topology === 'analytic'
-  const request = () => ({ name, dbImage, dbCount: Number(dbCount) || 0, dbu: Number(dbu) || 0, topology: analytic ? '' : topology, destination: analytic ? destination : '', tables: analytic ? tables : '', s3Provider: kind === 'child' ? s3Provider : '' })
+  const request = () => ({
+    name,
+    dbImage,
+    dbCount: Number(dbCount) || 0,
+    dbu: Number(dbu) || 0,
+    topology: analytic ? '' : topology,
+    destination: analytic ? destination : '',
+    tables: analytic && mode === 'table' ? tables : '',
+    mode: analytic ? mode : '',
+    indexes: analytic && mode === 'index' ? indexes : [],
+    s3Provider: kind === 'child' ? s3Provider : ''
+  })
   const changeType = (t, stage = staging) => {
     setChildType(t)
     setPlan(null)
     if (t === 'columnstore') {
       setDbImage('signal18/mariadb-columnstore:11.8')
       setDbCount(1)
-    } else if (t === 'innodb' || t === 'duckdb') {
+    } else if (typeOf(t)?.cdc) {
       setDbImage('')
       setDbCount(1)
     } else {
@@ -97,6 +121,9 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
       const { data, status } = await clusterService.createChildCluster(parent, kind, { ...request(), confirm: false })
       if (status === 200) {
         setPlan(data)
+        if (Array.isArray(data?.childTypes) && data.childTypes.length > 0) {
+          setChildTypes(data.childTypes)
+        }
       } else {
         setRefusal(typeof data === 'string' && data.trim() ? data.trim() : `HTTP ${status}`)
       }
@@ -132,11 +159,13 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
             <FormControl>
               <FormLabel fontSize='sm'>Replication type</FormLabel>
               <Select id='child-type' size='sm' value={childType} onChange={(e) => changeType(e.target.value)}>
-                {CHILD_KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>{k.label}</option>
+                {childTypes.map((k) => (
+                  <option key={k.value} value={k.value} disabled={!k.enabled}>
+                    {k.label}{k.enabled ? '' : ` (${k.reason})`}
+                  </option>
                 ))}
               </Select>
-              <FormHelperText fontSize='xs'>{CHILD_KINDS.find((k) => k.value === childType)?.help}</FormHelperText>
+              <FormHelperText fontSize='xs'>{typeOf(childType)?.help}</FormHelperText>
             </FormControl>
             {childType === 'native' && (
               <FormControl>
@@ -148,9 +177,55 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
             {analytic && (
               <>
                 <FormControl>
-                  <FormLabel fontSize='sm'>Tables (schema.table or schema.*, comma separated)</FormLabel>
-                  <Input id='child-tables' size='sm' value={tables} placeholder='shop.orders, shop.*' onChange={(e) => { setTables(e.target.value); setPlan(null) }} />
+                  <FormLabel fontSize='sm'>Mode</FormLabel>
+                  <RadioGroup id='child-mode' size='sm' value={mode} onChange={(v) => { setMode(v); setPlan(null) }}>
+                    <Stack direction='row' spacing={4}>
+                      <Radio value='table'>Tables, copied as they are</Radio>
+                      <Radio value='index'>Named indexes (denormalizing queries)</Radio>
+                    </Stack>
+                  </RadioGroup>
                 </FormControl>
+                {mode === 'table' && (
+                  <FormControl>
+                    <FormLabel fontSize='sm'>Tables (schema.table or schema.*, comma separated)</FormLabel>
+                    <Input id='child-tables' size='sm' value={tables} placeholder='shop.orders, shop.*' onChange={(e) => { setTables(e.target.value); setPlan(null) }} />
+                    <FormHelperText fontSize='xs'>Each table keeps its schema and name on the child.</FormHelperText>
+                  </FormControl>
+                )}
+                {mode === 'index' &&
+                  indexes.map((x, i) => (
+                    <Stack key={i} spacing={1} borderWidth='1px' borderRadius='md' p={2}>
+                      <Input size='sm' value={x.name} placeholder='index name (not all)' onChange={(e) => setIndex(i, 'name', e.target.value)} />
+                      <Textarea size='sm' rows={3} value={x.sql} placeholder='SELECT ... FROM shop.orders o JOIN shop.lines l ON ...' onChange={(e) => setIndex(i, 'sql', e.target.value)} />
+                      <Stack direction='row' spacing={2}>
+                        <Input size='sm' value={x.slaveSchema} placeholder='destination schema' onChange={(e) => setIndex(i, 'slaveSchema', e.target.value)} />
+                        <Input size='sm' value={x.slaveTable} placeholder='destination table' onChange={(e) => setIndex(i, 'slaveTable', e.target.value)} />
+                      </Stack>
+                      <Stack direction='row' spacing={2}>
+                        <Select size='sm' value={x.destination} onChange={(e) => setIndex(i, 'destination', e.target.value)}>
+                          <option value=''>destination: the child's ({typeOf(childType)?.label})</option>
+                          {childTypes
+                            .filter((k) => k.cdc)
+                            .map((k) => (
+                              <option key={k.value} value={k.value} disabled={!k.enabled}>
+                                {k.label}{k.enabled ? '' : ` (${k.reason})`}
+                              </option>
+                            ))}
+                        </Select>
+                        <Input size='sm' value={x.targetEngine} placeholder="engine (empty: the destination's)" onChange={(e) => setIndex(i, 'targetEngine', e.target.value)} />
+                      </Stack>
+                      {indexes.length > 1 && (
+                        <RMButton size='small' variant='outline' onClick={() => { setIndexes(indexes.filter((_, n) => n !== i)); setPlan(null) }}>
+                          Remove
+                        </RMButton>
+                      )}
+                    </Stack>
+                  ))}
+                {mode === 'index' && (
+                  <RMButton size='small' variant='outline' onClick={() => { setIndexes([...indexes, newIndex()]); setPlan(null) }}>
+                    Add an index
+                  </RMButton>
+                )}
               </>
             )}
             {kind === 'child' && (
@@ -187,12 +262,12 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
               {plan && (
                 <Stack spacing={1}>
                   <Text>
-                    <b>{plan.name}</b> on {plan.orchestrator}{plan.topology ? `, topology ${plan.topology}` : ''}{plan.destination ? `, ${plan.destination} copies of ${plan.tables}` : ''}: {plan.dbCount} × {plan.dbImage}, {plan.dbuPerNode} DBU per node, proxy{' '}
+                    <b>{plan.name}</b> on {plan.orchestrator}{plan.topology ? `, topology ${plan.topology}` : ''}{plan.destination ? (plan.mode === 'index' ? `, ${plan.destination}, indexes ${(plan.indexNames || []).join(', ')}` : `, ${plan.destination} copies of ${plan.tables}`) : ''}: {plan.dbCount} × {plan.dbImage}, {plan.dbuPerNode} DBU per node, proxy{' '}
                     {plan.proxy || 'none'}
                   </Text>
                   <Text>
                     GTID domain {plan.domain}. Its master replicates from {plan.parent} through the channel{' '}
-                    {plan.sourceName ? `'${plan.sourceName}'` : 'default'} (the parent's), its own replicas through '{plan.ownSourceName}'. The
+                    {`'${plan.sourceName || ''}'`} (the parent's), its own replicas through '{plan.ownSourceName}'. The
                     parent's monitoring and replication accounts and {plan.backupLogicalType} backups.
                   </Text>
                   <Text>

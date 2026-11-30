@@ -2485,7 +2485,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "name, dbImage, dbCount, topology (child only), confirm",
+                        "description": "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason",
                         "name": "request",
                         "in": "body",
                         "schema": {
@@ -2563,7 +2563,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "name, dbImage, dbCount, topology (child only), confirm",
+                        "description": "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason",
                         "name": "request",
                         "in": "body",
                         "schema": {
@@ -30466,8 +30466,16 @@ const docTemplate = `{
                 "statusTime": {
                     "type": "string"
                 },
+                "stream": {
+                    "description": "Stream: the index stream (all, or an index's name)",
+                    "type": "string"
+                },
                 "streamBytes": {
                     "description": "written into the bucket (publish) or read from it (feed), since the plugin started",
+                    "type": "integer"
+                },
+                "streamPurged": {
+                    "description": "StreamPurged: publish, the checkpoints deleted past the stream's cap before the reader\napplied them, since the plugin started (the reader then needs a reseed)",
                     "type": "integer"
                 },
                 "target": {
@@ -31686,6 +31694,10 @@ const docTemplate = `{
         "config.ReplicationPluginIndex": {
             "type": "object",
             "properties": {
+                "destination": {
+                    "description": "Destination: the destination plugin this index goes through, as replication-plugin-destination\nnames one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination\nis a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB\nindexes side by side (CDC_S3_STREAM.md)",
+                    "type": "string"
+                },
                 "init": {
                     "description": "Init: \"select\" (or empty), a SELECT on a consistent snapshot of the source, range by\nrange; \"backup\" (table mode), the parent's latest split dump",
                     "type": "string"
@@ -34604,6 +34616,9 @@ const docTemplate = `{
                 "provDbDiskType": {
                     "type": "string"
                 },
+                "provDbDockerEnginesBundle": {
+                    "type": "boolean"
+                },
                 "provDbDockerImg": {
                     "type": "string"
                 },
@@ -35261,6 +35276,9 @@ const docTemplate = `{
                 },
                 "replicationPluginSource": {
                     "type": "string"
+                },
+                "replicationPluginSubscriberTimeout": {
+                    "type": "integer"
                 },
                 "replicationPluginTables": {
                     "type": "string"
@@ -36365,6 +36383,13 @@ const docTemplate = `{
                     "description": "the parent's",
                     "type": "string"
                 },
+                "childTypes": {
+                    "description": "ChildTypes: the kinds of child this parent can have, each enabled or with its reason (the\nGUI's list: a plugin missing or not granted stays listed, disabled, never hidden)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.ChildType"
+                    }
+                },
                 "dbCount": {
                     "type": "integer"
                 },
@@ -36382,7 +36407,24 @@ const docTemplate = `{
                     "description": "GTID domain: the one of its name",
                     "type": "string"
                 },
+                "indexNames": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "indexes": {
+                    "description": "Indexes: the indexes the child is created with (index mode), the keys of replication-plugin-index",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndex"
+                    }
+                },
                 "kind": {
+                    "type": "string"
+                },
+                "mode": {
+                    "description": "Mode, IndexNames: an analytic child's mode (table or index) and its named indexes",
                     "type": "string"
                 },
                 "name": {
@@ -36417,7 +36459,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "tables": {
-                    "description": "the tables it copies",
+                    "description": "the tables it copies (table mode)",
                     "type": "string"
                 },
                 "topology": {
@@ -36449,6 +36491,16 @@ const docTemplate = `{
                     "description": "Destination: an analytic child (CDC_CORE.md), the destination plugin (replplugin-\u003cname\u003e)\nthat makes the copies of Tables (schema.table or schema.*, comma separated) at the seed\nand feeds them; its manifest gives the default image and the tags",
                     "type": "string"
                 },
+                "indexes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndex"
+                    }
+                },
+                "mode": {
+                    "description": "Mode: an analytic child's mode, \"table\" (or empty): the Tables copied as they are; \"index\":\nthe named Indexes, each a denormalizing query and its destination (the keys of\nreplication-plugin-index: name, sql, slaveSchema, slaveTable, targetEngine, destination)",
+                    "type": "string"
+                },
                 "name": {
                     "description": "default \u003cparent\u003e-staging or \u003cparent\u003e-child",
                     "type": "string"
@@ -36462,6 +36514,29 @@ const docTemplate = `{
                 },
                 "topology": {
                     "description": "Topology: the child's topology-target, set before its bootstrap (#2012); \"\" the\ndefault. columnstore: a ColumnStore child of an OLTP parent, its tables converted at\nthe seed (#2010), image signal18/mariadb-columnstore and 1 database (the UM) by default",
+                    "type": "string"
+                }
+            }
+        },
+        "server.ChildType": {
+            "type": "object",
+            "properties": {
+                "cdc": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "help": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "value": {
                     "type": "string"
                 }
             }

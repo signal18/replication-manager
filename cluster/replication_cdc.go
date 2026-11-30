@@ -60,6 +60,7 @@ const (
 	ReplicationPluginMariaDBDuckDBCDC      = "repl-mariadb-duckdb-cdc"
 	ReplicationPluginMariaDBColumnStoreCDC = "repl-mariadb-columnstore-cdc"
 	ReplicationPluginMariaDBMariaDBCDC     = "repl-mariadb-mariadb-cdc"
+	ReplicationPluginMariaDBS3CDC          = "repl-mariadb-s3-cdc"
 	ReplicationPluginPostgreSQLMariaDBCDC  = "repl-postgresql-mariadb-cdc"
 )
 
@@ -105,7 +106,25 @@ var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB (InnoDB) CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
+}
+
+// KnownChildDestination is a destination plugin a child cluster of a MariaDB parent can take, known
+// whether or not its binary is on this instance: its name, its short name, its label.
+type KnownChildDestination struct{ Name, Short, Label string }
+
+// KnownChildDestinations are the CDC destinations of a MariaDB parent's analytic child (the
+// ColumnStore child, a topology of its own, and the PostgreSQL migration are not among them).
+func KnownChildDestinations() []KnownChildDestination {
+	var out []KnownChildDestination
+	for _, d := range cdcPlugins {
+		if d.short == "columnstore" || d.short == "postgresql" {
+			continue
+		}
+		out = append(out, KnownChildDestination{Name: d.name, Short: d.short, Label: d.manifest.Label})
+	}
+	return out
 }
 
 // cdcManifest is the manifest of a CDC plugin no name is known for (a binary of another name

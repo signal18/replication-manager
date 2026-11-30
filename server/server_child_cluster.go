@@ -64,24 +64,32 @@ type ChildRequest = repmanmcp.ChildClusterSpec
 // ChildPlan is what create-staging or create-child will build, returned before anything
 // is created.
 type ChildPlan struct {
-	Kind              string   `json:"kind"`
-	Parent            string   `json:"parent"`
-	Name              string   `json:"name"`
-	Orchestrator      string   `json:"orchestrator"`
-	DBImage           string   `json:"dbImage"`
-	DBCount           int      `json:"dbCount"`
-	DBUPerNode        int      `json:"dbuPerNode"`
-	Proxy             string   `json:"proxy"`                 // "" = none
-	Domain            string   `json:"domain"`                // GTID domain: the one of its name
-	SourceName        string   `json:"sourceName"`            // channel from the parent's master: the parent's replication-source-name
-	OwnSourceName     string   `json:"ownSourceName"`         // the new cluster's replication-source-name (its master to its replicas)
-	BackupLogicalType string   `json:"backupLogicalType"`     // the parent's
-	Topology          string   `json:"topology,omitempty"`    // the child's topology-target, "" the default (#2012)
-	Destination       string   `json:"destination,omitempty"` // an analytic child's destination plugin (CDC_CORE.md)
-	Tables            string   `json:"tables,omitempty"`      // the tables it copies
-	S3Provider        string   `json:"s3Provider,omitempty"`  // the parent's S3 provider copied as the child's S3 engine backend
-	Backup            string   `json:"backup"`
-	Notes             []string `json:"notes,omitempty"`
+	Kind              string `json:"kind"`
+	Parent            string `json:"parent"`
+	Name              string `json:"name"`
+	Orchestrator      string `json:"orchestrator"`
+	DBImage           string `json:"dbImage"`
+	DBCount           int    `json:"dbCount"`
+	DBUPerNode        int    `json:"dbuPerNode"`
+	Proxy             string `json:"proxy"`                 // "" = none
+	Domain            string `json:"domain"`                // GTID domain: the one of its name
+	SourceName        string `json:"sourceName"`            // channel from the parent's master: the parent's replication-source-name
+	OwnSourceName     string `json:"ownSourceName"`         // the new cluster's replication-source-name (its master to its replicas)
+	BackupLogicalType string `json:"backupLogicalType"`     // the parent's
+	Topology          string `json:"topology,omitempty"`    // the child's topology-target, "" the default (#2012)
+	Destination       string `json:"destination,omitempty"` // an analytic child's destination plugin (CDC_CORE.md)
+	Tables            string `json:"tables,omitempty"`      // the tables it copies (table mode)
+	// Mode, IndexNames: an analytic child's mode (table or index) and its named indexes
+	Mode       string   `json:"mode,omitempty"`
+	IndexNames []string `json:"indexNames,omitempty"`
+	// Indexes: the indexes the child is created with (index mode), the keys of replication-plugin-index
+	Indexes []config.ReplicationPluginIndex `json:"indexes,omitempty"`
+	// ChildTypes: the kinds of child this parent can have, each enabled or with its reason (the
+	// GUI's list: a plugin missing or not granted stays listed, disabled, never hidden)
+	ChildTypes []ChildType `json:"childTypes"`
+	S3Provider string      `json:"s3Provider,omitempty"` // the parent's S3 provider copied as the child's S3 engine backend
+	Backup     string      `json:"backup"`
+	Notes      []string    `json:"notes,omitempty"`
 }
 
 // AnalyticChildMinDBU: the DBU of each database of an analytic (DWH) child at least (#2473)
@@ -137,11 +145,94 @@ func childProxyCredential(parent *cluster.Cluster, proxyType string) (key, cred,
 	return "", "", "", ""
 }
 
+// ChildType is a kind of child a parent can have, as the New Child Cluster lists it: enabled, or
+// disabled with its reason (never hidden).
+type ChildType struct {
+	Value   string `json:"value"`
+	Label   string `json:"label"`
+	Help    string `json:"help"`
+	CDC     bool   `json:"cdc"`
+	Enabled bool   `json:"enabled"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// childTypeHelp: what each kind of child is for and the minimum it reserves.
+var childTypeHelp = map[string]string{
+	"native":      "Replicates live from the parent's master with MariaDB replication, to test a migration (another release) under its real writes. 2 databases.",
+	"innodb":      "DWH child: copies of chosen tables, or named denormalized indexes, kept up to date from the parent's binlog, in InnoDB. At least 4 DBU, 1 database.",
+	"duckdb":      "DWH child: columnar copies in MariaDB's DuckDB engine, queried with plain MariaDB SQL (enterprise plugin). At least 4 DBU, 1 database.",
+	"s3":          "DWH child: partitioned tables held by MariaDB's S3 engine, rebuilt by partition (enterprise plugin, needs an S3 provider). At least 4 DBU, 1 database.",
+	"columnstore": "The parent's tables converted to ColumnStore at the seed, fed by replication. At least 2 DBU per server, 1 database.",
+}
+
+// childTypesOf lists the kinds of child of parent: Native always; each known destination plugin
+// and ColumnStore enabled when its plugin is on this instance and the seat's plan grants it, else
+// disabled with the reason.
+func childTypesOf(parent *cluster.Cluster) []ChildType {
+	out := []ChildType{{Value: "native", Label: "Native", Help: childTypeHelp["native"], Enabled: true}}
+	check := func(t ChildType, plugin string) ChildType {
+		if _, err := parent.ReplicationPluginManifest(plugin); err != nil {
+			t.Reason = "plugin not installed on this instance"
+		} else if err := parent.ReplicationPluginAllowed(plugin); err != nil {
+			t.Reason = "requires the enterprise plan"
+		} else {
+			t.Enabled = true
+		}
+		return t
+	}
+	for _, d := range cluster.KnownChildDestinations() {
+		out = append(out, check(ChildType{Value: d.Short, Label: d.Label, Help: childTypeHelp[d.Short], CDC: true}, d.Name))
+	}
+	out = append(out, check(ChildType{Value: "columnstore", Label: "ColumnStore", Help: childTypeHelp["columnstore"]}, "columnstore"))
+	return out
+}
+
+// childModeOf checks an analytic child's mode: table mode needs its tables (each keeps its schema
+// and name on the child); index mode needs named indexes, each a denormalizing query and its
+// destination (the keys of replication-plugin-index), the name all reserved, a destination of its
+// own installed and granted.
+func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) error {
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "", "table":
+		plan.Mode = "table"
+		if plan.Tables == "" {
+			return fmt.Errorf("an analytic child in table mode needs tables: the tables to copy, schema.table or schema.*")
+		}
+	case "index":
+		plan.Mode, plan.Tables = "index", ""
+		if len(req.Indexes) == 0 {
+			return fmt.Errorf("an analytic child in index mode needs at least one named index")
+		}
+		seen := map[string]bool{}
+		for _, idx := range req.Indexes {
+			idx.Name, idx.Mode = strings.TrimSpace(idx.Name), ""
+			idx.SQL = strings.TrimRight(strings.TrimSpace(idx.SQL), ";")
+			if err := config.ValidateReplicationPluginIndex(idx); err != nil {
+				return err
+			}
+			if seen[idx.Name] {
+				return fmt.Errorf("index %s is named twice", idx.Name)
+			}
+			seen[idx.Name] = true
+			if d := strings.TrimSpace(idx.Destination); d != "" {
+				if err := parent.ReplicationPluginAllowed(d); err != nil {
+					return fmt.Errorf("index %s: %w", idx.Name, err)
+				}
+			}
+			plan.Indexes = append(plan.Indexes, idx)
+			plan.IndexNames = append(plan.IndexNames, idx.Name)
+		}
+	default:
+		return fmt.Errorf("mode %q: table or index", req.Mode)
+	}
+	return nil
+}
+
 // PlanChildCluster checks a create-staging or create-child request against the parent
 // and returns what would be created. The first check is the parent's logical backup:
 // without it nothing can be seeded, so nothing is created.
 func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req ChildRequest, mode childMode) (ChildPlan, error) {
-	plan := ChildPlan{Kind: mode.kind, Parent: parent.Name}
+	plan := ChildPlan{Kind: mode.kind, Parent: parent.Name, ChildTypes: childTypesOf(parent)}
 	backup, _, err := parent.ParentLogicalBackup()
 	if err != nil {
 		return plan, err
@@ -180,8 +271,8 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		if mode.staging || plan.Topology != "" {
 			return plan, fmt.Errorf("an analytic child is a child cluster of the default topology")
 		}
-		if plan.Tables == "" {
-			return plan, fmt.Errorf("an analytic child needs tables: the tables to copy, schema.table or schema.*")
+		if err := childModeOf(parent, &plan, req); err != nil {
+			return plan, err
 		}
 		// the plugin installed, and granted by the seat's plan (an enterprise tier)
 		if err := parent.ReplicationPluginAllowed(plan.Destination); err != nil {
@@ -235,7 +326,9 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		plan.Notes = append(plan.Notes, "each table of the parent's backup is converted to ColumnStore at the seed: keys removed, types widened or mapped (the log lists every change)")
 		plan.Notes = append(plan.Notes, fmt.Sprintf("%d ColumnStore servers, each its own failover service holding a dbroot; the master is seeded, the others replicate its schema", plan.DBCount))
 	}
-	if plan.Destination != "" {
+	if plan.Destination != "" && plan.Mode == "index" {
+		plan.Notes = append(plan.Notes, "index mode: the indexes "+strings.Join(plan.IndexNames, ", ")+" are filled by "+cluster.CanonicalReplicationPluginName(plan.Destination)+" (or each index's own destination) from a SELECT on a consistent snapshot of the parent, then its binlog; every table keeps replicating natively")
+	} else if plan.Destination != "" {
 		plan.Notes = append(plan.Notes, "the tables of "+plan.Tables+" are made "+plan.Destination+" tables on the child at the seed (never on the parent) by the replication plugin "+cluster.CanonicalReplicationPluginName(plan.Destination)+", which feeds them from the parent's binlog (a replication of the child's master, beside its channel from the parent); a table it cannot hold stays as it is, replicated natively, with a state giving the reason")
 		if len(manifest.Tags) > 0 {
 			plan.Notes = append(plan.Notes, "configurator tags added: "+strings.Join(manifest.Tags, ", "))
@@ -427,6 +520,12 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 				return cl, fail(err)
 			}
 		}
+		// index mode: the named indexes, before the seed writes the plugin with them
+		for _, idx := range plan.Indexes {
+			if err := cl.PutReplicationPluginIndex(idx); err != nil {
+				return cl, fail(err)
+			}
+		}
 	}
 	if err := repman.SetClusterSetting(cl, "prov-db-domain", plan.Domain); err != nil {
 		return cl, fail(err)
@@ -557,7 +656,7 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Parent cluster name"
-// @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), confirm"
+// @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason"
 // @Success 200 {object} ChildPlan "The plan (confirm false)"
 // @Success 202 {object} ChildPlan "Creation started (confirm true)"
 // @Failure 400 {string} string "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)"
@@ -627,7 +726,7 @@ func (repman *ReplicationManager) createChildClusterRoute(w http.ResponseWriter,
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Parent cluster name"
-// @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), confirm"
+// @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason"
 // @Success 200 {object} ChildPlan "The plan (confirm false)"
 // @Success 202 {object} ChildPlan "Creation started (confirm true)"
 // @Failure 400 {string} string "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)"
