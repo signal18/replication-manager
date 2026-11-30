@@ -140,6 +140,10 @@ type S3Stream struct {
 	Bucket       string `toml:"bucket" json:"bucket,omitempty"`
 	Prefix       string `toml:"prefix" json:"prefix,omitempty"`
 	EnsureBucket bool   `toml:"ensure_bucket" json:"ensureBucket,omitempty"`
+	// LegacyPrefix: a reader of the all stream also reads the flat layout of a publisher of an
+	// older release (<...>/<cluster>, no index segment) until the stream appears at Prefix
+	// (CDC_S3_STREAM.md, mixed versions). To remove in a later major.
+	LegacyPrefix string `toml:"legacy_prefix" json:"legacyPrefix,omitempty"`
 }
 
 // S3SubscribersDir is the folder, under a stream's prefix, of its subscriber objects:

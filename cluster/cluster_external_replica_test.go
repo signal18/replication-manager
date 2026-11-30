@@ -7,6 +7,7 @@ package cluster
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,7 +103,7 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
 	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(fresh, 544, now)
-	if e.Server != "db1.dev4-tpcc:3306" || e.Flavor != "MariaDB" || e.Cluster != "dev4-tpcc" || e.URI != "a.dev4.z" || !e.Remote || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "cdc:feed" {
+	if e.Server != "db1.dev4-tpcc:3306" || e.Flavor != "MariaDB" || e.Cluster != "dev4-tpcc" || e.URI != "a.dev4.z" || !e.Remote || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "all" {
 		t.Errorf("fresh subscriber %+v", e)
 	}
 	caught := fresh
@@ -389,5 +390,62 @@ func TestParentLinkStoppedState(t *testing.T) {
 	native.refreshExternalReplicas()
 	if open(native, nm) {
 		t.Error("WARN0368 stays open once the link runs again")
+	}
+}
+
+// A native link's default channel is the empty name, everywhere: in MariaDB, 'default' would
+// name another connection, so no label ever replaces it (a displayed name could end up in a
+// CHANGE MASTER). A CDC link shows its index stream: all, or the index's name; display only.
+func TestLinkChannelNames(t *testing.T) {
+	native := channel("", "db1.parent", "No", "No")
+	if got := linkChannel(native); got != "" {
+		t.Fatalf("an empty native channel: %q, want \"\"", got)
+	}
+	if got := linkChannel(channel("parent", "db1.parent", "Yes", "Yes")); got != "parent" {
+		t.Fatalf("a named native channel: %q", got)
+	}
+	for name, want := range map[string]string{"cdc:feed": "all", "cdc:feed-orders": "orders", "cdc:publish": "all", "cdc:publish-orders": "orders", "cdc:innodb": "all"} {
+		row := channel(name, "x", "Yes", "Yes")
+		row.Kind = string(ReplicationKindCDC)
+		if got := linkChannel(row); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+
+	parent := &Cluster{Name: "parent", Conf: &config.Config{}}
+	pm := &ServerMonitor{Host: "db1.parent", Port: "3306", URL: "db1.parent:3306", ClusterGroup: parent, State: stateMaster}
+	parent.Servers, parent.master = serverList{pm}, pm
+	child := &Cluster{Name: "child", Conf: &config.Config{}}
+	cm := &ServerMonitor{Host: "db1.child", Port: "3306", URL: "db1.child:3306", ClusterGroup: child, State: stateMaster}
+	child.Servers, child.master = serverList{cm}, cm
+	cm.Replications = cm.replicationsOfRows(native)
+	all := map[string]*Cluster{"parent": parent, "child": child}
+	for _, c := range all {
+		c.clusterList = all
+		c.StateMachine = new(state.StateMachine)
+		c.StateMachine.Init()
+	}
+	// the external replica's name and row
+	parent.refreshExternalReplicas()
+	if len(parent.ExternalReplicas) != 1 || parent.ExternalReplicas[0].Name != "" {
+		t.Fatalf("the external replica's channel: %+v", parent.ExternalReplicas)
+	}
+	var row replicationJSON
+	if reps := parent.ExternalServers[0].Replications; len(reps) != 1 || json.Unmarshal(reps[0], &row) != nil || row.SlaveStatus.ConnectionName.String != "" {
+		t.Fatalf("the external server's row: %s", reps)
+	}
+	// WARN0368's text
+	child.refreshExternalReplicas()
+	found := false
+	for k, st := range *child.StateMachine.CurState {
+		if strings.HasPrefix(k, "WARN0368") {
+			found = true
+			if !strings.Contains(st.ErrDesc, "channel , stopped") || strings.Contains(st.ErrDesc, "default") {
+				t.Fatalf("WARN0368 with an empty channel: %s", st.ErrDesc)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no WARN0368 for the stopped link")
 	}
 }

@@ -81,6 +81,25 @@ publisher and the reader follow.
   loads them (the `s3` configurator tag, the DuckDB engine of MariaDB's DuckDB image): no image of
   ours.
 
+## Mixed versions (to remove in a later major)
+
+A reader of `all` on this release can face a publisher of an older one, which writes its stream
+flat at `publishers/<plugin>/<uri>/<cluster>/`, without the index segment. The reader's queue then
+reads that flat layout (its manifest, its checkpoints, `S3Stream.LegacyPrefix`, set by
+`replStream` for the `all` feed) until it is drained and the stream has appeared at `.../all/`, then
+moves there for good and logs the move once (`S3Queue.followLegacy`). The move has no gap: the
+upgraded publisher numbers on, and the continuity check applies last+1 only. A named index has no
+older layout. Test: `TestS3QueueLegacyLayout`.
+
+## The channel name of a link
+
+The external replica's name and row, and WARN0368, show a link's channel (`linkChannel`): a CDC
+link its index stream, `all` or the index's name, for display only; a native link its real channel
+name, and the empty name for the default channel, never a label: in MariaDB `CHANGE MASTER
+'default'` names another connection. No action reads these names: the GUI's link actions send the
+server's id and cluster, and the server's own replication rows keep their real channel. Test:
+`TestLinkChannelNames`.
+
 ## The reader as a replica (decided)
 
 The publisher's side shows a reader exactly as a replica: its link to the stream is its IO thread,

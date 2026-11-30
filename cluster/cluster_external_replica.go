@@ -127,6 +127,7 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			e.State = cluster.externalReplicaState(rep.Row())
 			out = append(out, e)
 			row, _ := json.Marshal(rep)
+			row = withLinkChannel(row, e.Name)
 			var ver json.RawMessage
 			if cm.DBVersion != nil {
 				ver, _ = json.Marshal(cm.DBVersion)
@@ -149,20 +150,17 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 		seen := map[string]bool{}
 		for _, sub := range subs {
 			e := cluster.subscriberReplica(sub, published[sub.Stream].PublishedSeq, now)
-			if sub.Stream != "" && sub.Stream != config.ReplicationStreamAll {
-				e.Name = e.Name + "-" + sub.Stream
-			}
 			seen[sub.Stream] = true
 			out = append(out, e)
 			row, _ := json.Marshal(cluster.subscriberRow(sub, now)) // the threads the state was read from
-			servers = append(servers, externalServerOf(e, row, sub.DBVersion, ""))
+			servers = append(servers, externalServerOf(e, withLinkChannel(row, e.Name), sub.DBVersion, ""))
 		}
 		// a stream no one has subscribed to yet: the publish itself (the bucket)
 		for _, s := range streams {
 			if seen[s.Stream] {
 				continue
 			}
-			e := ExternalReplica{Name: s.Name, Destination: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
+			e := ExternalReplica{Name: linkChannel(dbhelper.SlaveStatus{ConnectionName: sql.NullString{String: s.Name, Valid: true}, Kind: string(ReplicationKindCDC)}), Destination: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
 				PluginLabel: s.PluginLabel, PluginIcon: s.PluginIcon, Transport: wire.TransportS3, State: s.State, CopyRunning: s.Running, ApplyRunning: s.Running,
 				LagSeconds: s.LagSeconds, GTID: s.GTIDRead, LastError: s.LastError}
 			// the publish's own row: its threads are the plugin's process
@@ -177,9 +175,42 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 	return out, servers
 }
 
+// linkChannel is the channel name a link between two clusters shows (the external replica's name
+// and row, WARN0368): a native channel its own name as it is ("" for the default one); a CDC link the
+// index stream it carries, all (the default stream) or the index's name (feed-<index>,
+// publish-<index>). The servers' own replication rows keep their real channel name (the actions
+// use it).
+func linkChannel(row dbhelper.SlaveStatus) string {
+	name := row.ConnectionName.String
+	if row.Kind == string(ReplicationKindCDC) || strings.HasPrefix(name, cdcLinkPrefix) {
+		link := strings.TrimPrefix(name, cdcLinkPrefix)
+		for _, side := range []string{"feed-", "publish-"} {
+			if strings.HasPrefix(link, side) {
+				return strings.TrimPrefix(link, side)
+			}
+		}
+		return config.ReplicationStreamAll
+	}
+	return name // a native channel as it is, "" for the default one
+}
+
+// withLinkChannel is a replication row's JSON with its connection name set to its link channel.
+func withLinkChannel(raw json.RawMessage, channel string) json.RawMessage {
+	var r replicationJSON
+	if json.Unmarshal(raw, &r) != nil {
+		return raw
+	}
+	r.SlaveStatus.ConnectionName = sql.NullString{String: channel, Valid: true}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
 func externalReplicaOf(clusterName, url string, rep Replication) ExternalReplica {
 	row, m := rep.Row(), rep.Plugin()
-	e := ExternalReplica{Name: row.ConnectionName.String, Cluster: clusterName, Server: url, Plugin: m.Name, PluginType: m.Type, PluginLabel: m.Label, PluginIcon: m.Icon,
+	e := ExternalReplica{Name: linkChannel(row), Cluster: clusterName, Server: url, Plugin: m.Name, PluginType: m.Type, PluginLabel: m.Label, PluginIcon: m.Icon,
 		CopyRunning: row.SlaveIORunning.String == "Yes", ApplyRunning: row.SlaveSQLRunning.String == "Yes", GTID: row.GtidSlavePos.String}
 	if e.PluginLabel == "" {
 		e.PluginLabel = m.Name
@@ -286,7 +317,7 @@ func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 		if lastErr == "" {
 			lastErr = "none"
 		}
-		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0368"], sv.URL, l.parent, ss.ConnectionName.String,
+		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0368"], sv.URL, l.parent, linkChannel(ss),
 			ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, cluster.redactCredentialUsers(lastErr)), ErrFrom: "TOPO", ServerUrl: sv.URL})
 	}
 }
@@ -481,7 +512,10 @@ func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq in
 	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Remote: true, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL}
 	r := cluster.subscriberRow(sub, now)
 	row := r.SlaveStatus
-	e.Name = row.ConnectionName.String
+	e.Name = sub.Stream // its channel: the index stream it reads (linkChannel)
+	if e.Name == "" {
+		e.Name = config.ReplicationStreamAll
+	}
 	e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = r.Plugin, r.PluginType, r.PluginLabel, r.PluginIcon
 	if r.Transport != "" {
 		e.Transport = r.Transport
