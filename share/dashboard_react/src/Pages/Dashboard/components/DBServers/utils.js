@@ -121,4 +121,8 @@ export const getServerDisplayName = (rowData) =>
 
 // isLinkMarked: the signal icon after the engine logo: a server of another cluster this master
 // replicates towards, or a link of a replication plugin (its type, from the back end, not native)
-export const isLinkMarked = (row) => !!row?.isExternal || (!!row?.replicationType && row.replicationType !== 'native')
+export const isLinkMarked = (row) =>
+  !!row?.isExternal ||
+  (!!row?.replicationType && row.replicationType !== 'native') ||
+  // the receiving side: a server fed by a replication plugin (a CDC feed from its parent)
+  feedsOf(row).length > 0
