@@ -101,8 +101,28 @@ func (s *MCPServer) registerAnalyticChildTools() {
 	)
 }
 
-// registerReplicationStreamWriteTools: the reset of an S3 stream from zero, on the reader's cluster.
+// registerReplicationStreamWriteTools: the reset of an S3 stream from zero, on the reader's cluster;
+// the actions on a CDC link's other side, on the source's cluster.
 func (s *MCPServer) registerReplicationStreamWriteTools() {
+	s.addTool(
+		mcp.NewTool("cluster-cdc-link-action",
+			mcp.WithDescription("Act on the other side of a CDC link of a cluster (its cdcLinks, the monitor_cdc objects): start or stop the reader's feed, or reset-stream (restart the stream from zero, asked on the reader's cluster). Sent to the destination's replication-manager through its API as your own Cloud18 identity (your session's token, audience replication-manager-api): its ACL decides, nothing is widened here; without a Cloud18 identity the action is refused. Needs cluster-replication on the source cluster."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the source cluster of the link")),
+			mcp.WithString("link_id", mcp.Required(), mcp.Description("The link's id (cdcLinks[].id)")),
+			mcp.WithString("action", mcp.Required(), mcp.Description("start, stop or reset-stream")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			res, err := s.repman.CDCLinkActionAs(principalFrom(ctx), cl, req.GetString("link_id", ""), req.GetString("action", ""))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return mcp.NewToolResultText(toJSON(res)), nil
+		},
+	)
 	s.addTool(
 		mcp.NewTool("cluster-reset-replication-stream",
 			mcp.WithDescription("Restart an S3 CDC stream of a cluster's feed from zero (the reader's cluster): the feed of the stream stops and drops its position, and asks the publisher's replication-manager to clear the stream in the bucket (its checkpoints and markers, never the subscribers' objects) and start a new initial load from the source (only read). The feed starts again once the publisher acknowledges (state CINF0041 meanwhile). Needs cluster-replication."),

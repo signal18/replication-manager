@@ -13,9 +13,11 @@ import { clusterService } from '../../../../services/clusterService'
 //   - a child master of this replication-manager: stop or start its channel from this cluster
 //     (its cluster's stop-slave / start-slave, with the rights on that cluster);
 //   - this cluster's own S3 publish: stop or start the publish (replication-plugin-publish-enabled);
-//   - a subscriber on another replication-manager: open its instance, no remote action;
+//   - a subscriber on another replication-manager (a CDC link, linkId): open its instance, and start,
+//     stop or reset its reader there, sent to that replication-manager as the user's own Cloud18
+//     identity: its ACL decides (api_cdc_link.go);
 //   - every one: its status.
-function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, from = 'gridView' }) {
+function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, linkId = '', from = 'gridView' }) {
   const dispatch = useDispatch()
   const [confirm, setConfirm] = useState(null)
   const [status, setStatus] = useState(null)
@@ -52,6 +54,28 @@ function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, from = 'gri
             onClick: () => setConfirm({ title: publishEnabled ? 'Stop the S3 publish? Its position and the bucket are kept.' : 'Start the S3 publish?', run: () => dispatch(switchSetting({ clusterName, setting: 'replication-plugin-publish-enabled' })) })
           }
         ]
+      : []),
+    ...(remote && linkId
+      ? [
+          ['start', 'Start Remote Reader', `Start the reader of ${e.destination || e.server} on its replication-manager, as your Cloud18 identity?`],
+          ['stop', 'Stop Remote Reader', `Stop the reader of ${e.destination || e.server} on its replication-manager, as your Cloud18 identity? Its position is kept.`],
+          ['reset-stream', 'Restart Stream From Zero', `Restart the stream of ${e.destination || e.server} from zero, asked on its replication-manager as your Cloud18 identity? A new initial load follows.`]
+        ].map(([action, name, title]) => ({
+          name,
+          isDisabled: g['db-replication'] == false,
+          onClick: () =>
+            setConfirm({
+              title,
+              run: async () => {
+                try {
+                  const { data } = await clusterService.cdcLinkAction(clusterName, linkId, action)
+                  setStatus(JSON.stringify(data, null, 2))
+                } catch (err) {
+                  setStatus(String(err?.response?.data || err?.message || err))
+                }
+              }
+            })
+        }))
       : []),
     ...(remote && e.link ? [{ name: `Open on ${e.link.replace(/^https?:\/\//, '')}`, onClick: () => window.open(e.link, '_blank', 'noopener') }] : []),
     { name: 'Show Status', onClick: showStatus }

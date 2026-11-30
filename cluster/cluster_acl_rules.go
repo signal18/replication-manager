@@ -244,6 +244,7 @@ var clusterACLRules = []ACLRule{
 	{"/replication-plugin-actions/reinit/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/drop-source-objects/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/reset-stream/", nil, []string{config.GrantClusterReplication}},
+	{"/cdc-links/", nil, []string{config.GrantClusterReplication}},
 	{"/secret-kv-list", nil, []string{config.GrantClusterSettings, config.GrantDBConfigFlag}},
 	{"/secret-kv-actions/add", nil, []string{config.GrantClusterSettings}},
 	{"/secret-kv-actions/edit/", nil, []string{config.GrantClusterSettings}},

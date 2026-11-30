@@ -291,7 +291,31 @@ interface's base, the family's own work its plugin.
    `parentLinkStopped`, its cluster's WARN0368, so the "))" signal blinks red in the parent's table).
    `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
    `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
-   same table component). `CDCLink` declares `Replicator` with the remote read (2.3), not before.
+   same table component).
+   **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
+   repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
+   subscriber object): the remote cluster's servers and states (`topology/servers`), its open states
+   (`topology/alerts`, at most 20 of each), and the link's reader (`replication-plugin-stream`, its feed
+   for the link's stream), shown as `remote` on the link and in the CDC info section; the applied
+   checkpoint and the lag then come from the reader, not from the bucket.
+   - Identity: the background read signs in with the Cloud18 token of audience
+     `replication-manager-api` that repman obtains from the credential it keeps for the account the
+     instance is registered with (`Cloud18InstanceLoginToken`, the same token the peer logins use). An
+     action (start, stop or reset-stream of the remote reader:
+     `POST /api/clusters/{cluster}/cdc-links/{linkId}/actions/{action}`, MCP `cluster-cdc-link-action`,
+     the link's menu in the GUI) is sent as the logged-in user's own Cloud18 identity (the session's
+     token, `cloud18TokenFor`), refused without one. Never a typed password, never a token copied by
+     hand, never the CRM. The remote side's ACL decides what either sees or does; the local ACL
+     (`/cdc-links/`, cluster-replication) only gates sending it.
+   - Bounded (F2): every call has a deadline (10 s read, 15 s action, the peer client's bounded
+     transport); the read runs in the background at most every 30 s per remote, never on the
+     monitor's goroutine (the tick takes the last read); the cache holds at most 64 remotes (past
+     that, a link says it is not read) and the remote answer is capped (32 servers, 20 errors, 20
+     warnings).
+   - Unreachable: WARN0371 (cluster, TOPO) names the link, the remote and the reason; the link stays
+     shown from the bucket (the subscriber object, its last-seen time).
+   `CDCLink` declares `Replicator`: its one replication decoded from its row as a detached object
+   (its verbs answer an error; acting on it goes to its remote replication-manager).
 3. **Proxies move behind it**: `Proxy` becomes the proxy family's use of `MonitorBase`,
    `DatabaseProxy` its capability set (`Backends`), one proxy type at a time.
 4. **Apps move behind it** (`Routes`), then the non-RDBMS monitor plugins (Sphinx first).

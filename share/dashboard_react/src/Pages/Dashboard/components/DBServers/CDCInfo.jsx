@@ -41,11 +41,26 @@ export const cdcInfoRows = (info) => {
   ]
 }
 
-function CDCInfo({ info, gridColor = '' }) {
+// the remote side, as its replication-manager answered (or why it did not)
+export const cdcRemoteRows = (remote) => {
+  if (!remote) return []
+  if (!remote.reachable) {
+    return [{ key: 'Remote replication-manager', value: `unreachable: ${remote.error || '?'} (${remote.readAt || ''}), shown from the bucket` }]
+  }
+  return [
+    { key: 'Remote replication-manager', value: `${remote.url} / ${remote.cluster} (${remote.readAt})` },
+    { key: 'Remote servers', value: (remote.servers || []).map((s) => `${s.name} ${s.state}`).join(', ') || '-' },
+    ...(remote.reader ? [{ key: 'Remote reader', value: `${remote.reader.enabled ? 'on' : 'off'}, ${remote.reader.state || ''}` }] : []),
+    ...(remote.errors?.length ? [{ key: 'Remote errors', value: remote.errors.join(' | ') }] : []),
+    ...(remote.warnings?.length ? [{ key: 'Remote warnings', value: remote.warnings.join(' | ') }] : [])
+  ]
+}
+
+function CDCInfo({ info, remote, gridColor = '' }) {
   if (!info) return null
   return (
     <TableType2
-      dataArray={cdcInfoRows(info)}
+      dataArray={[...cdcInfoRows(info), ...cdcRemoteRows(remote)]}
       templateColumns='30% auto'
       className={parentStyles.table}
       labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor] || ''}`}

@@ -34,7 +34,10 @@ type CDCLink struct {
 	CrossClusterLink bool            `json:"crossClusterLink"`
 	Link             ExternalReplica `json:"link"`
 	CDCInfo          *CDCInfo        `json:"cdcInfo,omitempty"`
-	mu               sync.Mutex
+	// Remote: the link's other side as its replication-manager answers (monitor_cdc_remote.go);
+	// nil before its first read, or for a publish no one reads
+	Remote *CDCRemote `json:"remote,omitempty"`
+	mu     sync.Mutex
 }
 
 // CDCInfo is the CDC info section of a link (its card and its table row's details).
@@ -126,3 +129,16 @@ func (l *CDCLink) VariableValues() map[string]string { return map[string]string{
 
 // ProvisionSections: a link is not provisioned by this replication-manager.
 func (l *CDCLink) ProvisionSections() map[string]map[string]string { return nil }
+
+var _ Replicator = (*CDCLink)(nil)
+
+// ReplicationLinks: the link's one replication, decoded from its row as a detached object (its
+// verbs answer an error: acting on the link goes to its remote replication-manager, api_cdc_link.go).
+func (l *CDCLink) ReplicationLinks() ReplicationList {
+	var out ReplicationList
+	b, err := json.Marshal(l.Replications)
+	if err != nil || json.Unmarshal(b, &out) != nil {
+		return nil
+	}
+	return out
+}

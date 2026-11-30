@@ -177,7 +177,7 @@ function DBServerGrid({
                 />
 
                 {rowData.isExternal ? (
-                  <ExternalReplicaMenu e={rowData.external} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
+                  <ExternalReplicaMenu e={rowData.external} linkId={rowData.kind === 'monitor_cdc' ? rowData.id : ''} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
                 ) : (
                 <ServerMenu
                   from='gridView'
@@ -232,7 +232,7 @@ function DBServerGrid({
                     isOpen={isReplicationStatusOpen}
                     onToggle={onReplicationStatusToggle}
                     heading={'CDC info'}
-                    body={<CDCInfo info={rowData.cdcInfo} gridColor={gridColor} />}
+                    body={<CDCInfo info={rowData.cdcInfo} remote={rowData.remote} gridColor={gridColor} />}
                   />
                 )}
                 {linksOf(rowData).length > 0 ? (

@@ -59,7 +59,7 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor(
         (row) =>
           selectedCluster?.name && row.isExternal ? (
-            <ExternalReplicaMenu e={row.external} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
+            <ExternalReplicaMenu e={row.external} linkId={row.kind === 'monitor_cdc' ? row.id : ''} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
           ) : selectedCluster?.name ? (
             <ServerMenu
               clusterName={selectedCluster?.name}
@@ -300,7 +300,7 @@ function DBServers({ selectedCluster, user }) {
   return clusterServers?.length > 0 ? (
     <>
       {viewType === 'table' ? (
-        <DataTable data={tableData} columns={columns} renderDetails={(row) => (row?.cdcInfo ? <CDCInfo info={row.cdcInfo} /> : null)} />
+        <DataTable data={tableData} columns={columns} renderDetails={(row) => (row?.cdcInfo ? <CDCInfo info={row.cdcInfo} remote={row.remote} /> : null)} />
       ) : (
         <DBServerGrid
           allDBServers={tableData}

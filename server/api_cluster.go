@@ -269,6 +269,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginReinit)),
 	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/cdc-links/{linkId}/actions/{action}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCDCLinkAction)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationStreamReset)),

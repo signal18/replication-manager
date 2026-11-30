@@ -173,6 +173,7 @@ var toolACLPaths = map[string]string{
 	"cluster-set-analytic-index":            "/replication-plugin-index-actions/put",
 	"cluster-remove-analytic-index":         "/replication-plugin-index-actions/remove/{index}",
 	"cluster-reset-replication-stream":      "/replication-plugin-actions/reset-stream/{stream}",
+	"cluster-cdc-link-action":               "/cdc-links/{link}/actions/{action}",
 	"cluster-alter-engine":                  "/actions/alter-engine",
 	"cluster-alter-table-engine":            "/schema/{schema}/{table}/actions/alter-engine/{engine}",
 	"cluster-rebalance-columnstore":         "/actions/columnstore-rebalance",
@@ -280,6 +281,8 @@ var templateArgs = map[string]string{
 	"{engine}":   "engine_to",
 	"{index}":    "index_name",
 	"{stream}":   "stream_name",
+	"{link}":     "link_id",
+	"{action}":   "action",
 }
 
 // aclArg is one substituted argument: path-escaped, so a value can never

@@ -159,7 +159,17 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []*Serv
 			if sub.Index != nil {
 				info.DestSchema, info.TargetEngine = sub.Index.Schema, sub.Index.TargetEngine
 			}
-			links = append(links, newCDCLink(cluster, e, withLinkChannel(row, e.Name), sub.DBVersion, info))
+			l := newCDCLink(cluster, e, withLinkChannel(row, e.Name), sub.DBVersion, info)
+			// its other side, read from its replication-manager; unreachable: the bucket's view and a state
+			if r := cluster.cdcRemoteOf(sub.APIPublicURL, sub.Cluster, sub.Stream); r != nil {
+				l.Remote = r
+				if r.Reachable && r.Reader != nil {
+					info.AppliedSeq, info.LagSeconds, info.LagCheckpoints = r.Reader.AppliedSeq, r.Reader.LagSeconds, r.Reader.LagCheckpoints
+				} else if !r.Reachable {
+					cluster.SetState("WARN0371", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0371"], e.Name, sub.URI+"/"+sub.Cluster, sub.APIPublicURL, r.Error), ErrFrom: "TOPO", ServerUrl: l.URL})
+				}
+			}
+			links = append(links, l)
 		}
 		// a stream no one has subscribed to yet: the publish itself (the bucket)
 		for _, s := range streams {

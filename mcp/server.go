@@ -38,6 +38,9 @@ type RepmanProvider interface {
 	// on the Cloud18 storage records the Cloud18 account it runs as and who started it (#2473): a Cloud18 user as itself, an instance admin as the registered account (its credential kept by repman)
 	SetClusterSettingAs(p *Principal, cl *cluster.Cluster, key, value string) error
 	SwitchClusterSettingAs(p *Principal, cl *cluster.Cluster, key string) error
+	// CDCLinkActionAs sends start, stop or reset-stream to the replication-manager on the other
+	// side of a CDC link, as the caller's own Cloud18 identity (its ACL decides).
+	CDCLinkActionAs(p *Principal, cl *cluster.Cluster, linkID, action string) (any, error)
 	// AuthenticateMCP resolves the bearer of an MCP HTTP request (interactive
 	// login JWT or user-issued API token) into a Principal, or an error (#1838).
 	AuthenticateMCP(r *http.Request) (*Principal, error)

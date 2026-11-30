@@ -40,6 +40,9 @@ func (f *fakeRepman) SetClusterSettingAs(*Principal, *cluster.Cluster, string, s
 	return nil
 }
 func (f *fakeRepman) SwitchClusterSettingAs(*Principal, *cluster.Cluster, string) error { return nil }
+func (f *fakeRepman) CDCLinkActionAs(*Principal, *cluster.Cluster, string, string) (any, error) {
+	return nil, nil
+}
 func (f *fakeRepman) LogSecurityEvent(event, user, remote, msg string) {
 	f.events = append(f.events, event)
 }

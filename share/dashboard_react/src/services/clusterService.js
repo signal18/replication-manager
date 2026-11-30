@@ -67,6 +67,7 @@ export const clusterService = {
   removeReplicationPluginIndex,
   reinitReplicationPlugin,
   resetReplicationStream,
+  cdcLinkAction,
   dropReplicationFeedSourceObjects,
   putSecretKv,
   switchSecretKv,
@@ -1232,6 +1233,11 @@ function removeReplicationPluginIndex(clusterName, indexName, baseURL) {
 // the S3 stream of this cluster's feed (all, or an index) restarted from zero (CDC_S3_STREAM.md)
 function resetReplicationStream(clusterName, streamName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reset-stream/${encodeURIComponent(streamName)}`)
+}
+// an action on the other side of a CDC link, sent to its replication-manager as the user's own
+// Cloud18 identity (MONITOR_PLUGIN.md, monitor_cdc)
+function cdcLinkAction(clusterName, linkId, action, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/cdc-links/${encodeURIComponent(linkId)}/actions/${action}`)
 }
 function reinitReplicationPlugin(clusterName, pluginName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reinit/${encodeURIComponent(pluginName)}`)

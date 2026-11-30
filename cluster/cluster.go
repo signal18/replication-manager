@@ -698,7 +698,9 @@ type Cluster struct {
 	// replStreamResetReading: the stream resets being read or carried out, by TOML path
 	replStreamResetReading sync.Map `json:"-"`
 	// replStreamUsage: the last count of each stream in its bucket, by TOML path (bounded: one per stream)
-	replStreamUsage  sync.Map                  `json:"-"`
+	replStreamUsage sync.Map `json:"-"`
+	// cdcRemotes: the last read of each CDC link's remote replication-manager (bounded: cdcRemoteMaxEntries)
+	cdcRemotes       sync.Map                  `json:"-"`
 	analyticCreating atomic.Pointer[time.Time] `json:"-"` // the analytic child's -create running since (CINF0031)
 	replManifests    sync.Map                  `json:"-"` // replication plugin manifests read, by binary path, with its modification time
 	// backupVerifying holds the backups being verified (#2023): backup id -> level.

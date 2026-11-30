@@ -5773,6 +5773,19 @@ definitions:
       upgrade_id:
         type: string
     type: object
+  server.CDCLinkActionResult:
+    properties:
+      action:
+        type: string
+      answer:
+        type: string
+      link:
+        type: string
+      remote:
+        type: string
+      status:
+        type: integer
+    type: object
   server.ChildEngine:
     properties:
       enabled:
@@ -12300,6 +12313,61 @@ paths:
       summary: Mark the backup verification server
       tags:
       - ClusterBackups
+  /api/clusters/{clusterName}/cdc-links/{linkId}/actions/{action}:
+    post:
+      description: 'Sends start (the reader''s feed switched on), stop (switched off)
+        or reset-stream (the stream restarted from zero, asked on the reader''s cluster)
+        to the replication-manager of the link''s destination, through its API, as
+        your own Cloud18 identity (your session''s token, audience replication-manager-api):
+        the remote side''s ACL decides. Its answer is returned as it is.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name (the source of the link)
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: The CDC link's id (cdcLinks[].id)
+        in: path
+        name: linkId
+        required: true
+        type: string
+      - description: start, stop or reset-stream
+        in: path
+        name: action
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.CDCLinkActionResult'
+        "400":
+          description: Unknown action, or no remote replication-manager
+          schema:
+            type: string
+        "403":
+          description: No valid ACL, or no Cloud18 identity of yours
+          schema:
+            type: string
+        "404":
+          description: No such link
+          schema:
+            type: string
+        "502":
+          description: The remote replication-manager refused or did not answer
+          schema:
+            type: string
+      summary: Act on the other side of a CDC link
+      tags:
+      - ClusterReplicationPlugins
   /api/clusters/{clusterName}/certificates:
     get:
       description: This endpoint retrieves the client certificates for the specified
