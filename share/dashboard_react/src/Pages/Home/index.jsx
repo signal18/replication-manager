@@ -112,9 +112,6 @@ function Home() {
       if (!forSaleDisabled) {
         globalTabsRef.current.push('Clusters For Sale')
       }
-      if (isSSOUser) {
-        globalTabsRef.current.push('Billing')
-      }
     } else {
       globalTabsRef.current = ['Clusters Local']
     }
