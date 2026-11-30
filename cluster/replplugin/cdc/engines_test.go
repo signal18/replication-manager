@@ -102,3 +102,18 @@ func (duckLike) Session() []string                                   { return ni
 func (duckLike) Apply(context.Context, *sqlx.Conn, string, string, wire.TableFiles, map[string][]byte, string, func([][]interface{}) error) (string, error) {
 	return "", nil
 }
+
+// A destination that makes its own tables (the S3 partitions embed the InnoDB destination for
+// its position) decides their engine: no engine check, no conversion, no forced staging.
+func TestOwnTablesDecideTheirEngine(t *testing.T) {
+	if engineChecker(InnoDB{}) == nil {
+		t.Fatal("the MariaDB destination checks its engines")
+	}
+	if engineChecker(ownTables{}) != nil {
+		t.Fatal("a destination that makes its own tables is not engine-checked")
+	}
+}
+
+type ownTables struct{ InnoDB }
+
+func (ownTables) CreateFromSchema(context.Context, *sqlx.Conn, wire.SchemaElement) error { return nil }

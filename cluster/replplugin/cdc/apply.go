@@ -297,8 +297,8 @@ func (a *applier) positioner() (Positioner, bool) {
 // nonTransactionalIndex: an index's engine the target supports without transactions (Aria,
 // MyISAM): its checkpoints go through the staging.
 func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
-	ck, ok := a.dest.(EngineChecker)
-	if !ok {
+	ck := engineChecker(a.dest)
+	if ck == nil {
 		return false
 	}
 	conn, err := a.session(ctx, db)

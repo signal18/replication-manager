@@ -109,7 +109,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := refuseTarget(a.dest, db); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
-	if ck, ok := a.dest.(EngineChecker); ok {
+	if ck := engineChecker(a.dest); ck != nil {
 		if _, why := ck.CheckEngine(ctx, conn, idx.TargetEngineName()); why != "" {
 			return fmt.Errorf("index %s: %s", idx.Name, why)
 		}
@@ -158,7 +158,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		}
 	}
 	// the index's own engine (another than the target's default InnoDB), its page compression
-	if _, ok := a.dest.(EngineChecker); ok {
+	if engineChecker(a.dest) != nil {
 		if engine := idx.TargetEngineName(); engine != "" && !strings.EqualFold(engine, "InnoDB") {
 			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, e.Table, engine, nil); err != nil {
 				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, e.Table, engine, err, q)
@@ -204,6 +204,17 @@ type SourceKeyDeleter interface {
 // emptied (S3: its delta tables, whose layout depends on the index's mode and source keys).
 type SchemaCreator interface {
 	CreateFromSchema(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error
+}
+
+// engineChecker is the destination's EngineChecker, nil for a destination that makes its own
+// tables (SchemaCreator: the S3 partitions, which embed the InnoDB destination for its position)
+// and so decides their engine itself.
+func engineChecker(dest Destination) EngineChecker {
+	if _, own := dest.(SchemaCreator); own {
+		return nil
+	}
+	ck, _ := dest.(EngineChecker)
+	return ck
 }
 
 // EngineChecker is a destination that asks the target whether it supports an index's engine:
