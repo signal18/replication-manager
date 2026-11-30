@@ -76,23 +76,29 @@ type Monitor interface {
 	Check(wg *sync.WaitGroup)    // the per-tick check (ServerMonitor.Ping today)
 	Version() *version.Version   // version and flavor (its logo)
 	Role() string                // primary, replica, standalone, or "" for a kind without one
-	Status() map[string]string   // status and variables as key/values (the server page, the graphs)
-	Variables() map[string]string
+	StatusValues() map[string]string   // status and variables as key/values (the server page, the graphs)
+	VariableValues() map[string]string
 	GetServiceName() string      // placement: its orchestrator service, its agent
 	GetAgent() string
 	ProvisionSections() map[string]map[string]string // its service sections for the orchestrator
-	FetchStats()                 // its metrics, bounded
 }
 
 // The capabilities, each asked by a type assertion.
-type Replicator interface{ Replications() []Replication }       // the existing replication interface's links
+type Replicator interface{ ReplicationLinks() ReplicationList }  // the existing replication interface's links
 type Failover interface{ IsFailoverCandidate() bool }             // election and promotion (cluster_fail*.go ask it)
 type Backup interface{ BackupMethods() []string }                 // logical, physical, snapshot
 type Backends interface{ Backends() []Monitor }                   // a proxy's routing targets
 type Routes interface{ Routes() []AppRoute }                      // an app's HTTP and TCP routes
 ```
 
-The base, embedded by every kind (cluster/monitor_base.go): `MonitorBase{Id, Name, Host, Port,
+Coded in `cluster/monitor.go` (step 1): `ServerMonitor` answers it as monitor_rdbms, with thin
+methods over its own fields (`Kind`, `GetId`... `Role`, `StatusValues`, `VariableValues`,
+`ProvisionSections` = `GenerateDBTemplateMap`, `Check` = `Ping`, `ReplicationLinks` =
+`server.Replications`), checked at compile time. The stats stay in the check until a second kind
+needs them.
+
+The base, embedded by every kind (cluster/monitor_base.go), **created with the first kind that has
+no field of its own yet, CDCLink (step 2)**: `MonitorBase{Id, Name, Host, Port,
 State, PrevState, FailCount, FailSuspect..., ClusterGroup, ServiceName, Agent}` with its methods
 (`SetState`, `SetPrevState`, `SetSuspect`, `IsDown`, `SetMaintenance`, `SetCredential`,
 `CertificatesReload`...): the fields stay promoted, so the JSON the GUI reads and every caller keep
@@ -213,10 +219,16 @@ interface's base, the family's own work its plugin.
 
 1. **The interface, monitor_rdbms behind it** (one monitor plugin for MariaDB, MySQL and PostgreSQL,
    the code moved, not wrapped), in commits that each build and pass the tests:
-   1. `MonitorBase`: the fields and methods `ServerMonitor` shares with every kind move into an
-      embedded base; promotion keeps every reference and the JSON names unchanged.
-   2. `Monitor` and the capability interfaces; `var _ Monitor = (*ServerMonitor)(nil)` and the
-      capability assertions; `Kind()` returns `monitor_rdbms`.
+   1. `Monitor` and the capability interfaces; `var _ Monitor = (*ServerMonitor)(nil)` and the
+      capability assertions; `Kind()` returns `monitor_rdbms`; the few missing methods added as thin
+      accessors (behaviour-free). **Not** the move of ServerMonitor's fields onto an embedded
+      `MonitorBase`: some 370 composite literals in 146 files name those fields, and Go refuses
+      promoted fields in a literal, so every 3.1 backport touching them would become a manual port.
+      **The duplication this leaves, with its end date**: until the 3.1 backports stop,
+      `ServerMonitor` keeps its own state, fail-count, suspect and placement fields and methods
+      beside `MonitorBase` (CDCLink's, step 2) and `Proxy`'s; when they stop, its fields move onto
+      `MonitorBase` and its files are renamed, in one step.
+   2. (merged into 1.)
    3. The callers that need the contract only (the servers table, the states, the stats) take a
       `Monitor`; the election, failover, rejoin and backups ask `Failover`, `Replicator`, `Backup`
       first.
@@ -234,7 +246,8 @@ interface's base, the family's own work its plugin.
      rejoin after a failover;
    - reseed: a replica reseeded from a logical backup and from a physical one.
 2. **monitor_cdc replaces ExternalServer**:
-   1. `CDCLink`, embedding `MonitorBase`, implementing `Monitor` + `Replicator`: its check every tick
+   1. `MonitorBase` created (`cluster/monitor_base.go`), and `CDCLink`, embedding it, implementing
+      `Monitor` + `Replicator`: its check every tick
       from the stream (the publish status, the subscriber objects, the reader's position, lag,
       continuity, liveness), its states, its actions (start, stop, reset the stream); the code of
       `cluster_external_replica.go` and the stream status moves into it.

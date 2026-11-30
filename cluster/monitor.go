@@ -1,0 +1,148 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"sync"
+
+	"github.com/signal18/replication-manager/utils/version"
+)
+
+// The monitor plugin (MONITOR_PLUGIN.md): one interface for everything repman monitors. A
+// monitored object answers Monitor; what its family adds is a capability, asked by a type
+// assertion (if r, ok := m.(Replicator); ok), never by the kind's name.
+//
+// monitor_rdbms is ServerMonitor: one monitor plugin for MariaDB, MySQL and PostgreSQL together,
+// their differences in dbhelper's engine branches (T1, T23). Its files stay srv*.go until the 3.1
+// backports stop (then renamed monitor_rdbms_*.go, its fields moved onto MonitorBase).
+
+// The kinds of monitored object.
+const (
+	MonitorKindRDBMS = "monitor_rdbms"
+	MonitorKindCDC   = "monitor_cdc"
+)
+
+// Monitor is what every monitored object answers.
+type Monitor interface {
+	Kind() string
+	GetId() string
+	GetName() string
+	GetHost() string
+	GetPort() string
+	GetURL() string
+	GetState() string
+	GetPrevState() string
+	IsDown() bool
+	IsRunning() bool
+	// Check is the per-tick check
+	Check(wg *sync.WaitGroup)
+	GetVersion() *version.Version
+	// Role: primary, replica, standalone, or "" for a kind without one
+	Role() string
+	// StatusValues and VariableValues: its status and variables as key/values
+	StatusValues() map[string]string
+	VariableValues() map[string]string
+	GetServiceName() string
+	GetAgent() string
+	// ProvisionSections: its service sections for the orchestrator
+	ProvisionSections() map[string]map[string]string
+}
+
+// The roles of a monitored object.
+const (
+	MonitorRolePrimary    = "primary"
+	MonitorRoleReplica    = "replica"
+	MonitorRoleStandalone = "standalone"
+)
+
+// Replicator: the object's replication links, in the replication interface (replication.go).
+type Replicator interface {
+	ReplicationLinks() ReplicationList
+}
+
+// Failover: the object may be elected and promoted.
+type Failover interface {
+	IsFailoverCandidate() bool
+}
+
+// Backup: the backup methods the object takes.
+type Backup interface {
+	BackupMethods() []string
+}
+
+// The capabilities of monitor_rdbms: Monitor, Replicator, Failover, Backup.
+var (
+	_ Monitor    = (*ServerMonitor)(nil)
+	_ Replicator = (*ServerMonitor)(nil)
+	_ Failover   = (*ServerMonitor)(nil)
+	_ Backup     = (*ServerMonitor)(nil)
+)
+
+func (server *ServerMonitor) Kind() string { return MonitorKindRDBMS }
+
+func (server *ServerMonitor) GetId() string { return server.Id }
+
+func (server *ServerMonitor) GetName() string { return server.Name }
+
+func (server *ServerMonitor) GetHost() string { return server.Host }
+
+func (server *ServerMonitor) GetPort() string { return server.Port }
+
+func (server *ServerMonitor) GetURL() string { return server.URL }
+
+func (server *ServerMonitor) GetState() string { return server.State }
+
+func (server *ServerMonitor) GetPrevState() string { return server.PrevState }
+
+func (server *ServerMonitor) GetServiceName() string { return server.ServiceName }
+
+func (server *ServerMonitor) GetAgent() string { return server.Agent }
+
+// Check is the per-tick check of monitor_rdbms: its Ping (the connection, then the Refresh).
+func (server *ServerMonitor) Check(wg *sync.WaitGroup) { server.Ping(wg) }
+
+// Role: the master is the primary, a replica (or a synced Galera node) a replica, any other a
+// standalone; read from the server's own predicates, nothing decided here.
+func (server *ServerMonitor) Role() string {
+	switch {
+	case server.IsMaster():
+		return MonitorRolePrimary
+	case server.IsSlaveOrSync():
+		return MonitorRoleReplica
+	}
+	return MonitorRoleStandalone
+}
+
+// StatusValues is the server's last status as key/values (a copy).
+func (server *ServerMonitor) StatusValues() map[string]string {
+	if server.Status == nil {
+		return map[string]string{}
+	}
+	return server.Status.ToNewMap()
+}
+
+// VariableValues is the server's last variables as key/values (a copy).
+func (server *ServerMonitor) VariableValues() map[string]string {
+	if server.Variables == nil {
+		return map[string]string{}
+	}
+	return server.Variables.ToNewMap()
+}
+
+// ProvisionSections is the server's OpenSVC service sections (GenerateDBTemplateMap).
+func (server *ServerMonitor) ProvisionSections() map[string]map[string]string {
+	return server.GenerateDBTemplateMap()
+}
+
+// ReplicationLinks is every replication writing into the server: its native channels, then its CDC
+// feeds (server.Replications, filled by its Refresh).
+func (server *ServerMonitor) ReplicationLinks() ReplicationList { return server.Replications }
+
+// IsFailoverCandidate: a database server may be elected; the election's own rules (ignored,
+// preferred, delay, its links) stay the election's (cluster_fail.go).
+func (server *ServerMonitor) IsFailoverCandidate() bool { return true }
+
+// BackupMethods: the logical and the physical backups of a database server.
+func (server *ServerMonitor) BackupMethods() []string { return []string{"logical", "physical"} }
