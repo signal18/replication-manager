@@ -59,7 +59,12 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
      is its release's own, so the check makes the exact match certain rather than assumed. Then
      `dpkg-deb -x` of each package, the engine copied into `/bundle/plugin`, its libraries into
      `/bundle/lib`, the release written into `/bundle/<engine>.release`;
-  3. `/bundle/status`: `ok <release> <engines>` or `failed <reason>`.
+  3. `/bundle/status`: `ok <release> <engines>`, or `failed <engine>: <reason>[; ...]; ok <release>
+     <engines fetched>`. An engine that cannot be fetched (its package missing from the release's
+     repository, built for another release, too big) is recorded and the next engine is fetched:
+     one engine never keeps the others from the server (dev4-dwh 30/11: no `mariadb-plugin-duckdb`
+     for 13.0.2 on ubu2604 kept RocksDB out). A failure of the bundle itself (the mount, the image,
+     `apt-get update`) still ends it with `failed <reason>`.
   It never fails the container: the database starts with or without the engines. The fetch is
   bounded (512 MB) and keeps 128 MB free on the volume.
 - **The database container** mounts the bundle read-only at `/usr/lib/mysql/plugin-bundle`, takes

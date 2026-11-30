@@ -161,6 +161,7 @@ func newBundleScriptRig(t *testing.T) *bundleScriptRig {
 	// package named, except those the image has (INSTALLED), as apt would
 	stub("apt-get", `echo "apt-get $*" >> `+r.calls+`
 case "$*" in *update*) [ -n "$APT_FAIL" ] && exit 1; exit 0;; esac
+for a in "$@"; do case " $MISSING " in *" $a "*) exit 100;; esac; done
 for a in "$@"; do case "$a" in Dir::Cache::archives=*) d="${a#Dir::Cache::archives=}";; esac; done
 for a in "$@"; do case "$a" in -*|Dir::*|install) ;; *) case " $INSTALLED " in *" $a "*) ;; *) touch "$d/${a}_${PKG_VERSION:-1}_amd64.deb";; esac;; esac; done`)
 	// dpkg-deb -f <deb> Depends: DEPENDS; -x <deb> <root>: the engine's library, or a library
@@ -245,7 +246,7 @@ func TestEnginesBundleScriptTidesDB(t *testing.T) {
 func TestEnginesBundleScriptOtherRelease(t *testing.T) {
 	r := newBundleScriptRig(t)
 	r.run("s3", "DEPENDS=mariadb-server (= 1:13.0.1+maria~ubu2604), libcurl4t64")
-	if st := r.read("status"); !strings.Contains(st, "failed mariadb-plugin-s3 is not built for "+r.release) {
+	if st := r.read("status"); !strings.Contains(st, "failed s3: mariadb-plugin-s3 is not built for "+r.release) {
 		t.Fatalf("status %q", st)
 	}
 	if _, err := os.Stat(filepath.Join(r.bundle, "plugin", "ha_s3.so")); err == nil {
@@ -332,3 +333,18 @@ func TestEnginesBundleScriptSpider(t *testing.T) {
 		t.Fatalf("status %q", st)
 	}
 }
+
+// One engine the release's repository lacks (no DuckDB package for 13.0.2) is a failure of its own:
+// the others are fetched all the same, the status says both (dev4-dwh 30/11).
+func TestEnginesBundleScriptOneEngineMissing(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("duckdb rocksdb", "MISSING=mariadb-plugin-duckdb")
+	st := r.read("status")
+	if !strings.HasPrefix(st, "failed duckdb: cannot download mariadb-plugin-duckdb") || !strings.HasSuffix(st, "ok "+r.release+" rocksdb") {
+		t.Fatalf("status %q", st)
+	}
+	if r.read("plugin/ha_rocksdb.so") != "engine" || r.read("plugin/ha_duckdb.so") != "" {
+		t.Fatal("RocksDB must be fetched, DuckDB not")
+	}
+}
+

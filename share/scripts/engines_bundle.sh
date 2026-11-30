@@ -56,10 +56,21 @@ for f in "$SRC"/*; do
     ln -sfn "$f" "$DST/plugin/$n" || fail "cannot link $n"
 done
 
-# 2. the engines of the tags, fetched once per release
+# 2. the engines of the tags, fetched once per release. An engine that cannot be fetched is
+# recorded (its reason in the status) and the next one is fetched: one engine missing from the
+# release's repository never keeps the others from the server (dev4-dwh 30/11: no DuckDB package
+# for 13.0.2 kept RocksDB out).
 fetched=""
+failed=""
 updated=""
-for spec in $ENGINES; do
+efail() {
+    say "$e: $*"
+    failed="$failed; $e: $*"
+    rm -rf "$DST/.work" 2>/dev/null
+    return 1
+}
+fetch_engine() {
+    spec="$1"
     # <engine>[:<extra package>,...]: the extras are libraries a package needs without declaring them
     e="${spec%%:*}"
     extras=""
@@ -68,15 +79,15 @@ for spec in $ENGINES; do
     pkg="mariadb-plugin-$e"
     if [ -e "$SRC/$so" ]; then
         fetched="$fetched $e(image)"
-        continue
+        return 0
     fi
     if [ -f "$DST/plugin/$so" ] && [ ! -L "$DST/plugin/$so" ] && [ "$(cat "$DST/$e.release" 2>/dev/null)" = "$RELEASE" ]; then
         fetched="$fetched $e"
-        continue
+        return 0
     fi
     free=$(df -Pk "$DST" | awk 'NR==2 {print $4}')
-    [ -n "$free" ] && [ "$free" -ge $((MAXKB + FLOORKB)) ] || fail "$DST has ${free:-unknown} KB free, $((MAXKB + FLOORKB)) needed to fetch $pkg"
-    rm -rf "$DST/.work" && mkdir -p "$DST/.work/debs/partial" "$DST/.work/root" || fail "cannot make $DST/.work"
+    [ -n "$free" ] && [ "$free" -ge $((MAXKB + FLOORKB)) ] || { efail "$DST has ${free:-unknown} KB free, $((MAXKB + FLOORKB)) needed to fetch $pkg"; return 1; }
+    rm -rf "$DST/.work" && mkdir -p "$DST/.work/debs/partial" "$DST/.work/root" || { efail "cannot make $DST/.work"; return 1; }
     if [ -z "$updated" ]; then
         apt-get update -qq >/dev/null 2>&1 || fail "apt-get update failed: no network to the MariaDB and distribution repositories"
         updated=1
@@ -86,35 +97,45 @@ for spec in $ENGINES; do
     # and the image's repository is its release's own; the exact match is checked just below.
     # shellcheck disable=SC2086
     apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::archives="$DST/.work/debs" "$pkg" $extras >/dev/null 2>&1 ||
-        fail "cannot download $pkg${extras:+ $extras} for $RELEASE"
+        { efail "cannot download $pkg${extras:+ $extras} for $RELEASE"; return 1; }
     deb=""
     for d in "$DST"/.work/debs/"${pkg}"_*.deb; do [ -f "$d" ] && deb="$d"; done
-    [ -n "$deb" ] || fail "$pkg was not downloaded"
+    [ -n "$deb" ] || { efail "$pkg was not downloaded"; return 1; }
     # one rule for every engine: the package must be built for this exact server release
     depends=$(dpkg-deb -f "$deb" Depends 2>/dev/null)
     case "$depends" in
     *"mariadb-server (= $RELEASE)"*) ;;
-    *) fail "$pkg is not built for $RELEASE (it depends on: $depends)" ;;
+    *) efail "$pkg is not built for $RELEASE (it depends on: $depends)"; return 1 ;;
     esac
     kb=$(du -sk "$DST/.work/debs" | awk '{print $1}')
-    [ "$kb" -le "$MAXKB" ] || fail "$pkg and its libraries take $kb KB, over $MAXKB"
+    [ "$kb" -le "$MAXKB" ] || { efail "$pkg and its libraries take $kb KB, over $MAXKB"; return 1; }
     for deb in "$DST"/.work/debs/*.deb; do
-        dpkg-deb -x "$deb" "$DST/.work/root" || fail "cannot unpack $(basename "$deb")"
+        dpkg-deb -x "$deb" "$DST/.work/root" || { efail "cannot unpack $(basename "$deb")"; return 1; }
     done
-    [ -f "$DST/.work/root$SRC/$so" ] || fail "$pkg for $RELEASE holds no $so"
-    cp "$DST/.work/root$SRC/$so" "$DST/plugin/.$so.new" && mv -f "$DST/plugin/.$so.new" "$DST/plugin/$so" || fail "cannot install $so"
+    [ -f "$DST/.work/root$SRC/$so" ] || { efail "$pkg for $RELEASE holds no $so"; return 1; }
+    cp "$DST/.work/root$SRC/$so" "$DST/plugin/.$so.new" && mv -f "$DST/plugin/.$so.new" "$DST/plugin/$so" || { efail "cannot install $so"; return 1; }
     # the libraries the engine's packages brought (the image's own are never shadowed: only
     # libraries the image lacks were downloaded)
     for libdir in "$DST"/.work/root/usr/lib/*-linux-gnu "$DST"/.work/root/lib/*-linux-gnu "$DST"/.work/root/usr/lib64; do
         [ -d "$libdir" ] || continue
-        find "$libdir" -maxdepth 1 \( -type f -o -type l \) -name 'lib*.so*' -exec cp -P {} "$DST/lib/" \; || fail "cannot copy the libraries of $pkg"
+        find "$libdir" -maxdepth 1 \( -type f -o -type l \) -name 'lib*.so*' -exec cp -P {} "$DST/lib/" \; || { efail "cannot copy the libraries of $pkg"; return 1; }
     done
     echo "$RELEASE" >"$DST/$e.release"
     rm -rf "$DST/.work"
     fetched="$fetched $e"
     say "$so fetched for $RELEASE"
+    return 0
+}
+for spec in $ENGINES; do
+    fetch_engine "$spec" || true
 done
 
-status "ok $RELEASE$fetched"
-say "ok $RELEASE$fetched (mounted at $MOUNT)"
+# the status: "ok <release> <engines>", or "failed <engine>: <reason>[; ...]; ok <release> <engines>"
+if [ -n "$failed" ]; then
+    status "failed ${failed#; }; ok $RELEASE$fetched"
+    say "failed ${failed#; }; ok $RELEASE$fetched (mounted at $MOUNT)"
+else
+    status "ok $RELEASE$fetched"
+    say "ok $RELEASE$fetched (mounted at $MOUNT)"
+fi
 exit 0
