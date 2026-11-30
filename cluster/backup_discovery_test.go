@@ -1178,6 +1178,11 @@ func TestParseDiscoveredMyDumperPosition(t *testing.T) {
 		{"File lines", "[master]\nFile = mysql-bin.000004\nPosition = 120\nExecuted_Gtid_Set = a-b:1-3\n", "mysql-bin.000004", "a-b:1-3", 120},
 		{"before 0.14.1", "Started dump at: 2020-01-01 00:00:00\nSHOW MASTER STATUS:\n\tLog: mariadb-bin.000002\n\tPos: 42\n\tGTID:0-1-9\n\nFinished dump at: 2020-01-01 00:00:01\n", "mariadb-bin.000002", "0-1-9", 42},
 		{"no position", "Started dump at: 2020-01-01\nFinished dump at: 2020-01-01\n", "", "", 0},
+		// mydumper 0.17.1 on a server with no GTID: executed_gtid_set = "" stays empty (it was read
+		// as a lone quote, SET GLOBAL gtid_slave_pos='"' then failed), a commented replication section
+		// before it ignored
+		{"0.17.1 empty GTID set", "[replication.bench]\n# Gtid_Slave_Pos = 1-31684549-1711230\n# Master_Host = 'db3'\n[source]\n#SOURCE_HOST = \"db3\"\n#SOURCE_PORT = \n#SOURCE_USER = \"\"\nexecuted_gtid_set = \"\"\nSOURCE_LOG_FILE = \"binlog.000001\"\nSOURCE_LOG_POS = 325\nmyloader_exec_change_source = 1\n", "binlog.000001", "", 325},
+		{"0.17.1 GTID set", "[source]\nexecuted_gtid_set = \"1-31684549-1711230\"\nSOURCE_LOG_FILE = \"binlog.000001\"\nSOURCE_LOG_POS = 325\n", "binlog.000001", "1-31684549-1711230", 325},
 	} {
 		file, pos, gtid := parseDiscoveredMyDumperPosition([]byte(tc.data))
 		if file != tc.file || pos != tc.pos || gtid != tc.gtid {
@@ -1366,5 +1371,22 @@ func TestRegisteredBackupReplacedBySymlink(t *testing.T) {
 	}
 	if got := c.BackupMetaMap.Get(m.Id); got == nil || got.BinLogFilePos == 6666 {
 		t.Fatalf("the link's target was recorded: %+v", got)
+	}
+}
+
+// The reseed reads the same parser: an empty GTID set gives no gtid_slave_pos to set.
+func TestJobParseMyDumperMetaNewEmptyGTID(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "metadata"), []byte("[source]\nexecuted_gtid_set = \"\"\nSOURCE_LOG_FILE = \"binlog.000001\"\nSOURCE_LOG_POS = 325\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := (&Cluster{}).JobParseMyDumperMetaNew(dir)
+	if err != nil || m.BinLogUuid != "" || m.BinLogFileName != "binlog.000001" || m.BinLogFilePos != 325 || myLoaderGtidSet(m.BinLogUuid) != "" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	for raw, want := range map[string]string{`""`: "", `"`: "", ` "0-1-9" `: "0-1-9", `0-1-9`: "0-1-9", `"binlog.000001"`: "binlog.000001"} {
+		if got := myDumperMetaValue(raw); got != want {
+			t.Errorf("%q: %q, want %q", raw, got, want)
+		}
 	}
 }

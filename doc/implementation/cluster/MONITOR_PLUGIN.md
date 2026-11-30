@@ -252,6 +252,14 @@ interface's base, the family's own work its plugin.
    `testFailoverAssyncAutoRejoinFlashback` (MariaDB) or `testFailoverAssyncAutoRejoinDump` (MySQL),
    `testResticReseedDump`, and `testResticReseedMariabackup` (MariaDB) or
    `testResticReseedXtrabackup` (MySQL).
+
+   Findings of the first run (30/11), for later: a reseed of the **master** is accepted with only
+   WARN0075 (a scripted reseed of the server the flashback test had made master restored the master
+   from its own dump; the replicas then broke); the restic reseed regtests fail on their setup (the
+   repository already exists from an earlier run; on MySQL 8 the dump client of the image is
+   MariaDB's, which cannot dump MySQL 8: set `backup-mysqldump-path` to a MySQL client). Fixed at
+   once: mydumper 0.17's empty `executed_gtid_set = ""` was read as a lone quote
+   (`SET GLOBAL gtid_slave_pos='"'`, error 1941): one parser now, an empty set kept empty.
 2. **monitor_cdc replaces ExternalServer**:
    1. `MonitorBase` created (`cluster/monitor_base.go`), and `CDCLink`, embedding it, implementing
       `Monitor` + `Replicator`: its check every tick

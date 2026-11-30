@@ -700,9 +700,9 @@ func hasDiscoveryTableFile(names []string) bool {
 // JobParseMyDumperMetaOld): "File = " / "SOURCE_LOG_FILE = " and their position and GTID
 // lines since 0.14.1, an indented "Log: " / "Pos: " / "GTID:" before.
 var (
-	reMyDumperFile = regexp.MustCompile(`(?i)^(?:File|SOURCE_LOG_FILE)\s*=\s*"?(.+?)"?$`)
+	reMyDumperFile = regexp.MustCompile(`(?i)^(?:File|SOURCE_LOG_FILE)\s*=\s*(.*)$`)
 	reMyDumperPos  = regexp.MustCompile(`(?i)^(?:Position|SOURCE_LOG_POS)\s*=\s*(\d+)`)
-	reMyDumperGtid = regexp.MustCompile(`(?i)^executed_gtid_set\s*=\s*"?(.+?)"?$`)
+	reMyDumperGtid = regexp.MustCompile(`(?i)^executed_gtid_set\s*=\s*(.*)$`)
 	reMyDumperOld  = regexp.MustCompile(`^(Log|Pos|GTID):\s*(.*)$`)
 )
 
@@ -721,14 +721,28 @@ func parseDiscoveredMyDumperPosition(data []byte) (file string, pos uint64, gtid
 				gtid = m[2]
 			}
 		} else if m := reMyDumperFile.FindStringSubmatch(line); m != nil && file == "" {
-			file = m[1]
+			file = myDumperMetaValue(m[1])
 		} else if m := reMyDumperPos.FindStringSubmatch(line); m != nil && pos == 0 {
 			pos, _ = strconv.ParseUint(m[1], 10, 64)
 		} else if m := reMyDumperGtid.FindStringSubmatch(line); m != nil && gtid == "" {
-			gtid = m[1]
+			gtid = myDumperMetaValue(m[1])
 		}
 	}
 	return file, pos, gtid
+}
+
+// myDumperMetaValue is a metadata value without its quotes: mydumper 0.17 writes
+// executed_gtid_set = "" when the server has no GTID, which a lazy "?(.+?)"? read as a lone quote
+// (then SET GLOBAL gtid_slave_pos='"' failed with error 1941). An empty value stays empty.
+func myDumperMetaValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`) {
+		v = v[1 : len(v)-1]
+	}
+	if strings.Trim(v, `"`) == "" {
+		return ""
+	}
+	return strings.TrimSpace(v)
 }
 
 // parseDiscoveredMyDumperTimes returns the start and end of the dump mydumper's metadata

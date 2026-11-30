@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,65 +176,17 @@ func (cluster *Cluster) JobParseMyDumperMeta(meta *backupmgr.BackupMetadata) err
 	return nil
 }
 
+// JobParseMyDumperMetaNew reads the replication position of mydumper's metadata (its
+// "File =" / "[source] SOURCE_LOG_FILE =" forms) with the one parser of that file
+// (parseDiscoveredMyDumperPosition): an empty GTID set stays empty.
 func (cluster *Cluster) JobParseMyDumperMetaNew(dir string) (config.MyDumperMetaData, error) {
-
 	var m config.MyDumperMetaData
-
-	meta := dir + "/metadata"
-	file, err := os.Open(meta)
+	data, err := os.ReadFile(dir + "/metadata")
 	if err != nil {
 		return m, err
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-
-	var binlogFile, position, gtidSet string
-
-	reFile := regexp.MustCompile(`^File\s*=\s*(.*)`)
-	rePos := regexp.MustCompile(`^Position\s*=\s*(\d+)`)
-	reGTID := regexp.MustCompile(`^Executed_Gtid_Set\s*=\s*(.*)`)
-	reSourceFile := regexp.MustCompile(`(?i)^SOURCE_LOG_FILE\s*=\s*"?(.+?)"?$`)
-	reSourcePos := regexp.MustCompile(`(?i)^SOURCE_LOG_POS\s*=\s*(\d+)`)
-	reSourceGTID := regexp.MustCompile(`(?i)^executed_gtid_set\s*=\s*"?(.+?)"?$`)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		if binlogFile == "" {
-			if matches := reFile.FindStringSubmatch(line); matches != nil {
-				binlogFile = matches[1]
-			} else if matches := reSourceFile.FindStringSubmatch(line); matches != nil {
-				binlogFile = matches[1]
-			}
-		}
-
-		if position == "" {
-			if matches := rePos.FindStringSubmatch(line); matches != nil {
-				position = matches[1]
-			} else if matches := reSourcePos.FindStringSubmatch(line); matches != nil {
-				position = matches[1]
-			}
-		}
-
-		if gtidSet == "" {
-			if matches := reGTID.FindStringSubmatch(line); matches != nil {
-				gtidSet = matches[1]
-			} else if matches := reSourceGTID.FindStringSubmatch(line); matches != nil {
-				gtidSet = matches[1]
-			}
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		fmt.Println("Error reading file:", err)
-		return m, err
-	}
-
-	m.BinLogUuid = gtidSet
-	m.BinLogFilePos, _ = strconv.ParseUint(position, 10, 64)
-	m.BinLogFileName = binlogFile
-
+	file, pos, gtid := parseDiscoveredMyDumperPosition(data)
+	m.BinLogUuid, m.BinLogFilePos, m.BinLogFileName = gtid, pos, file
 	return m, nil
 }
 
