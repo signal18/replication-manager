@@ -129,21 +129,21 @@ func CountPartitionRows(ctx context.Context, conn *sqlx.Conn, schema, table, par
 }
 
 // RebuildPartitionStatements are the statements that rebuild one partition of schema.table from
-// its delta in work (a table of no partitioning): the work table made from the delta's structure,
+// its delta (deltaSchema's replaceTable and deleteTable) in work (beside the table, of no partitioning): the work table made from the delta's structure,
 // filled from the partition, the rows to put replaced, the keys deleted removed, converted to
 // engine, exchanged with the partition, then dropped (it holds the old partition) and the
 // partition's delta emptied. Run in order, each one again from the first after a failure gives the
 // same partition (the delta is emptied last).
-func RebuildPartitionStatements(schema, table, partition, replaceTable, deleteTable, work, engine string, key []string) ([]string, error) {
+func RebuildPartitionStatements(schema, table, partition, deltaSchema, replaceTable, deleteTable, work, engine string, key []string) ([]string, error) {
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return nil, err
 	}
-	r, err := quotedTable(schema, replaceTable)
+	r, err := quotedTable(deltaSchema, replaceTable)
 	if err != nil {
 		return nil, err
 	}
-	d, err := quotedTable(schema, deleteTable)
+	d, err := quotedTable(deltaSchema, deleteTable)
 	if err != nil {
 		return nil, err
 	}
@@ -196,24 +196,25 @@ func sourceLiteral(t string) (string, error) {
 	return "'" + t + "'", nil
 }
 
-// CreateIndexDeltaTables makes the delta tables of an index-mode destination schema.table:
+// CreateIndexDeltaTables makes the delta tables of an index-mode destination schema.table, in
+// deltaSchema:
 // <replace> LIKE it with SeqColumn added, <del> of the source keys (an id, the order, the source,
 // the destination's key columns typed as cols and NULL-able), <applied> of the per-partition
 // order. Each one when missing.
-func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table, replace, del, applied string, cols []ColumnDef) (string, error) {
+func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table, deltaSchema, replace, del, applied string, cols []ColumnDef) (string, error) {
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return "", err
 	}
-	r, err := quotedTable(schema, replace)
+	r, err := quotedTable(deltaSchema, replace)
 	if err != nil {
 		return "", err
 	}
-	d, err := quotedTable(schema, del)
+	d, err := quotedTable(deltaSchema, del)
 	if err != nil {
 		return "", err
 	}
-	a, err := quotedTable(schema, applied)
+	a, err := quotedTable(deltaSchema, applied)
 	if err != nil {
 		return "", err
 	}
@@ -226,6 +227,7 @@ func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table,
 	}
 	defs = append(defs, "PRIMARY KEY (`_cdc_id`)", "KEY `k_seq` (`"+SeqColumn+"`)")
 	queries := []string{
+		"CREATE DATABASE IF NOT EXISTS " + QuoteMySQLIdentifier(deltaSchema),
 		"CREATE TABLE IF NOT EXISTS " + r + " LIKE " + t,
 		"CREATE TABLE IF NOT EXISTS " + d + " (" + strings.Join(defs, ", ") + ") ENGINE=InnoDB",
 		"CREATE TABLE IF NOT EXISTS " + a + " (`partition` VARCHAR(64) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL, `lo` VARCHAR(32) NULL, `hi` VARCHAR(32) NULL) ENGINE=InnoDB",
@@ -236,7 +238,7 @@ func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table,
 		}
 	}
 	// the order column of the rows to put, added once
-	cur, q, err := GetColumnNamesConn(ctx, conn, schema, replace)
+	cur, q, err := GetColumnNamesConn(ctx, conn, deltaSchema, replace)
 	if err != nil {
 		return q, err
 	}
@@ -298,12 +300,12 @@ func sourceKeyJoin(sk SourceKey) (string, error) {
 
 // IndexPartitionTouchedSQL says whether a row of the partition of schema.table is reached by an
 // entry of del of source sk ordered after from: the partition must be rebuilt.
-func IndexPartitionTouchedSQL(schema, table, partition, del string, sk SourceKey, from int64) (string, error) {
+func IndexPartitionTouchedSQL(schema, table, partition, deltaSchema, del string, sk SourceKey, from int64) (string, error) {
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return "", err
 	}
-	d, err := quotedTable(schema, del)
+	d, err := quotedTable(deltaSchema, del)
 	if err != nil {
 		return "", err
 	}
@@ -323,20 +325,20 @@ func IndexPartitionTouchedSQL(schema, table, partition, del string, sk SourceKey
 // dropped, converted, exchanged, the work table dropped, its applied order set to upTo, then the
 // partition's rows to put emptied. Run again after a stop anywhere, it gives the same partition: before
 // the applied order is set, the rows to put still hold the rows of the exchange with their order.
-func RebuildIndexPartitionStatements(schema, table, partition, replace, del, applied, work, engine string, sources []SourceKey, from, upTo int64) ([]string, error) {
+func RebuildIndexPartitionStatements(schema, table, partition, deltaSchema, replace, del, applied, work, engine string, sources []SourceKey, from, upTo int64) ([]string, error) {
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return nil, err
 	}
-	r, err := quotedTable(schema, replace)
+	r, err := quotedTable(deltaSchema, replace)
 	if err != nil {
 		return nil, err
 	}
-	d, err := quotedTable(schema, del)
+	d, err := quotedTable(deltaSchema, del)
 	if err != nil {
 		return nil, err
 	}
-	a, err := quotedTable(schema, applied)
+	a, err := quotedTable(deltaSchema, applied)
 	if err != nil {
 		return nil, err
 	}
@@ -500,11 +502,13 @@ func SetPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, applied, pa
 // in its newest version.
 type LiveView struct {
 	Schema, Table, View string
-	Replace, Delete     string
-	Applied             string // index mode: the per-partition applied order and range
-	Columns, Key        []string
-	Sources             []SourceKey // index mode; none: table mode
-	PartitionColumn     string      // index mode
+	// the delta tables, in DeltaSchema
+	DeltaSchema     string
+	Replace, Delete string
+	Applied         string // index mode: the per-partition applied order and range
+	Columns, Key    []string
+	Sources         []SourceKey // index mode; none: table mode
+	PartitionColumn string      // index mode
 }
 
 // SQL is the view's CREATE OR REPLACE VIEW.
@@ -524,11 +528,11 @@ func (v LiveView) SQL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r, err := quotedTable(v.Schema, v.Replace)
+	r, err := quotedTable(v.DeltaSchema, v.Replace)
 	if err != nil {
 		return "", err
 	}
-	d, err := quotedTable(v.Schema, v.Delete)
+	d, err := quotedTable(v.DeltaSchema, v.Delete)
 	if err != nil {
 		return "", err
 	}
@@ -553,7 +557,7 @@ func (v LiveView) SQL() (string, error) {
 			" AND NOT EXISTS (SELECT 1 FROM " + d + " AS k WHERE " + same("k", "t", v.Key) + ")" +
 			" UNION ALL SELECT " + strings.Join(cols, ", ") + " FROM " + r + " AS r", nil
 	}
-	a, err := quotedTable(v.Schema, v.Applied)
+	a, err := quotedTable(v.DeltaSchema, v.Applied)
 	if err != nil {
 		return "", err
 	}

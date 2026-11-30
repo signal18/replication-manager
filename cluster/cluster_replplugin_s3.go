@@ -226,17 +226,6 @@ type replStreamKeys func() (wire.S3Credentials, error)
 
 // replStream resolves the bucket, prefix and keys of the publish (publish) or the S3 feed.
 func (cluster *Cluster) replStream(publish bool, index string) (wire.S3Stream, replStreamKeys, error) {
-	st, keys, err := cluster.resolveReplStream(publish, index)
-	// a reader of all also reads the flat layout of a publisher of an older release until the
-	// stream appears (mixed versions, CDC_S3_STREAM.md; to remove in a later major)
-	if err == nil && !publish && index == config.ReplicationStreamAll {
-		st.LegacyPrefix = strings.TrimSuffix(st.Prefix, "/"+config.ReplicationStreamAll)
-	}
-	return st, keys, err
-}
-
-// resolveReplStream is replStream without the legacy layout.
-func (cluster *Cluster) resolveReplStream(publish bool, index string) (wire.S3Stream, replStreamKeys, error) {
 	providerName, bucket := cluster.Conf.ReplicationPluginFeedS3Provider, cluster.Conf.ReplicationPluginFeedS3Bucket
 	var prefix string
 	var err error

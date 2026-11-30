@@ -68,7 +68,26 @@ func (cluster *Cluster) analyticIndexDest(e config.ReplicationPluginIndex) strin
 	if d := CanonicalReplicationPluginName(e.Destination); d != "" {
 		return d
 	}
+	// S3 and DuckDB are engines of the MariaDB destination for the user; the plugins that write
+	// them are the enterprise ones, so such an index goes there behind the scenes (no plugin name to
+	// pick)
+	if IndexEngineDestination(e.TargetEngine) != "" && main == ReplicationPluginMariaDBMariaDBCDC {
+		return IndexEngineDestination(e.TargetEngine)
+	}
 	return main
+}
+
+// IndexEngineDestination is the plugin that writes an engine of the MariaDB destination when it is
+// not the MariaDB destination itself: S3 (rebuilt by partition) and DuckDB, each in its enterprise
+// plugin; "" for every other engine (InnoDB, Aria, TidesDB: the MariaDB destination).
+func IndexEngineDestination(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "s3":
+		return ReplicationPluginMariaDBS3CDC
+	case "duckdb":
+		return ReplicationPluginMariaDBDuckDBCDC
+	}
+	return ""
 }
 
 // analyticIndexPath is the TOML of destination dest on this child: the child's own plugin's, or
@@ -104,7 +123,7 @@ func (cluster *Cluster) replPluginIndexesOf(parent, dest string) []wire.Index {
 		}
 		idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
 			Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
-			PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, PageCompressed: e.PageCompressed}
+			PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine}
 		if strings.EqualFold(e.Init, wire.InitBackup) {
 			idx.BackupDir = cluster.replPluginBackupDir(parent)
 		}

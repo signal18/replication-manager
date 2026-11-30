@@ -223,14 +223,15 @@ func replPluginReplicateIgnoreLine(path string) string {
 			lines = append(lines, cfg.SourceChannel+".replicate_ignore_table="+strings.Join(tables, ","))
 		}
 	}
-	// the channel's wild ignore list the seed set (the parent's staging schema), on its own
-	// channel only: the default channel's ("") option has no prefix
+	// the channel's wild ignore list the seed set (the parent's CDC tables, cdc\_%), on its own
+	// channel only: the default channel's ("") option has no prefix. A backslash is doubled: an
+	// option file reads \\ as one (the escaped _ of cdc\_% stays escaped)
 	if stErr == nil && st.SourceWildIgnore != "" {
 		prefix := ""
 		if cfg.SourceChannel != "" {
 			prefix = cfg.SourceChannel + "."
 		}
-		lines = append(lines, prefix+"replicate_wild_ignore_table="+st.SourceWildIgnore)
+		lines = append(lines, prefix+"replicate_wild_ignore_table="+strings.ReplaceAll(st.SourceWildIgnore, `\`, `\\`))
 	}
 	return strings.Join(lines, "\n")
 }

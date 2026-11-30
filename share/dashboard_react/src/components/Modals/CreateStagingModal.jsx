@@ -47,8 +47,10 @@ import { createChildCluster, selectClusterS3Providers } from '../../redux/cluste
 // first plan answers, only the native kind is offered.
 const NATIVE_KIND = { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master.', enabled: true }
 
-// an index of index mode, as the child's replication-plugin-index holds it (the config's keys)
-const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', targetEngine: '', pageCompressed: false, partitionColumn: '', partitionPeriod: '', destination: '' })
+// an index of index mode, as the child's replication-plugin-index holds it (the config's keys); its
+// engine is a MariaDB engine, the plugin that writes it chosen by the back end (never picked here),
+// partitioning an option of a row-store engine (CDC_CORE.md)
+const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', targetEngine: '', partitioned: false, partitionColumn: '', partitionPeriod: '' })
 
 function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canStage = true, isOpen, closeModal }) {
   // the replication plugin type of the child, and the staging option of the Native type
@@ -67,22 +69,35 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
     setIndexes(indexes.map((x, n) => (n === i ? { ...x, [field]: value } : x)))
     setPlan(null)
   }
-  // the engines of an index's destination, from the back end (the MariaDB destination's list)
-  const enginesOf = (x) => typeOf(x.destination || childType)?.engines || []
+  // the engines of the MariaDB child, from the back end (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3,
+  // packed Aria), each enabled or with its reason
+  const enginesOf = () => typeOf(childType)?.engines || []
   const engineValueOf = (x) =>
-    x.engine ||
-    enginesOf(x).find((e) => e.targetEngine.toLowerCase() === (x.targetEngine || 'InnoDB').toLowerCase() && !!e.pageCompressed === !!x.pageCompressed && !!e.partitioned === !!x.partitionColumn)?.value || ''
+    x.engine || enginesOf().find((e) => e.targetEngine.toLowerCase() === (x.targetEngine || 'InnoDB').toLowerCase())?.value || ''
+  const engineOf = (x) => enginesOf().find((k) => k.value === engineValueOf(x))
   const setEngine = (i, value) => {
-    const e = enginesOf(indexes[i]).find((k) => k.value === value)
+    const e = enginesOf().find((k) => k.value === value)
     setIndexes(
       indexes.map((x, n) =>
         n === i
-          ? { ...x, engine: value, targetEngine: e ? e.targetEngine : '', pageCompressed: !!e?.pageCompressed, partitionColumn: e?.partitioned ? x.partitionColumn : '', partitionPeriod: e?.partitioned ? x.partitionPeriod : '' }
+          ? e?.partitionable
+            ? { ...x, engine: value, targetEngine: e.targetEngine }
+            : { ...x, engine: value, targetEngine: e ? e.targetEngine : '', partitioned: false, partitionColumn: '', partitionPeriod: '' }
           : x
       )
     )
     setPlan(null)
   }
+  // the request's index: the config's keys only, the partition keys when the option is on
+  const indexRequest = (x) => ({
+    name: x.name,
+    sql: x.sql,
+    slaveSchema: x.slaveSchema,
+    slaveTable: x.slaveTable,
+    targetEngine: x.targetEngine,
+    partitionColumn: x.partitioned ? x.partitionColumn : '',
+    partitionPeriod: x.partitioned ? x.partitionPeriod : ''
+  })
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const parent = selectedCluster?.name
@@ -108,7 +123,7 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
     destination: analytic ? destination : '',
     tables: analytic && mode === 'table' ? tables : '',
     mode: analytic ? mode : '',
-    indexes: analytic && mode === 'index' ? indexes : [],
+    indexes: analytic && mode === 'index' ? indexes.map(indexRequest) : [],
     s3Provider: kind === 'child' ? s3Provider : ''
   })
   const changeType = (t, stage = staging) => {
@@ -223,29 +238,24 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
                         <Input size='sm' value={x.slaveTable} placeholder='destination table' onChange={(e) => setIndex(i, 'slaveTable', e.target.value)} />
                       </Stack>
                       <Stack direction='row' spacing={2}>
-                        <Select size='sm' value={x.destination} onChange={(e) => setIndex(i, 'destination', e.target.value)}>
-                          <option value=''>destination: the child's ({typeOf(childType)?.label})</option>
-                          {childTypes
-                            .filter((k) => k.cdc)
-                            .map((k) => (
-                              <option key={k.value} value={k.value} disabled={!k.enabled}>
-                                {k.label}{k.enabled ? '' : ` (${k.reason})`}
-                              </option>
-                            ))}
-                        </Select>
-                        {enginesOf(x).length > 0 ? (
+                        {enginesOf().length > 0 ? (
                           <Select size='sm' value={engineValueOf(x)} onChange={(e) => setEngine(i, e.target.value)}>
-                            {enginesOf(x).map((k) => (
+                            {enginesOf().map((k) => (
                               <option key={k.value} value={k.value} disabled={!k.enabled}>
                                 {k.label}{k.enabled ? '' : ` (${k.reason})`}
                               </option>
                             ))}
                           </Select>
                         ) : (
-                          <Input size='sm' value={x.targetEngine} placeholder="engine (empty: the destination's)" onChange={(e) => setIndex(i, 'targetEngine', e.target.value)} />
+                          <Input size='sm' value={x.targetEngine} placeholder='engine (empty: InnoDB)' onChange={(e) => setIndex(i, 'targetEngine', e.target.value)} />
+                        )}
+                        {engineOf(x)?.partitionable && (
+                          <Checkbox size='sm' isChecked={!!x.partitioned} onChange={(e) => setIndex(i, 'partitioned', e.target.checked)}>
+                            Partitioned
+                          </Checkbox>
                         )}
                       </Stack>
-                      {(enginesOf(x).find((k) => k.value === engineValueOf(x))?.partitioned || x.partitionColumn) && (
+                      {engineOf(x)?.partitionable && x.partitioned && (
                         <Stack direction='row' spacing={2}>
                           <Input size='sm' value={x.partitionColumn} placeholder='partition column (a date or an id of the result)' onChange={(e) => setIndex(i, 'partitionColumn', e.target.value)} />
                           <Select size='sm' value={x.partitionPeriod} onChange={(e) => setIndex(i, 'partitionPeriod', e.target.value)}>
@@ -279,7 +289,7 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
                     <option key={p.name} value={p.name}>{p.name}{p.bucket ? ` (${p.bucket})` : ' (no bucket)'}</option>
                   ))}
                 </Select>
-                <FormHelperText fontSize='xs'>Copied into the child and set as the backend of its MariaDB S3 engine (s3 tag added). Required by a destination that writes S3 tables.</FormHelperText>
+                <FormHelperText fontSize='xs'>Copied into the child and set as the backend of its MariaDB S3 engine (s3 tag added). Required by an index in S3.</FormHelperText>
               </FormControl>
             )}
             <FormControl>

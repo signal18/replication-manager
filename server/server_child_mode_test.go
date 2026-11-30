@@ -36,9 +36,9 @@ func TestChildModeValidation(t *testing.T) {
 		{"an index without SQL", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("orders", "")}}, "query is empty"},
 		{"the reserved name all", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("all", "SELECT 1")}}, "reserved"},
 		{"an index named twice", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("o", "SELECT 1"), idx("o", "SELECT 2")}}, "named twice"},
-		{"an index of a destination not installed", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", Destination: "duckdb"}}}, "not found"},
+		{"an index of an engine whose plugin is not installed", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", TargetEngine: "DuckDB"}}}, "not found"},
 		{"an unknown mode", ChildRequest{Mode: "rows"}, "table or index"},
-		{"an S3 index outside the S3 destination", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", TargetEngine: "S3"}}}, "S3 partitions destination"},
+		{"a MyISAM index", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", TargetEngine: "MyISAM"}}}, "target engine MyISAM"},
 	} {
 		plan := ChildPlan{}
 		err := childModeOf(parent, &plan, tc.req)
@@ -57,8 +57,9 @@ func TestChildModeValidation(t *testing.T) {
 	}
 }
 
-// The kinds of child come from the back end: a destination whose plugin is not on the instance,
-// or that the plan does not grant, stays listed, disabled, with its reason.
+// The kinds of child come from the back end: Native, MariaDB, ColumnStore, each enabled or
+// disabled with its reason. Every MariaDB engine is an engine of the MariaDB kind (DuckDB and S3
+// included, their enterprise plugins chosen behind the scenes), in the order the user sees.
 func TestChildTypesListed(t *testing.T) {
 	dir := t.TempDir()
 	plugins := filepath.Join(dir, "plugins")
@@ -67,9 +68,14 @@ func TestChildTypesListed(t *testing.T) {
 	os.WriteFile(filepath.Join(plugins, "repl-mariadb-duckdb-cdc"), []byte("#!/bin/sh\n"), 0755)
 	os.WriteFile(filepath.Join(plugins, "repl-mariadb-duckdb-cdc.manifest.json"), []byte(`{"name":"duckdb","tier":"enterprise"}`), 0644)
 	parent := &cluster.Cluster{Name: "tpcc", Conf: &config.Config{WorkingDir: dir}}
+	var values []string
 	got := map[string]ChildType{}
 	for _, c := range childTypesOf(parent) {
 		got[c.Value] = c
+		values = append(values, c.Label)
+	}
+	if strings.Join(values, ",") != "Native,MariaDB,ColumnStore" {
+		t.Fatalf("kinds %v", values)
 	}
 	for value, want := range map[string]struct {
 		enabled bool
@@ -77,8 +83,6 @@ func TestChildTypesListed(t *testing.T) {
 	}{
 		"native":      {true, ""},
 		"innodb":      {true, ""},
-		"duckdb":      {false, "requires the enterprise plan"},
-		"s3":          {false, "plugin not installed on this instance"},
 		"columnstore": {false, "plugin not installed on this instance"},
 	} {
 		c, ok := got[value]
@@ -86,23 +90,74 @@ func TestChildTypesListed(t *testing.T) {
 			t.Errorf("%s: %+v, want enabled %v reason %q", value, c, want.enabled, want.reason)
 		}
 	}
-	if !got["s3"].CDC || got["native"].CDC || got["columnstore"].CDC {
-		t.Error("the CDC flag: the destinations only")
+	if !got["innodb"].CDC || got["native"].CDC || got["columnstore"].CDC {
+		t.Error("the CDC flag: the MariaDB kind only")
 	}
-	// the MariaDB destination's engines: the writable ones enabled (built-ins before the plugins
-	// are read), TidesDB with its reason, the read-only ones listed with theirs
+	// the engines: the built-ins enabled before the plugins are read, the others with their reason
+	var order []string
 	engines := map[string]ChildEngine{}
 	for _, e := range got["innodb"].Engines {
 		engines[e.Value] = e
+		order = append(order, e.Value)
 	}
-	for value, enabled := range map[string]bool{"innodb": true, "innodb-compressed": true, "innodb-partitions": true, "aria": true, "myisam": true, "tidesdb": false, "s3": false, "myisam-packed": false} {
-		e, ok := engines[value]
-		if !ok || e.Enabled != enabled || (!enabled && e.Reason == "") {
-			t.Errorf("engine %s: %+v, want enabled %v", value, e, enabled)
+	if strings.Join(order, ",") != "innodb,aria,tidesdb,rocksdb,duckdb,s3,aria-packed" {
+		t.Fatalf("engines %v", order)
+	}
+	for value, want := range map[string]struct {
+		enabled bool
+		reason  string
+	}{
+		"innodb":      {true, ""},
+		"aria":        {true, ""},
+		"tidesdb":     {false, "engine not loaded on the parent's servers (not read yet), and a release with its package"},
+		"rocksdb":     {false, "engine not loaded on the parent's servers (not read yet)"},
+		"duckdb":      {false, "requires the enterprise plan"},
+		"s3":          {false, "plugin not installed on this instance"},
+		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
+	} {
+		if e := engines[value]; e.Enabled != want.enabled || e.Reason != want.reason {
+			t.Errorf("engine %s: %+v, want enabled %v reason %q", value, e, want.enabled, want.reason)
 		}
 	}
-	if !engines["innodb-compressed"].PageCompressed || !engines["innodb-partitions"].Partitioned || engines["aria"].TargetEngine != "Aria" {
-		t.Error("the engines' index keys")
+	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "duckdb": false, "aria-packed": false} {
+		if engines[value].Partitionable != part {
+			t.Errorf("engine %s: partition option %v, want %v", value, engines[value].Partitionable, part)
+		}
+	}
+}
+
+// An index's engine on the MariaDB child: plain MyISAM refused, DuckDB without a partition option,
+// DuckDB and S3 refused when their plugin is not granted, RocksDB's limits in the plan's notes.
+func TestChildIndexEngine(t *testing.T) {
+	parent := &cluster.Cluster{Name: "tpcc", Conf: &config.Config{WorkingDir: t.TempDir()}}
+	idx := func(engine, part string) config.ReplicationPluginIndex {
+		return config.ReplicationPluginIndex{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", TargetEngine: engine, PartitionColumn: part}
+	}
+	for _, tc := range []struct {
+		idx    config.ReplicationPluginIndex
+		refuse string
+	}{
+		{idx("MyISAM", ""), "target engine MyISAM"},
+		{idx("DuckDB", "ts"), "partitions itself"},
+		{idx("DuckDB", ""), "DuckDB"},
+		{idx("S3", "ts"), "S3"},
+	} {
+		plan := ChildPlan{}
+		if err := childIndexEngineOf(parent, &plan, tc.idx); err == nil || !strings.Contains(err.Error(), tc.refuse) {
+			t.Errorf("%s: %v, want a refusal with %q", tc.idx.TargetEngine, err, tc.refuse)
+		}
+	}
+	plan := ChildPlan{}
+	for _, e := range []string{"", "InnoDB", "Aria", "TidesDB", "RocksDB"} {
+		if err := childIndexEngineOf(parent, &plan, idx(e, "ts")); err != nil {
+			t.Errorf("%s: %v", e, err)
+		}
+	}
+	if !strings.Contains(strings.Join(plan.Notes, " "), "rocksdb_max_row_locks") {
+		t.Errorf("RocksDB's limits not in the notes: %v", plan.Notes)
+	}
+	if cluster.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || cluster.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || cluster.IndexEngineDestination("Aria") != "" {
+		t.Error("the engines' plugins behind the scenes")
 	}
 }
 
@@ -130,7 +185,7 @@ func TestChildEmptyPlanListsKinds(t *testing.T) {
 	for _, k := range got.ChildTypes {
 		kinds[k.Value] = true
 	}
-	for _, want := range []string{"native", "innodb", "duckdb", "s3", "columnstore"} {
+	for _, want := range []string{"native", "innodb", "columnstore"} {
 		if !kinds[want] {
 			t.Errorf("kind %s missing from the refusal: %+v", want, got.ChildTypes)
 		}

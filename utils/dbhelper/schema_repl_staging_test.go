@@ -67,17 +67,17 @@ func TestCreateStagingTables(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__r` LIKE `shop`.`orders`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ENGINE=InnoDB")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__d` (PRIMARY KEY (`id`, `k`)) ENGINE=InnoDB SELECT `id`, `k` FROM `shop`.`orders` WHERE 0")).WillReturnResult(sqlmock.NewResult(0, 0))
-	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", []string{"id", "k"}); err != nil {
+	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "replication-manager CDC staging of index i: shop.orders", []string{"id", "k"}); err != nil {
 		t.Fatal(err)
 	}
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
-	if q, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", []string{"id"}); err != nil || q != "" {
+	if q, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "c", []string{"id"}); err != nil || q != "" {
 		t.Fatalf("existing staging: got %q, %v", q, err)
 	}
-	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "r", "d", "shop", "orders", nil); err == nil {
+	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "r", "d", "shop", "orders", "c", nil); err == nil {
 		t.Fatal("no key column must be refused")
 	}
-	if _, err := CreateStagingTables(ctx, conn, postgres17, "stg", "r", "d", "shop", "orders", []string{"id"}); !errors.Is(err, ErrNoStorageEngine) {
+	if _, err := CreateStagingTables(ctx, conn, postgres17, "stg", "r", "d", "shop", "orders", "c", []string{"id"}); !errors.Is(err, ErrNoStorageEngine) {
 		t.Fatalf("PostgreSQL must be refused, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -143,6 +143,51 @@ func TestKeyBatchesAndColumnMerge(t *testing.T) {
 	}
 	if _, err := InsertSelectColumns(ctx, conn, "shop", "lines", "stg", "shop__lines__r", nil); err == nil {
 		t.Fatal("no common column must be refused")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The CDC's position: one row per reader in its table (made when missing), saved in the caller's
+// transaction; a reader with no row starts at 0.
+func TestCDCPosition(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	mock.ExpectExec(regexp.QuoteMeta("CREATE DATABASE IF NOT EXISTS `replication_manager_schema`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `replication_manager_schema`.`cdc_position` (`reader` VARCHAR(128) NOT NULL PRIMARY KEY")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `seq`, `gtid` FROM `replication_manager_schema`.`cdc_position` WHERE `reader` = ?")).WithArgs("feed-aria").WillReturnRows(sqlmock.NewRows([]string{"seq", "gtid"}).AddRow(12, "0-1-12"))
+	seq, gtid, _, err := CDCPosition(ctx, conn, "replication_manager_schema", "cdc_position", "feed-aria")
+	if err != nil || seq != 12 || gtid != "0-1-12" {
+		t.Fatalf("%d %s %v", seq, gtid, err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `replication_manager_schema`.`cdc_position` (`reader`, `seq`, `gtid`) VALUES (?, ?, ?)")).WithArgs("feed-myindex", int64(3), "0-1-3").WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := SaveCDCPosition(ctx, conn, "replication_manager_schema", "cdc_position", "feed-myindex", 3, "0-1-3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A fresh seed drops the CDC's own tables only: the prefix matched literally (cdc\_%), the other
+// tables of the schema kept; PostgreSQL refused.
+func TestDropTablesWithPrefix(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	x := sqlx.NewDb(db, "sqlmock")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE ?")).WithArgs("replication_manager_schema", `cdc\_%`).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("cdc_position").AddRow("cdc_aria_dwh_t_stage_rows"))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `replication_manager_schema`.`cdc_position`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `replication_manager_schema`.`cdc_aria_dwh_t_stage_rows`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	done, err := DropTablesWithPrefix(context.Background(), x, mariadb118, "replication_manager_schema", "cdc_")
+	if err != nil || len(done) != 2 {
+		t.Fatalf("%v %v", done, err)
+	}
+	if _, err := DropTablesWithPrefix(context.Background(), x, postgres17, "replication_manager_schema", "cdc_"); !errors.Is(err, ErrNoStorageEngine) {
+		t.Fatal("PostgreSQL must be refused")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

@@ -58,7 +58,7 @@ type applier struct {
 	// lastSourceTime: the source time of the last checkpoint applied (its manifest's)
 	lastSourceTime int64
 	// staged: the checkpoints go through the InnoDB staging, their position committed there: a
-	// merge interval, or an index of a non-transactional engine (Aria, MyISAM), merged every round
+	// merge interval, or an index of a non-transactional engine (Aria), merged every round
 	staged bool
 }
 
@@ -282,7 +282,7 @@ func (a *applier) runOnce(ctx context.Context) {
 }
 
 // positioner is where the reader's position commits with the rows: the destination's own
-// (InnoDB), or, through the staging, the staging's InnoDB (the destination may be Aria, MyISAM,
+// (InnoDB), or, through the staging, the staging's InnoDB (the destination may be Aria,
 // DuckDB...); none for a direct apply into a destination without one.
 func (a *applier) positioner() (Positioner, bool) {
 	if p, ok := a.dest.(Positioner); ok {
@@ -295,7 +295,7 @@ func (a *applier) positioner() (Positioner, bool) {
 }
 
 // nonTransactionalIndex: an index's engine the target supports without transactions (Aria,
-// MyISAM): its checkpoints go through the staging.
+// its checkpoints go through the staging.
 func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
 	ck := engineChecker(a.dest)
 	if ck == nil {
@@ -533,11 +533,20 @@ func (a *applier) merge(ctx context.Context, db *sqlx.DB) error {
 	defer reader.Close()
 	// the carried tables and every table the staging holds (a table no longer carried keeps
 	// its staged rows until they are merged)
-	tables, err := stagedTables(ctx, reader, carried)
+	tables, err := stagedTables(ctx, reader, carried, a.indexNames())
 	if err != nil {
 		return err
 	}
 	return mergeAll(ctx, conn, reader, tables)
+}
+
+// indexNames are this reader's indexes, and the default stream all: whose staging it merges.
+func (a *applier) indexNames() map[string]bool {
+	out := map[string]bool{wire.StreamAll: true}
+	for _, idx := range a.cfg.Indexes {
+		out[idx.Name] = true
+	}
+	return out
 }
 
 func readApplied(path string) (wire.Applied, error) {

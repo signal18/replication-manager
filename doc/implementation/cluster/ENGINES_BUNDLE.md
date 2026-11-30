@@ -10,6 +10,7 @@ need are not in the image either. Read on the official `mariadb:13.0.2` image (U
 | S3 | `mariadb-plugin-s3`, 155 KB | `ha_s3.so`, 144 KB | libcurl.so.4, libz, libstdc++, libgcc_s, libc | libz only: no libcurl (and libcurl pulls libbrotli1, libgssapi-krb5-2, libidn2-0, libldap2, libnghttp2-14, libpsl5t64, librtmp1, libssh2-1t64, libssl3t64, libzstd1) |
 | DuckDB | `mariadb-plugin-duckdb`, 16.5 MB | `ha_duckdb.so`, 60 MB | libatomic.so.1, libstdc++, libm, libgcc_s, libc | no libatomic |
 | Spider | `mariadb-plugin-spider` (13.0.2), 340 KB | `ha_spider.so` | libc, libgcc_s, libstdc++ (no extra) | yes: only the engine is missing |
+| RocksDB | `mariadb-plugin-rocksdb` (13.0.2, ubu2604), 3.5 MB | `ha_rocksdb.so` | liblz4.so.1, libsnappy.so.1, libzstd.so.1, libz, libstdc++, libgcc_s, libc; the package also declares `rocksdb-tools` and `python3` (MyRocks' hot backup tool), which apt downloads with it when the image lacks them | libzstd, liblz4 and libz; no libsnappy (declared, so fetched), no rocksdb-tools, no python3 |
 | TidesDB | `mariadb-plugin-tidesdb` (13.1.2), 1 MB | `ha_tidesdb.so`, 3.5 MB | libzstd.so.1, liblz4.so.1, libsnappy.so.1, libstdc++, libm, libgcc_s, libc | libzstd and liblz4, no libsnappy |
 
 TidesDB's package is its own source package in MariaDB's repository of each release
@@ -37,7 +38,8 @@ The shape is the xtrabackup bundle's (`prov_xtrabackup_bundle.go`,
 reader and the command builder (`bundleScript`, `bundleShellCommand`).
 
 - **Which engines:** the server's db tags. `s3` fetches `mariadb-plugin-s3`, `duckdb`
-  `mariadb-plugin-duckdb`, `tidesdb` `mariadb-plugin-tidesdb` with the extra package `libsnappy1v5`
+  `mariadb-plugin-duckdb`, `myrocks` (the configurator's existing tag) `mariadb-plugin-rocksdb`,
+  `tidesdb` `mariadb-plugin-tidesdb` with the extra package `libsnappy1v5`
   (`enginesBundleTagEngines`, `enginesBundleEngines`, `prov_engines_bundle.go`). An extra is a library
   a package needs without declaring it; apt downloads it only when the image lacks it. No such tag, an image
   that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
@@ -147,6 +149,14 @@ below.
 `loose_`: the engines' own options take the `loose_` prefix (an unknown option then never stops the
 server, as in the `s3` file); `plugin_load_add` of a library that is missing is logged and the
 server goes on, which WARN0369 then reports.
+
+**`myrocks`** (existing: filterset `mariadb.engine.myrocks`, ruleset
+`mariadb.svc.mrm.db.cnf.generic.enginerocksdb`, variable `db_cnf_engine_myrocks`): no change. Its
+`plugin-load-add=ha_rocksdb.so` finds the engine in the bundle's directory, which the command line
+sets, and its `loose_rocksdb_*` options are already the tuning MyRocks needs. RocksDB is stable in
+13.0.2: no maturity line. The package's Depends names `mariadb-server (= 1:13.0.2+maria~ubu2604)`:
+the bundle's release rule applies as for the other engines. No new tag: the engine-switch advice
+names `myrocks` too (`engineTags`).
 
 **`tidesdb`** (already exported: `engine_tidesdb.cnf`, `plugin-load-add=ha_tidesdb.so`,
 `plugin-maturity=beta`): no change. TidesDB is beta, and a stable server's default maturity admits

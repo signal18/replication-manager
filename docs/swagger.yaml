@@ -2506,11 +2506,6 @@ definitions:
         type: string
       name:
         type: string
-      pageCompressed:
-        description: |-
-          PageCompressed: the destination table is InnoDB with page compression (PAGE_COMPRESSED=1:
-          writable, transparent), the "compressed" engine of the New Child Cluster
-        type: boolean
       partitionColumn:
         description: |-
           the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of
@@ -5744,9 +5739,10 @@ definitions:
         type: boolean
       label:
         type: string
-      pageCompressed:
-        type: boolean
-      partitioned:
+      partitionable:
+        description: |-
+          Partitionable: the index takes the partition option (a row store); a column store partitions
+          itself
         type: boolean
       reason:
         type: string

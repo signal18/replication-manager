@@ -17,7 +17,7 @@ func (p packTo) PackEngine() string { return string(p) }
 // The shared rebuild path's names and defaults; its scheduling and statements are exercised by the
 // packers built on it (the S3 partitions plugin's tests).
 func TestRebuilderBasics(t *testing.T) {
-	if r, d := DeltaNames("ev"); r != "ev_replace" || d != "ev_delete" || AppliedName("ev") != "ev_applied" {
+	if r, d := DeltaNames("events", "a", "ev"); r != "cdc_events_a_ev_replace" || d != "cdc_events_a_ev_delete" || AppliedName("events", "a", "ev") != "cdc_events_a_ev_applied" {
 		t.Fatal("the delta tables' names")
 	}
 	if n, err := WorkTable("ev", "p20261101"); err != nil || n != "ev_w_p20261101" {

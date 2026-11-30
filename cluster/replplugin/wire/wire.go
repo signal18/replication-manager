@@ -140,10 +140,6 @@ type S3Stream struct {
 	Bucket       string `toml:"bucket" json:"bucket,omitempty"`
 	Prefix       string `toml:"prefix" json:"prefix,omitempty"`
 	EnsureBucket bool   `toml:"ensure_bucket" json:"ensureBucket,omitempty"`
-	// LegacyPrefix: a reader of the all stream also reads the flat layout of a publisher of an
-	// older release (<...>/<cluster>, no index segment) until the stream appears at Prefix
-	// (CDC_S3_STREAM.md, mixed versions). To remove in a later major.
-	LegacyPrefix string `toml:"legacy_prefix" json:"legacyPrefix,omitempty"`
 }
 
 // S3SubscribersDir is the folder, under a stream's prefix, of its subscriber objects:
@@ -260,8 +256,6 @@ type Index struct {
 	// TargetEngine: the destination table's engine on its target (InnoDB, Aria, S3, DuckDB,
 	// as the destination takes them), "" the destination's default; Engine is its alias
 	TargetEngine string `toml:"target_engine" json:"targetEngine,omitempty"`
-	// PageCompressed: the destination table InnoDB with page compression (PAGE_COMPRESSED=1)
-	PageCompressed bool `toml:"page_compressed" json:"pageCompressed,omitempty"`
 	Engine       string `toml:"engine" json:"-"`
 }
 
@@ -308,6 +302,9 @@ func (c *Config) Tables() (tables []string, ok bool) {
 
 // Matches tells whether a rule selects schema.table.
 func (c *Config) Matches(schema, table string) bool {
+	if IsCDCTable(schema, table) {
+		return false // the CDC's own tables are never captured (CDC_CORE.md, the tables of the CDC)
+	}
 	for _, r := range c.Rules {
 		if !strings.EqualFold(r.Schema, schema) {
 			continue
@@ -322,6 +319,24 @@ func (c *Config) Matches(schema, table string) bool {
 		}
 	}
 	return false
+}
+
+// CDCSchema holds the CDC's own tables on a target, beside replication-manager's other tables:
+// the position of each reader (CDCPositionTable) and the intermediate tables of each index, every
+// one named CDCTablePrefix<index>_<destination schema>_<destination table>_<role> (CDC_CORE.md).
+const (
+	CDCSchema        = "replication_manager_schema"
+	CDCTablePrefix   = "cdc_"
+	CDCPositionTable = "cdc_position"
+	// StreamAll: the default stream, the whole table pattern with no index named (config's
+	// ReplicationStreamAll)
+	StreamAll = "all"
+)
+
+// IsCDCTable says whether schema.table is one of the CDC's own tables: never captured, never
+// replicated by a child's channel (its wild ignore rule CDCSchema.cdc\_%).
+func IsCDCTable(schema, table string) bool {
+	return strings.EqualFold(schema, CDCSchema) && len(table) >= len(CDCTablePrefix) && strings.EqualFold(table[:len(CDCTablePrefix)], CDCTablePrefix)
 }
 
 // Plugin states, in Status.State.

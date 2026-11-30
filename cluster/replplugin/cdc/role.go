@@ -117,6 +117,7 @@ func runApplyOnly(cfg wire.Config, dest Destination, configPath, statePath strin
 	if ap.copies, err = copyDests(cfg); err != nil {
 		fail(c, err)
 	}
+	setDestIndexes(cfg, ap.copies)
 	c.cfg, c.ap, c.w = cfg, ap, q
 	c.mu.Lock()
 	c.st.Description = ""

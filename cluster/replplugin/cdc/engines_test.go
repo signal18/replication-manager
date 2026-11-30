@@ -21,7 +21,10 @@ func TestInnoDBDestinationEngines(t *testing.T) {
 	if why := (InnoDB{}).RefuseEngine("S3"); !strings.Contains(why, "repl-mariadb-s3-cdc") {
 		t.Fatalf("S3: %q", why)
 	}
-	for _, e := range []string{"", "InnoDB", "Aria", "MyISAM", "TidesDB"} {
+	if why := (InnoDB{}).RefuseEngine("MyISAM"); why == "" {
+		t.Fatal("MyISAM is no destination engine")
+	}
+	for _, e := range []string{"", "InnoDB", "Aria", "TidesDB", "RocksDB"} {
 		if why := (InnoDB{}).RefuseEngine(e); why != "" {
 			t.Errorf("%s refused: %s", e, why)
 		}
@@ -78,11 +81,12 @@ func TestStagingCommitsThePosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	mock.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `replication_manager_staging`.`replplugin_position`")).WithArgs("feed", int64(7), "0-1-7").WillReturnResult(sqlmock.NewResult(0, 1))
+	// one row per reader in cdc_position, in the staging's transaction
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `replication_manager_schema`.`cdc_position` (`reader`, `seq`, `gtid`)")).WithArgs("feed-aria", int64(7), "0-1-7").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
 	m := wire.Manifest{Seq: 7, GTID: "0-1-7"}
 	err = stage(context.Background(), conn, duckLike{}, m, nil, nil, func(c *sqlx.Conn) error {
-		return InnoDB{}.SavePosition(context.Background(), c, "feed", wire.Applied{Seq: m.Seq, GTID: m.GTID})
+		return InnoDB{}.SavePosition(context.Background(), c, "feed-aria", wire.Applied{Seq: m.Seq, GTID: m.GTID})
 	})
 	if err != nil {
 		t.Fatal(err)

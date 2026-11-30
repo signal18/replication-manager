@@ -174,31 +174,41 @@ func TruncateTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (
 	return query, err
 }
 
-// ReplPluginPosition is the last checkpoint a transactional destination committed, read in
-// schema.replplugin_position (made when missing) for plugin; 0 and "" when none.
-func ReplPluginPosition(ctx context.Context, conn *sqlx.Conn, schema, plugin string) (int64, string, string, error) {
-	quoted := QuoteMySQLIdentifier(schema)
-	create := "CREATE TABLE IF NOT EXISTS " + quoted + ".`replplugin_position` (`plugin` VARCHAR(128) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL, `gtid` TEXT NOT NULL) ENGINE=InnoDB"
-	for _, q := range []string{"CREATE DATABASE IF NOT EXISTS " + quoted, create} {
+// CDCPosition is the last checkpoint a CDC reader committed on its target, read in
+// schema.table (the CDC's position table, made when missing: one row per reader, the reader's
+// name its key); 0 and "" when none. MariaDB and MySQL only: the CDC refuses a PostgreSQL target
+// before any of its SQL (the engine checks), so this function has no PostgreSQL side.
+func CDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader string) (int64, string, string, error) {
+	quoted, err := quotedTable(schema, table)
+	if err != nil {
+		return 0, "", "", err
+	}
+	create := "CREATE TABLE IF NOT EXISTS " + quoted + " (`reader` VARCHAR(128) NOT NULL PRIMARY KEY, `seq` BIGINT NOT NULL, `gtid` TEXT NOT NULL) ENGINE=InnoDB"
+	for _, q := range []string{"CREATE DATABASE IF NOT EXISTS " + QuoteMySQLIdentifier(schema), create} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return 0, "", q, err
 		}
 	}
-	query := "SELECT `seq`, `gtid` FROM " + quoted + ".`replplugin_position` WHERE `plugin` = ?"
+	query := "SELECT `seq`, `gtid` FROM " + quoted + " WHERE `reader` = ?"
 	var seq int64
 	var gtid string
-	err := conn.QueryRowContext(ctx, query, plugin).Scan(&seq, &gtid)
+	err = conn.QueryRowContext(ctx, query, reader).Scan(&seq, &gtid)
 	if err == sql.ErrNoRows {
 		return 0, "", query, nil
 	}
 	return seq, gtid, query, err
 }
 
-// SaveReplPluginPosition records plugin's last checkpoint in schema.replplugin_position, in
-// the transaction open on conn (the table made by ReplPluginPosition at start).
-func SaveReplPluginPosition(ctx context.Context, conn *sqlx.Conn, schema, plugin string, seq int64, gtid string) (string, error) {
-	query := "REPLACE INTO " + QuoteMySQLIdentifier(schema) + ".`replplugin_position` (`plugin`, `seq`, `gtid`) VALUES (?, ?, ?)"
-	_, err := conn.ExecContext(ctx, query, plugin, seq, gtid)
+// SaveCDCPosition records reader's last checkpoint in schema.table, in the transaction open on
+// conn, the one of the rows it applied (the table made by CDCPosition at start). MariaDB and
+// MySQL only, as CDCPosition.
+func SaveCDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader string, seq int64, gtid string) (string, error) {
+	quoted, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	query := "REPLACE INTO " + quoted + " (`reader`, `seq`, `gtid`) VALUES (?, ?, ?)"
+	_, err = conn.ExecContext(ctx, query, reader, seq, gtid)
 	return query, err
 }
 

@@ -77,7 +77,7 @@ ones (a destination without them works as before):
   transaction. The core then applies each checkpoint in one transaction that ends with
   `SavePosition`, and at start takes `Position` when it is past `applied.json` (a crash between
   the commit and that file). The InnoDB destination keeps it in
-  `replication_manager_staging.replplugin_position`, one row per plugin.
+  `replication_manager_schema.cdc_position`, one row per reader (see "The tables of the CDC").
 
 The two things:
 
@@ -243,9 +243,27 @@ parent, or its master).
 
 ## Partitioning
 
-Partitioning is a property of the index, required by the destination: `partition_column` and
-`partition_period`, `partitions_ahead` (0: 3). A destination that needs it (InnoDB here, S3 next)
-takes it; an analytic one does not. Two kinds of period, one key:
+Partitioning is an **option of a row-store index** (InnoDB, Aria, TidesDB, RocksDB, S3), never an
+engine of its own and never required: `partition_column` and `partition_period`, `partitions_ahead`
+(0: 3). Off, the destination is a plain table (for S3 every round then rebuilds the whole table, a
+note of the plan says so). A column store (DuckDB, ColumnStore) partitions itself: no option. The
+validation never refuses an index for having no partitions.
+
+**The column, when the option is on and none is picked** (the decided order, never silent: the
+editor and the plan say which one applies and why):
+
+1. a date column, or an integer id column, of the result: the editor proposes the option ticked
+   with that column pre-filled when the source has one; the user can untick it;
+2. `RANGE` on the primary key's leading integer column, by id ranges (the steps below): most
+   denormalizing joins, the driving table's id leading the key. No time purge (an id has no age);
+3. `KEY` partitions on the whole primary key, a fixed count: equal units for parallel workers, but
+   no rotation, no purge, no closed partition, every change anywhere; accepted for the writable
+   engines only, refused for S3 (every round would rebuild every partition).
+
+The editor's proposal and the fallback are the next step to build; today an index names its column
+and period.
+
+Two kinds of period, one key:
 
 - **a time**: `day`, `week` (from Monday), `month` or `year` on a DATE, DATETIME or TIMESTAMP
   column; one partition per period named `p<YYYYMMDD of its start>`; the `partitions_ahead` periods
@@ -323,8 +341,8 @@ date, a value LOAD DATA took with a warning) is written as it is under a strict 
 checkpoint with the value in its error (WARN0243): it is never written elsewhere. A destination
 found unpartitioned when its `-schema` element is applied again (a stop between its `CREATE` and its
 partitioning) is partitioned then, empty.
-It takes `target_engine` InnoDB (or unset); another engine is refused with the
-reason (Aria later: its tables are not transactional, the position would not commit with the rows).
+It takes the engines of "Destination engines of the MariaDB child" below; another engine is
+refused with the reason.
 
 ## The accumulation (InnoDB staging)
 
@@ -333,10 +351,11 @@ default 0 exists only so that an unset key works. It is capped at 86400 (one day
 grows on the child's disk until its merge (F3).
 
 - **0**: each checkpoint goes to the destination at once.
-- **More**: each checkpoint goes at once to an InnoDB staging on the child, in the schema
-  `replication_manager_staging`. Each carried table has two staging tables:
-  - `<schema>__<table>__r`: the rows to put, with the table's structure;
-  - `<schema>__<table>__d`: every key deleted or replaced, as its primary key.
+- **More**: each checkpoint goes at once to an InnoDB staging on the child, in
+  `replication_manager_schema` (see "The tables of the CDC"). Each destination table of an index
+  has two staging tables:
+  - `cdc_<index>_<schema>_<table>_stage_rows`: the rows to put, with the table's structure;
+  - `cdc_<index>_<schema>_<table>_stage_keys`: every key deleted or replaced, as its primary key.
 
   The staging is written in one InnoDB transaction per checkpoint:
   - a later change of a key overwrites the earlier one;
@@ -347,8 +366,9 @@ grows on the child's disk until its merge (F3).
   of 1000 explicit keys) and inserts the staged rows (`INSERT ... SELECT` of the columns both
   tables have, by name: a destination changed by hand after a DDL keeps merging). Only then is
   the staging purged, both tables in one InnoDB transaction. The tables merged are the carried
-  ones and every table the staging holds (its rows tables name it in their comment), so rows
-  staged for a table no longer carried are not lost. The apply's connections are never pooled:
+  ones and every table the staging holds for one of the reader's own indexes (its rows tables
+  name the index and the table in their comment), so rows staged for a table no longer carried
+  are not lost, and another reader's staging on the same target is never merged here. The apply's connections are never pooled:
   each one leaves with its session and any transaction.
 
   There is no transaction across InnoDB and the destination, so a merge stopped anywhere is run
@@ -375,6 +395,235 @@ grows on the child's disk until its merge (F3).
   - the child killed in the middle of a merge, inside the destination's transaction: the table
     was exactly as before the merge and the staging intact, and the merge run again gave the
     parent's rows.
+
+## The tables of the CDC
+
+The CDC keeps its own tables on a target in `replication_manager_schema`, beside
+replication-manager's other tables, never in a schema of their own (`wire.CDCSchema`):
+
+- **`cdc_position`**: one row per reader (`reader` = the reader's TOML name: `feed`, `feed-<index>`,
+  `index-<destination>`, `replication-plugin`), its last checkpoint and GTID, written in the same
+  transaction as the rows it applied (`dbhelper.CDCPosition`, `SaveCDCPosition`). A reader is one
+  stream into one destination: with one stream per index (the S3 transport) that is one position
+  per index; a local reader that carries several indexes in one process keeps one position for
+  them.
+- **The intermediate tables of each index**: `cdc_<index>_<destination schema>_<destination
+  table>_<role>` (`cdc.TableName`). The index is in the name: one source table feeds several
+  indexes of one child, each with its own tables, never shared. The destination table is in the
+  name, not the source one: when the rows are staged they are already routed to it, and two
+  indexes never share a destination. The default stream (the whole table pattern, no index named)
+  is the index `all`. The roles:
+  - `stage_rows`, `stage_keys`: the InnoDB staging of a merge (a merge interval, or Aria);
+  - `replace`, `delete`, `applied`: the delta of a destination rebuilt by partition (S3).
+  A name past 64 characters keeps its head and ends with the CRC32 of index, schema and table
+  before the role; the table it stands for is in its comment (a staging rows table's comment:
+  `replication-manager CDC staging of index <index>: <schema>.<table>`, which the merge reads).
+- **The capture never takes them** (`wire.IsCDCTable`, in `Config.Matches`): a pattern
+  `replication_manager_schema.*` (the TPC-C tables of the dev instances live there) captures the
+  source tables of that schema, never `cdc_%`.
+- **A child's channel never replicates its parent's**: the seed appends
+  `replication_manager_schema.cdc\_%` (the `_` escaped) to the channel's
+  `replicate_wild_ignore_table`, the client's own rules kept, and writes it in the channel's option
+  line (the backslash doubled, as an option file reads it). A fresh seed drops the target's
+  `cdc_%` tables (`dbhelper.DropTablesWithPrefix`), nothing else of the schema.
+
+## Destination engines of the MariaDB child
+
+The New Child Cluster offers three kinds: **Native**, **MariaDB** (fed by CDC, in table or index
+mode) and **ColumnStore**. Every MariaDB engine is an engine of an index of the MariaDB kind; the
+user picks an engine, never a plugin: the plugin that writes it is chosen behind the scenes
+(`cluster.IndexEngineDestination`, `analyticIndexDest`). The list, in the order the user sees
+(`childEngines`):
+
+| Engine | Written by | Position | Partition option | Shown disabled when |
+|---|---|---|---|---|
+| InnoDB | the MariaDB destination | in the rows' transaction | yes | never |
+| Aria | the MariaDB destination, through the InnoDB staging | in the staging's transaction | yes | never (built in) |
+| TidesDB | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `tidesdb` tag, a release with its package) |
+| RocksDB (MyRocks) | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `myrocks` tag) |
+| DuckDB | the DuckDB plugin (enterprise) | its own | no (a column store) | requires the enterprise plan; engine not loaded (the `duckdb` tag) |
+| S3 | the S3 plugin (enterprise), rebuilt by partition | in the delta's transaction | yes (off: the whole table rebuilt every round) | requires the enterprise plan; plugin not installed |
+| Aria, packed | designed, not built | in the delta's transaction | no: whole table only | not available yet |
+
+- **No MyISAM** (not crash safe; Aria is the non-transactional engine) and no page-compressed
+  InnoDB: the MariaDB destination refuses `target_engine MyISAM` (`RefuseEngine`), the plan refuses
+  any engine outside the list.
+- **RocksDB's limits for the apply** (checked on MariaDB 11.5 with `ha_rocksdb.so`): partitioning
+  works (`RANGE COLUMNS` by period, `RANGE` by id, `KEY`; `ADD` and `DROP PARTITION`); MyRocks takes
+  READ COMMITTED and REPEATABLE READ only (a write under SERIALIZABLE fails, error 4057) and takes no
+  gap locks, which the apply never needs (it writes by key); a table without a primary key gets a
+  hidden one, but the core refuses a source without a row key anyway; a transaction that locks more
+  rows than `rocksdb_max_row_locks` (1048576 by default) fails ("Failed to acquire lock due to
+  rocksdb_max_row_locks limit"): a checkpoint is one transaction, so its rows must stay below it (the
+  64 MB checkpoint cut keeps them far below with ordinary rows; the plan's note says so); bulk load
+  (`rocksdb_bulk_load`) is not used: it needs sorted, non-overlapping input and is not
+  transactional. The package (`mariadb-plugin-rocksdb`) comes from the engines bundle with the
+  existing `myrocks` configurator tag (ENGINES_BUNDLE.md).
+- **Packed Aria** (designed): `aria_pack` then `aria_chk -rq` on a flushed, unused table (both in the
+  official image, run by the database jobs container on the datadir) gives a read-only table
+  (Row_format Compressed; an INSERT is refused: "Table is read only"), as packed MyISAM did. It is
+  **whole tables only**: checked on MariaDB 11.5, `EXCHANGE PARTITION` of a packed Aria table is
+  refused ("Non matching attribute 'ROW_FORMAT' between partition and table", whatever the
+  partitioned table's row format), and a partition packed in place makes the partitioned table
+  unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
+  applied, packed, swapped by `RENAME TABLE`.
+- **ColumnStore** is a MariaDB engine too, but its server is its own image (ColumnStore is built
+  into it, not a plugin of the official image), so it stays a kind of child: the child's image is
+  chosen at its creation, an index cannot change it.
+
+## Ready for parallel query
+
+Not a promise: MariaDB is prototyping parallel query
+([MDEV-39492](https://jira.mariadb.org/browse/MDEV-39492),
+[MDEV-39495](https://jira.mariadb.org/browse/MDEV-39495)). The indexes are built so they would
+use it as it comes:
+
+- an index is a denormalized wide table: the joins are done once, at the apply, so a query reads
+  one table;
+- its partitions are natural units for parallel workers (a period, a range of ids, or KEY
+  partitions of equal size);
+- the row-store indexes are plain MariaDB tables (InnoDB, Aria, TidesDB, RocksDB, S3), readable by
+  a parallel query of the server itself, with no DuckDB needed.
+
+## Non-native destinations
+
+**What they are**: Redis, Memcached, Elastic, Kafka, RabbitMQ are
+not child clusters. They cannot be a replica of the cluster: no GTID of their own, no failover, no
+reseed like a database.
+
+- **The same interface**: each is a replication plugin like every other one on the CDC core: one
+  stream per index, the same wire, the same replication interface (its status in the shape of
+  `SHOW ALL SLAVES STATUS`, with its kind; start, stop, position reset).
+- **The same monitoring**: each is a replication link of the source cluster, an external replica
+  row with its kind's logo. Its IO thread is the link to the stream, its SQL thread the apply into
+  the endpoint. The same continuity check, the same stopped-following state, the same "))" signal,
+  the same SlaveErr rules: a replication is a replication.
+- **The endpoint** is the client's: its host, port and credentials. replication-manager does not
+  provision it.
+- **Where it is added**: on the source cluster, as a new replication link of that plugin's kind.
+  The New Child Cluster offers native children only (MariaDB fed by replication, or by CDC with
+  the engine choice).
+- **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
+  decided, so enterprise by default.
+
+### Sphinx and Manticore (design, to review before code)
+
+The first non-native destination: it speaks the MySQL protocol (SphinxQL), and Manticore has
+replication.
+
+- **Apply**: `REPLACE INTO <rt index> (...) VALUES (...)` for the rows put and `DELETE FROM <rt
+  index> WHERE id IN (...)` for the keys deleted, over SphinxQL. That is the MariaDB destination's
+  delete-then-insert (`cdc.ApplyDeleteThenInsert`) with REPLACE in place of INSERT and a single
+  integer `id` as the key: the plugin reuses the core's batching (rows, placeholders, size, the
+  halving on a refused batch) through a statement option of that function, not a copy (T2). The
+  connection is the existing SphinxQL client (`router/sphinx`, `SphinxSQL.Connect`), with
+  `interpolateParams` (SphinxQL has no server-side prepared statements).
+- **The key**: an RT index's document id is one unsigned 64-bit integer. A destination whose key is
+  one integer column uses it; a composite key is refused, or mapped by a declared hash column
+  (to decide: the refusal is the simple first step).
+- **The index definition**: the RT index's full-text fields and attributes come from the CDC
+  index's columns (table mode) or the columns of its denormalizing query (the `sql_query` model of
+  26/11): a text column is a field (and a string attribute when it is also returned), an integer,
+  float, timestamp or JSON column an attribute of that type. **The plugin creates the RT index**
+  (`CREATE TABLE ... ` on Manticore, which takes it at run time) when it is missing and checks it
+  when it exists; on Sphinx 3, whose RT indexes are declared in `sphinx.conf`, the plugin prints
+  the index's declaration for the client's configuration and refuses to start until the index
+  exists with those columns.
+- **The position**: Sphinx holds no transaction that the position could join. It is kept by the
+  reader on its side (`applied.json`, written after the checkpoint's statements succeeded), as for
+  every destination without a `Positioner`. A crash between the apply and that file re-applies the
+  checkpoint: REPLACE and DELETE by id are idempotent, so the index ends the same. No InnoDB staging
+  on a MariaDB (a second system for one position) and no attribute row in the RT index (it would
+  show in searches, and Sphinx 3 cannot make it atomic either).
+- **Monitoring** (corrected 30/11): a Sphinx / Manticore node is a **real server**, monitored by
+  ServerMonitor through an engine (below), not an external replica row and not a proxy. The CDC
+  apply into its RT indexes is its replication link: its IO and SQL threads come from the CDC
+  reader, reported through the engine, so it shows in the servers table as a server with its own
+  name and logo, with the "))" when it is the child of another cluster.
+- **Versions**: Sphinx 3 has RT indexes declared in its configuration and no transactions across
+  statements; Manticore creates RT tables over SQL, has transactions on one RT index (`BEGIN` ...
+  `COMMIT`: a checkpoint's statements on one index then apply whole), and Galera-based replication
+  of its own cluster (the endpoint may be such a cluster: the plugin writes to one node, the
+  cluster spreads it). The plugin uses a transaction where Manticore offers it, plain statements
+  on Sphinx 3.
+- **Tier** (decided 30/11): open source, free, its code public, as replication-manager's Sphinx
+  support already is.
+- **It leaves the proxy family.** Sphinx routes no client traffic: it is a search index fed from the
+  database. It becomes a server of a cluster of its own, a child of the source cluster, its link
+  the CDC apply.
+- **The proxy type is retired, not broken**:
+  - kept and reused: the SphinxQL client (`router/sphinx`: `Connect`, `GetVariables`, `GetStatus`,
+    `GetVersion`, `GetIndexes`) becomes the plugin's connection and its status reads; the OpenSVC
+    container section (`OpenSVCGetSphinxContainerSection`, its image, ports and volume) is the model
+    of a provisioned endpoint, when one is provisioned at all (the endpoint is the client's by
+    default);
+  - retired: the proxy itself (`cluster/prx_sphinx.go`: `SphinxProxy`, its `Refresh` and
+    janitor weights), the batch reindex task every 5 minutes (`prov-sphinx-reindex-schedule`,
+    `OpenSVCGetSphinxTaskSection`: `indexer --rotate` of a `sql_query` index, replaced by the
+    change stream), the `GetSphinxTemplate` / `GetPodDockerSphinxTemplate` configuration of that
+    batch index, and the `leodido/sphinxsearch` image of 2016;
+  - a configuration with `sphinx = true` (or `sphinx-servers`) keeps starting: the old proxy keeps
+    being monitored as it is during the deprecation, and a warning state of the configuration
+    domain (server level, one per Sphinx host) says the proxy type is deprecated and names the
+    replacement: a Sphinx replication link of the source cluster (its endpoint the same host and
+    SphinxQL port). The flags stay readable (T16) until a later major removes them with the proxy.
+- **A child cluster of Sphinx servers**, provisioned by replication-manager (OpenSVC, the
+  Manticore image), fits better than the client-endpoint model of the other non-native
+  destinations: the node is a server repman monitors anyway, its resources go through the plan
+  (DBU) like a database's, the New Child Cluster can offer it as a kind (a search child, its
+  indexes from the parent's CDC), and a reseed is a re-init of its RT indexes from the parent (the
+  init SELECT), which the core already does. A client's own Sphinx stays possible: a Sphinx server
+  added to a cluster by host and port, not provisioned.
+- **Image**: the official Manticore image (`manticoresearch/manticore`) in place of
+  `leodido/sphinxsearch`. Manticore speaks the SphinxQL of RT indexes (`CREATE TABLE` of an RT
+  table, `REPLACE`, `DELETE ... WHERE id IN`, `BEGIN` / `COMMIT` on one RT table, `SHOW TABLES`,
+  `SHOW STATUS`) on its MySQL port (9306 by default); the image's exact release and that SphinxQL
+  are checked on a dev instance before the plugin is coded.
+
+### An engine interface for ServerMonitor (design, Sphinx first)
+
+The T7 "engine interface", pending as an incremental design: one Go interface for what
+ServerMonitor asks of an engine, MariaDB / MySQL / PostgreSQL behind it, Sphinx the first engine
+that is not an SQL database server.
+
+**What is SQL-server specific today**: ServerMonitor holds one `*sqlx.DB` (`server.Conn`, the MySQL
+or PostgreSQL driver) and calls `dbhelper` directly, about 136 distinct functions across `srv*.go`,
+branched on `DBVersion.IsPostgreSQL()` in some 18 places. `Ping` opens the connection and calls
+`Refresh`, which reads the version (`GetDBVersion`, MaxScale's), the variables
+(`GetVariables`), the status, the replication rows (`SHOW ALL SLAVES STATUS`), the plugins, then
+derives the `Has*` checks (binlog, GTID, semisync, read_only, slow log, PFS...), the configuration
+tags and the states. Rejoin, reseed, backups, schema monitoring, PFS, the process list and the
+binlog services are all SQL-server work.
+
+**The minimal interface a Sphinx server needs** (`EngineServer`, one per server, chosen by the
+server's engine):
+
+- `Connect(endpoint) error` and `Ping() error`: the health (the server is up or failed);
+- `Version() *version.Version`: the engine and its release (Sphinx 3.x, Manticore x.y), its logo;
+- `Status() (map[string]string, error)` and `Variables() (map[string]string, error)`: the counters
+  and settings the graphs and the server page show (`SHOW STATUS`, `SHOW VARIABLES` in SphinxQL);
+- `Replications() ([]dbhelper.SlaveStatus, error)`: its links in the shape of `SHOW ALL SLAVES
+  STATUS`, here the CDC reader's status (IO thread: the stream; SQL thread: the apply; position,
+  lag, last error), so the link rules (stopped-following, SlaveErr, the "))") apply unchanged;
+- `Capabilities()`: what it does not do (no binlog, no GTID, no failover, no backup, no schema
+  monitor, no PFS), which every caller of those features checks first, so a Sphinx server is never
+  sent SQL-server work.
+
+MariaDB / MySQL / PostgreSQL implement it with today's `dbhelper` calls (a move, no behaviour
+change); the `Has*` checks and the rest stay where they are, reached only when the capabilities
+say so. Incremental: first the five calls above behind the interface for every engine, then Sphinx.
+
+**What the existing proxy code gives**: the SphinxQL client (`router/sphinx`) is the Sphinx
+engine's connection, status and variables as is; the OpenSVC container section is the start of
+its provisioning; nothing of the proxy's `Refresh` (janitor weights, backends) carries over.
+
+**The other non-native destinations** (Redis, Memcached, Elastic, Kafka, RabbitMQ) could follow
+the same path where they are servers someone runs and monitors (Redis and Elastic have a status
+and a health to show; Kafka and RabbitMQ are clusters of their own, best monitored by their own
+tools): each would need its engine (connect, version, status, health, capabilities) and the CDC
+reader as its link. Until then they stay replication links of the source, external replica rows,
+with their endpoint given by the client. Sphinx goes first because it speaks the MySQL protocol and
+repman already has its client.
 
 ## The source
 

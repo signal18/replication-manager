@@ -12,24 +12,24 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The shared rebuild path of the read-only destination engines (CDC_S3_STREAM.md, destination
-// engines): a checkpoint lands in the InnoDB delta tables beside the destination
-// (<t>_replace, <t>_delete, <t>_applied), its position in the same transaction; a rebuild then
+// engines): a checkpoint lands in the InnoDB delta tables of its index, in the CDC's schema
+// (cdc_<index>_<schema>_<table>_replace, _delete, _applied: DeltaNames), its position in the same
+// transaction; a rebuild then
 // copies a partition into a writable work table <t>_w_<p>, applies its delta, packs it into the
 // destination's engine (the Packer) and swaps it in with EXCHANGE PARTITION, the work table
 // dropped and the delta emptied after the swap. A work table left by a crash is dropped and
 // redone by the next rebuild (its first statement); the live partition is untouched until the
 // swap. The public MariaDB destination registers no packer: the S3 packer is the enterprise
-// plugin's (repl-mariadb-s3-cdc), packed MyISAM is designed (a job on the child's host).
+// plugin's (repl-mariadb-s3-cdc), packed Aria is designed (whole tables only: a job on the child's host).
 
 const (
-	// the delta tables' and the work table's names
-	replaceSuffix = "_replace"
-	deleteSuffix  = "_delete"
-	workInfix     = "_w_"
+	// the work table's name: <t>_w_<p>, beside the destination (EXCHANGE PARTITION)
+	workInfix = "_w_"
 	// rebuildDeadline: one partition's rebuild at most
 	rebuildDeadline = 30 * time.Minute
 	// countEvery: the partitions' deltas counted against the partition rows at most this often
@@ -82,13 +82,27 @@ func (d *Rebuilder) SetArchivedAt(table string, at time.Time) {
 	d.archived[table] = at
 }
 
-// DeltaNames are the delta tables of a destination table: the rows to put, the keys deleted.
-func DeltaNames(table string) (replace, del string) {
-	return table + replaceSuffix, table + deleteSuffix
+// DeltaNames are the delta tables of the destination schema.table of index, in wire.CDCSchema:
+// the rows to put, the keys deleted (TableName, roles replace and delete).
+func DeltaNames(index, schema, table string) (replace, del string) {
+	return TableName(index, schema, table, RoleReplace), TableName(index, schema, table, RoleDelete)
 }
 
-// AppliedName is the table of a destination's per-partition applied orders (index mode).
-func AppliedName(table string) string { return table + "_applied" }
+// AppliedName is the table of a destination's per-partition applied orders (index mode), in
+// wire.CDCSchema.
+func AppliedName(index, schema, table string) string {
+	return TableName(index, schema, table, RoleApplied)
+}
+
+// deltaOf is the delta tables of a partitioned destination, by its index.
+func deltaOf(t PartitionedDest) (replace, del, applied string) {
+	index := t.Index.Name
+	if index == "" {
+		index = IndexOfDest(t.Schema, t.Table)
+	}
+	r, d := DeltaNames(index, t.Schema, t.Table)
+	return r, d, AppliedName(index, t.Schema, t.Table)
+}
 
 // Maintain rebuilds, when due, every partition of each destination that has a delta:
 // at archive-interval since its last run, or earlier when a partition's delta reaches
@@ -182,13 +196,12 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 // applied up to upTo without being touched. Once every partition applied an entry, it is removed.
 // When due by rows only, the partitions whose rows to put reached archive-partition-rows.
 func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w PartitionWork, t PartitionedDest, srcs []dbhelper.SourceKey, all bool) error {
-	r, del := DeltaNames(t.Table)
-	applied := AppliedName(t.Table)
-	upTo, q, err := dbhelper.IndexDeltaMaxSeq(ctx, conn, t.Schema, r, del)
+	r, del, applied := deltaOf(t)
+	upTo, q, err := dbhelper.IndexDeltaMaxSeq(ctx, conn, wire.CDCSchema, r, del)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	}
-	wms, q, err := dbhelper.PartitionAppliedSeqs(ctx, conn, t.Schema, applied)
+	wms, q, err := dbhelper.PartitionAppliedSeqs(ctx, conn, wire.CDCSchema, applied)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	}
@@ -202,7 +215,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 			break
 		}
 		if lo, hi, ok := t.Range(p); ok {
-			if q, err := dbhelper.SetPartitionRange(ctx, conn, t.Schema, applied, p, lo, hi); err != nil {
+			if q, err := dbhelper.SetPartitionRange(ctx, conn, wire.CDCSchema, applied, p, lo, hi); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
 		}
@@ -215,7 +228,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 		wm := wms[p]
 		dirty := false
 		if all {
-			has, q, err := dbhelper.PartitionHasRows(ctx, conn, t.Schema, r, p)
+			has, q, err := dbhelper.PartitionHasRows(ctx, conn, wire.CDCSchema, r, p)
 			if err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
@@ -224,7 +237,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 				if dirty || wm >= upTo {
 					break
 				}
-				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, t.Table, p, del, sk, wm)
+				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, t.Table, p, wire.CDCSchema, del, sk, wm)
 				if err != nil {
 					return err
 				}
@@ -235,7 +248,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 				dirty = len(one) > 0
 			}
 		} else {
-			n, q, err := dbhelper.CountPartitionRows(ctx, conn, t.Schema, r, p)
+			n, q, err := dbhelper.CountPartitionRows(ctx, conn, wire.CDCSchema, r, p)
 			if err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
@@ -247,7 +260,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 			continue
 		}
 		if all && wm < upTo {
-			if q, err := dbhelper.SetPartitionApplied(ctx, conn, t.Schema, applied, p, upTo); err != nil {
+			if q, err := dbhelper.SetPartitionApplied(ctx, conn, wire.CDCSchema, applied, p, upTo); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
 			wms[p] = upTo
@@ -275,7 +288,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 		}
 	}
 	if min > 0 {
-		if q, err := dbhelper.PurgeSourceKeys(ctx, conn, t.Schema, del, min); err != nil {
+		if q, err := dbhelper.PurgeSourceKeys(ctx, conn, wire.CDCSchema, del, min); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 	}
@@ -285,12 +298,12 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 // rebuildIndex rebuilds one partition of an index-mode destination
 // (dbhelper.RebuildIndexPartitionStatements) on a session of its own.
 func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, srcs []dbhelper.SourceKey, from, upTo int64) error {
-	r, del := DeltaNames(t.Table)
+	r, del, applied := deltaOf(t)
 	work, err := WorkTable(t.Table, partition)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, t.Table, partition, r, del, AppliedName(t.Table), work, d.Packer.PackEngine(), srcs, from, upTo)
+	stmts, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, applied, work, d.Packer.PackEngine(), srcs, from, upTo)
 	if err != nil {
 		return err
 	}
@@ -312,8 +325,8 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 // (all), else those whose delta reached archive-partition-rows; the open ones left out when
 // deferred.
 func (d *Rebuilder) changedPartitions(ctx context.Context, conn *sqlx.Conn, t PartitionedDest, all bool) ([]string, error) {
-	r, del := DeltaNames(t.Table)
-	names, q, err := dbhelper.GetPartitionNames(ctx, conn, t.Schema, r)
+	r, del, _ := deltaOf(t)
+	names, q, err := dbhelper.GetPartitionNames(ctx, conn, wire.CDCSchema, r)
 	if err != nil {
 		return nil, fmt.Errorf("%w (%s)", err, q)
 	}
@@ -325,7 +338,7 @@ func (d *Rebuilder) changedPartitions(ctx context.Context, conn *sqlx.Conn, t Pa
 		var rows int64
 		for _, dt := range []string{r, del} {
 			if all {
-				has, q, err := dbhelper.PartitionHasRows(ctx, conn, t.Schema, dt, p)
+				has, q, err := dbhelper.PartitionHasRows(ctx, conn, wire.CDCSchema, dt, p)
 				if err != nil {
 					return nil, fmt.Errorf("%w (%s)", err, q)
 				}
@@ -334,7 +347,7 @@ func (d *Rebuilder) changedPartitions(ctx context.Context, conn *sqlx.Conn, t Pa
 				}
 				continue
 			}
-			n, q, err := dbhelper.CountPartitionRows(ctx, conn, t.Schema, dt, p)
+			n, q, err := dbhelper.CountPartitionRows(ctx, conn, wire.CDCSchema, dt, p)
 			if err != nil {
 				return nil, fmt.Errorf("%w (%s)", err, q)
 			}
@@ -359,12 +372,12 @@ func WorkTable(table, partition string) (string, error) {
 // rebuild rebuilds one partition from its delta (dbhelper.RebuildPartitionStatements) on a
 // session of its own.
 func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, key []string) error {
-	r, del := DeltaNames(t.Table)
+	r, del, _ := deltaOf(t)
 	work, err := WorkTable(t.Table, partition)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildPartitionStatements(t.Schema, t.Table, partition, r, del, work, d.Packer.PackEngine(), key)
+	stmts, err := dbhelper.RebuildPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, work, d.Packer.PackEngine(), key)
 	if err != nil {
 		return err
 	}

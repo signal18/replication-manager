@@ -479,14 +479,14 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 	type place struct{ schema, table string }
 	where := []place{{meta.idx.Schema, meta.idx.Table}}
 	if staging {
-		rows, _ := StagingNames(meta.idx.Schema, meta.idx.Table)
-		where = append(where, place{StagingSchema, rows})
+		rows, _ := StagingNames(meta.idx.Name, meta.idx.Schema, meta.idx.Table)
+		where = append(where, place{wire.CDCSchema, rows})
 	}
 	for _, c := range conds {
 		for _, w := range where {
 			keys, q, err := dbhelper.SelectKeysWhere(ctx, target, w.schema, w.table, meta.key, c)
 			if err != nil {
-				if w.schema == StagingSchema && isNoSuchTable(err) {
+				if w.schema == wire.CDCSchema && isNoSuchTable(err) {
 					continue // nothing accumulated for it yet
 				}
 				return wire.TableFiles{}, nil, fmt.Errorf("index %s: the rows touched: %w (%s)", meta.idx.Name, err, q)

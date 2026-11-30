@@ -36,8 +36,10 @@ import (
 // analyticSkippedFile: the tables the seed left as they were, with their reason, raised every tick
 const analyticSkippedFile = "analytic.skipped.json"
 
-// replStagingSchema is the CDC core's staging schema on the target (cdc.StagingSchema)
-const replStagingSchema = "replication_manager_staging"
+// replCDCTables is the wild ignore rule of the CDC's own tables (wire.CDCSchema, wire.CDCTablePrefix:
+// the positions and the intermediate tables of each index), _ escaped: a child's channel never
+// replicates its parent's (CDC_CORE.md)
+const replCDCTables = wire.CDCSchema + `.cdc\_%`
 
 // analyticCreateTimeout: how long the plugin's -create may take (a conversion copies its table)
 const analyticCreateTimeout = 24 * time.Hour
@@ -123,8 +125,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		os.Remove(p)
 	}
 	os.RemoveAll(wire.CheckpointDir(path))
-	if q, err := dbhelper.DropDatabaseIfExists(target.Conn, target.DBVersion, replStagingSchema); err != nil {
-		cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Analytic child %s: staging not dropped on %s: %s", cluster.Name, target.URL, err)
+	qs, err := dbhelper.DropTablesWithPrefix(context.Background(), target.Conn, target.DBVersion, wire.CDCSchema, wire.CDCTablePrefix)
+	if err != nil {
+		cluster.LogSQL(strings.Join(qs, "; "), err, target.URL, "AnalyticChild", config.LvlErr, "Analytic child %s: the CDC tables not dropped on %s: %s", cluster.Name, target.URL, err)
 		return err
 	}
 	source := cluster.resolveReplPluginSource(wire.Config{Plugin: plugin, SourceCluster: parent.Name})
@@ -211,10 +214,10 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	if err != nil {
 		return err
 	}
-	// the parent's own feed bookkeeping (its staging and its position, when the parent is itself a
-	// CDC destination) means nothing on the child, whose plugin keeps its own staging there: the
-	// channel ignores that schema, its own rules kept (CHILD_CLUSTERS.md)
-	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replStagingSchema+".%")
+	// the parent's own CDC tables (its positions and intermediate tables, when the parent is itself a
+	// CDC destination) mean nothing on the child, whose plugin keeps its own there: the channel
+	// ignores them, its own rules kept (CHILD_CLUSTERS.md)
+	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replCDCTables)
 	cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
 	if err != nil {
 		return err
@@ -236,9 +239,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 // startAnalyticIndexMode starts an analytic child of index mode (named indexes, no table copied at
 // the seed): the channel keeps replicating every table natively, the plugin fills each index's
 // destination table from its own init (a SELECT on a consistent snapshot of the parent) then the
-// binlog; the channel ignores the parent's staging schema, as in table mode.
+// binlog; the channel ignores the parent's CDC tables, as in table mode.
 func (cluster *Cluster) startAnalyticIndexMode(path string, cfg wire.Config, target *ServerMonitor, channel, gtid string) error {
-	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replStagingSchema+".%")
+	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replCDCTables)
 	cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
 	if err != nil {
 		return err

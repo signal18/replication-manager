@@ -5,8 +5,8 @@
 package dbhelper
 
 import (
-	"database/sql"
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -73,25 +73,10 @@ func EngineSupportConn(ctx context.Context, conn *sqlx.Conn, myver *version.Vers
 	return s == "YES" || s == "DEFAULT", strings.EqualFold(tx, "YES"), query, nil
 }
 
-// SetPageCompressedConn turns InnoDB page compression on for schema.table (PAGE_COMPRESSED=1:
-// writable, transparent). PostgreSQL: ErrNoStorageEngine.
-func SetPageCompressedConn(ctx context.Context, conn *sqlx.Conn, myver *version.Version, schema, table string) (string, error) {
-	if myver != nil && myver.IsPostgreSQL() {
-		return "", ErrNoStorageEngine
-	}
-	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
-	if err != nil {
-		return "", err
-	}
-	query := "ALTER TABLE " + quoted + " PAGE_COMPRESSED=1"
-	_, err = conn.ExecContext(ctx, query)
-	return query, err
-}
-
 // CreateStagingTables creates, when missing, the staging of srcSchema.srcTable in
 // stageSchema: rowsTable, the rows to put (its structure, InnoDB) and keysTable, the keys to
 // delete (the key columns, their primary key). PostgreSQL: ErrNoStorageEngine.
-func CreateStagingTables(ctx context.Context, conn *sqlx.Conn, myver *version.Version, stageSchema, rowsTable, keysTable, srcSchema, srcTable string, keyColumns []string) (string, error) {
+func CreateStagingTables(ctx context.Context, conn *sqlx.Conn, myver *version.Version, stageSchema, rowsTable, keysTable, srcSchema, srcTable, comment string, keyColumns []string) (string, error) {
 	if myver != nil && myver.IsPostgreSQL() {
 		return "", ErrNoStorageEngine
 	}
@@ -116,7 +101,7 @@ func CreateStagingTables(ctx context.Context, conn *sqlx.Conn, myver *version.Ve
 		"CREATE DATABASE IF NOT EXISTS " + QuoteMySQLIdentifier(stageSchema),
 		// LIKE copies the destination's engine: the staging is InnoDB, transactional
 		"CREATE TABLE IF NOT EXISTS " + rows + " LIKE " + src,
-		"ALTER TABLE " + rows + " ENGINE=InnoDB COMMENT=" + QuoteMySQLString("replication-manager staging of "+srcSchema+"."+srcTable),
+		"ALTER TABLE " + rows + " ENGINE=InnoDB COMMENT=" + QuoteMySQLString(comment),
 		"CREATE TABLE IF NOT EXISTS " + keys + " (PRIMARY KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + src + " WHERE 0",
 	}
 	for _, q := range queries {
@@ -268,4 +253,28 @@ func GetTableCommentsBySuffix(ctx context.Context, conn *sqlx.Conn, schema, suff
 	var out []string
 	err := conn.SelectContext(ctx, &out, query, schema, suffix, suffix)
 	return out, query, err
+}
+
+// DropTablesWithPrefix drops every table of schema whose name starts with prefix (the CDC's own
+// tables of a target, at a fresh seed), and returns the statements run. The prefix is matched
+// literally (its _ and % escaped). PostgreSQL: ErrNoStorageEngine, nothing is sent (no CDC target).
+func DropTablesWithPrefix(ctx context.Context, conn sqlx.ExtContext, myver *version.Version, schema, prefix string) ([]string, error) {
+	if myver != nil && myver.IsPostgreSQL() {
+		return nil, ErrNoStorageEngine
+	}
+	like := strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`).Replace(prefix) + "%"
+	var names []string
+	query := "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE ?"
+	if err := sqlx.SelectContext(ctx, conn, &names, query, schema, like); err != nil {
+		return []string{query}, err
+	}
+	var done []string
+	for _, n := range names {
+		q := "DROP TABLE IF EXISTS " + QuoteMySQLIdentifier(schema) + "." + QuoteMySQLIdentifier(n)
+		done = append(done, q)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return done, err
+		}
+	}
+	return done, nil
 }

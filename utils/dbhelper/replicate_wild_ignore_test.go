@@ -14,15 +14,18 @@ import (
 	"github.com/signal18/replication-manager/utils/version"
 )
 
+// cdcRule is the CDC tables' wild ignore rule, its _ escaped
+const cdcRule = `replication_manager_schema.cdc\_%`
+
 // A channel's filter list grows by the new pattern once, the client's own rules kept in order.
 func TestMergeIgnoreList(t *testing.T) {
 	for _, tc := range []struct{ current, want string }{
-		{"", "replication_manager_staging.%"},
-		{"app.tmp%", "app.tmp%,replication_manager_staging.%"},
-		{"app.tmp%, replication_manager_staging.%", "app.tmp%,replication_manager_staging.%"},
-		{"REPLICATION_MANAGER_STAGING.%", "REPLICATION_MANAGER_STAGING.%"},
+		{"", cdcRule},
+		{"app.tmp%", "app.tmp%," + cdcRule},
+		{"app.tmp%, " + cdcRule, "app.tmp%," + cdcRule},
+		{"REPLICATION_MANAGER_SCHEMA.CDC\\_%", "REPLICATION_MANAGER_SCHEMA.CDC\\_%"},
 	} {
-		if got := MergeIgnoreList(tc.current, "replication_manager_staging.%"); got != tc.want {
+		if got := MergeIgnoreList(tc.current, cdcRule); got != tc.want {
 			t.Errorf("%q: %q, want %q", tc.current, got, tc.want)
 		}
 	}
@@ -39,15 +42,15 @@ func TestAddChannelReplicateWildIgnoreTable(t *testing.T) {
 	maria, _ := version.NewVersion("MariaDB", 13, 0, 2)
 	mock.ExpectExec(regexp.QuoteMeta("SET @@default_master_connection = 'parent'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@GLOBAL.replicate_wild_ignore_table")).WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("app.tmp%"))
-	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL replicate_wild_ignore_table = 'app.tmp%,replication_manager_staging.%'")).WillReturnResult(sqlmock.NewResult(0, 0))
-	got, _, err := AddChannelReplicateWildIgnoreTable(context.Background(), sqlx.NewDb(db, "sqlmock"), maria, "parent", "replication_manager_staging.%")
-	if err != nil || got != "app.tmp%,replication_manager_staging.%" {
+	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL replicate_wild_ignore_table = 'app.tmp%,replication_manager_schema.cdc\\\\_%'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	got, _, err := AddChannelReplicateWildIgnoreTable(context.Background(), sqlx.NewDb(db, "sqlmock"), maria, "parent", cdcRule)
+	if err != nil || got != "app.tmp%,"+cdcRule {
 		t.Fatalf("%q %v", got, err)
 	}
 	// already there: nothing set again
 	mock.ExpectExec(regexp.QuoteMeta("SET @@default_master_connection = ''")).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@GLOBAL.replicate_wild_ignore_table")).WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow("replication_manager_staging.%"))
-	if got, _, err := AddChannelReplicateWildIgnoreTable(context.Background(), sqlx.NewDb(db, "sqlmock"), maria, "", "replication_manager_staging.%"); err != nil || got != "replication_manager_staging.%" {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@GLOBAL.replicate_wild_ignore_table")).WillReturnRows(sqlmock.NewRows([]string{"v"}).AddRow(cdcRule))
+	if got, _, err := AddChannelReplicateWildIgnoreTable(context.Background(), sqlx.NewDb(db, "sqlmock"), maria, "", cdcRule); err != nil || got != cdcRule {
 		t.Fatalf("idempotent: %q %v", got, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

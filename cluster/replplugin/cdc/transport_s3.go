@@ -75,12 +75,6 @@ type S3Queue struct {
 	// cap: the stream's cap (InputStreamCap), nil until replication-manager sends it
 	cap atomic.Pointer[wire.StreamCap]
 	now func() time.Time
-	// legacy: the flat layout of a publisher of an older release, read until the stream appears
-	// at prefix (NewS3Queue from S3Stream.LegacyPrefix; to remove in a later major); onLegacy: the
-	// reader is on it now
-	legacy   string
-	onLegacy atomic.Bool
-	switched atomic.Bool
 }
 
 // SetCap sets the stream's cap: from then on the publisher deletes past it instead of pausing.
@@ -135,9 +129,7 @@ func NewS3Queue(st wire.S3Stream, keys *S3Keys, maxPending int64) (*S3Queue, err
 			return nil, fmt.Errorf("S3 transport: bucket %s: %w", st.Bucket, err)
 		}
 	}
-	q := newS3Queue(client, st.Bucket, st.Prefix, maxPending)
-	q.legacy = strings.Trim(st.LegacyPrefix, "/")
-	return q, nil
+	return newS3Queue(client, st.Bucket, st.Prefix, maxPending), nil
 }
 
 func newS3Queue(client s3API, bucket, prefix string, maxPending int64) *S3Queue {
@@ -146,39 +138,10 @@ func newS3Queue(client s3API, bucket, prefix string, maxPending int64) *S3Queue 
 }
 
 func (q *S3Queue) key(name string) string {
-	prefix := q.prefix
-	if q.onLegacy.Load() {
-		prefix = q.legacy
-	}
-	if prefix == "" {
+	if q.prefix == "" {
 		return name
 	}
-	return prefix + "/" + name
-}
-
-// followLegacy decides, for a reader, which layout it reads (mixed versions, CDC_S3_STREAM.md):
-// the flat legacy one while it holds checkpoints above after, or while the stream has not appeared
-// at the prefix; the prefix once the legacy one is drained and the stream is there, for good (the
-// switch logged once). The continuity check makes the move gapless: the publisher numbers on.
-func (q *S3Queue) followLegacy(after int64) {
-	if q.legacy == "" || q.switched.Load() {
-		return
-	}
-	q.onLegacy.Store(true)
-	legacy, _, lerr := q.list()
-	q.onLegacy.Store(false)
-	current, _, cerr := q.list()
-	_, hasManifest, _ := q.manifestAt(q.prefix + "/" + S3StreamManifestName)
-	if lerr == nil && len(legacy) > 0 && legacy[len(legacy)-1] > after {
-		q.onLegacy.Store(true) // the old publisher's checkpoints first
-		return
-	}
-	if cerr == nil && (len(current) > 0 || hasManifest) {
-		q.switched.Store(true)
-		fmt.Fprintf(os.Stderr, "S3 transport: the stream appeared at %s: the reader leaves the flat layout %s of an older publisher\n", q.prefix, q.legacy)
-		return
-	}
-	q.onLegacy.Store(true) // nothing new yet: the old layout (its manifest, its next checkpoints)
+	return q.prefix + "/" + name
 }
 
 func (q *S3Queue) ctx() (context.Context, context.CancelFunc) {
@@ -413,7 +376,6 @@ func (q *S3Queue) Create(seq int64) (CheckpointStream, error) {
 
 // Pending: a listing that fails gives none this round (the apply tries again at its next one).
 func (q *S3Queue) Pending(after int64) []int64 {
-	q.followLegacy(after)
 	seqs, _, err := q.list()
 	if err != nil {
 		return nil
@@ -552,19 +514,10 @@ func (q *S3Queue) PutStreamManifest(m wire.S3StreamManifest) error {
 
 // StreamManifest reads what the capture publishes; ok false when it has not written it yet.
 func (q *S3Queue) StreamManifest() (wire.S3StreamManifest, bool, error) {
-	m, ok, err := q.manifestAt(q.key(S3StreamManifestName))
-	if err == nil && !ok && q.legacy != "" && !q.switched.Load() {
-		return q.manifestAt(q.legacy + "/" + S3StreamManifestName) // an older publisher's layout
-	}
-	return m, ok, err
-}
-
-// manifestAt reads the stream manifest at key.
-func (q *S3Queue) manifestAt(key string) (wire.S3StreamManifest, bool, error) {
 	var m wire.S3StreamManifest
 	ctx, cancel := q.ctx()
 	defer cancel()
-	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(key)})
+	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(S3StreamManifestName))})
 	if err != nil {
 		if isNotFound(err) {
 			return m, false, nil

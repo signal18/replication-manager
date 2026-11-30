@@ -691,6 +691,7 @@ func MainSource(dest Destination, src Source) {
 		if ap.copies, err = copyDests(cfg); err != nil {
 			fail(c, err)
 		}
+		setDestIndexes(cfg, ap.copies)
 		c.copies = map[string][]*tableCopy{}
 		for _, d := range ap.copies {
 			tc, err := resolveCopy(context.Background(), src, d)

@@ -40,15 +40,18 @@ const enginesBundleSizeLimit = "1Gi"
 // enginesBundleTagEngines are the db tags that load an engine the official images lack, the
 // engine's plugin name as SHOW PLUGINS gives it, and the packages its package needs without
 // declaring them (TidesDB 5.0.0 of 11.4.13 does not declare libsnappy1v5).
+// The engine is the package's and the library's name (mariadb-plugin-<engine>, ha_<engine>.so),
+// the tag the configurator's (the existing myrocks tag loads RocksDB).
 var enginesBundleTagEngines = []struct {
-	tag, plugin string
-	extras      []string
+	tag, engine, plugin string
+	extras              []string
 }{
-	{"s3", "S3", nil},
-	{"duckdb", "DUCKDB", nil},
-	{"tidesdb", "TIDESDB", []string{"libsnappy1v5"}},
+	{"s3", "s3", "S3", nil},
+	{"duckdb", "duckdb", "DUCKDB", nil},
+	{"tidesdb", "tidesdb", "TIDESDB", []string{"libsnappy1v5"}},
+	{"myrocks", "rocksdb", "ROCKSDB", nil},
 	// the shard proxy's engine (shardProxyEnginesBundle), fetched without a tag
-	{"spider", "SPIDER", nil},
+	{"spider", "spider", "SPIDER", nil},
 }
 
 // isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
@@ -71,7 +74,7 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 	var out []string
 	for _, e := range enginesBundleTagEngines {
 		if cluster.Configurator.HaveDBTag(e.tag) {
-			out = append(out, e.tag)
+			out = append(out, e.engine)
 		}
 	}
 	return out
@@ -102,10 +105,10 @@ func (cluster *Cluster) enginesBundleCommand(engines []string) (string, error) {
 // enginesBundleSpec is the script's ENGINES: each engine, with its extra packages after a colon.
 func enginesBundleSpec(engines []string) string {
 	var out []string
-	for _, tag := range engines {
-		spec := tag
+	for _, engine := range engines {
+		spec := engine
 		for _, e := range enginesBundleTagEngines {
-			if e.tag == tag && len(e.extras) > 0 {
+			if e.engine == engine && len(e.extras) > 0 {
 				spec += ":" + strings.Join(e.extras, ",")
 			}
 		}
@@ -213,13 +216,13 @@ func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMon
 // plugins): the fetch failed (the bundle's status file says why) or the server refused the library.
 func (server *ServerMonitor) checkEnginesBundle() {
 	cluster := server.ClusterGroup
-	for _, tag := range cluster.enginesBundleEngines() {
+	for _, engine := range cluster.enginesBundleEngines() {
 		for _, e := range enginesBundleTagEngines {
-			if e.tag != tag || server.HasInstallPlugin(e.plugin) {
+			if e.engine != engine || server.HasInstallPlugin(e.plugin) {
 				continue
 			}
 			cluster.ConfigStateMachine.AddState("WARN0369", state.State{ErrType: config.LvlWarn, ErrKey: "WARN0369",
-				ErrDesc: fmt.Sprintf(clusterError["WARN0369"], server.URL, e.plugin, tag, enginesBundleVolumeDir+"/status"), ErrFrom: "CONF", ServerUrl: server.URL})
+				ErrDesc: fmt.Sprintf(clusterError["WARN0369"], server.URL, e.plugin, e.tag, enginesBundleVolumeDir+"/status"), ErrFrom: "CONF", ServerUrl: server.URL})
 		}
 	}
 }

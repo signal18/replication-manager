@@ -31713,10 +31713,6 @@ const docTemplate = `{
                 "name": {
                     "type": "string"
                 },
-                "pageCompressed": {
-                    "description": "PageCompressed: the destination table is InnoDB with page compression (PAGE_COMPRESSED=1:\nwritable, transparent), the \"compressed\" engine of the New Child Cluster",
-                    "type": "boolean"
-                },
                 "partitionColumn": {
                     "description": "the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of\nthe result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,\n2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)",
                     "type": "string"
@@ -36386,10 +36382,8 @@ const docTemplate = `{
                 "label": {
                     "type": "string"
                 },
-                "pageCompressed": {
-                    "type": "boolean"
-                },
-                "partitioned": {
+                "partitionable": {
+                    "description": "Partitionable: the index takes the partition option (a row store); a column store partitions\nitself",
                     "type": "boolean"
                 },
                 "reason": {

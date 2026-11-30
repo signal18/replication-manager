@@ -157,16 +157,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			}
 		}
 	}
-	// the index's own engine (another than the target's default InnoDB), its page compression
+	// the index's own engine (another than the target's default InnoDB)
 	if engineChecker(a.dest) != nil {
 		if engine := idx.TargetEngineName(); engine != "" && !strings.EqualFold(engine, "InnoDB") {
 			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, e.Table, engine, nil); err != nil {
 				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, e.Table, engine, err, q)
-			}
-		}
-		if idx.PageCompressed {
-			if q, err := dbhelper.SetPageCompressedConn(ctx, conn, nil, e.Schema, e.Table); err != nil {
-				return fmt.Errorf("index %s: page compression of %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
 			}
 		}
 	}

@@ -67,7 +67,7 @@ plugin reuses it.
   - The rebuild does not need the feed switched off: once released, the next tick starts it on
     the new initial load.
   - A new initial load from the start (no restore done, no checkpoint) sets the position a
-    transactional destination keeps on the target (`replplugin_position`) back to zero before it
+    transactional destination keeps on the target (`cdc_position`) back to zero before it
     applies anything: the old position would skip the new checkpoints as applied.
   - A State that can not be read is ERR00132, the plugin not started, never "no new initial load
     needed".

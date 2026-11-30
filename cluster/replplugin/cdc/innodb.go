@@ -33,12 +33,16 @@ func (InnoDB) Session() []string {
 	return []string{"SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO,NO_ENGINE_SUBSTITUTION'"}
 }
 
-// RefuseEngine: the MariaDB destination writes any engine of the target that takes row writes
-// (InnoDB, Aria, MyISAM, TidesDB...; CheckEngine asks the target): the S3 engine takes none, its
-// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc.
+// RefuseEngine: the MariaDB destination writes the engines of the target that take row writes
+// (InnoDB, Aria, TidesDB, RocksDB...; CheckEngine asks the target): the S3 engine takes none, its
+// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc. MyISAM is no destination
+// engine (not crash safe; Aria is the non-transactional one).
 func (InnoDB) RefuseEngine(engine string) string {
-	if strings.EqualFold(engine, "S3") {
+	switch {
+	case strings.EqualFold(engine, "S3"):
 		return "target_engine S3: S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"
+	case strings.EqualFold(engine, "MyISAM"):
+		return "target_engine MyISAM: not a destination engine, Aria is the non-transactional one"
 	}
 	return ""
 }
@@ -76,7 +80,7 @@ func (InnoDB) Truncate(ctx context.Context, conn *sqlx.Conn, schema, table strin
 }
 
 func (InnoDB) Position(ctx context.Context, conn *sqlx.Conn, plugin string) (wire.Applied, error) {
-	seq, gtid, q, err := dbhelper.ReplPluginPosition(ctx, conn, StagingSchema, plugin)
+	seq, gtid, q, err := dbhelper.CDCPosition(ctx, conn, wire.CDCSchema, wire.CDCPositionTable, plugin)
 	if err != nil {
 		return wire.Applied{}, fmt.Errorf("%w (%s)", err, q)
 	}
@@ -84,7 +88,7 @@ func (InnoDB) Position(ctx context.Context, conn *sqlx.Conn, plugin string) (wir
 }
 
 func (InnoDB) SavePosition(ctx context.Context, conn *sqlx.Conn, plugin string, a wire.Applied) error {
-	q, err := dbhelper.SaveReplPluginPosition(ctx, conn, StagingSchema, plugin, a.Seq, a.GTID)
+	q, err := dbhelper.SaveCDCPosition(ctx, conn, wire.CDCSchema, wire.CDCPositionTable, plugin, a.Seq, a.GTID)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	}

@@ -35,6 +35,8 @@ func TestEnginesBundleEngines(t *testing.T) {
 	}{
 		{"mariadb:13.0.2", []string{"s3", "duckdb", "innodb"}, true, "s3 duckdb"},
 		{"mariadb:13.0.2", []string{"s3"}, true, "s3"},
+		// the configurator's myrocks tag fetches the rocksdb package
+		{"mariadb:13.0.2", []string{"myrocks"}, true, "rocksdb"},
 		{"ghcr.io/mariadb/duckdb:13.0.2", []string{"duckdb"}, true, "duckdb"},
 		{"ghcr.io/mariadb/mariadb:13.0.2", []string{"s3"}, true, "s3"},
 		{"mariadb:13.0.2", []string{"innodb"}, true, ""},

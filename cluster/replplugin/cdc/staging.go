@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"hash/crc32"
 	"os"
 	"strings"
 	"time"
@@ -29,12 +28,8 @@ import (
 // There is no transaction across the two engines: a merge stopped anywhere is run again whole
 // and gives the same table (the keys deleted again, the same rows inserted again).
 
-const (
-	// StagingSchema holds the staging tables on the target
-	StagingSchema = "replication_manager_staging"
-	// mergeKeysBatch: the keys of one DELETE of a merge
-	mergeKeysBatch = 1000
-)
+// mergeKeysBatch: the keys of one DELETE of a merge
+const mergeKeysBatch = 1000
 
 // merged is the last merge of the staging, <name>.merged.json.
 type merged struct {
@@ -44,14 +39,28 @@ type merged struct {
 	TookMs int64     `json:"tookMs"`
 }
 
-// StagingNames are the rows and keys tables of schema.table in the staging: <schema>__<table>
-// with __r and __d, the base shortened with its checksum when a name would pass 64 characters.
-func StagingNames(schema, table string) (rows, keys string) {
-	base := schema + "__" + table
-	if len(base) > 61 {
-		base = fmt.Sprintf("%s_%08x", base[:52], crc32.ChecksumIEEE([]byte(schema+"."+table)))
+// StagingNames are the rows and keys tables of the destination schema.table of index in the
+// staging, in wire.CDCSchema: cdc_<index>_<schema>_<table>_stage_rows and _stage_keys (TableName).
+func StagingNames(index, schema, table string) (rows, keys string) {
+	return TableName(index, schema, table, RoleStageRows), TableName(index, schema, table, RoleStageKeys)
+}
+
+// stagingComment is the comment of a staging rows table: its index and the table it stages, read
+// back by the merge (stagedTables), the mapping of a name shortened by its checksum.
+func stagingComment(index, schema, table string) string {
+	return stagingCommentPrefix + index + ": " + schema + "." + table
+}
+
+// stagingCommentPrefix starts the comment of a staging rows table: its index, then the table
+const stagingCommentPrefix = "replication-manager CDC staging of index "
+
+// parseStagingComment is the index and schema.table of a staging rows table's comment.
+func parseStagingComment(c string) (index, table string, ok bool) {
+	rest, found := strings.CutPrefix(c, stagingCommentPrefix)
+	if !found {
+		return "", "", false
 	}
-	return base + "__r", base + "__d"
+	return strings.Cut(rest, ": ")
 }
 
 // stage applies checkpoint m to the staging on conn: the staging tables created when missing
@@ -59,8 +68,9 @@ func StagingNames(schema, table string) (rows, keys string) {
 // rows table and added to its keys table, its rows loaded.
 func stage(ctx context.Context, conn *sqlx.Conn, dest Destination, m wire.Manifest, files map[string][]byte, name func(wire.TableFiles) string, savePosition func(*sqlx.Conn) error) error {
 	for _, t := range m.Tables {
-		rows, keys := StagingNames(t.Schema, t.Table)
-		if q, err := dbhelper.CreateStagingTables(ctx, conn, nil, StagingSchema, rows, keys, t.Schema, t.Table, t.KeyColumns); err != nil {
+		index := IndexOfDest(t.Schema, t.Table)
+		rows, keys := StagingNames(index, t.Schema, t.Table)
+		if q, err := dbhelper.CreateStagingTables(ctx, conn, nil, wire.CDCSchema, rows, keys, t.Schema, t.Table, stagingComment(index, t.Schema, t.Table), t.KeyColumns); err != nil {
 			return fmt.Errorf("staging of %s.%s: %w (%s)", t.Schema, t.Table, err, q)
 		}
 	}
@@ -68,12 +78,12 @@ func stage(ctx context.Context, conn *sqlx.Conn, dest Destination, m wire.Manife
 		return err
 	}
 	for _, t := range m.Tables {
-		rows, keys := StagingNames(t.Schema, t.Table)
+		rows, keys := StagingNames(IndexOfDest(t.Schema, t.Table), t.Schema, t.Table)
 		addKeys := func(batch [][]interface{}) error {
-			_, err := dbhelper.InsertIgnoreKeys(ctx, conn, StagingSchema, keys, t.KeyColumns, batch)
+			_, err := dbhelper.InsertIgnoreKeys(ctx, conn, wire.CDCSchema, keys, t.KeyColumns, batch)
 			return err
 		}
-		if _, err := dest.Apply(ctx, conn, StagingSchema, rows, t, files, name(t), addKeys); err != nil {
+		if _, err := dest.Apply(ctx, conn, wire.CDCSchema, rows, t, files, name(t), addKeys); err != nil {
 			rollbackFresh(conn)
 			return err
 		}
@@ -96,9 +106,10 @@ func rollbackFresh(conn *sqlx.Conn) {
 	conn.ExecContext(ctx, "ROLLBACK")
 }
 
-// stagedTables are the carried tables and those the staging holds (its rows tables name
-// their table in their comment), each once.
-func stagedTables(ctx context.Context, reader *sqlx.Conn, carried []string) ([]string, error) {
+// stagedTables are the carried tables and those the staging holds for one of indexes (a rows
+// table names its index and table in its comment), each once. The staging of another reader of
+// the same target (other indexes) is never merged here.
+func stagedTables(ctx context.Context, reader *sqlx.Conn, carried []string, indexes map[string]bool) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, t := range carried {
@@ -107,21 +118,18 @@ func stagedTables(ctx context.Context, reader *sqlx.Conn, carried []string) ([]s
 			out = append(out, t)
 		}
 	}
-	comments, _, err := dbhelper.GetTableCommentsBySuffix(ctx, reader, StagingSchema, "__r")
+	comments, _, err := dbhelper.GetTableCommentsBySuffix(ctx, reader, wire.CDCSchema, "_"+RoleStageRows)
 	if err != nil {
 		return nil, err
 	}
 	for _, cm := range comments {
-		if t, ok := strings.CutPrefix(cm, stagingCommentPrefix); ok && !seen[t] {
+		if index, t, ok := parseStagingComment(cm); ok && indexes[index] && !seen[t] {
 			seen[t] = true
 			out = append(out, t)
 		}
 	}
 	return out, nil
 }
-
-// stagingCommentPrefix starts the comment of a rows table: the table it stages follows
-const stagingCommentPrefix = "replication-manager staging of "
 
 func readMerged(path string) (*merged, error) {
 	b, err := os.ReadFile(path)
@@ -163,8 +171,8 @@ func mergeAll(ctx context.Context, conn, reader *sqlx.Conn, tables []string) err
 }
 
 func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table string) error {
-	rows, keys := StagingNames(schema, table)
-	keyColumns, _, err := dbhelper.GetColumnNamesConn(ctx, reader, StagingSchema, keys)
+	rows, keys := StagingNames(IndexOfDest(schema, table), schema, table)
+	keyColumns, _, err := dbhelper.GetColumnNamesConn(ctx, reader, wire.CDCSchema, keys)
 	if err != nil {
 		return err
 	}
@@ -178,7 +186,7 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 		rollbackFresh(conn)
 		return err
 	}
-	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, StagingSchema, keys, keyColumns, mergeKeysBatch, func(batch [][]interface{}) error {
+	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, keys, keyColumns, mergeKeysBatch, func(batch [][]interface{}) error {
 		_, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, keyColumns, batch)
 		return err
 	}); err != nil {
@@ -187,11 +195,11 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	// the columns both tables have: the destination changed by hand after a DDL on the source
 	// (WARN0341) keeps merging, a column it lacks is left out, one the staging lacks takes its
 	// default
-	cols, _, err := dbhelper.GetCommonColumnNames(ctx, reader, StagingSchema, rows, schema, table)
+	cols, _, err := dbhelper.GetCommonColumnNames(ctx, reader, wire.CDCSchema, rows, schema, table)
 	if err != nil {
 		return rollback(err)
 	}
-	if q, err := dbhelper.InsertSelectColumns(ctx, conn, schema, table, StagingSchema, rows, cols); err != nil {
+	if q, err := dbhelper.InsertSelectColumns(ctx, conn, schema, table, wire.CDCSchema, rows, cols); err != nil {
 		return rollback(fmt.Errorf("insert of the staged rows: %w (%s)", err, q))
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -203,7 +211,7 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 		return err
 	}
 	for _, t := range []string{keys, rows} {
-		if _, err := dbhelper.DeleteAllRows(ctx, conn, StagingSchema, t); err != nil {
+		if _, err := dbhelper.DeleteAllRows(ctx, conn, wire.CDCSchema, t); err != nil {
 			return rollback(err)
 		}
 	}

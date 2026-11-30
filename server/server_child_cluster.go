@@ -178,24 +178,29 @@ type ChildType struct {
 	Engines []ChildEngine `json:"engines,omitempty"`
 }
 
-// ChildEngine is a destination engine of an index, as the New Child Cluster lists it: the index
-// keys it sets (targetEngine, pageCompressed, a partitioning), enabled or with its reason.
+// ChildEngine is a destination engine of an index of the MariaDB child, as the New Child Cluster
+// lists it: the targetEngine it sets, whether it takes the partition option, enabled or with its
+// reason. The plugin that writes it is chosen behind the scenes (IndexEngineDestination): the user
+// never picks a plugin.
 type ChildEngine struct {
-	Value          string `json:"value"`
-	Label          string `json:"label"`
-	TargetEngine   string `json:"targetEngine"`
-	PageCompressed bool   `json:"pageCompressed,omitempty"`
-	Partitioned    bool   `json:"partitioned,omitempty"`
-	Enabled        bool   `json:"enabled"`
-	Reason         string `json:"reason,omitempty"`
+	Value        string `json:"value"`
+	Label        string `json:"label"`
+	TargetEngine string `json:"targetEngine"`
+	// Partitionable: the index takes the partition option (a row store); a column store partitions
+	// itself
+	Partitionable bool   `json:"partitionable,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Reason        string `json:"reason,omitempty"`
 }
 
-// childEngines are the engines the MariaDB destination writes, enabled when the parent's master
-// has the engine loaded (its plugins, as the monitor reads them; the built-in InnoDB, Aria and
-// MyISAM when not read yet), the read-only ones listed with their reason.
+// childEngines are the engines of the MariaDB child, in the order the user sees them: InnoDB,
+// Aria, TidesDB, RocksDB, DuckDB, S3, packed Aria. An engine is enabled when the parent's master
+// has it loaded (its plugins as the monitor reads them; the built-in InnoDB and Aria when not read
+// yet: the child takes the parent's tags), and, for DuckDB and S3, when their enterprise plugin is
+// on this instance and the seat's plan grants it. Packed Aria is designed, not available yet.
 func childEngines(parent *cluster.Cluster) []ChildEngine {
 	m := parent.GetMaster()
-	loaded := func(plugin string, builtin bool) (bool, string) {
+	loaded := func(plugin, tag string, builtin bool) (bool, string) {
 		if m == nil || m.Plugins == nil || len(m.Plugins.ToNewMap()) == 0 {
 			if builtin {
 				return true, ""
@@ -205,45 +210,62 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		if m.HasInstallPlugin(plugin) {
 			return true, ""
 		}
-		return false, "engine not loaded on the parent's servers"
+		return false, "engine not loaded: the " + tag + " tag on the parent (the child takes its tags; ENGINES_BUNDLE.md)"
 	}
-	out := []ChildEngine{
-		{Value: "innodb", Label: "InnoDB", TargetEngine: "InnoDB", Enabled: true},
-		{Value: "innodb-compressed", Label: "InnoDB, page compressed", TargetEngine: "InnoDB", PageCompressed: true, Enabled: true},
-		{Value: "innodb-partitions", Label: "InnoDB partitions (by range of a column)", TargetEngine: "InnoDB", Partitioned: true, Enabled: true},
-	}
-	for _, e := range []struct {
-		value, label, engine, plugin string
-		builtin                      bool
-	}{
-		{"aria", "Aria (through the InnoDB staging)", "Aria", "Aria", true},
-		{"myisam", "MyISAM (through the InnoDB staging)", "MyISAM", "MyISAM", true},
-		{"tidesdb", "TidesDB", "TidesDB", "TIDESDB", false},
-	} {
-		ok, why := loaded(e.plugin, e.builtin)
-		if e.value == "tidesdb" && !ok {
-			why += ": the tidesdb tag and a release with its package (ENGINES_BUNDLE.md)"
+	granted := func(engine string) (bool, string) {
+		plugin := cluster.IndexEngineDestination(engine)
+		if _, err := parent.ReplicationPluginManifest(plugin); err != nil {
+			return false, "plugin not installed on this instance"
 		}
-		out = append(out, ChildEngine{Value: e.value, Label: e.label, TargetEngine: e.engine, Enabled: ok, Reason: why})
+		if err := parent.ReplicationPluginAllowed(plugin); err != nil {
+			return false, "requires the enterprise plan"
+		}
+		return true, ""
 	}
-	return append(out,
-		ChildEngine{Value: "s3", Label: "S3 partitions", TargetEngine: "S3", Partitioned: true, Reason: "through the S3 partitions destination (enterprise plugin)"},
-		ChildEngine{Value: "myisam-packed", Label: "MyISAM, packed (read-only)", TargetEngine: "MyISAM", Reason: "not available yet: its rebuild path is designed (CDC_S3_STREAM.md)"},
-	)
+	var out []ChildEngine
+	for _, e := range []struct {
+		value, label, engine, plugin, tag  string
+		builtin, partitionable, enterprise bool
+	}{
+		{"innodb", "InnoDB", "InnoDB", "InnoDB", "", true, true, false},
+		{"aria", "Aria (through the InnoDB staging)", "Aria", "Aria", "", true, true, false},
+		{"tidesdb", "TidesDB", "TidesDB", "TIDESDB", "tidesdb", false, true, false},
+		{"rocksdb", "RocksDB (MyRocks)", "RocksDB", "ROCKSDB", "myrocks", false, true, false},
+		{"duckdb", "DuckDB (columnar)", "DuckDB", "DUCKDB", "duckdb", false, false, true},
+		{"s3", "S3 (rebuilt by partition)", "S3", "S3", "s3", false, true, true},
+	} {
+		ok, why := true, ""
+		if e.enterprise {
+			ok, why = granted(e.engine)
+		}
+		if ok {
+			ok, why = loaded(e.plugin, e.tag, e.builtin)
+		}
+		if e.value == "tidesdb" && !ok && strings.HasPrefix(why, "engine not loaded") {
+			why += ", and a release with its package"
+		}
+		out = append(out, ChildEngine{Value: e.value, Label: e.label, TargetEngine: e.engine, Partitionable: e.partitionable, Enabled: ok, Reason: why})
+	}
+	return append(out, ChildEngine{Value: "aria-packed", Label: "Aria, packed (read-only, whole table)", TargetEngine: "Aria", Reason: "not available yet: its rebuild path is designed (CDC_CORE.md)"})
 }
+
+// childIndexEngines: the target engines an index of the MariaDB child may name (childEngines),
+// lower case; "" is InnoDB.
+var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "duckdb": true, "s3": true}
+
+// childColumnStores: the engines that partition themselves (no partition option).
+var childColumnStores = map[string]bool{"duckdb": true}
 
 // childTypeHelp: what each kind of child is for and the minimum it reserves.
 var childTypeHelp = map[string]string{
 	"native":      "Replicates live from the parent's master with MariaDB replication, to test a migration (another release) under its real writes. 2 databases.",
-	"innodb":      "DWH child: copies of chosen tables, or named denormalized indexes, kept up to date from the parent's binlog, in InnoDB. At least 4 DBU, 1 database.",
-	"duckdb":      "DWH child: columnar copies in MariaDB's DuckDB engine, queried with plain MariaDB SQL (enterprise plugin). At least 4 DBU, 1 database.",
-	"s3":          "DWH child: partitioned tables held by MariaDB's S3 engine, rebuilt by partition (enterprise plugin, needs an S3 provider). At least 4 DBU, 1 database.",
+	"innodb":      "DWH child: copies of chosen tables, or named denormalized indexes, kept up to date from the parent's binlog, each in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3). At least 4 DBU, 1 database.",
 	"columnstore": "The parent's tables converted to ColumnStore at the seed, fed by replication. At least 2 DBU per server, 1 database.",
 }
 
-// childTypesOf lists the kinds of child of parent: Native always; each known destination plugin
-// and ColumnStore enabled when its plugin is on this instance and the seat's plan grants it, else
-// disabled with the reason.
+// childTypesOf lists the kinds of child of parent: Native always; MariaDB (the MariaDB destination,
+// its engines listed) and ColumnStore enabled when their plugin is on this instance and the seat's
+// plan grants it, else disabled with the reason.
 func childTypesOf(parent *cluster.Cluster) []ChildType {
 	out := []ChildType{{Value: "native", Label: "Native", Help: childTypeHelp["native"], Enabled: true}}
 	check := func(t ChildType, plugin string) ChildType {
@@ -256,13 +278,11 @@ func childTypesOf(parent *cluster.Cluster) []ChildType {
 		}
 		return t
 	}
-	for _, d := range cluster.KnownChildDestinations() {
-		t := check(ChildType{Value: d.Short, Label: d.Label, Help: childTypeHelp[d.Short], CDC: true}, d.Name)
-		if d.Short == "innodb" {
-			t.Engines = childEngines(parent)
-		}
-		out = append(out, t)
-	}
+	// one MariaDB kind: every MariaDB engine is an engine of its indexes (DuckDB and S3 included,
+	// written by their enterprise plugins behind the scenes), never a kind of its own
+	t := check(ChildType{Value: "innodb", Label: "MariaDB", Help: childTypeHelp["innodb"], CDC: true}, cluster.ReplicationPluginMariaDBMariaDBCDC)
+	t.Engines = childEngines(parent)
+	out = append(out, t)
 	out = append(out, check(ChildType{Value: "columnstore", Label: "ColumnStore", Help: childTypeHelp["columnstore"]}, "columnstore"))
 	return out
 }
@@ -303,22 +323,49 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 				return fmt.Errorf("index %s is named twice", idx.Name)
 			}
 			seen[idx.Name] = true
-			if strings.EqualFold(idx.TargetEngine, "S3") && cluster.CanonicalReplicationPluginName(idx.Destination) != cluster.ReplicationPluginMariaDBS3CDC {
-				return fmt.Errorf("index %s: target engine S3: S3 partitions go through the S3 partitions destination (enterprise plugin)", idx.Name)
-			}
-			if strings.EqualFold(idx.TargetEngine, "TidesDB") {
-				plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child needs the tidesdb tag, and a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
-			}
-			if d := strings.TrimSpace(idx.Destination); d != "" {
-				if err := parent.ReplicationPluginAllowed(d); err != nil {
-					return fmt.Errorf("index %s: %w", idx.Name, err)
-				}
+			if err := childIndexEngineOf(parent, plan, idx); err != nil {
+				return err
 			}
 			plan.Indexes = append(plan.Indexes, idx)
 			plan.IndexNames = append(plan.IndexNames, idx.Name)
 		}
 	default:
 		return fmt.Errorf("mode %q: table or index", req.Mode)
+	}
+	return nil
+}
+
+// childIndexEngineOf checks an index's engine on the MariaDB child: one of childEngines (plain
+// MyISAM and the not yet available packed Aria refused), its plugin granted (DuckDB and S3, routed
+// behind the scenes), no partition option on a column store; the engine's limits in the plan's
+// notes.
+func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.ReplicationPluginIndex) error {
+	engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine))
+	if !childIndexEngines[engine] {
+		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, DuckDB or S3", idx.Name, idx.TargetEngine)
+	}
+	if childColumnStores[engine] && idx.PartitionColumn != "" {
+		return fmt.Errorf("index %s: %s partitions itself: no partition option", idx.Name, idx.TargetEngine)
+	}
+	if d := cluster.IndexEngineDestination(engine); d != "" {
+		if err := parent.ReplicationPluginAllowed(d); err != nil {
+			return fmt.Errorf("index %s: %s: %w", idx.Name, idx.TargetEngine, err)
+		}
+	}
+	if d := strings.TrimSpace(idx.Destination); d != "" {
+		if err := parent.ReplicationPluginAllowed(d); err != nil {
+			return fmt.Errorf("index %s: %w", idx.Name, err)
+		}
+	}
+	switch engine {
+	case "tidesdb":
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child needs the tidesdb tag, and a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
+	case "rocksdb":
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a RocksDB table: the child needs the myrocks tag; MyRocks takes no gap locks and READ COMMITTED or REPEATABLE READ only, and a checkpoint that changes more rows than rocksdb_max_row_locks (1048576 by default) fails and is retried: keep checkpoints below it (CDC_CORE.md)")
+	case "s3":
+		if idx.PartitionColumn == "" {
+			plan.Notes = append(plan.Notes, "index "+idx.Name+" is an S3 table without the partition option: every round rebuilds the whole table")
+		}
 	}
 	return nil
 }

@@ -81,16 +81,6 @@ publisher and the reader follow.
   loads them (the `s3` configurator tag, the DuckDB engine of MariaDB's DuckDB image): no image of
   ours.
 
-## Mixed versions (to remove in a later major)
-
-A reader of `all` on this release can face a publisher of an older one, which writes its stream
-flat at `publishers/<plugin>/<uri>/<cluster>/`, without the index segment. The reader's queue then
-reads that flat layout (its manifest, its checkpoints, `S3Stream.LegacyPrefix`, set by
-`replStream` for the `all` feed) until it is drained and the stream has appeared at `.../all/`, then
-moves there for good and logs the move once (`S3Queue.followLegacy`). The move has no gap: the
-upgraded publisher numbers on, and the continuity check applies last+1 only. A named index has no
-older layout. Test: `TestS3QueueLegacyLayout`.
-
 ## The channel name of a link
 
 The external replica's name and row, and WARN0368, show a link's channel (`linkChannel`): a CDC
@@ -169,45 +159,35 @@ Open, proposed:
 
 ## Destination engines (decided)
 
-One MariaDB destination plugin (`repl-mariadb-mariadb-cdc`, `InnoDB` in `cdc/innodb.go`) writes every
-MariaDB engine of the child that takes row writes; an index chooses its engine (`target-engine`,
-and `page-compressed`, `partition-column` / `partition-period`).
+The engines of the MariaDB child, the plugin each goes through behind the scenes, their partition
+option and why one is disabled are the model of
+[CDC_CORE.md](CDC_CORE.md#destination-engines-of-the-mariadb-child): InnoDB, Aria, TidesDB, RocksDB,
+DuckDB, S3, packed Aria. Here, what the stream needs of them:
 
-- **Writable family**, applied by the plugin:
-  - InnoDB, InnoDB page compressed (`PAGE_COMPRESSED=1`, the "compressed" choice: writable,
-    transparent), InnoDB partitions (by range of a date or an id, made ahead, purged after N days),
-    TidesDB (transactional, its library from the engines bundle): applied directly, the position
-    in the same transaction;
-  - Aria and MyISAM (not transactional): through the InnoDB staging, the checkpoint and its
-    position committed there in one transaction, then merged into the table every round
-    (`applier.staged`, `nonTransactionalIndex`, `stage`); the merge is idempotent by key.
-  - The engine is checked on the target (`EngineChecker`, `information_schema.ENGINES`: supported,
-    transactional); the table is made with its columns then moved to the engine
-    (`ConvertTableEngineConn`) and compressed (`SetPageCompressedConn`).
-- **Read-only family** (S3 partitions, packed MyISAM), designed, built with the S3 step 2 merge:
-  changes land in InnoDB delta tables (`<t>_replace`, `<t>_delete`, `<t>_applied`) with the
-  position in that transaction; a rebuild then copies the partition or table into a writable work
-  copy, applies the delta, packs it and swaps it in (`EXCHANGE PARTITION`, or `RENAME TABLE`),
-  and empties the delta after the swap. A work copy left by a crash is dropped and redone; the live
-  table is untouched until the one-statement swap (the `_reseed` rule).
-  - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the
-    scheduling (archive interval, partition rows, the open partition deferred), the changed
-    partitions, the table-mode and index-mode rebuild drivers and the delta accounting, around
-    the `RebuildPartitionStatements` / `RebuildIndexPartitionStatements` statements and the
-    partition pool, behind a `Packer` (`PackEngine`: the engine the work table is moved to before
-    the swap).
-  - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses
-    `target_engine S3` ("S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"); the S3
-    packer lives in the enterprise plugin, built on the public core, refusing to run without the
-    enterprise plan, and its manifest's tier keeps it disabled in the GUI's list.
-  - **Packed MyISAM:** `myisampack` and `myisamchk` are in the official image, but they work on
-    the table's files, flushed and unused, on the child's host: the pack step runs as a job of the
-    database jobs container (which mounts the datadir), per table, or per partition through a
-    MyISAM work table and `EXCHANGE PARTITION`. Not built yet.
-- **The New Child Cluster** lists the engines from the back end (`childEngines`): enabled when the
-  parent's master has the engine loaded (InnoDB, Aria, MyISAM built in), TidesDB with its reason
-  (the `tidesdb` tag and a release with its package), S3 partitions and packed MyISAM listed with
-  theirs. Never hidden.
+- **Writable family** (InnoDB, Aria, TidesDB, RocksDB), applied by the MariaDB destination:
+  InnoDB, TidesDB and RocksDB directly, the position in the rows' transaction; Aria (not
+  transactional) through the InnoDB staging, the checkpoint and its position committed there in
+  one transaction, then merged every round (`applier.staged`, `nonTransactionalIndex`, `stage`),
+  the merge idempotent by key. The engine is checked on the target (`EngineChecker`,
+  `information_schema.ENGINES`: supported, transactional); the table is made with its columns then
+  moved to the engine (`ConvertTableEngineConn`).
+- **Rebuild family** (S3, packed Aria): changes land in the index's InnoDB delta tables
+  (`cdc_<index>_<schema>_<table>_replace`, `_delete`, `_applied`, in `replication_manager_schema`)
+  with the position in that transaction; a rebuild then copies the partition (S3) or the whole
+  table (packed Aria) into a writable work copy, applies the delta, packs it and swaps it in
+  (`EXCHANGE PARTITION`, or `RENAME TABLE`), and empties the delta after the swap. A work copy left
+  by a crash is dropped and redone; the live table is untouched until the one-statement swap (the
+  `_reseed` rule).
+  - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the scheduling
+    (archive interval, partition rows, the open partition deferred), the changed partitions, the
+    table-mode and index-mode rebuild drivers and the delta accounting, around the
+    `RebuildPartitionStatements` / `RebuildIndexPartitionStatements` statements and the partition
+    pool, behind a `Packer` (`PackEngine`: the engine the work table is moved to before the swap).
+  - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses `target_engine S3`;
+    an S3 index goes to the enterprise plugin `repl-mariadb-s3-cdc` (`IndexEngineDestination`),
+    which refuses to run without the enterprise plan; the engine list shows it disabled with
+    "requires the enterprise plan" when the seat lacks it.
+  - **Packed Aria** (designed, not built): whole tables only, as checked in CDC_CORE.md.
 
 ## Crash recovery
 
@@ -257,7 +237,7 @@ Per destination:
 
 | Destination | What one transaction holds | Where the position is read back from |
 |---|---|---|
-| InnoDB, direct apply (merge interval 0) | the checkpoint's rows on every destination table, and the position (`replication_manager_staging.replplugin_position`) | the position table, when it is ahead of the reader's `applied.json` |
+| InnoDB, direct apply (merge interval 0) | the checkpoint's rows on every destination table, and the position (`replication_manager_schema.cdc_position`) | the position table, when it is ahead of the reader's `applied.json` |
 | The staging path, any destination (merge interval above 0) | the checkpoint's rows and keys in the InnoDB staging tables; no position | the reader's `applied.json` only |
 | DuckDB, direct apply | nothing: the tables are applied one after the other, no transaction | the reader's `applied.json` only |
 | S3 (`repl-mariadb-s3-cdc`, on an unmerged branch of the enterprise plugins) | the checkpoint's rows in the InnoDB delta tables `<t>_replace` and `<t>_delete`, and the position (it embeds the InnoDB destination's) | the position table |
@@ -338,7 +318,7 @@ Per destination:
 ### Proposals, open (awaiting Stéphane)
 
 - **The position in the staging transaction:** the staging path records the checkpoint's position
-  in `replplugin_position` in the same transaction as its staged rows, so the staging path, and
+  in `cdc_position` in the same transaction as its staged rows, so the staging path, and
   DuckDB through it, recover from InnoDB like the InnoDB and S3 destinations.
 - **Clean up at restart:** the publisher removes a stale `.tmp` from its local queue, and lists and
   aborts the unfinished multipart uploads under its stream's prefix, when it starts.

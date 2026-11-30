@@ -27,9 +27,10 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
 - GUI: cluster menu Provision > New Staging Cluster, New Child Cluster: the same modal
   (`CreateStagingModal`, `kind`), the plan or the refusal first, Create after a Check.
 - The kinds of child come from the back end with each plan (`childTypes`, `childTypesOf`): Native,
-  each known CDC destination (MariaDB InnoDB, DuckDB, S3 partitions) and ColumnStore, each
-  enabled, or listed disabled with its reason: "plugin not installed on this instance", "requires
-  the enterprise plan". Never hidden. A refused plan (confirm false: no logical backup on the
+  MariaDB (fed by CDC, its indexes each in an engine of its choice: InnoDB, Aria, TidesDB, RocksDB,
+  DuckDB, S3, packed Aria, `childEngines`, see CDC_CORE.md) and ColumnStore, each enabled, or
+  listed disabled with its reason: "plugin not installed on this instance", "requires the
+  enterprise plan", "engine not loaded". Never hidden. The user picks an engine, never a plugin. A refused plan (confirm false: no logical backup on the
   parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes}`
   (`writePlanRefusal`), the modal shows the reason and keeps every kind. The modal's first plan
   is an empty form: missing tables (table mode) or indexes (index mode) are a note of the plan,
@@ -37,8 +38,9 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
 - An analytic (CDC) child has a **mode** (`mode`, `childModeOf`): **table** (default), the
   `tables` pattern, each table keeping its schema and name on the child; or **index**, named
   `indexes` with the keys of `replication-plugin-index` (`name`, `sql`, `slaveSchema`,
-  `slaveTable`, `targetEngine`, `destination`): a name and a SELECT each, `all` refused (the
-  reserved stream name), no name twice, an index's own destination installed and granted. The
+  `slaveTable`, `targetEngine`, `partitionColumn`, `partitionPeriod`): a name and a SELECT each, `all`
+  refused (the reserved stream name), no name twice, its engine one of the list and, for DuckDB and
+  S3, its plugin installed and granted (`childIndexEngineOf`). The
   indexes are set on the child before its seed; in index mode the seed copies no table (every table
   keeps replicating natively) and the plugin fills each index from its own init. The MCP
   `cluster-create-child` takes `mode` and `indexes` (a JSON array). The child master's card shows
@@ -120,17 +122,19 @@ where it stopped. A half-built cluster is kept, never dropped behind the creator
 - #1995 the OpenSVC unprovision left the `-sec` volumes and, on om3, the cluster's
   `cfg/env` and `sec/env`.
 
-## A child of a CDC destination: the staging schema
+## A child of a CDC destination: the CDC tables
 
-A parent that is itself a CDC destination writes its feed's bookkeeping into
-`replication_manager_staging` (the staging tables, `replplugin_position`), in its binlog. That
-bookkeeping means nothing on the child, whose own replication plugin keeps its own staging in that
-schema (the seed drops it for a fresh start). So the analytic child's seed appends
-`replication_manager_staging.%` to its channel's `replicate_wild_ignore_table`, on that channel
-only (`default_master_connection`), the channel's own rules kept, once
-(`dbhelper.AddChannelReplicateWildIgnoreTable`), and renders the same list into the server's
-configuration for the next start (`replPluginReplicateIgnoreLine`, the default channel's option
-without a prefix). Without it the channel stopped on the first position row of the parent.
+A parent that is itself a CDC destination writes its feed's own tables into
+`replication_manager_schema` (`cdc_position`, and the `cdc_<index>_...` intermediate tables), in its
+binlog. They mean nothing on the child, whose own replication plugin keeps its own there (the seed
+drops the target's `cdc_%` tables for a fresh start, nothing else of the schema). So the analytic
+child's seed appends `replication_manager_schema.cdc\_%` (the `_` escaped) to its channel's
+`replicate_wild_ignore_table`, on that channel only (`default_master_connection`), the channel's own
+rules kept, once (`dbhelper.AddChannelReplicateWildIgnoreTable`), and renders the same list into the
+server's configuration for the next start (`replPluginReplicateIgnoreLine`, the backslash doubled as
+an option file reads it, the default channel's option without a prefix). Without it the channel
+stopped on the first position row of the parent. The other tables of that schema (replication-
+manager's own, and on the dev instances the TPC-C tables) replicate as before.
 
 ## A parent/child link that stops (#2473)
 
