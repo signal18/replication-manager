@@ -132,13 +132,15 @@ export const linkStoppedWarning = (row, alerts) =>
 // external replica's SlaveErr (the parent's side, the state of any stopped replica), or WARN0368
 // on the child's master. Nothing computed here
 export const isLinkStopped = (row, alerts) =>
-  isLinkMarked(row) && (row.state === 'SlaveErr' || !!linkStoppedWarning(row, alerts))
+  isLinkMarked(row) && (row.state === 'SlaveErr' || !!row.parentLinkStopped || !!linkStoppedWarning(row, alerts))
 
 // linkStoppedText: what the signal's title and the card say about a stopped link
 export const linkStoppedText = (row, alerts) => {
   if (!isLinkStopped(row, alerts)) return ''
   const w = linkStoppedWarning(row, alerts)
   if (w) return w.desc
+  // a child cluster's master: its own cluster's WARN0368, as the back end set it on the server
+  if (row.parentLinkStopped) return row.parentLinkStopped
   const e = row.external
   return `Replication of ${e?.server || row.name} from this cluster stopped${e?.lastError ? `: ${e.lastError}` : ''}`
 }

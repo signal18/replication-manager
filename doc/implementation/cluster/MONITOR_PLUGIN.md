@@ -280,6 +280,18 @@ interface's base, the family's own work its plugin.
       removed in the same commit.
    3. The remote repman read (a per-link session over the peer client, the logged-in user's
       identity), with its fallback to the bucket and its "remote repman unreachable" state.
+   **Done (30/11):** `MonitorBase` (`cluster/monitor_base.go`) and `CDCLink` (`cluster/monitor_cdc.go`,
+   `Kind()` monitor_cdc) for the links to destinations of other instances (S3 subscribers) and a
+   publish no one reads yet, with their CDC info section (`CDCInfo`: index, stream path, storage,
+   runs as / started by, checkpoints published and applied, lag, last checkpoint, checkpoint size and
+   bytes published, the stream's checkpoints and bytes in the bucket against its cap counted by
+   repman with its keys, destination schema and engine, a pending reset). A local child's link is
+   shown by the child's **real master** (monitor_rdbms, decided 30/11: its own state, Master of its
+   cluster; the link's IO and SQL threads in its replication row; a stopped link said by
+   `parentLinkStopped`, its cluster's WARN0368, so the "))" signal blinks red in the parent's table).
+   `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
+   `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
+   same table component). `CDCLink` declares `Replicator` with the remote read (2.3), not before.
 3. **Proxies move behind it**: `Proxy` becomes the proxy family's use of `MonitorBase`,
    `DatabaseProxy` its capability set (`Backends`), one proxy type at a time.
 4. **Apps move behind it** (`Routes`), then the non-RDBMS monitor plugins (Sphinx first).

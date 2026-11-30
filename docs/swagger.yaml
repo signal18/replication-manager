@@ -1564,6 +1564,11 @@ definitions:
         type: integer
       lagSeconds:
         type: integer
+      lastCheckpointBytes:
+        description: |-
+          LastCheckpointBytes, PublishedBytes: publish, the size of its last checkpoint and of every
+          checkpoint published, across its restarts (its State)
+        type: integer
       lastError:
         type: string
       name:
@@ -1582,6 +1587,8 @@ definitions:
         type: string
       prefix:
         type: string
+      publishedBytes:
+        type: integer
       publishedSeq:
         type: integer
       running:
@@ -1616,6 +1623,31 @@ definitions:
         type: string
       transport:
         type: string
+      usage:
+        allOf:
+        - $ref: '#/definitions/cluster.ReplicationStreamUsage'
+        description: |-
+          Usage: the stream in the bucket as replication-manager counts it with the keys it holds
+          (replStreamUsageOf), and its cap (publish: the source's binary log purge settings)
+    type: object
+  cluster.ReplicationStreamUsage:
+    properties:
+      at:
+        description: RFC 3339, when counted
+        type: string
+      bytes:
+        type: integer
+      capAgeSeconds:
+        type: integer
+      capBytes:
+        description: |-
+          CapBytes, CapAgeSeconds: the stream's cap (publish only: its source's binary log budget and
+          expiry, replStreamCapOf); 0 none
+        type: integer
+      error:
+        type: string
+      objects:
+        type: integer
     type: object
   cluster.ResourceLedger:
     properties:

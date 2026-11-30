@@ -55,13 +55,13 @@ type ServerMonitor struct {
 	// the last flashback rejoin stopped before RESET MASTER, its lost transactions not saved: ERR00141 for a day
 	flashbackUnsaved atomic.Pointer[flashbackDropRefusal]
 
-	legacyJobLoginAt int64        // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
-	jobBodyAt        int64        // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
-	jobsRunningSince time.Time    // when CheckJobsSilent first saw this server running on the active monitor (zero: not running); the tick only
-	jobStream        atomic.Value // jobStreamAuth: how the server's jobs script signs and checks its streams (OpenJobBody)
-	jobStreamRefused atomic.Value // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
+	legacyJobLoginAt int64               // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
+	jobBodyAt        int64               // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
+	jobsRunningSince time.Time           // when CheckJobsSilent first saw this server running on the active monitor (zero: not running); the tick only
+	jobStream        atomic.Value        // jobStreamAuth: how the server's jobs script signs and checks its streams (OpenJobBody)
+	jobStreamRefused atomic.Value        // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
-	jobLoginRefused  atomic.Value // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
+	jobLoginRefused  atomic.Value        // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
 
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
@@ -126,86 +126,89 @@ type ServerMonitor struct {
 	// upgrade with, when it was deferred (DeferJobsUpgrade); nil when not deferred
 	jobsUpgradeDeferred atomic.Pointer[string]
 
-	HaveHealthyReplica          bool                     `json:"HaveHealthyReplica"`
-	HaveEventScheduler          bool                     `json:"eventScheduler"`
-	HaveSemiSync                bool                     `json:"haveSemiSync"`
-	HaveInnodbTrxCommit         bool                     `json:"haveInnodbTrxCommit"`
-	HaveChecksum                bool                     `json:"haveInnodbChecksum"`
-	HaveLogGeneral              bool                     `json:"haveLogGeneral"`
-	HaveBinlog                  bool                     `json:"haveBinlog"`
-	HaveBinlogSync              bool                     `json:"haveBinLogSync"`
-	HaveBinlogRow               bool                     `json:"haveBinlogRow"`
-	HaveBinlogMixed             bool                     `json:"haveBinlogMixed"`
-	HaveBinlogStatement         bool                     `json:"haveBinlogStatement"`
-	HaveBinlogAnnotate          bool                     `json:"haveBinlogAnnotate"`
-	HaveBinlogSlowqueries       bool                     `json:"haveBinlogSlowqueries"`
-	HaveBinlogCompress          bool                     `json:"haveBinlogCompress"`
-	HaveBinlogSlaveUpdates      bool                     `json:"HaveBinlogSlaveUpdates"`
-	HaveGtidStrictMode          bool                     `json:"haveGtidStrictMode"`
-	HaveMySQLGTID               bool                     `json:"haveMysqlGtid"`
-	HaveMariaDBGTID             bool                     `json:"haveMariadbGtid"`
-	HaveSlowQueryLog            bool                     `json:"haveSlowQueryLog"`
-	HavePFSSlowQueryLog         bool                     `json:"havePFSSlowQueryLog"`
-	HaveMetaDataLocksLog        bool                     `json:"haveMetaDataLocksLog"`
-	HaveQueryResponseTimeLog    bool                     `json:"haveQueryResponseTimeLog"`
-	HaveDiskMonitor             bool                     `json:"haveDiskMonitor"`
-	HaveSQLErrorLog             bool                     `json:"haveSQLErrorLog"`
-	HavePFS                     bool                     `json:"havePFS"`
-	HaveWsrep                   bool                     `json:"haveWsrep"`
-	HaveReadOnly                bool                     `json:"haveReadOnly"`
-	HaveNoMasterOnStart         bool                     `json:"haveNoMasterOnStart"`
-	HaveSlaveIdempotent         bool                     `json:"haveSlaveIdempotent"`
-	HaveSlaveOptimistic         bool                     `json:"haveSlaveOptimistic"`
-	HaveSlaveSerialized         bool                     `json:"haveSlaveSerialized"`
-	HaveSlaveAggressive         bool                     `json:"haveSlaveAggressive"`
-	HaveSlaveMinimal            bool                     `json:"haveSlaveMinimal"`
-	HaveSlaveConservative       bool                     `json:"haveSlaveConservative"`
-	IsWsrepSync                 bool                     `json:"isWsrepSync"`
-	IsWsrepDonor                bool                     `json:"isWsrepDonor"`
-	IsWsrepPrimary              bool                     `json:"isWsrepPrimary"`
-	IsMaxscale                  bool                     `json:"isMaxscale"`
-	IsRelay                     bool                     `json:"isRelay"`
-	IsSlave                     bool                     `json:"isSlave"`
-	IsGroupReplicationSlave     bool                     `json:"isGroupReplicationSlave"`
-	IsGroupReplicationMaster    bool                     `json:"isGroupReplicationMaster"`
-	IsVirtualMaster             bool                     `json:"isVirtualMaster"`
-	IsMaintenance               bool                     `json:"isMaintenance"`
-	IsCompute                   bool                     `json:"isCompute"` //Used to idenfied spider compute nide
-	IsDelayed                   bool                     `json:"isDelayed"`
-	IsFull                      bool                     `json:"isFull"`
-	IsConfigGen                 bool                     `json:"isConfigGen"`
-	IsRunningJobs               bool                     `json:"isRunningJobs"`
-	IsDataDiverge               bool                     `json:"isDataDiverge"`
-	Ignored                     bool                     `json:"ignored"`
-	IgnoredRO                   bool                     `json:"ignoredRO"`
-	Prefered                    bool                     `json:"prefered"`
-	PreferedBackup              bool                     `json:"preferedBackup"`
-	InCaptureMode               bool                     `json:"inCaptureMode"`
-	LongQueryTimeSaved          string                   `json:"longQueryTimeSaved"`
-	LongQueryTime               string                   `json:"longQueryTime"`
-	LogOutput                   string                   `json:"logOutput"`
-	SlowQueryLog                string                   `json:"slowQueryLog"`
-	SlowQueryCapture            bool                     `json:"slowQueryCapture"`
-	BinlogDumpThreads           int                      `json:"binlogDumpThreads"`
-	MxsVersion                  int                      `json:"maxscaleVersion"`
-	MxsHaveGtid                 bool                     `json:"maxscaleHaveGtid"`
-	MxsServerName               string                   `json:"maxscaleServerName"` //Unique server Name in maxscale conf
-	MxsServerStatus             string                   `json:"maxscaleServerStatus"`
-	ProxysqlHostgroup           string                   `json:"proxysqlHostgroup"`
-	RelayLogSize                uint64                   `json:"relayLogSize"`
-	Replications                ReplicationList          `json:"replications"`         // every replication writing into this server: its native channels, then the CDC feeds (replication.go); filled by Refresh only
-	LastSeenReplications        ReplicationList          `json:"lastSeenReplications"` // Replications when the server was last seen up
-	ExternalReplicas            []ExternalReplica        `json:"externalReplicas"`     // on the master: its replicas in other clusters (cluster_external_replica.go)
-	CrossClusterLink            bool                     `json:"crossClusterLink"`     // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
-	MasterStatus                dbhelper.MasterStatus    `json:"masterStatus"`
-	SlaveStatus                 *dbhelper.SlaveStatus    `json:"-"`
-	ReplicationSourceName       string                   `json:"replicationSourceName"`
-	DBVersion                   *version.Version         `json:"dbVersion"`
-	Version                     int                      `json:"-"`
-	QPS                         int64                    `json:"qps"`
-	ReplicationGroupCommitSize  float64                  `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
-	ReplicationParallelThreads  int64                    `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
-	lastParallelModeEnforce     time.Time                `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
+	HaveHealthyReplica       bool              `json:"HaveHealthyReplica"`
+	HaveEventScheduler       bool              `json:"eventScheduler"`
+	HaveSemiSync             bool              `json:"haveSemiSync"`
+	HaveInnodbTrxCommit      bool              `json:"haveInnodbTrxCommit"`
+	HaveChecksum             bool              `json:"haveInnodbChecksum"`
+	HaveLogGeneral           bool              `json:"haveLogGeneral"`
+	HaveBinlog               bool              `json:"haveBinlog"`
+	HaveBinlogSync           bool              `json:"haveBinLogSync"`
+	HaveBinlogRow            bool              `json:"haveBinlogRow"`
+	HaveBinlogMixed          bool              `json:"haveBinlogMixed"`
+	HaveBinlogStatement      bool              `json:"haveBinlogStatement"`
+	HaveBinlogAnnotate       bool              `json:"haveBinlogAnnotate"`
+	HaveBinlogSlowqueries    bool              `json:"haveBinlogSlowqueries"`
+	HaveBinlogCompress       bool              `json:"haveBinlogCompress"`
+	HaveBinlogSlaveUpdates   bool              `json:"HaveBinlogSlaveUpdates"`
+	HaveGtidStrictMode       bool              `json:"haveGtidStrictMode"`
+	HaveMySQLGTID            bool              `json:"haveMysqlGtid"`
+	HaveMariaDBGTID          bool              `json:"haveMariadbGtid"`
+	HaveSlowQueryLog         bool              `json:"haveSlowQueryLog"`
+	HavePFSSlowQueryLog      bool              `json:"havePFSSlowQueryLog"`
+	HaveMetaDataLocksLog     bool              `json:"haveMetaDataLocksLog"`
+	HaveQueryResponseTimeLog bool              `json:"haveQueryResponseTimeLog"`
+	HaveDiskMonitor          bool              `json:"haveDiskMonitor"`
+	HaveSQLErrorLog          bool              `json:"haveSQLErrorLog"`
+	HavePFS                  bool              `json:"havePFS"`
+	HaveWsrep                bool              `json:"haveWsrep"`
+	HaveReadOnly             bool              `json:"haveReadOnly"`
+	HaveNoMasterOnStart      bool              `json:"haveNoMasterOnStart"`
+	HaveSlaveIdempotent      bool              `json:"haveSlaveIdempotent"`
+	HaveSlaveOptimistic      bool              `json:"haveSlaveOptimistic"`
+	HaveSlaveSerialized      bool              `json:"haveSlaveSerialized"`
+	HaveSlaveAggressive      bool              `json:"haveSlaveAggressive"`
+	HaveSlaveMinimal         bool              `json:"haveSlaveMinimal"`
+	HaveSlaveConservative    bool              `json:"haveSlaveConservative"`
+	IsWsrepSync              bool              `json:"isWsrepSync"`
+	IsWsrepDonor             bool              `json:"isWsrepDonor"`
+	IsWsrepPrimary           bool              `json:"isWsrepPrimary"`
+	IsMaxscale               bool              `json:"isMaxscale"`
+	IsRelay                  bool              `json:"isRelay"`
+	IsSlave                  bool              `json:"isSlave"`
+	IsGroupReplicationSlave  bool              `json:"isGroupReplicationSlave"`
+	IsGroupReplicationMaster bool              `json:"isGroupReplicationMaster"`
+	IsVirtualMaster          bool              `json:"isVirtualMaster"`
+	IsMaintenance            bool              `json:"isMaintenance"`
+	IsCompute                bool              `json:"isCompute"` //Used to idenfied spider compute nide
+	IsDelayed                bool              `json:"isDelayed"`
+	IsFull                   bool              `json:"isFull"`
+	IsConfigGen              bool              `json:"isConfigGen"`
+	IsRunningJobs            bool              `json:"isRunningJobs"`
+	IsDataDiverge            bool              `json:"isDataDiverge"`
+	Ignored                  bool              `json:"ignored"`
+	IgnoredRO                bool              `json:"ignoredRO"`
+	Prefered                 bool              `json:"prefered"`
+	PreferedBackup           bool              `json:"preferedBackup"`
+	InCaptureMode            bool              `json:"inCaptureMode"`
+	LongQueryTimeSaved       string            `json:"longQueryTimeSaved"`
+	LongQueryTime            string            `json:"longQueryTime"`
+	LogOutput                string            `json:"logOutput"`
+	SlowQueryLog             string            `json:"slowQueryLog"`
+	SlowQueryCapture         bool              `json:"slowQueryCapture"`
+	BinlogDumpThreads        int               `json:"binlogDumpThreads"`
+	MxsVersion               int               `json:"maxscaleVersion"`
+	MxsHaveGtid              bool              `json:"maxscaleHaveGtid"`
+	MxsServerName            string            `json:"maxscaleServerName"` //Unique server Name in maxscale conf
+	MxsServerStatus          string            `json:"maxscaleServerStatus"`
+	ProxysqlHostgroup        string            `json:"proxysqlHostgroup"`
+	RelayLogSize             uint64            `json:"relayLogSize"`
+	Replications             ReplicationList   `json:"replications"`         // every replication writing into this server: its native channels, then the CDC feeds (replication.go); filled by Refresh only
+	LastSeenReplications     ReplicationList   `json:"lastSeenReplications"` // Replications when the server was last seen up
+	ExternalReplicas         []ExternalReplica `json:"externalReplicas"`     // on the master: its replicas in other clusters (cluster_external_replica.go)
+	CrossClusterLink         bool              `json:"crossClusterLink"`
+	// ParentLinkStopped: the WARN0368 of this server (its link from its parent cluster stopped),
+	// set by its cluster's check, so a parent's table shows the stopped link of its child's master
+	ParentLinkStopped          string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
+	MasterStatus               dbhelper.MasterStatus `json:"masterStatus"`
+	SlaveStatus                *dbhelper.SlaveStatus `json:"-"`
+	ReplicationSourceName      string                `json:"replicationSourceName"`
+	DBVersion                  *version.Version      `json:"dbVersion"`
+	Version                    int                   `json:"-"`
+	QPS                        int64                 `json:"qps"`
+	ReplicationGroupCommitSize float64               `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
+	ReplicationParallelThreads int64                 `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
+	lastParallelModeEnforce    time.Time             `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
 
 	// when the managed channel last received from its source and its heartbeat period, for
 	// the false-positive heartbeat check (#2208, srv_heartbeat.go)

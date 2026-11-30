@@ -28,6 +28,7 @@ import TagPill from '../../../../../components/TagPill'
 import DBFlavourIcon from '../../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../../components/ServerName'
 import AccordionComponent from '../../../../../components/AccordionComponent'
+import CDCInfo from '../CDCInfo'
 import NotFound from '../../../../../components/NotFound'
 import ServerStatus from '../../../../../components/ServerStatus'
 import RepmanSignal from '../../../../../components/Icons/RepmanSignal'
@@ -223,6 +224,17 @@ function DBServerGrid({
                       <TagPill key={index} colorScheme={tag.startsWith('NO_') ? 'red' : 'green'} text={tag} />
                     ))}
                 </Flex>
+                {/* a CDC link (monitor_cdc): its CDC info section, beside its replication view */}
+                {rowData.cdcInfo && (
+                  <AccordionComponent
+                    headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                    panelClassName={styles.accordionPanel}
+                    isOpen={isReplicationStatusOpen}
+                    onToggle={onReplicationStatusToggle}
+                    heading={'CDC info'}
+                    body={<CDCInfo info={rowData.cdcInfo} gridColor={gridColor} />}
+                  />
+                )}
                 {linksOf(rowData).length > 0 ? (
                   linksOf(rowData).map((replication, index) => {
                     // a replication is a replication (#2473): a CDC feed is this same block, its

@@ -11,10 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc64"
 	"io"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +22,6 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
-	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/s3helper"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -102,19 +99,24 @@ func (cluster *Cluster) externalReplicaState(ss dbhelper.SlaveStatus) string {
 
 // externalReplicas are the external replicas of this cluster's master, now.
 func (cluster *Cluster) externalReplicas() []ExternalReplica {
-	out, _ := cluster.externalReplicasAndServers()
+	out, _, _ := cluster.externalReplicasAndServers()
 	return out
 }
 
-// externalReplicasAndServers are the external replicas and their server shapes, in one pass.
-func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []ExternalServer) {
+// externalReplicasAndServers are the external replicas of this cluster's master, in one pass, with
+// the monitored objects the GUI lists for them (MONITOR_PLUGIN.md): the masters of its child
+// clusters of this instance, their real objects (monitor_rdbms), and its CDC links to destinations
+// of other instances and its publish no one reads yet (monitor_cdc).
+func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []*ServerMonitor, []*CDCLink) {
 	out := []ExternalReplica{}
-	servers := []ExternalServer{}
+	children := []*ServerMonitor{}
+	links := []*CDCLink{}
 	for _, c := range cluster.GetChildClusters() {
 		cm := c.GetMaster()
 		if cm == nil {
 			continue
 		}
+		listed := false
 		for _, rep := range cm.Replications {
 			if !cluster.isSourceOf(rep) {
 				continue
@@ -126,13 +128,9 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			}
 			e.State = cluster.externalReplicaState(rep.Row())
 			out = append(out, e)
-			row, _ := json.Marshal(rep)
-			row = withLinkChannel(row, e.Name)
-			var ver json.RawMessage
-			if cm.DBVersion != nil {
-				ver, _ = json.Marshal(cm.DBVersion)
+			if !listed {
+				children, listed = append(children, cm), true
 			}
-			servers = append(servers, externalServerOf(e, row, ver, cm.ReadOnly))
 		}
 	}
 	published := map[string]ReplicationStreamStatus{}
@@ -153,7 +151,15 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			seen[sub.Stream] = true
 			out = append(out, e)
 			row, _ := json.Marshal(cluster.subscriberRow(sub, now)) // the threads the state was read from
-			servers = append(servers, externalServerOf(e, withLinkChannel(row, e.Name), sub.DBVersion, ""))
+			info := cluster.cdcInfoOf(published[sub.Stream], e)
+			info.AppliedSeq, info.LastCheckpoint, info.PendingReset = sub.AppliedSeq, sub.Time, sub.Reset
+			if sub.Account != "" {
+				info.RunsAs = sub.Account
+			}
+			if sub.Index != nil {
+				info.DestSchema, info.TargetEngine = sub.Index.Schema, sub.Index.TargetEngine
+			}
+			links = append(links, newCDCLink(cluster, e, withLinkChannel(row, e.Name), sub.DBVersion, info))
 		}
 		// a stream no one has subscribed to yet: the publish itself (the bucket)
 		for _, s := range streams {
@@ -169,10 +175,24 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 				SecondsBehindMaster: sql.NullInt64{Int64: s.LagSeconds, Valid: true}, LastSQLError: sql.NullString{String: s.LastError, Valid: s.LastError != ""}}
 			e.State = cluster.externalReplicaState(pubRow)
 			out = append(out, e)
-			servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil, ""))
+			info := cluster.cdcInfoOf(s, e)
+			info.AppliedSeq, info.LastCheckpoint = s.AppliedSeq, s.StatusTime
+			links = append(links, newCDCLink(cluster, e, externalReplicaRow(e), nil, info))
 		}
 	}
-	return out, servers
+	return out, children, links
+}
+
+// cdcInfoOf is the CDC info of a link on the published stream s.
+func (cluster *Cluster) cdcInfoOf(s ReplicationStreamStatus, e ExternalReplica) *CDCInfo {
+	index := s.Stream
+	if index == "" {
+		index = config.ReplicationStreamAll
+	}
+	return &CDCInfo{Index: index, Path: "s3://" + s.Bucket + "/" + s.Prefix, Provider: cluster.Conf.ReplicationPluginPublishS3Provider,
+		RunsAs: cluster.Conf.ReplicationPluginPublishCloud18User, StartedBy: cluster.Conf.ReplicationPluginPublishStartedBy,
+		PublishedSeq: s.PublishedSeq, LagSeconds: e.LagSeconds, LagCheckpoints: e.LagCheckpoints,
+		CheckpointBytes: s.LastCheckpointBytes, PublishedBytes: s.PublishedBytes, Usage: s.Usage}
 }
 
 // linkChannel is the channel name a link between two clusters shows (the external replica's name
@@ -233,8 +253,8 @@ func externalReplicaOf(clusterName, url string, rep Replication) ExternalReplica
 // child servers' discovery; an external replica gone since the last tick goes through
 // externalReplicaGone, the one place a state for it would be raised.
 func (cluster *Cluster) refreshExternalReplicas() {
-	cur, servers := cluster.externalReplicasAndServers()
-	cluster.ExternalServers = servers
+	cur, children, links := cluster.externalReplicasAndServers()
+	cluster.ChildServers, cluster.CDCLinks = children, links
 	prev := cluster.ExternalReplicas
 	for _, p := range prev {
 		found := false
@@ -305,6 +325,8 @@ func (cluster *Cluster) crossClusterLink(sv *ServerMonitor) bool {
 // and never flaps between ticks. It is a state only: sv's own state (the child's master), its
 // cluster's proxies, rejoin and election are left as they are (TestParentLinkStoppedState).
 func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
+	stopped := ""
+	defer func() { sv.ParentLinkStopped = stopped }()
 	for _, l := range cluster.parentLinks(sv) {
 		ss := l.rep.Row()
 		if cluster.externalReplicaState(ss) != stateSlaveErr {
@@ -317,8 +339,9 @@ func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 		if lastErr == "" {
 			lastErr = "none"
 		}
-		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0368"], sv.URL, l.parent, linkChannel(ss),
-			ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, cluster.redactCredentialUsers(lastErr)), ErrFrom: "TOPO", ServerUrl: sv.URL})
+		desc := fmt.Sprintf(clusterError["WARN0368"], sv.URL, l.parent, linkChannel(ss), ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, cluster.redactCredentialUsers(lastErr))
+		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: desc, ErrFrom: "TOPO", ServerUrl: sv.URL})
+		stopped = desc
 	}
 }
 
@@ -628,42 +651,6 @@ func (cluster *Cluster) writeReplSubscriber(path string, sub wire.S3Subscriber) 
 	return err
 }
 
-// ExternalServer is an external replica in the shape of a server of the cluster's JSON (the
-// fields the GUI reads for any server), built here so the GUI renders it with its server
-// components (#2473): its name <uri>/<cluster> as its host (no port), its state by
-// the replicas' rule, ignored as a child cluster's server (not an election candidate), its
-// engine version, its replication row in the structure of a native channel; IsExternal and
-// External (the link's details) for the signal mark and its menu.
-type ExternalServer struct {
-	ID                   string            `json:"id"`
-	Name                 string            `json:"name"`
-	URL                  string            `json:"url"`
-	Host                 string            `json:"host"`
-	Port                 string            `json:"port"`
-	State                string            `json:"state"`
-	PrevState            string            `json:"prevState"`
-	FailCount            int               `json:"failCount"`
-	FailSuspectHeartbeat int64             `json:"failSuspectHeartbeat"`
-	IsSlave              bool              `json:"isSlave"`
-	Ignored              bool              `json:"ignored"`
-	Prefered             bool              `json:"prefered"`
-	DBVersion            json.RawMessage   `json:"dbVersion"`
-	Replications         []json.RawMessage `json:"replications"`
-	CurrentGtid          *gtid.List        `json:"currentGtid"`
-	SlaveGtid            *gtid.List        `json:"slaveGtid"`
-	ReplicationTags      string            `json:"replicationTags"`
-	// ReadOnly: ON for a link of a replication plugin (a CDC copy is always read only); a native
-	// child master's own read_only
-	ReadOnly string `json:"readOnly"`
-	// ReplicationType: the replication plugin type of its link (native, cdc: the manifest's),
-	// what chooses its logo in the GUI; never shown as text
-	ReplicationType string `json:"replicationType"`
-	// CrossClusterLink: always, an external replica is a link between two clusters
-	CrossClusterLink bool            `json:"crossClusterLink"`
-	IsExternal       bool            `json:"isExternal"`
-	External         ExternalReplica `json:"external"`
-}
-
 // externalServerName is <uri>/<cluster> (the plugin travels in ReplicationType, which picks the
 // logo); the bucket path of an S3 publish no one subscribed to yet.
 func externalServerName(e ExternalReplica) string {
@@ -674,30 +661,6 @@ func externalServerName(e ExternalReplica) string {
 		return e.Cluster
 	}
 	return e.URI + "/" + e.Cluster
-}
-
-// externalServerOf builds the server shape of e from its replication row (row, in the JSON of a
-// replication) and its engine version (dbVersion, a version's JSON; nil: its flavour only).
-func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.RawMessage, readOnly string) ExternalServer {
-	name := externalServerName(e)
-	s := ExternalServer{ID: "external-" + strconv.FormatUint(crc64.Checksum([]byte(name), crc64.MakeTable(crc64.ISO)), 10), Name: name, URL: name, Host: name,
-		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType, ReadOnly: readOnly, CrossClusterLink: true}
-	if e.PluginType != string(ReplicationKindNative) {
-		s.ReadOnly = "ON" // a CDC copy is always read only
-	}
-	if len(s.DBVersion) == 0 {
-		s.DBVersion, _ = json.Marshal(map[string]string{"flavor": e.Flavor})
-	}
-	if len(row) > 0 {
-		s.Replications = []json.RawMessage{row}
-	} else {
-		s.Replications = []json.RawMessage{}
-	}
-	if e.GTID != "" {
-		s.SlaveGtid = gtid.NewList(e.GTID)
-		s.CurrentGtid = gtid.NewList(e.GTID)
-	}
-	return s
 }
 
 // externalReplicaRow is the replication row of an external replica built from its fields (the

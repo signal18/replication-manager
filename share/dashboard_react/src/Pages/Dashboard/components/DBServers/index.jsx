@@ -5,6 +5,7 @@ import { DataTable } from '../../../../components/DataTable'
 import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
+import CDCInfo from './CDCInfo'
 import CompareModal from '../../../../components/Modals/CompareModal'
 import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
@@ -286,13 +287,20 @@ function DBServers({ selectedCluster, user }) {
     ]
   )
 
-  // the master's replicas in other clusters (#2473): server-shaped by the back end, the same columns
-  const tableData = useMemo(() => [...(clusterServers || []), ...(selectedCluster?.externalServers || [])], [clusterServers, selectedCluster?.externalServers])
+  // the monitored objects of the master's links to other clusters (MONITOR_PLUGIN.md): the masters of
+  // its child clusters of this instance (their real servers, monitor_rdbms) and its CDC links to other
+  // instances (monitor_cdc), each with the link the menu acts on
+  const tableData = useMemo(() => {
+    const links = selectedCluster?.externalReplicas || []
+    const children = (selectedCluster?.childServers || []).map((s) => ({ ...s, isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
+    const cdc = (selectedCluster?.cdcLinks || []).map((l) => ({ ...l, isExternal: true, external: l.link }))
+    return [...(clusterServers || []), ...children, ...cdc]
+  }, [clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas])
 
   return clusterServers?.length > 0 ? (
     <>
       {viewType === 'table' ? (
-        <DataTable data={tableData} columns={columns} />
+        <DataTable data={tableData} columns={columns} renderDetails={(row) => (row?.cdcInfo ? <CDCInfo info={row.cdcInfo} /> : null)} />
       ) : (
         <DBServerGrid
           allDBServers={tableData}

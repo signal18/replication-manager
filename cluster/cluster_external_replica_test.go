@@ -140,8 +140,8 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	if e.State != stateSlaveErr || e.LastError != "checkpoint 541 missing, needs reseed" {
 		t.Errorf("a reader behind a deleted checkpoint: %+v", e)
 	}
-	if srv := externalServerOf(e, nil, nil, "ON"); srv.State != stateSlaveErr || !srv.CrossClusterLink {
-		t.Errorf("its server row: state %s crossClusterLink %v, want SlaveErr and the link (the red signal)", srv.State, srv.CrossClusterLink)
+	if l := newCDCLink(src, e, nil, nil, nil); l.State != stateSlaveErr || !l.CrossClusterLink || l.Kind() != MonitorKindCDC {
+		t.Errorf("its monitored object: state %s crossClusterLink %v kind %s, want SlaveErr, the link (the red signal), monitor_cdc", l.State, l.CrossClusterLink, l.Kind())
 	}
 	// 0 switches the timeout off: never Connecting for silence
 	src.Conf.ReplicationPluginSubscriberTimeout = 0
@@ -181,11 +181,12 @@ func TestReplicaRowStateIsTheMonitorRule(t *testing.T) {
 	}
 }
 
-// The server shape of an external replica, for a local child, a remote subscriber and a bare
-// S3 publish: the fields the GUI reads for a server, built in Go.
-func TestExternalServerShape(t *testing.T) {
-	keys := func(s ExternalServer) map[string]json.RawMessage {
-		b, err := json.Marshal(s)
+// A CDC link is a monitored object (monitor_cdc), for a remote subscriber and a bare S3 publish:
+// the fields every monitored object has, its replication row as a native replication's, its CDC
+// info section.
+func TestCDCLinkIsAMonitoredObject(t *testing.T) {
+	keys := func(l *CDCLink) map[string]json.RawMessage {
+		b, err := json.Marshal(l)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,19 +197,20 @@ func TestExternalServerShape(t *testing.T) {
 	str := func(m map[string]json.RawMessage, k string) string {
 		var v string
 		json.Unmarshal(m[k], &v)
-		return string(v)
+		return v
 	}
-	check := func(what string, s ExternalServer, host, state, flavor, rtype, readOnly string) {
-		m := keys(s)
-		if str(m, "readOnly") != readOnly {
-			t.Errorf("%s: readOnly %s, want %s", what, m["readOnly"], readOnly)
+	check := func(what string, l *CDCLink, host, state, flavor string) {
+		var mon Monitor = l
+		if mon.Kind() != MonitorKindCDC || mon.Role() != MonitorRoleReplica || mon.GetState() != state {
+			t.Errorf("%s: kind %s role %s state %s", what, mon.Kind(), mon.Role(), mon.GetState())
 		}
-		for _, k := range []string{"id", "name", "url", "host", "port", "state", "ignored", "prefered", "isSlave", "dbVersion", "replications", "slaveGtid", "replicationType", "isExternal"} {
+		m := keys(l)
+		for _, k := range []string{"kind", "id", "name", "url", "host", "port", "state", "ignored", "isSlave", "dbVersion", "replications", "slaveGtid", "replicationType", "link", "cdcInfo"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("%s: no %s", what, k)
 			}
 		}
-		if str(m, "host") != host || str(m, "state") != state || str(m, "replicationType") != rtype || string(m["ignored"]) != "true" || string(m["prefered"]) != "false" || string(m["isExternal"]) != "true" {
+		if str(m, "kind") != MonitorKindCDC || str(m, "host") != host || str(m, "readOnly") != "ON" || str(m, "replicationType") != "cdc" {
 			t.Errorf("%s: %s", what, m)
 		}
 		var v map[string]any
@@ -221,30 +223,26 @@ func TestExternalServerShape(t *testing.T) {
 			t.Errorf("%s: replications %s", what, m["replications"])
 		}
 	}
-
-	// a local child: its master's replication object, its version
-	child := ExternalReplica{Name: "parent", Cluster: "child", URI: "a.dev3.z", Server: "db1.child:3306", Plugin: "repl-mariadb-mariadb-native", PluginType: "native", State: stateSlave, Flavor: "MariaDB", GTID: "0-1-42"}
-	c, sv := reseedLinkFixture()
-	_ = c
-	sv.Replications = sv.replicationsOfRows(channel("parent", "db1.parent", "Yes", "Yes"))
-	row, _ := json.Marshal(sv.Replications[0])
-	ver, _ := json.Marshal(map[string]any{"flavor": "MariaDB", "major": 11, "minor": 8})
-	check("local child", externalServerOf(child, row, ver, "OFF"), "a.dev3.z/child", stateSlave, "MariaDB", "native", "OFF")
-	// a CDC child master of this instance: read only, whatever the server says
-	cdcChild := child
-	cdcChild.Plugin, cdcChild.PluginType = "repl-mariadb-mariadb-cdc", "cdc"
-	check("local CDC child", externalServerOf(cdcChild, row, ver, "OFF"), "a.dev3.z/child", stateSlave, "MariaDB", "cdc", "ON")
-
+	info := &CDCInfo{Index: "all", Path: "s3://repman/2/publishers/p/u/c/all", PublishedSeq: 7, AppliedSeq: 5, LagCheckpoints: 2, CheckpointBytes: 1200}
 	// a remote subscriber: its object's row and version
 	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginCheckpointInterval: 10}}
 	subRow := `{"connectionName":{"String":"cdc:feed","Valid":true},"usingGtid":{"String":"Slave_Pos","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
 	sub := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", DBVersion: []byte(`{"flavor":"MariaDB","major":11}`), Replication: []byte(subRow), Time: time.Now().UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(sub, 1, time.Now())
-	check("remote subscriber", externalServerOf(e, sub.Replication, sub.DBVersion, ""), "a.dev4.z/dev4-tpcc", stateSlave, "MariaDB", "cdc", "ON")
-
+	l := newCDCLink(src, e, sub.Replication, sub.DBVersion, info)
+	check("remote subscriber", l, "a.dev4.z/dev4-tpcc", stateSlave, "MariaDB")
+	if sv := l.StatusValues(); sv["PUBLISHED_SEQ"] != "7" || sv["LAG_CHECKPOINTS"] != "2" || sv["CHECKPOINT_BYTES"] != "1200" {
+		t.Errorf("status values %v", sv)
+	}
 	// a bare S3 publish: its bucket path, a row built from its fields
 	pub := ExternalReplica{Name: "cdc:publish", Destination: "s3://repman/2/publishers/p/u/c", Plugin: "repl-mariadb-mariadb-cdc", PluginType: "cdc", Transport: "s3", State: stateSlave, CopyRunning: true, ApplyRunning: true}
-	check("bare publish", externalServerOf(pub, externalReplicaRow(pub), nil, ""), "s3://repman/2/publishers/p/u/c", stateSlave, "", "cdc", "ON")
+	check("bare publish", newCDCLink(src, pub, externalReplicaRow(pub), nil, info), "s3://repman/2/publishers/p/u/c", stateSlave, "")
+	// its check moves its state, the previous one kept
+	l.Link.State = stateSlaveErr
+	l.Check(nil)
+	if l.State != stateSlaveErr || l.PrevState != stateSlave {
+		t.Errorf("check: %s from %s", l.State, l.PrevState)
+	}
 }
 
 // The signal of the GUI is one back-end flag: a link between two clusters, whatever its plugin.
@@ -296,9 +294,6 @@ func TestCrossClusterLink(t *testing.T) {
 	child.refreshExternalReplicas()
 	if !nm.CrossClusterLink || nr.CrossClusterLink {
 		t.Errorf("the flag in the servers' JSON: master %v replica %v", nm.CrossClusterLink, nr.CrossClusterLink)
-	}
-	if e := externalServerOf(ExternalReplica{Cluster: "child", URI: "u", State: stateSlave, PluginType: "native"}, nil, nil, "OFF"); !e.CrossClusterLink {
-		t.Error("an external replica is a cross-cluster link")
 	}
 }
 
@@ -367,14 +362,26 @@ func TestParentLinkStoppedState(t *testing.T) {
 	if nr.State != stateSlaveErr {
 		t.Errorf("the child's own replica keeps its own state, got %s", nr.State)
 	}
-	// the parent: SlaveErr external replicas, nothing added to its servers
+	// the parent: SlaveErr external replicas; its table lists the children's real masters (their own
+	// state, Master), each with its stopped link said (the red pills of its replication row, the red
+	// blinking signal: crossClusterLink and parentLinkStopped); nothing added to its servers
 	parent.refreshExternalReplicas()
-	if len(parent.ExternalServers) != 2 {
-		t.Fatalf("external servers %+v, want the two local children's masters", parent.ExternalServers)
+	if len(parent.ChildServers) != 2 {
+		t.Fatalf("child servers %+v, want the two local children's masters", parent.ChildServers)
 	}
-	for _, e := range parent.ExternalServers {
-		if e.State != stateSlaveErr || !e.CrossClusterLink {
-			t.Errorf("external replica %s: state %s crossClusterLink %v, want SlaveErr and the link", e.Name, e.State, e.CrossClusterLink)
+	for _, e := range parent.ExternalReplicas {
+		if e.State != stateSlaveErr {
+			t.Errorf("external replica %s: state %s, want SlaveErr", e.Name, e.State)
+		}
+	}
+	for _, cs := range parent.ChildServers {
+		if cs.Kind() != MonitorKindRDBMS || cs.State != stateMaster || !cs.CrossClusterLink || cs.ParentLinkStopped == "" {
+			t.Errorf("child master %s: kind %s state %s crossClusterLink %v parentLinkStopped %q, want its own state, the link and its stop", cs.URL, cs.Kind(), cs.State, cs.CrossClusterLink, cs.ParentLinkStopped)
+		}
+		for _, r := range cs.Replications {
+			if row := r.Row(); row.SlaveIORunning.String == "Yes" && row.SlaveSQLRunning.String == "Yes" {
+				t.Errorf("child master %s: its stopped link's row runs", cs.URL)
+			}
 		}
 	}
 	if len(parent.Servers) != 2 || parent.Servers[0] != pm || parent.Servers[1] != pr || len(parent.slaves) != 1 {
@@ -390,6 +397,9 @@ func TestParentLinkStoppedState(t *testing.T) {
 	native.refreshExternalReplicas()
 	if open(native, nm) {
 		t.Error("WARN0368 stays open once the link runs again")
+	}
+	if nm.ParentLinkStopped != "" {
+		t.Error("parentLinkStopped stays set once the link runs again")
 	}
 }
 
@@ -430,9 +440,8 @@ func TestLinkChannelNames(t *testing.T) {
 	if len(parent.ExternalReplicas) != 1 || parent.ExternalReplicas[0].Name != "" {
 		t.Fatalf("the external replica's channel: %+v", parent.ExternalReplicas)
 	}
-	var row replicationJSON
-	if reps := parent.ExternalServers[0].Replications; len(reps) != 1 || json.Unmarshal(reps[0], &row) != nil || row.SlaveStatus.ConnectionName.String != "" {
-		t.Fatalf("the external server's row: %s", reps)
+	if len(parent.ChildServers) != 1 || parent.ChildServers[0] != cm || cm.Replications[0].Row().ConnectionName.String != "" {
+		t.Fatalf("the child's master and its row: %+v", parent.ChildServers)
 	}
 	// WARN0368's text
 	child.refreshExternalReplicas()

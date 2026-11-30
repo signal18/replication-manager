@@ -30484,6 +30484,10 @@ const docTemplate = `{
                 "lagSeconds": {
                     "type": "integer"
                 },
+                "lastCheckpointBytes": {
+                    "description": "LastCheckpointBytes, PublishedBytes: publish, the size of its last checkpoint and of every\ncheckpoint published, across its restarts (its State)",
+                    "type": "integer"
+                },
                 "lastError": {
                     "type": "string"
                 },
@@ -30506,6 +30510,9 @@ const docTemplate = `{
                 },
                 "prefix": {
                     "type": "string"
+                },
+                "publishedBytes": {
+                    "type": "integer"
                 },
                 "publishedSeq": {
                     "type": "integer"
@@ -30546,6 +30553,39 @@ const docTemplate = `{
                 },
                 "transport": {
                     "type": "string"
+                },
+                "usage": {
+                    "description": "Usage: the stream in the bucket as replication-manager counts it with the keys it holds\n(replStreamUsageOf), and its cap (publish: the source's binary log purge settings)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.ReplicationStreamUsage"
+                        }
+                    ]
+                }
+            }
+        },
+        "cluster.ReplicationStreamUsage": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "description": "RFC 3339, when counted",
+                    "type": "string"
+                },
+                "bytes": {
+                    "type": "integer"
+                },
+                "capAgeSeconds": {
+                    "type": "integer"
+                },
+                "capBytes": {
+                    "description": "CapBytes, CapAgeSeconds: the stream's cap (publish only: its source's binary log budget and\nexpiry, replStreamCapOf); 0 none",
+                    "type": "integer"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "objects": {
+                    "type": "integer"
                 }
             }
         },

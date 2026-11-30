@@ -43,6 +43,9 @@ export const DataTable = React.memo(function DataTable({
   enableExpandingNoSubRows = false,
   accordionMode = false,
   onExpandedChange: handleExpandedChange, // Function to handle expanded state changes
+  // renderDetails(row.original): the details of a row shown under it when expanded (a click on the
+  // row); a row it returns nothing for does not expand
+  renderDetails,
 }) {
   const [sorting, setSorting] = useState(initialSorting)
   const [grouping, setGrouping] = useState(initialGrouping)
@@ -63,7 +66,7 @@ export const DataTable = React.memo(function DataTable({
     enableExpanding: enableExpanding,
     getGroupedRowModel: getGroupedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
-    getRowCanExpand: (row) => enableExpandingNoSubRows ? true : row.subRows?.length > 0,
+    getRowCanExpand: (row) => (renderDetails ? !!renderDetails(row.original) : false) || (enableExpandingNoSubRows ? true : row.subRows?.length > 0),
     onGroupingChange: setGrouping,
     onSortingChange: lockSorting ? undefined : setSorting,
     onExpandedChange: (newExpanded) => {
@@ -161,7 +164,19 @@ export const DataTable = React.memo(function DataTable({
               if (row.getIsGrouped()) {
                 return (<GroupHeaderRow key={row.id} row={row} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />)
               } else {
-                return (<DataRow key={index} row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />)
+                const details = renderDetails && row.getIsExpanded() ? renderDetails(row.original) : null
+                return (
+                  <Fragment key={index}>
+                    <DataRow row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />
+                    {details && (
+                      <Tr>
+                        <Td className={styles.tableColumn} colSpan={row.getVisibleCells().length}>
+                          {details}
+                        </Td>
+                      </Tr>
+                    )}
+                  </Fragment>
+                )
               }
             })
           )}

@@ -677,9 +677,12 @@ type Cluster struct {
 	// ExternalReplicas: the replicas of the master that are servers of other clusters (child
 	// clusters' masters, CDC feeds) and the S3 publish, refreshed each tick (cluster_external_replica.go)
 	ExternalReplicas []ExternalReplica `json:"externalReplicas"`
-	// ExternalServers: the same replicas in the shape of a server (ExternalServer), what the GUI
-	// renders with its server components
-	ExternalServers []ExternalServer `json:"externalServers"`
+	// ChildServers: the masters of this cluster's child clusters of this instance, the real
+	// monitor_rdbms objects of their clusters (their link from this master in their replication row)
+	ChildServers []*ServerMonitor `json:"childServers"`
+	// CDCLinks: the CDC links of this master to destinations of other instances and its publish
+	// no one reads yet, monitor_cdc objects (MONITOR_PLUGIN.md)
+	CDCLinks []*CDCLink `json:"cdcLinks"`
 	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
 	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
 	Parents []RemoteCluster `json:"parents"`
