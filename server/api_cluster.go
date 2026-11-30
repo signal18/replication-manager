@@ -5119,6 +5119,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvOrchestrator(value)
 	case "prov-sphinx-img":
 		mycluster.SetProvSphinxImage(value)
+	case "prov-sphinx-index-name":
+		err = mycluster.SetProvSphinxIndexName(value)
+	case "prov-sphinx-index-query":
+		err = mycluster.SetProvSphinxIndexQuery(value)
 	case "prov-db-image":
 		err = mycluster.SetProvDBImage(value)
 	case "prov-db-docker-xtrabackup-img":

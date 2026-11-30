@@ -1514,6 +1514,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.StringVar(&conf.ProvSphinxDisk, "prov-sphinx-disk-size", "20G", "Sphinx container disk size, value with unit e.g. 20G, 100G")
 		flags.StringVar(&conf.ProvSphinxCores, "prov-sphinx-cpu-cores", "1", "Number of cpu cores for the micro service VM")
 		flags.StringVar(&conf.ProvSphinxCron, "prov-sphinx-reindex-schedule", "@5", "task time to 5 minutes for index rotation")
+		flags.StringVar(&conf.ProvSphinxIndexName, "prov-sphinx-index-name", "repman", "With the Manticore image: the name of the plain index its configuration declares (manticore.conf, written by replication-manager)")
+		flags.StringVar(&conf.ProvSphinxIndexQuery, "prov-sphinx-index-query", "", "With the Manticore image: the sql_query of that index, run on the cluster's master by the indexer at start (its first column the document id); empty: no index declared")
 		flags.StringVar(&conf.ProvSSLCa, "prov-tls-server-ca", "", "server TLS ca")
 		flags.StringVar(&conf.ProvSSLCert, "prov-tls-server-cert", "", "server TLS cert")
 		flags.StringVar(&conf.ProvSSLKey, "prov-tls-server-key", "", "server TLS key")

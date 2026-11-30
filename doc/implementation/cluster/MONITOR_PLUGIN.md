@@ -58,6 +58,47 @@ fed, never a failover candidate unless its plugin says so.
   `Monitor` + `Replicator` + the remote-repman proxy; Sphinx, later, `Monitor` + `Replicator`, never
   elected (no `Failover`).
 
+## The interface (decided)
+
+```go
+// Monitor is what every monitored object answers (cluster/monitor.go).
+type Monitor interface {
+	Kind() string                // "monitor_rdbms", "monitor_cdc", later "monitor_proxy", "monitor_app"...
+	GetId() string               // identity
+	GetName() string
+	GetHost() string
+	GetPort() string
+	GetURL() string
+	GetState() string            // states and errors, through the base
+	GetPrevState() string
+	IsDown() bool
+	IsRunning() bool
+	Check(wg *sync.WaitGroup)    // the per-tick check (ServerMonitor.Ping today)
+	Version() *version.Version   // version and flavor (its logo)
+	Role() string                // primary, replica, standalone, or "" for a kind without one
+	Status() map[string]string   // status and variables as key/values (the server page, the graphs)
+	Variables() map[string]string
+	GetServiceName() string      // placement: its orchestrator service, its agent
+	GetAgent() string
+	ProvisionSections() map[string]map[string]string // its service sections for the orchestrator
+	FetchStats()                 // its metrics, bounded
+}
+
+// The capabilities, each asked by a type assertion.
+type Replicator interface{ Replications() []Replication }       // the existing replication interface's links
+type Failover interface{ IsFailoverCandidate() bool }             // election and promotion (cluster_fail*.go ask it)
+type Backup interface{ BackupMethods() []string }                 // logical, physical, snapshot
+type Backends interface{ Backends() []Monitor }                   // a proxy's routing targets
+type Routes interface{ Routes() []AppRoute }                      // an app's HTTP and TCP routes
+```
+
+The base, embedded by every kind (cluster/monitor_base.go): `MonitorBase{Id, Name, Host, Port,
+State, PrevState, FailCount, FailSuspect..., ClusterGroup, ServiceName, Agent}` with its methods
+(`SetState`, `SetPrevState`, `SetSuspect`, `IsDown`, `SetMaintenance`, `SetCredential`,
+`CertificatesReload`...): the fields stay promoted, so the JSON the GUI reads and every caller keep
+their names. Where the base needs a kind's behaviour (the check after a failure, the provisioning
+section), the kind passes it explicitly.
+
 ## The two first monitor plugins
 
 ### monitor_rdbms
@@ -170,15 +211,40 @@ interface's base, the family's own work its plugin.
 
 ## The path, every step building and passing its tests
 
-1. **The interface, monitor_rdbms behind it.** `MonitorPlugin` and the generic object; the SQL-server
-   code moved into monitor_rdbms file by file (the check first, then the `Has*`/`Check*`, then the
-   links, then jobs and backups), each commit a move with its tests, no behaviour change; the
-   callers of SQL-server work ask the capability first.
-2. **monitor_cdc replaces ExternalServer.** The link becomes a monitored object of the source
-   cluster; the external replica rows and `ExternalServer` are removed in the same step, the GUI
-   reading the object's row; then the remote repman read (with its fallback to the bucket).
-3. **Proxies move behind it**: `DatabaseProxy` becomes the proxy family's capability set,
-   one proxy type at a time.
-4. **Apps move behind it**, then the non-RDBMS monitor plugins (Sphinx first).
+1. **The interface, monitor_rdbms behind it** (one monitor plugin for MariaDB, MySQL and PostgreSQL,
+   the code moved, not wrapped), in commits that each build and pass the tests:
+   1. `MonitorBase`: the fields and methods `ServerMonitor` shares with every kind move into an
+      embedded base; promotion keeps every reference and the JSON names unchanged.
+   2. `Monitor` and the capability interfaces; `var _ Monitor = (*ServerMonitor)(nil)` and the
+      capability assertions; `Kind()` returns `monitor_rdbms`.
+   3. The callers that need the contract only (the servers table, the states, the stats) take a
+      `Monitor`; the election, failover, rejoin and backups ask `Failover`, `Replicator`, `Backup`
+      first.
+   4. The files stay where they are (`srv*.go`): `Kind()` and the package documentation name
+      monitor_rdbms. Their rename to `monitor_rdbms_*.go` comes **later, once the 3.1 backports
+      stop**: the paying clients' fixes are backported from release/4.0.1 to 3.1.x, and a rename of
+      every server file would make each backport a manual port.
+
+   **The gate of step 1** (failover is client-critical, T13): every commit keeps the behaviour
+   identical, its unit tests green, and step 1 ends with these regtest scenarios on MariaDB and on
+   MySQL, run on the dev instances, before step 2 starts:
+   - failover: the master killed, a replica elected and promoted, the old master rejoined;
+   - switchover: a planned switchover and its return;
+   - rejoin: a stopped replica restarted and rejoined, and the old master's flashback or dump
+     rejoin after a failover;
+   - reseed: a replica reseeded from a logical backup and from a physical one.
+2. **monitor_cdc replaces ExternalServer**:
+   1. `CDCLink`, embedding `MonitorBase`, implementing `Monitor` + `Replicator`: its check every tick
+      from the stream (the publish status, the subscriber objects, the reader's position, lag,
+      continuity, liveness), its states, its actions (start, stop, reset the stream); the code of
+      `cluster_external_replica.go` and the stream status moves into it.
+   2. The cluster keeps its links as monitored objects; the servers API lists them with their kind;
+      the GUI reads the kind; `ExternalServer`, `externalServerOf` and the disguised rows are
+      removed in the same commit.
+   3. The remote repman read (a per-link session over the peer client, the logged-in user's
+      identity), with its fallback to the bucket and its "remote repman unreachable" state.
+3. **Proxies move behind it**: `Proxy` becomes the proxy family's use of `MonitorBase`,
+   `DatabaseProxy` its capability set (`Backends`), one proxy type at a time.
+4. **Apps move behind it** (`Routes`), then the non-RDBMS monitor plugins (Sphinx first).
 
 Nothing is big-bang: each step leaves the tree building, the unit tests and the regtests green.

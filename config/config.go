@@ -796,6 +796,8 @@ type Config struct {
 	ProvSphinxDiskType                        string            `mapstructure:"prov-sphinx-disk-type" toml:"prov-sphinx-disk-type" json:"provSphinxDiskType"`
 	ProvSphinxTags                            string            `mapstructure:"prov-sphinx-tags" toml:"prov-sphinx-tags" json:"provSphinxTags"`
 	ProvSphinxCron                            string            `mapstructure:"prov-sphinx-reindex-schedule" toml:"prov-sphinx-reindex-schedule" json:"provSphinxReindexSchedule"`
+	ProvSphinxIndexName                       string            `mapstructure:"prov-sphinx-index-name" toml:"prov-sphinx-index-name" json:"provSphinxIndexName"`
+	ProvSphinxIndexQuery                      string            `mapstructure:"prov-sphinx-index-query" toml:"prov-sphinx-index-query" json:"provSphinxIndexQuery"`
 	ProvSphinxType                            string            `mapstructure:"prov-sphinx-service-type" toml:"prov-sphinx-service-type" json:"provSphinxServiceType"`
 	ProvSSLCa                                 string            `mapstructure:"prov-tls-server-ca" toml:"prov-tls-server-ca" json:"provTlsServerCa"`
 	ProvSSLCert                               string            `mapstructure:"prov-tls-server-cert" toml:"prov-tls-server-cert" json:"provTlsServerCert"`

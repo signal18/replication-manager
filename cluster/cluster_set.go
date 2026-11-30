@@ -2325,6 +2325,20 @@ func (cluster *Cluster) SetProvProxySQLImage(value string) error {
 	cluster.SetProxiesReprovCookie()
 	return nil
 }
+// SetProvSphinxIndexName and SetProvSphinxIndexQuery: the plain index the Manticore image's
+// configuration declares (prov_opensvc_sphinx.go), applied at the proxy's next reprovision.
+func (cluster *Cluster) SetProvSphinxIndexName(value string) error {
+	cluster.Conf.ProvSphinxIndexName = value
+	cluster.SetProxiesReprovCookie()
+	return nil
+}
+
+func (cluster *Cluster) SetProvSphinxIndexQuery(value string) error {
+	cluster.Conf.ProvSphinxIndexQuery = value
+	cluster.SetProxiesReprovCookie()
+	return nil
+}
+
 func (cluster *Cluster) SetProvSphinxImage(value string) error {
 	cluster.Conf.ProvSphinxImg = value
 	cluster.SetProxiesReprovCookie()
