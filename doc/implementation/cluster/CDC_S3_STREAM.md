@@ -190,9 +190,12 @@ and `page-compressed`, `partition-column` / `partition-period`).
   copy, applies the delta, packs it and swaps it in (`EXCHANGE PARTITION`, or `RENAME TABLE`),
   and empties the delta after the swap. A work copy left by a crash is dropped and redone; the live
   table is untouched until the one-statement swap (the `_reseed` rule).
-  - The shared rebuild path (partition delta, work copy, swap, bookkeeping: `changedPartitions`,
-    the rebuild driver, `RebuildIndexPartitionStatements`, the partition pool) moves into the public
-    core with a packer interface.
+  - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the
+    scheduling (archive interval, partition rows, the open partition deferred), the changed
+    partitions, the table-mode and index-mode rebuild drivers and the delta accounting, around
+    the `RebuildPartitionStatements` / `RebuildIndexPartitionStatements` statements and the
+    partition pool, behind a `Packer` (`PackEngine`: the engine the work table is moved to before
+    the swap).
   - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses
     `target_engine S3` ("S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"); the S3
     packer lives in the enterprise plugin, built on the public core, refusing to run without the

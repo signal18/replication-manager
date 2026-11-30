@@ -1,0 +1,38 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+type packTo string
+
+func (p packTo) PackEngine() string { return string(p) }
+
+// The shared rebuild path's names and defaults; its scheduling and statements are exercised by the
+// packers built on it (the S3 partitions plugin's tests).
+func TestRebuilderBasics(t *testing.T) {
+	if r, d := DeltaNames("ev"); r != "ev_replace" || d != "ev_delete" || AppliedName("ev") != "ev_applied" {
+		t.Fatal("the delta tables' names")
+	}
+	if n, err := WorkTable("ev", "p20261101"); err != nil || n != "ev_w_p20261101" {
+		t.Fatalf("work table %q %v", n, err)
+	}
+	if _, err := WorkTable(strings.Repeat("t", 60), "p20261101"); err == nil {
+		t.Fatal("a work table over 64 characters must be refused")
+	}
+	rb := NewRebuilder(packTo("S3"))
+	if rb.Packer.PackEngine() != "S3" || rb.ArchiveInterval != time.Hour || rb.PartitionRows != 100000 || !rb.DeferOpen {
+		t.Fatalf("defaults %+v", rb)
+	}
+	now := time.Now()
+	rb.SetArchivedAt("a.ev", now)
+	if !rb.ArchivedAt("a.ev").Equal(now) {
+		t.Fatal("the last round")
+	}
+}
