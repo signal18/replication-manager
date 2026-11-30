@@ -105,11 +105,9 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor(
         (row) => (
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
-            <Tooltip label={getServerDisplayName(row)} placement='top' openDelay={300}>
-              <span>
-                <ServerName name={getServerTableName(row, clusterServers)} />
-              </span>
-            </Tooltip>
+            <span title={getServerDisplayName(row)}>
+              <ServerName name={getServerTableName(row, clusterServers)} />
+            </span>
           </Link>
         ),
         {
