@@ -2507,9 +2507,9 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)",
+                        "description": "Refused: a plan (confirm false) answers its reason (no logical backup on the parent, orchestrator, name taken...) with the kinds of child; a creation (confirm true) the reason as text",
                         "schema": {
-                            "type": "string"
+                            "$ref": "#/definitions/server.ChildPlanRefusal"
                         }
                     },
                     "403": {
@@ -2585,9 +2585,9 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)",
+                        "description": "Refused: a plan (confirm false) answers its reason (no logical backup on the parent, orchestrator, name taken...) with the kinds of child; a creation (confirm true) the reason as text",
                         "schema": {
-                            "type": "string"
+                            "$ref": "#/definitions/server.ChildPlanRefusal"
                         }
                     },
                     "403": {
@@ -36494,6 +36494,20 @@ const docTemplate = `{
                 },
                 "topology": {
                     "description": "the child's topology-target, \"\" the default (#2012)",
+                    "type": "string"
+                }
+            }
+        },
+        "server.ChildPlanRefusal": {
+            "type": "object",
+            "properties": {
+                "childTypes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.ChildType"
+                    }
+                },
+                "refusal": {
                     "type": "string"
                 }
             }

@@ -5827,6 +5827,15 @@ definitions:
         description: the child's topology-target, "" the default (#2012)
         type: string
     type: object
+  server.ChildPlanRefusal:
+    properties:
+      childTypes:
+        items:
+          $ref: '#/definitions/server.ChildType'
+        type: array
+      refusal:
+        type: string
+    type: object
   server.ChildRequest:
     properties:
       confirm:
@@ -7877,10 +7886,11 @@ paths:
           schema:
             $ref: '#/definitions/server.ChildPlan'
         "400":
-          description: 'Refused: the reason (no logical backup on the parent, orchestrator,
-            name taken...)'
+          description: 'Refused: a plan (confirm false) answers its reason (no logical
+            backup on the parent, orchestrator, name taken...) with the kinds of child;
+            a creation (confirm true) the reason as text'
           schema:
-            type: string
+            $ref: '#/definitions/server.ChildPlanRefusal'
         "403":
           description: No valid ACL
           schema:
@@ -7941,10 +7951,11 @@ paths:
           schema:
             $ref: '#/definitions/server.ChildPlan'
         "400":
-          description: 'Refused: the reason (no logical backup on the parent, orchestrator,
-            name taken...)'
+          description: 'Refused: a plan (confirm false) answers its reason (no logical
+            backup on the parent, orchestrator, name taken...) with the kinds of child;
+            a creation (confirm true) the reason as text'
           schema:
-            type: string
+            $ref: '#/definitions/server.ChildPlanRefusal'
         "403":
           description: No valid ACL
           schema:

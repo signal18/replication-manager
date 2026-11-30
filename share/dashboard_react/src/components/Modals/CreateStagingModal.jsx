@@ -141,7 +141,12 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
           setChildTypes(data.childTypes)
         }
       } else {
-        setRefusal(typeof data === 'string' && data.trim() ? data.trim() : `HTTP ${status}`)
+        // a refused plan still lists the kinds of child: {refusal, childTypes}
+        if (Array.isArray(data?.childTypes) && data.childTypes.length > 0) {
+          setChildTypes(data.childTypes)
+        }
+        const why = typeof data === 'string' ? data : data?.refusal
+        setRefusal(why && why.trim() ? why.trim() : `HTTP ${status}`)
       }
     } catch (e) {
       setRefusal(e?.message || String(e))

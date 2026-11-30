@@ -5,6 +5,10 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,9 +30,9 @@ func TestChildModeValidation(t *testing.T) {
 		req    ChildRequest
 		refuse string
 	}{
-		{"table mode without tables", ChildRequest{Mode: "table"}, "needs tables"},
-		{"the default mode is the table mode", ChildRequest{}, "needs tables"},
-		{"index mode without an index", ChildRequest{Mode: "index"}, "at least one named index"},
+		{"table mode without tables", ChildRequest{Mode: "table", Confirm: true}, "needs tables"},
+		{"the default mode is the table mode", ChildRequest{Confirm: true}, "needs tables"},
+		{"index mode without an index", ChildRequest{Mode: "index", Confirm: true}, "at least one named index"},
 		{"an index without SQL", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("orders", "")}}, "query is empty"},
 		{"the reserved name all", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("all", "SELECT 1")}}, "reserved"},
 		{"an index named twice", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("o", "SELECT 1"), idx("o", "SELECT 2")}}, "named twice"},
@@ -99,5 +103,39 @@ func TestChildTypesListed(t *testing.T) {
 	}
 	if !engines["innodb-compressed"].PageCompressed || !engines["innodb-partitions"].Partitioned || engines["aria"].TargetEngine != "Aria" {
 		t.Error("the engines' index keys")
+	}
+}
+
+// The New Child Cluster opens with an empty plan request: it is planned, never refused for the
+// form it has not filled yet, and a plan refused for the parent (no logical backup) still
+// answers every kind of child.
+func TestChildEmptyPlanListsKinds(t *testing.T) {
+	parent := &cluster.Cluster{Name: "tpcc", Conf: &config.Config{WorkingDir: t.TempDir()}}
+	for _, req := range []ChildRequest{{}, {Mode: "table"}, {Mode: "index"}} {
+		plan := ChildPlan{}
+		if err := childModeOf(parent, &plan, req); err != nil || len(plan.Notes) == 0 {
+			t.Errorf("empty %q plan: %v %+v, want planned with a note", req.Mode, err, plan)
+		}
+	}
+	rec := httptest.NewRecorder()
+	writePlanRefusal(rec, parent, ChildPlan{}, errors.New("tpcc has no logical backup"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("status %d type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	var got ChildPlanRefusal
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, k := range got.ChildTypes {
+		kinds[k.Value] = true
+	}
+	for _, want := range []string{"native", "innodb", "duckdb", "s3", "columnstore"} {
+		if !kinds[want] {
+			t.Errorf("kind %s missing from the refusal: %+v", want, got.ChildTypes)
+		}
+	}
+	if got.Refusal != "tpcc has no logical backup" {
+		t.Errorf("refusal %q", got.Refusal)
 	}
 }

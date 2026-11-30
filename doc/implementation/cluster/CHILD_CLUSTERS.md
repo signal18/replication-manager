@@ -29,7 +29,11 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
 - The kinds of child come from the back end with each plan (`childTypes`, `childTypesOf`): Native,
   each known CDC destination (MariaDB InnoDB, DuckDB, S3 partitions) and ColumnStore, each
   enabled, or listed disabled with its reason: "plugin not installed on this instance", "requires
-  the enterprise plan". Never hidden.
+  the enterprise plan". Never hidden. A refused plan (confirm false: no logical backup on the
+  parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes}`
+  (`writePlanRefusal`), the modal shows the reason and keeps every kind. The modal's first plan
+  is an empty form: missing tables (table mode) or indexes (index mode) are a note of the plan,
+  refused only at the creation (confirm true).
 - An analytic (CDC) child has a **mode** (`mode`, `childModeOf`): **table** (default), the
   `tables` pattern, each table keeping its schema and name on the child; or **index**, named
   `indexes` with the keys of `replication-plugin-index` (`name`, `sql`, `slaveSchema`,

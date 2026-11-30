@@ -145,6 +145,26 @@ func childProxyCredential(parent *cluster.Cluster, proxyType string) (key, cred,
 	return "", "", "", ""
 }
 
+// ChildPlanRefusal is the answer of a refused plan (confirm false, HTTP 400): why, and the kinds of
+// child the parent can have, so the New Child Cluster still offers them.
+type ChildPlanRefusal struct {
+	Refusal    string      `json:"refusal"`
+	ChildTypes []ChildType `json:"childTypes"`
+}
+
+// writePlanRefusal answers a refused plan: the same status as before (400), its body JSON, the
+// reason and the kinds of child, so the New Child Cluster still offers every kind (a parent
+// without a logical backup refuses the plan, not the choice).
+func writePlanRefusal(w http.ResponseWriter, parent *cluster.Cluster, plan ChildPlan, err error) {
+	kinds := plan.ChildTypes
+	if len(kinds) == 0 {
+		kinds = childTypesOf(parent)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	json.NewEncoder(w).Encode(ChildPlanRefusal{Refusal: err.Error(), ChildTypes: kinds})
+}
+
 // ChildType is a kind of child a parent can have, as the New Child Cluster lists it: enabled, or
 // disabled with its reason (never hidden).
 type ChildType struct {
@@ -256,11 +276,20 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 	case "", "table":
 		plan.Mode = "table"
 		if plan.Tables == "" {
+			// an incomplete form is planned, refused only at its creation
+			if !req.Confirm {
+				plan.Notes = append(plan.Notes, "table mode: choose the tables to copy (schema.table or schema.*)")
+				return nil
+			}
 			return fmt.Errorf("an analytic child in table mode needs tables: the tables to copy, schema.table or schema.*")
 		}
 	case "index":
 		plan.Mode, plan.Tables = "index", ""
 		if len(req.Indexes) == 0 {
+			if !req.Confirm {
+				plan.Notes = append(plan.Notes, "index mode: name at least one index")
+				return nil
+			}
 			return fmt.Errorf("an analytic child in index mode needs at least one named index")
 		}
 		seen := map[string]bool{}
@@ -725,7 +754,7 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 // @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason"
 // @Success 200 {object} ChildPlan "The plan (confirm false)"
 // @Success 202 {object} ChildPlan "Creation started (confirm true)"
-// @Failure 400 {string} string "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)"
+// @Failure 400 {object} ChildPlanRefusal "Refused: a plan (confirm false) answers its reason (no logical backup on the parent, orchestrator, name taken...) with the kinds of child; a creation (confirm true) the reason as text"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "No cluster"
 // @Failure 500 {string} string "Created and kept, then stopped: the cluster name, the step and the reason (WARN0239)"
@@ -760,6 +789,10 @@ func (repman *ReplicationManager) createChildClusterRoute(w http.ResponseWriter,
 	}
 	plan, err := repman.PlanChildCluster(parent, req, mode)
 	if err != nil {
+		if !req.Confirm {
+			writePlanRefusal(w, parent, plan, err)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -795,7 +828,7 @@ func (repman *ReplicationManager) createChildClusterRoute(w http.ResponseWriter,
 // @Param request body ChildRequest false "name, dbImage, dbCount, topology (child only), destination, mode (table or index), tables (table mode), indexes (index mode: name, sql, slaveSchema, slaveTable, targetEngine, destination), s3Provider, dbu, confirm; the plan lists childTypes, each enabled or with its reason"
 // @Success 200 {object} ChildPlan "The plan (confirm false)"
 // @Success 202 {object} ChildPlan "Creation started (confirm true)"
-// @Failure 400 {string} string "Refused: the reason (no logical backup on the parent, orchestrator, name taken...)"
+// @Failure 400 {object} ChildPlanRefusal "Refused: a plan (confirm false) answers its reason (no logical backup on the parent, orchestrator, name taken...) with the kinds of child; a creation (confirm true) the reason as text"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "No cluster"
 // @Failure 500 {string} string "Created and kept, then stopped: the cluster name, the step and the reason (WARN0239)"
