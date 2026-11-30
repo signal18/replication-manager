@@ -146,16 +146,12 @@ func (cluster *Cluster) ResetReplicationStream(index string) (string, error) {
 // checkReplStreamResets keeps the CINF0041 of every pending reset of the feed and, in the
 // background, reads each stream's reset marker: the request it names is done, the reader starts
 // again (its request file removed).
-func (cluster *Cluster) checkReplStreamResets() {
-	for _, path := range cluster.replStreamTOMLs("feed") {
+func (cluster *Cluster) checkReplStreamResets(names []string) {
+	for _, index := range names {
+		path := cluster.replStreamTOML("feed", index)
 		id := replStreamResetPending(path)
 		if id == "" {
 			continue
-		}
-		index := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(path), ".toml"), "feed")
-		index = strings.TrimPrefix(index, "-")
-		if index == "" {
-			index = config.ReplicationStreamAll
 		}
 		cluster.SetState("CINF0041", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0041"], index, cluster.Name, id, cluster.Conf.ReplicationPluginFeedS3SourceUri+"/"+cluster.Conf.ReplicationPluginFeedS3SourceCluster), ErrFrom: "REPL"})
 		if _, running := cluster.replStreamResetReading.LoadOrStore(path, true); running {

@@ -121,12 +121,21 @@ func (cluster *Cluster) syncReplicationFeed() {
 		feedOff = cluster.replStreamAccountState("feed", !feedOff) || feedOff
 		names, _ := cluster.replFeedIndexes()
 		wanted := map[string]bool{}
-		cluster.checkReplStreamResets()
+		cluster.checkReplStreamResets(names)
 		for _, index := range names {
 			p := cluster.replStreamTOML("feed", index)
 			wanted[p] = true
-			// a stream being reset from zero stays stopped until its publisher acknowledges
-			off := feedOff || replStreamResetPending(p) != ""
+			// a stream being reset from zero stays stopped until its publisher acknowledges; its
+			// TOML is written disabled, so its subscriber object (which carries the request) is
+			pending := replStreamResetPending(p) != ""
+			if pending && !feedOff {
+				if w, k, okc := cluster.replFeedS3Config(index); okc {
+					w.Enabled = false
+					cluster.syncReplStreamTOML(p, w, k, true, false, "feed", "# replication-manager: the S3 CDC feed of index stream "+index+" (replication-plugin-feed-s3-*, #2473), rewritten from them\n")
+					continue
+				}
+			}
+			off := feedOff || pending
 			want, keys, ok := wire.Config{}, replStreamKeys(nil), false
 			if !off {
 				want, keys, ok = cluster.replFeedS3Config(index)
