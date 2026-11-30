@@ -365,6 +365,42 @@ func (cluster *Cluster) syncReplicationPublish() {
 		want, keys, ok = cluster.replPublishConfig()
 	}
 	cluster.syncReplStreamTOML(path, want, keys, ok, off, "publish", "# replication-manager: the S3 stream published by the replication-plugin-publish-* settings (#2473), rewritten from them\n")
+	if ok && !off {
+		cluster.pushReplStreamCap(path, replStreamCapOf(cluster.GetMaster()))
+	}
+}
+
+// replStreamCapOf is a published stream's cap from the source's binary log purge settings
+// (CDC_S3_STREAM.md, the bounded stream): its size the master's binlog budget
+// (force-binlog-purge-total-size, or the budget it follows when 0), its age the master's own
+// binlog expiry; no new setting.
+func replStreamCapOf(m *ServerMonitor) wire.StreamCap {
+	if m == nil {
+		return wire.StreamCap{}
+	}
+	return wire.StreamCap{MaxBytes: m.BinlogBudget().Bytes, MaxAgeSeconds: int64(binlogRetention(m) / time.Second)}
+}
+
+// pushReplStreamCap sends the cap to the running publisher of path when it changed or the
+// process restarted, on its stdin (wire.InputStreamCap): never restarted for it, and never
+// blocking the tick (a frame already being written waits for the next tick).
+func (cluster *Cluster) pushReplStreamCap(path string, c wire.StreamCap) {
+	cluster.replPluginsMu.Lock()
+	r := cluster.replPlugins[path]
+	cluster.replPluginsMu.Unlock()
+	if r == nil || !r.inMu.TryLock() {
+		return
+	}
+	defer r.inMu.Unlock()
+	if r.stdin == nil || (r.capGen == r.gen && r.capSent == c) {
+		return
+	}
+	b, _ := json.Marshal(c)
+	if err := wire.WriteInput(r.stdin, wire.Input{Type: wire.InputStreamCap}, b); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "S3 CDC publish of %s: stream cap not sent: %s", cluster.Name, err)
+		return
+	}
+	r.capSent, r.capGen = c, r.gen
 }
 
 // syncReplStreamTOML writes the TOML of one end of a stream (the publish, or the S3 feed) and
@@ -490,8 +526,11 @@ type ReplicationStreamStatus struct {
 	GTIDApplied    string `json:"gtidApplied,omitempty"` // feed: the position applied
 	LagSeconds     int64  `json:"lagSeconds"`
 	LagCheckpoints int64  `json:"lagCheckpoints"`
-	LastError      string `json:"lastError,omitempty"`
-	StatusTime     string `json:"statusTime,omitempty"`
+	// StreamPurged: publish, the checkpoints deleted past the stream's cap before the reader
+	// applied them, since the plugin started (the reader then needs a reseed)
+	StreamPurged int64  `json:"streamPurged,omitempty"`
+	LastError    string `json:"lastError,omitempty"`
+	StatusTime   string `json:"statusTime,omitempty"`
 }
 
 // ReplicationStreams are the S3 stream ends of the cluster: its publish and its S3 feed, each
@@ -545,6 +584,7 @@ func (cluster *Cluster) replStreamStatus(side, path string, enabled bool, user s
 			if status.GTID != "" {
 				s.GTIDRead = status.GTID
 			}
+			s.StreamPurged = status.StreamPurged
 		} else {
 			s.LagCheckpoints = status.LagCheckpoints
 			if status.AppliedSeq > s.AppliedSeq {

@@ -57,6 +57,9 @@ type replPluginRunner struct {
 	inMu  sync.Mutex     // one frame at a time on stdin
 	stdin io.WriteCloser // the running process's, nil when none
 	gen   int64          // the process started, counted
+	// capSent, capGen: the stream cap last sent to a publisher, and to which process
+	capSent wire.StreamCap
+	capGen  int64
 
 	stmtMu      sync.Mutex
 	loggedStmts int64 // the statements of a capture source on its source logged, counted (F11)

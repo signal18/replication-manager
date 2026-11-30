@@ -431,6 +431,7 @@ func (c *capture) statusLocked(state, errText string) {
 		c.st.PendingMB = c.w.PendingBytes() >> 20 // a capture-only end: what waits in its transport
 	}
 	c.st.StreamBytes, c.st.InitStartedAt, c.st.InitDoneAt = streamBytes.Load(), c.state.InitStartedAt, c.state.InitDoneAt
+	c.st.StreamPurged = streamPurged.Load()
 	if p := publishedSeq.Load(); p > 0 {
 		c.st.PublishedSeq = p
 	} else if c.ap == nil {
@@ -643,7 +644,11 @@ func MainSource(dest Destination, src Source) {
 		if s3q, err = NewS3Queue(cfg.S3, keys, mbBytes(cfg.MaxPendingMB)); err != nil {
 			fail(nil, err)
 		}
-		go readS3Credentials(os.Stdin, keys) // the short-lived keys renewed by replication-manager
+		capped := s3q
+		if cfg.Role != wire.RoleCapture {
+			capped = nil // only a publisher with a separate reader is capped (CDC_S3_STREAM.md)
+		}
+		go readS3Credentials(os.Stdin, keys, capped) // the short-lived keys renewed by replication-manager, the cap
 		tr, setPaused = s3q, func(f func(int64)) { s3q.paused = f }
 	} else {
 		dq := &diskQueue{dir: wire.CheckpointDir(*configPath), maxPending: mbBytes(cfg.MaxPendingMB)}

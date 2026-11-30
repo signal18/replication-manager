@@ -56,6 +56,7 @@ type CheckpointStream interface {
 // The stream's counters (one plugin process, one stream): plain scalars, bounded by nature.
 var (
 	streamBytes  atomic.Int64 // checkpoint bytes written into the transport, or read from it
+	streamPurged atomic.Int64 // checkpoints deleted past the stream's cap before a reader applied them
 	publishedSeq atomic.Int64 // the last checkpoint published
 )
 

@@ -72,6 +72,18 @@ type S3Queue struct {
 	poll       time.Duration
 	timeout    time.Duration
 	paused     func(pending int64) // as diskQueue's: told while Create waits, 0 when it ends
+	// cap: the stream's cap (InputStreamCap), nil until replication-manager sends it
+	cap atomic.Pointer[wire.StreamCap]
+	now func() time.Time
+}
+
+// SetCap sets the stream's cap: from then on the publisher deletes past it instead of pausing.
+func (q *S3Queue) SetCap(c wire.StreamCap) {
+	if c.MaxBytes <= 0 && c.MaxAgeSeconds <= 0 {
+		q.cap.Store(nil)
+		return
+	}
+	q.cap.Store(&c)
 }
 
 // S3Keys are the stream's keys, renewed while the plugin runs (InputS3Credentials frames on
@@ -122,7 +134,7 @@ func NewS3Queue(st wire.S3Stream, keys *S3Keys, maxPending int64) (*S3Queue, err
 
 func newS3Queue(client s3API, bucket, prefix string, maxPending int64) *S3Queue {
 	return &S3Queue{client: client, bucket: bucket, prefix: strings.Trim(prefix, "/"), maxPending: maxPending,
-		partSize: s3PartSize, poll: time.Second, timeout: s3helper.UploadPartTimeout}
+		partSize: s3PartSize, poll: time.Second, timeout: s3helper.UploadPartTimeout, now: time.Now}
 }
 
 func (q *S3Queue) key(name string) string {
@@ -138,7 +150,14 @@ func (q *S3Queue) ctx() (context.Context, context.CancelFunc) {
 
 // list is every checkpoint of the prefix with its size, in order.
 func (q *S3Queue) list() ([]int64, map[int64]int64, error) {
+	seqs, sizes, _, err := q.listTimes()
+	return seqs, sizes, err
+}
+
+// listTimes is list with each checkpoint's time (when its upload completed).
+func (q *S3Queue) listTimes() ([]int64, map[int64]int64, map[int64]time.Time, error) {
 	sizes := map[int64]int64{}
+	times := map[int64]time.Time{}
 	var token *string
 	pfx := q.key("")
 	for {
@@ -146,7 +165,7 @@ func (q *S3Queue) list() ([]int64, map[int64]int64, error) {
 		out, err := q.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(q.bucket), Prefix: aws.String(pfx), ContinuationToken: token})
 		cancel()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, o := range out.Contents {
 			name := strings.TrimPrefix(aws.ToString(o.Key), pfx)
@@ -155,6 +174,7 @@ func (q *S3Queue) list() ([]int64, map[int64]int64, error) {
 			}
 			if seq, ok := wire.ParseCheckpointName(name); ok {
 				sizes[seq] = aws.ToInt64(o.Size)
+				times[seq] = aws.ToTime(o.LastModified)
 			}
 		}
 		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
@@ -167,7 +187,7 @@ func (q *S3Queue) list() ([]int64, map[int64]int64, error) {
 		seqs = append(seqs, s)
 	}
 	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
-	return seqs, sizes, nil
+	return seqs, sizes, times, nil
 }
 
 func (q *S3Queue) pendingBytes() (int64, error) {
@@ -179,9 +199,54 @@ func (q *S3Queue) pendingBytes() (int64, error) {
 	return n, err
 }
 
-// waitRoom waits while the prefix holds more than the bound. A listing that fails counts as
-// no room (the bound is never passed blind): the capture stays paused and tries again.
+// purgeOverCap deletes the oldest checkpoints, whole, while the stream is past its cap: more
+// bytes than MaxBytes, or a checkpoint older than MaxAgeSeconds. The newest is always kept (a
+// binary log purge never removes the current file). A reader behind a deleted checkpoint meets
+// the continuity check (needs reseed); the deletions are counted (StreamPurged). It returns how
+// many it deleted.
+func (q *S3Queue) purgeOverCap(c wire.StreamCap) (int, error) {
+	seqs, sizes, times, err := q.listTimes()
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, s := range sizes {
+		total += s
+	}
+	now := q.now()
+	deleted := 0
+	for i := 0; i < len(seqs)-1; i++ {
+		seq := seqs[i]
+		overSize := c.MaxBytes > 0 && total > c.MaxBytes
+		overAge := c.MaxAgeSeconds > 0 && !times[seq].IsZero() && now.Sub(times[seq]) > time.Duration(c.MaxAgeSeconds)*time.Second
+		if !overSize && !overAge {
+			break
+		}
+		ctx, cancel := q.ctx()
+		_, err := q.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.CheckpointName(seq)))})
+		cancel()
+		if err != nil && !isNotFound(err) {
+			return deleted, fmt.Errorf("S3 transport: delete checkpoint %d past the stream's cap: %w", seq, err)
+		}
+		total -= sizes[seq]
+		deleted++
+		streamPurged.Add(1)
+	}
+	return deleted, nil
+}
+
+// waitRoom, with a cap (a publisher with a separate reader, CDC_S3_STREAM.md): the oldest
+// checkpoints past the cap are deleted and the capture goes on, as a master never waits for a
+// replica. Without one, it waits while the prefix holds more than the bound. A listing that
+// fails counts as no room (the bound is never passed blind): the capture stays paused and
+// tries again.
 func (q *S3Queue) waitRoom() {
+	if c := q.cap.Load(); c != nil {
+		if _, err := q.purgeOverCap(*c); err == nil {
+			return
+		}
+		// the cap could not be applied: the bound below still holds, never passed blind
+	}
 	for waited := false; ; waited = true {
 		p, err := q.pendingBytes()
 		if err == nil && p <= q.maxPending {
@@ -465,4 +530,3 @@ func (q *S3Queue) StreamManifest() (wire.S3StreamManifest, bool, error) {
 	}
 	return m, true, nil
 }
-

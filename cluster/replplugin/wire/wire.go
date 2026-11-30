@@ -161,6 +161,10 @@ type S3Subscriber struct {
 	AppliedSeq   int64           `json:"appliedSeq"`
 	Replication  json.RawMessage `json:"replication,omitempty"`
 	Time         string          `json:"time"` // RFC 3339, when written
+	// Stopped: the reader was stopped on purpose by its own replication-manager (its feed
+	// switched off), the stream's STOP SLAVE: its threads read No, without an error. Its object
+	// is still written at the checkpoint interval
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 const (
@@ -179,6 +183,19 @@ const (
 // InputS3Credentials is the frame on the plugin's stdin that renews the stream's short-lived
 // S3 keys (a storage reached with the Cloud18 SSO): its payload an S3Credentials JSON.
 const InputS3Credentials = "s3-credentials"
+
+// InputStreamCap is the frame on a publisher's stdin that sets its stream's cap
+// (CDC_S3_STREAM.md, the bounded stream): its payload a StreamCap JSON. replication-manager
+// sends it when the publisher starts and whenever the cap changes, the plugin never restarted.
+const InputStreamCap = "stream-cap"
+
+// StreamCap is the cap of a published stream, from the source's binary log purge settings:
+// past MaxBytes of checkpoints, or for a checkpoint older than MaxAgeSeconds, the publisher
+// deletes its oldest checkpoints, whole, the newest always kept. 0: no bound on that axis.
+type StreamCap struct {
+	MaxBytes      int64 `json:"maxBytes"`
+	MaxAgeSeconds int64 `json:"maxAgeSeconds"`
+}
 
 // S3Credentials is the payload of an InputS3Credentials frame.
 type S3Credentials struct {
@@ -361,6 +378,9 @@ type Status struct {
 	// start and end (RFC 3339, from the State: kept across restarts)
 	StreamBytes    int64  `json:"streamBytes,omitempty"`
 	PublishedSeq   int64  `json:"publishedSeq,omitempty"`
+	// StreamPurged: the checkpoints the publisher deleted past its cap (StreamCap) since it
+	// started, before a reader applied them
+	StreamPurged int64 `json:"streamPurged,omitempty"`
 	LagCheckpoints int64  `json:"lagCheckpoints,omitempty"`
 	InitStartedAt  string `json:"initStartedAt,omitempty"`
 	InitDoneAt     string `json:"initDoneAt,omitempty"`

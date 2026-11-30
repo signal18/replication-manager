@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,16 +33,18 @@ type fakeS3 struct {
 	listErr  error
 	aborted  int
 	pageSize int
+	times    map[string]time.Time // when an object became visible (LastModified)
 }
 
 func newFakeS3() *fakeS3 {
-	return &fakeS3{objects: map[string][]byte{}, uploads: map[string]map[int32][]byte{}, keyOf: map[string]string{}, pageSize: 1000}
+	return &fakeS3{objects: map[string][]byte{}, uploads: map[string]map[int32][]byte{}, keyOf: map[string]string{}, pageSize: 1000, times: map[string]time.Time{}}
 }
 
 func (f *fakeS3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
 	b, _ := io.ReadAll(in.Body)
 	f.mu.Lock()
 	f.objects[*in.Key] = b
+	f.times[*in.Key] = time.Now()
 	f.mu.Unlock()
 	return &s3.PutObjectOutput{}, nil
 }
@@ -89,7 +92,7 @@ func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ .
 		end = len(keys)
 	}
 	for _, k := range keys[start:end] {
-		out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(int64(len(f.objects[k])))})
+		out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(int64(len(f.objects[k]))), LastModified: aws.Time(f.times[k])})
 	}
 	return out, nil
 }
@@ -120,6 +123,7 @@ func (f *fakeS3) CompleteMultipartUpload(_ context.Context, in *s3.CompleteMulti
 		all = append(all, f.uploads[*in.UploadId][*p.PartNumber]...)
 	}
 	f.objects[f.keyOf[*in.UploadId]] = all
+	f.times[f.keyOf[*in.UploadId]] = time.Now()
 	delete(f.uploads, *in.UploadId)
 	return &s3.CompleteMultipartUploadOutput{}, nil
 }
@@ -361,7 +365,7 @@ func TestReadS3Credentials(t *testing.T) {
 	wire.WriteInput(&buf, wire.Input{Type: wire.InputS3Credentials}, b)
 	keys := &S3Keys{}
 	keys.Set(wire.S3Credentials{AccessKey: "a1", SecretKey: "s1"})
-	readS3Credentials(&buf, keys)
+	readS3Credentials(&buf, keys, nil)
 	c, err := keys.Retrieve(context.Background())
 	if err != nil || c.AccessKeyID != "a2" || c.SessionToken != "t2" {
 		t.Fatalf("keys not renewed: %v", err)
@@ -369,3 +373,68 @@ func TestReadS3Credentials(t *testing.T) {
 }
 
 var jsonMarshal = json.Marshal
+
+// The bounded stream (CDC_S3_STREAM.md): with a cap, the publisher deletes its oldest
+// checkpoints, whole, past the size or the age, keeps the newest, and does not pause; the reader
+// behind a deleted checkpoint then meets the continuity check.
+func TestS3StreamCap(t *testing.T) {
+	put := func(q *S3Queue, seq int64, n int) {
+		t.Helper()
+		w, err := q.Create(seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(bytes.Repeat([]byte("x"), n))
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFakeS3()
+	q := newS3Queue(f, "b", "publishers/p/u/c/all", 1<<30)
+	for seq := int64(1); seq <= 5; seq++ {
+		put(q, seq, 100)
+	}
+	// size: 500 bytes, cap 250: 1, 2 and 3 go; a max_pending under the stream does not pause it
+	q.maxPending = 100
+	q.SetCap(wire.StreamCap{MaxBytes: 250})
+	before := streamPurged.Load()
+	created := make(chan struct{})
+	go func() { put(q, 6, 100); close(created) }()
+	select {
+	case <-created:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a capped publisher paused instead of deleting past its cap")
+	}
+	if got := q.Pending(0); !slices.Equal(got, []int64{4, 5, 6}) {
+		t.Fatalf("after the size cap: %v, want 4 5 6", got)
+	}
+	if n := streamPurged.Load() - before; n != 3 {
+		t.Errorf("deletions counted: %d, want 3", n)
+	}
+	// a reader that had applied 1 meets the gap: 2 missing, needs reseed, never a jump
+	if run, missing := continuous(1, q.Pending(1)); run != nil || missing != 2 {
+		t.Errorf("the reader behind the cap: run %v missing %d, want none and 2", run, missing)
+	}
+	// age: 4 and 5 older than the cap's age go, 6 stays
+	f.mu.Lock()
+	for _, seq := range []int64{4, 5} {
+		f.times[q.key(wire.CheckpointName(seq))] = time.Now().Add(-2 * time.Hour)
+	}
+	f.mu.Unlock()
+	if n, err := q.purgeOverCap(wire.StreamCap{MaxAgeSeconds: 3600}); err != nil || n != 2 {
+		t.Fatalf("age cap: %d deleted, %v; want 2", n, err)
+	}
+	// the newest is always kept, even past the size
+	put(q, 7, 100)
+	if n, err := q.purgeOverCap(wire.StreamCap{MaxBytes: 1}); err != nil || n != 1 {
+		t.Fatalf("size cap under one checkpoint: %d deleted, %v; want 1", n, err)
+	}
+	if got := q.Pending(0); !slices.Equal(got, []int64{7}) {
+		t.Fatalf("the newest must stay: %v", got)
+	}
+	// no cap: the bound pauses again (the local behaviour)
+	q.SetCap(wire.StreamCap{})
+	if q.cap.Load() != nil {
+		t.Error("a zero cap is no cap")
+	}
+}

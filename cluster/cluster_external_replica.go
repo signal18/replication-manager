@@ -89,8 +89,8 @@ func replicaRowState(ss dbhelper.SlaveStatus, maxDelay int64, rplChecks bool) st
 
 // externalReplicaState is an external replica's state, the words of this cluster's replicas:
 // replicaRowState, and a last error is SlaveErr too (a CDC apply retrying keeps its threads
-// "running"); a subscriber object gone stale is Suspect, repman's state of a replica it can no
-// longer reach (its last seen says since when).
+// "running"). A remote reader's row is mapped first (subscriberRow): silent, its IO thread is
+// Connecting, as a replica past slave_net_timeout.
 func (cluster *Cluster) externalReplicaState(ss dbhelper.SlaveStatus) string {
 	st := replicaRowState(ss, cluster.Conf.FailMaxDelay, cluster.Conf.RplChecks)
 	if st == stateSlave && (ss.LastIOError.String != "" || ss.LastSQLError.String != "") {
@@ -144,7 +144,8 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			for _, sub := range subs {
 				e := cluster.subscriberReplica(sub, s.PublishedSeq, now)
 				out = append(out, e)
-				servers = append(servers, externalServerOf(e, sub.Replication, sub.DBVersion, ""))
+				row, _ := json.Marshal(cluster.subscriberRow(sub, now)) // the threads the state was read from
+				servers = append(servers, externalServerOf(e, row, sub.DBVersion, ""))
 			}
 			continue
 		}
@@ -292,9 +293,46 @@ func (cluster *Cluster) externalReplicaGone(e ExternalReplica) {
 // replStreamMaxSubscribers bounds the subscribers listed and read per refresh (T18).
 const replStreamMaxSubscribers = 64
 
-// replStreamSubscriberStaleIntervals: a subscriber object older than this many checkpoint
-// intervals is shown Suspect (repman's state of a replica it can no longer reach).
-const replStreamSubscriberStaleIntervals = 6
+// subscriberSilent says whether a reader's subscriber object, last written at seen (RFC 3339),
+// is older than replication-plugin-subscriber-timeout (0: never): the stream's slave_net_timeout.
+// The reader writes it at every checkpoint interval, applying, idle or stopped
+// (publishReplSubscriber).
+func (cluster *Cluster) subscriberSilent(seen string, now time.Time) bool {
+	timeout := cluster.Conf.ReplicationPluginSubscriberTimeout
+	if timeout <= 0 {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, seen)
+	return err != nil || now.Sub(t) > time.Duration(timeout)*time.Second
+}
+
+// subscriberRow is a reader's replication row as the source sees it (CDC_S3_STREAM.md, the
+// reader as a replica): the row its replication-manager wrote, with its IO thread (its link to
+// the stream) and its SQL thread (its apply) mapped onto a replica's:
+//   - stopped on purpose (Stopped): IO No and SQL No, no error, a STOP SLAVE;
+//   - silent past replication-plugin-subscriber-timeout without a stop: IO Connecting, a
+//     replica that lost its master past slave_net_timeout;
+//   - else the row as written: a missing checkpoint is SQL No with its Last_SQL_Error.
+//
+// The state then comes from the monitor's own rule on these fields (externalReplicaState).
+func (cluster *Cluster) subscriberRow(sub wire.S3Subscriber, now time.Time) replicationJSON {
+	var r replicationJSON
+	if len(sub.Replication) > 0 {
+		json.Unmarshal(sub.Replication, &r)
+	}
+	if r.SlaveStatus.ConnectionName.String == "" {
+		r.SlaveStatus.ConnectionName = sql.NullString{String: cdcLinkPrefix + "feed", Valid: true}
+	}
+	switch {
+	case sub.Stopped:
+		r.SlaveStatus.SlaveIORunning = sql.NullString{String: "No", Valid: true}
+		r.SlaveStatus.SlaveSQLRunning = sql.NullString{String: "No", Valid: true}
+		r.SlaveStatus.LastIOError, r.SlaveStatus.LastSQLError = sql.NullString{}, sql.NullString{}
+	case cluster.subscriberSilent(sub.Time, now):
+		r.SlaveStatus.SlaveIORunning = sql.NullString{String: "Connecting", Valid: true}
+	}
+	return r
+}
 
 // RemoteCluster is a cluster of another replication-manager: its name, its instance's URI.
 type RemoteCluster struct {
@@ -415,31 +453,27 @@ func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
 
 // subscriberReplica is a remote child as an external replica of the master, with the fields of
 // a local child read from its subscriber object (its replication row for the link), its
-// cluster "<cluster> on <uri>", a link to its replication-manager, when it was last seen; stale
-// when the object is older than replStreamSubscriberStaleIntervals checkpoint intervals.
+// cluster "<cluster> on <uri>", a link to its replication-manager, when it was last seen; its
+// threads and state those of its row as the source sees it (subscriberRow).
 func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq int64, now time.Time) ExternalReplica {
-	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Remote: true, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL, State: stateSlave}
-	var r replicationJSON
-	if len(sub.Replication) > 0 && json.Unmarshal(sub.Replication, &r) == nil {
-		row := r.SlaveStatus
-		if row.ConnectionName.String != "" {
-			e.Name = row.ConnectionName.String
-		}
-		e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = r.Plugin, r.PluginType, r.PluginLabel, r.PluginIcon
-		if r.Transport != "" {
-			e.Transport = r.Transport
-		}
-		e.CopyRunning, e.ApplyRunning, e.GTID = row.SlaveIORunning.String == "Yes", row.SlaveSQLRunning.String == "Yes", row.GtidSlavePos.String
-		if row.SecondsBehindMaster.Valid {
-			e.LagSeconds = row.SecondsBehindMaster.Int64
-		}
-		if row.LastIOError.String != "" {
-			e.LastError = row.LastIOError.String
-		} else if row.LastSQLError.String != "" {
-			e.LastError = row.LastSQLError.String
-		}
-		e.State = cluster.externalReplicaState(row)
+	e := ExternalReplica{Name: cdcLinkPrefix + "feed", Server: sub.Server, Flavor: sub.Flavor, Cluster: sub.Cluster, URI: sub.URI, Remote: true, Transport: wire.TransportS3, LastSeen: sub.Time, Account: sub.Account, Link: sub.APIPublicURL}
+	r := cluster.subscriberRow(sub, now)
+	row := r.SlaveStatus
+	e.Name = row.ConnectionName.String
+	e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = r.Plugin, r.PluginType, r.PluginLabel, r.PluginIcon
+	if r.Transport != "" {
+		e.Transport = r.Transport
 	}
+	e.CopyRunning, e.ApplyRunning, e.GTID = row.SlaveIORunning.String == "Yes", row.SlaveSQLRunning.String == "Yes", row.GtidSlavePos.String
+	if row.SecondsBehindMaster.Valid {
+		e.LagSeconds = row.SecondsBehindMaster.Int64
+	}
+	if row.LastIOError.String != "" {
+		e.LastError = row.LastIOError.String
+	} else if row.LastSQLError.String != "" {
+		e.LastError = row.LastSQLError.String
+	}
+	e.State = cluster.externalReplicaState(row)
 	if e.PluginLabel == "" {
 		m := cluster.cdcManifestOf(replStreamPlugin)
 		e.Plugin, e.PluginType, e.PluginLabel, e.PluginIcon = m.Name, m.Type, m.Label, m.Icon
@@ -447,18 +481,15 @@ func (cluster *Cluster) subscriberReplica(sub wire.S3Subscriber, publishedSeq in
 	if publishedSeq > sub.AppliedSeq {
 		e.LagCheckpoints = publishedSeq - sub.AppliedSeq
 	}
-	interval := time.Duration(cluster.replPluginCheckpointMs()) * time.Millisecond
-	if t, err := time.Parse(time.RFC3339, sub.Time); err != nil || now.Sub(t) > replStreamSubscriberStaleIntervals*interval {
-		e.State, e.CopyRunning, e.ApplyRunning = stateSuspect, false, false
-	}
 	return e
 }
 
 // publishReplSubscriber writes this cluster's subscriber object for its S3 feed: its URI, its
 // public address, its replication row for the link, at the checkpoint interval, in the
 // background (never on the monitor's goroutine). The source lists them (GetRemoteChildClusters).
+// A feed switched off still writes it, Stopped: the source reads a STOP SLAVE, not a silence.
 func (cluster *Cluster) publishReplSubscriber() {
-	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) == "" || !cluster.Conf.ReplicationPluginFeedEnabled {
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) == "" {
 		return
 	}
 	uri := cluster.Conf.Cloud18InstanceURI()
@@ -481,7 +512,8 @@ func (cluster *Cluster) publishReplSubscriber() {
 		flavor = m.DBVersion.Flavor
 	}
 	ver, _ := json.Marshal(m.DBVersion)
-	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row}
+	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row,
+		Stopped: !cluster.Conf.ReplicationPluginFeedEnabled}
 	for _, s := range cluster.ReplicationStreams() {
 		if s.Side == "feed" {
 			sub.AppliedSeq = s.AppliedSeq

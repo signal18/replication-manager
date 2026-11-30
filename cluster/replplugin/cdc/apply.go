@@ -234,7 +234,11 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(err)
 			continue
 		}
-		for _, seq := range a.tr.Pending(done.Seq) {
+		run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
+		if missing > 0 {
+			failed = &MissingCheckpointError{Seq: missing}
+		}
+		for _, seq := range run {
 			if ctx.Err() != nil {
 				return
 			}
@@ -271,6 +275,44 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 		a.setErr(failed)
 	}
+}
+
+// MissingCheckpointError: the reader's next checkpoint is gone while later ones are there (the
+// publisher's cap deleted it, or another reader applied it): the reader stops, it never jumps
+// over a checkpoint (CDC_S3_STREAM.md, the continuity check). Its text is the link's last error.
+type MissingCheckpointError struct{ Seq int64 }
+
+func (e *MissingCheckpointError) Error() string {
+	return fmt.Sprintf("checkpoint %d missing, needs reseed", e.Seq)
+}
+
+// continuous is the continuity check of a reader whose last applied checkpoint is done, on
+// the checkpoints waiting (ascending): run, the ones it applies now, done+1, done+2, ... up to
+// the first gap; missing, done+1 when it is absent and a later one is there (stop, never jump),
+// 0 otherwise (nothing waiting: the reader waits). A reader that never applied one (done 0)
+// starts at the first one waiting (the stream's first element).
+func continuous(done int64, pending []int64) (run []int64, missing int64) {
+	if len(pending) == 0 {
+		return nil, 0
+	}
+	next := done + 1
+	if done == 0 {
+		next = pending[0]
+	}
+	for _, seq := range pending {
+		if seq < next {
+			continue
+		}
+		if seq != next {
+			break
+		}
+		run = append(run, seq)
+		next++
+	}
+	if len(run) == 0 {
+		return nil, done + 1
+	}
+	return run, 0
 }
 
 // applyOne applies one checkpoint and returns its GTID: to the destination, or to the

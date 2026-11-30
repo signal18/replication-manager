@@ -5421,6 +5421,12 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-subscriber-timeout":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 {
+			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 (never) or more", name, value)
+		}
+		mycluster.Conf.ReplicationPluginSubscriberTimeout = val
 	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {

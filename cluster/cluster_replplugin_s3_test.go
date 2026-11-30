@@ -8,11 +8,13 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/config"
 )
 
 func TestReplStreamIndexes(t *testing.T) {
@@ -70,7 +72,10 @@ func TestRenewReplStreamKeys(t *testing.T) {
 	var buf bytes.Buffer
 	done := make(chan struct{})
 	n := 0
-	keys := func() (wire.S3Credentials, error) { n++; return wire.S3Credentials{AccessKey: "a", SecretKey: "s", SessionToken: "t"}, nil }
+	keys := func() (wire.S3Credentials, error) {
+		n++
+		return wire.S3Credentials{AccessKey: "a", SecretKey: "s", SessionToken: "t"}, nil
+	}
 	go renewReplStreamKeys(&lockedWriter{&mu, &buf}, func() func() { return func() {} }, keys, done, func(err error) { t.Error(err) })
 	time.Sleep(60 * time.Millisecond)
 	close(done)
@@ -88,14 +93,18 @@ type lockedWriter struct {
 	b  *bytes.Buffer
 }
 
-func (w *lockedWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.b.Write(p) }
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
 
 // The apply end of a stream shows the stream's origin as its source, as a channel shows its master.
 func TestStreamOriginAsSource(t *testing.T) {
 	for p, want := range map[string]string{
 		"2/publishers/repl-mariadb-mariadb-cdc/a.b.c/dev3-tpcc": "a.b.c/dev3-tpcc",
 		"publishers/repl-mariadb-mariadb-cdc/a.b.c/c1":          "a.b.c/c1",
-		"other/prefix":                                          "",
+		"other/prefix": "",
 	} {
 		if got := streamOrigin(p); got != want {
 			t.Errorf("%s: %q", p, got)
@@ -108,5 +117,39 @@ func TestStreamOriginAsSource(t *testing.T) {
 	local := wire.Config{Source: wire.Endpoint{Host: "db1", Port: 3306}}
 	if cdcSourceOf(local) != "db1" || cdcSourcePortOf(local) != "3306" {
 		t.Fatal("a local feed's source changed")
+	}
+}
+
+type nopWriteCloser struct{ *bytes.Buffer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// The stream's cap reaches the running publisher on its stdin, once per value and per process:
+// never a restart, never the same frame every tick (CDC_S3_STREAM.md, the bounded stream).
+func TestPushReplStreamCap(t *testing.T) {
+	cluster := &Cluster{Name: "src", Conf: &config.Config{}, replPlugins: map[string]*replPluginRunner{}}
+	var buf bytes.Buffer
+	r := &replPluginRunner{stdin: nopWriteCloser{&buf}, gen: 1}
+	cluster.replPlugins["publish.toml"] = r
+	frames := func() int { return strings.Count(buf.String(), `"type":"`+wire.InputStreamCap+`"`) }
+	c := wire.StreamCap{MaxBytes: 30 << 30, MaxAgeSeconds: 7 * 86400}
+	cluster.pushReplStreamCap("publish.toml", c)
+	cluster.pushReplStreamCap("publish.toml", c)
+	if frames() != 1 {
+		t.Fatalf("the same cap sent %d times, want once", frames())
+	}
+	r.gen = 2 // the publisher restarted: it needs the cap again
+	cluster.pushReplStreamCap("publish.toml", c)
+	c.MaxBytes = 20 << 30
+	cluster.pushReplStreamCap("publish.toml", c)
+	if frames() != 3 {
+		t.Fatalf("a restart and a new value: %d frames, want 3", frames())
+	}
+	if !strings.Contains(buf.String(), `"maxBytes":21474836480`) {
+		t.Errorf("the new cap is not in the frame: %s", buf.String())
+	}
+	cluster.pushReplStreamCap("absent.toml", c) // no publisher running: nothing, no panic
+	if replStreamCapOf(nil) != (wire.StreamCap{}) {
+		t.Error("no master: no cap")
 	}
 }

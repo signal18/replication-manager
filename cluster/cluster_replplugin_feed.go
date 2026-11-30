@@ -119,6 +119,12 @@ func (cluster *Cluster) syncReplicationFeed() {
 		want, keys, ok := wire.Config{}, replStreamKeys(nil), false
 		if !off {
 			want, keys, ok = cluster.replFeedS3Config()
+		} else if _, have := cluster.replStreamKeys.Load(path); !have {
+			// stopped on purpose: its subscriber object still says so (publishReplSubscriber),
+			// with the stream's keys resolved once
+			if _, k, err := cluster.replStream(false); err == nil {
+				keys = k
+			}
 		}
 		cluster.syncReplStreamTOML(path, want, keys, ok, off, "feed", "# replication-manager: the S3 CDC feed of the replication-plugin-feed-s3-* settings (#2473), rewritten from them\n")
 		return

@@ -97,7 +97,7 @@ func TestRemoteParentAndChildren(t *testing.T) {
 		t.Fatal("a remote parent without an S3 feed")
 	}
 
-	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginPublishS3Provider: "cloud18", ReplicationPluginCheckpointInterval: 10}}
+	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginPublishS3Provider: "cloud18", ReplicationPluginCheckpointInterval: 10, ReplicationPluginSubscriberTimeout: 300}}
 	now := time.Now()
 	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
 	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
@@ -110,11 +110,44 @@ func TestRemoteParentAndChildren(t *testing.T) {
 	if e := src.subscriberReplica(caught, 544, now); e.LagCheckpoints != 0 {
 		t.Errorf("caught up %+v", e)
 	}
-	old := fresh
-	old.Time = now.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	if e := src.subscriberReplica(old, 544, now); e.State != stateSuspect || e.CopyRunning || e.ApplyRunning {
-		t.Errorf("stale subscriber %+v", e)
+	// the reader as a replica (CDC_S3_STREAM.md): its link to the stream is its IO thread, its
+	// apply its SQL thread, the state the monitor's own rule on them
+	idle := fresh
+	idle.Time = now.Add(-4 * time.Minute).UTC().Format(time.RFC3339)
+	if e := src.subscriberReplica(idle, 544, now); e.State != stateSlave || !e.CopyRunning {
+		t.Errorf("a reader seen 4 minutes ago, timeout 300 s: %s, want Slave reading", e.State)
 	}
+	// silent past the timeout, no stop: IO Connecting, the state a replica in Connecting has
+	old := fresh
+	old.Time = now.Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+	if r := src.subscriberRow(old, now).SlaveStatus; r.SlaveIORunning.String != "Connecting" || r.SlaveSQLRunning.String != "Yes" {
+		t.Errorf("a silent reader's threads: IO %s SQL %s, want Connecting and Yes", r.SlaveIORunning.String, r.SlaveSQLRunning.String)
+	}
+	if e := src.subscriberReplica(old, 544, now); e.State != replicaRowState(src.subscriberRow(old, now).SlaveStatus, 0, false) || e.CopyRunning || e.LastError != "" {
+		t.Errorf("a silent reader takes the monitor's state of a replica in Connecting: %+v", e)
+	}
+	// stopped on purpose by its own replication-manager: IO No, SQL No, no error (a STOP SLAVE)
+	stopped := old
+	stopped.Stopped = true
+	if e := src.subscriberReplica(stopped, 544, now); e.State != stateSlaveErr || e.CopyRunning || e.ApplyRunning || e.LastError != "" {
+		t.Errorf("a reader stopped on purpose: %+v, want the state of a stopped slave, no error", e)
+	}
+	// a missing checkpoint: SQL No with its Last_SQL_Error, SlaveErr, and the red signal
+	gap := fresh
+	gap.Replication = []byte(`{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"No","Valid":true},"lastSqlError":{"String":"checkpoint 541 missing, needs reseed","Valid":true}}`)
+	e = src.subscriberReplica(gap, 544, now)
+	if e.State != stateSlaveErr || e.LastError != "checkpoint 541 missing, needs reseed" {
+		t.Errorf("a reader behind a deleted checkpoint: %+v", e)
+	}
+	if srv := externalServerOf(e, nil, nil, "ON"); srv.State != stateSlaveErr || !srv.CrossClusterLink {
+		t.Errorf("its server row: state %s crossClusterLink %v, want SlaveErr and the link (the red signal)", srv.State, srv.CrossClusterLink)
+	}
+	// 0 switches the timeout off: never Connecting for silence
+	src.Conf.ReplicationPluginSubscriberTimeout = 0
+	if r := src.subscriberRow(old, now).SlaveStatus; r.SlaveIORunning.String != "Yes" {
+		t.Errorf("replication-plugin-subscriber-timeout 0 is off: IO %s", r.SlaveIORunning.String)
+	}
+	src.Conf.ReplicationPluginSubscriberTimeout = 300
 	// the last listing is what the tick reads (a recent one: no listing started)
 	src.replSubscribers.Store(&replSubscribers{at: now, subs: []wire.S3Subscriber{fresh}})
 	if subs := src.GetRemoteChildClusters(); len(subs) != 1 || subs[0].Cluster != "dev4-tpcc" {

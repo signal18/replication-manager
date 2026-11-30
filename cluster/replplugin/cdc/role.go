@@ -55,13 +55,21 @@ func checkRoleTransport(cfg wire.Config, ownSource bool) error {
 	return nil
 }
 
-// readS3Credentials renews keys from the InputS3Credentials frames of r until it ends.
-func readS3Credentials(r io.Reader, keys *S3Keys) {
+// readS3Credentials renews keys from the InputS3Credentials frames of r until it ends, and
+// sets the publisher's cap from its InputStreamCap frames (q nil: an apply end, no cap).
+func readS3Credentials(r io.Reader, keys *S3Keys, q *S3Queue) {
 	br := bufio.NewReader(r)
 	for {
 		in, payload, err := wire.ReadInput(br)
 		if err != nil {
 			return
+		}
+		if in.Type == wire.InputStreamCap {
+			var c wire.StreamCap
+			if q != nil && json.Unmarshal(payload, &c) == nil {
+				q.SetCap(c)
+			}
+			continue
 		}
 		if in.Type != wire.InputS3Credentials {
 			continue
