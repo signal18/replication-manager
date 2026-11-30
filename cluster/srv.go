@@ -1700,6 +1700,11 @@ func (server *ServerMonitor) Refresh() error {
 		} else {
 			server.IsSlave = false
 		}
+		// no channel of replication-source-name: a child cluster's master replicates from its
+		// parent through the parent's name, not its own. Its GTID mode is its channels' (a GTID
+		// channel to the parent is GTID), never left at its zero value: the GUI and the
+		// positions read it (dev4-dwh 30/11: binlog file:pos shown for a GTID link)
+		server.HaveMariaDBGTID = server.DBVersion.IsMariaDB() && nativeLinksUseGTID(native)
 	} else {
 
 		server.IsSlave = true
@@ -2825,3 +2830,14 @@ func (server *ServerMonitor) refreshReplicationParallelism() {
 // replacedPoolGrace: a global pool replaced by Ping is closed after this delay, enough for
 // the queries already running on it to finish.
 const replacedPoolGrace = 30 * time.Second
+
+// nativeLinksUseGTID: one of the native channels replicates by MariaDB GTID (Slave_Pos or
+// Current_Pos).
+func nativeLinksUseGTID(native ReplicationList) bool {
+	for _, r := range native {
+		if m := r.Row().UsingGtid.String; m == "Slave_Pos" || m == "Current_Pos" {
+			return true
+		}
+	}
+	return false
+}
