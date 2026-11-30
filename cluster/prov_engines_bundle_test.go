@@ -276,7 +276,8 @@ func TestEnginesBundleSpec(t *testing.T) {
 
 // The Spider shard proxy: Spider from MariaDB's own package on an official image, no tag needed;
 // the same init container, mount, plugin directory and library path as a database; nothing on
-// another image (the historical signal18/mariadb104-spider ships it) or without a volume.
+// another image (the former default signal18/mariadb104-spider ships it, a cluster that sets it
+// keeps it) or without a volume.
 func TestEnginesBundleShardProxy(t *testing.T) {
 	c := newEnginesBundleCluster("mariadb:13.0.2")
 	c.Conf.ProvProxType, c.Conf.ProvProxDiskType = "docker", "volume"

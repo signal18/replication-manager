@@ -88,8 +88,10 @@ bundle being a directory of that volume), with the same switch. The proxy servic
 (`OpenSVCGetProxyTemplateSectionMap`, `prov_opensvc_prx.go`) gets the same init container
 (`container#04`, image `{env.shardproxy_img}`), and `container#prx` the same read-only mount,
 `--plugin-dir` and `LD_LIBRARY_PATH` as a database (`openSVCAddEnginesBundleToDBContainer`, shared).
-The historical default image `signal18/mariadb104-spider` (MariaDB 10.4, 2020) ships Spider itself and
-is not an official image: nothing is rendered for it. The shard proxy has no Kubernetes path; the
+The default image is the official `mariadb:13.0.2` (the maintainer's choice, 2026-11-30): its Spider
+comes from the bundle. The former default, `signal18/mariadb104-spider` (MariaDB 10.4, pushed
+2020-02-18, never updated), ships Spider itself and is not an official image: a cluster that sets it
+explicitly keeps it, and nothing is rendered for it. The shard proxy has no Kubernetes path; the
 legacy OpenSVC collector template (`GetPodDockerShardproxyTemplate`, v2 collector path) is not wired.
 
 How Spider is loaded: `ShardProxyCreateSystemTable` installs the procedure `spider_plugin_installer`,
@@ -97,9 +99,9 @@ which runs `INSTALL PLUGIN spider SONAME 'ha_spider.so'` when the plugin is not 
 db tag's `mariadb_command` runs `INSTALL SONAME 'ha_spider'`. Both resolve the library in
 `plugin_dir`, the bundle's on an official image, so they work unchanged.
 
-The default image stays `signal18/mariadb104-spider` until the maintainer chooses an official one
-(proposed: the current long-term release line, `mariadb:11.8`, whose repository has
-`mariadb-plugin-spider` with no extra dependency).
+Only the default changed (`prov-proxy-docker-shardproxy-img`, `server/server.go`): a cluster's own
+setting is kept. The OpenSVC modulesets do not carry the image (it is the service's
+`shardproxy_img` environment value, from the setting), so the collector has nothing to change.
 
 ## The configurator tags, for the collector (T21)
 
