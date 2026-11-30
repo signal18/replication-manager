@@ -437,6 +437,8 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 // started again it resumes). The only writer of the TOML's enabled.
 func (cluster *Cluster) syncReplicationPublish() {
 	off := strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) == "" || !cluster.Conf.ReplicationPluginPublishEnabled
+	// a link running as the registered account whose kept credential is revoked stays stopped (WARN0370)
+	off = cluster.replStreamAccountState("publish", !off) || off
 	if !off {
 		// the bucket's root of the cluster's streams, its keys: the subscribers are listed there
 		if st, keys, err := cluster.replStream(true, config.ReplicationStreamAll); err == nil {

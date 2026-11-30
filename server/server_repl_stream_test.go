@@ -5,6 +5,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster"
@@ -49,5 +50,31 @@ func TestRecordReplStreamAccountRefusals(t *testing.T) {
 	}
 	if cl.Conf.ReplicationPluginPublishCloud18User != "" {
 		t.Fatal("an account recorded for an unknown provider")
+	}
+}
+
+// Who starts a link on the Cloud18 storage: a Cloud18 user as itself; an instance admin as the
+// account this replication-manager is registered with, with the credential repman keeps for it;
+// any other user refused; an admin refused when the instance is not registered or keeps no
+// credential.
+func TestReplStreamAccountOf(t *testing.T) {
+	dir := t.TempDir()
+	cl := &cluster.Cluster{Conf: &config.Config{WorkingDir: dir, Cloud18: true, Cloud18GitUser: "owner@example.com", Cloud18GitPassword: "kept"}}
+	if a, err := replStreamAccountOf(cl, replStreamCaller{User: "someone@example.com", Cloud18: true}); err != nil || a != "someone@example.com" {
+		t.Fatalf("a Cloud18 user: %q %v", a, err)
+	}
+	if a, err := replStreamAccountOf(cl, replStreamCaller{User: "admin", Admin: true}); err != nil || a != "owner@example.com" {
+		t.Fatalf("an instance admin, the registered account: %q %v", a, err)
+	}
+	if _, err := replStreamAccountOf(cl, replStreamCaller{User: "dba"}); err == nil || !strings.Contains(err.Error(), "not a Cloud18 account nor an instance admin") {
+		t.Fatalf("another local user: %v", err)
+	}
+	unregistered := &cluster.Cluster{Conf: &config.Config{WorkingDir: t.TempDir()}}
+	if _, err := replStreamAccountOf(unregistered, replStreamCaller{User: "admin", Admin: true}); err == nil {
+		t.Fatal("an admin of an instance not registered to Cloud18")
+	}
+	nokept := &cluster.Cluster{Conf: &config.Config{WorkingDir: t.TempDir(), Cloud18: true, Cloud18GitUser: "owner@example.com"}}
+	if _, err := replStreamAccountOf(nokept, replStreamCaller{User: "admin", Admin: true}); err == nil {
+		t.Fatal("an admin while no credential is kept for the registered account")
 	}
 }

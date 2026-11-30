@@ -35022,6 +35022,12 @@ const docTemplate = `{
                 "provSphinxDockerImg": {
                     "type": "string"
                 },
+                "provSphinxIndexName": {
+                    "type": "string"
+                },
+                "provSphinxIndexQuery": {
+                    "type": "string"
+                },
                 "provSphinxMaxChildrens": {
                     "type": "string"
                 },
@@ -35308,6 +35314,9 @@ const docTemplate = `{
                 "replicationPluginFeedSourceCluster": {
                     "type": "string"
                 },
+                "replicationPluginFeedStartedBy": {
+                    "type": "string"
+                },
                 "replicationPluginFeedTables": {
                     "type": "string"
                 },
@@ -35331,6 +35340,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "replicationPluginPublishS3Provider": {
+                    "type": "string"
+                },
+                "replicationPluginPublishStartedBy": {
                     "type": "string"
                 },
                 "replicationPluginPublishTables": {

@@ -44,6 +44,32 @@ type ReplStreamReset struct {
 	At string `json:"at"` // RFC 3339, when the stream was cleared
 }
 
+// replStreamAccountState keeps the states of the account a link of side (feed or publish) runs as,
+// and says whether the link must stay stopped: CINF0042 "runs as <account>, started by <user>"
+// while it is on; WARN0370 when it runs as the registered account and the credential repman keeps
+// for it is revoked (Cloud18LoginRevoked): the link is stopped until a valid credential is back
+// (read at each pass: a rotated version is picked up without a restart).
+func (cluster *Cluster) replStreamAccountState(side string, enabled bool) (stop bool) {
+	user, by := cluster.Conf.ReplicationPluginFeedCloud18User, cluster.Conf.ReplicationPluginFeedStartedBy
+	if side == "publish" {
+		user, by = cluster.Conf.ReplicationPluginPublishCloud18User, cluster.Conf.ReplicationPluginPublishStartedBy
+	}
+	if !enabled || strings.TrimSpace(user) == "" {
+		return false
+	}
+	if by == "" {
+		by = user
+	}
+	if strings.EqualFold(user, cluster.Conf.Cloud18RegisteredUser()) {
+		if why := cluster.Conf.Cloud18LoginRevoked(); why != "" {
+			cluster.SetState("WARN0370", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0370"], side, cluster.Name, user, why), ErrFrom: "REPL"})
+			return true
+		}
+	}
+	cluster.SetState("CINF0042", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0042"], side, cluster.Name, user, by), ErrFrom: "REPL"})
+	return false
+}
+
 // ErrReplStreamNotS3 refuses a reset of a feed that does not read an S3 stream.
 var ErrReplStreamNotS3 = errors.New("not an S3 stream: a feed of this cluster's own source restarts with a new seed (reinit)")
 

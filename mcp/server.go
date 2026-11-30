@@ -35,7 +35,7 @@ type RepmanProvider interface {
 	// SwitchClusterSetting toggles a boolean configuration key for a cluster.
 	SwitchClusterSetting(cl *cluster.Cluster, key string) error
 	// SetClusterSettingAs and SwitchClusterSettingAs are the two for a caller: an S3 CDC link
-	// on the Cloud18 storage records the Cloud18 account who starts it (#2473)
+	// on the Cloud18 storage records the Cloud18 account it runs as and who started it (#2473): a Cloud18 user as itself, an instance admin as the registered account (its credential kept by repman)
 	SetClusterSettingAs(p *Principal, cl *cluster.Cluster, key, value string) error
 	SwitchClusterSettingAs(p *Principal, cl *cluster.Cluster, key string) error
 	// AuthenticateMCP resolves the bearer of an MCP HTTP request (interactive

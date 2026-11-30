@@ -35011,6 +35011,12 @@
                 "provSphinxDockerImg": {
                     "type": "string"
                 },
+                "provSphinxIndexName": {
+                    "type": "string"
+                },
+                "provSphinxIndexQuery": {
+                    "type": "string"
+                },
                 "provSphinxMaxChildrens": {
                     "type": "string"
                 },
@@ -35297,6 +35303,9 @@
                 "replicationPluginFeedSourceCluster": {
                     "type": "string"
                 },
+                "replicationPluginFeedStartedBy": {
+                    "type": "string"
+                },
                 "replicationPluginFeedTables": {
                     "type": "string"
                 },
@@ -35320,6 +35329,9 @@
                     "type": "string"
                 },
                 "replicationPluginPublishS3Provider": {
+                    "type": "string"
+                },
+                "replicationPluginPublishStartedBy": {
                     "type": "string"
                 },
                 "replicationPluginPublishTables": {

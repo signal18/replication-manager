@@ -4740,6 +4740,10 @@ definitions:
         type: string
       provSphinxDockerImg:
         type: string
+      provSphinxIndexName:
+        type: string
+      provSphinxIndexQuery:
+        type: string
       provSphinxMaxChildrens:
         type: string
       provSphinxMemory:
@@ -4933,6 +4937,8 @@ definitions:
         type: string
       replicationPluginFeedSourceCluster:
         type: string
+      replicationPluginFeedStartedBy:
+        type: string
       replicationPluginFeedTables:
         type: string
       replicationPluginIndexes:
@@ -4952,6 +4958,8 @@ definitions:
       replicationPluginPublishS3Bucket:
         type: string
       replicationPluginPublishS3Provider:
+        type: string
+      replicationPluginPublishStartedBy:
         type: string
       replicationPluginPublishTables:
         type: string

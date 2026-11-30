@@ -14,17 +14,25 @@ import (
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 )
 
-// The account an S3 CDC link runs as (#2473): the logged-in user who starts it, a Cloud18
-// account, recorded on the link (replication-plugin-publish-cloud18-user on the source,
-// replication-plugin-feed-cloud18-user on the destination) and shown in the GUI and the link's
-// state. A local replication-manager user cannot start a link on a Cloud18 SSO storage; a link
-// recorded for one account is not started by another (its folder would change silently): the
-// record is cleared first. A provider with its own keys has no account.
+// The account an S3 CDC link runs as (#2473), recorded on the link (replication-plugin-publish-
+// cloud18-user on the source, replication-plugin-feed-cloud18-user on the destination) with who
+// started it (replication-plugin-*-started-by), both in the link's state (CINF0042):
+//   - a Cloud18 user who starts it: the link runs as that account (the registered user is not
+//     asked to type its credential again: repman holds it);
+//   - an instance admin (the global-admin grant), or an agent through the admin API: the link
+//     runs as the account this replication-manager is registered with, repman signing in on the
+//     server side with that account's credential it keeps in its versioned secret store
+//     (cloud18-gitlab-password, its kept login), never another user's identity;
+//   - any other user: refused, as before.
+// A link recorded for one account is not started by another (its folder would change silently):
+// the record is cleared first. A provider with its own keys has no account.
 
 // replStreamCaller is who starts a link: the account and whether it is a Cloud18 one.
 type replStreamCaller struct {
 	User    string
 	Cloud18 bool
+	// Admin: an instance admin (the global-admin grant), who starts a link as the registered account
+	Admin bool
 }
 
 // requestCloud18Account is the caller of a REST request.
@@ -33,7 +41,7 @@ func (repman *ReplicationManager) requestCloud18Account(r *http.Request) replStr
 	if err != nil {
 		return replStreamCaller{}
 	}
-	c := replStreamCaller{User: claims["User"]}
+	c := replStreamCaller{User: claims["User"], Admin: repman.isAdminUser(claims["User"])}
 	switch claims["AuthType"] {
 	case "SSO":
 		c.Cloud18 = true
@@ -50,7 +58,7 @@ func (repman *ReplicationManager) mcpCloud18Account(p *repmanmcp.Principal) repl
 	if p == nil {
 		return replStreamCaller{}
 	}
-	c := replStreamCaller{User: p.User}
+	c := replStreamCaller{User: p.User, Admin: repman.isAdminUser(p.User)}
 	if t, ok := p.Auth.(*APIToken); ok && t != nil {
 		c.Cloud18 = repman.apiTokenOwnerIsSSO(t)
 	} else {
@@ -86,22 +94,48 @@ func (repman *ReplicationManager) recordReplStreamAccount(cl *cluster.Cluster, s
 	if !ok || !p.Cloud18SSO {
 		return nil // a provider with its own keys: no account (the setter refuses an unknown one)
 	}
-	if !caller.Cloud18 || caller.User == "" {
-		return fmt.Errorf("an S3 CDC link on the Cloud18 storage runs as the Cloud18 account who starts it: %q is not a Cloud18 account, sign in with Cloud18", caller.User)
+	account, err := replStreamAccountOf(cl, caller)
+	if err != nil {
+		return err
 	}
-	cur := &cl.Conf.ReplicationPluginFeedCloud18User
+	cur, by := &cl.Conf.ReplicationPluginFeedCloud18User, &cl.Conf.ReplicationPluginFeedStartedBy
 	key := "replication-plugin-feed-cloud18-user"
 	if side == "publish" {
-		cur, key = &cl.Conf.ReplicationPluginPublishCloud18User, "replication-plugin-publish-cloud18-user"
+		cur, by, key = &cl.Conf.ReplicationPluginPublishCloud18User, &cl.Conf.ReplicationPluginPublishStartedBy, "replication-plugin-publish-cloud18-user"
 	}
-	if *cur != "" && !strings.EqualFold(*cur, caller.User) {
-		return fmt.Errorf("the link runs as the Cloud18 account %s (its folder in the bucket): %s does not start it in another one; clear %s first", *cur, caller.User, key)
+	if *cur != "" && !strings.EqualFold(*cur, account) {
+		return fmt.Errorf("the link runs as the Cloud18 account %s (its folder in the bucket): %s does not start it in another one; clear %s first", *cur, account, key)
 	}
 	if *cur == "" {
-		*cur = caller.User
-		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "S3 CDC %s of %s runs as the Cloud18 account %s", side, cl.Name, caller.User)
+		*cur = account
 	}
+	*by = caller.User
+	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "S3 CDC %s of %s runs as the Cloud18 account %s, started by %s", side, cl.Name, account, caller.User)
 	return nil
+}
+
+// replStreamAccountOf is the Cloud18 account a caller starts a link as: its own when it is a
+// Cloud18 login; the account this replication-manager is registered with when it is an instance
+// admin, provided repman holds that account's credential (its versioned secret store, or its kept
+// login: Cloud18SSOReady); refused for anyone else.
+func replStreamAccountOf(cl *cluster.Cluster, caller replStreamCaller) (string, error) {
+	if caller.User == "" {
+		return "", fmt.Errorf("an S3 CDC link on the Cloud18 storage is started by a signed-in user")
+	}
+	if caller.Cloud18 {
+		return caller.User, nil
+	}
+	if !caller.Admin {
+		return "", fmt.Errorf("an S3 CDC link on the Cloud18 storage runs as the Cloud18 account who starts it: %q is not a Cloud18 account nor an instance admin, sign in with Cloud18", caller.User)
+	}
+	registered := cl.Conf.Cloud18RegisteredUser()
+	if registered == "" {
+		return "", fmt.Errorf("an instance admin starts an S3 CDC link as the Cloud18 account this replication-manager is registered with: it is not registered to Cloud18")
+	}
+	if err := cl.Cloud18SSOReady(); err != nil {
+		return "", fmt.Errorf("an instance admin starts an S3 CDC link as %s, the account this replication-manager is registered with, with the credential it keeps for it: %w", registered, err)
+	}
+	return registered, nil
 }
 
 // SetClusterSettingAs is SetClusterSetting for an MCP caller: an S3 link records its account.

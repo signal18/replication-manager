@@ -5388,9 +5388,9 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			return fmt.Errorf("%s is the account the link runs as, recorded when a Cloud18 user starts it: it can only be cleared", name)
 		}
 		if name == "replication-plugin-publish-cloud18-user" {
-			mycluster.Conf.ReplicationPluginPublishCloud18User = ""
+			mycluster.Conf.ReplicationPluginPublishCloud18User, mycluster.Conf.ReplicationPluginPublishStartedBy = "", ""
 		} else {
-			mycluster.Conf.ReplicationPluginFeedCloud18User = ""
+			mycluster.Conf.ReplicationPluginFeedCloud18User, mycluster.Conf.ReplicationPluginFeedStartedBy = "", ""
 		}
 	case "replication-plugin-publish-cloud18-password":
 		val, err := base64.StdEncoding.DecodeString(value)

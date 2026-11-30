@@ -117,6 +117,8 @@ func (cluster *Cluster) syncReplicationFeed() {
 		// the S3 feed: the apply end of a stream another replication-manager publishes (#2473)
 		// one feed per index stream it reads (CDC_S3_STREAM.md): its table-mode indexes, or all
 		feedOff := !cluster.Conf.ReplicationPluginFeedEnabled
+		// a link running as the registered account whose kept credential is revoked stays stopped (WARN0370)
+		feedOff = cluster.replStreamAccountState("feed", !feedOff) || feedOff
 		names, _ := cluster.replFeedIndexes()
 		wanted := map[string]bool{}
 		cluster.checkReplStreamResets()

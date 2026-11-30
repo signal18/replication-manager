@@ -398,6 +398,8 @@ var ClusterError = map[string]string{
 	"WARN0368":  "Replication of %s from its parent cluster %s, channel %s, stopped: IO thread %s, SQL thread %s, last error: %s -- start replication on the link or rejoin it from the parent; this cluster's own replication, proxies and election are not affected",
 	"WARN0369":  "Server %s: the engine %s of the db tag %s is not loaded -- the engines bundle (prov-db-docker-engines-bundle) did not deliver it (its reason is in the service volume, %s) or the server refused the library",
 	"WARN0360":  "Replication plugin %s of %s: its source %s: %s",
+	"CINF0042":  "S3 CDC %s of %s runs as the Cloud18 account %s, started by %s",
+	"WARN0370":  "S3 CDC %s of %s stopped: it runs as %s, the account this replication-manager is registered with, and %s -- register this replication-manager again, or store the account's current credential (cloud18-gitlab-password, versioned secret store): the link starts again by itself",
 	"CINF0041":  "Replication plugin feed of stream %s of %s: reset from zero requested (%s), the reader stopped until the publisher %s clears the stream and starts a new initial load",
 	"CINF0040":  "Replication plugin %s of %s: its source %s keeps %d MB of log for the feed (bound %d MB)%s",
 	"CINF0030":  "Replication plugin %s of %s: staging merged into the destination up to checkpoint %d (GTID %s) at %s in %d ms, %d checkpoints staged since, next merge in %s",

@@ -667,6 +667,30 @@ func (conf *Config) HasCloud18Login() bool {
 	return registered && s.refused != cloud18AccountFingerprint(user, password)
 }
 
+// Cloud18LoginRevoked says why the instance can no longer sign in as its registered account, ""
+// when it can: its kept login ended (the realm refused its refresh) and the credential it keeps for
+// the account (cloud18-gitlab-password, read through the versioned secret store at each call, so a
+// rotated version is used at once) is absent or was refused. Never the credential itself.
+func (conf *Config) Cloud18LoginRevoked() string {
+	user, password, registered := conf.cloud18Registered()
+	cloud18Sessions.Lock()
+	defer cloud18Sessions.Unlock()
+	s := conf.cloud18SessionLocked()
+	if s.login.RefreshToken != "" && s.ended == "" && s.login.Issuer == strings.TrimRight(conf.Cloud18IdentityURL, "/") {
+		return ""
+	}
+	if registered && s.refused != cloud18AccountFingerprint(user, password) {
+		return ""
+	}
+	switch {
+	case registered:
+		return "the realm refused the credential kept for " + user + ": " + s.refusedWhy
+	case s.ended != "":
+		return "its kept login ended (" + s.ended + ") and no credential is kept for the registered account"
+	}
+	return "no credential is kept for the registered account"
+}
+
 // KeepCloud18LoginFile returns a function writing the identity file back as it is now, for a
 // caller about to empty the working directory (a restore of the config from git); nil when there
 // is no file.

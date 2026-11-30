@@ -18,6 +18,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // streamBucket is a bucket of one stream for the reset's clearing.
@@ -83,5 +84,25 @@ func TestResetReplicationStreamRefusals(t *testing.T) {
 	os.WriteFile(replStreamResetPath(path), []byte("20261130T150000.000000000Z\n"), 0640)
 	if replStreamResetPending(path) != "20261130T150000.000000000Z" {
 		t.Fatal("the pending request")
+	}
+}
+
+// A link running as the registered account: CINF0042 with who started it while its credential is
+// kept; stopped with WARN0370 when that credential is revoked, started again once a valid version
+// is kept (no restart).
+func TestReplStreamAccountState(t *testing.T) {
+	cl := &Cluster{Name: "tpcc", Conf: &config.Config{WorkingDir: t.TempDir(), Cloud18: true, Cloud18GitUser: "owner@example.com", Cloud18GitPassword: "",
+		ReplicationPluginFeedCloud18User: "owner@example.com", ReplicationPluginFeedStartedBy: "admin"}}
+	cl.StateMachine = new(state.StateMachine)
+	cl.StateMachine.Init()
+	if !cl.replStreamAccountState("feed", true) {
+		t.Fatal("no credential kept: the link must stop")
+	}
+	cl.Conf.Cloud18GitPassword = "rotated"
+	if cl.replStreamAccountState("feed", true) {
+		t.Fatal("a kept credential: the link runs")
+	}
+	if cl.replStreamAccountState("feed", false) {
+		t.Fatal("a link switched off is not stopped by the account check")
 	}
 }

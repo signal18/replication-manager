@@ -158,14 +158,30 @@ check, the cap, liveness) is in [CDC_S3_STREAM.md](CDC_S3_STREAM.md).
   off switch; `...-enabled` starts and stops. A first start writes a State whose restore is done
   (the init is the plugin's own, by SELECT on a consistent snapshot). A refusal is ERR00132 with the
   reason (no instance URI, no account, a denormalize index on the cluster, both feed sources set).
-- **Identity** (`server/server_repl_stream.go`): on a Cloud18 SSO storage the link runs as the
-  Cloud18 account of the user who starts it (sets its provider or switches it on), on both sides:
-  recorded in `replication-plugin-publish-cloud18-user` / `replication-plugin-feed-cloud18-user`,
-  only cleared through the API, never set; another account than the recorded one, or a local user,
-  is refused. The account the instance is registered with signs in with the instance's own login
-  (`Cloud18IdentityToken`); another one with `...-cloud18-password` (credential store, F9) through
-  `Config.Cloud18AccountToken` (password grant, the token cached in memory, nothing written). A
-  provider with its own keys has no account; its bucket is made when missing.
+- **Identity** (`server/server_repl_stream.go`, `replStreamAccountOf`): on a Cloud18 SSO storage
+  the link runs as a Cloud18 account, recorded when it starts (its provider set or switched on), on
+  both sides, in `replication-plugin-publish-cloud18-user` / `replication-plugin-feed-cloud18-user`,
+  with who started it in `replication-plugin-*-started-by`; only cleared through the API, never set.
+  - A Cloud18 user who starts it: the link runs as that account.
+  - **An instance admin** (the global-admin grant), **or an agent through the admin API**: the link
+    runs as the account this replication-manager is registered with. Repman **keeps** that
+    account's credential in its versioned secret store (`cloud18-gitlab-password`, rotatable, read
+    through the credential chain at each use) and its kept login, and **uses that stored credential
+    itself**, on the server side, for everything that runs as that account (`Cloud18IdentityToken`):
+    nobody types it. A human signed in as the registered user is simply not asked to retype it.
+    Only that one account, for links of clusters of this instance; never another user's identity.
+  - Any other user: refused, as before.
+  The state CINF0042 says "runs as <account>, started by <user>" (F7, F11). Rotation: the stored
+  credential is read at each pass, so a new version is used without a restart. Revocation: when the
+  kept login has ended and the stored credential is absent or refused (`Config.Cloud18LoginRevoked`),
+  the link stops with WARN0370 and starts again by itself once a valid credential is kept. The
+  config git pull and push sign in with the same stored credential (`Cloud18GitUser`,
+  `cloud18-gitlab-password`): removing it, or no longer storing or reading it, is a regression
+  (`TestCloud18LoginRevokedAndRotation`). Another account than the registered one signs in with
+  `...-cloud18-password` (credential store, F9) through `Config.Cloud18AccountToken` (password grant,
+  the token cached in memory, nothing written). The credential never reaches a log, git, an API
+  answer or MCP output (F9, F10). A provider with its own keys has no account; its bucket is made
+  when missing.
 - **Keys**: replication-manager trades the token at the storage's STS (`cluster_s3_sso.go`,
   `newCloud18SSOCredentialsFor`), gives the keys to the plugin in its environment
   (`wire.EnvS3*`) and writes fresh ones every 20 minutes to its stdin
