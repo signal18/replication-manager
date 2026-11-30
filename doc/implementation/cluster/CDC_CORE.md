@@ -235,9 +235,15 @@ The init is **one streamed SQL**: rows flowing into the loader, which does not k
   chunk by chunk, gzip or not (not zstd); the GTID is the backup's metadata's. No load on the source. The earliest partition value costs a first pass over the
   table's files.
 
-Each init part is applied as delete-then-insert by key, so a part applied twice gives the same
-table. The keys of a batch of 20 or more are deleted through a join with a session temporary table of
-the keys (`DeleteRowsByKeyJoin`: MEMORY, in the destination's schema, dropped after), one `eq_ref`
+Only the first init part an applier process applies of each table deletes its keys first
+(`initPartDeletes`): the init emptied the table (its schema element), its parts carry disjoint keys,
+and the apply resumes after the last checkpoint it recorded, so only the part in flight when a
+process stopped may be there. A delete per part made an init quadratic on an engine without an
+index (DuckDB: 11 checkpoints in 10 minutes, about 9 hours for 3M rows, dev4-dwh 30/11, WARN0372).
+On the row stores (ApplyDeleteThenInsert), the keys of a batch of 20 or more are deleted through a
+join with a session temporary table of the keys; the column stores (ApplyDeleteThenLoad: DuckDB)
+keep explicit keys, a DELETE joined to another table having crashed MariaDB's DuckDB engine (11.8.9).
+The join (`DeleteRowsByKeyJoin`: MEMORY, in the destination's schema, dropped after), one `eq_ref`
 per key; an OR list of 200 conjunctions made the optimizer estimate every range on every index, and
 on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at 14,500 values for
 10) it took a secondary index and scanned a warehouse per statement, 2.7 minutes per checkpoint of

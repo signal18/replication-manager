@@ -917,3 +917,19 @@ func TestPartitionRanges(t *testing.T) {
 		t.Fatal(f, to, ok)
 	}
 }
+
+// An init deletes its keys on the first part a process applies of each table only (the one a stop
+// may have left half or whole); the next parts go without: the init emptied the table.
+func TestInitPartDeletes(t *testing.T) {
+	a := &applier{}
+	if !a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("first part with deletes, the next ones without")
+	}
+	if !a.initPartDeletes("j@1|dwh.u") {
+		t.Fatal("each table's first part deletes")
+	}
+	if b := (&applier{}); !b.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("a new process deletes on its first part again")
+	}
+}
+

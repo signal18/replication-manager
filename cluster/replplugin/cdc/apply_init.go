@@ -227,9 +227,13 @@ type EngineRefuser interface {
 	RefuseEngine(engine string) string
 }
 
-// applyInitPart loads one part of an init: its rows split by partition, each partition's
-// rows (their keys deleted first: a part applied twice gives the same table) on a worker of
-// the pool; the last part records the init's GTID.
+// applyInitPart loads one part of an init: its rows split by partition, each partition's rows on
+// a worker of the pool; the last part records the init's GTID. Only the first part this process
+// applies of a table deletes its keys first: the init emptied the table (its schema element,
+// emptyOrMake), its parts carry disjoint keys, and the apply resumes after the last checkpoint it
+// recorded, so only the part in flight when a process stopped may be there, half or whole. A
+// delete per part made an init quadratic on an engine without an index (DuckDB: each delete a
+// scan of the growing table, dev4-dwh 30/11).
 func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifest, files map[string][]byte, done *wire.Applied) error {
 	in := m.Init
 	idx, ok := a.indexByID(in.Index)
@@ -254,6 +258,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		if err != nil {
 			return fmt.Errorf("index %s: %w", idx.Name, err)
 		}
+		withDeletes := a.initPartDeletes(wire.InitKey(in.Index, in.Schema, in.Table))
 		groups, skipped := splitByPartition(files[t.Inserts], files[t.Deletes], pt, time.Now().UTC())
 		a.countPurgeSkipped(skipped)
 		jobs := map[string]func(context.Context) error{}
@@ -266,6 +271,9 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 				}
 				defer c.Close()
 				tf := wire.TableFiles{Schema: t.Schema, Table: t.Table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
+				if !withDeletes {
+					tf.Deletes, tf.DeleteRows = "", 0
+				}
 				q, err := a.dest.Apply(ctx, c, t.Schema, t.Table, tf, map[string][]byte{"d": g.keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), m.Seq, name), nil)
 				if err != nil {
 					return fmt.Errorf("%w (%s)", err, q)
@@ -294,6 +302,19 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		}
 	}
 	return nil
+}
+
+// initPartDeletes says whether the next part of the init table key deletes its keys first: the first
+// one this process applies only (applyInitPart).
+func (a *applier) initPartDeletes(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initDeleted == nil {
+		a.initDeleted = map[string]bool{}
+	}
+	first := !a.initDeleted[key]
+	a.initDeleted[key] = true
+	return first
 }
 
 // partRows is the rows of one partition of a part, and their keys.

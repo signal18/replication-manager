@@ -29,6 +29,9 @@ import (
 const applyEvery = 2 * time.Second
 
 type applier struct {
+	// initDeleted: the init tables (InitKey) whose first part this process applied with its key
+	// delete; the next parts go without (applyInitPart)
+	initDeleted map[string]bool
 	dest Destination
 	cfg  wire.Config
 	path string    // the plugin's TOML

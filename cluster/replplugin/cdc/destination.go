@@ -128,7 +128,9 @@ const applyKeysBatch = 200
 // ApplyDeleteThenLoad is the apply of a MariaDB destination: the keys deleted in batches, then
 // the rows loaded with LOAD DATA LOCAL INFILE from memory.
 func ApplyDeleteThenLoad(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
-	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys); err != nil {
+	// explicit keys, never a join: a DELETE joined to another table crashed MariaDB's DuckDB
+	// engine (SIGSEGV in ha_duckdb::delete_row, 11.8.9), the column stores' path
+	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, false); err != nil {
 		return q, err
 	}
 	if t.Inserts != "" {
@@ -156,7 +158,7 @@ var (
 // with that error, the checkpoint fails and is applied again (each batch under 4 MB, only a row
 // larger than max_allowed_packet can then fail, with its error).
 func ApplyDeleteThenInsert(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, keys func([][]interface{}) error) (string, error) {
-	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys); err != nil {
+	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 		return q, err
 	}
 	if t.Inserts == "" {
@@ -219,13 +221,19 @@ func insertHalving(ctx context.Context, conn *sqlx.Conn, schema, table string, r
 
 // applyDeletes deletes a checkpoint table's keys in batches; keys, when not nil, is told each
 // batch.
-func applyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, keys func([][]interface{}) error) (string, error) {
+// applyDeletes deletes the keys of t in batches: through a join with a temporary table of the keys
+// (join, the row stores: one primary-key lookup each, whatever the statistics), or by explicit keys.
+func applyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, keys func([][]interface{}) error, join bool) (string, error) {
 	if t.Deletes == "" {
 		return "", nil
 	}
 	var batch [][]interface{}
 	flush := func() (string, error) {
-		q, err := dbhelper.DeleteRowsByKeyJoin(ctx, conn, schema, table, t.KeyColumns, batch)
+		del := dbhelper.DeleteRowsByKey
+		if join {
+			del = dbhelper.DeleteRowsByKeyJoin
+		}
+		q, err := del(ctx, conn, schema, table, t.KeyColumns, batch)
 		if err == nil && keys != nil {
 			err = keys(batch)
 		}
