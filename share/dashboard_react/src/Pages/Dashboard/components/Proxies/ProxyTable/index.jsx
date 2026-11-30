@@ -29,6 +29,7 @@ const withoutUniquePort = (name, all) => {
 const buildReadWriteRow = (proxy, data, readWriteType, isNewProxy) => ({
   logo: isNewProxy && <ProxyLogo proxyName={proxy.type} />,
   proxyId: proxy.id,
+  proxyType: proxy.type,
   isStaging: proxy.isStaging,
   showMenu: isNewProxy,
   server: `${proxy.host}:${data.port}`,
@@ -78,6 +79,7 @@ function ProxyTable({
           logo: <ProxyLogo proxyName={proxy.type} />,
           isStaging: proxy.isStaging,
           proxyId: proxy.id,
+          proxyType: proxy.type,
           showMenu: true,
           server: `${proxy.host}:${proxy.port}`,
           status: <ProxyStatus status={proxy.state} />
@@ -88,7 +90,8 @@ function ProxyTable({
     const frontends = [...new Set(data.map((r) => r.server))]
     const backends = [...new Set(data.map((r) => r.dbName).filter(Boolean))]
     data.forEach((r) => {
-      r.server = withoutUniquePort(r.server, frontends)
+      // HAProxy's port is part of its frontend (one listener per role): it always stays
+      if (!/haproxy/i.test(r.proxyType || '')) r.server = withoutUniquePort(r.server, frontends)
       if (r.dbName) r.dbName = withoutUniquePort(r.dbName, backends)
     })
     return data
