@@ -121,3 +121,17 @@ func insertRows(ctx context.Context, conn *sqlx.Conn, verb, schema, table string
 	_, err = conn.ExecContext(ctx, query, args...)
 	return query, err
 }
+
+// EstimateTableRows is the server's estimate of the rows of schema.table (the table statistics,
+// information_schema.TABLES.TABLE_ROWS, never a COUNT), 0 when it has none: the denominator of an
+// init's progress. The CDC capture reads a MariaDB or MySQL source only; PostgreSQL's estimate
+// (pg_class.reltuples) is not read here: its CDC source has no init by select.
+func EstimateTableRows(ctx context.Context, db *sqlx.DB, schema, table string) (int64, string, error) {
+	query := "SELECT COALESCE(TABLE_ROWS, 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+	var n int64
+	err := db.QueryRowxContext(ctx, query, schema, table).Scan(&n)
+	if err == sql.ErrNoRows {
+		return 0, query, nil
+	}
+	return n, query, err
+}

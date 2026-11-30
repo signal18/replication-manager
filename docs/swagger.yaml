@@ -1150,6 +1150,100 @@ definitions:
         description: their size on the server
         type: integer
     type: object
+  cluster.CDCIndexStatus:
+    properties:
+      appliedGtid:
+        type: string
+      capturedGtid:
+        type: string
+      destination:
+        description: |-
+          Destination: the destination plugin this index goes through, as replication-plugin-destination
+          names one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination
+          is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
+          indexes side by side (CDC_S3_STREAM.md)
+        type: string
+      destinationTable:
+        description: 'Destination: the denormalized table, schema.table; Plugin: the
+          plugin that writes it'
+        type: string
+      error:
+        type: string
+      init:
+        allOf:
+        - $ref: '#/definitions/wire.InitProgress'
+        description: 'Init: the first fill''s rows read against the source''s estimate
+          (approximate), its start and end'
+      maxKeysPerBatch:
+        description: 'MaxKeysPerBatch: the packed keys one unpack restricts the query
+          to; 0: the plugin''s default'
+        type: integer
+      mode:
+        description: |-
+          Mode: "index" (or empty), the query SQL; "table", the tables of Tables copied as they are
+          into SlaveSchema (SlaveTable renames a single table)
+        type: string
+      name:
+        type: string
+      partitionColumn:
+        description: |-
+          the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of
+          the result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,
+          2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)
+        type: string
+      partitionPeriod:
+        type: string
+      partitionPurgeAfterDays:
+        description: |-
+          PartitionPurgeAfterDays: 0 (off, the default), or the destination's partitions whose whole
+          range ended more than this many days ago are dropped (a time period only)
+        type: integer
+      partitionsAhead:
+        type: integer
+      plugin:
+        type: string
+      rangeStep:
+        type: integer
+      slaveSchema:
+        type: string
+      slaveTable:
+        type: string
+      sourceCluster:
+        description: |-
+          the source: its cluster, the server read, the GTID captured and applied, the database
+          user the plugin reads the binlog and runs the SELECT with (its name only, never a
+          secret) and which repman user that is
+        type: string
+      sourceHost:
+        type: string
+      sourceUser:
+        type: string
+      sourceUserIs:
+        type: string
+      sql:
+        type: string
+      state:
+        description: |-
+          State: init (its first fill running), applying (filled, the binlog applied), waiting (the
+          feed holds it, its init not started), stopped (the feed is not running: Error says why)
+        type: string
+      tables:
+        items:
+          type: string
+        type: array
+      targetEngine:
+        description: |-
+          TargetEngine: the destination table's engine, as the destination plugin takes them
+          (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
+        type: string
+      workTables:
+        description: |-
+          WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
+          first change after the init as the engine needs them (a staging, a rebuild by partition)
+        items:
+          type: string
+        type: array
+    type: object
   cluster.CatalogueRebuild:
     properties:
       archive:
@@ -6197,6 +6291,13 @@ definitions:
         items:
           type: string
         type: array
+      status:
+        description: |-
+          Status: each index as the GUI shows it: its destination, plugin, state (init with its
+          rows and progress, applying), its CDC work tables, its source and the user it reads with
+        items:
+          $ref: '#/definitions/cluster.CDCIndexStatus'
+        type: array
     type: object
   server.ReplicationStreamResetResult:
     properties:
@@ -6997,6 +7098,21 @@ definitions:
       truncated:
         description: true when file count exceeded the limit
         type: boolean
+    type: object
+  wire.InitProgress:
+    properties:
+      doneAt:
+        type: string
+      estimate:
+        type: integer
+      index:
+        type: string
+      rows:
+        type: integer
+      startedAt:
+        type: string
+      table:
+        type: string
     type: object
   wire.Snapshot:
     properties:
@@ -13802,7 +13918,10 @@ paths:
     get:
       description: 'The analytic child''s indexes: each a denormalizing query, run
         on the source, and the denormalized table (slave-schema.slave-table) it fills
-        on the child; ready lists those whose init is done.'
+        on the child; ready lists those whose init is done; status gives each one''s
+        destination table, plugin, state (init with its rows read against the source''s
+        estimate, applying), its CDC work tables (made at the first change after the
+        init), its source and the database user it reads with (its name only).'
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token

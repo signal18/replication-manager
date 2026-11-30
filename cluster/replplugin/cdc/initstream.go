@@ -11,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	gmysql "github.com/go-mysql-org/go-mysql/mysql"
@@ -299,6 +300,17 @@ type initJob struct {
 	keyPos []int
 	src    rowSource
 	backup bool
+	// progress: the rows read so far against the source's estimate, in the status line
+	name                string // the index's name
+	estimate            int64
+	rows                atomic.Int64
+	startedAt, doneAt   string
+	estSchema, estTable string // the table whose statistics estimate the total
+}
+
+// progress is the job's line of the status (wire.InitProgress).
+func (j *initJob) progress() wire.InitProgress {
+	return wire.InitProgress{Index: j.name, Table: j.elem.Schema + "." + j.elem.Table, Rows: j.rows.Load(), Estimate: j.estimate, StartedAt: j.startedAt, DoneAt: j.doneAt}
 }
 
 func positions(cols, names []string) ([]int, error) {
@@ -324,7 +336,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos}
+	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos, name: tc.idx.Name, estSchema: tc.srcSchema, estTable: tc.srcTable}
 	partPos := -1
 	if tc.part != nil {
 		p, _ := positions(cols, []string{tc.part.column})
@@ -370,7 +382,12 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 	if meta.part != nil {
 		ss.partColumn = meta.part.column
 	}
-	return &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss}, nil
+	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name}
+	if len(meta.tables) > 0 {
+		// the query's first table drives it (its FROM): its statistics estimate the rows
+		j.estSchema, j.estTable = meta.tables[0].schema, meta.tables[0].table
+	}
+	return j, nil
 }
 
 // indexSchemaElement describes an index's denormalized table: a column of a source table
@@ -512,6 +529,7 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		for i, p := range j.keyPos {
 			k[i] = r[p]
 		}
+		j.rows.Add(1)
 		part.rows = wire.EncodeTSV(part.rows, r)
 		part.keys = wire.EncodeTSV(part.keys, k)
 		part.n++
@@ -636,8 +654,17 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 		c.state.GTID, c.gtid = g, g
 	}
 	position := c.state.GTID
+	for _, j := range jobs {
+		if j.estTable != "" {
+			j.estimate, _, _ = dbhelper.EstimateTableRows(ctx, src, j.estSchema, j.estTable) // 0 unknown
+		}
+	}
+	c.inits = jobs
 	c.mu.Unlock()
 	for _, j := range jobs {
+		c.mu.Lock()
+		j.startedAt = time.Now().UTC().Format(time.RFC3339)
+		c.mu.Unlock()
 		c.describe(fmt.Sprintf("init of %s.%s (%s)", j.elem.Schema, j.elem.Table, j.elem.Source))
 		before := func(gtid string) error {
 			if !j.backup {
@@ -665,6 +692,7 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 			c.state.Inits = map[string]string{}
 		}
 		c.state.Inits[j.key] = gtid
+		j.doneAt = time.Now().UTC().Format(time.RFC3339)
 		err = wire.WriteState(c.statePath, c.state)
 		c.mu.Unlock()
 		if err != nil {

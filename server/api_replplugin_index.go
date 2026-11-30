@@ -24,6 +24,9 @@ type ReplicationPluginIndexList struct {
 	Ready []string `json:"ready"`
 	// Pinned: a config file sets the list, the API cannot change it
 	Pinned bool `json:"pinned"`
+	// Status: each index as the GUI shows it: its destination, plugin, state (init with its
+	// rows and progress, applying), its CDC work tables, its source and the user it reads with
+	Status []cluster.CDCIndexStatus `json:"status"`
 }
 
 func writeReplPluginIndexError(w http.ResponseWriter, err error) {
@@ -36,7 +39,7 @@ func writeReplPluginIndexError(w http.ResponseWriter, err error) {
 
 // handlerMuxReplicationPluginIndexList lists the indexes of the cluster.
 // @Summary List the indexes of the denormalize mode
-// @Description The analytic child's indexes: each a denormalizing query, run on the source, and the denormalized table (slave-schema.slave-table) it fills on the child; ready lists those whose init is done.
+// @Description The analytic child's indexes: each a denormalizing query, run on the source, and the denormalized table (slave-schema.slave-table) it fills on the child; ready lists those whose init is done; status gives each one's destination table, plugin, state (init with its rows read against the source's estimate, applying), its CDC work tables (made at the first change after the init), its source and the database user it reads with (its name only).
 // @Tags ClusterReplicationPlugins
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -48,7 +51,7 @@ func writeReplPluginIndexError(w http.ResponseWriter, err error) {
 func (repman *ReplicationManager) handlerMuxReplicationPluginIndexList(w http.ResponseWriter, r *http.Request) {
 	repman.withResticCluster(w, r, false, func(mycluster *cluster.Cluster, vars map[string]string) {
 		// ready: read through the feeds' Replication objects (the replication interface)
-		out := ReplicationPluginIndexList{Indexes: mycluster.Conf.ReplicationPluginIndexList(), Ready: mycluster.ReplicationPluginIndexesReady(), Pinned: mycluster.ReplicationPluginIndexesPinned()}
+		out := ReplicationPluginIndexList{Indexes: mycluster.Conf.ReplicationPluginIndexList(), Ready: mycluster.ReplicationPluginIndexesReady(), Pinned: mycluster.ReplicationPluginIndexesPinned(), Status: mycluster.ReplicationPluginIndexStatus()}
 		if out.Indexes == nil {
 			out.Indexes = []config.ReplicationPluginIndex{}
 		}

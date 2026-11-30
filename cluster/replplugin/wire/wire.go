@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -374,8 +375,11 @@ type Status struct {
 	Packed int64 `json:"packed,omitempty"`
 	// IndexesReady: the indexes whose init is done
 	IndexesReady []string `json:"indexesReady,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	Description  string   `json:"description,omitempty"`
+	// Inits: the inits of this run, each destination table's rows read from the source so far
+	// against the source's estimate (its driving table's statistics, approximate), done or not
+	Inits       []InitProgress `json:"inits,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Description string         `json:"description,omitempty"`
 	// LastDDL: the last DDL read on the source since the plugin started, which no checkpoint
 	// carries: the destination keeps the table's old structure
 	LastDDL string `json:"lastDdl,omitempty"`
@@ -410,11 +414,11 @@ type Status struct {
 	// transport (capture) or read from it (apply) since the plugin started, the last checkpoint
 	// published, the checkpoints published and not applied yet (apply end), the initial copy's
 	// start and end (RFC 3339, from the State: kept across restarts)
-	StreamBytes  int64 `json:"streamBytes,omitempty"`
+	StreamBytes int64 `json:"streamBytes,omitempty"`
 	// LastCheckpointBytes, PublishedBytes: the capture's (State), across its restarts
 	LastCheckpointBytes int64 `json:"lastCheckpointBytes,omitempty"`
 	PublishedBytes      int64 `json:"publishedBytes,omitempty"`
-	PublishedSeq int64 `json:"publishedSeq,omitempty"`
+	PublishedSeq        int64 `json:"publishedSeq,omitempty"`
 	// StreamPurged: the checkpoints the publisher deleted past its cap (StreamCap) since it
 	// started, before a reader applied them
 	StreamPurged   int64  `json:"streamPurged,omitempty"`
@@ -501,15 +505,15 @@ type State struct {
 	// the source server for this feed and may remove (e.g. "slot:<name>",
 	// "publication:<name>"), never anything else
 	// InitStartedAt, InitDoneAt: the initial copy of the stream's tables (RFC 3339)
-	InitStartedAt string   `json:"initStartedAt,omitempty"`
-	InitDoneAt    string   `json:"initDoneAt,omitempty"`
-	NeedsInit     bool     `json:"needsInit,omitempty"`
+	InitStartedAt string `json:"initStartedAt,omitempty"`
+	InitDoneAt    string `json:"initDoneAt,omitempty"`
+	NeedsInit     bool   `json:"needsInit,omitempty"`
 	// LastCheckpointBytes, PublishedBytes: a capture's last checkpoint size, and the bytes of every
 	// checkpoint it published (kept across its restarts, unlike the status' StreamBytes)
-	LastCheckpointBytes int64 `json:"lastCheckpointBytes,omitempty"`
-	PublishedBytes      int64 `json:"publishedBytes,omitempty"`
-	Reason        string   `json:"reason,omitempty"`
-	Owned         []string `json:"owned,omitempty"`
+	LastCheckpointBytes int64    `json:"lastCheckpointBytes,omitempty"`
+	PublishedBytes      int64    `json:"publishedBytes,omitempty"`
+	Reason              string   `json:"reason,omitempty"`
+	Owned               []string `json:"owned,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
 	// publishes again only the others
 	Inits map[string]string `json:"inits,omitempty"`
@@ -609,6 +613,18 @@ type Applied struct {
 	// Paused: the indexes paused (their id), with the reason (a DDL the destination does not
 	// map): their parts are not applied until a rebuild
 	Paused map[string]string `json:"paused,omitempty"`
+}
+
+// InitProgress is the init of one destination table of an index: the index's name, the table,
+// the rows read from the source and published, the source's estimate of the total (0 unknown),
+// when it started and ended (RFC 3339, "" not yet).
+type InitProgress struct {
+	Index     string `json:"index"`
+	Table     string `json:"table"`
+	Rows      int64  `json:"rows"`
+	Estimate  int64  `json:"estimate"`
+	StartedAt string `json:"startedAt,omitempty"`
+	DoneAt    string `json:"doneAt,omitempty"`
 }
 
 // InitKey names one destination table of an index in State.Inits and Applied.Inits.
@@ -909,4 +925,45 @@ func DecodeTSV(line []byte) [][]byte {
 		return append(out, nil)
 	}
 	return append(out, append([]byte{}, cur...))
+}
+
+// The roles of an intermediate table.
+const (
+	// CDCRoleStageRows and CDCRoleStageKeys: the InnoDB staging of a merge (a merge interval, or a
+	// non-transactional engine): the rows to put, the keys deleted or replaced
+	CDCRoleStageRows = "stage_rows"
+	CDCRoleStageKeys = "stage_keys"
+	// CDCRoleReplace, CDCRoleDelete and CDCRoleApplied: the delta of a read-only destination rebuilt by
+	// partition (Rebuilder): the rows to put, the keys deleted, the per-partition applied order
+	CDCRoleReplace = "replace"
+	CDCRoleDelete  = "delete"
+	CDCRoleApplied = "applied"
+)
+
+// maxCDCTableName is MariaDB's longest table name.
+const maxCDCTableName = 64
+
+// CDCTableName is the CDC table of role for the destination schema.table of index:
+// cdc_<index>_<schema>_<table>_<role>. A name past 64 characters keeps its head and ends with the
+// CRC32 of index, schema and table before the role: cdc_<head>_<crc32>_<role>; the table it stands
+// for is in the table's comment (a staging table's: stagingComment).
+func CDCTableName(index, schema, table, role string) string {
+	n := CDCTablePrefix + index + "_" + schema + "_" + table + "_" + role
+	if len(n) <= maxCDCTableName {
+		return n
+	}
+	sum := fmt.Sprintf("_%08x", crc32.ChecksumIEEE([]byte(index+"\x00"+schema+"."+table)))
+	head := CDCTablePrefix + index + "_" + schema + "_" + table
+	return head[:maxCDCTableName-len(sum)-len("_"+role)] + sum + "_" + role
+}
+
+// CDCWorkTables are the CDC tables an index's destination may use, by role: the staging of a
+// merge (stage_rows, stage_keys) and the delta of a destination rebuilt by partition (replace,
+// delete, applied). They are made at the first change after the init, as the engine needs them.
+func CDCWorkTables(index, schema, table string) []string {
+	var out []string
+	for _, r := range []string{CDCRoleStageRows, CDCRoleStageKeys, CDCRoleReplace, CDCRoleDelete, CDCRoleApplied} {
+		out = append(out, CDCTableName(index, schema, table, r))
+	}
+	return out
 }

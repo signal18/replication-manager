@@ -94,6 +94,8 @@ type capture struct {
 	initSrc *sqlx.DB
 	// rowKeys: the row key of the indexes' and copies' source tables (lower schema.table)
 	rowKeys map[string][]string
+	// inits: the inits of this run, their progress in the status line (set under mu)
+	inits []*initJob
 }
 
 // copyList is the table-mode copies, in the config's order.
@@ -435,6 +437,10 @@ func (c *capture) statusLocked(state, errText string) {
 		c.st.PendingMB = c.w.PendingBytes() >> 20 // a capture-only end: what waits in its transport
 	}
 	c.st.StreamBytes, c.st.InitStartedAt, c.st.InitDoneAt = streamBytes.Load(), c.state.InitStartedAt, c.state.InitDoneAt
+	c.st.Inits = nil
+	for _, j := range c.inits {
+		c.st.Inits = append(c.st.Inits, j.progress())
+	}
 	c.st.StreamPurged = streamPurged.Load()
 	// kept in the State: the size of the last checkpoint and of every one published, across restarts
 	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes

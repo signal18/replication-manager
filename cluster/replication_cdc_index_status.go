@@ -1,0 +1,108 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"strings"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/config"
+)
+
+// CDCIndexStatus is one index of an analytic child as the GUI shows it: its definition, where it
+// writes, the feed that fills it and where that feed is (its init, then its apply), the CDC work
+// tables its destination may use, and the source it reads with which user.
+type CDCIndexStatus struct {
+	config.ReplicationPluginIndex
+	// Destination: the denormalized table, schema.table; Plugin: the plugin that writes it
+	Destination string `json:"destinationTable"`
+	Plugin      string `json:"plugin"`
+	// State: init (its first fill running), applying (filled, the binlog applied), waiting (the
+	// feed holds it, its init not started), stopped (the feed is not running: Error says why)
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+	// Init: the first fill's rows read against the source's estimate (approximate), its start and end
+	Init *wire.InitProgress `json:"init,omitempty"`
+	// WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
+	// first change after the init as the engine needs them (a staging, a rebuild by partition)
+	WorkTables []string `json:"workTables"`
+	// the source: its cluster, the server read, the GTID captured and applied, the database
+	// user the plugin reads the binlog and runs the SELECT with (its name only, never a
+	// secret) and which repman user that is
+	SourceCluster string `json:"sourceCluster,omitempty"`
+	SourceHost    string `json:"sourceHost,omitempty"`
+	CapturedGTID  string `json:"capturedGtid,omitempty"`
+	AppliedGTID   string `json:"appliedGtid,omitempty"`
+	SourceUser    string `json:"sourceUser,omitempty"`
+	SourceUserIs  string `json:"sourceUserIs,omitempty"`
+}
+
+// ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
+// its feed says of it, in the indexes' order.
+func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
+	var feed *CDCFeedState
+	for _, r := range cluster.CDCReplications() {
+		if c, ok := r.(CDCReplication); ok {
+			if s, err := c.Feed(); err == nil && len(s.Config.Indexes) > 0 {
+				feed = &s
+				break
+			}
+		}
+	}
+	out := []CDCIndexStatus{}
+	for _, idx := range cluster.Conf.ReplicationPluginIndexList() {
+		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
+			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped"}
+		s.Plugin = strings.TrimSpace(idx.Destination)
+		if s.Plugin == "" {
+			s.Plugin = IndexEngineDestination(strings.ToLower(idx.TargetEngine))
+		}
+		if s.Plugin == "" {
+			s.Plugin = strings.TrimSpace(cluster.Conf.ReplicationPluginDestination)
+		}
+		if feed != nil {
+			s.SourceCluster, s.SourceHost, s.SourceUser = feed.Config.SourceCluster, feed.Config.Source.Host, feed.Config.Source.User
+			s.SourceUserIs = cluster.cdcSourceUserIs(feed.Config.Source.User)
+			switch {
+			case !feed.Running:
+				s.Error = feed.StoppedReason
+			case feed.Status != nil:
+				st := feed.Status
+				s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
+				s.State = "waiting"
+				for i := range st.Inits {
+					if st.Inits[i].Index == idx.Name {
+						p := st.Inits[i]
+						s.Init = &p
+						if p.DoneAt == "" && p.StartedAt != "" {
+							s.State = "init"
+						}
+					}
+				}
+				for _, n := range st.IndexesReady {
+					if n == idx.Name {
+						s.State = "applying"
+					}
+				}
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// cdcSourceUserIs names which repman user the feed's source user is: the monitoring user
+// (db-servers-credential), the replication user (replication-credential), or "" another one.
+func (cluster *Cluster) cdcSourceUserIs(user string) string {
+	switch user {
+	case "":
+		return ""
+	case cluster.GetDbUser():
+		return "the monitoring user (db-servers-credential)"
+	case cluster.GetRplUser():
+		return "the replication user (replication-credential)"
+	}
+	return ""
+}

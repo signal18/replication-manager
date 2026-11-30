@@ -304,6 +304,11 @@ func TestRunInitStream(t *testing.T) {
 	if got[1].Init == nil || got[1].Init.Last || got[1].Tables[0].InsertRows != initPartRows || got[2].Init == nil || !got[2].Init.Last || got[2].Tables[0].InsertRows != 5 {
 		t.Fatalf("parts %+v %+v", got[1], got[2])
 	}
+	// its progress: every row read counted, the job's index and destination table named
+	j.name, j.estimate = "logs", 1000
+	if p := j.progress(); p.Rows != int64(initPartRows+5) || p.Index != "logs" || p.Table != "logs_p.access" || p.Estimate != 1000 {
+		t.Fatalf("progress %+v", p)
+	}
 	last := got[2].Tables[0]
 	if string(files[2][last.Inserts]) != string(files[2][last.Deletes]) || !strings.HasPrefix(string(files[2][last.Inserts]), fmt.Sprintf("%d\t2026-01-05 00:00:00\n", initPartRows+1)) {
 		t.Fatalf("part rows %q keys %q", files[2][last.Inserts], files[2][last.Deletes])
