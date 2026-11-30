@@ -188,6 +188,14 @@ function DBServers({ selectedCluster, user }) {
           id: 'prfIgn'
         }
       ),
+      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
+        cell: (info) => info.getValue(),
+        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
+        width: '40px',
+        minWidth: '40px',
+        maxWidth: '40px',
+        id: 'usingGtid'
+      }),
       columnHelper.accessor(
         (row) => (
           <CheckOrCrossIcon
@@ -252,14 +260,6 @@ function DBServers({ selectedCluster, user }) {
         id: 'repSyn',
         maxWidth: '40px',
         width: '40px'
-      }),
-      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
-        cell: (info) => info.getValue(),
-        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
-        width: '40px',
-        minWidth: '40px',
-        maxWidth: '40px',
-        id: 'usingGtid'
       })
     ],
     [
