@@ -245,6 +245,13 @@ interface's base, the family's own work its plugin.
    - rejoin: a stopped replica restarted and rejoined, and the old master's flashback or dump
      rejoin after a failover;
    - reseed: a replica reseeded from a logical backup and from a physical one.
+
+   The regtests run for it (`/api/clusters/{cluster}/tests/actions/run/{test}`), on a 3-node
+   MariaDB cluster and a 3-node MySQL 8 cluster of a dev instance:
+   `testSwitchover2TimesReplicationOkNoSemiSyncNoRplCheck`, `testFailoverNoRplChecksNoSemiSync`,
+   `testFailoverAssyncAutoRejoinFlashback` (MariaDB) or `testFailoverAssyncAutoRejoinDump` (MySQL),
+   `testResticReseedDump`, and `testResticReseedMariabackup` (MariaDB) or
+   `testResticReseedXtrabackup` (MySQL).
 2. **monitor_cdc replaces ExternalServer**:
    1. `MonitorBase` created (`cluster/monitor_base.go`), and `CDCLink`, embedding it, implementing
       `Monitor` + `Replicator`: its check every tick
