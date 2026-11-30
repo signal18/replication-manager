@@ -25,7 +25,7 @@ SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VER
 
 .PHONY: all bin server non-cgo tar react osc osc-bin osc-basedir \
         tst tst-basedir pro pro-bin pro-basedir cli arb emb \
-        plugins plugin-keys plugin-sigs plugin-push plugin-repo-init plugins-clean \
+        plugins plugin-keys plugin-sigs plugins-enterprise plugin-push plugin-repo-init plugins-clean \
         clean proto repos
 
 all: cli bin arb
@@ -212,7 +212,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		    --ldflags "-extldflags '-static' -w -s" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
-	$(MAKE) plugin-sigs
+	$(MAKE) plugin-sigs plugins-enterprise
 	@if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
 		$(MAKE) plugin-push || echo "WARNING: plugin-push failed (non-fatal)"; \
 	else \
@@ -335,6 +335,86 @@ plugin-sigs: plugin-keys
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"
 	@echo "Public key → $(PLUGIN_SIG_DIR)/plugin-signing.pub"
 
+# ---- Enterprise plugins, built from the signer repo source (#2475) ------------
+# The enterprise plugins are closed source: each one is a Go module of the private signer
+# repo, source/<name>/ (main.go, <name>.manifest.json, go.mod). With PLUGIN_ENTERPRISE=ON and
+# the signer credentials set, plugin-keys has cloned that repo into PLUGIN_SIGNER_CLONE, and
+# every source/<name>/ holding a go.mod and a main.go is built as build/plugins/<name> against
+# THIS checkout, signed with the same key as the public plugins (.sig in share/plugins), its
+# <name>.manifest.json copied next to the binary (where repman reads it).
+#
+# Opt-in, like PLUGIN_PUSH: the release, nightly and package builds also hold the credentials
+# and stay as they are; the dev image and the dev scripts (docker/dev) set it. Without the
+# switch or without credentials: public plugins only, one line says so.
+#
+# A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager);
+# a copy of it under build/plugins-enterprise/ (go build -modfile) points at $(CURDIR) instead,
+# and -mod=mod lets Go resolve the dependencies of this checkout. Nothing is ever written in the
+# clone: plugin-push commits it with git add -A.
+# -mod=mod may download modules: an offline build fails that plugin only.
+# A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
+# the other enterprise plugins and the public set are unaffected. A source/<name>/ named like a
+# public plugin is refused (ERROR), so it can never overwrite or remove the public one, and so is
+# a module that requires replication-manager without a replace the rewrite turns into this
+# checkout. An enterprise plugin removed from the signer source stays in build/plugins and
+# share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
+PLUGIN_ENTERPRISE         ?= OFF
+PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
+PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
+PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
+
+# The keys (and the clone) only when the switch is on: off, the target prints its line only.
+ifeq ($(PLUGIN_ENTERPRISE),ON)
+plugins-enterprise: plugin-keys
+endif
+plugins-enterprise:
+	@if [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
+		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
+	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
+		echo "No signer credentials (PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN) -- enterprise plugins skipped, public plugins only"; \
+	elif [ ! -d "$(PLUGIN_ENTERPRISE_SRC_DIR)" ]; then \
+		echo "ERROR: the signer repo clone has no source/ directory -- enterprise plugins skipped"; \
+	else \
+		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR) $(PLUGIN_ENTERPRISE_MODDIR); \
+		built=""; failed=""; \
+		for dir in "$(PLUGIN_ENTERPRISE_SRC_DIR)"/*/; do \
+			dir=$${dir%/}; name=$$(basename "$$dir"); \
+			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
+			case " $(PLUGIN_PUBLIC_NAMES) " in *" $$name "*) \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
+				continue;; esac; \
+			echo "Building enterprise plugin: $$name"; \
+			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
+			sed -E 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' "$$dir/go.mod" > "$$mod"; \
+			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
+				continue; fi; \
+			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
+			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
+			      go build -modfile="$$mod" -mod=mod \
+			        --ldflags "-extldflags '-static' -w -s" \
+			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
+			   && $(PLUGIN_SIGNER_BIN) sign \
+			        --private-key "$(PLUGIN_SIGNING_KEY)" \
+			        --sig-dir     "$(PLUGIN_SIG_DIR)" \
+			        "$(PLUGIN_BINDIR)/$$name"; then \
+				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				if [ -f "$$dir/$$name.manifest.json" ]; then \
+					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				fi; \
+				built="$$built $$name"; echo "  signed $$name"; \
+			else \
+				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json" "$(PLUGIN_SIG_DIR)/$$name.sig"; \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name failed to build or sign -- skipped"; \
+			fi; \
+		done; \
+		echo "Enterprise plugins built and signed:$${built:- none}"; \
+		if [ -n "$$failed" ]; then echo "ERROR: enterprise plugins NOT built:$$failed"; fi; \
+	fi
+
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/wire-v$(WIRE_VERSION)/          + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink — one latest set per wire)
@@ -376,7 +456,7 @@ plugin-push:
 	fi
 
 plugins-clean:
-	rm -rf $(PLUGIN_BINDIR)
+	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_MODDIR)
 	rm -f $(PLUGIN_SIGNER_BIN)
 	rm -f $(PLUGIN_SIG_DIR)/plugin-*.sig
 	rm -rf $(PLUGIN_SIGNER_CLONE)
