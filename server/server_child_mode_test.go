@@ -109,8 +109,8 @@ func TestChildTypesListed(t *testing.T) {
 	}{
 		"innodb":      {true, ""},
 		"aria":        {true, ""},
-		"tidesdb":     {false, "engine not loaded on the parent's servers (not read yet), and a release with its package"},
-		"rocksdb":     {false, "engine not loaded on the parent's servers (not read yet)"},
+		"tidesdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
+		"rocksdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"duckdb":      {false, "requires the enterprise plan"},
 		"s3":          {false, "plugin not installed on this instance"},
 		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
@@ -118,6 +118,21 @@ func TestChildTypesListed(t *testing.T) {
 		if e := engines[value]; e.Enabled != want.enabled || e.Reason != want.reason {
 			t.Errorf("engine %s: %+v, want enabled %v reason %q", value, e, want.enabled, want.reason)
 		}
+	}
+	// the child's engines are its own tags': with the bundle on an official MariaDB image, RocksDB
+	// and TidesDB are enabled whatever the parent loads, and the child gets each index engine's tag
+	parent.Conf.ProvDbDockerEnginesBundle, parent.Conf.ProvDbImg = true, "mariadb:11.4"
+	for _, e := range childEngines(parent) {
+		if (e.Value == "rocksdb" || e.Value == "tidesdb") && !e.Enabled {
+			t.Errorf("engine %s with the bundle: %+v", e.Value, e)
+		}
+	}
+	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}})
+	if strings.Join(tags, ",") != "myrocks,duckdb" {
+		t.Errorf("the child's engine tags: %v", tags)
+	}
+	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); len(tags) != 0 {
+		t.Errorf("no bundle on a custom image: %v", tags)
 	}
 	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "duckdb": false, "aria-packed": false} {
 		if engines[value].Partitionable != part {

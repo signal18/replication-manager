@@ -194,23 +194,25 @@ type ChildEngine struct {
 }
 
 // childEngines are the engines of the MariaDB child, in the order the user sees them: InnoDB,
-// Aria, TidesDB, RocksDB, DuckDB, S3, packed Aria. An engine is enabled when the parent's master
-// has it loaded (its plugins as the monitor reads them; the built-in InnoDB and Aria when not read
-// yet: the child takes the parent's tags), and, for DuckDB and S3, when their enterprise plugin is
-// on this instance and the seat's plan grants it. Packed Aria is designed, not available yet.
+// Aria, TidesDB, RocksDB, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
+// is not built in is enabled when the child's own tag loads it (the engines bundle on the image
+// the child runs, the parent's: EnginesBundleLoads; the child gets the tag of each index's engine
+// at its creation), or when the parent's master already has it loaded (an image that carries it);
+// for DuckDB and S3, also when their enterprise plugin is on this instance and the seat's plan
+// grants it. Packed Aria is designed, not available yet.
 func childEngines(parent *cluster.Cluster) []ChildEngine {
 	m := parent.GetMaster()
 	loaded := func(plugin, tag string, builtin bool) (bool, string) {
-		if m == nil || m.Plugins == nil || len(m.Plugins.ToNewMap()) == 0 {
-			if builtin {
-				return true, ""
-			}
-			return false, "engine not loaded on the parent's servers (not read yet)"
-		}
-		if m.HasInstallPlugin(plugin) {
+		if builtin {
 			return true, ""
 		}
-		return false, "engine not loaded: the " + tag + " tag on the parent (the child takes its tags; ENGINES_BUNDLE.md)"
+		if _, ok := cluster.EnginesBundleLoads(parent.Conf, parent.Conf.ProvDbImg, tag2engine(tag)); ok {
+			return true, ""
+		}
+		if m != nil && m.Plugins != nil && m.HasInstallPlugin(plugin) {
+			return true, ""
+		}
+		return false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"
 	}
 	granted := func(engine string) (bool, string) {
 		plugin := cluster.IndexEngineDestination(engine)
@@ -241,12 +243,29 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		if ok {
 			ok, why = loaded(e.plugin, e.tag, e.builtin)
 		}
-		if e.value == "tidesdb" && !ok && strings.HasPrefix(why, "engine not loaded") {
-			why += ", and a release with its package"
-		}
 		out = append(out, ChildEngine{Value: e.value, Label: e.label, TargetEngine: e.engine, Partitionable: e.partitionable, Enabled: ok, Reason: why})
 	}
 	return append(out, ChildEngine{Value: "aria-packed", Label: "Aria, packed (read-only, whole table)", TargetEngine: "Aria", Reason: "not available yet: its rebuild path is designed (CDC_CORE.md)"})
+}
+
+// tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb).
+func tag2engine(tag string) string {
+	if tag == "myrocks" {
+		return "rocksdb"
+	}
+	return tag
+}
+
+// childEngineTags are the db tags the child needs for its indexes' engines (the bundle's tags:
+// myrocks, tidesdb, duckdb, s3), each once, in the indexes' order.
+func childEngineTags(conf *config.Config, image string, indexes []config.ReplicationPluginIndex) []string {
+	var out []string
+	for _, idx := range indexes {
+		if tag, ok := cluster.EnginesBundleLoads(conf, image, idx.TargetEngine); ok && tag != "" && !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 // childIndexEngines: the target engines an index of the MariaDB child may name (childEngines),
@@ -359,9 +378,9 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 	}
 	switch engine {
 	case "tidesdb":
-		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child needs the tidesdb tag, and a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child gets the tidesdb tag; it needs a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
 	case "rocksdb":
-		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a RocksDB table: the child needs the myrocks tag; MyRocks takes no gap locks and READ COMMITTED or REPEATABLE READ only, and a checkpoint that changes more rows than rocksdb_max_row_locks (1048576 by default) fails and is retried: keep checkpoints below it (CDC_CORE.md)")
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a RocksDB table: the child gets the myrocks tag; MyRocks takes no gap locks and READ COMMITTED or REPEATABLE READ only, and a checkpoint that changes more rows than rocksdb_max_row_locks (1048576 by default) fails and is retried: keep checkpoints below it (CDC_CORE.md)")
 	case "s3":
 		if idx.PartitionColumn == "" {
 			plan.Notes = append(plan.Notes, "index "+idx.Name+" is an S3 table without the partition option: every round rebuilds the whole table")
@@ -461,6 +480,9 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		return plan, err
 	}
 	plan.Notes = append(plan.Notes, "configurator tags: the parent's ("+parent.Conf.ProvTags+")")
+	if tags := childEngineTags(parent.Conf, plan.DBImage, plan.Indexes); len(tags) > 0 {
+		plan.Notes = append(plan.Notes, "configurator tags added for the indexes' engines: "+strings.Join(tags, ", "))
+	}
 	if plan.S3Provider != "" {
 		plan.Notes = append(plan.Notes, "the S3 provider "+plan.S3Provider+" of "+parent.Name+" is copied into the child (keys encrypted) and backs its MariaDB S3 engine: prov-db-s3-provider "+plan.S3Provider+", s3 db tag added")
 	}
@@ -645,6 +667,12 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	// primary key refused by the child's default innodb tag); a topology adds its own on
 	// top (columnstore: mcs, below)
 	cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
+	// and its own: the tag of each index's engine (the child's engines are its own, not the parent's)
+	for _, tag := range childEngineTags(parent.Conf, plan.DBImage, plan.Indexes) {
+		if !cl.Configurator.HaveDBTag(tag) {
+			cl.AddDBTagConfig(tag)
+		}
+	}
 	if plan.S3Provider != "" {
 		if err := cl.UseS3EngineProviderOf(parent, plan.S3Provider); err != nil {
 			return cl, fail(err)

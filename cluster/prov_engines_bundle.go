@@ -80,6 +80,19 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 	return out
 }
 
+// EnginesBundleLoads reports whether a db tag on a cluster of this configuration, with the image
+// image, makes the bundle load an engine (the tag of enginesBundleTagEngines, the bundle switch on,
+// an official MariaDB image), and the tag's name for the engine ("" when no tag loads it). A child
+// cluster's engines are its own tags' (server_child_cluster.go), not its parent's.
+func EnginesBundleLoads(conf *config.Config, image, engine string) (tag string, ok bool) {
+	for _, e := range enginesBundleTagEngines {
+		if e.engine == strings.ToLower(engine) {
+			return e.tag, conf.ProvDbDockerEnginesBundle && isOfficialMariaDBImage(image)
+		}
+	}
+	return "", false
+}
+
 // shardProxyEnginesBundle is what the bundle fetches for the Spider shard proxy: Spider, always (a
 // shard proxy is nothing without it, no tag needed), on an official MariaDB image
 // (prov-proxy-docker-shardproxy-img) with its data on a volume (the bundle is a directory of that

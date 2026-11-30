@@ -30,7 +30,13 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   MariaDB (fed by CDC, its indexes each in an engine of its choice: InnoDB, Aria, TidesDB, RocksDB,
   DuckDB, S3, packed Aria, `childEngines`, see CDC_CORE.md) and ColumnStore, each enabled, or
   listed disabled with its reason: "plugin not installed on this instance", "requires the
-  enterprise plan", "engine not loaded". Never hidden. The user picks an engine, never a plugin. A refused plan (confirm false: no logical backup on the
+  enterprise plan", "engine not loadable". Never hidden. The user picks an engine, never a plugin.
+  The child's engines are its own (fixed 30/11: they followed the parent's loaded plugins, so
+  RocksDB needed the myrocks tag on the parent): an engine that is not built in is enabled when
+  the engines bundle can load it on the image the child runs (`EnginesBundleLoads`: the bundle on,
+  an official MariaDB image) or the parent's image already carries it, and the child gets the tag
+  of each index's engine (`childEngineTags`: myrocks, tidesdb, duckdb, s3) on top of the parent's
+  tags at its creation; the plan lists them. A refused plan (confirm false: no logical backup on the
   parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes}`
   (`writePlanRefusal`), the modal shows the reason and keeps every kind. The modal's first plan
   is an empty form: missing tables (table mode) or indexes (index mode) are a note of the plan,
