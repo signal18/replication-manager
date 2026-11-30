@@ -33,13 +33,30 @@ func (InnoDB) Session() []string {
 	return []string{"SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO,NO_ENGINE_SUBSTITUTION'"}
 }
 
-// RefuseEngine: the tables are InnoDB (target_engine InnoDB, or unset). Aria is not taken yet:
-// its tables are not transactional, the position would no longer commit with the rows.
+// RefuseEngine: the MariaDB destination writes any engine of the target that takes row writes
+// (InnoDB, Aria, MyISAM, TidesDB...; CheckEngine asks the target): the S3 engine takes none, its
+// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc.
 func (InnoDB) RefuseEngine(engine string) string {
-	if engine == "" || strings.EqualFold(engine, "InnoDB") {
-		return ""
+	if strings.EqualFold(engine, "S3") {
+		return "target_engine S3: S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"
 	}
-	return fmt.Sprintf("target_engine %s: this destination writes InnoDB tables", engine)
+	return ""
+}
+
+// CheckEngine is EngineChecker: the target supports engine (information_schema.ENGINES), and
+// whether it is transactional. InnoDB, or no engine named, needs no question.
+func (InnoDB) CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (bool, string) {
+	if engine == "" || strings.EqualFold(engine, "InnoDB") {
+		return true, ""
+	}
+	ok, tx, q, err := dbhelper.EngineSupportConn(ctx, conn, nil, engine)
+	if err != nil {
+		return false, fmt.Sprintf("target_engine %s: %s (%s)", engine, err, q)
+	}
+	if !ok {
+		return false, fmt.Sprintf("target_engine %s: engine not loaded on the target", engine)
+	}
+	return tx, ""
 }
 
 // Create: the table the target holds is already InnoDB.

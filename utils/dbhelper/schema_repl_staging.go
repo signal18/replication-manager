@@ -5,6 +5,7 @@
 package dbhelper
 
 import (
+	"database/sql"
 	"context"
 	"fmt"
 	"strings"
@@ -48,6 +49,41 @@ func ConvertTableEngineConn(ctx context.Context, conn *sqlx.Conn, myver *version
 		query += "MODIFY " + def + ", "
 	}
 	query += "ENGINE=" + engine
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// EngineSupportConn is what information_schema.ENGINES says of engine on conn: supported (YES or
+// DEFAULT), transactional (TRANSACTIONS YES), and false, false when the server does not know it.
+// PostgreSQL has no storage engine: ErrNoStorageEngine.
+func EngineSupportConn(ctx context.Context, conn *sqlx.Conn, myver *version.Version, engine string) (bool, bool, string, error) {
+	if myver != nil && myver.IsPostgreSQL() {
+		return false, false, "", ErrNoStorageEngine
+	}
+	query := "SELECT SUPPORT, IFNULL(TRANSACTIONS, 'NO') FROM information_schema.ENGINES WHERE UPPER(ENGINE) = UPPER(?)"
+	var support, tx string
+	err := conn.QueryRowxContext(ctx, query, engine).Scan(&support, &tx)
+	if err == sql.ErrNoRows {
+		return false, false, query, nil
+	}
+	if err != nil {
+		return false, false, query, err
+	}
+	s := strings.ToUpper(support)
+	return s == "YES" || s == "DEFAULT", strings.EqualFold(tx, "YES"), query, nil
+}
+
+// SetPageCompressedConn turns InnoDB page compression on for schema.table (PAGE_COMPRESSED=1:
+// writable, transparent). PostgreSQL: ErrNoStorageEngine.
+func SetPageCompressedConn(ctx context.Context, conn *sqlx.Conn, myver *version.Version, schema, table string) (string, error) {
+	if myver != nil && myver.IsPostgreSQL() {
+		return "", ErrNoStorageEngine
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + quoted + " PAGE_COMPRESSED=1"
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }

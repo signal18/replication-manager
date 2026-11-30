@@ -31713,6 +31713,10 @@ const docTemplate = `{
                 "name": {
                     "type": "string"
                 },
+                "pageCompressed": {
+                    "description": "PageCompressed: the destination table is InnoDB with page compression (PAGE_COMPRESSED=1:\nwritable, transparent), the \"compressed\" engine of the New Child Cluster",
+                    "type": "boolean"
+                },
                 "partitionColumn": {
                     "description": "the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of\nthe result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,\n2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)",
                     "type": "string"
@@ -36373,6 +36377,32 @@ const docTemplate = `{
                 }
             }
         },
+        "server.ChildEngine": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "pageCompressed": {
+                    "type": "boolean"
+                },
+                "partitioned": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "targetEngine": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "server.ChildPlan": {
             "type": "object",
             "properties": {
@@ -36526,6 +36556,13 @@ const docTemplate = `{
                 },
                 "enabled": {
                     "type": "boolean"
+                },
+                "engines": {
+                    "description": "Engines: the destination engines of an index through this kind (the MariaDB destination)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.ChildEngine"
+                    }
                 },
                 "help": {
                     "type": "string"

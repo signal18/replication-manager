@@ -1,0 +1,104 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+)
+
+// The MariaDB destination writes any engine the target supports: InnoDB with no question, the
+// others asked to the target (supported, transactional); S3 is the enterprise plugin's.
+func TestInnoDBDestinationEngines(t *testing.T) {
+	if why := (InnoDB{}).RefuseEngine("S3"); !strings.Contains(why, "repl-mariadb-s3-cdc") {
+		t.Fatalf("S3: %q", why)
+	}
+	for _, e := range []string{"", "InnoDB", "Aria", "MyISAM", "TidesDB"} {
+		if why := (InnoDB{}).RefuseEngine(e); why != "" {
+			t.Errorf("%s refused: %s", e, why)
+		}
+	}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := regexp.QuoteMeta("SELECT SUPPORT, IFNULL(TRANSACTIONS, 'NO') FROM information_schema.ENGINES WHERE UPPER(ENGINE) = UPPER(?)")
+	mock.ExpectQuery(q).WithArgs("Aria").WillReturnRows(sqlmock.NewRows([]string{"s", "t"}).AddRow("YES", "NO"))
+	mock.ExpectQuery(q).WithArgs("TidesDB").WillReturnRows(sqlmock.NewRows([]string{"s", "t"}).AddRow("YES", "YES"))
+	mock.ExpectQuery(q).WithArgs("TokuDB").WillReturnRows(sqlmock.NewRows([]string{"s", "t"}))
+	if tx, why := (InnoDB{}).CheckEngine(context.Background(), conn, "InnoDB"); !tx || why != "" {
+		t.Fatalf("InnoDB: %v %q", tx, why)
+	}
+	if tx, why := (InnoDB{}).CheckEngine(context.Background(), conn, "Aria"); tx || why != "" {
+		t.Fatalf("Aria, supported and not transactional: %v %q", tx, why)
+	}
+	if tx, why := (InnoDB{}).CheckEngine(context.Background(), conn, "TidesDB"); !tx || why != "" {
+		t.Fatalf("TidesDB, transactional: %v %q", tx, why)
+	}
+	if _, why := (InnoDB{}).CheckEngine(context.Background(), conn, "TokuDB"); !strings.Contains(why, "not loaded on the target") {
+		t.Fatalf("an engine the target does not have: %q", why)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Through the staging, the checkpoint and its position commit in one InnoDB transaction; the
+// position of a staged reader is the staging's, whatever the destination.
+func TestStagingCommitsThePosition(t *testing.T) {
+	a := &applier{dest: duckLike{}, staged: true}
+	if p, ok := a.positioner(); !ok || p == nil {
+		t.Fatal("a staged reader's position is the staging's")
+	}
+	a.staged = false
+	if _, ok := a.positioner(); ok {
+		t.Fatal("a direct apply into a destination without a position has none")
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `replication_manager_staging`.`replplugin_position`")).WithArgs("feed", int64(7), "0-1-7").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	m := wire.Manifest{Seq: 7, GTID: "0-1-7"}
+	err = stage(context.Background(), conn, duckLike{}, m, nil, nil, func(c *sqlx.Conn) error {
+		return InnoDB{}.SavePosition(context.Background(), c, "feed", wire.Applied{Seq: m.Seq, GTID: m.GTID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// duckLike is a destination without a position of its own (DuckDB, Aria through the staging).
+type duckLike struct{}
+
+func (duckLike) Name() string                                        { return "ducklike" }
+func (duckLike) Refuse(TableDesc) string                             { return "" }
+func (duckLike) Create(context.Context, *sqlx.Conn, TableDesc) error { return nil }
+func (duckLike) Session() []string                                   { return nil }
+func (duckLike) Apply(context.Context, *sqlx.Conn, string, string, wire.TableFiles, map[string][]byte, string, func([][]interface{}) error) (string, error) {
+	return "", nil
+}

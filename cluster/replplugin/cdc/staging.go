@@ -57,7 +57,7 @@ func StagingNames(schema, table string) (rows, keys string) {
 // stage applies checkpoint m to the staging on conn: the staging tables created when missing
 // (a DDL, before the transaction), then in one transaction each table's keys deleted from its
 // rows table and added to its keys table, its rows loaded.
-func stage(ctx context.Context, conn *sqlx.Conn, dest Destination, m wire.Manifest, files map[string][]byte, name func(wire.TableFiles) string) error {
+func stage(ctx context.Context, conn *sqlx.Conn, dest Destination, m wire.Manifest, files map[string][]byte, name func(wire.TableFiles) string, savePosition func(*sqlx.Conn) error) error {
 	for _, t := range m.Tables {
 		rows, keys := StagingNames(t.Schema, t.Table)
 		if q, err := dbhelper.CreateStagingTables(ctx, conn, nil, StagingSchema, rows, keys, t.Schema, t.Table, t.KeyColumns); err != nil {
@@ -76,6 +76,13 @@ func stage(ctx context.Context, conn *sqlx.Conn, dest Destination, m wire.Manife
 		if _, err := dest.Apply(ctx, conn, StagingSchema, rows, t, files, name(t), addKeys); err != nil {
 			rollbackFresh(conn)
 			return err
+		}
+	}
+	// the checkpoint's position in the same transaction (CDC_S3_STREAM.md, crash recovery)
+	if savePosition != nil {
+		if err := savePosition(conn); err != nil {
+			rollbackFresh(conn)
+			return fmt.Errorf("the position in the staging: %w", err)
 		}
 	}
 	_, err := conn.ExecContext(ctx, "COMMIT")

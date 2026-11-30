@@ -109,6 +109,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := refuseTarget(a.dest, db); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
+	if ck, ok := a.dest.(EngineChecker); ok {
+		if _, why := ck.CheckEngine(ctx, conn, idx.TargetEngineName()); why != "" {
+			return fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+	}
 	cols := make([]dbhelper.ColumnDef, len(e.Columns))
 	names := make([]string, len(e.Columns))
 	for i, c := range e.Columns {
@@ -152,6 +157,19 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			}
 		}
 	}
+	// the index's own engine (another than the target's default InnoDB), its page compression
+	if _, ok := a.dest.(EngineChecker); ok {
+		if engine := idx.TargetEngineName(); engine != "" && !strings.EqualFold(engine, "InnoDB") {
+			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, e.Table, engine, nil); err != nil {
+				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, e.Table, engine, err, q)
+			}
+		}
+		if idx.PageCompressed {
+			if q, err := dbhelper.SetPageCompressedConn(ctx, conn, nil, e.Schema, e.Table); err != nil {
+				return fmt.Errorf("index %s: page compression of %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+			}
+		}
+	}
 	if sc, ok := a.dest.(SchemaCreator); ok {
 		if err := sc.CreateFromSchema(ctx, conn, e); err != nil {
 			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
@@ -186,6 +204,14 @@ type SourceKeyDeleter interface {
 // emptied (S3: its delta tables, whose layout depends on the index's mode and source keys).
 type SchemaCreator interface {
 	CreateFromSchema(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error
+}
+
+// EngineChecker is a destination that asks the target whether it supports an index's engine:
+// transactional (the checkpoint applied with its position in one transaction) or not (the
+// checkpoint goes through the InnoDB staging, its position committed there: applier.staged),
+// or why not ("" when supported).
+type EngineChecker interface {
+	CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (transactional bool, why string)
 }
 
 // EngineRefuser is a destination that says which target_engine of an index it takes ("" it

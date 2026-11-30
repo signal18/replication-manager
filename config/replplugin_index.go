@@ -46,6 +46,9 @@ type ReplicationPluginIndex struct {
 	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
 	// indexes side by side (CDC_S3_STREAM.md)
 	Destination string `mapstructure:"destination" toml:"destination" json:"destination,omitempty"`
+	// PageCompressed: the destination table is InnoDB with page compression (PAGE_COMPRESSED=1:
+	// writable, transparent), the "compressed" engine of the New Child Cluster
+	PageCompressed bool `mapstructure:"page-compressed" toml:"page-compressed" json:"pageCompressed,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -221,6 +224,9 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)
+		}
+		if e.PageCompressed {
+			part["page-compressed"] = true
 		}
 		if err := writeEntryToml(&b, section, "replication-plugin-index", part); err != nil {
 			return "", err

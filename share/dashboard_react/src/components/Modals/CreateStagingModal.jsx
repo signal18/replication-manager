@@ -48,7 +48,7 @@ import { createChildCluster, selectClusterS3Providers } from '../../redux/cluste
 const NATIVE_KIND = { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master.', enabled: true }
 
 // an index of index mode, as the child's replication-plugin-index holds it (the config's keys)
-const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', targetEngine: '', destination: '' })
+const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', targetEngine: '', pageCompressed: false, partitionColumn: '', partitionPeriod: '', destination: '' })
 
 function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canStage = true, isOpen, closeModal }) {
   // the replication plugin type of the child, and the staging option of the Native type
@@ -65,6 +65,22 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
   const [indexes, setIndexes] = useState([newIndex()])
   const setIndex = (i, field, value) => {
     setIndexes(indexes.map((x, n) => (n === i ? { ...x, [field]: value } : x)))
+    setPlan(null)
+  }
+  // the engines of an index's destination, from the back end (the MariaDB destination's list)
+  const enginesOf = (x) => typeOf(x.destination || childType)?.engines || []
+  const engineValueOf = (x) =>
+    x.engine ||
+    enginesOf(x).find((e) => e.targetEngine.toLowerCase() === (x.targetEngine || 'InnoDB').toLowerCase() && !!e.pageCompressed === !!x.pageCompressed && !!e.partitioned === !!x.partitionColumn)?.value || ''
+  const setEngine = (i, value) => {
+    const e = enginesOf(indexes[i]).find((k) => k.value === value)
+    setIndexes(
+      indexes.map((x, n) =>
+        n === i
+          ? { ...x, engine: value, targetEngine: e ? e.targetEngine : '', pageCompressed: !!e?.pageCompressed, partitionColumn: e?.partitioned ? x.partitionColumn : '', partitionPeriod: e?.partitioned ? x.partitionPeriod : '' }
+          : x
+      )
+    )
     setPlan(null)
   }
   const dispatch = useDispatch()
@@ -212,8 +228,29 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
                               </option>
                             ))}
                         </Select>
-                        <Input size='sm' value={x.targetEngine} placeholder="engine (empty: the destination's)" onChange={(e) => setIndex(i, 'targetEngine', e.target.value)} />
+                        {enginesOf(x).length > 0 ? (
+                          <Select size='sm' value={engineValueOf(x)} onChange={(e) => setEngine(i, e.target.value)}>
+                            {enginesOf(x).map((k) => (
+                              <option key={k.value} value={k.value} disabled={!k.enabled}>
+                                {k.label}{k.enabled ? '' : ` (${k.reason})`}
+                              </option>
+                            ))}
+                          </Select>
+                        ) : (
+                          <Input size='sm' value={x.targetEngine} placeholder="engine (empty: the destination's)" onChange={(e) => setIndex(i, 'targetEngine', e.target.value)} />
+                        )}
                       </Stack>
+                      {(enginesOf(x).find((k) => k.value === engineValueOf(x))?.partitioned || x.partitionColumn) && (
+                        <Stack direction='row' spacing={2}>
+                          <Input size='sm' value={x.partitionColumn} placeholder='partition column (a date or an id of the result)' onChange={(e) => setIndex(i, 'partitionColumn', e.target.value)} />
+                          <Select size='sm' value={x.partitionPeriod} onChange={(e) => setIndex(i, 'partitionPeriod', e.target.value)}>
+                            <option value=''>partition period</option>
+                            {['day', 'week', 'month', 'year', '1M', '2M', '5M', '10M', '20M', '50M'].map((v) => (
+                              <option key={v} value={v}>{v}</option>
+                            ))}
+                          </Select>
+                        </Stack>
+                      )}
                       {indexes.length > 1 && (
                         <RMButton size='small' variant='outline' onClick={() => { setIndexes(indexes.filter((_, n) => n !== i)); setPlan(null) }}>
                           Remove

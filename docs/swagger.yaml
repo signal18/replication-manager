@@ -2506,6 +2506,11 @@ definitions:
         type: string
       name:
         type: string
+      pageCompressed:
+        description: |-
+          PageCompressed: the destination table is InnoDB with page compression (PAGE_COMPRESSED=1:
+          writable, transparent), the "compressed" engine of the New Child Cluster
+        type: boolean
       partitionColumn:
         description: |-
           the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of
@@ -5733,6 +5738,23 @@ definitions:
       upgrade_id:
         type: string
     type: object
+  server.ChildEngine:
+    properties:
+      enabled:
+        type: boolean
+      label:
+        type: string
+      pageCompressed:
+        type: boolean
+      partitioned:
+        type: boolean
+      reason:
+        type: string
+      targetEngine:
+        type: string
+      value:
+        type: string
+    type: object
   server.ChildPlan:
     properties:
       backup:
@@ -5862,6 +5884,12 @@ definitions:
         type: boolean
       enabled:
         type: boolean
+      engines:
+        description: 'Engines: the destination engines of an index through this kind
+          (the MariaDB destination)'
+        items:
+          $ref: '#/definitions/server.ChildEngine'
+        type: array
       help:
         type: string
       label:

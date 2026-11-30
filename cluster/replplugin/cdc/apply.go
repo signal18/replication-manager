@@ -57,6 +57,9 @@ type applier struct {
 	last                  *merged
 	// lastSourceTime: the source time of the last checkpoint applied (its manifest's)
 	lastSourceTime int64
+	// staged: the checkpoints go through the InnoDB staging, their position committed there: a
+	// merge interval, or an index of a non-transactional engine (Aria, MyISAM), merged every round
+	staged bool
 }
 
 // fill puts what the apply did into a status line.
@@ -191,7 +194,8 @@ func (a *applier) runOnce(ctx context.Context) {
 		a.setErr(err)
 		return
 	}
-	if p, ok := a.dest.(Positioner); ok && a.fresh {
+	a.staged = a.cfg.MergeIntervalMs > 0 || a.nonTransactionalIndex(ctx, db)
+	if p, ok := a.positioner(); ok && a.fresh {
 		if err := a.resetPosition(ctx, db, p); err != nil {
 			a.setErr(err)
 			return
@@ -220,7 +224,7 @@ func (a *applier) runOnce(ctx context.Context) {
 		case <-time.After(applyEvery):
 		}
 		// a merge interval set back to 0: the staging merged once, it would be lost otherwise
-		if a.cfg.MergeIntervalMs == 0 {
+		if a.cfg.MergeIntervalMs == 0 && !a.staged {
 			if _, err := os.Stat(mergedPath); err == nil {
 				if err := a.merge(ctx, db); err != nil {
 					a.setErr(fmt.Errorf("last merge of the staging before the merge interval 0: %w", err))
@@ -260,7 +264,7 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.done = done
 			a.mu.Unlock()
 		}
-		if failed == nil && a.cfg.MergeIntervalMs > 0 {
+		if failed == nil && a.staged {
 			if err := a.mergeWhenDue(ctx, db, done); err != nil {
 				failed = fmt.Errorf("merge of the staging: %w", err)
 			}
@@ -275,6 +279,41 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 		a.setErr(failed)
 	}
+}
+
+// positioner is where the reader's position commits with the rows: the destination's own
+// (InnoDB), or, through the staging, the staging's InnoDB (the destination may be Aria, MyISAM,
+// DuckDB...); none for a direct apply into a destination without one.
+func (a *applier) positioner() (Positioner, bool) {
+	if p, ok := a.dest.(Positioner); ok {
+		return p, true
+	}
+	if a.staged {
+		return InnoDB{}, true
+	}
+	return nil, false
+}
+
+// nonTransactionalIndex: an index's engine the target supports without transactions (Aria,
+// MyISAM): its checkpoints go through the staging.
+func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
+	ck, ok := a.dest.(EngineChecker)
+	if !ok {
+		return false
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	for _, idx := range a.cfg.Indexes {
+		if e := idx.TargetEngineName(); e != "" && !strings.EqualFold(e, "InnoDB") {
+			if tx, why := ck.CheckEngine(ctx, conn, e); why == "" && !tx {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MissingCheckpointError: the reader's next checkpoint is gone while later ones are there (the
@@ -377,8 +416,12 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 	name := func(t wire.TableFiles) string {
 		return fmt.Sprintf("replplugin-%d-%d-%s.%s", os.Getpid(), m.Seq, t.Schema, t.Table)
 	}
-	if a.cfg.MergeIntervalMs > 0 {
-		return m.GTID, stage(ctx, conn, a.dest, m, files, name)
+	if a.staged {
+		// the checkpoint and its position in one InnoDB transaction (the staging's)
+		p, _ := a.positioner()
+		return m.GTID, stage(ctx, conn, a.dest, m, files, name, func(c *sqlx.Conn) error {
+			return p.SavePosition(ctx, c, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID})
+		})
 	}
 	p, transactional := a.dest.(Positioner)
 	if transactional {

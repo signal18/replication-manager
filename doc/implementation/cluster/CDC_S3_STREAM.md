@@ -167,6 +167,45 @@ Open, proposed:
   Proposed: the cap and its deletion apply to a publisher with a separate reader (the capture role,
   through S3); the local queue keeps its pause.
 
+## Destination engines (decided)
+
+One MariaDB destination plugin (`repl-mariadb-mariadb-cdc`, `InnoDB` in `cdc/innodb.go`) writes every
+MariaDB engine of the child that takes row writes; an index chooses its engine (`target-engine`,
+and `page-compressed`, `partition-column` / `partition-period`).
+
+- **Writable family**, applied by the plugin:
+  - InnoDB, InnoDB page compressed (`PAGE_COMPRESSED=1`, the "compressed" choice: writable,
+    transparent), InnoDB partitions (by range of a date or an id, made ahead, purged after N days),
+    TidesDB (transactional, its library from the engines bundle): applied directly, the position
+    in the same transaction;
+  - Aria and MyISAM (not transactional): through the InnoDB staging, the checkpoint and its
+    position committed there in one transaction, then merged into the table every round
+    (`applier.staged`, `nonTransactionalIndex`, `stage`); the merge is idempotent by key.
+  - The engine is checked on the target (`EngineChecker`, `information_schema.ENGINES`: supported,
+    transactional); the table is made with its columns then moved to the engine
+    (`ConvertTableEngineConn`) and compressed (`SetPageCompressedConn`).
+- **Read-only family** (S3 partitions, packed MyISAM), designed, built with the S3 step 2 merge:
+  changes land in InnoDB delta tables (`<t>_replace`, `<t>_delete`, `<t>_applied`) with the
+  position in that transaction; a rebuild then copies the partition or table into a writable work
+  copy, applies the delta, packs it and swaps it in (`EXCHANGE PARTITION`, or `RENAME TABLE`),
+  and empties the delta after the swap. A work copy left by a crash is dropped and redone; the live
+  table is untouched until the one-statement swap (the `_reseed` rule).
+  - The shared rebuild path (partition delta, work copy, swap, bookkeeping: `changedPartitions`,
+    the rebuild driver, `RebuildIndexPartitionStatements`, the partition pool) moves into the public
+    core with a packer interface.
+  - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses
+    `target_engine S3` ("S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"); the S3
+    packer lives in the enterprise plugin, built on the public core, refusing to run without the
+    enterprise plan, and its manifest's tier keeps it disabled in the GUI's list.
+  - **Packed MyISAM:** `myisampack` and `myisamchk` are in the official image, but they work on
+    the table's files, flushed and unused, on the child's host: the pack step runs as a job of the
+    database jobs container (which mounts the datadir), per table, or per partition through a
+    MyISAM work table and `EXCHANGE PARTITION`. Not built yet.
+- **The New Child Cluster** lists the engines from the back end (`childEngines`): enabled when the
+  parent's master has the engine loaded (InnoDB, Aria, MyISAM built in), TidesDB with its reason
+  (the `tidesdb` tag and a release with its package), S3 partitions and packed MyISAM listed with
+  theirs. Never hidden.
+
 ## Crash recovery
 
 Three cases, read from the code (`cluster/replplugin/cdc` and the destination plugins). Each says

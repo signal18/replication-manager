@@ -34,6 +34,7 @@ func TestChildModeValidation(t *testing.T) {
 		{"an index named twice", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{idx("o", "SELECT 1"), idx("o", "SELECT 2")}}, "named twice"},
 		{"an index of a destination not installed", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", Destination: "duckdb"}}}, "not found"},
 		{"an unknown mode", ChildRequest{Mode: "rows"}, "table or index"},
+		{"an S3 index outside the S3 destination", ChildRequest{Mode: "index", Indexes: []config.ReplicationPluginIndex{{Name: "o", SQL: "SELECT 1", SlaveSchema: "d", SlaveTable: "o", TargetEngine: "S3"}}}, "S3 partitions destination"},
 	} {
 		plan := ChildPlan{}
 		err := childModeOf(parent, &plan, tc.req)
@@ -83,5 +84,20 @@ func TestChildTypesListed(t *testing.T) {
 	}
 	if !got["s3"].CDC || got["native"].CDC || got["columnstore"].CDC {
 		t.Error("the CDC flag: the destinations only")
+	}
+	// the MariaDB destination's engines: the writable ones enabled (built-ins before the plugins
+	// are read), TidesDB with its reason, the read-only ones listed with theirs
+	engines := map[string]ChildEngine{}
+	for _, e := range got["innodb"].Engines {
+		engines[e.Value] = e
+	}
+	for value, enabled := range map[string]bool{"innodb": true, "innodb-compressed": true, "innodb-partitions": true, "aria": true, "myisam": true, "tidesdb": false, "s3": false, "myisam-packed": false} {
+		e, ok := engines[value]
+		if !ok || e.Enabled != enabled || (!enabled && e.Reason == "") {
+			t.Errorf("engine %s: %+v, want enabled %v", value, e, enabled)
+		}
+	}
+	if !engines["innodb-compressed"].PageCompressed || !engines["innodb-partitions"].Partitioned || engines["aria"].TargetEngine != "Aria" {
+		t.Error("the engines' index keys")
 	}
 }

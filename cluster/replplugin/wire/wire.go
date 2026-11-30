@@ -260,6 +260,8 @@ type Index struct {
 	// TargetEngine: the destination table's engine on its target (InnoDB, Aria, S3, DuckDB,
 	// as the destination takes them), "" the destination's default; Engine is its alias
 	TargetEngine string `toml:"target_engine" json:"targetEngine,omitempty"`
+	// PageCompressed: the destination table InnoDB with page compression (PAGE_COMPRESSED=1)
+	PageCompressed bool `toml:"page_compressed" json:"pageCompressed,omitempty"`
 	Engine       string `toml:"engine" json:"-"`
 }
 
