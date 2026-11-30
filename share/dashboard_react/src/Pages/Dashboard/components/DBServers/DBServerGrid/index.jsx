@@ -145,7 +145,23 @@ function DBServerGrid({
           return (
             <VStack width='100%' key={rowData.id} className={styles.card}>
               <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
-                <Link to={`/clusters/${clusterName}/${rowData?.id}`}>
+                {/* a CDC link is not a server: no server page, its card shows its CDC info */}
+                {rowData.kind === 'monitor_cdc' ? (
+                  <>
+                  <HStack>
+                    <DBFlavourIcon
+                      dbFlavor={rowData.dbVersion?.flavor}
+                      isBlocking={gridColor.length > 0}
+                      from='gridView'
+                    />
+                    {isLinkMarked(rowData) && (
+                      <RepmanSignal stopped={isLinkStopped(rowData, clusterAlerts)} title={linkStoppedText(rowData, clusterAlerts) || 'replication'} />
+                    )}
+                    <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
+                  </HStack>
+                </>
+                ) : (
+                  <Link to={`/clusters/${clusterName}/${rowData?.id}`}>
                   <HStack>
                     <DBFlavourIcon
                       dbFlavor={rowData.dbVersion?.flavor}
@@ -158,6 +174,7 @@ function DBServerGrid({
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 </Link>
+                )}
                 <Spacer />
 
                 <RMIconButton

@@ -31,7 +31,7 @@ func TestReadCDCRemote(t *testing.T) {
 		case r.Header.Get("Authorization") != "Bearer session":
 			w.WriteHeader(http.StatusUnauthorized)
 		case strings.HasSuffix(r.URL.Path, "/topology/servers"):
-			fmt.Fprint(w, `[{"name":"db1","url":"db1.x:3306","state":"Master"},{"name":"db2","url":"db2.x:3306","state":"Slave"}]`)
+			fmt.Fprint(w, `[{"name":"db1","url":"db1.x:3306","state":"Master"},{"name":"db2","url":"db2.x:3306","state":"Slave"},{"name":"c1","url":"db1.child:3306","state":"Slave","sourceClusterName":"child"}]`)
 		case strings.HasSuffix(r.URL.Path, "/topology/alerts"):
 			fmt.Fprint(w, `{"errors":[],"warnings":[{"number":"WARN0368","desc":"link stopped"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/replication-plugin-stream"):

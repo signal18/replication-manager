@@ -136,9 +136,10 @@ func (cluster *Cluster) readCDCRemote(base, remoteCluster, stream string) *CDCRe
 	}
 	c := url.PathEscape(remoteCluster)
 	var servers []struct {
-		Name  string `json:"name"`
-		URL   string `json:"url"`
-		State string `json:"state"`
+		Name   string `json:"name"`
+		URL    string `json:"url"`
+		State  string `json:"state"`
+		Source string `json:"sourceClusterName"`
 	}
 	if err := get("api/clusters/"+c+"/topology/servers", &servers); err != nil {
 		return fail(err)
@@ -146,6 +147,9 @@ func (cluster *Cluster) readCDCRemote(base, remoteCluster, stream string) *CDCRe
 	for _, s := range servers {
 		if len(r.Servers) >= cdcRemoteMaxServers {
 			break
+		}
+		if s.Source != "" && s.Source != remoteCluster {
+			continue // a child's master the remote cluster follows for its failovers: the child's, not its own
 		}
 		name := s.URL
 		if name == "" {

@@ -33,6 +33,20 @@ function DBServers({ selectedCluster, user }) {
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false)
   const [compareServer, setCompareServer] = useState(null)
 
+  // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
+  // own view, the row's details (its CDC info section), its actions being in its menu
+  const serverLink = (info) => {
+    const row = info.row.original
+    if (row?.kind === 'monitor_cdc') {
+      return (
+        <span role='button' style={{ cursor: 'pointer' }} title='CDC link: show its CDC info' onClick={info.row.getToggleExpandedHandler()}>
+          {info.getValue()}
+        </span>
+      )
+    }
+    return <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>{info.getValue()}</Link>
+  }
+
   const hasMariadbGtid = useMemo(
     () => clusterServers?.some((s) => s.haveMariadbGtid) ?? false,
     [clusterServers]
@@ -87,17 +101,15 @@ function DBServers({ selectedCluster, user }) {
         (row) => (
           // the engine logo, followed by our signal for a link from another cluster; the cell keeps
           // the same width on every row, link or not
-          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
-              <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
-              <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
-                  <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
-                ) : null}</span>
-            </span>
-          </Link>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+            <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
+            <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
+                <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
+              ) : null}</span>
+          </span>
         ),
         {
-          cell: (info) => info.getValue(),
+          cell: (info) => serverLink(info),
           header: 'Db',
           // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
           maxWidth: '64px',
@@ -108,14 +120,12 @@ function DBServers({ selectedCluster, user }) {
       ),
       columnHelper.accessor(
         (row) => (
-          <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
-            <span title={getServerDisplayName(row)}>
-              <ServerName name={getServerTableName(row, clusterServers)} />
-            </span>
-          </Link>
+          <span title={getServerDisplayName(row)}>
+            <ServerName name={getServerTableName(row, clusterServers)} />
+          </span>
         ),
         {
-          cell: (info) => info.getValue(),
+          cell: (info) => serverLink(info),
           header: 'Server',
           // Server and GTID share the free width
           width: '50%',
@@ -294,7 +304,11 @@ function DBServers({ selectedCluster, user }) {
     const links = selectedCluster?.externalReplicas || []
     const children = (selectedCluster?.childServers || []).map((s) => ({ ...s, isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
     const cdc = (selectedCluster?.cdcLinks || []).map((l) => ({ ...l, isExternal: true, external: l.link }))
-    return [...(clusterServers || []), ...children, ...cdc]
+    // a child's master is also among this cluster's servers (added from the child, ignored, so a
+    // failover here repoints its link: AddChildServers): shown once, by its child row
+    const childUrls = new Set((selectedCluster?.childServers || []).map((s) => s.url))
+    const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
+    return [...own, ...children, ...cdc]
   }, [clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas])
 
   return clusterServers?.length > 0 ? (
