@@ -63,6 +63,7 @@ done
 fetched=""
 failed=""
 updated=""
+updwarn=""
 efail() {
     say "$e: $*"
     failed="$failed; $e: $*"
@@ -89,7 +90,10 @@ fetch_engine() {
     [ -n "$free" ] && [ "$free" -ge $((MAXKB + FLOORKB)) ] || { efail "$DST has ${free:-unknown} KB free, $((MAXKB + FLOORKB)) needed to fetch $pkg"; return 1; }
     rm -rf "$DST/.work" && mkdir -p "$DST/.work/debs/partial" "$DST/.work/root" || { efail "cannot make $DST/.work"; return 1; }
     if [ -z "$updated" ]; then
-        apt-get update -qq >/dev/null 2>&1 || fail "apt-get update failed: no network to the MariaDB and distribution repositories"
+        # apt-get update exits 0 when an index could not be fetched: its first warning is kept and
+        # given as the reason of a download that then fails (no network: every engine says why)
+        upd=$(apt-get update 2>&1) || fail "apt-get update failed: no network to the MariaDB and distribution repositories"
+        updwarn=$(printf '%s\n' "$upd" | grep -m1 -E 'Failed to fetch|resolv' | cut -c1-200)
         updated=1
     fi
     # only the packages the image lacks are downloaded: the engine, its libraries and the extras.
@@ -97,7 +101,7 @@ fetch_engine() {
     # and the image's repository is its release's own; the exact match is checked just below.
     # shellcheck disable=SC2086
     apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::archives="$DST/.work/debs" "$pkg" $extras >/dev/null 2>&1 ||
-        { efail "cannot download $pkg${extras:+ $extras} for $RELEASE"; return 1; }
+        { efail "cannot download $pkg${extras:+ $extras} for $RELEASE${updwarn:+ (apt-get update: $updwarn)}"; return 1; }
     deb=""
     for d in "$DST"/.work/debs/"${pkg}"_*.deb; do [ -f "$d" ] && deb="$d"; done
     [ -n "$deb" ] || { efail "$pkg was not downloaded"; return 1; }

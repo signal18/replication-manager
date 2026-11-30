@@ -45,7 +45,10 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
   that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
   `ghcr.io/mariadb/duckdb`), or the switch off: nothing is rendered, the service is exactly what it
   was.
-- **The init container** (OpenSVC `container#04`, blocking, optional, before `container#db`;
+- **The init container** (OpenSVC `container#04`, blocking, optional, before `container#db`, in the
+  service's network: `netns = container#01`, as the database's, or apt reaches nothing (dev4-dwh
+  30/11: without it, `apt-get update` exited 0 with "Temporary failure resolving" and every engine
+  was "cannot download"; that warning is now part of the download's failure reason);
   Kubernetes, an init container) runs the **database's own image**, so its packages are those of the
   exact server release, as root, with the bundle directory mounted at `/bundle`. It runs
   `share/scripts/engines_bundle.sh`, carried base64-encoded in its command:

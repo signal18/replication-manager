@@ -160,7 +160,7 @@ func newBundleScriptRig(t *testing.T) *bundleScriptRig {
 	// apt-get: records its calls; update fails with APT_FAIL; the download writes one .deb per
 	// package named, except those the image has (INSTALLED), as apt would
 	stub("apt-get", `echo "apt-get $*" >> `+r.calls+`
-case "$*" in *update*) [ -n "$APT_FAIL" ] && exit 1; exit 0;; esac
+case "$*" in *update*) [ -n "$APT_FAIL" ] && exit 1; [ -n "$APT_WARN" ] && echo "W: Failed to fetch http://repo/InRelease  Temporary failure resolving 'repo'"; exit 0;; esac
 for a in "$@"; do case " $MISSING " in *" $a "*) exit 100;; esac; done
 for a in "$@"; do case "$a" in Dir::Cache::archives=*) d="${a#Dir::Cache::archives=}";; esac; done
 for a in "$@"; do case "$a" in -*|Dir::*|install) ;; *) case " $INSTALLED " in *" $a "*) ;; *) touch "$d/${a}_${PKG_VERSION:-1}_amd64.deb";; esac;; esac; done`)
@@ -345,6 +345,21 @@ func TestEnginesBundleScriptOneEngineMissing(t *testing.T) {
 	}
 	if r.read("plugin/ha_rocksdb.so") != "engine" || r.read("plugin/ha_duckdb.so") != "" {
 		t.Fatal("RocksDB must be fetched, DuckDB not")
+	}
+}
+
+// An update that fetched nothing (no network: apt-get update exits 0 with warnings) is the reason a
+// download then fails, given in the status; and the bundle's container joins the service's network.
+func TestEnginesBundleScriptNoNetwork(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("rocksdb", "APT_WARN=1", "MISSING=mariadb-plugin-rocksdb")
+	if st := r.read("status"); !strings.Contains(st, "rocksdb: cannot download mariadb-plugin-rocksdb") || !strings.Contains(st, "Temporary failure resolving") {
+		t.Fatalf("status %q", st)
+	}
+	c := newIdentityCluster("mariadb:13.0.2", "", "")
+	c.Conf.ProvType = "docker"
+	if s := c.openSVCGetEnginesBundleContainerSection([]string{"rocksdb"}, "{env.docker_image}"); s["netns"] != "container#01" {
+		t.Fatalf("the bundle container must join the service's network: %v", s["netns"])
 	}
 }
 

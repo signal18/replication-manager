@@ -156,6 +156,10 @@ func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string
 	}
 	svccontainer["detach"] = "false"
 	svccontainer["type"] = cluster.Conf.ProvType
+	// the service's network (the pause container's, as the database's): apt reaches the
+	// repositories through it. Without it the container has none, apt-get update fetched
+	// nothing and every engine was "cannot download" (dev4-dwh 30/11)
+	svccontainer["netns"] = "container#01"
 	svccontainer["image"] = image // the server's own image: its exact release
 	svccontainer["rm"] = "true"
 	svccontainer["start_timeout"] = "300s"
