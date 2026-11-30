@@ -1326,6 +1326,9 @@ func (cluster *Cluster) openSVCGetVolumeDataSection(xtrabackupImage string) map[
 	if xtrabackupImage != "" {
 		svcvol["directories"] += " xtrabackup"
 	}
+	if len(cluster.enginesBundleEngines()) > 0 {
+		svcvol["directories"] += " " + enginesBundleVolumeDir
+	}
 	if cluster.HasConfigTopoColumnstore() {
 		svcvol["directories"] += " " + columnstoreVolumeDir + " " + columnstoreEtcVolumeDir
 	}
@@ -1520,7 +1523,12 @@ func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]strin
 	if section := server.ClusterGroup.openSVCGetXtrabackupBundleContainerSection(xtrabackupImage); len(section) > 0 {
 		svcsection["container#03"] = section
 	}
+	engines := server.ClusterGroup.enginesBundleEngines()
+	if section := server.ClusterGroup.openSVCGetEnginesBundleContainerSection(engines); len(section) > 0 {
+		svcsection["container#04"] = section
+	}
 	svcsection["container#db"] = server.OpenSVCGetDBContainerSection()
+	openSVCAddEnginesBundleToDBContainer(svcsection["container#db"], engines)
 	svcsection["volume#02"] = server.ClusterGroup.OpenSVCGetJobsVolumeSecret()
 	if server.ClusterGroup.HasConfigTopoColumnstore() {
 		svcsection["volume#03"] = server.ClusterGroup.openSVCGetColumnstoreShmSection()

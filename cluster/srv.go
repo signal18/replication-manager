@@ -1804,6 +1804,7 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveMetaDataLocksLog = server.HasInstallPlugin("METADATA_LOCK_INFO")
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
+				server.checkEnginesBundle()
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
 			server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)

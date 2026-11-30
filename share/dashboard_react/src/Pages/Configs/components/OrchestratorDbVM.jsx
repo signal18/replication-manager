@@ -375,6 +375,20 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         ]
       : []),
     {
+      clusterSetting: 'prov-db-docker-engines-bundle',
+      key: 'Engines Bundle (S3, DuckDB)',
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbDockerEnginesBundle}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-docker-engines-bundle?'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-docker-engines-bundle' }))
+          }
+        />
+      )
+    },
+    {
       clusterSetting: 'prov-docker-daemon-private',
       key: 'Provisioning Private Docker Daemon',
       value: (

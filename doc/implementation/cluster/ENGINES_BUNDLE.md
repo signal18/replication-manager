@@ -1,0 +1,121 @@
+# The engines bundle (prov-db-docker-engines-bundle)
+
+The official MariaDB images ship the server and its standard plugins, not every engine. The S3
+engine (`ha_s3.so`, package `mariadb-plugin-s3`) and the DuckDB engine (`ha_duckdb.so`, package
+`mariadb-plugin-duckdb`) are separate packages of MariaDB's own repository, and the libraries they
+need are not in the image either. Read on the official `mariadb:13.0.2` image (Ubuntu 26.04 base):
+
+| Engine | Package (13.0.2, ubu2604) | Library | Needs | In the official image |
+|---|---|---|---|---|
+| S3 | `mariadb-plugin-s3`, 155 KB | `ha_s3.so`, 144 KB | libcurl.so.4, libz, libstdc++, libgcc_s, libc | libz only: no libcurl (and libcurl pulls libbrotli1, libgssapi-krb5-2, libidn2-0, libldap2, libnghttp2-14, libpsl5t64, librtmp1, libssh2-1t64, libssl3t64, libzstd1) |
+| DuckDB | `mariadb-plugin-duckdb`, 16.5 MB | `ha_duckdb.so`, 60 MB | libatomic.so.1, libstdc++, libm, libgcc_s, libc | no libatomic |
+
+MariaDB's DuckDB image (`ghcr.io/mariadb/duckdb:<release>`, built by MariaDB's CI from the official
+image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image of ours is
+built: the engines come from MariaDB's packages of the exact server release.
+
+## How it works
+
+The shape is the xtrabackup bundle's (`prov_xtrabackup_bundle.go`,
+[XTRABACKUP_BUNDLE_INJECTION.md](XTRABACKUP_BUNDLE_INJECTION.md)), with which it shares the script
+reader and the command builder (`bundleScript`, `bundleShellCommand`).
+
+- **Which engines:** the server's db tags. `s3` fetches `mariadb-plugin-s3`, `duckdb` fetches
+  `mariadb-plugin-duckdb` (`enginesBundleEngines`, `prov_engines_bundle.go`). No such tag, an image
+  that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
+  `ghcr.io/mariadb/duckdb`), or the switch off: nothing is rendered, the service is exactly what it
+  was.
+- **The init container** (OpenSVC `container#04`, blocking, optional, before `container#db`;
+  Kubernetes, an init container) runs the **database's own image**, so its packages are those of the
+  exact server release, as root, with the bundle directory mounted at `/bundle`. It runs
+  `share/scripts/engines_bundle.sh`, carried base64-encoded in its command:
+  1. it links every plugin of the image into `/bundle/plugin`, always, first;
+  2. for each engine the image lacks, unless `/bundle/<engine>.release` already names the server's
+     release: `apt-get update`, `apt-get install --download-only` of `<package>=<release>` (apt
+     downloads only what the image lacks: the engine and its libraries), `dpkg-deb -x` of each
+     package, the engine copied into `/bundle/plugin`, its libraries into `/bundle/lib`, the release
+     written into `/bundle/<engine>.release`;
+  3. `/bundle/status`: `ok <release> <engines>` or `failed <reason>`.
+  It never fails the container: the database starts with or without the engines. The fetch is
+  bounded (512 MB) and keeps 128 MB free on the volume.
+- **The database container** mounts the bundle read-only at `/usr/lib/mysql/plugin-bundle`, takes
+  `--plugin-dir=/usr/lib/mysql/plugin-bundle/plugin` on its command line (after a Galera bootstrap
+  option when there is one) and `LD_LIBRARY_PATH=/usr/lib/mysql/plugin-bundle/lib`
+  (`openSVCAddEnginesBundleToDBContainer`, `k8sAddEnginesBundle`). The plugin directory is on the
+  command line, rendered with the bundle, never in a configuration file: a server without the
+  bundle never points at a directory that is not there.
+- **Survives a recreate:** on OpenSVC the bundle is in the service volume (`{name}/engines`, made
+  with the volume's directories): a new container finds the release markers and fetches nothing, no
+  network needed. On Kubernetes it is an `emptyDir`: a new pod fetches again.
+- **A failed fetch is a state, not a broken server:** the standard plugins are linked first, so the
+  server always starts; the engine of a tag that the server has not loaded opens **WARN0369**
+  (configuration domain, server level), checked with the plugins every 60 ticks
+  (`checkEnginesBundle`, preserved between): its text points to the bundle's status file.
+- **Off switch (T14):** `prov-db-docker-engines-bundle` (default on: the tags are the request; off,
+  the image must ship the engines), in the GUI under the database orchestrator settings.
+
+Network: `apt-get` reaches MariaDB's repository (which the official image configures) and the
+distribution's, once per release and engine.
+
+## The configurator tags, for the collector (T21)
+
+The tags are created on the collector, then exported; `share/opensvc` is never edited by hand.
+
+**`s3`** (existing: filterset `mariadb.engine.s3`, ruleset 1103
+`mariadb.svc.mrm.db.cnf.generic.engines3`, variable `db_cnf_engine_s3`): no change. Its
+`plugin_load_add=ha_s3.so` finds the engine in the bundle's directory, which the command line sets;
+a `plugin_dir` line in the file would point every server with the tag at the bundle, including one
+rendered without it.
+
+**`duckdb`** (started on 2026-11-26, not on the collector export yet): the back office's tag file
+`compliance/tags/engine.duckdb.json`, applied by `compliance_tags.py`, on the model of
+`engine.s3.json`:
+
+```json
+{
+  "category": "engine",
+  "tag": "duckdb",
+  "file_var": "db_cnf_engine_duckdb",
+  "file_name": "engine_duckdb.cnf",
+  "link_var": "link_engine_duckdb",
+  "link_order": 1,
+  "ruleset": "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+  "fmt": [
+    "# mariadb_version: 11.4.13",
+    "# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/",
+    "# mariadb_command: INSTALL SONAME 'ha_duckdb';",
+    "# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image",
+    "# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.",
+    "",
+    "[mariadb]",
+    "plugin_load_add=ha_duckdb.so"
+  ]
+}
+```
+
+`plugin-maturity`: the DuckDB engine is gamma. MariaDB's default `plugin_maturity` is one level below
+the server's, so a stable server (13.0.2) loads a gamma plugin with no line; a line
+`loose_plugin_maturity=gamma` is needed only on a server that is not stable. To verify in the test
+below.
+
+`loose_`: the engines' own options take the `loose_` prefix (an unknown option then never stops the
+server, as in the `s3` file); `plugin_load_add` of a library that is missing is logged and the
+server goes on, which WARN0369 then reports.
+
+## Test (on an instance, needs the maintainer's go)
+
+1. Provision a one-node test cluster with `mariadb:13.0.2` and the `s3` and `duckdb` tags.
+2. `SHOW ENGINES` lists S3 and DUCKDB; `{name}/engines/status` says `ok`.
+3. Recreate `container#db`: both engines again, no download (the markers match).
+4. Recreate it with the network to the repositories cut: the server starts, the engines are there.
+
+## Files
+
+- `cluster/prov_engines_bundle.go`: the engines, the init container, the database container's mount,
+  plugin directory and library path (OpenSVC and Kubernetes), WARN0369.
+- `share/scripts/engines_bundle.sh`: the script (embedded, `share/embed.go`).
+- `cluster/prov_opensvc_db.go`: `container#04`, the database container, the volume directory.
+- `cluster/prov_k8s_db.go`: the Kubernetes counterpart's call.
+- `cluster/prov_xtrabackup_bundle.go`: `bundleScript`, `bundleShellCommand`, shared.
+- Tests: `cluster/prov_engines_bundle_test.go` (the engines, the OpenSVC and Kubernetes sections, the
+  script with stand-ins for dpkg-query, apt-get and dpkg-deb).

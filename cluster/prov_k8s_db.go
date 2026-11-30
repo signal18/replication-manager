@@ -861,6 +861,7 @@ func (cluster *Cluster) k8sDatabaseDeploymentWithLayout(s *ServerMonitor, port i
 		},
 	}
 	cluster.k8sAddXtrabackupBundle(dep, s)
+	cluster.k8sAddEnginesBundle(dep, s)
 	cluster.k8sAddJobsKey(dep, s)
 	return dep
 }

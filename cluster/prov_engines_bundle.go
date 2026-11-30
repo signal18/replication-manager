@@ -1,0 +1,188 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"fmt"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	apiv1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
+)
+
+// The engines bundle (prov-db-docker-engines-bundle, ENGINES_BUNDLE.md): the official MariaDB images
+// do not ship the S3 engine (ha_s3.so, package mariadb-plugin-s3, which needs libcurl) nor, except
+// MariaDB's own DuckDB image, the DuckDB engine (ha_duckdb.so, mariadb-plugin-duckdb, which needs
+// libatomic). An init container of the database's own image, so of its exact release, runs
+// share/scripts/engines_bundle.sh: it links every plugin of the image into the volume's plugin
+// directory, always, then fetches the engine packages the server's db tags ask for (s3, duckdb) once
+// per release, with the libraries the image lacks, into the same volume. The database container mounts
+// the volume read-only, its plugin_dir (on its command line) and LD_LIBRARY_PATH point there. The
+// shape is the xtrabackup bundle's (prov_xtrabackup_bundle.go), whose script and command helpers it
+// shares. A failed fetch leaves the server with its standard plugins: the missing engine is a state
+// (WARN0369), never a broken server.
+
+// enginesBundleMount is where the database container sees the bundle volume.
+const enginesBundleMount = "/usr/lib/mysql/plugin-bundle"
+
+// enginesBundleVolumeDir is the bundle's directory in the service volume (OpenSVC).
+const enginesBundleVolumeDir = "engines"
+
+// enginesBundleSizeLimit bounds the Kubernetes emptyDir (the script bounds the fetch itself).
+const enginesBundleSizeLimit = "1Gi"
+
+// enginesBundleTagEngines are the db tags that load an engine the official images lack, and the
+// engine's plugin name as SHOW PLUGINS gives it.
+var enginesBundleTagEngines = []struct{ tag, plugin string }{{"s3", "S3"}, {"duckdb", "DUCKDB"}}
+
+// isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
+// built by MariaDB's mariadb-docker CI on the official one).
+func isOfficialMariaDBImage(ref string) bool {
+	switch dockerImageRepository(ref) {
+	case "mariadb", "library/mariadb", "ghcr.io/mariadb/mariadb", "ghcr.io/mariadb/duckdb":
+		return true
+	}
+	return false
+}
+
+// enginesBundleEngines are the engines the bundle fetches for this cluster: the db tags of
+// enginesBundleTagEngines it has, nil when the bundle is off (the switch, an image that is not an
+// official MariaDB one, or no such tag): then nothing is rendered.
+func (cluster *Cluster) enginesBundleEngines() []string {
+	if !cluster.Conf.ProvDbDockerEnginesBundle || !isOfficialMariaDBImage(cluster.Conf.ProvDbImg) {
+		return nil
+	}
+	var out []string
+	for _, e := range enginesBundleTagEngines {
+		if cluster.Configurator.HaveDBTag(e.tag) {
+			out = append(out, e.tag)
+		}
+	}
+	return out
+}
+
+// enginesBundleCommand is the shell pipeline that runs the bundle script in the database image
+// (bundleShellCommand, the xtrabackup bundle's).
+func (cluster *Cluster) enginesBundleCommand(engines []string) (string, error) {
+	script, err := cluster.bundleScript("scripts/engines_bundle.sh")
+	if err != nil {
+		return "", fmt.Errorf("cannot read the engines bundle script: %w", err)
+	}
+	script = []byte(strings.ReplaceAll(string(script), "@MOUNT@", enginesBundleMount))
+	return bundleShellCommand(script, "ENGINES='"+strings.Join(engines, " ")+"'"), nil
+}
+
+// enginesBundleServerArgs is what the database server takes on its command line with the bundle:
+// its plugin directory, the bundle's.
+func enginesBundleServerArgs() string {
+	return "--plugin-dir=" + enginesBundleMount + "/plugin"
+}
+
+// enginesBundleLibraryPath is the database container's LD_LIBRARY_PATH with the bundle.
+func enginesBundleLibraryPath() string {
+	return enginesBundleMount + "/lib"
+}
+
+// openSVCGetEnginesBundleContainerSection is the blocking, optional init container of the bundle
+// (container#04, before container#db): empty when the bundle is off.
+func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string) map[string]string {
+	svccontainer := make(map[string]string)
+	if len(engines) == 0 {
+		return svccontainer
+	}
+	command, err := cluster.enginesBundleCommand(engines)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
+		return svccontainer
+	}
+	svccontainer["detach"] = "false"
+	svccontainer["type"] = cluster.Conf.ProvType
+	svccontainer["image"] = "{env.docker_image}" // the database's own image: its exact release
+	svccontainer["rm"] = "true"
+	svccontainer["start_timeout"] = "300s"
+	svccontainer["optional"] = "true"
+	svccontainer["run_args"] = "--user 0:0"
+	svccontainer["entrypoint"] = "/bin/sh"
+	svccontainer["command"] = `-c "` + command + `"`
+	svccontainer["volume_mounts"] = "/etc/localtime:/etc/localtime:ro {name}/" + enginesBundleVolumeDir + ":/bundle"
+	if cluster.Conf.ProvOpensvcImageForcePull {
+		svccontainer["image_pull_policy"] = "always"
+	}
+	return svccontainer
+}
+
+// openSVCAddEnginesBundleToDBContainer mounts the bundle read-only in the database container and
+// points its plugin directory and library path there.
+func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engines []string) {
+	if len(engines) == 0 || len(svccontainer) == 0 {
+		return
+	}
+	svccontainer["volume_mounts"] += " {name}/" + enginesBundleVolumeDir + ":" + enginesBundleMount + ":ro"
+	svccontainer["environment"] += " LD_LIBRARY_PATH=" + enginesBundleLibraryPath()
+	if svccontainer["command"] != "" {
+		svccontainer["command"] += " " + enginesBundleServerArgs()
+	} else {
+		svccontainer["command"] = enginesBundleServerArgs()
+	}
+}
+
+// k8sAddEnginesBundle adds the bundle's emptyDir, its init container and, on the database
+// container, the read-only mount, the plugin directory and the library path. An emptyDir lives with
+// the pod: a new pod fetches the engines again.
+func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMonitor) {
+	engines := cluster.enginesBundleEngines()
+	if len(engines) == 0 {
+		return
+	}
+	command, err := cluster.enginesBundleCommand(engines)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
+		return
+	}
+	volume := s.Name + "-engines"
+	limit := resource.MustParse(enginesBundleSizeLimit)
+	root := int64(0)
+	spec := &dep.Spec.Template.Spec
+	spec.Volumes = append(spec.Volumes, apiv1.Volume{
+		Name:         volume,
+		VolumeSource: apiv1.VolumeSource{EmptyDir: &apiv1.EmptyDirVolumeSource{SizeLimit: &limit}},
+	})
+	spec.InitContainers = append(spec.InitContainers, apiv1.Container{
+		Name:            s.Name + "-engines",
+		Image:           cluster.deployImage(),
+		ImagePullPolicy: k8sImagePullPolicy(cluster),
+		Command:         []string{"/bin/sh", "-c", command},
+		SecurityContext: &apiv1.SecurityContext{RunAsUser: &root, RunAsGroup: &root},
+		VolumeMounts:    []apiv1.VolumeMount{{Name: volume, MountPath: "/bundle"}},
+	})
+	for i := range spec.Containers {
+		if spec.Containers[i].Name == s.Name {
+			c := &spec.Containers[i]
+			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
+			c.Env = append(c.Env, apiv1.EnvVar{Name: "LD_LIBRARY_PATH", Value: enginesBundleLibraryPath()})
+			c.Args = append(c.Args, enginesBundleServerArgs())
+		}
+	}
+}
+
+// checkEnginesBundle opens WARN0369 (configuration domain, server level) for each engine the
+// server's tags ask the bundle for that the server has not loaded (SHOW PLUGINS, read with the
+// plugins): the fetch failed (the bundle's status file says why) or the server refused the library.
+func (server *ServerMonitor) checkEnginesBundle() {
+	cluster := server.ClusterGroup
+	for _, tag := range cluster.enginesBundleEngines() {
+		for _, e := range enginesBundleTagEngines {
+			if e.tag != tag || server.HasInstallPlugin(e.plugin) {
+				continue
+			}
+			cluster.ConfigStateMachine.AddState("WARN0369", state.State{ErrType: config.LvlWarn, ErrKey: "WARN0369",
+				ErrDesc: fmt.Sprintf(clusterError["WARN0369"], server.URL, e.plugin, tag, enginesBundleVolumeDir+"/status"), ErrFrom: "CONF", ServerUrl: server.URL})
+		}
+	}
+}

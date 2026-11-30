@@ -1540,6 +1540,9 @@ func (cluster *Cluster) tickBody() {
 					cluster.StateMachine.PreserveState(pstates30...)
 					cluster.ConfigStateMachine.PreserveState("WARN0159", "WARN0160", "WARN0178", "WARN0279")
 				}
+				if heartbeats%60 != 0 {
+					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
+				}
 				if heartbeats%3600 != 0 {
 					cluster.StateMachine.PreserveState(pstates3600...)
 					cluster.ConfigStateMachine.PreserveState("WARN0168")

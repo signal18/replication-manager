@@ -396,6 +396,7 @@ var ClusterError = map[string]string{
 	"WARN0366":  "Server %s: its %s backup started %s UTC stopped after %s without completing: %s -- %s; the next backup of this server that completes closes this",
 	"WARN0367":  "No restorable backup in this cluster: %s -- a restore cannot bring the data back to the present until a backup completes",
 	"WARN0368":  "Replication of %s from its parent cluster %s, channel %s, stopped: IO thread %s, SQL thread %s, last error: %s -- start replication on the link or rejoin it from the parent; this cluster's own replication, proxies and election are not affected",
+	"WARN0369":  "Server %s: the engine %s of the db tag %s is not loaded -- the engines bundle (prov-db-docker-engines-bundle) did not deliver it (its reason is in the service volume, %s) or the server refused the library",
 	"WARN0360":  "Replication plugin %s of %s: its source %s: %s",
 	"CINF0040":  "Replication plugin %s of %s: its source %s keeps %d MB of log for the feed (bound %d MB)%s",
 	"CINF0030":  "Replication plugin %s of %s: staging merged into the destination up to checkpoint %d (GTID %s) at %s in %d ms, %d checkpoints staged since, next merge in %s",
