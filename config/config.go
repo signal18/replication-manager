@@ -569,6 +569,7 @@ type Config struct {
 	ReplicationPluginSource                  string                       `mapstructure:"replication-plugin-source" toml:"replication-plugin-source" json:"replicationPluginSource"`
 	ReplicationPluginCheckpointInterval      int                          `mapstructure:"replication-plugin-checkpoint-interval" toml:"replication-plugin-checkpoint-interval" json:"replicationPluginCheckpointInterval"`
 	ReplicationPluginSubscriberTimeout       int                          `mapstructure:"replication-plugin-subscriber-timeout" toml:"replication-plugin-subscriber-timeout" json:"replicationPluginSubscriberTimeout"`
+	ReplicationPluginStallTimeout            int                          `mapstructure:"replication-plugin-stall-timeout" toml:"replication-plugin-stall-timeout" json:"replicationPluginStallTimeout"`
 	ReplicationPluginMergeInterval           int                          `mapstructure:"replication-plugin-merge-interval" toml:"replication-plugin-merge-interval" json:"replicationPluginMergeInterval"`
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
@@ -587,7 +588,7 @@ type Config struct {
 	ReplicationPluginPublishS3Bucket         string `mapstructure:"replication-plugin-publish-s3-bucket" toml:"replication-plugin-publish-s3-bucket" json:"replicationPluginPublishS3Bucket"`
 	ReplicationPluginPublishCloud18User      string `mapstructure:"replication-plugin-publish-cloud18-user" toml:"replication-plugin-publish-cloud18-user" json:"replicationPluginPublishCloud18User"`
 	ReplicationPluginPublishCloud18Password  string `secret:"true" mapstructure:"replication-plugin-publish-cloud18-password" toml:"replication-plugin-publish-cloud18-password" json:"-"`
-	ReplicationPluginPublishStartedBy         string `mapstructure:"replication-plugin-publish-started-by" toml:"replication-plugin-publish-started-by" json:"replicationPluginPublishStartedBy"`
+	ReplicationPluginPublishStartedBy        string `mapstructure:"replication-plugin-publish-started-by" toml:"replication-plugin-publish-started-by" json:"replicationPluginPublishStartedBy"`
 	ReplicationPluginFeedS3Provider          string `mapstructure:"replication-plugin-feed-s3-provider" toml:"replication-plugin-feed-s3-provider" json:"replicationPluginFeedS3Provider"`
 	ReplicationPluginFeedS3Bucket            string `mapstructure:"replication-plugin-feed-s3-bucket" toml:"replication-plugin-feed-s3-bucket" json:"replicationPluginFeedS3Bucket"`
 	ReplicationPluginFeedS3SourceUri         string `mapstructure:"replication-plugin-feed-s3-source-uri" toml:"replication-plugin-feed-s3-source-uri" json:"replicationPluginFeedS3SourceUri"`
@@ -595,7 +596,7 @@ type Config struct {
 	ReplicationPluginFeedS3Plugin            string `mapstructure:"replication-plugin-feed-s3-plugin" toml:"replication-plugin-feed-s3-plugin" json:"replicationPluginFeedS3Plugin"`
 	ReplicationPluginFeedCloud18User         string `mapstructure:"replication-plugin-feed-cloud18-user" toml:"replication-plugin-feed-cloud18-user" json:"replicationPluginFeedCloud18User"`
 	ReplicationPluginFeedCloud18Password     string `secret:"true" mapstructure:"replication-plugin-feed-cloud18-password" toml:"replication-plugin-feed-cloud18-password" json:"-"`
-	ReplicationPluginFeedStartedBy            string `mapstructure:"replication-plugin-feed-started-by" toml:"replication-plugin-feed-started-by" json:"replicationPluginFeedStartedBy"`
+	ReplicationPluginFeedStartedBy           string `mapstructure:"replication-plugin-feed-started-by" toml:"replication-plugin-feed-started-by" json:"replicationPluginFeedStartedBy"`
 	StagingProxyHosts                        string `mapstructure:"staging-proxy-hosts" toml:"staging-proxy-hosts" json:"stagingProxyHosts"`
 	StagingServerHost                        string `mapstructure:"staging-server-host" toml:"staging-server-host" json:"stagingServerHost"`
 	GraphiteMetrics                          bool   `scope:"server" mapstructure:"graphite-metrics" toml:"graphite-metrics" json:"graphiteMetrics"`

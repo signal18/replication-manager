@@ -37,11 +37,43 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
+	if err := cluster.indexEngineTag(idx); err != nil {
+		return err
+	}
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
 		return err
 	}
 	cluster.Save()
 	return cluster.writeReplPluginIndexes()
+}
+
+// indexEngineTag: the index's engine must be loadable on the child. Built in, or already loaded on
+// its master: nothing to do. Loadable by the engines bundle: its db tag is added to the child (the
+// child's engines are its own), the restart cookie set, and WARN0369 says the engine is not loaded
+// until a rolling restart of the database fetches it (it re-renders the service, whose bundle init container lists the engines); the index is kept and its init waits
+// for the engine. Loadable by nothing: refused, saying why, nothing stored.
+func (cluster *Cluster) indexEngineTag(idx config.ReplicationPluginIndex) error {
+	engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine))
+	tag, ok := EnginesBundleLoads(cluster.Conf, cluster.Conf.ProvDbImg, engine)
+	if tag == "" {
+		return nil // built in (InnoDB, Aria) or not an engine of the bundle
+	}
+	if m := cluster.GetMaster(); m != nil && m.Plugins != nil {
+		for _, e := range enginesBundleTagEngines {
+			if e.tag == tag && m.HasInstallPlugin(e.plugin) {
+				return nil
+			}
+		}
+	}
+	if cluster.Configurator.HaveDBTag(tag) {
+		return nil // asked already: WARN0369 says it is not loaded yet
+	}
+	if !ok {
+		return fmt.Errorf("index %s: the engine %s is not loaded on %s and cannot be: the engines bundle (prov-db-docker-engines-bundle) is off or the image %s is not an official MariaDB one", idx.Name, idx.TargetEngine, cluster.Name, cluster.Conf.ProvDbImg)
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: the engine %s is not loaded on %s, db tag %s added: a rolling restart of the database loads it", idx.Name, idx.TargetEngine, cluster.Name, tag)
+	cluster.AddDBTag(tag, false)
+	return nil
 }
 
 // DeleteReplicationPluginIndex removes an index; its denormalized table stays on the child (F1).

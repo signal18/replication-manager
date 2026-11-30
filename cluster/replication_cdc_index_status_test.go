@@ -30,3 +30,24 @@ func TestReplicationPluginIndexStatus(t *testing.T) {
 		t.Errorf("work tables %v", got[0].WorkTables)
 	}
 }
+
+// An index whose engine the child has not loaded: its db tag is added (the child's engines are its
+// own), once; an engine nothing can load is refused, nothing stored; a built-in one needs nothing.
+func TestIndexEngineTag(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Name = "dwh"
+	cl.Conf.ProvDbDockerEnginesBundle, cl.Conf.ProvDbImg = true, "mariadb:13.0.2"
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "a", TargetEngine: "Aria"}); err != nil || cl.Configurator.HaveDBTag("myrocks") {
+		t.Fatalf("a built-in engine: %v", err)
+	}
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "r", TargetEngine: "RocksDB"}); err != nil || !cl.Configurator.HaveDBTag("myrocks") {
+		t.Fatalf("RocksDB: tag not added: %v", err)
+	}
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "d", TargetEngine: "DuckDB"}); err != nil || !cl.Configurator.HaveDBTag("duckdb") {
+		t.Fatalf("DuckDB: tag not added: %v", err)
+	}
+	cl.Conf.ProvDbImg = "example.org/custom:1"
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "t", TargetEngine: "TidesDB"}); err == nil || !strings.Contains(err.Error(), "cannot be") {
+		t.Fatalf("an engine nothing loads must be refused: %v", err)
+	}
+}

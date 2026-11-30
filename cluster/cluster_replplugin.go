@@ -66,6 +66,8 @@ type replPluginRunner struct {
 	loggedGen   int64 // the process they were counted in
 	// the statements the apply ran on its target that remove data (a partition purge), logged
 	targetLog stmtLog
+	// stall: the watch of a feed that has work and does not get through it (WARN0372)
+	stall replStall
 }
 
 // stmtLog counts the statements of a plugin process logged so far.
@@ -580,6 +582,7 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			continue
 		}
 		cluster.checkReplPluginSourceStates(r, st)
+		cluster.checkReplPluginStall(r, st)
 		if st.ApplyError != "" {
 			cluster.SetState("WARN0243", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0243"], name, cluster.Name, st.ApplyError), ErrFrom: "REPL"})
 		}

@@ -245,6 +245,21 @@ on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at
 then measured, for the apply's queries and the user's. The status line carries each init's rows read
 against the source's estimate (`inits`), the index list API each index's state.
 
+**A feed that does not get through its work is a state (WARN0372).** Once per window
+(`replication-plugin-stall-timeout`, 600 s by default, 0 never), a feed that has work (an init
+running, checkpoints or bytes waiting) is judged: nothing applied and nothing read in the window is
+"no progress"; a backlog that would take more than six windows at the window's pace is "crawling",
+with its estimate. The state names the indexes not ready, the checkpoints applied, the rows read
+(rows/s) and the MB waiting; it is set every tick until a window shows the feed moving again
+(`cluster_replplugin_stall.go`).
+
+**An index whose engine the child has not loaded** (RocksDB, DuckDB, S3, TidesDB, loaded by the
+engines bundle) gets its db tag added to the child when it is stored (`indexEngineTag`): the
+child's engines are its own. WARN0369 then says the engine is not loaded until a rolling restart of
+the database, which re-renders the service and its bundle init container, fetches it; the index
+waits for it. An engine nothing can load (the bundle off, an image that is not an official MariaDB
+one) is refused, nothing stored.
+
 The inits run in the capture, **before the binlog is read**, and publish into the transport; the
 delta follows them in the stream. Where the delta starts:
 
