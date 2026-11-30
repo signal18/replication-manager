@@ -137,6 +137,9 @@ consumer's.
 
 ### The S3 stream between instances (#2473)
 
+The model the publisher and its reader follow (one stream per index, one reader, the continuity
+check, the cap, liveness) is in [CDC_S3_STREAM.md](CDC_S3_STREAM.md).
+
 - **Roles** (`wire.Config.Role`, `role.go`): empty, the plugin captures and applies as before;
   `capture` publishes into the S3 transport and runs no apply; `apply` waits for `stream.json`,
   applies, and never connects to the source. A role needs the S3 transport; through S3 the table
