@@ -299,3 +299,56 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
+
+// deleteByKeyJoinMin: from this many keys, DeleteRowsByKeyJoin deletes through a join rather than an
+// OR list (whose planning estimates every range on every index: seconds on an Aria table with a
+// long key and secondary indexes, dev4-dwh 30/11).
+const deleteByKeyJoinMin = 20
+
+// DeleteRowsByKeyJoin deletes the rows of schema.table whose key columns equal one of keys, like
+// DeleteRowsByKey, through a join with a session temporary table of the keys (MEMORY, the key
+// columns' types copied from the table, in its schema, dropped at the end): the plan is one eq_ref per key, with no
+// per-range estimate, whatever the engine. Fewer than deleteByKeyJoinMin keys, or a temporary table
+// the server refuses (a key type MEMORY cannot hold), go through DeleteRowsByKey. conn is one
+// session: the temporary table is its own. MariaDB and MySQL only: a CDC destination is one of them
+// (PostgreSQL has no CDC destination).
+func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
+	if len(keys) < deleteByKeyJoinMin || len(keyColumns) == 0 {
+		return DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys)
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	cols := make([]string, len(keyColumns))
+	on := make([]string, len(keyColumns))
+	for i, c := range keyColumns {
+		cols[i] = QuoteMySQLIdentifier(c)
+		on[i] = quoted + "." + cols[i] + " <=> k." + cols[i]
+	}
+	// in the table's schema: a session may have no default database
+	tmp := QuoteMySQLIdentifier(schema) + ".`replication_manager_delete_keys`"
+	create := "CREATE TEMPORARY TABLE " + tmp + " ENGINE=MEMORY AS SELECT " + strings.Join(cols, ", ") + " FROM " + quoted + " WHERE 1=0"
+	if _, err := conn.ExecContext(ctx, create); err != nil {
+		return DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys)
+	}
+	defer conn.ExecContext(context.Background(), "DROP TEMPORARY TABLE IF EXISTS "+tmp)
+	marks := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(keyColumns)), ", ") + ")"
+	vals := make([]string, 0, len(keys))
+	args := make([]interface{}, 0, len(keys)*len(keyColumns))
+	for _, k := range keys {
+		if len(k) != len(keyColumns) {
+			return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
+		}
+		vals = append(vals, marks)
+		args = append(args, k...)
+	}
+	insert := "INSERT INTO " + tmp + " (" + strings.Join(cols, ", ") + ") VALUES " + strings.Join(vals, ", ")
+	if _, err := conn.ExecContext(ctx, insert, args...); err != nil {
+		return insert, err
+	}
+	// the target named in full, not by an alias: an alias needs a default database (error 1046)
+	query := "DELETE " + quoted + " FROM " + quoted + " JOIN " + tmp + " AS k ON " + strings.Join(on, " AND ")
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}

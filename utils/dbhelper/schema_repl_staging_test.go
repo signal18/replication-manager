@@ -216,3 +216,29 @@ func TestDeleteCDCPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A large key batch deletes through a join with a session temporary table of its keys (one
+// eq_ref per key, whatever the statistics), named in the table's schema, dropped at the end; a
+// small one keeps the OR list.
+func TestDeleteRowsByKeyJoin(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	keys := make([][]interface{}, deleteByKeyJoinMin)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i), int64(1)}
+	}
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` ENGINE=MEMORY AS SELECT `a`, `b` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`replication_manager_delete_keys` (`a`, `b`) VALUES (?, ?), (?, ?)")).WillReturnResult(sqlmock.NewResult(0, int64(len(keys))))
+	mock.ExpectExec(regexp.QuoteMeta("DELETE `dwh`.`sales` FROM `dwh`.`sales` JOIN `dwh`.`replication_manager_delete_keys` AS k ON `dwh`.`sales`.`a` <=> k.`a` AND `dwh`.`sales`.`b` <=> k.`b`")).WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TEMPORARY TABLE IF EXISTS `dwh`.`replication_manager_delete_keys`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := DeleteRowsByKeyJoin(ctx, conn, "dwh", "sales", []string{"a", "b"}, keys); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `dwh`.`sales` WHERE (`a` = ? AND `b` = ?)")).WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := DeleteRowsByKeyJoin(ctx, conn, "dwh", "sales", []string{"a", "b"}, keys[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

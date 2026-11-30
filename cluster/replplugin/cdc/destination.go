@@ -225,7 +225,7 @@ func applyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table string, t 
 	}
 	var batch [][]interface{}
 	flush := func() (string, error) {
-		q, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, t.KeyColumns, batch)
+		q, err := dbhelper.DeleteRowsByKeyJoin(ctx, conn, schema, table, t.KeyColumns, batch)
 		if err == nil && keys != nil {
 			err = keys(batch)
 		}

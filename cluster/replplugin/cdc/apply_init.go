@@ -17,6 +17,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/version"
 )
 
 // The apply of the elements of the stream that are not the delta (CDC_CORE.md "The stream"):
@@ -277,6 +278,13 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		}
 	}
 	if in.Last {
+		// the table was filled from empty part by part: its index statistics are the engine's
+		// guesses (Aria: a few rows per value), which send the apply's and the user's queries to
+		// the wrong index (dev4-dwh 30/11: an Aria key delete scanning a warehouse). Measured once
+		// filled; an engine without ANALYZE answers an error, ignored: the init is done either way.
+		if len(m.Tables) > 0 || in.Part > 0 {
+			dbhelper.AnalyzeTable(db, &version.Version{Flavor: "MariaDB"}, in.Schema+"."+in.Table, false, false, "", "")
+		}
 		if done.Inits == nil {
 			done.Inits = map[string]string{}
 		}

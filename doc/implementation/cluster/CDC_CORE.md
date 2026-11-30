@@ -235,6 +235,16 @@ The init is **one streamed SQL**: rows flowing into the loader, which does not k
   chunk by chunk, gzip or not (not zstd); the GTID is the backup's metadata's. No load on the source. The earliest partition value costs a first pass over the
   table's files.
 
+Each init part is applied as delete-then-insert by key, so a part applied twice gives the same
+table. The keys of a batch of 20 or more are deleted through a join with a session temporary table of
+the keys (`DeleteRowsByKeyJoin`: MEMORY, in the destination's schema, dropped after), one `eq_ref`
+per key; an OR list of 200 conjunctions made the optimizer estimate every range on every index, and
+on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at 14,500 values for
+10) it took a secondary index and scanned a warehouse per statement, 2.7 minutes per checkpoint of
+10,000 rows. The last part of an init runs `ANALYZE TABLE` on the destination: its statistics are
+then measured, for the apply's queries and the user's. The status line carries each init's rows read
+against the source's estimate (`inits`), the index list API each index's state.
+
 The inits run in the capture, **before the binlog is read**, and publish into the transport; the
 delta follows them in the stream. Where the delta starts:
 
