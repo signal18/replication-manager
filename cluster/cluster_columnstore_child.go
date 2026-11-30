@@ -209,20 +209,28 @@ func (server *ServerMonitor) columnstoreReplicateIgnore() string {
 // TOML at path, its tables from its State once the restore told them; "" when there is none.
 func replPluginReplicateIgnoreLine(path string) string {
 	var cfg wire.Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil || !cfg.Enabled || cfg.SourceChannel == "" {
+	if _, err := toml.DecodeFile(path, &cfg); err != nil || !cfg.Enabled {
 		return ""
 	}
-	if len(cfg.Rules) == 0 {
-		// the tables carried are those the restore's end told the plugin
-		st, err := wire.ReadState(wire.StatePath(path))
-		if err != nil || !st.RestoreDone {
-			return ""
+	st, stErr := wire.ReadState(wire.StatePath(path))
+	var lines []string
+	if cfg.SourceChannel != "" {
+		if len(cfg.Rules) == 0 && stErr == nil && st.RestoreDone {
+			// the tables carried are those the restore's end told the plugin
+			cfg.Rules = wire.RulesOf(st.Tables)
 		}
-		cfg.Rules = wire.RulesOf(st.Tables)
+		if tables, ok := cfg.Tables(); ok && len(tables) > 0 {
+			lines = append(lines, cfg.SourceChannel+".replicate_ignore_table="+strings.Join(tables, ","))
+		}
 	}
-	tables, ok := cfg.Tables()
-	if !ok || len(tables) == 0 {
-		return ""
+	// the channel's wild ignore list the seed set (the parent's staging schema), on its own
+	// channel only: the default channel's ("") option has no prefix
+	if stErr == nil && st.SourceWildIgnore != "" {
+		prefix := ""
+		if cfg.SourceChannel != "" {
+			prefix = cfg.SourceChannel + "."
+		}
+		lines = append(lines, prefix+"replicate_wild_ignore_table="+st.SourceWildIgnore)
 	}
-	return cfg.SourceChannel + ".replicate_ignore_table=" + strings.Join(tables, ",")
+	return strings.Join(lines, "\n")
 }

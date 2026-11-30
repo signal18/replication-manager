@@ -199,6 +199,58 @@ func SetChannelReplicateIgnoreTable(ctx context.Context, db *sqlx.DB, myver *ver
 	return q1 + "; " + q2, err
 }
 
+// MergeIgnoreList appends add to a comma-separated replication filter list, once: an
+// existing entry (whatever its case) is kept as it is, the order of the list too.
+func MergeIgnoreList(current, add string) string {
+	var out []string
+	seen := false
+	for _, e := range strings.Split(current, ",") {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if strings.EqualFold(e, add) {
+			seen = true
+		}
+		out = append(out, e)
+	}
+	if !seen {
+		out = append(out, add)
+	}
+	return strings.Join(out, ",")
+}
+
+// AddChannelReplicateWildIgnoreTable appends pattern to channel's replicate_wild_ignore_table
+// (MariaDB multi-source: the channel's own filter, never another channel's), keeping the rules
+// already there, once; it returns the list now set. MariaDB only: a PostgreSQL or MySQL server
+// is refused with an error, as SetChannelReplicateIgnoreTable. The channel's replication must be
+// stopped (a seed's).
+func AddChannelReplicateWildIgnoreTable(ctx context.Context, db *sqlx.DB, myver *version.Version, channel, pattern string) (string, string, error) {
+	if myver != nil && !myver.IsMariaDB() {
+		return "", "", fmt.Errorf("per-channel replicate_wild_ignore_table needs MariaDB")
+	}
+	conn, err := db.Connx(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer conn.Close()
+	q1 := "SET @@default_master_connection = " + QuoteMySQLString(channel)
+	if _, err := conn.ExecContext(ctx, q1); err != nil {
+		return "", q1, err
+	}
+	var current string
+	q2 := "SELECT @@GLOBAL.replicate_wild_ignore_table"
+	if err := conn.QueryRowxContext(ctx, q2).Scan(&current); err != nil {
+		return "", q1 + "; " + q2, err
+	}
+	merged := MergeIgnoreList(current, pattern)
+	if merged == current {
+		return merged, q1 + "; " + q2, nil
+	}
+	q3 := "SET GLOBAL replicate_wild_ignore_table = " + QuoteMySQLString(merged)
+	_, err = conn.ExecContext(ctx, q3)
+	return merged, q1 + "; " + q2 + "; " + q3, err
+}
+
 // DeleteRowsByKey deletes, in one statement, the rows of schema.table whose key columns
 // hold one of keys (a NULL key part matched with IS NULL): the deletes of a replication
 // plugin's checkpoint (#2015).

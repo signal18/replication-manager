@@ -80,6 +80,21 @@ func TestAnalyticChildReplicateIgnore(t *testing.T) {
 	if got := srv.replPluginReplicateIgnore(); got != "shop.replicate_ignore_table=shop.lines,shop.orders" {
 		t.Fatalf("ignore line %q", got)
 	}
+	// the seed's wild ignore list (the parent's staging schema, the channel's own rules kept), on
+	// that channel only
+	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: "0-1-5", RestoreDone: true, Tables: []string{"shop.lines", "shop.orders"}, SourceWildIgnore: "app.tmp%,replication_manager_staging.%"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.replPluginReplicateIgnore(); got != "shop.replicate_ignore_table=shop.lines,shop.orders\nshop.replicate_wild_ignore_table=app.tmp%,replication_manager_staging.%" {
+		t.Fatalf("ignore lines %q", got)
+	}
+	// the default channel: its options have no prefix (they are the default connection's only)
+	if err := writeReplPluginConfig(path, wire.Config{Plugin: "colstore", Enabled: true, SourceChannel: "", Destination: "colstore"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.replPluginReplicateIgnore(); got != "replicate_wild_ignore_table=app.tmp%,replication_manager_staging.%" {
+		t.Fatalf("default channel line %q", got)
+	}
 	if err := cl.SetReplicationPluginDestination("../x"); err == nil {
 		t.Fatal("a path as plugin name must be refused")
 	}

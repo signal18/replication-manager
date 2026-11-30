@@ -384,11 +384,11 @@ type Status struct {
 	// transport (capture) or read from it (apply) since the plugin started, the last checkpoint
 	// published, the checkpoints published and not applied yet (apply end), the initial copy's
 	// start and end (RFC 3339, from the State: kept across restarts)
-	StreamBytes    int64  `json:"streamBytes,omitempty"`
-	PublishedSeq   int64  `json:"publishedSeq,omitempty"`
+	StreamBytes  int64 `json:"streamBytes,omitempty"`
+	PublishedSeq int64 `json:"publishedSeq,omitempty"`
 	// StreamPurged: the checkpoints the publisher deleted past its cap (StreamCap) since it
 	// started, before a reader applied them
-	StreamPurged int64 `json:"streamPurged,omitempty"`
+	StreamPurged   int64  `json:"streamPurged,omitempty"`
 	LagCheckpoints int64  `json:"lagCheckpoints,omitempty"`
 	InitStartedAt  string `json:"initStartedAt,omitempty"`
 	InitDoneAt     string `json:"initDoneAt,omitempty"`
@@ -462,7 +462,10 @@ type State struct {
 	GTID        string   `json:"gtid"`
 	RestoreDone bool     `json:"restoreDone"`
 	Tables      []string `json:"tables,omitempty"`
-	Seq         int64    `json:"seq"`
+	// SourceWildIgnore: the replicate_wild_ignore_table of the source channel the seed set (the
+	// channel's own rules, plus the staging schema of the parent: CHILD_CLUSTERS.md)
+	SourceWildIgnore string `json:"sourceWildIgnore,omitempty"`
+	Seq              int64  `json:"seq"`
 	// a capture source (Config.SourceKind): NeedsInit, the source cannot give the changes
 	// from GTID any more (Reason says why), the feed runs again only after a new initial load
 	// (the State, applied file and checkpoints removed); Owned, what the source created on

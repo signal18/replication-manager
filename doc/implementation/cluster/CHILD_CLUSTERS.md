@@ -103,6 +103,18 @@ where it stopped. A half-built cluster is kept, never dropped behind the creator
 - #1995 the OpenSVC unprovision left the `-sec` volumes and, on om3, the cluster's
   `cfg/env` and `sec/env`.
 
+## A child of a CDC destination: the staging schema
+
+A parent that is itself a CDC destination writes its feed's bookkeeping into
+`replication_manager_staging` (the staging tables, `replplugin_position`), in its binlog. That
+bookkeeping means nothing on the child, whose own replication plugin keeps its own staging in that
+schema (the seed drops it for a fresh start). So the analytic child's seed appends
+`replication_manager_staging.%` to its channel's `replicate_wild_ignore_table`, on that channel
+only (`default_master_connection`), the channel's own rules kept, once
+(`dbhelper.AddChannelReplicateWildIgnoreTable`), and renders the same list into the server's
+configuration for the next start (`replPluginReplicateIgnoreLine`, the default channel's option
+without a prefix). Without it the channel stopped on the first position row of the parent.
+
 ## A parent/child link that stops (#2473)
 
 One rule for every link between two clusters, whatever its plugin (a native channel of a

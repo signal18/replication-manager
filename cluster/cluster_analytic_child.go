@@ -207,9 +207,17 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	if err != nil {
 		return err
 	}
+	// the parent's own feed bookkeeping (its staging and its position, when the parent is itself a
+	// CDC destination) means nothing on the child, whose plugin keeps its own staging there: the
+	// channel ignores that schema, its own rules kept (CHILD_CLUSTERS.md)
+	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replStagingSchema+".%")
+	cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
+	if err != nil {
+		return err
+	}
 	// no restore to feed: the backup is restored, the plugin streams from the channel's GTID,
 	// the tables it made only
-	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: gtid, RestoreDone: true, Tables: carried}); err != nil {
+	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: gtid, RestoreDone: true, Tables: carried, SourceWildIgnore: wild}); err != nil {
 		return err
 	}
 	cfg.Enabled, cfg.Rules = true, wire.RulesOf(carried)
