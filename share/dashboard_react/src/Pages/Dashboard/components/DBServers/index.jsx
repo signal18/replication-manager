@@ -179,9 +179,9 @@ function DBServers({ selectedCluster, user }) {
       columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
         cell: (info) => info.getValue(),
         header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
-        width: '40px',
-        minWidth: '40px',
-        maxWidth: '40px',
+        width: '48px',
+        minWidth: '48px',
+        maxWidth: '48px',
         id: 'usingGtid'
       }),
       columnHelper.accessor(
