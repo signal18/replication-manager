@@ -165,6 +165,18 @@ plugin), found the way `GetChildClusters` / `isSourceOf` find a child
   title and the server's card give the text.
 - Test: `TestParentLinkStoppedState`.
 
+## Gaps for later
+
+- **A child cannot be seeded from a backup kept only in the archive** (found on dev3, 30/11). The
+  plan and the seed take the parent's logical backup from the backup directory
+  (`ParentLogicalBackup`: `<backup dir>/mysqldump.sql.gz`, `splitdump` or `mydumper`). A parent whose
+  backups are archived with `backup-archive-remove-original` on (restic) keeps only the meta file
+  there: the dump itself is removed once it is in the archive, so the plan answers "logical backup
+  ... not found" although the backup exists and is registered (`archiveRefs`). Workaround: switch
+  `backup-archive-remove-original` off, take a logical backup, create the child, switch it back on.
+  The fix: restore the dump from the archive (its snapshot in `archiveRefs`) into a temporary
+  directory for the seed, bounded by the backup budget, then remove it.
+
 ## Regtests
 
 `testCreateStaging` and `testCreateChild` (`regtest/test_child_cluster_create.go`) create
