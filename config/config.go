@@ -576,6 +576,7 @@ type Config struct {
 	ReplicationPluginFeedEnabled             bool                         `mapstructure:"replication-plugin-feed-enabled" toml:"replication-plugin-feed-enabled" json:"replicationPluginFeedEnabled"`
 	ReplicationPluginFeedSourceCluster       string                       `mapstructure:"replication-plugin-feed-source-cluster" toml:"replication-plugin-feed-source-cluster" json:"replicationPluginFeedSourceCluster"`
 	ReplicationPluginFeedDatabase            string                       `mapstructure:"replication-plugin-feed-database" toml:"replication-plugin-feed-database" json:"replicationPluginFeedDatabase"`
+	ReplicationPluginFeedSchemaMap           string                       `mapstructure:"replication-plugin-feed-schema-map" toml:"replication-plugin-feed-schema-map" json:"replicationPluginFeedSchemaMap"`
 	ReplicationPluginFeedTables              string                       `mapstructure:"replication-plugin-feed-tables" toml:"replication-plugin-feed-tables" json:"replicationPluginFeedTables"`
 	ReplicationPluginFeedCreateSourceObjects bool                         `mapstructure:"replication-plugin-feed-create-source-objects" toml:"replication-plugin-feed-create-source-objects" json:"replicationPluginFeedCreateSourceObjects"`
 	ReplicationPluginFeedRetainedMax         int                          `mapstructure:"replication-plugin-feed-retained-max" toml:"replication-plugin-feed-retained-max" json:"replicationPluginFeedRetainedMax"`

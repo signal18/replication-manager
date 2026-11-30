@@ -349,3 +349,16 @@ Per destination:
   aborts the unfinished multipart uploads under its stream's prefix, when it starts.
 - **A double-apply test:** a test applies the same checkpoint twice on a destination, the staging
   path included, and compares the table with a single apply.
+
+## The reader's databases (replication-plugin-feed-schema-map)
+
+A reader writes the tables of a source schema into another database of its cluster:
+`replication-plugin-feed-schema-map`, `source:destination` comma separated (dev4-tpcc 30/11:
+`replication_manager_schema:tpcc`, the TPC-C tables out of repman's own schema). The feed's TOML
+carries it (`schema_map`) and the apply maps every checkpoint's manifest as it reads it
+(`wire.MapManifestSchemas`): the tables' deltas, the init parts, the schema elements (the
+destination database is created), a DDL's default schema; the CDC's own tables (`cdc_*`) never.
+`replication_manager_schema` is never a destination. A DDL's statement text is not rewritten. A
+change applies to what comes next: a stream reset moves what is already there (the old copies stay
+where they were: dropping them is the operator's).
+

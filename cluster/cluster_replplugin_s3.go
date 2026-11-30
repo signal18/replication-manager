@@ -418,7 +418,12 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 	if err != nil {
 		return refuse(err.Error())
 	}
+	schemaMap, err := wire.ParseSchemaMap(cluster.Conf.ReplicationPluginFeedSchemaMap)
+	if err != nil {
+		return refuse("replication-plugin-feed-schema-map: " + err.Error())
+	}
 	return wire.Config{
+		SchemaMap:       schemaMap,
 		Plugin:          replStreamPlugin,
 		Enabled:         true,
 		Role:            wire.RoleApply,

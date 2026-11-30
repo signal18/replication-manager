@@ -122,6 +122,11 @@ type Config struct {
 	SourceOptions map[string]string `toml:"source_options" json:"sourceOptions,omitempty"`
 	// Threads: the workers that apply an init's rows, one partition each at a time; 0: 2
 	Threads int `toml:"threads" json:"threads,omitempty"`
+	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
+	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
+	// checkpoint's manifest is mapped as it is read (MapManifestSchemas). A DDL's statement text is
+	// not rewritten: its default schema is. The CDC's own tables (cdc_*) are never mapped.
+	SchemaMap map[string]string `toml:"schema_map" json:"schemaMap,omitempty"`
 	// Role: "" capture and apply in this process (the default); RoleCapture publishes into the
 	// transport only (no target); RoleApply reads the transport only (no source connection):
 	// the two ends of a stream that travels between replication-manager instances
@@ -967,3 +972,55 @@ func CDCWorkTables(index, schema, table string) []string {
 	}
 	return out
 }
+
+// MapManifestSchemas maps the schemas a checkpoint's manifest names (its tables' deltas, an init
+// part, a schema element, a DDL's default schema) through m (source -> destination); the CDC's own
+// tables (IsCDCTable: cdc_* of CDCSchema) are never mapped. A nil or empty m changes nothing.
+func MapManifestSchemas(man *Manifest, m map[string]string) {
+	if len(m) == 0 || man == nil {
+		return
+	}
+	mapped := func(s, table string) string {
+		if d, ok := m[s]; ok && d != "" && !IsCDCTable(s, table) {
+			return d
+		}
+		return s
+	}
+	for i := range man.Tables {
+		man.Tables[i].Schema = mapped(man.Tables[i].Schema, man.Tables[i].Table)
+	}
+	if man.Init != nil {
+		man.Init.Schema = mapped(man.Init.Schema, man.Init.Table)
+	}
+	if man.Schema != nil {
+		man.Schema.Schema = mapped(man.Schema.Schema, man.Schema.Table)
+	}
+	if man.DDL != nil {
+		man.DDL.Schema = mapped(man.DDL.Schema, "")
+	}
+}
+
+// ParseSchemaMap reads "src:dst,src2:dst2" (replication-plugin-feed-schema-map); nil when empty.
+func ParseSchemaMap(s string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		src, dst, ok := strings.Cut(p, ":")
+		src, dst = strings.TrimSpace(src), strings.TrimSpace(dst)
+		if !ok || src == "" || dst == "" || strings.ContainsAny(src+dst, "`.' ") {
+			return nil, fmt.Errorf("schema map %q: source:destination, comma separated, plain database names", p)
+		}
+		if dst == CDCSchema {
+			return nil, fmt.Errorf("schema map %q: %s holds each cluster's own tables, no source is written into it", p, CDCSchema)
+		}
+		out[src] = dst
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+

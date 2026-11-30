@@ -361,6 +361,8 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 	if err != nil {
 		return "", err
 	}
+	// the destination's databases: a source schema written into another one (schema_map)
+	wire.MapManifestSchemas(&m, a.cfg.SchemaMap)
 	if m.SourceTime > 0 {
 		a.mu.Lock()
 		a.lastSourceTime = m.SourceTime

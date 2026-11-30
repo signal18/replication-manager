@@ -402,6 +402,7 @@ var ClusterError = map[string]string{
 	"WARN0370":  "S3 CDC %s of %s stopped: it runs as %s, the account this replication-manager is registered with, and %s -- register this replication-manager again, or store the account's current credential (cloud18-gitlab-password, versioned secret store): the link starts again by itself",
 	"WARN0371":  "CDC link %s to %s: its replication-manager %s is unreachable (%s) -- the link is shown from the bucket (its subscriber object, its last-seen time)",
 	"WARN0372":  "Replication plugin %s of %s: index(es) %s %s -- the destination's engine or its statements are slow (see its processlist), or the target is overloaded; replication-plugin-stall-timeout sets the window",
+	"WARN0373":  "Replication of %s: the operator's %s -- the link stays as it was; try again, or read the server's error log",
 	"CINF0041":  "Replication plugin feed of stream %s of %s: reset from zero requested (%s), the reader stopped until the publisher %s clears the stream and starts a new initial load",
 	"CINF0040":  "Replication plugin %s of %s: its source %s keeps %d MB of log for the feed (bound %d MB)%s",
 	"CINF0030":  "Replication plugin %s of %s: staging merged into the destination up to checkpoint %d (GTID %s) at %s in %d ms, %d checkpoints staged since, next merge in %s",

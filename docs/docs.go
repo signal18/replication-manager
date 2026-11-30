@@ -15769,7 +15769,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/servers/{serverName}/actions/start-slave": {
             "get": {
-                "description": "Starts the slave on a specified server within a cluster.",
+                "description": "Starts the replication of a server: the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels started; a failure is an error answer and the state WARN0373.",
                 "produces": [
                     "application/json"
                 ],
@@ -15943,7 +15943,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/servers/{serverName}/actions/stop-slave": {
             "get": {
-                "description": "Stops the slave on a specified server within a cluster.",
+                "description": "Stops the replication of a server, link kept (T27): the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels stopped; a failure is an error answer and the state WARN0373.",
                 "produces": [
                     "application/json"
                 ],
@@ -35530,6 +35530,9 @@ const docTemplate = `{
                 "replicationPluginFeedS3SourceUri": {
                     "type": "string"
                 },
+                "replicationPluginFeedSchemaMap": {
+                    "type": "string"
+                },
                 "replicationPluginFeedSourceCluster": {
                     "type": "string"
                 },
@@ -35569,6 +35572,9 @@ const docTemplate = `{
                 },
                 "replicationPluginSource": {
                     "type": "string"
+                },
+                "replicationPluginStallTimeout": {
+                    "type": "integer"
                 },
                 "replicationPluginSubscriberTimeout": {
                     "type": "integer"

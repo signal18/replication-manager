@@ -374,6 +374,7 @@ type ServerMonitor struct {
 	physicalJobDispatched       atomic.Bool                        // the physical reseed/flashback armed by SetInReseedBackup was dispatched (dispatchPhysicalJob): its backup is streamed once
 	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
 	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
+	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
 	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
 	restoreKeptMu               sync.Mutex                         // guards restoreKept
@@ -1778,6 +1779,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 	server.ReplicationHealth = server.CheckReplication()
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
+	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
 	server.checkLogicalRestoreGate() // WARN0254: a restore with the binlog on paused for its replicas (#2124)
 	server.checkChecksumWait()       // WARN0086: a table checksum waiting for this replica (#2465)
 	server.checkRestoreKeptTables()  // WARN0280: tables the last restore kept as the server has them

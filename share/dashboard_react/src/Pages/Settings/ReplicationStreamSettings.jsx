@@ -71,6 +71,8 @@ function ReplicationStreamSettings({ selectedCluster, user }) {
   const hPubProvider = `**Publish S3 Provider**\n\nThe S3 provider of this cluster (Settings, S3 Providers) the stream is published to. The destination instance is set with the same storage and bucket. **none**: no stream (the off switch). ${hPubPath} A provider with its own keys gets its bucket made when missing. ${sso}\n\nConfig: \`replication-plugin-publish-s3-provider\``
   const hPubBucket = `**Publish Bucket**\n\nThe bucket; empty: the provider's own bucket.\n\nConfig: \`replication-plugin-publish-s3-bucket\``
   const hSubTimeout = `**Reader Timeout**\n\nSeconds without news from a reader of the stream (the last-seen time its replication-manager writes in the bucket at every checkpoint interval, even when idle) before it is shown stopped: its external replica is SlaveErr and the signal turns red. 0 never.\n\nConfig: \`replication-plugin-subscriber-timeout\``
+const hFeedSchemaMap =
+  'The source schemas this cluster writes into other databases, source:destination, comma separated (replication_manager_schema:tpcc). replication_manager_schema holds each cluster\'s own tables: map the source\'s data out of it. A change applies to what comes next: restart the stream from zero to move what is already there.'
 const hStall =
   'A feed (an index init, checkpoints waiting) that applies and reads nothing for this many seconds, or whose backlog would take more than six such windows at its pace, opens WARN0372 naming its indexes and pace; it clears when the feed moves again. 0: never.'
   const hPubTables = `**Published Tables**\n\nComma separated \`schema.table\` or \`schema.*\` (read from the master's tables). Each table is copied as it is (table mode), first by a SELECT on a consistent snapshot, then its binlog delta; each needs a primary key or a unique key of NOT NULL columns. The denormalize mode does not travel through S3.\n\nConfig: \`replication-plugin-publish-tables\``
@@ -99,6 +101,7 @@ const hStall =
     textRow('replication-plugin-feed-s3-bucket', 'Feed Bucket', conf.replicationPluginFeedS3Bucket, hFeedBucket),
     textRow('replication-plugin-feed-s3-source-uri', 'Source Instance URI', conf.replicationPluginFeedS3SourceUri, hFeedUri, '^[A-Za-z0-9._-]*$'),
     textRow('replication-plugin-feed-s3-source-cluster', 'Source Cluster', conf.replicationPluginFeedS3SourceCluster, hFeedCluster, '^[A-Za-z0-9._-]*$'),
+    textRow('replication-plugin-feed-schema-map', 'Feed Schema Map', conf.replicationPluginFeedSchemaMap, hFeedSchemaMap, '^([A-Za-z0-9_$-]+:[A-Za-z0-9_$-]+)?(\\s*,\\s*[A-Za-z0-9_$-]+:[A-Za-z0-9_$-]+)*$'),
     textRow('replication-plugin-feed-s3-plugin', 'Stream Plugin', conf.replicationPluginFeedS3Plugin || 'repl-mariadb-mariadb-cdc', hFeedPlugin, '^[A-Za-z0-9._-]*$'),
     accountRow('replication-plugin-feed-cloud18-user', 'Feed Runs As', conf.replicationPluginFeedCloud18User, hFeedUser),
     needsPassword(conf.replicationPluginFeedCloud18User) && passwordRow('replication-plugin-feed-cloud18-password', 'Feed Cloud18 Password', hFeedPassword)

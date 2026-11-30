@@ -165,6 +165,17 @@ plugin), found the way `GetChildClusters` / `isSourceOf` find a child
   title and the server's card give the text.
 - Test: `TestParentLinkStoppedState`.
 
+## Stop and start of a child's link (operator)
+
+The API's stop-slave and start-slave, and the GUI's Stop/Start Replication, act on the native
+channel the server really replicates through (`OperatorLinks`, T27: by name, never "all"): the
+channel of its cluster's `replication-source-name` when the server has it, else each of its links
+from a parent cluster by its own name. A child's master replicates from its parent through the
+parent's name (dev3-child 30/11: a stop on its own `child` channel answered 200 and stopped nothing,
+the link ran on `bench`). The answer lists the channels acted on; a failure is an error answer and
+WARN0373 (the channel, the action, the error) until the next action on it succeeds or 10 minutes
+pass; a server with no channel is told so (400).
+
 ## Gaps for later
 
 - **A child cannot be seeded from a backup kept only in the archive** (found on dev3, 30/11). The

@@ -33,6 +33,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/config"
@@ -5357,6 +5358,11 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ReplicationPluginFeedSourceCluster = v
 	case "replication-plugin-feed-database":
 		mycluster.Conf.ReplicationPluginFeedDatabase = strings.TrimSpace(value)
+	case "replication-plugin-feed-schema-map":
+		if _, err := wire.ParseSchemaMap(value); err != nil {
+			return fmt.Errorf("invalid value for %s: %w", name, err)
+		}
+		mycluster.Conf.ReplicationPluginFeedSchemaMap = strings.TrimSpace(value)
 	case "replication-plugin-feed-tables":
 		mycluster.Conf.ReplicationPluginFeedTables = strings.TrimSpace(value)
 	case "replication-plugin-publish-tables":

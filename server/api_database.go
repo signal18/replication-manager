@@ -2153,7 +2153,7 @@ func (repman *ReplicationManager) handlerMuxServerSwitchSqlErrorLog(w http.Respo
 
 // handlerMuxServerStartSlave handles the HTTP request to start the slave on a specific server within a cluster.
 // @Summary Start the slave on a server
-// @Description Starts the slave on a specified server within a cluster.
+// @Description Starts the replication of a server: the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels started; a failure is an error answer and the state WARN0373.
 // @Tags DatabaseReplication
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -2174,7 +2174,18 @@ func (repman *ReplicationManager) handlerMuxServerStartSlave(w http.ResponseWrit
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil {
-			node.ReplicationLink().Start(cluster.LinkByOperator)
+			// the channel the server really replicates through, the parent's for a child master
+			// (OperatorLinks); a failure is an error answer and WARN0373, never dropped
+			channels, err := node.OperatorLinkAction(true)
+			if errors.Is(err, cluster.ErrNoOperatorLink) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeArchiveJSON(w, map[string][]string{"channels": channels})
 		} else {
 			http.Error(w, "Server Not Found", 500)
 			return
@@ -2187,7 +2198,7 @@ func (repman *ReplicationManager) handlerMuxServerStartSlave(w http.ResponseWrit
 
 // handlerMuxServerStopSlave handles the HTTP request to stop the slave on a specific server within a cluster.
 // @Summary Stop the slave on a server
-// @Description Stops the slave on a specified server within a cluster.
+// @Description Stops the replication of a server, link kept (T27): the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels stopped; a failure is an error answer and the state WARN0373.
 // @Tags DatabaseReplication
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -2208,7 +2219,18 @@ func (repman *ReplicationManager) handlerMuxServerStopSlave(w http.ResponseWrite
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil {
-			node.ReplicationLink().Stop(cluster.LinkByOperator)
+			// the channel the server really replicates through, the parent's for a child master
+			// (OperatorLinks); a failure is an error answer and WARN0373, never dropped
+			channels, err := node.OperatorLinkAction(false)
+			if errors.Is(err, cluster.ErrNoOperatorLink) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeArchiveJSON(w, map[string][]string{"channels": channels})
 		} else {
 			http.Error(w, "Server Not Found", 500)
 			return
