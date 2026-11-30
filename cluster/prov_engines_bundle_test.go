@@ -130,7 +130,14 @@ func TestEnginesBundleK8s(t *testing.T) {
 // The script, run with stand-ins for dpkg-query, apt-get and dpkg-deb: the image's plugins always
 // linked; an engine fetched once per release with its libraries; a second run fetches nothing; a
 // failed download is a status, the plugins still linked, the exit code 0.
-func TestEnginesBundleScript(t *testing.T) {
+type bundleScriptRig struct {
+	t                       *testing.T
+	script                  []byte
+	bundle, src, bin, calls string
+	release                 string
+}
+
+func newBundleScriptRig(t *testing.T) *bundleScriptRig {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
@@ -139,61 +146,130 @@ func TestEnginesBundleScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	bundle, src, bin, calls := filepath.Join(dir, "bundle"), filepath.Join(dir, "plugin"), filepath.Join(dir, "bin"), filepath.Join(dir, "calls")
-	for _, d := range []string{bundle, src, bin} {
+	r := &bundleScriptRig{t: t, script: script, bundle: filepath.Join(dir, "bundle"), src: filepath.Join(dir, "plugin"), bin: filepath.Join(dir, "bin"), calls: filepath.Join(dir, "calls"), release: "1:13.0.2+maria~ubu2604"}
+	for _, d := range []string{r.bundle, r.src, r.bin} {
 		os.MkdirAll(d, 0755)
 	}
-	os.WriteFile(filepath.Join(src, "auth_ed25519.so"), []byte("std"), 0644)
-	stub := func(name, body string) { os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0755) }
-	stub("dpkg-query", `printf %s "1:13.0.2+maria~ubu2604"`)
-	// apt-get: records its calls; update fails when APT_FAIL is set; the download writes one .deb
-	stub("apt-get", `echo "apt-get $*" >> `+calls+`
+	os.WriteFile(filepath.Join(r.src, "auth_ed25519.so"), []byte("std"), 0644)
+	stub := func(name, body string) {
+		os.WriteFile(filepath.Join(r.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0755)
+	}
+	stub("dpkg-query", `printf %s "`+r.release+`"`)
+	// apt-get: records its calls; update fails with APT_FAIL; the download writes one .deb per
+	// package named, except those the image has (INSTALLED), as apt would
+	stub("apt-get", `echo "apt-get $*" >> `+r.calls+`
 case "$*" in *update*) [ -n "$APT_FAIL" ] && exit 1; exit 0;; esac
 for a in "$@"; do case "$a" in Dir::Cache::archives=*) d="${a#Dir::Cache::archives=}";; esac; done
-touch "$d/mariadb-plugin-s3.deb" "$d/libcurl4t64.deb"`)
-	// dpkg-deb -x <deb> <root>: the engine's library, or a library
-	stub("dpkg-deb", `case "$2" in *plugin-s3*) mkdir -p "$3`+src+`" && echo engine > "$3`+src+`/ha_s3.so";;
-*) mkdir -p "$3/usr/lib/x86_64-linux-gnu" && echo curl > "$3/usr/lib/x86_64-linux-gnu/libcurl.so.4";; esac`)
-	run := func(env ...string) {
-		t.Helper()
-		cmd := exec.Command("sh", "-c", string(script))
-		cmd.Env = append(os.Environ(), append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "ENGINES_BUNDLE_DIR=" + bundle, "ENGINES_PLUGIN_SRC=" + src, "ENGINES=s3"}, env...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("the script must never fail the init container: %v %s", err, out)
-		}
-	}
-	read := func(p string) string {
-		b, _ := os.ReadFile(filepath.Join(bundle, p))
-		return strings.TrimSpace(string(b))
-	}
+for a in "$@"; do case "$a" in -*|Dir::*|install) ;; *) case " $INSTALLED " in *" $a "*) ;; *) touch "$d/${a}_${PKG_VERSION:-1}_amd64.deb";; esac;; esac; done`)
+	// dpkg-deb -f <deb> Depends: DEPENDS; -x <deb> <root>: the engine's library, or a library
+	stub("dpkg-deb", `if [ "$1" = -f ]; then printf %s "$DEPENDS"; exit 0; fi
+n=$(basename "$2"); n="${n%%_*}"
+case "$n" in mariadb-plugin-*) e="${n#mariadb-plugin-}"; mkdir -p "$3`+r.src+`" && echo engine > "$3`+r.src+`/ha_$e.so";;
+*) mkdir -p "$3/usr/lib/x86_64-linux-gnu" && echo lib > "$3/usr/lib/x86_64-linux-gnu/$n.so.1";; esac`)
+	return r
+}
 
+func (r *bundleScriptRig) run(engines string, env ...string) {
+	r.t.Helper()
+	cmd := exec.Command("sh", "-c", string(r.script))
+	base := []string{"PATH=" + r.bin + ":" + os.Getenv("PATH"), "ENGINES_BUNDLE_DIR=" + r.bundle, "ENGINES_PLUGIN_SRC=" + r.src, "ENGINES=" + engines,
+		"DEPENDS=mariadb-server (= " + r.release + "), libc6 (>= 2.38)"}
+	cmd.Env = append(append(os.Environ(), base...), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("the script must never fail the init container: %v %s", err, out)
+	}
+}
+
+func (r *bundleScriptRig) read(p string) string {
+	b, _ := os.ReadFile(filepath.Join(r.bundle, p))
+	return strings.TrimSpace(string(b))
+}
+
+func (r *bundleScriptRig) apt() string {
+	b, _ := os.ReadFile(r.calls)
+	os.Remove(r.calls)
+	return string(b)
+}
+
+func TestEnginesBundleScript(t *testing.T) {
+	r := newBundleScriptRig(t)
 	// a failed download: a status, the standard plugins linked
-	run("APT_FAIL=1")
-	if st := read("status"); !strings.HasPrefix(st, "failed apt-get update failed") {
+	r.run("s3", "APT_FAIL=1")
+	if st := r.read("status"); !strings.HasPrefix(st, "failed apt-get update failed") {
 		t.Fatalf("status %q", st)
 	}
-	if l, err := os.Readlink(filepath.Join(bundle, "plugin", "auth_ed25519.so")); err != nil || l != filepath.Join(src, "auth_ed25519.so") {
+	if l, err := os.Readlink(filepath.Join(r.bundle, "plugin", "auth_ed25519.so")); err != nil || l != filepath.Join(r.src, "auth_ed25519.so") {
 		t.Fatalf("the image's plugins must always be linked: %q %v", l, err)
 	}
-	// the fetch
-	os.Remove(calls)
-	run()
-	if st := read("status"); st != "ok 1:13.0.2+maria~ubu2604 s3" {
+	// the fetch, unpinned, kept because it depends on the exact release
+	r.apt()
+	r.run("s3")
+	if st := r.read("status"); st != "ok "+r.release+" s3" {
 		t.Fatalf("status %q", st)
 	}
-	if read("plugin/ha_s3.so") != "engine" || read("lib/libcurl.so.4") != "curl" || read("s3.release") != "1:13.0.2+maria~ubu2604" {
-		t.Fatal("the engine, its library and its release marker")
+	if r.read("plugin/ha_s3.so") != "engine" || r.read("s3.release") != r.release {
+		t.Fatal("the engine and its release marker")
 	}
-	if c := read("../calls"); !strings.Contains(c, "mariadb-plugin-s3=1:13.0.2+maria~ubu2604") || !strings.Contains(c, "--download-only") {
-		t.Fatalf("the exact release, downloaded only: %s", c)
+	if c := r.apt(); !strings.Contains(c, "--download-only") || !strings.Contains(c, " mariadb-plugin-s3") || strings.Contains(c, "mariadb-plugin-s3=") {
+		t.Fatalf("downloaded only, unpinned: %s", c)
 	}
 	// a second run with the same release: no network
-	os.Remove(calls)
-	run()
-	if _, err := os.Stat(calls); err == nil {
-		t.Fatalf("a second run called apt-get: %s", read("../calls"))
+	r.run("s3")
+	if c := r.apt(); c != "" {
+		t.Fatalf("a second run called apt-get: %s", c)
 	}
-	if read("plugin/ha_s3.so") != "engine" {
+	if r.read("plugin/ha_s3.so") != "engine" {
 		t.Fatal("the fetched engine must survive the relinking")
+	}
+}
+
+// TidesDB's package version is <release>-<engine version>: fetched unpinned, kept because its
+// Depends names the server's exact release; its undeclared library comes as an extra.
+func TestEnginesBundleScriptTidesDB(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("tidesdb:libsnappy1v5", "PKG_VERSION=1:13.0.2-5.2.1+maria~ubu2604")
+	if st := r.read("status"); st != "ok "+r.release+" tidesdb" {
+		t.Fatalf("status %q", st)
+	}
+	if r.read("plugin/ha_tidesdb.so") != "engine" || r.read("lib/libsnappy1v5.so.1") != "lib" {
+		t.Fatal("the engine and its undeclared library")
+	}
+	if c := r.apt(); !strings.Contains(c, "mariadb-plugin-tidesdb libsnappy1v5") {
+		t.Fatalf("the extra is downloaded with the package: %s", c)
+	}
+}
+
+// A package built for another release is refused, whatever apt found: a failed status.
+func TestEnginesBundleScriptOtherRelease(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("s3", "DEPENDS=mariadb-server (= 1:13.0.1+maria~ubu2604), libcurl4t64")
+	if st := r.read("status"); !strings.Contains(st, "failed mariadb-plugin-s3 is not built for "+r.release) {
+		t.Fatalf("status %q", st)
+	}
+	if _, err := os.Stat(filepath.Join(r.bundle, "plugin", "ha_s3.so")); err == nil {
+		t.Fatal("a package of another release must never be installed")
+	}
+}
+
+// An extra the image already has is not downloaded: only what is missing comes.
+func TestEnginesBundleScriptExtraOnlyWhenMissing(t *testing.T) {
+	r := newBundleScriptRig(t)
+	r.run("tidesdb:libsnappy1v5", "INSTALLED=libsnappy1v5")
+	if st := r.read("status"); st != "ok "+r.release+" tidesdb" {
+		t.Fatalf("status %q", st)
+	}
+	if _, err := os.Stat(filepath.Join(r.bundle, "lib", "libsnappy1v5.so.1")); err == nil {
+		t.Fatal("an extra the image has must not be copied")
+	}
+}
+
+// The ENGINES value carries each engine's extra packages.
+func TestEnginesBundleSpec(t *testing.T) {
+	if got := enginesBundleSpec([]string{"s3", "duckdb", "tidesdb"}); got != "s3 duckdb tidesdb:libsnappy1v5" {
+		t.Fatalf("spec %q", got)
+	}
+	c := newEnginesBundleCluster("mariadb:13.1.2", "tidesdb")
+	if got := strings.Join(c.enginesBundleEngines(), " "); got != "tidesdb" {
+		t.Fatalf("the tidesdb tag: %q", got)
 	}
 }

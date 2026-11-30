@@ -11,6 +11,10 @@
 #                 plugin_dir. The links are made first and always, so a failed fetch never leaves the
 #                 server without its standard plugins: only the missing engine is missing
 #   lib/          the libraries the engines need that the image lacks (LD_LIBRARY_PATH)
+# ENGINES is a list of <engine>[:<extra package>,...]: the package is mariadb-plugin-<engine>, the
+# library ha_<engine>.so, the extras the libraries a package needs without declaring them. The
+# package is fetched unpinned (an engine's version may differ from the server's) and kept only if
+# it depends on mariadb-server (= <the image's release>): never a package of another release.
 #   <engine>.release  the server release the engine was fetched for: a recreate with the same
 #                 release fetches nothing and needs no network
 #   status        "ok <release> <engines>" or "failed <reason>"
@@ -55,7 +59,11 @@ done
 # 2. the engines of the tags, fetched once per release
 fetched=""
 updated=""
-for e in $ENGINES; do
+for spec in $ENGINES; do
+    # <engine>[:<extra package>,...]: the extras are libraries a package needs without declaring them
+    e="${spec%%:*}"
+    extras=""
+    case "$spec" in *:*) extras=$(echo "${spec#*:}" | tr ',' ' ') ;; esac
     so="ha_$e.so"
     pkg="mariadb-plugin-$e"
     if [ -e "$SRC/$so" ]; then
@@ -73,15 +81,27 @@ for e in $ENGINES; do
         apt-get update -qq >/dev/null 2>&1 || fail "apt-get update failed: no network to the MariaDB and distribution repositories"
         updated=1
     fi
-    # only the packages the image lacks are downloaded: the engine and its libraries
-    apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::archives="$DST/.work/debs" "$pkg=$RELEASE" >/dev/null 2>&1 ||
-        fail "cannot download $pkg=$RELEASE"
+    # only the packages the image lacks are downloaded: the engine, its libraries and the extras.
+    # Unpinned: an engine's version need not be the server's (TidesDB: <release>-<engine version>),
+    # and the image's repository is its release's own; the exact match is checked just below.
+    # shellcheck disable=SC2086
+    apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::archives="$DST/.work/debs" "$pkg" $extras >/dev/null 2>&1 ||
+        fail "cannot download $pkg${extras:+ $extras} for $RELEASE"
+    deb=""
+    for d in "$DST"/.work/debs/"${pkg}"_*.deb; do [ -f "$d" ] && deb="$d"; done
+    [ -n "$deb" ] || fail "$pkg was not downloaded"
+    # one rule for every engine: the package must be built for this exact server release
+    depends=$(dpkg-deb -f "$deb" Depends 2>/dev/null)
+    case "$depends" in
+    *"mariadb-server (= $RELEASE)"*) ;;
+    *) fail "$pkg is not built for $RELEASE (it depends on: $depends)" ;;
+    esac
     kb=$(du -sk "$DST/.work/debs" | awk '{print $1}')
     [ "$kb" -le "$MAXKB" ] || fail "$pkg and its libraries take $kb KB, over $MAXKB"
     for deb in "$DST"/.work/debs/*.deb; do
         dpkg-deb -x "$deb" "$DST/.work/root" || fail "cannot unpack $(basename "$deb")"
     done
-    [ -f "$DST/.work/root$SRC/$so" ] || fail "$pkg=$RELEASE holds no $so"
+    [ -f "$DST/.work/root$SRC/$so" ] || fail "$pkg for $RELEASE holds no $so"
     cp "$DST/.work/root$SRC/$so" "$DST/plugin/.$so.new" && mv -f "$DST/plugin/.$so.new" "$DST/plugin/$so" || fail "cannot install $so"
     # the libraries the engine's packages brought (the image's own are never shadowed: only
     # libraries the image lacks were downloaded)

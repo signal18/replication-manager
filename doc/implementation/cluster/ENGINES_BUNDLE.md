@@ -9,6 +9,21 @@ need are not in the image either. Read on the official `mariadb:13.0.2` image (U
 |---|---|---|---|---|
 | S3 | `mariadb-plugin-s3`, 155 KB | `ha_s3.so`, 144 KB | libcurl.so.4, libz, libstdc++, libgcc_s, libc | libz only: no libcurl (and libcurl pulls libbrotli1, libgssapi-krb5-2, libidn2-0, libldap2, libnghttp2-14, libpsl5t64, librtmp1, libssh2-1t64, libssl3t64, libzstd1) |
 | DuckDB | `mariadb-plugin-duckdb`, 16.5 MB | `ha_duckdb.so`, 60 MB | libatomic.so.1, libstdc++, libm, libgcc_s, libc | no libatomic |
+| TidesDB | `mariadb-plugin-tidesdb` (13.1.2), 1 MB | `ha_tidesdb.so`, 3.5 MB | libzstd.so.1, liblz4.so.1, libsnappy.so.1, libstdc++, libm, libgcc_s, libc | libzstd and liblz4, no libsnappy |
+
+TidesDB's package is its own source package in MariaDB's repository of each release
+(`pool/main/m/mariadb-plugin-tidesdb/`), its version `<server release>-<TidesDB version>`:
+
+| Server release | Package version | Ubuntu | Declares its libraries |
+|---|---|---|---|
+| 11.4.13 | 1:11.4.13-5.0.0+maria | noble | no: mariadb-server only (libsnappy1v5 must be added) |
+| 11.4.14 | 1:11.4.14-5.2.1+maria | noble | yes (libsnappy1v5, liblz4-1, libzstd1) |
+| 12.3.4 | 1:12.3.4-5.2.1+maria | noble, resolute | yes |
+| 13.1.2 | 1:13.1.2-5.2.1+maria | noble, resolute | yes |
+| 13.2.1 | 1:13.2.1-5.2.1+maria | noble, resolute | yes |
+
+**11.8.6 and 13.0.2 have no TidesDB package:** the `tidesdb` tag on such a server makes the bundle's
+download fail (its status says so) and the server opens WARN0369, the engine not loaded.
 
 MariaDB's DuckDB image (`ghcr.io/mariadb/duckdb:<release>`, built by MariaDB's CI from the official
 image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image of ours is
@@ -20,8 +35,10 @@ The shape is the xtrabackup bundle's (`prov_xtrabackup_bundle.go`,
 [XTRABACKUP_BUNDLE_INJECTION.md](XTRABACKUP_BUNDLE_INJECTION.md)), with which it shares the script
 reader and the command builder (`bundleScript`, `bundleShellCommand`).
 
-- **Which engines:** the server's db tags. `s3` fetches `mariadb-plugin-s3`, `duckdb` fetches
-  `mariadb-plugin-duckdb` (`enginesBundleEngines`, `prov_engines_bundle.go`). No such tag, an image
+- **Which engines:** the server's db tags. `s3` fetches `mariadb-plugin-s3`, `duckdb`
+  `mariadb-plugin-duckdb`, `tidesdb` `mariadb-plugin-tidesdb` with the extra package `libsnappy1v5`
+  (`enginesBundleTagEngines`, `enginesBundleEngines`, `prov_engines_bundle.go`). An extra is a library
+  a package needs without declaring it; apt downloads it only when the image lacks it. No such tag, an image
   that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
   `ghcr.io/mariadb/duckdb`), or the switch off: nothing is rendered, the service is exactly what it
   was.
@@ -31,10 +48,14 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
   `share/scripts/engines_bundle.sh`, carried base64-encoded in its command:
   1. it links every plugin of the image into `/bundle/plugin`, always, first;
   2. for each engine the image lacks, unless `/bundle/<engine>.release` already names the server's
-     release: `apt-get update`, `apt-get install --download-only` of `<package>=<release>` (apt
-     downloads only what the image lacks: the engine and its libraries), `dpkg-deb -x` of each
-     package, the engine copied into `/bundle/plugin`, its libraries into `/bundle/lib`, the release
-     written into `/bundle/<engine>.release`;
+     release: `apt-get update`, `apt-get install --download-only` of the package and its extras
+     (apt downloads only what the image lacks), **unpinned**, then **one rule for every engine**:
+     the package is kept only if its `Depends` names `mariadb-server (= <the image's release>)`
+     (`dpkg-deb -f`), else the status is `failed ... is not built for <release>`. An engine's version
+     need not be the server's (TidesDB's is `<release>-<engine version>`), and the image's repository
+     is its release's own, so the check makes the exact match certain rather than assumed. Then
+     `dpkg-deb -x` of each package, the engine copied into `/bundle/plugin`, its libraries into
+     `/bundle/lib`, the release written into `/bundle/<engine>.release`;
   3. `/bundle/status`: `ok <release> <engines>` or `failed <reason>`.
   It never fails the container: the database starts with or without the engines. The fetch is
   bounded (512 MB) and keeps 128 MB free on the volume.
@@ -102,6 +123,11 @@ below.
 server, as in the `s3` file); `plugin_load_add` of a library that is missing is logged and the
 server goes on, which WARN0369 then reports.
 
+**`tidesdb`** (already exported: `engine_tidesdb.cnf`, `plugin-load-add=ha_tidesdb.so`,
+`plugin-maturity=beta`): no change. TidesDB is beta, and a stable server's default maturity admits
+gamma only, so the tag's `plugin-maturity=beta` is needed; its `plugin-load-add` finds the engine
+through the command line's plugin directory.
+
 ## Test (on an instance, needs the maintainer's go)
 
 1. Provision a one-node test cluster with `mariadb:13.0.2` and the `s3` and `duckdb` tags.
@@ -118,4 +144,6 @@ server goes on, which WARN0369 then reports.
 - `cluster/prov_k8s_db.go`: the Kubernetes counterpart's call.
 - `cluster/prov_xtrabackup_bundle.go`: `bundleScript`, `bundleShellCommand`, shared.
 - Tests: `cluster/prov_engines_bundle_test.go` (the engines, the OpenSVC and Kubernetes sections, the
-  script with stand-ins for dpkg-query, apt-get and dpkg-deb).
+  ENGINES value with the extras, and the script with stand-ins for dpkg-query, apt-get and dpkg-deb:
+  a fetch, a failed download, no network on a second run, TidesDB's versioning, a package of
+  another release refused, an extra downloaded only when missing).

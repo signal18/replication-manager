@@ -37,9 +37,17 @@ const enginesBundleVolumeDir = "engines"
 // enginesBundleSizeLimit bounds the Kubernetes emptyDir (the script bounds the fetch itself).
 const enginesBundleSizeLimit = "1Gi"
 
-// enginesBundleTagEngines are the db tags that load an engine the official images lack, and the
-// engine's plugin name as SHOW PLUGINS gives it.
-var enginesBundleTagEngines = []struct{ tag, plugin string }{{"s3", "S3"}, {"duckdb", "DUCKDB"}}
+// enginesBundleTagEngines are the db tags that load an engine the official images lack, the
+// engine's plugin name as SHOW PLUGINS gives it, and the packages its package needs without
+// declaring them (TidesDB 5.0.0 of 11.4.13 does not declare libsnappy1v5).
+var enginesBundleTagEngines = []struct {
+	tag, plugin string
+	extras      []string
+}{
+	{"s3", "S3", nil},
+	{"duckdb", "DUCKDB", nil},
+	{"tidesdb", "TIDESDB", []string{"libsnappy1v5"}},
+}
 
 // isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
 // built by MariaDB's mariadb-docker CI on the official one).
@@ -75,7 +83,22 @@ func (cluster *Cluster) enginesBundleCommand(engines []string) (string, error) {
 		return "", fmt.Errorf("cannot read the engines bundle script: %w", err)
 	}
 	script = []byte(strings.ReplaceAll(string(script), "@MOUNT@", enginesBundleMount))
-	return bundleShellCommand(script, "ENGINES='"+strings.Join(engines, " ")+"'"), nil
+	return bundleShellCommand(script, "ENGINES='"+enginesBundleSpec(engines)+"'"), nil
+}
+
+// enginesBundleSpec is the script's ENGINES: each engine, with its extra packages after a colon.
+func enginesBundleSpec(engines []string) string {
+	var out []string
+	for _, tag := range engines {
+		spec := tag
+		for _, e := range enginesBundleTagEngines {
+			if e.tag == tag && len(e.extras) > 0 {
+				spec += ":" + strings.Join(e.extras, ",")
+			}
+		}
+		out = append(out, spec)
+	}
+	return strings.Join(out, " ")
 }
 
 // enginesBundleServerArgs is what the database server takes on its command line with the bundle:
