@@ -362,6 +362,7 @@ function Home() {
   const openPluginsSettings = () => openSettingsSection(['isPluginsOpen'])
   const openGraphsSettings = () => openSettingsSection(['isGraphsOpen'])
   const openFailoverSettings = () => openSettingsSection(['isRepFailOverOpen'])
+  const openAnalyticSettings = () => openSettingsSection(['isAnalyticChildOpen'])
   // the link of an empty Clusters Local list: the first of Peer and For Sale this user has
   const sharedClustersTab = ['Clusters Peer', 'Clusters For Sale'].find((name) => globalTabsRef.current.includes(name))
   const openSharedClusters = () => {
@@ -423,7 +424,7 @@ function Home() {
             </Flex>,
             ...(isClusterOpenRef.current
               ? [
-                <Dashboard user={user} selectedCluster={selectedCluster} openSettings={{ topology: openTopologySettings, proxies: openProxiesSettings, logs: openLogsSettings, scheduler: openSchedulerSettings, monitoring: openMonitoringSettings, plugins: openPluginsSettings, graphs: openGraphsSettings, failover: openFailoverSettings }} />,
+                <Dashboard user={user} selectedCluster={selectedCluster} openSettings={{ topology: openTopologySettings, proxies: openProxiesSettings, logs: openLogsSettings, scheduler: openSchedulerSettings, monitoring: openMonitoringSettings, plugins: openPluginsSettings, graphs: openGraphsSettings, failover: openFailoverSettings, analytic: openAnalyticSettings }} />,
                 <Configs user={user} selectedCluster={selectedCluster} />,
                 ...(monitoringTabsRef.current.length > 0
                   ? [

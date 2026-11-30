@@ -52,7 +52,7 @@ function Dashboard({ selectedCluster, user, openSettings = {} }) {
           heading={'Database servers'}
           panelSX={{ overflowX: 'auto', p: 0 }}
           headerActions={gearButton(openSettings.topology, 'Topology Settings')}
-          body={<DBServers selectedCluster={selectedCluster} user={user} />}
+          body={<DBServers selectedCluster={selectedCluster} user={user} onOpenAnalyticSettings={openSettings.analytic} />}
         />
       )}
 

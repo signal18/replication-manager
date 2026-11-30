@@ -24,7 +24,7 @@ type CDCIndexStatus struct {
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
 	// Init: the first fill's rows read against the source's estimate (approximate), its start and end
-	Init *wire.InitProgress `json:"init,omitempty"`
+	Init *wire.InitProgress `json:"initProgress,omitempty"`
 	// WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
 	// first change after the init as the engine needs them (a staging, a rebuild by partition)
 	WorkTables []string `json:"workTables"`

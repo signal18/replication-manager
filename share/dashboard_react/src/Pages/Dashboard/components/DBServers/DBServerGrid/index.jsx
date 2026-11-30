@@ -29,6 +29,8 @@ import DBFlavourIcon from '../../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../../components/ServerName'
 import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
+import CDCIndexes from '../CDCIndexes'
+import Filters, { filterRows } from '../Filters'
 import NotFound from '../../../../../components/NotFound'
 import ServerStatus from '../../../../../components/ServerStatus'
 import RepmanSignal from '../../../../../components/Icons/RepmanSignal'
@@ -53,6 +55,8 @@ function DBServerGrid({
   openCompareModal,
   hasMariadbGtid,
   hasMysqlGtid,
+  isIndexChild = false,
+  onOpenAnalyticSettings,
   publishEnabled = false,
   defaultOpenAll = false
 }) {
@@ -250,6 +254,28 @@ function DBServerGrid({
                     onToggle={onReplicationStatusToggle}
                     heading={'CDC info'}
                     body={<CDCInfo info={rowData.cdcInfo} remote={rowData.remote} gridColor={gridColor} />}
+                  />
+                )}
+                {/* what the server's replication leaves out: binlog filters, channel filters, the publish pattern */}
+                {filterRows(rowData, allDBServers.find((s) => s.id === clusterMasterId), clusterConfig).length > 0 && (
+                  <AccordionComponent
+                    headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                    panelClassName={styles.accordionPanel}
+                    isOpen={isReplicationStatusOpen}
+                    onToggle={onReplicationStatusToggle}
+                    heading={'Filters'}
+                    body={<Filters row={rowData} master={allDBServers.find((s) => s.id === clusterMasterId)} conf={clusterConfig} gridColor={gridColor} />}
+                  />
+                )}
+                {/* an analytic child's master: its indexes, each with its CDC parameters and state */}
+                {isIndexChild && rowData.id === clusterMasterId && (
+                  <AccordionComponent
+                    headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                    panelClassName={styles.accordionPanel}
+                    isOpen={isReplicationStatusOpen}
+                    onToggle={onReplicationStatusToggle}
+                    heading={'CDC indexes'}
+                    body={<CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} gridColor={gridColor} />}
                   />
                 )}
                 {linksOf(rowData).length > 0 ? (

@@ -10,6 +10,8 @@ import CompareModal from '../../../../components/Modals/CompareModal'
 import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
+import CDCIndexes from './CDCIndexes'
+import Filters, { filterRows } from './Filters'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
@@ -23,7 +25,7 @@ import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
 
-function DBServers({ selectedCluster, user }) {
+function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
   const clusterServers = useSelector((state) => state.cluster.clusterServers)
   const clusterAlerts = useSelector((state) => state.cluster.clusterAlerts)
@@ -46,6 +48,9 @@ function DBServers({ selectedCluster, user }) {
     }
     return <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>{info.getValue()}</Link>
   }
+
+  // an analytic child: its indexes show on its master (CDCIndexes)
+  const isIndexChild = !!selectedCluster?.config?.replicationPluginDestination
 
   const hasMariadbGtid = useMemo(
     () => clusterServers?.some((s) => s.haveMariadbGtid) ?? false,
@@ -314,7 +319,19 @@ function DBServers({ selectedCluster, user }) {
   return clusterServers?.length > 0 ? (
     <>
       {viewType === 'table' ? (
-        <DataTable data={tableData} columns={columns} renderDetails={(row) => (row?.cdcInfo ? <CDCInfo info={row.cdcInfo} remote={row.remote} /> : null)} />
+        <DataTable data={tableData} columns={columns} renderDetails={(row) => {
+            if (row?.cdcInfo) return <CDCInfo info={row.cdcInfo} remote={row.remote} />
+            const master = (clusterServers || []).find((s) => s.id === clusterMasterId)
+            const indexes = isIndexChild && row?.id === clusterMasterId
+            const filters = filterRows(row, master, selectedCluster?.config).length > 0
+            if (!indexes && !filters) return null
+            return (
+              <>
+                {filters && <Filters row={row} master={master} conf={selectedCluster?.config} />}
+                {indexes && <CDCIndexes clusterName={selectedCluster?.name} onOpenSettings={onOpenAnalyticSettings} />}
+              </>
+            )
+          }} />
       ) : (
         <DBServerGrid
           allDBServers={tableData}
@@ -329,6 +346,8 @@ function DBServers({ selectedCluster, user }) {
           openCompareModal={openCompareModal}
           hasMariadbGtid={hasMariadbGtid}
           hasMysqlGtid={hasMysqlGtid}
+          isIndexChild={isIndexChild}
+          onOpenAnalyticSettings={onOpenAnalyticSettings}
           showTerminal={selectedCluster?.config?.terminalSessionEnabled}
           publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled}
         />

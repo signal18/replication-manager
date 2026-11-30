@@ -68,6 +68,7 @@ type ServerMonitor struct {
 	Domain                      string                   `json:"domain" groups:"apps""` // Use to store orchestrator CNI domain .<cluster_name>.svc.<cluster_name>
 	ServiceName                 string                   `json:"serviceName"`
 	SourceClusterName           string                   `json:"sourceClusterName" groups:"apps"` //Used to idenfied server added from other clusters linked with multi source
+	FiltersDiffer               string                   `json:"filtersDiffer,omitempty"`         // the filters that differ from the master's (srv_filters.go), "" none
 	Conn                        *sqlx.DB                 `json:"-"`
 	freezeConn                  *sqlx.DB                 `json:"-"` // dedicated 1-session conn holding FLUSH TABLES WITH READ LOCK
 	freezeMu                    sync.Mutex               `json:"-"`
@@ -1780,6 +1781,7 @@ func (server *ServerMonitor) Refresh() error {
 	server.ReplicationHealth = server.CheckReplication()
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
 	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
+	server.checkFilters()            // WARN0374: filters that differ from the master's refuse it as a candidate
 	server.checkLogicalRestoreGate() // WARN0254: a restore with the binlog on paused for its replicas (#2124)
 	server.checkChecksumWait()       // WARN0086: a table checksum waiting for this replica (#2465)
 	server.checkRestoreKeptTables()  // WARN0280: tables the last restore kept as the server has them

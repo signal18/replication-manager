@@ -1,0 +1,116 @@
+import React, { useEffect, useState } from 'react'
+import { Badge, Box, Button, Code, Collapse, Progress, Text, VStack } from '@chakra-ui/react'
+import TableType2 from '../../../../components/TableType2'
+import { clusterService } from '../../../../services/clusterService'
+import parentStyles from '../../styles.module.scss'
+
+// The indexes of an analytic child (CDC_CORE.md "Modes"), on its master's card and in its expanded row:
+// each one's name, where it writes (schema.table, engine, plugin), its state (its init's rows read
+// against the source's estimate, or applying), its CDC work tables, its parameters (the query,
+// read-only, collapsible; mode and init; partitioning; batch sizes), its source (cluster, server,
+// GTID captured and applied) and the database user the plugin reads it with (its name only). Everything
+// comes from the index list API (replication-plugin-index-list, its status); the editing stays in
+// the index settings, linked. Read while shown, every 10 s.
+
+const stateBadge = (s) => {
+  const color = { applying: 'green', init: 'blue', waiting: 'orange', stopped: 'red' }[s.state] || 'gray'
+  return <Badge colorScheme={color}>{s.state}</Badge>
+}
+
+function InitProgress({ init }) {
+  if (!init) return null
+  const pct = init.estimate > 0 ? Math.min(100, Math.round((init.rows * 100) / init.estimate)) : null
+  return (
+    <Box minW={0}>
+      <Text fontSize='sm'>
+        {Number(init.rows).toLocaleString()} rows read{init.estimate > 0 ? ` of about ${Number(init.estimate).toLocaleString()} (${pct}%)` : ''}
+        {init.doneAt ? `, done ${init.doneAt}` : init.startedAt ? `, since ${init.startedAt}` : ''}
+      </Text>
+      {pct !== null && !init.doneAt && <Progress size='xs' value={pct} />}
+    </Box>
+  )
+}
+
+function Query({ sql }) {
+  const [open, setOpen] = useState(false)
+  if (!sql) return '-'
+  return (
+    <Box minW={0}>
+      <Button size='xs' variant='link' onClick={() => setOpen(!open)}>
+        {open ? 'hide the query' : 'show the query'}
+      </Button>
+      <Collapse in={open}>
+        <Code display='block' whiteSpace='pre-wrap' fontSize='xs' p={2} sx={{ overflowWrap: 'anywhere' }}>
+          {sql.replace(/\s+(FROM|JOIN|LEFT JOIN|WHERE|GROUP BY|ORDER BY)\s+/gi, '\n$1 ')}
+        </Code>
+      </Collapse>
+    </Box>
+  )
+}
+
+export const cdcIndexRows = (s) => {
+  const part = s.partitionColumn
+    ? `${s.partitionColumn} by ${s.partitionPeriod || '-'}, ${s.partitionsAhead || 0} ahead${s.partitionPurgeAfterDays ? `, purged after ${s.partitionPurgeAfterDays} days` : ''}`
+    : 'none (one table)'
+  return [
+    { key: 'State', value: <Box>{stateBadge(s)} {s.error ? <Text as='span' fontSize='sm' color='red.500'>{s.error}</Text> : null}</Box> },
+    ...(s.initProgress ? [{ key: 'Init', value: <InitProgress init={s.initProgress} /> }] : []),
+    { key: 'Destination', value: `${s.destinationTable} (${s.targetEngine || 'InnoDB'}), written by ${s.plugin || '-'}` },
+    { key: 'Mode / init', value: `${s.mode || 'index'} / ${s.init || 'select'}` },
+    { key: 'Query', value: <Query sql={s.sql} /> },
+    { key: 'Partitioning', value: part },
+    { key: 'Keys per batch / range step', value: `${s.maxKeysPerBatch || 10000} / ${s.rangeStep || 10000}` },
+    { key: 'Source', value: `${s.sourceCluster || '-'}${s.sourceHost ? ` (${s.sourceHost})` : ''}` },
+    { key: 'GTID captured / applied', value: `${s.capturedGtid || '-'} / ${s.appliedGtid || '-'}` },
+    { key: 'Runs as / started by', value: 'this replication-manager (the child and its parent are on this instance: no Cloud18 account)' },
+    { key: 'Source user', value: s.sourceUser ? `${s.sourceUser}${s.sourceUserIs ? `, ${s.sourceUserIs}` : ''}` : '-' },
+    { key: 'Work tables', value: <Text fontSize='sm' sx={{ overflowWrap: 'anywhere' }}>{(s.workTables || []).join(', ')} (in replication_manager_schema, made at the first change after the init, as its engine needs them)</Text> }
+  ]
+}
+
+function CDCIndexes({ clusterName, onOpenSettings, gridColor = '' }) {
+  const [status, setStatus] = useState(null)
+  useEffect(() => {
+    let alive = true
+    const read = async () => {
+      try {
+        const { data } = await clusterService.getReplicationPluginIndexList(clusterName)
+        if (alive) setStatus(data?.status || [])
+      } catch (e) {
+        if (alive) setStatus([])
+      }
+    }
+    read()
+    const t = setInterval(read, 10000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [clusterName])
+  if (!status || status.length === 0) return null
+  return (
+    <VStack align='stretch' spacing={3} width='100%' minW={0}>
+      {onOpenSettings && (
+        <Button size='xs' variant='link' alignSelf='flex-start' onClick={onOpenSettings}>
+          Edit the indexes (settings, Analytic Child)
+        </Button>
+      )}
+      {status.map((s) => (
+        <Box key={s.name} minW={0}>
+          <Text fontWeight='bold' fontSize='sm'>
+            Index {s.name}
+          </Text>
+          <TableType2
+            dataArray={cdcIndexRows(s)}
+            templateColumns='30% minmax(0, 1fr)'
+            className={parentStyles.table}
+            labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor] || ''}`}
+            valueClassName={parentStyles.rowValue}
+          />
+        </Box>
+      ))}
+    </VStack>
+  )
+}
+
+export default CDCIndexes
