@@ -14,6 +14,18 @@ import ServerName from '../../../../../components/ServerName'
 
 const columnHelper = createColumnHelper()
 
+// The table shows a host without its port when no other entry of the same column has that
+// host: the port then says nothing. host:port stays when two entries share a host.
+const hostOf = (name) => {
+  const v = String(name ?? '')
+  const i = v.lastIndexOf(':')
+  return i > 0 && /^\d+$/.test(v.slice(i + 1)) ? v.slice(0, i) : v
+}
+const withoutUniquePort = (name, all) => {
+  const h = hostOf(name)
+  return all.filter((n) => hostOf(n) === h).length > 1 ? name : h
+}
+
 const buildReadWriteRow = (proxy, data, readWriteType, isNewProxy) => ({
   logo: isNewProxy && <ProxyLogo proxyName={proxy.type} />,
   proxyId: proxy.id,
@@ -72,6 +84,13 @@ function ProxyTable({
         })
       }
     })
+    // one row per backend: a frontend repeats on its rows, so compare distinct values
+    const frontends = [...new Set(data.map((r) => r.server))]
+    const backends = [...new Set(data.map((r) => r.dbName).filter(Boolean))]
+    data.forEach((r) => {
+      r.server = withoutUniquePort(r.server, frontends)
+      if (r.dbName) r.dbName = withoutUniquePort(r.dbName, backends)
+    })
     return data
   }, [proxies])
 
@@ -115,7 +134,7 @@ function ProxyTable({
       columnHelper.accessor((row) => <ServerName name={row.server} />, {
         cell: (info) => info.getValue(),
         header: 'Frontend',
-        width: 280
+        width: '280px'
       }),
       columnHelper.accessor((row) => row.status, {
         cell: (info) => info.getValue(),
