@@ -67,6 +67,14 @@ type Failover interface {
 	IsFailoverCandidate() bool
 }
 
+// isFailoverCandidate: the monitored object's monitor plugin declares the failover capability and
+// says it may be elected (the election's own rules apply after it). A kind without the capability
+// is never elected.
+func isFailoverCandidate(m Monitor) bool {
+	f, ok := m.(Failover)
+	return ok && f.IsFailoverCandidate()
+}
+
 // Backup: the backup methods the object takes.
 type Backup interface {
 	BackupMethods() []string

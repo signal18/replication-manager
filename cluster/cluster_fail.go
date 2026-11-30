@@ -806,6 +806,10 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 		if sl.SourceClusterName != cluster.Name {
 			continue
 		}
+		/* a monitored object whose monitor plugin does not declare the failover capability is never elected */
+		if !isFailoverCandidate(sl) {
+			continue
+		}
 		/* If server is in the ignore list, do not elect it in switchover */
 		if sl.IsIgnored() {
 			cluster.SetState("ERR00037", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00037"], sl.URL), ServerUrl: sl.URL, ErrFrom: "CHECK"})
@@ -953,7 +957,7 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		trackposList[i].URL = sl.URL
 		trackposList[i].Indice = i
 		trackposList[i].Prefered = sl.IsPrefered() && sl.SourceClusterName == cluster.Name   //Never set child cluster as prefered
-		trackposList[i].Ignoredconf = sl.IsIgnored() || sl.SourceClusterName != cluster.Name //Always ignore if child cluster
+		trackposList[i].Ignoredconf = sl.IsIgnored() || sl.SourceClusterName != cluster.Name || !isFailoverCandidate(sl) //Always ignore if child cluster, or not a failover candidate by its monitor plugin
 		trackposList[i].Ignoredrelay = sl.IsRelay
 		trackposList[i].DelayStat = sl.DelayStat.Total
 		trackposList[i].IgnoredErrantTrx = sl.HasErrantTransactions()
