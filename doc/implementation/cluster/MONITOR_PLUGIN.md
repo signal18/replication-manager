@@ -34,6 +34,30 @@ SQL jobs, backends and routing (proxies), routes (apps), stream and remote repma
 monitored object never gets work its plugin does not declare: a non-RDBMS server is monitored and
 fed, never a failover candidate unless its plugin says so.
 
+## How it maps onto Go and onto out-of-process plugins (decided)
+
+- **The common contract is an interface**, `Monitor` (identity, placement, provisioning section,
+  the per-tick check, states, actions, jobs, stats).
+- **Shared code lives in an embedded base struct**, the way every proxy embeds `Proxy` behind
+  `DatabaseProxy` today: the state and previous state, the fail count and suspect, maintenance,
+  credentials, certificates, the agent and service name, the stats sink are written once in the
+  base, and every monitored kind embeds it.
+- **Family capabilities are small separate interfaces**: `Replicator` (the links, in the shape of
+  `SHOW ALL SLAVES STATUS`, start, stop, position reset), `Failover` (candidate, election, promote),
+  `Backup`, `Backends` (a proxy's backends and routing), `Routes` (an app's routes). A caller asks
+  with a type assertion (`if r, ok := m.(Replicator); ok`), never by the kind's name.
+- **Where the base needs family behaviour, it is passed explicitly** (a function or a small
+  interface given to the base), never a virtual override: Go has none, and an embedded base that
+  calls "its" method gets its own, not the family's.
+- **One plugin, several interfaces.** An in-process type implements as many interfaces as it has
+  methods for. An out-of-process plugin declares its capabilities in its manifest (`monitor`,
+  `replication`, `failover`, `backup`...) and answers the matching wire calls; repman's host adapter
+  for it exposes exactly the Go interfaces its manifest declares, no more: the same principle as the
+  replication plugins' manifests today.
+- **Examples**: monitor_rdbms is `Monitor` + `Replicator` + `Failover` + `Backup`; monitor_cdc is
+  `Monitor` + `Replicator` + the remote-repman proxy; Sphinx, later, `Monitor` + `Replicator`, never
+  elected (no `Failover`).
+
 ## The two first monitor plugins
 
 ### monitor_rdbms
