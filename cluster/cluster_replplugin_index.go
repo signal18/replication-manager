@@ -40,11 +40,29 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
+	cluster.indexPluginTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
 		return err
 	}
 	cluster.Save()
 	return cluster.writeReplPluginIndexes()
+}
+
+// indexPluginTags: the tags the manifest of the index's destination plugin names (DuckDB's
+// localinfile: it loads its parts with LOAD DATA LOCAL INFILE), added to the child as the child's
+// own destination plugin's are (addAnalyticTags), applied live where the tag's settings are dynamic
+// (local_infile): the init of a DuckDB index failed with error 4166 (dev4-dwh 30/11).
+func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
+	m, err := cluster.replPluginManifest(cluster.analyticIndexDest(idx))
+	if err != nil {
+		return // the plugin is missing: its own state says so
+	}
+	for _, tag := range m.Tags {
+		if !cluster.Configurator.HaveDBTag(tag) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s for its destination %s", idx.Name, tag, m.Name)
+			cluster.AddDBTag(tag, true)
+		}
+	}
 }
 
 // indexEngineTag: the index's engine must be loadable on the child. Built in, or already loaded on

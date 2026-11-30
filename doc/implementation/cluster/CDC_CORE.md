@@ -258,7 +258,9 @@ engines bundle) gets its db tag added to the child when it is stored (`indexEngi
 child's engines are its own. WARN0369 then says the engine is not loaded until a rolling restart of
 the database, which re-renders the service and its bundle init container, fetches it; the index
 waits for it. An engine nothing can load (the bundle off, an image that is not an official MariaDB
-one) is refused, nothing stored.
+one) is refused, nothing stored. The tags the manifest of the index's destination plugin names are
+added too, applied live where dynamic (`indexPluginTags`: DuckDB's `localinfile`, or its init
+fails with error 4166), as the child's own destination plugin's are (`addAnalyticTags`).
 
 The inits run in the capture, **before the binlog is read**, and publish into the transport; the
 delta follows them in the stream. Where the delta starts:
