@@ -536,9 +536,10 @@ replication.
   on a MariaDB (a second system for one position) and no attribute row in the RT index (it would
   show in searches, and Sphinx 3 cannot make it atomic either).
 - **Monitoring** (corrected 30/11): a Sphinx / Manticore node is a **real server**, monitored by
-  ServerMonitor through an engine (below), not an external replica row and not a proxy. The CDC
+  ServerMonitor through a monitor plugin (MONITOR_PLUGIN.md), not an external replica row and not a
+  proxy. The CDC
   apply into its RT indexes is its replication link: its IO and SQL threads come from the CDC
-  reader, reported through the engine, so it shows in the servers table as a server with its own
+  reader, reported through the monitor plugin, so it shows in the servers table as a server with its own
   name and logo, with the "))" when it is the child of another cluster.
 - **Versions**: Sphinx 3 has RT indexes declared in its configuration and no transactions across
   statements; Manticore creates RT tables over SQL, has transactions on one RT index (`BEGIN` ...
@@ -580,50 +581,12 @@ replication.
   `SHOW STATUS`) on its MySQL port (9306 by default); the image's exact release and that SphinxQL
   are checked on a dev instance before the plugin is coded.
 
-### An engine interface for ServerMonitor (design, Sphinx first)
+### Sphinx as a monitored server
 
-The T7 "engine interface", pending as an incremental design: one Go interface for what
-ServerMonitor asks of an engine, MariaDB / MySQL / PostgreSQL behind it, Sphinx the first engine
-that is not an SQL database server.
-
-**What is SQL-server specific today**: ServerMonitor holds one `*sqlx.DB` (`server.Conn`, the MySQL
-or PostgreSQL driver) and calls `dbhelper` directly, about 136 distinct functions across `srv*.go`,
-branched on `DBVersion.IsPostgreSQL()` in some 18 places. `Ping` opens the connection and calls
-`Refresh`, which reads the version (`GetDBVersion`, MaxScale's), the variables
-(`GetVariables`), the status, the replication rows (`SHOW ALL SLAVES STATUS`), the plugins, then
-derives the `Has*` checks (binlog, GTID, semisync, read_only, slow log, PFS...), the configuration
-tags and the states. Rejoin, reseed, backups, schema monitoring, PFS, the process list and the
-binlog services are all SQL-server work.
-
-**The minimal interface a Sphinx server needs** (`EngineServer`, one per server, chosen by the
-server's engine):
-
-- `Connect(endpoint) error` and `Ping() error`: the health (the server is up or failed);
-- `Version() *version.Version`: the engine and its release (Sphinx 3.x, Manticore x.y), its logo;
-- `Status() (map[string]string, error)` and `Variables() (map[string]string, error)`: the counters
-  and settings the graphs and the server page show (`SHOW STATUS`, `SHOW VARIABLES` in SphinxQL);
-- `Replications() ([]dbhelper.SlaveStatus, error)`: its links in the shape of `SHOW ALL SLAVES
-  STATUS`, here the CDC reader's status (IO thread: the stream; SQL thread: the apply; position,
-  lag, last error), so the link rules (stopped-following, SlaveErr, the "))") apply unchanged;
-- `Capabilities()`: what it does not do (no binlog, no GTID, no failover, no backup, no schema
-  monitor, no PFS), which every caller of those features checks first, so a Sphinx server is never
-  sent SQL-server work.
-
-MariaDB / MySQL / PostgreSQL implement it with today's `dbhelper` calls (a move, no behaviour
-change); the `Has*` checks and the rest stay where they are, reached only when the capabilities
-say so. Incremental: first the five calls above behind the interface for every engine, then Sphinx.
-
-**What the existing proxy code gives**: the SphinxQL client (`router/sphinx`) is the Sphinx
-engine's connection, status and variables as is; the OpenSVC container section is the start of
-its provisioning; nothing of the proxy's `Refresh` (janitor weights, backends) carries over.
-
-**The other non-native destinations** (Redis, Memcached, Elastic, Kafka, RabbitMQ) could follow
-the same path where they are servers someone runs and monitors (Redis and Elastic have a status
-and a health to show; Kafka and RabbitMQ are clusters of their own, best monitored by their own
-tools): each would need its engine (connect, version, status, health, capabilities) and the CDC
-reader as its link. Until then they stay replication links of the source, external replica rows,
-with their endpoint given by the client. Sphinx goes first because it speaks the MySQL protocol and
-repman already has its client.
+A Sphinx / Manticore node is monitored as a server by a monitor plugin of its own, not an external
+replica row and not a proxy: [MONITOR_PLUGIN.md](MONITOR_PLUGIN.md) (the one monitor interface for
+everything repman monitors; monitor_rdbms and monitor_cdc first, Sphinx among the later monitor
+plugins). Its link is the CDC apply into its RT indexes.
 
 ## The source
 

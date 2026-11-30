@@ -1,0 +1,160 @@
+# The monitor plugin: one interface for everything repman monitors (design)
+
+**Decided as the direction (Stéphane, 30/11), design only, nothing coded yet.** One monitor
+interface for every object repman monitors and provisions: database servers, proxies, apps and CDC
+links. A *monitor plugin* is the implementation of that interface for one family, next to the
+replication, orchestrator and snapshot plugins (T7: one interface, many backends). "Engine" keeps
+its MariaDB meaning only (InnoDB, Aria, RocksDB...): a monitor plugin is never called an engine.
+
+The interface itself is decided, not to design later. What follows is its contract, its first two
+plugins, the evidence that it removes duplicated code (T2), and the path to it, each step building
+and passing its tests.
+
+## The monitored object and its contract
+
+`ServerMonitor` becomes the generic monitored object: a named thing of a cluster, placed,
+provisioned, checked every tick, with states, actions, jobs and stats. Its family's work is its
+monitor plugin's. The common contract (`MonitorPlugin`), what every family answers:
+
+| Concern | What the plugin answers |
+|---|---|
+| Identity | its kind (`monitor_rdbms`, `monitor_cdc`, `monitor_proxy`, `monitor_app`), name, host, port, version and flavor (its logo) |
+| Placement | its agent, its orchestrator service, its node (the orchestrator plugin places it; the monitor plugin names what it needs) |
+| Provisioning | its service definition for the orchestrator (the templates of today: `OpenSVCGet*Section`, the Kubernetes counterparts) |
+| The per-tick check | connect and ping; status and variables as key/values; its role (primary, replica, standalone, or none); health (up, suspect, failed) |
+| States and errors | its states, each with its level and domain (T3), through the cluster's state machines |
+| Actions | start, stop, restart, reprovision; and what its capabilities add |
+| Jobs | the jobs it runs, if any (the database jobs container for monitor_rdbms) |
+| Stats | its metrics for the graphs (carbon), bounded (T18) |
+
+**Capabilities**, declared by each plugin, and checked by every caller before it asks anything:
+replication links (in the shape of `SHOW ALL SLAVES STATUS`: IO thread = copy, SQL thread = apply,
+lag, position, last error; start, stop, position reset), failover candidate and election, backup,
+SQL jobs, backends and routing (proxies), routes (apps), stream and remote repman (cdc). A
+monitored object never gets work its plugin does not declare: a non-RDBMS server is monitored and
+fed, never a failover candidate unless its plugin says so.
+
+## The two first monitor plugins
+
+### monitor_rdbms
+
+**One monitor plugin for MariaDB, MySQL and PostgreSQL together.** One plugin per flavor was
+rejected and stays rejected: the per-flavor differences stay where they are today, in `dbhelper`'s
+engine branches (T1, T23). Never split it per flavor.
+
+It is today's SQL-server monitoring, **moved, not wrapped**: the code is tested, so the step is a
+move of code behind the interface.
+
+What moves from `ServerMonitor` into it:
+- the connection and the check: `Ping`, `Refresh` and what they call (`srv.go`): the version
+  (`GetDBVersion`, MaxScale's), the variables and status, the plugins, the replication rows, about
+  136 distinct `dbhelper` functions over `srv*.go`, branched on `IsPostgreSQL()` in some 18 places;
+- the `Has*` checks (`srv_has.go`: binlog, GTID, semisync, read_only, slow log, PFS...) and the
+  `Check*` of the server (`srv_chk.go`: settings, privileges, disks, binlogs, max connections...);
+- the replication links (`server.Replications`, the native and the CDC rows of the replication
+  interface, `replication.go`), the rejoin and reseed (`srv_rejoin*.go`), the backups and the
+  binlog services, the schema and PFS monitoring, the jobs (`srv_job*.go`, the jobs container);
+- its provisioning section (`prov_opensvc_db*.go`, `prov_k8s_db.go`).
+
+What stays on the generic object: its identity, placement, states, actions dispatch, stats sink.
+The failover and the election stay in the cluster, asking the capability (only monitor_rdbms
+declares "failover candidate" for now).
+
+### monitor_cdc
+
+A CDC link or destination is a **real monitored object** of kind `monitor_cdc`, with its own
+per-tick check from the stream: the publisher, the reader, the position, the lag, the continuity,
+the liveness; its states (WARN0368's stopped-following, CINF0041's reset, the stream's errors);
+and its actions (start, stop, reset the stream). It **replaces `ExternalServer`** and the disguised
+JSON rows: the servers table shows it because it is a monitored object, not because the API mimics
+a server.
+
+What moves into it:
+- `cluster/cluster_external_replica.go`: `ExternalReplica`, `ExternalServer`, `externalServerOf`,
+  `subscriberReplica`, `subscriberRow`, `subscriberSilent`, `listReplSubscribers`,
+  `GetRemoteChildClusters`, `publishReplSubscriber`, `writeReplSubscriber`, `linkChannel`,
+  `checkParentLinks` (its rule on a CDC link);
+- the stream status (`cluster/cluster_replplugin_s3.go`: `ReplicationStreams`, `replStreamStatus`,
+  the publish and feed TOML sync stays the supervisor's), and the reset
+  (`cluster_replplugin_reset.go`);
+- the GUI reads it as any monitored object: its row, its menu (start, stop, reset), its logo.
+
+**The remote repman.** A cross-instance link gets the same features monitor_rdbms has for a server:
+monitor_cdc connects to the repman on the other side of the link and proxies its status and
+objects.
+- It reads, from the remote repman API: the remote cluster's servers and their states, the link's
+  apply side (the reader's position, lag, last error), the remote cluster's topology and alerts.
+  The local view then shows the real remote state, not only what the bucket says.
+- Actions go through the remote API with the remote side's own ACL: start or stop the reader, reset
+  the stream, maybe a failover of the remote cluster. Nothing bypasses the remote repman's rights.
+- Identity: what was decided for the S3 link: the logged-in user on both sides, no password asked
+  when the login user is the registered user, the peer and Cloud18 SSO mechanisms already there.
+- When the remote repman is unreachable, monitor_cdc falls back to what the bucket shows (the
+  subscriber object, its last-seen time), with a state "remote repman unreachable", as a server
+  that does not answer.
+- Boundary: repman to repman only. Never the CRM (the standing rule: no CRM and repman
+  communication).
+
+What exists today for it (T2): the peer client (`peer/client.go`: `PeerLogin`,
+`PeerLoginWithBearer` with the instance's realm token, `Get`/`Post`), the peer poll that pulls a
+peer's `/api/clusters` (`peer.PeerManager.GetClusterDetails`, `connectPeer`), the per-user peer
+sessions acting as the logged-in user on a Cloud18 infrastructure (`server_cloud18_infra.go`:
+`peerLoginAs`, `peerIdentityFor`, `peerSessions` with their TTL), and the Cloud18 SSO. The only
+websocket is the terminal (`api.go`, `handlerTerminal`): no event channel between instances.
+What is missing: a per-link session to the remote instance (the peer sessions are per user and per
+infrastructure, not per link), the remote endpoints a link needs in one call (the link's apply side
+of one cluster), and the liveness channel. The liveness question (websocket or heartbeat) is
+answered by this same connection: the per-tick read of the remote API is the heartbeat; a
+websocket would only lower the delay, so it is not needed first.
+
+## The other families, later steps
+
+- **monitor_proxy**: today's `DatabaseProxy` family (MaxScale, ProxySQL, HAProxy, the Spider shard
+  proxy...) moves behind the interface; `DatabaseProxy` becomes the proxy family's capability set
+  (backends, routing, maintenance of a backend, janitor weights).
+- **monitor_app**: `App` (routes over HTTP and TCP, its checks, its resize) moves behind it. The
+  October rule, "a monitored thing is never an app" (two monitors of one thing), loses its reason:
+  there is one family of monitored objects.
+- **Non-RDBMS servers**, each a monitor plugin: Sphinx / Manticore first (SphinxQL, its client in
+  `router/sphinx`; its link the CDC apply into its RT indexes, CDC_CORE.md), then ClickHouse (the
+  MySQL protocol too: its replicas and its `system.replicas` as links), then MongoDB (its replica
+  set members and their oplog lag), Redis (its `INFO replication`: role, master link, offset lag)
+  and Elastic (its cluster health, its shard recovery). Each declares what it does; none is a
+  failover candidate unless it says so.
+- **Delivery**: out-of-process plugins, as the replication plugins are (a manifest, signed, the wire
+  protocol), so a monitor plugin adds no Go dependency to repman; free or enterprise per plugin,
+  decided later. monitor_rdbms and monitor_cdc stay in the binary (they are repman's core).
+
+## The T2 evidence: one concern, three implementations today
+
+| Concern | ServerMonitor | DatabaseProxy (Proxy) | App |
+|---|---|---|---|
+| state and previous state | `SetState`, `SetPrevState` | `GetState`, `SetState`, `GetPrevState`, `SetPrevState` | `SetState`, `SetPrevState` |
+| fail count, suspect, down | `SetSuspect`, `IsDown`, `IsRunning` | `GetFailCount`, `SetFailCount`, `SetSuspect`, `IsDown`, `IsRunning` | `SetFailCount`, `SetSuspect`, `IsDown`, `IsRunning` |
+| the per-tick check | `Ping`, `Refresh` | `Refresh` | `Refresh`, `app_chk*.go` (routes, intervals, ping) |
+| maintenance | `SetMaintenance` | `SetMaintenance`, `SetMaintenanceHaproxy` | `SetMaintenance` |
+| credentials | `SetCredential` | `SetCredential` | `SetCredential` |
+| certificates | `CertificatesReload` | `CertificatesReload` | `CertificatesReload` |
+| stats | the metrics of the refresh | `FetchStats` | `FetchStats` |
+| placement and service | `GetWorkingAgent`, `GetEnv` | `GetAgent`, `GetWorkingAgent`, `GetServiceName`, `GetEnv` | `SetServiceName`, `GetEnv` |
+| provisioning template | `prov_opensvc_db*.go` | `prov_opensvc_prx*.go` | `prov_opensvc_app.go` |
+| flags | `AddFlags` (cluster) | `AddFlags` | `AddFlags` |
+
+Each family keeps its own copy of the same state, failure and maintenance bookkeeping, its own
+provisioning section builder and its own check loop: one implementation per concern is the
+interface's base, the family's own work its plugin.
+
+## The path, every step building and passing its tests
+
+1. **The interface, monitor_rdbms behind it.** `MonitorPlugin` and the generic object; the SQL-server
+   code moved into monitor_rdbms file by file (the check first, then the `Has*`/`Check*`, then the
+   links, then jobs and backups), each commit a move with its tests, no behaviour change; the
+   callers of SQL-server work ask the capability first.
+2. **monitor_cdc replaces ExternalServer.** The link becomes a monitored object of the source
+   cluster; the external replica rows and `ExternalServer` are removed in the same step, the GUI
+   reading the object's row; then the remote repman read (with its fallback to the bucket).
+3. **Proxies move behind it**: `DatabaseProxy` becomes the proxy family's capability set,
+   one proxy type at a time.
+4. **Apps move behind it**, then the non-RDBMS monitor plugins (Sphinx first).
+
+Nothing is big-bang: each step leaves the tree building, the unit tests and the regtests green.
