@@ -165,6 +165,10 @@ type S3Subscriber struct {
 	// switched off), the stream's STOP SLAVE: its threads read No, without an error. Its object
 	// is still written at the checkpoint interval
 	Stopped bool `json:"stopped,omitempty"`
+	// Stream: the index stream it reads (the publish's all, or an index of the destination);
+	// Index: that index as the destination defines it (table mode), so the publisher captures it
+	Stream string `json:"stream,omitempty"`
+	Index  *Index `json:"index,omitempty"`
 }
 
 const (

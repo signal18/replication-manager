@@ -67,6 +67,16 @@ publisher and the reader follow.
   (`replication-plugin-publish-tables`) is one stream named `all`. The name is reserved: no index
   can be called `all`.
 - **An empty destination table keeps the source table's name** (table mode), as today.
+- **In the code** (`cluster_replplugin_s3.go`, `cluster_external_replica.go`): the destination
+  writes one feed TOML per index stream it reads (`feed.toml` for `all`, `feed-<index>.toml`,
+  `replFeedIndexes`) and one subscriber object per stream, under
+  `<stream>/subscribers/<uri>/<cluster>`, declaring the index (`S3Subscriber.Stream`,
+  `S3Subscriber.Index`). The publisher lists the streams beside `all` and their subscribers
+  (`listReplSubscribers`), and runs one capture per stream (`publish.toml` for `all`,
+  `publish-<index>.toml` for a declared table-mode index, with that index's tables only:
+  `replPublishIndexes`, `replPublishConfig`); a stream no longer wanted is stopped, its position
+  kept. A declared index is taken from the first subscriber that declares it; a query-mode index
+  does not travel through S3.
 - **The engines on the destination server** come from the server's own plugins, as provisioning
   loads them (the `s3` configurator tag, the DuckDB engine of MariaDB's DuckDB image): no image of
   ours.

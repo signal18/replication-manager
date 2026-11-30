@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,13 +48,19 @@ func TestReplStreamSettingChecks(t *testing.T) {
 			t.Errorf("name %q", p)
 		}
 	}
-	if got, err := ReplicationStreamPath("d.s.z", "dev3-tpcc", "repl-mariadb-mariadb-cdc"); err != nil || got != "publishers/repl-mariadb-mariadb-cdc/d.s.z/dev3-tpcc" {
+	if got, err := ReplicationStreamPath("d.s.z", "dev3-tpcc", "repl-mariadb-mariadb-cdc", "all"); err != nil || got != "publishers/repl-mariadb-mariadb-cdc/d.s.z/dev3-tpcc/all" {
 		t.Errorf("path %q %v", got, err)
 	}
-	if _, err := ReplicationStreamPath("", "c", "p"); err == nil {
+	if _, err := ReplicationStreamPath("d.s.z", "c", "p", ""); err == nil {
+		t.Fatal("a stream path without its index")
+	}
+	if got, _ := ReplicationStreamPath("d.s.z", "c", "p", "orders"); got != "publishers/p/d.s.z/c/orders" {
+		t.Fatalf("an index stream's path %q", got)
+	}
+	if _, err := ReplicationStreamPath("", "c", "p", "all"); err == nil {
 		t.Error("a path without the source URI")
 	}
-	if _, err := ReplicationStreamPath("d.s.z", "../x", "p"); err == nil {
+	if _, err := ReplicationStreamPath("d.s.z", "../x", "p", "all"); err == nil {
 		t.Error("a path out of its folder")
 	}
 	for v, ok := range map[string]bool{"tpcc.*": true, "a.b, c.d": true, "": true, "a": false, "*.t": false, "a.b.c": false} {
@@ -104,6 +111,7 @@ func TestStreamOriginAsSource(t *testing.T) {
 	for p, want := range map[string]string{
 		"2/publishers/repl-mariadb-mariadb-cdc/a.b.c/dev3-tpcc": "a.b.c/dev3-tpcc",
 		"publishers/repl-mariadb-mariadb-cdc/a.b.c/c1":          "a.b.c/c1",
+		"publishers/repl-mariadb-mariadb-cdc/a.b.c/c1/orders":   "a.b.c/c1",
 		"other/prefix": "",
 	} {
 		if got := streamOrigin(p); got != want {
@@ -151,5 +159,54 @@ func TestPushReplStreamCap(t *testing.T) {
 	cluster.pushReplStreamCap("absent.toml", c) // no publisher running: nothing, no panic
 	if replStreamCapOf(nil) != (wire.StreamCap{}) {
 		t.Error("no master: no cap")
+	}
+}
+
+// The indexes and their streams (CDC_S3_STREAM.md): the destination reads its table-mode
+// indexes, or all when it names none; the publisher captures all for its table pattern and each
+// index a subscriber declares, with that index's tables only; each stream end has its TOML.
+func TestReplicationIndexStreams(t *testing.T) {
+	dst := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir()}}
+	if names, _ := dst.replFeedIndexes(); len(names) != 1 || names[0] != config.ReplicationStreamAll {
+		t.Fatalf("no index named: %v, want all", names)
+	}
+	for _, e := range []config.ReplicationPluginIndex{
+		{Name: "orders", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh_innodb"},
+		{Name: "stock", Mode: "table", Tables: []string{"app.stock"}, SlaveSchema: "dwh_duckdb", Destination: "duckdb"},
+		{Name: "report", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh_innodb", SlaveTable: "report"}, // index mode: not through S3
+	} {
+		if err := dst.Conf.PutReplicationPluginIndex(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, defs := dst.replFeedIndexes()
+	if len(names) != 2 || names[0] != "orders" || names[1] != "stock" || defs["orders"].Schema != "dwh_innodb" || defs["orders"].Tables[0] != "app.orders" {
+		t.Fatalf("the destination's streams: %v %+v", names, defs)
+	}
+	if p := dst.replStreamTOML("feed", "orders"); filepath.Base(p) != "feed-orders.toml" {
+		t.Fatalf("an index feed's TOML %s", p)
+	}
+	if p := dst.replStreamTOML("feed", config.ReplicationStreamAll); p != dst.replFeedPath() {
+		t.Fatalf("all's feed TOML %s", p)
+	}
+
+	src := &Cluster{Name: "tpcc", Conf: &config.Config{ReplicationPluginPublishTables: "app.*"}}
+	subs := []wire.S3Subscriber{
+		{Cluster: "dwh", URI: "u", Stream: "orders", Index: defs["orders"]},
+		{Cluster: "dwh", URI: "u", Stream: "stock", Index: defs["stock"]},
+		{Cluster: "other", URI: "v", Stream: "orders", Index: &wire.Index{Name: "orders", Mode: "table", Tables: []string{"app.x"}}}, // the first one's definition wins
+		{Cluster: "bad", URI: "w", Stream: "q", Index: &wire.Index{Name: "q", SQL: "SELECT 1"}},                                      // index mode: refused
+		{Cluster: "old", URI: "z", Stream: "all"},
+	}
+	pub, pdefs := src.replPublishIndexes(subs)
+	if len(pub) != 3 || pub[0] != "all" || pub[1] != "orders" || pub[2] != "stock" {
+		t.Fatalf("the published streams: %v", pub)
+	}
+	if pdefs["orders"].Tables[0] != "app.orders" || pdefs["orders"].Init != "select" || pdefs["all"] != nil {
+		t.Fatalf("a declared index: %+v", pdefs["orders"])
+	}
+	src.Conf.ReplicationPluginPublishTables = ""
+	if pub, _ := src.replPublishIndexes(subs[:1]); len(pub) != 1 || pub[0] != "orders" {
+		t.Fatalf("no table pattern: %v, want the declared index only", pub)
 	}
 }

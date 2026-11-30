@@ -7,6 +7,7 @@
 package cluster
 
 import (
+	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -685,6 +686,9 @@ type Cluster struct {
 	// the subscribers of the S3 publish, last listed (GetRemoteChildClusters), and its listing running
 	replSubscribers        atomic.Value `json:"-"`
 	replSubscribersRunning atomic.Bool  `json:"-"`
+	// replPublishRoot: the bucket and prefix of the publish's all stream, whose parent holds every
+	// index stream of the cluster (and their subscribers)
+	replPublishRoot atomic.Pointer[replwire.S3Stream] `json:"-"`
 	// the S3 feed's subscriber object: when last written, and its write running
 	replSubscriberWritten atomic.Value `json:"-"`
 	replSubscriberWriting atomic.Bool  `json:"-"`

@@ -589,6 +589,11 @@ func (f *cdcFeed) setEnabled(on bool) error {
 // settingDriven: the feed of the replication-plugin-feed-* settings, whose TOML the tick writes
 // from them (syncReplicationFeed): one source of truth, never written here.
 func (f *cdcFeed) settingDriven() bool {
+	for _, p := range f.cluster.replStreamTOMLs("feed") {
+		if f.path == p {
+			return true
+		}
+	}
 	return f.path == f.cluster.replFeedPath()
 }
 

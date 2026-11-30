@@ -115,18 +115,30 @@ func (cluster *Cluster) syncReplicationFeed() {
 	path := cluster.replFeedPath()
 	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) != "" {
 		// the S3 feed: the apply end of a stream another replication-manager publishes (#2473)
+		// one feed per index stream it reads (CDC_S3_STREAM.md): its table-mode indexes, or all
 		off := !cluster.Conf.ReplicationPluginFeedEnabled
-		want, keys, ok := wire.Config{}, replStreamKeys(nil), false
-		if !off {
-			want, keys, ok = cluster.replFeedS3Config()
-		} else if _, have := cluster.replStreamKeys.Load(path); !have {
-			// stopped on purpose: its subscriber object still says so (publishReplSubscriber),
-			// with the stream's keys resolved once
-			if _, k, err := cluster.replStream(false); err == nil {
-				keys = k
+		names, _ := cluster.replFeedIndexes()
+		wanted := map[string]bool{}
+		for _, index := range names {
+			p := cluster.replStreamTOML("feed", index)
+			wanted[p] = true
+			want, keys, ok := wire.Config{}, replStreamKeys(nil), false
+			if !off {
+				want, keys, ok = cluster.replFeedS3Config(index)
+			} else if _, have := cluster.replStreamKeys.Load(p); !have {
+				// stopped on purpose: its subscriber object still says so (publishReplSubscriber),
+				// with the stream's keys resolved once
+				if _, k, err := cluster.replStream(false, index); err == nil {
+					keys = k
+				}
+			}
+			cluster.syncReplStreamTOML(p, want, keys, ok, off, "feed", "# replication-manager: the S3 CDC feed of index stream "+index+" (replication-plugin-feed-s3-*, #2473), rewritten from them\n")
+		}
+		for _, p := range cluster.replStreamTOMLs("feed") {
+			if !wanted[p] {
+				cluster.syncReplStreamTOML(p, wire.Config{}, nil, false, true, "feed", "")
 			}
 		}
-		cluster.syncReplStreamTOML(path, want, keys, ok, off, "feed", "# replication-manager: the S3 CDC feed of the replication-plugin-feed-s3-* settings (#2473), rewritten from them\n")
 		return
 	}
 	var cur wire.Config

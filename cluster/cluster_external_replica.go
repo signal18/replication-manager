@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -133,32 +134,45 @@ func (cluster *Cluster) externalReplicasAndServers() ([]ExternalReplica, []Exter
 			servers = append(servers, externalServerOf(e, row, ver, cm.ReadOnly))
 		}
 	}
+	published := map[string]ReplicationStreamStatus{}
+	var streams []ReplicationStreamStatus
 	for _, s := range cluster.ReplicationStreams() {
-		if s.Side != "publish" {
-			continue
+		if s.Side == "publish" {
+			published[s.Stream] = s
+			streams = append(streams, s)
 		}
-		// its remote children, from their subscriber objects; the publish itself (the bucket)
-		// while none has subscribed yet
-		if subs := cluster.GetRemoteChildClusters(); len(subs) > 0 {
-			now := time.Now()
-			for _, sub := range subs {
-				e := cluster.subscriberReplica(sub, s.PublishedSeq, now)
-				out = append(out, e)
-				row, _ := json.Marshal(cluster.subscriberRow(sub, now)) // the threads the state was read from
-				servers = append(servers, externalServerOf(e, row, sub.DBVersion, ""))
+	}
+	if len(streams) > 0 {
+		// its remote children, from their subscriber objects, each on its index stream
+		subs := cluster.GetRemoteChildClusters()
+		now := time.Now()
+		seen := map[string]bool{}
+		for _, sub := range subs {
+			e := cluster.subscriberReplica(sub, published[sub.Stream].PublishedSeq, now)
+			if sub.Stream != "" && sub.Stream != config.ReplicationStreamAll {
+				e.Name = e.Name + "-" + sub.Stream
 			}
-			continue
+			seen[sub.Stream] = true
+			out = append(out, e)
+			row, _ := json.Marshal(cluster.subscriberRow(sub, now)) // the threads the state was read from
+			servers = append(servers, externalServerOf(e, row, sub.DBVersion, ""))
 		}
-		e := ExternalReplica{Name: s.Name, Destination: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
-			PluginLabel: s.PluginLabel, PluginIcon: s.PluginIcon, Transport: wire.TransportS3, State: s.State, CopyRunning: s.Running, ApplyRunning: s.Running,
-			LagSeconds: s.LagSeconds, GTID: s.GTIDRead, LastError: s.LastError}
-		// the publish's own row: its threads are the plugin's process
-		yes := map[bool]string{true: "Yes", false: "No"}
-		pubRow := dbhelper.SlaveStatus{SlaveIORunning: sql.NullString{String: yes[s.Running], Valid: true}, SlaveSQLRunning: sql.NullString{String: yes[s.Running], Valid: true},
-			SecondsBehindMaster: sql.NullInt64{Int64: s.LagSeconds, Valid: true}, LastSQLError: sql.NullString{String: s.LastError, Valid: s.LastError != ""}}
-		e.State = cluster.externalReplicaState(pubRow)
-		out = append(out, e)
-		servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil, ""))
+		// a stream no one has subscribed to yet: the publish itself (the bucket)
+		for _, s := range streams {
+			if seen[s.Stream] {
+				continue
+			}
+			e := ExternalReplica{Name: s.Name, Destination: "s3://" + s.Bucket + "/" + s.Prefix, Plugin: s.Plugin, PluginType: string(ReplicationKindCDC),
+				PluginLabel: s.PluginLabel, PluginIcon: s.PluginIcon, Transport: wire.TransportS3, State: s.State, CopyRunning: s.Running, ApplyRunning: s.Running,
+				LagSeconds: s.LagSeconds, GTID: s.GTIDRead, LastError: s.LastError}
+			// the publish's own row: its threads are the plugin's process
+			yes := map[bool]string{true: "Yes", false: "No"}
+			pubRow := dbhelper.SlaveStatus{SlaveIORunning: sql.NullString{String: yes[s.Running], Valid: true}, SlaveSQLRunning: sql.NullString{String: yes[s.Running], Valid: true},
+				SecondsBehindMaster: sql.NullInt64{Int64: s.LagSeconds, Valid: true}, LastSQLError: sql.NullString{String: s.LastError, Valid: s.LastError != ""}}
+			e.State = cluster.externalReplicaState(pubRow)
+			out = append(out, e)
+			servers = append(servers, externalServerOf(e, externalReplicaRow(e), nil, ""))
+		}
 	}
 	return out, servers
 }
@@ -408,44 +422,52 @@ func (cluster *Cluster) GetRemoteChildClusters() []wire.S3Subscriber {
 
 // listReplSubscribers lists and reads the subscriber objects of the publish (bounded).
 func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
-	path := cluster.replPublishPath()
-	var cfg wire.Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
-		return nil, err
-	}
-	v, ok := cluster.replStreamKeys.Load(path)
-	if !ok {
+	st := cluster.replPublishRoot.Load()
+	v, ok := cluster.replStreamKeys.Load(replPublishRootKey)
+	if st == nil || !ok {
 		return nil, errors.New("the stream's keys are not resolved yet")
 	}
 	k, err := v.(replStreamKeys)()
 	if err != nil {
 		return nil, err
 	}
-	client, err := s3helper.NewClient(k.AccessKey, k.SecretKey, k.SessionToken, cfg.S3.Region, cfg.S3.Endpoint)
+	client, err := s3helper.NewClient(k.AccessKey, k.SecretKey, k.SessionToken, st.Region, st.Endpoint)
 	if err != nil {
 		return nil, err
 	}
-	dir := strings.Trim(cfg.S3.Prefix, "/") + "/" + wire.S3SubscribersDir + "/"
+	// the cluster's streams: the folders beside all (publishers/<plugin>/<uri>/<cluster>/<index>)
+	root := strings.TrimSuffix(strings.Trim(st.Prefix, "/"), "/"+config.ReplicationStreamAll) + "/"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(cfg.S3.Bucket), Prefix: aws.String(dir), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
+	dirs, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(st.Bucket), Prefix: aws.String(root), Delimiter: aws.String("/"), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
 	if err != nil {
 		return nil, err
 	}
 	var subs []wire.S3Subscriber
-	for _, o := range out.Contents {
-		if len(subs) >= replStreamMaxSubscribers {
-			break
-		}
-		g, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(cfg.S3.Bucket), Key: o.Key})
-		if err != nil {
+	for _, d := range dirs.CommonPrefixes {
+		stream := strings.Trim(strings.TrimPrefix(aws.ToString(d.Prefix), root), "/")
+		if CheckReplicationStreamName(stream) != nil || stream == "" {
 			continue
 		}
-		var sub wire.S3Subscriber
-		err = json.NewDecoder(io.LimitReader(g.Body, 64<<10)).Decode(&sub)
-		g.Body.Close()
-		if err == nil && sub.Cluster != "" {
-			subs = append(subs, sub)
+		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(st.Bucket), Prefix: aws.String(root + stream + "/" + wire.S3SubscribersDir + "/"), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range out.Contents {
+			if len(subs) >= replStreamMaxSubscribers {
+				return subs, nil
+			}
+			g, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(st.Bucket), Key: o.Key})
+			if err != nil {
+				continue
+			}
+			var sub wire.S3Subscriber
+			err = json.NewDecoder(io.LimitReader(g.Body, 64<<10)).Decode(&sub)
+			g.Body.Close()
+			if err == nil && sub.Cluster != "" {
+				sub.Stream = stream // where it was found, whatever it says
+				subs = append(subs, sub)
+			}
 		}
 	}
 	return subs, nil
@@ -506,31 +528,44 @@ func (cluster *Cluster) publishReplSubscriber() {
 		cluster.replSubscriberWriting.Store(false)
 		return
 	}
-	row, _ := json.Marshal(m.Replications.Named(cdcLinkPrefix + strings.TrimSuffix(feedTOMLName, ".toml")))
 	flavor := ""
 	if m.DBVersion != nil {
 		flavor = m.DBVersion.Flavor
 	}
 	ver, _ := json.Marshal(m.DBVersion)
-	sub := wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL, Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row,
-		Stopped: !cluster.Conf.ReplicationPluginFeedEnabled}
+	applied := map[string]int64{}
 	for _, s := range cluster.ReplicationStreams() {
 		if s.Side == "feed" {
-			sub.AppliedSeq = s.AppliedSeq
+			applied[s.Stream] = s.AppliedSeq
 		}
+	}
+	names, defs := cluster.replFeedIndexes()
+	type one struct {
+		path string
+		sub  wire.S3Subscriber
+	}
+	var all []one
+	for _, index := range names {
+		path := cluster.replStreamTOML("feed", index)
+		link := strings.TrimSuffix(filepath.Base(path), ".toml")
+		row, _ := json.Marshal(m.Replications.Named(cdcLinkPrefix + link))
+		all = append(all, one{path, wire.S3Subscriber{URI: uri, Cluster: cluster.Name, Server: m.URL, Flavor: flavor, DBVersion: ver, APIPublicURL: cluster.Conf.APIPublicURL,
+			Account: cluster.Conf.ReplicationPluginFeedCloud18User, Replication: row, Stopped: !cluster.Conf.ReplicationPluginFeedEnabled,
+			AppliedSeq: applied[index], Stream: index, Index: defs[index]}})
 	}
 	go func() {
 		defer cluster.replSubscriberWriting.Store(false)
-		if err := cluster.writeReplSubscriber(sub); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "S3 CDC feed of %s: subscriber object not written: %s", cluster.Name, err)
-			return
+		for _, o := range all {
+			if err := cluster.writeReplSubscriber(o.path, o.sub); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "S3 CDC feed of %s: subscriber object of stream %s not written: %s", cluster.Name, o.sub.Stream, err)
+				return
+			}
 		}
 		cluster.replSubscriberWritten.Store(time.Now())
 	}()
 }
 
-func (cluster *Cluster) writeReplSubscriber(sub wire.S3Subscriber) error {
-	path := cluster.replFeedPath()
+func (cluster *Cluster) writeReplSubscriber(path string, sub wire.S3Subscriber) error {
 	var cfg wire.Config
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return err

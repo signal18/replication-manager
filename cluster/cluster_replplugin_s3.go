@@ -59,12 +59,13 @@ func CheckReplicationStreamName(v string) error {
 	return fmt.Errorf("%q: letters, digits, '.', '_' and '-'", v)
 }
 
-// ReplicationStreamPath is the stream's path in the bucket (Stéphane's layout, #2473):
-// publishers/<replication plugin>/<source instance uri>/<source cluster>, every part a plain
-// name; under the Cloud18 account's folder with the Cloud18 SSO.
-func ReplicationStreamPath(uri, cluster, plugin string) (string, error) {
-	parts := []string{plugin, uri, cluster}
-	names := []string{"the replication plugin", "the source instance URI", "the source cluster"}
+// ReplicationStreamPath is the path of one index stream in the bucket (Stéphane's layout, #2473,
+// CDC_S3_STREAM.md): publishers/<replication plugin>/<source instance uri>/<source
+// cluster>/<index>, every part a plain name, the index all for the whole published pattern;
+// under the Cloud18 account's folder with the Cloud18 SSO.
+func ReplicationStreamPath(uri, cluster, plugin, index string) (string, error) {
+	parts := []string{plugin, uri, cluster, index}
+	names := []string{"the replication plugin", "the source instance URI", "the source cluster", "the index"}
 	for i, p := range parts {
 		if p == "" {
 			return "", fmt.Errorf("the stream's path needs %s", names[i])
@@ -121,6 +122,77 @@ func (cluster *Cluster) replPublishPath() string {
 	return filepath.Join(cluster.replPluginDir(), publishTOMLName)
 }
 
+// replStreamTOML is the TOML of one end (publish or feed) of index stream index: publish.toml or
+// feed.toml for all, publish-<index>.toml or feed-<index>.toml for a named index.
+func (cluster *Cluster) replStreamTOML(side, index string) string {
+	if index == "" || index == config.ReplicationStreamAll {
+		if side == "publish" {
+			return cluster.replPublishPath()
+		}
+		return cluster.replFeedPath()
+	}
+	return filepath.Join(cluster.replPluginDir(), side+"-"+index+".toml")
+}
+
+// replStreamTOMLs are the TOMLs of one side there are, by index stream (all included).
+func (cluster *Cluster) replStreamTOMLs(side string) map[string]string {
+	out := map[string]string{}
+	if p := cluster.replStreamTOML(side, config.ReplicationStreamAll); fileExists(p) {
+		out[config.ReplicationStreamAll] = p
+	}
+	paths, _ := filepath.Glob(filepath.Join(cluster.replPluginDir(), side+"-*.toml"))
+	for _, p := range paths {
+		out[strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), side+"-"), ".toml")] = p
+	}
+	return out
+}
+
+// replFeedIndexes are the index streams the S3 feed reads: the cluster's table-mode indexes, by
+// name, or the publish's all when it names none (CDC_S3_STREAM.md: the destination names the
+// indexes it reads). nil def for all.
+func (cluster *Cluster) replFeedIndexes() ([]string, map[string]*wire.Index) {
+	defs := map[string]*wire.Index{}
+	var names []string
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if !e.TableMode() {
+			continue
+		}
+		names = append(names, e.Name)
+		defs[e.Name] = &wire.Index{Name: e.Name, Mode: "table", Schema: e.SlaveSchema, Table: e.SlaveTable, Tables: e.Tables, Init: "select",
+			PartitionColumn: e.PartitionColumn, PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, TargetEngine: e.TargetEngine}
+	}
+	if len(names) == 0 {
+		return []string{config.ReplicationStreamAll}, defs
+	}
+	sort.Strings(names)
+	return names, defs
+}
+
+// replPublishIndexes are the index streams the publish captures: all when
+// replication-plugin-publish-tables names tables, and each table-mode index a subscriber declares
+// (its definition the first subscriber's).
+func (cluster *Cluster) replPublishIndexes(subs []wire.S3Subscriber) ([]string, map[string]*wire.Index) {
+	defs := map[string]*wire.Index{}
+	var names []string
+	if strings.TrimSpace(cluster.Conf.ReplicationPluginPublishTables) != "" {
+		names = append(names, config.ReplicationStreamAll)
+	}
+	for _, s := range subs {
+		if s.Index == nil || s.Stream == "" || s.Stream == config.ReplicationStreamAll || defs[s.Stream] != nil {
+			continue
+		}
+		if CheckReplicationStreamName(s.Stream) != nil || !strings.EqualFold(s.Index.Mode, "table") || len(s.Index.Tables) == 0 {
+			continue
+		}
+		d := *s.Index
+		d.Name, d.Init = s.Stream, "select"
+		defs[s.Stream] = &d
+		names = append(names, s.Stream)
+	}
+	sort.Strings(names)
+	return names, defs
+}
+
 // replStreamIdentity is the Cloud18 identity of a stream's SSO keys, nil for the account this
 // instance is registered with (its own login, cluster_s3_sso.go). The account is the one the
 // link runs as, recorded when a Cloud18 user started it (replication-plugin-publish-cloud18-user
@@ -153,7 +225,7 @@ func (cluster *Cluster) replStreamIdentity(publish bool) (func() (string, string
 type replStreamKeys func() (wire.S3Credentials, error)
 
 // replStream resolves the bucket, prefix and keys of the publish (publish) or the S3 feed.
-func (cluster *Cluster) replStream(publish bool) (wire.S3Stream, replStreamKeys, error) {
+func (cluster *Cluster) replStream(publish bool, index string) (wire.S3Stream, replStreamKeys, error) {
 	providerName, bucket := cluster.Conf.ReplicationPluginFeedS3Provider, cluster.Conf.ReplicationPluginFeedS3Bucket
 	var prefix string
 	var err error
@@ -163,13 +235,13 @@ func (cluster *Cluster) replStream(publish bool) (wire.S3Stream, replStreamKeys,
 		if uri == "" {
 			return wire.S3Stream{}, nil, errors.New("this replication-manager has no instance URI (cloud18-domain, cloud18-sub-domain, cloud18-sub-domain-zone): the stream's path starts with it")
 		}
-		prefix, err = ReplicationStreamPath(uri, cluster.Name, CanonicalReplicationPluginName(replStreamPlugin))
+		prefix, err = ReplicationStreamPath(uri, cluster.Name, CanonicalReplicationPluginName(replStreamPlugin), index)
 	} else {
 		plugin := cluster.Conf.ReplicationPluginFeedS3Plugin
 		if plugin == "" {
 			plugin = CanonicalReplicationPluginName(replStreamPlugin)
 		}
-		prefix, err = ReplicationStreamPath(cluster.Conf.ReplicationPluginFeedS3SourceUri, cluster.Conf.ReplicationPluginFeedS3SourceCluster, plugin)
+		prefix, err = ReplicationStreamPath(cluster.Conf.ReplicationPluginFeedS3SourceUri, cluster.Conf.ReplicationPluginFeedS3SourceCluster, plugin, index)
 	}
 	if err != nil {
 		return wire.S3Stream{}, nil, err
@@ -274,7 +346,7 @@ func (cluster *Cluster) replStreamDenormalized() string {
 
 // replPublishConfig is the publish TOML from the settings; ok false when there is none or it
 // can not run now (the state says why).
-func (cluster *Cluster) replPublishConfig() (wire.Config, replStreamKeys, bool) {
+func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.Config, replStreamKeys, bool) {
 	if strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) == "" {
 		return wire.Config{}, nil, false
 	}
@@ -298,11 +370,16 @@ func (cluster *Cluster) replPublishConfig() (wire.Config, replStreamKeys, bool) 
 			tables = append(tables, t.TableSchema+"."+t.TableName)
 		}
 	}
-	idx := replStreamIndexes(cluster.Conf.ReplicationPluginPublishTables, tables)
+	var idx []wire.Index
+	if def != nil {
+		idx = []wire.Index{*def} // a subscriber's index: its tables only (the filtered capture)
+	} else {
+		idx = replStreamIndexes(cluster.Conf.ReplicationPluginPublishTables, tables)
+	}
 	if len(idx) == 0 {
 		return refuse("replication-plugin-publish-tables gives no table (a schema.* is read from the master's tables: wait for the schema monitor, or name the tables)")
 	}
-	st, keys, err := cluster.replStream(true)
+	st, keys, err := cluster.replStream(true, index)
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -314,6 +391,7 @@ func (cluster *Cluster) replPublishConfig() (wire.Config, replStreamKeys, bool) 
 		S3:             st,
 		SourceCluster:  "", // the master as the tick reads it: rewritten when it changes
 		Source:         wire.Endpoint{Host: m.Host, Port: atoiPort(m.Port), User: cluster.GetDbUser()},
+		ServerID:       columnstorePluginServerID(cluster.Name + "/publish/" + index),
 		BatchTimeoutMs: cluster.replPluginCheckpointMs(),
 		Threads:        cluster.Conf.ReplicationPluginThreads,
 		Indexes:        idx,
@@ -321,7 +399,7 @@ func (cluster *Cluster) replPublishConfig() (wire.Config, replStreamKeys, bool) 
 }
 
 // replFeedS3Config is the S3 feed's TOML: the apply end on this cluster's master.
-func (cluster *Cluster) replFeedS3Config() (wire.Config, replStreamKeys, bool) {
+func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamKeys, bool) {
 	refuse := func(why string) (wire.Config, replStreamKeys, bool) {
 		cluster.SetState("ERR00132", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00132"], "feed", cluster.Name, why), ErrFrom: "REPL"})
 		return wire.Config{}, nil, false
@@ -336,7 +414,7 @@ func (cluster *Cluster) replFeedS3Config() (wire.Config, replStreamKeys, bool) {
 	if tm == nil {
 		return wire.Config{}, nil, false
 	}
-	st, keys, err := cluster.replStream(false)
+	st, keys, err := cluster.replStream(false, index)
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -358,17 +436,38 @@ func (cluster *Cluster) replFeedS3Config() (wire.Config, replStreamKeys, bool) {
 // (replication-plugin-publish-enabled off) or without a provider (its State and the bucket stay:
 // started again it resumes). The only writer of the TOML's enabled.
 func (cluster *Cluster) syncReplicationPublish() {
-	path := cluster.replPublishPath()
 	off := strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) == "" || !cluster.Conf.ReplicationPluginPublishEnabled
-	want, keys, ok := wire.Config{}, replStreamKeys(nil), false
 	if !off {
-		want, keys, ok = cluster.replPublishConfig()
+		// the bucket's root of the cluster's streams, its keys: the subscribers are listed there
+		if st, keys, err := cluster.replStream(true, config.ReplicationStreamAll); err == nil {
+			cluster.replPublishRoot.Store(&st)
+			cluster.replStreamKeys.Store(replPublishRootKey, keys)
+		}
 	}
-	cluster.syncReplStreamTOML(path, want, keys, ok, off, "publish", "# replication-manager: the S3 stream published by the replication-plugin-publish-* settings (#2473), rewritten from them\n")
-	if ok && !off {
-		cluster.pushReplStreamCap(path, replStreamCapOf(cluster.GetMaster()))
+	names, defs := cluster.replPublishIndexes(cluster.GetRemoteChildClusters())
+	wanted := map[string]bool{}
+	for _, index := range names {
+		path := cluster.replStreamTOML("publish", index)
+		wanted[path] = true
+		want, keys, ok := wire.Config{}, replStreamKeys(nil), false
+		if !off {
+			want, keys, ok = cluster.replPublishConfig(index, defs[index])
+		}
+		cluster.syncReplStreamTOML(path, want, keys, ok, off, "publish", "# replication-manager: the S3 index stream "+index+" published by the replication-plugin-publish-* settings (#2473), rewritten from them\n")
+		if ok && !off {
+			cluster.pushReplStreamCap(path, replStreamCapOf(cluster.GetMaster()))
+		}
+	}
+	// a stream no longer published (no table, no subscriber declaring it): stopped, its position kept
+	for _, path := range cluster.replStreamTOMLs("publish") {
+		if !wanted[path] {
+			cluster.syncReplStreamTOML(path, wire.Config{}, nil, false, true, "publish", "")
+		}
 	}
 }
+
+// replPublishRootKey is the key of the publish root's keys in replStreamKeys.
+const replPublishRootKey = "publish-root"
 
 // replStreamCapOf is a published stream's cap from the source's binary log purge settings
 // (CDC_S3_STREAM.md, the bounded stream): its size the master's binlog budget
@@ -499,7 +598,9 @@ func (cluster *Cluster) S3ProviderNamed(name string) (config.S3Provider, bool) {
 // database, never the bucket (cheap, callable from any goroutine).
 type ReplicationStreamStatus struct {
 	Side string `json:"side"` // publish (the source) or feed (the destination)
-	Name string `json:"name"` // the link: cdc:publish, cdc:feed
+	// Stream: the index stream (all, or an index's name)
+	Stream string `json:"stream"`
+	Name   string `json:"name"` // the link: cdc:publish, cdc:feed
 	// the link's plugin as the GUI shows every replication (its manifest's label and icon), and
 	// its transport: s3
 	Plugin      string `json:"plugin"`
@@ -537,11 +638,31 @@ type ReplicationStreamStatus struct {
 // when its provider is set (none: an empty list).
 func (cluster *Cluster) ReplicationStreams() []ReplicationStreamStatus {
 	var out []ReplicationStreamStatus
-	if strings.TrimSpace(cluster.Conf.ReplicationPluginPublishS3Provider) != "" {
-		out = append(out, cluster.replStreamStatus("publish", cluster.replPublishPath(), cluster.Conf.ReplicationPluginPublishEnabled, cluster.Conf.ReplicationPluginPublishCloud18User))
-	}
-	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedS3Provider) != "" {
-		out = append(out, cluster.replStreamStatus("feed", cluster.replFeedPath(), cluster.Conf.ReplicationPluginFeedEnabled, cluster.Conf.ReplicationPluginFeedCloud18User))
+	for _, side := range []string{"publish", "feed"} {
+		provider, enabled, user := cluster.Conf.ReplicationPluginPublishS3Provider, cluster.Conf.ReplicationPluginPublishEnabled, cluster.Conf.ReplicationPluginPublishCloud18User
+		if side == "feed" {
+			provider, enabled, user = cluster.Conf.ReplicationPluginFeedS3Provider, cluster.Conf.ReplicationPluginFeedEnabled, cluster.Conf.ReplicationPluginFeedCloud18User
+		}
+		if strings.TrimSpace(provider) == "" {
+			continue
+		}
+		paths := cluster.replStreamTOMLs(side)
+		if len(paths) == 0 {
+			paths[config.ReplicationStreamAll] = cluster.replStreamTOML(side, config.ReplicationStreamAll)
+		}
+		var names []string
+		for index := range paths {
+			names = append(names, index)
+		}
+		sort.Strings(names)
+		for _, index := range names {
+			s := cluster.replStreamStatus(side, paths[index], enabled, user)
+			s.Stream = index
+			if index != config.ReplicationStreamAll {
+				s.Name = cdcLinkPrefix + side + "-" + index
+			}
+			out = append(out, s)
+		}
 	}
 	if out == nil {
 		out = []ReplicationStreamStatus{}
