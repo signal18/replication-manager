@@ -103,6 +103,29 @@ where it stopped. A half-built cluster is kept, never dropped behind the creator
 - #1995 the OpenSVC unprovision left the `-sec` volumes and, on om3, the cluster's
   `cfg/env` and `sec/env`.
 
+## A parent/child link that stops (#2473)
+
+One rule for every link between two clusters, whatever its plugin (a native channel of a
+child or staging cluster, a CDC feed, the S3 feed of a child on another instance, any future
+plugin), found the way `GetChildClusters` / `isSourceOf` find a child
+(`parentLinks`, `cluster_external_replica.go`):
+
+- Every server's JSON carries `crossClusterLink`: the child's master (a link to its parent)
+  and every external replica the parent lists. The GUI's signal after the engine logo reads
+  it and nothing else.
+- The link stopped, by the monitor's own rule for a replica (`replicaRowState`, a last error
+  included, `externalReplicaState`):
+  - on the parent, the external replica is `SlaveErr`, the state of any stopped replica. It is
+    not one of the parent's servers, so the parent's proxies, its rejoin on leaving
+    `SlaveErr` and its lost-events checks, which loop over those, never see it;
+  - on the child, `WARN0368` (server level, HA domain) on the child's master: server, parent
+    cluster, channel, IO and SQL threads, last error (credential users redacted). Set every
+    tick, it closes on the first tick the link runs again. The master's own state, its
+    cluster's proxies, rejoin and election are unchanged.
+- The GUI: the signal turns red and blinks while one of those two holds (`isLinkStopped`), its
+  title and the server's card give the text.
+- Test: `TestParentLinkStoppedState`.
+
 ## Regtests
 
 `testCreateStaging` and `testCreateChild` (`regtest/test_child_cluster_create.go`) create

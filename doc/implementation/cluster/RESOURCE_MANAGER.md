@@ -351,6 +351,16 @@ the capacity discovered from the agents goes into the config, not into a separat
 - Concurrency: like the settings API (`setRepmanSetting`), it writes `Conf` fields from its own
   goroutine while the config-sync goroutine may be saving; `Conf` has no lock of its own.
 
+## A deleted cluster leaves the ledger at once
+
+A cluster records its plans from its own monitor loop (`RefreshDBUPlan`, the BKU and app
+plans), and clears them there when it is unprovisioned. A deleted cluster's loop is stopped,
+so its plans stayed in the ledger, holding their room in the plan pot, until the next restart:
+on every instance, a deleted cluster blocked the next creation. `DeleteCluster` now calls
+`ResourceManager.ForgetCluster`: its servers' and apps' plans, readings and placements, its BKU
+plan and what it borrowed leave the manager; the month statement keeps what it consumed.
+Test: `TestDeleteClusterReleasesItsPlans`.
+
 ## Restore on reload (the graph flap)
 
 `SetDBUConsumed` writes both the `ServerMonitor` field and the manager. On a config

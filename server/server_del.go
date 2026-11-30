@@ -53,6 +53,11 @@ func (repman *ReplicationManager) DeleteCluster(clusterName string) error {
 		cl.Stop()
 	}
 
+	// its plans leave the ledger now: its monitor loop, which cleared them, is stopped
+	if repman.resourceManager != nil {
+		repman.resourceManager.ForgetCluster(clusterName)
+	}
+
 	// a login scoped to this cluster does not cover a cluster created again under its name,
 	// and the tokens bound to such a login are revoked (api_session_scope.go)
 	repman.markClusterDeleted(clusterName)

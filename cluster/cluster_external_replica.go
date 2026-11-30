@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc64"
 	"io"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/s3helper"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // An external replica (#2473, "a replication is a replication"): a replica of this cluster's
@@ -204,6 +206,7 @@ func (cluster *Cluster) refreshExternalReplicas() {
 	cluster.Parents = cluster.ParentClusters()
 	for _, sv := range cluster.Servers {
 		sv.CrossClusterLink = cluster.crossClusterLink(sv)
+		cluster.checkParentLinks(sv)
 	}
 	cluster.publishReplSubscriber()
 	if m := cluster.GetMaster(); m != nil {
@@ -211,23 +214,66 @@ func (cluster *Cluster) refreshExternalReplicas() {
 	}
 }
 
-// crossClusterLink: sv replicates from another cluster (a link between parent and child, whatever
-// its plugin): a native channel or a CDC feed whose source is a server of another cluster of
-// this instance (GetParentClusterFromReplicationSource), or the S3 feed, whose parent is on
-// another instance. What the GUI marks with the signal (ServerMonitor.CrossClusterLink).
-func (cluster *Cluster) crossClusterLink(sv *ServerMonitor) bool {
+// parentLink is a replication of sv from another cluster (a link between parent and child,
+// whatever its plugin): a native channel or a CDC feed whose source is a server of another
+// cluster of this instance (GetParentClusterFromReplicationSource, the rule GetChildClusters
+// and isSourceOf apply from the parent's side), or the S3 feed, whose parent is on another
+// instance. parent names that cluster.
+type parentLink struct {
+	rep    Replication
+	parent string
+}
+
+// parentLinks are sv's links to a parent cluster.
+func (cluster *Cluster) parentLinks(sv *ServerMonitor) []parentLink {
 	if sv == nil {
-		return false
+		return nil
 	}
+	var out []parentLink
 	for _, rep := range sv.Replications {
 		if t, ok := rep.(interface{ transportName() string }); ok && t.transportName() == wire.TransportS3 {
-			return true
+			name := rep.Row().MasterHost.String
+			if p := cluster.GetRemoteParentCluster(); p != nil {
+				name = p.Label
+			}
+			out = append(out, parentLink{rep: rep, parent: name})
+			continue
 		}
-		if cluster.GetParentClusterFromReplicationSource(rep.Row()) != nil {
-			return true
+		if c := cluster.GetParentClusterFromReplicationSource(rep.Row()); c != nil {
+			out = append(out, parentLink{rep: rep, parent: c.Name})
 		}
 	}
-	return false
+	return out
+}
+
+// crossClusterLink: sv replicates from another cluster. What the GUI marks with the signal
+// (ServerMonitor.CrossClusterLink).
+func (cluster *Cluster) crossClusterLink(sv *ServerMonitor) bool {
+	return len(cluster.parentLinks(sv)) > 0
+}
+
+// checkParentLinks opens WARN0368 on sv (server level, HA domain) for each of its links to a
+// parent cluster that stopped, by the rule the parent applies to it as its external replica
+// (externalReplicaState: the monitor's rule for its own replicas, a last error included), for
+// every plugin. It runs every tick, so the state closes on the first tick the link runs again
+// and never flaps between ticks. It is a state only: sv's own state (the child's master), its
+// cluster's proxies, rejoin and election are left as they are (TestParentLinkStoppedState).
+func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
+	for _, l := range cluster.parentLinks(sv) {
+		ss := l.rep.Row()
+		if cluster.externalReplicaState(ss) != stateSlaveErr {
+			continue
+		}
+		lastErr := ss.LastSQLError.String
+		if ss.LastIOError.String != "" {
+			lastErr = ss.LastIOError.String
+		}
+		if lastErr == "" {
+			lastErr = "none"
+		}
+		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0368"], sv.URL, l.parent, ss.ConnectionName.String,
+			ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, cluster.redactCredentialUsers(lastErr)), ErrFrom: "TOPO", ServerUrl: sv.URL})
+	}
 }
 
 // externalReplicaGone: an external replica no longer follows this master (the maintainer's

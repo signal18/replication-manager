@@ -122,3 +122,23 @@ export const getServerDisplayName = (rowData) =>
 // isLinkMarked: the signal after the engine logo: a replication link between two clusters
 // (parent and child), whatever its plugin; the back end's crossClusterLink, nothing derived here
 export const isLinkMarked = (row) => !!row?.crossClusterLink
+
+// linkStoppedWarning: the open WARN0368 of row (a server of this cluster whose link to its
+// parent cluster stopped), from the cluster's alerts; undefined when none
+export const linkStoppedWarning = (row, alerts) =>
+  row?.url ? (alerts?.warnings || []).find((w) => w?.number === `WARN0368@${row.url}`) : undefined
+
+// isLinkStopped: the signal turns red and blinks while the back end says the link stopped: the
+// external replica's SlaveErr (the parent's side, the state of any stopped replica), or WARN0368
+// on the child's master. Nothing computed here
+export const isLinkStopped = (row, alerts) =>
+  isLinkMarked(row) && (row.state === 'SlaveErr' || !!linkStoppedWarning(row, alerts))
+
+// linkStoppedText: what the signal's title and the card say about a stopped link
+export const linkStoppedText = (row, alerts) => {
+  if (!isLinkStopped(row, alerts)) return ''
+  const w = linkStoppedWarning(row, alerts)
+  if (w) return w.desc
+  const e = row.external
+  return `Replication of ${e?.server || row.name} from this cluster stopped${e?.lastError ? `: ${e.lastError}` : ''}`
+}

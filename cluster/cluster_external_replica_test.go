@@ -13,6 +13,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // A child cluster is found by the same rule whatever its link's plugin, and only its master is
@@ -264,5 +265,96 @@ func TestCrossClusterLink(t *testing.T) {
 	}
 	if e := externalServerOf(ExternalReplica{Cluster: "child", URI: "u", State: stateSlave, PluginType: "native"}, nil, nil, "OFF"); !e.CrossClusterLink {
 		t.Error("an external replica is a cross-cluster link")
+	}
+}
+
+// A parent/child link that stops, whatever its plugin: on the child's master, WARN0368 (server
+// level, HA domain), closed on the first tick the link runs again; on the parent, the external
+// replica is SlaveErr, the state of any stopped replica. Neither side changes anything else: the
+// child's master stays the master of its cluster, readable by its proxies; the external replica
+// is never one of the parent's servers, so the parent's proxies, rejoin and lost-events checks,
+// which work on those, never see it.
+func TestParentLinkStoppedState(t *testing.T) {
+	parent := &Cluster{Name: "parent", Conf: &config.Config{}}
+	pm := &ServerMonitor{Host: "db1.parent", Port: "3306", URL: "db1.parent:3306", ClusterGroup: parent, State: stateMaster}
+	pr := &ServerMonitor{Host: "db2.parent", Port: "3306", URL: "db2.parent:3306", ClusterGroup: parent, State: stateSlave}
+	parent.Servers, parent.master, parent.slaves = serverList{pm, pr}, pm, serverList{pr}
+
+	native := &Cluster{Name: "child", Conf: &config.Config{}}
+	nm := &ServerMonitor{Host: "db1.child", Port: "3306", URL: "db1.child:3306", ClusterGroup: native, State: stateMaster}
+	nr := &ServerMonitor{Host: "db2.child", Port: "3306", URL: "db2.child:3306", ClusterGroup: native, State: stateSlaveErr}
+	native.Servers, native.master, native.slaves = serverList{nm, nr}, nm, serverList{nr}
+	stopped := channel("parent", "db1.parent", "No", "Yes")
+	stopped.LastIOError = sql.NullString{String: "error reconnecting to master", Valid: true}
+	nm.Replications = nm.replicationsOfRows(stopped)
+	// the child's own replica, stopped too: its own SlaveErr, never WARN0368
+	nr.Replications = nr.replicationsOfRows(channel("", "db1.child", "No", "No"))
+
+	dwh := &Cluster{Name: "dwh", Conf: &config.Config{}}
+	dm := &ServerMonitor{Host: "db1.dwh", Port: "3306", URL: "db1.dwh:3306", ClusterGroup: dwh, State: stateMaster}
+	dwh.Servers, dwh.master = serverList{dm}, dm
+	feed := channel("cdc:innodb", "db1.parent", "Yes", "No")
+	feed.Kind = string(ReplicationKindCDC)
+	dm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: feed, name: "cdc:innodb"}}
+
+	remote := &Cluster{Name: "dev4-tpcc", Conf: &config.Config{}}
+	rm := &ServerMonitor{Host: "db1.dev4", Port: "3306", URL: "db1.dev4:3306", ClusterGroup: remote, State: stateMaster}
+	remote.Servers, remote.master = serverList{rm}, rm
+	s3 := channel("cdc:feed", "a.dev3.z/dev3-tpcc", "Yes", "Yes") // threads running, apply retrying
+	s3.Kind = string(ReplicationKindCDC)
+	s3.LastSQLError = sql.NullString{String: "apply checkpoint 12: duplicate key", Valid: true}
+	rm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: s3, name: "cdc:feed", transport: wire.TransportS3}}
+
+	all := map[string]*Cluster{"parent": parent, "child": native, "dwh": dwh, "dev4-tpcc": remote}
+	for _, c := range all {
+		c.clusterList = all
+		c.StateMachine = new(state.StateMachine)
+		c.StateMachine.Init()
+	}
+	open := func(c *Cluster, sv *ServerMonitor) bool { return c.StateMachine.CurState.Search("WARN0368@" + sv.URL) }
+
+	for _, c := range []*Cluster{native, dwh, remote} {
+		c.refreshExternalReplicas()
+	}
+	for what, tc := range map[string]struct {
+		c  *Cluster
+		sv *ServerMonitor
+	}{"native child master": {native, nm}, "CDC child master": {dwh, dm}, "remote S3 child master": {remote, rm}} {
+		if !open(tc.c, tc.sv) {
+			t.Errorf("%s: its stopped link to the parent opens no WARN0368", what)
+		}
+		if tc.sv.State != stateMaster || tc.sv.hasBrokenReplicationForRead() || tc.c.GetMaster() != tc.sv {
+			t.Errorf("%s: the state changed its own cluster: state %s, read-broken %v", what, tc.sv.State, tc.sv.hasBrokenReplicationForRead())
+		}
+	}
+	if open(native, nr) {
+		t.Error("a replica of the child's own master is not a parent link")
+	}
+	if nr.State != stateSlaveErr {
+		t.Errorf("the child's own replica keeps its own state, got %s", nr.State)
+	}
+	// the parent: SlaveErr external replicas, nothing added to its servers
+	parent.refreshExternalReplicas()
+	if len(parent.ExternalServers) != 2 {
+		t.Fatalf("external servers %+v, want the two local children's masters", parent.ExternalServers)
+	}
+	for _, e := range parent.ExternalServers {
+		if e.State != stateSlaveErr || !e.CrossClusterLink {
+			t.Errorf("external replica %s: state %s crossClusterLink %v, want SlaveErr and the link", e.Name, e.State, e.CrossClusterLink)
+		}
+	}
+	if len(parent.Servers) != 2 || parent.Servers[0] != pm || parent.Servers[1] != pr || len(parent.slaves) != 1 {
+		t.Errorf("the parent's servers changed: %d servers, %d slaves", len(parent.Servers), len(parent.slaves))
+	}
+	if pm.State != stateMaster || pr.State != stateSlave || parent.StateMachine.CurState.Search("WARN0368@"+pm.URL) {
+		t.Errorf("the parent's own servers changed: master %s replica %s", pm.State, pr.State)
+	}
+
+	// the link runs again: the next tick closes the state
+	nm.Replications = nm.replicationsOfRows(channel("parent", "db1.parent", "Yes", "Yes"))
+	native.StateMachine.ClearState()
+	native.refreshExternalReplicas()
+	if open(native, nm) {
+		t.Error("WARN0368 stays open once the link runs again")
 	}
 }

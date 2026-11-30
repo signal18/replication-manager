@@ -1,4 +1,4 @@
-import { Flex, HStack, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
+import { Box, Flex, HStack, SimpleGrid, Spacer, useDisclosure, VStack, Tooltip } from '@chakra-ui/react'
 import { useSelector } from 'react-redux'
 import ServerMenu from '../ServerMenu'
 import { HiCheck, HiTable, HiX } from 'react-icons/hi'
@@ -11,6 +11,8 @@ import {
   channelsOf,
   linksOf,
   isLinkMarked,
+  isLinkStopped,
+  linkStoppedText,
   getCurrentGtid,
   getCurrentGtidHeader,
   getDelay,
@@ -54,6 +56,7 @@ function DBServerGrid({
   defaultOpenAll = false
 }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
+  const clusterAlerts = useSelector((state) => state.cluster.clusterAlerts)
 
   const { isOpen: isServiceInfoOpen, onToggle: onServiceInfoToggle } = useDisclosure({ defaultIsOpen: false })
   const { isOpen: isReplicationVarOpen, onToggle: onReplicationVarToggle } = useDisclosure({ defaultIsOpen: defaultOpenAll })
@@ -140,7 +143,9 @@ function DBServerGrid({
                       isBlocking={gridColor.length > 0}
                       from='gridView'
                     />
-                    {isLinkMarked(rowData) && <RepmanSignal />}
+                    {isLinkMarked(rowData) && (
+                      <RepmanSignal stopped={isLinkStopped(rowData, clusterAlerts)} title={linkStoppedText(rowData, clusterAlerts) || 'replication'} />
+                    )}
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 </Link>
@@ -184,6 +189,12 @@ function DBServerGrid({
               </Flex>
 
               <Flex direction='column' width='100%' mb={2} gap='0' className={`${styles.body} ${styles[gridColor]}`}>
+                {/* the link to the parent (or to this child) stopped: the back end's state, in words */}
+                {isLinkStopped(rowData, clusterAlerts) && (
+                  <Box px='2' pt='2' color='red.500' fontSize='sm' whiteSpace='normal'>
+                    {linkStoppedText(rowData, clusterAlerts)}
+                  </Box>
+                )}
                 <Flex gap='1' wrap='wrap' p='2'>
                   <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
                   {rowData.hasConfigDiff && (

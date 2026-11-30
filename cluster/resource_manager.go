@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -369,6 +370,57 @@ func (m *ResourceManager) GetAppConsumed(k AppKey) *APUReading {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.appConsumed[k]
+}
+
+// ForgetCluster drops everything the manager holds for a deleted cluster: its servers' and
+// apps' plans, readings and placements, its BKU plan and what it borrowed. A cluster clears
+// its plan from its own monitor loop (RefreshDBUPlan, an unprovisioned cluster reserves
+// nothing), and a deleted cluster's loop is stopped: without this, its plans stayed in the
+// ledger until the next restart and held their room in the pool on every instance.
+// The month statement keeps what the cluster already consumed (billing is its own state).
+func (m *ResourceManager) ForgetCluster(clusterName string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.plan {
+		if k.Cluster == clusterName {
+			delete(m.plan, k)
+		}
+	}
+	for k := range m.consumed {
+		if k.Cluster == clusterName {
+			delete(m.consumed, k)
+		}
+	}
+	for k := range m.serverAgent {
+		if k.Cluster == clusterName {
+			delete(m.serverAgent, k)
+		}
+	}
+	for _, apps := range []map[AppKey]*APUReading{m.appPlan, m.appConsumed} {
+		for k := range apps {
+			if k.Cluster == clusterName {
+				delete(apps, k)
+			}
+		}
+	}
+	for _, apps := range []map[AppKey]*DBUReading{m.statefulPlan, m.statefulConsumed} {
+		for k := range apps {
+			if k.Cluster == clusterName {
+				delete(apps, k)
+			}
+		}
+	}
+	for k := range m.appAgent {
+		if k.Cluster == clusterName {
+			delete(m.appAgent, k)
+		}
+	}
+	delete(m.storagePlan, clusterName)
+	for k := range m.borrowed {
+		if strings.HasPrefix(k, clusterName+"|") {
+			delete(m.borrowed, k)
+		}
+	}
 }
 
 // SetAppPlan records an app's planned/allocated APU (its technical contract).

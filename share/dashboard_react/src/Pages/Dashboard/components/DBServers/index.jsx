@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, linksOf, isLinkMarked, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
+import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CustomIcon from '../../../../components/Icons/CustomIcon'
@@ -25,6 +25,7 @@ const columnHelper = createColumnHelper()
 function DBServers({ selectedCluster, user }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
   const clusterServers = useSelector((state) => state.cluster.clusterServers)
+  const clusterAlerts = useSelector((state) => state.cluster.clusterAlerts)
   const clusterMasterId = useSelector((state) => state.cluster.clusterMaster?.id)
 
   const [viewType, setViewType] = useState('table')
@@ -88,7 +89,9 @@ function DBServers({ selectedCluster, user }) {
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
               <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
-              <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? <RepmanSignal height={14} /> : null}</span>
+              <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
+                  <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
+                ) : null}</span>
             </span>
           </Link>
         ),
@@ -279,6 +282,7 @@ function DBServers({ selectedCluster, user }) {
       openCompareModal,
       showGridView,
       clusterServers,
+      clusterAlerts,
     ]
   )
 
