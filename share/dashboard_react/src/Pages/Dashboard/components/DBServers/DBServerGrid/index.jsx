@@ -306,8 +306,6 @@ function DBServerGrid({
                                 ? `Replication Status (${replication.connectionName.String})`
                                 : 'Unnamed Replication Status'}
                             </span>
-                            {/* the one marker of a plugin link: the signal icon, the plugin in its tooltip */}
-                            {replication.pluginType && replication.pluginType !== 'native' && <RepmanSignal />}
                           </HStack>
                         }
                         body={

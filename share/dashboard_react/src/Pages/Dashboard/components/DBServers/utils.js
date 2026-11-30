@@ -119,10 +119,6 @@ export const getServerDisplayName = (rowData) =>
     ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`
     : rowData?.port ? `${rowData?.host}:${rowData?.port}` : rowData?.host
 
-// isLinkMarked: the signal icon after the engine logo: a server of another cluster this master
-// replicates towards, or a link of a replication plugin (its type, from the back end, not native)
-export const isLinkMarked = (row) =>
-  !!row?.isExternal ||
-  (!!row?.replicationType && row.replicationType !== 'native') ||
-  // the receiving side: a server fed by a replication plugin (a CDC feed from its parent)
-  feedsOf(row).length > 0
+// isLinkMarked: the signal after the engine logo: a replication link between two clusters
+// (parent and child), whatever its plugin; the back end's crossClusterLink, nothing derived here
+export const isLinkMarked = (row) => !!row?.crossClusterLink

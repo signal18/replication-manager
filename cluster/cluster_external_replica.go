@@ -202,10 +202,32 @@ func (cluster *Cluster) refreshExternalReplicas() {
 	}
 	cluster.ExternalReplicas = cur
 	cluster.Parents = cluster.ParentClusters()
+	for _, sv := range cluster.Servers {
+		sv.CrossClusterLink = cluster.crossClusterLink(sv)
+	}
 	cluster.publishReplSubscriber()
 	if m := cluster.GetMaster(); m != nil {
 		m.ExternalReplicas = cur
 	}
+}
+
+// crossClusterLink: sv replicates from another cluster (a link between parent and child, whatever
+// its plugin): a native channel or a CDC feed whose source is a server of another cluster of
+// this instance (GetParentClusterFromReplicationSource), or the S3 feed, whose parent is on
+// another instance. What the GUI marks with the signal (ServerMonitor.CrossClusterLink).
+func (cluster *Cluster) crossClusterLink(sv *ServerMonitor) bool {
+	if sv == nil {
+		return false
+	}
+	for _, rep := range sv.Replications {
+		if t, ok := rep.(interface{ transportName() string }); ok && t.transportName() == wire.TransportS3 {
+			return true
+		}
+		if cluster.GetParentClusterFromReplicationSource(rep.Row()) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // externalReplicaGone: an external replica no longer follows this master (the maintainer's
@@ -488,9 +510,11 @@ type ExternalServer struct {
 	ReadOnly string `json:"readOnly"`
 	// ReplicationType: the replication plugin type of its link (native, cdc: the manifest's),
 	// what chooses its logo in the GUI; never shown as text
-	ReplicationType string          `json:"replicationType"`
-	IsExternal      bool            `json:"isExternal"`
-	External        ExternalReplica `json:"external"`
+	ReplicationType string `json:"replicationType"`
+	// CrossClusterLink: always, an external replica is a link between two clusters
+	CrossClusterLink bool            `json:"crossClusterLink"`
+	IsExternal       bool            `json:"isExternal"`
+	External         ExternalReplica `json:"external"`
 }
 
 // externalServerName is <uri>/<cluster> (the plugin travels in ReplicationType, which picks the
@@ -510,7 +534,7 @@ func externalServerName(e ExternalReplica) string {
 func externalServerOf(e ExternalReplica, row json.RawMessage, dbVersion json.RawMessage, readOnly string) ExternalServer {
 	name := externalServerName(e)
 	s := ExternalServer{ID: "external-" + strconv.FormatUint(crc64.Checksum([]byte(name), crc64.MakeTable(crc64.ISO)), 10), Name: name, URL: name, Host: name,
-		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType, ReadOnly: readOnly}
+		State: e.State, PrevState: e.State, IsSlave: true, Ignored: true, IsExternal: true, External: e, DBVersion: dbVersion, ReplicationType: e.PluginType, ReadOnly: readOnly, CrossClusterLink: true}
 	if e.PluginType != string(ReplicationKindNative) {
 		s.ReadOnly = "ON" // a CDC copy is always read only
 	}

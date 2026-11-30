@@ -211,3 +211,58 @@ func TestExternalServerShape(t *testing.T) {
 	pub := ExternalReplica{Name: "cdc:publish", Destination: "s3://repman/2/publishers/p/u/c", Plugin: "repl-mariadb-mariadb-cdc", PluginType: "cdc", Transport: "s3", State: stateSlave, CopyRunning: true, ApplyRunning: true}
 	check("bare publish", externalServerOf(pub, externalReplicaRow(pub), nil, ""), "s3://repman/2/publishers/p/u/c", stateSlave, "", "cdc", "ON")
 }
+
+// The signal of the GUI is one back-end flag: a link between two clusters, whatever its plugin.
+func TestCrossClusterLink(t *testing.T) {
+	parent := &Cluster{Name: "parent", Conf: &config.Config{}}
+	pm := &ServerMonitor{Host: "db1.parent", Port: "3306", URL: "db1.parent:3306", ClusterGroup: parent}
+	parent.Servers, parent.master = serverList{pm}, pm
+
+	child := &Cluster{Name: "child", Conf: &config.Config{}}
+	nm := &ServerMonitor{Host: "db1.child", Port: "3306", URL: "db1.child:3306", ClusterGroup: child}
+	nr := &ServerMonitor{Host: "db2.child", Port: "3306", URL: "db2.child:3306", ClusterGroup: child}
+	child.Servers, child.master = serverList{nm, nr}, nm
+	nm.Replications = nm.replicationsOfRows(channel("parent", "db1.parent", "Yes", "Yes"))
+	nr.Replications = nr.replicationsOfRows(channel("", "db1.child", "Yes", "Yes"))
+
+	dwh := &Cluster{Name: "dwh", Conf: &config.Config{}}
+	dm := &ServerMonitor{Host: "db1.dwh", Port: "3306", URL: "db1.dwh:3306", ClusterGroup: dwh}
+	dwh.Servers, dwh.master = serverList{dm}, dm
+	cdcRow := channel("cdc:innodb", "db1.parent", "Yes", "Yes")
+	cdcRow.Kind = string(ReplicationKindCDC)
+	dm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: cdcRow, name: "cdc:innodb"}}
+
+	remote := &Cluster{Name: "dev4-tpcc", Conf: &config.Config{}}
+	rm := &ServerMonitor{Host: "db1.dev4", Port: "3306", URL: "db1.dev4:3306", ClusterGroup: remote}
+	remote.Servers, remote.master = serverList{rm}, rm
+	s3Row := channel("cdc:feed", "a.dev3.z/dev3-tpcc", "Yes", "Yes")
+	s3Row.Kind = string(ReplicationKindCDC)
+	rm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: s3Row, name: "cdc:feed", transport: wire.TransportS3}}
+
+	all := map[string]*Cluster{"parent": parent, "child": child, "dwh": dwh, "dev4-tpcc": remote}
+	for _, c := range all {
+		c.clusterList = all
+	}
+	for what, tc := range map[string]struct {
+		c    *Cluster
+		sv   *ServerMonitor
+		want bool
+	}{
+		"native child master":            {child, nm, true},
+		"CDC child master":               {dwh, dm, true},
+		"remote S3 child master":         {remote, rm, true},
+		"a plain replica of the cluster": {child, nr, false},
+		"own master with no parent":      {parent, pm, false},
+	} {
+		if got := tc.c.crossClusterLink(tc.sv); got != tc.want {
+			t.Errorf("%s: %v, want %v", what, got, tc.want)
+		}
+	}
+	child.refreshExternalReplicas()
+	if !nm.CrossClusterLink || nr.CrossClusterLink {
+		t.Errorf("the flag in the servers' JSON: master %v replica %v", nm.CrossClusterLink, nr.CrossClusterLink)
+	}
+	if e := externalServerOf(ExternalReplica{Cluster: "child", URI: "u", State: stateSlave, PluginType: "native"}, nil, nil, "OFF"); !e.CrossClusterLink {
+		t.Error("an external replica is a cross-cluster link")
+	}
+}
