@@ -261,6 +261,14 @@ interface's base, the family's own work its plugin.
    MariaDB's, which cannot dump MySQL 8: set `backup-mysqldump-path` to a MySQL client). Fixed at
    once: mydumper 0.17's empty `executed_gtid_set = ""` was read as a lone quote
    (`SET GLOBAL gtid_slave_pos='"'`, error 1941): one parser now, an empty set kept empty.
+   The MySQL 8 physical (xtrabackup) reseed of the gate stopped on disk space, not on a stall: the
+   job's receiver caps the stream at its volume's budget (1.2 GiB datadir: free space minus a 10%
+   floor minus a 512 MiB reserve, about 210 MiB) and the uncompressed stream was 337 MB; repman's
+   sender got "connection reset by peer" at 220 MB, xbstream failed on the truncated stream, and the
+   receiver's own "Backup transfer stopped: less than 10% free" message never reached repman (the
+   job ended on xbstream's error), so the replica was left stopped with WARN0352 only. Same receiver
+   on MariaDB: to fix later, the budget message must survive the unpack tool's failure. Not a step-1
+   regression; the replica's datadir was untouched (replication started again through repman).
 2. **monitor_cdc replaces ExternalServer**:
    1. `MonitorBase` created (`cluster/monitor_base.go`), and `CDCLink`, embedding it, implementing
       `Monitor` + `Replicator`: its check every tick
