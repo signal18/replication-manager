@@ -43,7 +43,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_resize_k8s.go":      10,
 	"cluster/prov_image.go":              1,
 	"cluster/prov_k8s.go":                2,
-	"cluster/prov_k8s_db.go":             64, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1)
+	"cluster/prov_k8s_db.go":             65, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1); +1 the engines bundle's Kubernetes counterpart, called by the deployment builder itself (no switch on the type)
 	"cluster/prov_k8s_jobs_key.go":       3,  // develop at the 2026-11-23 merge
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
