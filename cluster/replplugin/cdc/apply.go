@@ -197,6 +197,14 @@ func (a *applier) runOnce(ctx context.Context) {
 		a.setErr(err)
 		return
 	}
+	// a pause of an index no longer configured (removed, or changed: a new id) is forgotten: it
+	// kept the feed in error and the indexes that replaced it not ready (dev4-dwh 30/11)
+	if a.prunePaused(&done) {
+		if err := writeApplied(appliedPath, done); err != nil {
+			a.setErr(err)
+			return
+		}
+	}
 	a.staged = a.cfg.MergeIntervalMs > 0 || a.nonTransactionalIndex(ctx, db)
 	if p, ok := a.positioner(); ok && a.fresh {
 		if err := a.resetPosition(ctx, db, p); err != nil {
@@ -592,3 +600,27 @@ func nextSeqBase(stateSeq int64, appliedPath string, tr Transport) int64 {
 	}
 	return seq
 }
+
+// prunePaused drops from done the pauses of the indexes this applier does not hold (their id: a
+// removed index, or a changed one, whose new definition has a new id); true when one was dropped.
+func (a *applier) prunePaused(done *wire.Applied) bool {
+	if len(done.Paused) == 0 {
+		return false
+	}
+	known := map[string]bool{}
+	for _, m := range a.indexes {
+		known[indexID(m.idx)] = true
+	}
+	for _, d := range a.copies {
+		known[d.id] = true
+	}
+	pruned := false
+	for id := range done.Paused {
+		if !known[id] {
+			delete(done.Paused, id)
+			pruned = true
+		}
+	}
+	return pruned
+}
+

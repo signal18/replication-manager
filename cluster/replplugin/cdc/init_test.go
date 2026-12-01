@@ -933,3 +933,16 @@ func TestInitPartDeletes(t *testing.T) {
 	}
 }
 
+// The pause of an index no longer configured is forgotten; the pause of one held stays.
+func TestPrunePaused(t *testing.T) {
+	idx := wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}
+	a := &applier{indexes: []*indexMeta{{idx: idx}}}
+	done := &wire.Applied{Paused: map[string]string{indexID(idx): "a DDL", "sales@00000000": "an old DDL"}}
+	if !a.prunePaused(done) || len(done.Paused) != 1 || done.Paused[indexID(idx)] == "" {
+		t.Fatalf("%+v", done.Paused)
+	}
+	if a.prunePaused(done) {
+		t.Fatal("nothing more to prune")
+	}
+}
+
