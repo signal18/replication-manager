@@ -25,6 +25,17 @@ type Gtid struct {
 	SeqNo    uint64 `json:"seqNo"`
 }
 
+// Identity is the origin of a GTID: the ServerID and the DomainID its SeqNo is counted for. A MySQL or Percona list (NewMySQLList)
+// holds one entry per UUID (ServerID) and per tag of that UUID (DomainID, 0 without a tag), so the untagged transactions of a UUID,
+// each of its tags and each other UUID are distinct identities. MariaDB lists are grouped by DomainID alone (Merge).
+type Identity struct {
+	ServerID uint64
+	DomainID uint64
+}
+
+// Identity returns the identity of the entry.
+func (g Gtid) Identity() Identity { return Identity{ServerID: g.ServerID, DomainID: g.DomainID} }
+
 // List defines a slice of GTIDs
 type List []Gtid
 
@@ -362,6 +373,12 @@ func (gl List) Equal(glcomp *List) bool {
 	return false
 }
 
+// Merge groups the entries of two lists by DomainID alone, for MariaDB lists (one position per domain): it is used by the mydumper
+// reseed of a MariaDB server. It returns a new list, in no defined order, and modifies neither operand. For each domain it keeps one
+// entry: the LAST entry of the receiver with that domain, whatever its SeqNo (it is not a maximum over the receiver), replaced by an
+// entry of glcomp only when that one has a strictly greater SeqNo, so that on equal SeqNo the receiver's entry, with its ServerID, is
+// kept. Applied to MySQL or Percona lists it would merge every untagged UUID into one entry, and the same tag of different UUIDs:
+// MergeByIdentity is the operation for those.
 func (gl List) Merge(glcomp List) List {
 	distinct := make(map[uint64]Gtid)
 	for _, g := range gl {
@@ -379,4 +396,26 @@ func (gl List) Merge(glcomp List) List {
 		result = append(result, g)
 	}
 	return result
+}
+
+// MergeByIdentity returns one entry per Identity: the highest SeqNo among all the entries of gl and glcomp that have that identity
+// (a list normally holds an identity once, and an identity may be in only one of the two). The entries come in order of first
+// appearance, gl first, as copies: neither operand is modified. Equal identities with equal SeqNo are the same entry, so no tie rule
+// is needed. For MySQL and Percona lists, where an identity is a UUID and a tag; Merge groups by DomainID alone.
+func (gl List) MergeByIdentity(glcomp List) List {
+	merged := make(List, 0, len(gl)+len(glcomp))
+	at := make(map[Identity]int, len(gl)+len(glcomp))
+	for _, l := range [2]List{gl, glcomp} {
+		for _, g := range l {
+			if i, ok := at[g.Identity()]; ok {
+				if g.SeqNo > merged[i].SeqNo {
+					merged[i].SeqNo = g.SeqNo
+				}
+				continue
+			}
+			at[g.Identity()] = len(merged)
+			merged = append(merged, g)
+		}
+	}
+	return merged
 }
