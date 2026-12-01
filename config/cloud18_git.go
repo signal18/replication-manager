@@ -47,9 +47,44 @@ func (conf *Config) Cloud18GitTokenLost() bool {
 	return lost
 }
 
+// ClearCloud18GitTokenLost ends the request to register again: the instance's tokens work again
+// (registered again).
+func (conf *Config) ClearCloud18GitTokenLost() {
+	cloud18GitLost.Delete(conf.WorkingDir)
+}
+
+// Cloud18PasswordRealmOnly: on an instance registered with project tokens the kept Cloud18 password
+// (cloud18-gitlab-password, kept by Register for the automatic re-registration) goes to the Cloud18
+// realm only: never to GitLab's password grant or sign-in, the support chat or a peer. The paths
+// that send it elsewhere test this and act as if no password were kept, as before Register kept it.
+func (conf *Config) Cloud18PasswordRealmOnly() bool {
+	return conf.Cloud18GitProjects()
+}
+
 // Cloud18GitProjects says the instance was registered through Cloud18 (project tokens).
 func (conf *Config) Cloud18GitProjects() bool {
 	return conf.Cloud18GitProjectID > 0
+}
+
+// Cloud18RegistrationActive is the one rule of "this instance is registered on Cloud18": Cloud18
+// on, the account it was registered with, and a git token for its config repository. The server
+// states (GINF004, GWARN014) and every cluster check read it from the server's config, never
+// from a cluster's own copy.
+func (conf *Config) Cloud18RegistrationActive() bool {
+	return conf != nil && conf.Cloud18 && conf.Cloud18GitUser != "" && conf.GetDecryptedValue("git-acces-token") != ""
+}
+
+// ErrPersonalGitTokenOnProjects: an instance registered with project tokens never takes a personal
+// or OAuth token into git-acces-token (its project token is the only owner of that key).
+var ErrPersonalGitTokenOnProjects = errors.New("this instance is registered with Cloud18 project tokens: a personal or OAuth token is never written into git-acces-token")
+
+// PersonalGitTokenRefused is ErrPersonalGitTokenOnProjects on an instance registered with
+// project tokens, nil otherwise: the guard of every path that writes a personal token.
+func (conf *Config) PersonalGitTokenRefused() error {
+	if conf.Cloud18GitProjects() {
+		return ErrPersonalGitTokenOnProjects
+	}
+	return nil
 }
 
 // GitPullToken is the token of git-url-pull: its own project token when it has one.

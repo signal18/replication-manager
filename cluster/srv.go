@@ -329,8 +329,9 @@ type ServerMonitor struct {
 	PendingCgroupShrink             bool                                 `json:"-"`                     // a memory live-shrink lowered the buffer pool and is waiting for the async InnoDB resize to complete before shrinking the cgroup (anti-OOM)
 	pendingK8sMemoryResize          atomic.Pointer[K8sMemoryResizeState] // a native Kubernetes Pod memory resize was requested and is awaiting kubelet confirmation (see cluster_resize_k8s.go); written from the resize-dispatch path, read/cleared from the monitor tick -- different goroutines, so atomic not a plain pointer (GetPendingK8sMemoryResize/SetPendingK8sMemoryResize below)
 	eventSchema                     atomic.Pointer[EventSchema]          // the scheduled database events of the last schema scan (schema_events.go); written by the scan, read by the schema diff and the /schema/events view -- different goroutines, so atomic
-	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
-	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
+	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie; written and read under restartParamsMu (SetRestartParams/GetRestartParams): the API, the jobs refresh and the background restart write it from different goroutines
+	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie; under restartParamsMu, like RestartNode
+	restartParamsMu                 sync.Mutex                           // guards RestartNode and RestartRid
 	jobMutex                        sync.Mutex                           // protects IsRunningJobs flag
 	configGenMutex                  sync.Mutex                           // protects config generation operations
 	dbLogMigrateMutex               sync.Mutex                           // serializes concurrent attempts at the lazy legacy->backup-backed fetched DB log migration

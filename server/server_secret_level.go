@@ -130,6 +130,12 @@ func (repman *ReplicationManager) reloadServerVersionsFromPeer() {
 func (repman *ReplicationManager) adoptServerVersions(file map[string][]credstore.FileVersion) (bool, error) {
 	kept := map[string][]credstore.FileVersion{}
 	for key, versions := range file {
+		if gitTokenKeys[key] {
+			// a cluster recorded the git tokens only as a side copy, never as their owner: an
+			// old personal token from such a copy replaced the Cloud18 project token of a
+			// registered instance at its upgrade (CLOUD18_REGISTRATION.md). Dropped with the copy.
+			continue
+		}
 		if isServerSecretKey(key) && len(versions) > 0 {
 			kept[key] = versions
 		}

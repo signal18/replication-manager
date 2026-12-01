@@ -491,8 +491,9 @@ func cloud18FetchLock(key string) *sync.Mutex {
 }
 
 // KeepCloud18Login makes the instance's Cloud18 login with the account it is being registered with
-// (the email and password the person just gave the registration, used for this sign-in only, never
-// kept): the registration no longer keeps a password (#2159), so this is when the login is made.
+// (the email and password the person just gave the registration): this is when the login is made.
+// The registration also keeps the password, encrypted (cloud18-gitlab-password), for the automatic
+// re-registration; cloud18RegisteredLogin signs in with it again when the login ends.
 func (conf *Config) KeepCloud18Login(user, password string) error {
 	issuer, err := conf.cloud18Issuer()
 	if err != nil {
@@ -520,6 +521,13 @@ func (conf *Config) cloud18Registered() (string, string, bool) {
 		return "", "", false // no password, or one this instance's key cannot read
 	}
 	return conf.Cloud18GitUser, password, true
+}
+
+// Cloud18RegisteredAccount is cloud18Registered for the server: the account the instance registers
+// again with by itself when GitLab refuses its git token (the realm only, never GitLab's password
+// grant).
+func (conf *Config) Cloud18RegisteredAccount() (string, string, bool) {
+	return conf.cloud18Registered()
 }
 
 // cloud18AccountFingerprint names a registered account without its password.

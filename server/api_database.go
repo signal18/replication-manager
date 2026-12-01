@@ -2678,8 +2678,7 @@ func (repman *ReplicationManager) handlerMuxServerRestart(w http.ResponseWriter,
 	}
 
 	// Store parameters and set restart container cookie
-	node.RestartNode = nodeParam
-	node.RestartRid = ridParam
+	node.SetRestartParams(nodeParam, ridParam)
 	err := node.SetRestartContainerCookie()
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

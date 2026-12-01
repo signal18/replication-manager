@@ -226,15 +226,22 @@ func (cluster *Cluster) WaitDatabaseFailed(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state failed on %s", server.URL)
 	exitloop := 0
 	ticker := time.NewTicker(time.Millisecond * time.Duration(cluster.Conf.MonitoringTicker*1000))
+	defer ticker.Stop()
 	for int64(exitloop) < cluster.Conf.MonitorWaitRetry {
 		<-ticker.C
 
 		exitloop++
 
-		if server.IsInStateFailed() {
+		// read by URL at each tick, like WaitDatabaseReplica (#2228): the monitor may
+		// have replaced the server object since the wait started
+		s := cluster.GetServerFromURL(server.URL)
+		if s == nil {
+			s = server
+		}
+		if s.IsInStateFailed() {
 			exitloop = 9999999
 		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state failed on %s %d current state:%s", server.URL, exitloop, server.State)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state failed on %s %d current state:%s", server.URL, exitloop, s.State)
 		}
 	}
 	if exitloop == 9999999 {
