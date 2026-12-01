@@ -5,10 +5,14 @@
 package configurator
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/share"
+	"github.com/sirupsen/logrus"
 )
 
 // The analytic engines in one database server (CONFIGURATOR_ENGINE_MEMORY.md): ColumnStore
@@ -180,4 +184,23 @@ func roundDownMB(mb int64) int64 {
 		return mb
 	}
 	return minEngineMemMB
+}
+
+// columnstoreEntrypointName is the ColumnStore entrypoint's name in the service's init directory
+// (prov_engines_bundle.go columnstoreEntrypoint).
+const columnstoreEntrypointName = "columnstore_entrypoint"
+
+// writeColumnstoreEntrypoint writes the embedded ColumnStore entrypoint into dir (the config
+// tarball's init directory), executable. A failure is logged: the server then starts without
+// ColumnStore's processes and replication-manager reports the engine not loaded (WARN0369).
+func writeColumnstoreEntrypoint(dir string, logger *logrus.Logger) {
+	script, err := share.EmbededDbModuleFS.ReadFile("scripts/columnstore_entrypoint.sh")
+	if err == nil {
+		if err = os.MkdirAll(dir, 0775); err == nil {
+			err = os.WriteFile(filepath.Join(dir, columnstoreEntrypointName), script, 0755)
+		}
+	}
+	if err != nil && logger != nil {
+		logger.Errorf("Failed to write the ColumnStore entrypoint: %s", err)
+	}
 }

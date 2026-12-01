@@ -4,7 +4,12 @@
 
 package configurator
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 const defaultSharedPct = "threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20,columnstore:20,duckdb:10"
 
@@ -121,5 +126,20 @@ func TestDuckDBMaxTempDirectorySize(t *testing.T) {
 	c.SetDBTags([]string{"mcs"})
 	if c.GetConfigDuckDBDisk() != "" {
 		t.Errorf("no duckdb tag: disk switch %q", c.GetConfigDuckDBDisk())
+	}
+}
+
+// The ColumnStore entrypoint lands executable in the init directory, under the name the database
+// container runs (no extension: the official entrypoint never runs it as an init script).
+func TestWriteColumnstoreEntrypoint(t *testing.T) {
+	dir := t.TempDir()
+	writeColumnstoreEntrypoint(dir, nil)
+	fi, err := os.Stat(filepath.Join(dir, columnstoreEntrypointName))
+	if err != nil || fi.Mode().Perm()&0100 == 0 || fi.Size() == 0 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, columnstoreEntrypointName))
+	if !strings.HasPrefix(string(b), "#!/bin/bash") || !strings.Contains(string(b), "install_from_bundle") {
+		t.Fatal("not the ColumnStore entrypoint")
 	}
 }

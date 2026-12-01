@@ -11,10 +11,12 @@ on:
       - develop
     paths:
       - 'docker/columnstore/**'
+      - 'share/scripts/columnstore_entrypoint.sh'
       - '.github/workflows/columnstore-image.yml'
   pull_request:
     paths:
       - 'docker/columnstore/**'
+      - 'share/scripts/columnstore_entrypoint.sh'
       - '.github/workflows/columnstore-image.yml'
   workflow_dispatch:
     inputs:
@@ -64,6 +66,10 @@ jobs:
           VERSION: ${{ matrix.version }}
         run: |
           echo "minor=$(echo "$VERSION" | cut -d. -f1,2)" >> "$GITHUB_OUTPUT"
+
+      - name: Entrypoint into the build context
+        # one script for the image and the engines bundle's ColumnStore (ENGINES_BUNDLE.md)
+        run: cp share/scripts/columnstore_entrypoint.sh docker/columnstore/columnstore-entrypoint.sh
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

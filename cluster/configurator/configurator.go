@@ -1094,6 +1094,14 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		}
 	}
 
+	// The ColumnStore entrypoint (share/scripts/columnstore_entrypoint.sh) with the mcs tag: on
+	// the official image the engines bundle brings ColumnStore and the database container runs
+	// this script, /docker-entrypoint-initdb.d/columnstore_entrypoint (prov_engines_bundle.go). No
+	// extension: the official entrypoint runs *.sh files of that directory at the first start.
+	if configurator.HaveDBTag("mcs") {
+		writeColumnstoreEntrypoint(filepath.Join(Datadir, "init", "init"), configurator.Logger)
+	}
+
 	// Ensure preserved file-path variables have their referenced files in the tarball.
 	// When a tag is removed but its variables are preserved, the config fragment stays
 	// but the files it references (e.g. encryption key files) are no longer deployed.
