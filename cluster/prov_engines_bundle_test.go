@@ -443,6 +443,11 @@ func TestEnginesBundleColumnstoreOpenSVC(t *testing.T) {
 		t.Errorf("container#db: %v", sec)
 	}
 
+	// unprovisioned with its /dev/shm volume, as the columnstore topology's
+	if got := strings.Join(c.openSVCDBServiceObjects("dwh/svc/db1", "db1"), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
+		t.Errorf("unprovisioned objects: %s", got)
+	}
+
 	img := newEnginesBundleCluster("signal18/mariadb-columnstore:11.8", "mcs", "duckdb")
 	plain := map[string]string{"volume_mounts": "a:b"}
 	openSVCAddEnginesBundleToDBContainer(plain, img.enginesBundleEngines())
