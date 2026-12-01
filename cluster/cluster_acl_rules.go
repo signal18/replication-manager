@@ -151,6 +151,9 @@ var pricingACLRules = []ACLRule{
 	{"/settings/actions/switch/cloud18-marketplace-bau-client-storage", nil, []string{config.GrantSalesPricing}},
 	// SMT gain calibration (#1958): runs sysbench on the replication-manager host and writes a server setting
 	{"/settings/actions/calibrate-smt-gain", nil, []string{config.GrantGlobalSettings}},
+	// IOPS calibration (ResourceManager page): runs sysbench fileio on the replication-manager
+	// host and, with apply, writes resource-manager-infra-iops; without this rule every caller got 403
+	{"/settings/actions/calibrate-iops", nil, []string{config.GrantGlobalSettings}},
 	// the volume snapshot script (#2443) is a program run on the replication-manager host
 	// for every snapshot action: the instance admin's, never a cluster owner's
 	{"/settings/actions/set/backup-snapshot-script", nil, []string{config.GrantGlobalSettings}},
