@@ -8,6 +8,8 @@ package server
 
 import (
 	"os"
+
+	"github.com/BurntSushi/toml"
 	"path/filepath"
 	"strings"
 
@@ -109,4 +111,31 @@ func (repman *ReplicationManager) removeLegacyP12Pem() {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Removed the leftover directory of deleted cluster %s", e.Name())
 		}
 	}
+}
+
+// clusterDefinedInEtc is the configuration file outside the working directory (the main
+// config and the files of its include directory, under /etc) that holds a [<name>] section,
+// "" when none does. Such a cluster is read again at every start: deleting it through the
+// API would only last until the next restart.
+func (repman *ReplicationManager) clusterDefinedInEtc(name string) string {
+	work := filepath.Clean(repman.Conf.WorkingDir) + string(os.PathSeparator)
+	for _, path := range repman.ConfigPathList {
+		if path == "" || strings.HasPrefix(filepath.Clean(path), work) {
+			continue
+		}
+		if fileDefinesSection(path, name) {
+			return path
+		}
+	}
+	return ""
+}
+
+// fileDefinesSection reports whether the TOML file at path has a top-level table name.
+func fileDefinesSection(path, name string) bool {
+	var doc map[string]any
+	if _, err := toml.DecodeFile(path, &doc); err != nil {
+		return false
+	}
+	_, ok := doc[name].(map[string]any)
+	return ok
 }

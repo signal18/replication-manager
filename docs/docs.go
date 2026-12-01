@@ -494,6 +494,12 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "409": {
+                        "description": "The cluster is defined in /etc: remove its file first",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Invalid cluster name\" or \"No Valid ACL",
                         "schema": {
