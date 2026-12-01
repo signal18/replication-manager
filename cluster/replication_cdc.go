@@ -105,7 +105,7 @@ func cdcDef(name, short, label, icon string, source, target []string, topologies
 var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB (InnoDB) CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
 }

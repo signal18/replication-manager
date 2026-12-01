@@ -37082,13 +37082,54 @@
         "server.ChildPlanRefusal": {
             "type": "object",
             "properties": {
+                "action": {
+                    "description": "Action: what leads past the refusal, when there is one (a logical backup to take, the\nquota to raise); the refusal text stays",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/server.ChildRefusalAction"
+                        }
+                    ]
+                },
                 "childTypes": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/server.ChildType"
                     }
                 },
+                "plan": {
+                    "description": "Plan: what the plan computed before it was refused (kinds, mode, indexes, notes), so the\nform shows its options while refused",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/server.ChildPlan"
+                        }
+                    ]
+                },
                 "refusal": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.ChildRefusalAction": {
+            "type": "object",
+            "properties": {
+                "help": {
+                    "type": "string"
+                },
+                "immutable": {
+                    "description": "the setting is set in the configuration under /etc",
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "Kind: logical-backup (take one on ServerID, the parent's backup server, then plan again) or\ncapacity (raise the quota, or lower the DBU)",
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "serverId": {
+                    "type": "string"
+                },
+                "setting": {
                     "type": "string"
                 }
             }
@@ -37163,12 +37204,22 @@
                     "type": "string"
                 },
                 "label": {
+                    "description": "the plugin manifest's label",
                     "type": "string"
                 },
                 "reason": {
                     "type": "string"
                 },
+                "staging": {
+                    "description": "Staging: the kind takes the staging option (a detached copy, the native plugin only)",
+                    "type": "boolean"
+                },
+                "topology": {
+                    "description": "Topology: the child's topology-target the kind needs (\"\" the default), its request's topology",
+                    "type": "string"
+                },
                 "value": {
+                    "description": "Value: the replication plugin the child is fed by (repl-mariadb-mariadb-native,\nrepl-mariadb-mariadb-cdc, repl-columnstore-columnstore-native): a kind of child is a\nreplication plugin type, never a storage engine (the engine is chosen per index)",
                     "type": "string"
                 }
             }

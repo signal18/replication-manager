@@ -323,3 +323,24 @@ func (server *ServerMonitor) refreshNativeLinks() (ReplicationList, string, erro
 	}
 	return list, logs, err
 }
+
+// ChildNativePlugin is the native plugin a child of this cluster replicates with from its
+// master: the master's (repl-mysql-mysql-native under a MySQL parent), the MariaDB one without
+// a known master.
+func (cluster *Cluster) ChildNativePlugin() string {
+	return cluster.GetMaster().nativePluginName(Endpoint{})
+}
+
+// ReplicationPluginLabel is the label of a replication plugin's manifest (a native one, or a CDC
+// plugin by any of its names): what the GUI shows for it; the name itself when it is unknown.
+func ReplicationPluginLabel(name string) string {
+	if p, ok := nativePlugins[name]; ok {
+		return p.Manifest().Label
+	}
+	for _, d := range cdcPlugins {
+		if d.name == CanonicalReplicationPluginName(name) {
+			return d.manifest.Label
+		}
+	}
+	return name
+}

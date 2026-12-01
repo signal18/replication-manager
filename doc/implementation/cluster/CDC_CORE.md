@@ -509,8 +509,10 @@ replication-manager's other tables, never in a schema of their own (`wire.CDCSch
 
 ## Destination engines of the MariaDB child
 
-The New Child Cluster offers three kinds: **Native**, **MariaDB** (fed by CDC, in table or index
-mode) and **ColumnStore**. Every MariaDB engine is an engine of an index of the MariaDB kind; the
+The New Child Cluster offers one kind per replication plugin type: **Native**
+(`repl-mariadb-mariadb-native`), **MariaDB CDC** (`repl-mariadb-mariadb-cdc`, in table or index
+mode) and **ColumnStore native** (`repl-columnstore-columnstore-native`). Every MariaDB engine is an
+engine of an index of the MariaDB CDC kind, never a kind; the
 user picks an engine, never a plugin: the plugin that writes it is chosen behind the scenes
 (`cluster.IndexEngineDestination`, `analyticIndexDest`). The list, in the order the user sees
 (`childEngines`):
@@ -548,8 +550,9 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
   unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
   applied, packed, swapped by `RENAME TABLE`.
 - **ColumnStore** is a MariaDB engine too, but its server is its own image (ColumnStore is built
-  into it, not a plugin of the official image), so it stays a kind of child: the child's image is
-  chosen at its creation, an index cannot change it.
+  into it, not a plugin of the official image), so its servers are fed by their own replication
+  plugin (`repl-columnstore-columnstore-native`), a kind of child: the child's image is chosen at its
+  creation, an index cannot change it.
 
 ## Ready for parallel query
 

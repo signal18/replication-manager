@@ -159,7 +159,7 @@ func (o LinkOptions) empty() bool {
 type ReplicationManifest struct {
 	Name string `json:"name"` // repl-<source>-<target>-<type>
 	Type string `json:"type"` // ReplicationKind*: native | cdc | trigger
-	// Label and Icon: what the GUI shows for a link of this plugin ("Native", "MariaDB (InnoDB)
+	// Label and Icon: what the GUI shows for a link of this plugin ("Native", "MariaDB
 	// CDC"...) and the icon key it draws (an unknown key: a generic one); an external plugin
 	// gives its own in its manifest, so a new plugin needs no GUI change
 	Label      string                `json:"label,omitempty"`

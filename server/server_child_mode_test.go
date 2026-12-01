@@ -57,8 +57,8 @@ func TestChildModeValidation(t *testing.T) {
 	}
 }
 
-// The kinds of child come from the back end: Native, MariaDB, ColumnStore, each enabled or
-// disabled with its reason. Every MariaDB engine is an engine of the MariaDB kind (DuckDB and S3
+// The kinds of child come from the back end, one per replication plugin type (never a storage
+// engine), labelled by the plugin's manifest, each enabled or disabled with its reason. Every MariaDB engine is an engine of the MariaDB kind (DuckDB and S3
 // included, their enterprise plugins chosen behind the scenes), in the order the user sees.
 func TestChildTypesListed(t *testing.T) {
 	dir := t.TempDir()
@@ -74,29 +74,37 @@ func TestChildTypesListed(t *testing.T) {
 		got[c.Value] = c
 		values = append(values, c.Label)
 	}
-	if strings.Join(values, ",") != "Native,MariaDB,ColumnStore" {
+	if strings.Join(values, ",") != "Native,MariaDB CDC,ColumnStore native" {
 		t.Fatalf("kinds %v", values)
 	}
 	for value, want := range map[string]struct {
 		enabled bool
 		reason  string
 	}{
-		"native":      {true, ""},
-		"innodb":      {true, ""},
-		"columnstore": {false, "plugin not installed on this instance"},
+		cluster.ReplicationPluginMariaDBNative:      {true, ""},
+		cluster.ReplicationPluginMariaDBMariaDBCDC:  {true, ""},
+		cluster.ReplicationPluginColumnStoreNative: {false, "plugin not installed on this instance"},
 	} {
 		c, ok := got[value]
 		if !ok || c.Enabled != want.enabled || c.Reason != want.reason || c.Label == "" || c.Help == "" {
 			t.Errorf("%s: %+v, want enabled %v reason %q", value, c, want.enabled, want.reason)
 		}
 	}
-	if !got["innodb"].CDC || got["native"].CDC || got["columnstore"].CDC {
+	for v := range got {
+		if v != cluster.ReplicationPluginMariaDBNative && v != cluster.ReplicationPluginMariaDBMariaDBCDC && v != cluster.ReplicationPluginColumnStoreNative {
+			t.Errorf("kind %q is not a replication plugin of a child", v)
+		}
+	}
+	if !got[cluster.ReplicationPluginMariaDBNative].Staging || got[cluster.ReplicationPluginColumnStoreNative].Topology != config.TopoColumnstore {
+		t.Error("the staging option of the native kind, the ColumnStore topology")
+	}
+	if !got[cluster.ReplicationPluginMariaDBMariaDBCDC].CDC || got[cluster.ReplicationPluginMariaDBNative].CDC || got[cluster.ReplicationPluginColumnStoreNative].CDC {
 		t.Error("the CDC flag: the MariaDB kind only")
 	}
 	// the engines: the built-ins enabled before the plugins are read, the others with their reason
 	var order []string
 	engines := map[string]ChildEngine{}
-	for _, e := range got["innodb"].Engines {
+	for _, e := range got[cluster.ReplicationPluginMariaDBMariaDBCDC].Engines {
 		engines[e.Value] = e
 		order = append(order, e.Value)
 	}
@@ -188,7 +196,9 @@ func TestChildEmptyPlanListsKinds(t *testing.T) {
 		}
 	}
 	rec := httptest.NewRecorder()
-	writePlanRefusal(rec, parent, ChildPlan{}, errors.New("tpcc has no logical backup"))
+	bck := &cluster.ServerMonitor{Id: "db1id", URL: "db1:3306"}
+	parent.Conf.BackupLogicalType = config.ConstBackupLogicalTypeMysqldump
+	writePlanRefusal(rec, parent, ChildPlan{Mode: "index"}, childBackupRefusal(parent, bck, errors.New("tpcc has no logical backup")))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("status %d type %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -200,12 +210,32 @@ func TestChildEmptyPlanListsKinds(t *testing.T) {
 	for _, k := range got.ChildTypes {
 		kinds[k.Value] = true
 	}
-	for _, want := range []string{"native", "innodb", "columnstore"} {
+	for _, want := range []string{cluster.ReplicationPluginMariaDBNative, cluster.ReplicationPluginMariaDBMariaDBCDC, cluster.ReplicationPluginColumnStoreNative} {
 		if !kinds[want] {
 			t.Errorf("kind %s missing from the refusal: %+v", want, got.ChildTypes)
 		}
 	}
 	if got.Refusal != "tpcc has no logical backup" {
 		t.Errorf("refusal %q", got.Refusal)
+	}
+	if got.Action == nil || got.Action.Kind != "logical-backup" || got.Action.ServerID != "db1id" || got.Action.Label == "" {
+		t.Errorf("the refusal must offer the logical backup: %+v", got.Action)
+	}
+	if got.Plan == nil || got.Plan.Mode != "index" || got.Plan.ChildTypes != nil {
+		t.Errorf("the refusal must carry the plan, its kinds once: %+v", got.Plan)
+	}
+}
+
+// The plan pot refusal says where the quota is raised: the global settings, or /etc when it is
+// set there.
+func TestChildCapacityRefusalAction(t *testing.T) {
+	repman := &ReplicationManager{Conf: &config.Config{ResourceManagerInfraQuotaPct: 50}}
+	var r *childRefusal
+	if !errors.As(repman.childCapacityRefusal(errors.New("no room")), &r) || r.action.Kind != "capacity" || r.action.Immutable || !strings.Contains(r.action.Help, "global settings") {
+		t.Fatalf("mutable quota: %+v", r)
+	}
+	repman.Conf.ImmuableFlagMap = map[string]interface{}{"resource-manager-infra-quota-pct": 50.0}
+	if !errors.As(repman.childCapacityRefusal(errors.New("no room")), &r) || !r.action.Immutable || !strings.Contains(r.action.Help, "/etc") {
+		t.Fatalf("quota set in /etc: %+v", r)
 	}
 }

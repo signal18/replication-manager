@@ -162,7 +162,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         },
         {
           // #1997 and #1988: one entry, the kinds by replication plugin type in the modal (Native,
-          // with its Staging option, MariaDB (InnoDB) CDC, DuckDB, ColumnStore); the modal shows the
+          // with its Staging option, MariaDB CDC, ColumnStore native); the modal shows the
           // server's plan or its refusal before anything is created
           name: 'New Child Cluster',
           isDisabled: !(g['cluster-replication'] || g['cluster-staging']) || !(g['cluster-create'] || g['prov-cluster']) || !!selectedCluster?.config?.topologyStaging,

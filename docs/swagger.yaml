@@ -6088,11 +6088,42 @@ definitions:
     type: object
   server.ChildPlanRefusal:
     properties:
+      action:
+        allOf:
+        - $ref: '#/definitions/server.ChildRefusalAction'
+        description: |-
+          Action: what leads past the refusal, when there is one (a logical backup to take, the
+          quota to raise); the refusal text stays
       childTypes:
         items:
           $ref: '#/definitions/server.ChildType'
         type: array
+      plan:
+        allOf:
+        - $ref: '#/definitions/server.ChildPlan'
+        description: |-
+          Plan: what the plan computed before it was refused (kinds, mode, indexes, notes), so the
+          form shows its options while refused
       refusal:
+        type: string
+    type: object
+  server.ChildRefusalAction:
+    properties:
+      help:
+        type: string
+      immutable:
+        description: the setting is set in the configuration under /etc
+        type: boolean
+      kind:
+        description: |-
+          Kind: logical-backup (take one on ServerID, the parent's backup server, then plan again) or
+          capacity (raise the quota, or lower the DBU)
+        type: string
+      label:
+        type: string
+      serverId:
+        type: string
+      setting:
         type: string
     type: object
   server.ChildRequest:
@@ -6161,10 +6192,23 @@ definitions:
       help:
         type: string
       label:
+        description: the plugin manifest's label
         type: string
       reason:
         type: string
+      staging:
+        description: 'Staging: the kind takes the staging option (a detached copy,
+          the native plugin only)'
+        type: boolean
+      topology:
+        description: 'Topology: the child''s topology-target the kind needs ("" the
+          default), its request''s topology'
+        type: string
       value:
+        description: |-
+          Value: the replication plugin the child is fed by (repl-mariadb-mariadb-native,
+          repl-mariadb-mariadb-cdc, repl-columnstore-columnstore-native): a kind of child is a
+          replication plugin type, never a storage engine (the engine is chosen per index)
         type: string
     type: object
   server.CloudUserForm:
