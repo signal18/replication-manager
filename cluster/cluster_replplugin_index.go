@@ -40,6 +40,11 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
+	if cluster.analyticIndexDest(idx) == ReplicationPluginMariaDBS3CDC && (strings.TrimSpace(idx.PartitionColumn) == "" || strings.TrimSpace(idx.PartitionPeriod) == "") {
+		// the S3 destination keeps closed partitions in S3 and rebuilds the ones a delta touches: its
+		// plugin refuses an unpartitioned table at its start, a refusal no one saw (dev4-dwh 01/12)
+		return fmt.Errorf("index %s: an S3 index is partitioned: give partition-column and partition-period", idx.Name)
+	}
 	cluster.indexPluginTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
 		return err

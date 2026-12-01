@@ -51,3 +51,16 @@ func TestIndexEngineTag(t *testing.T) {
 		t.Fatalf("an engine nothing loads must be refused: %v", err)
 	}
 }
+
+// An S3 index without its partitioning is refused at put: the S3 plugin refuses it at its start,
+// where no one sees it.
+func TestPutS3IndexNeedsPartitioning(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Name = "dwh"
+	cl.Conf.ReplicationPluginDestination = ReplicationPluginMariaDBMariaDBCDC
+	cl.Conf.ProvDbDockerEnginesBundle, cl.Conf.ProvDbImg = true, "mariadb:13.0.2"
+	err := cl.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: "s", TargetEngine: "S3", SQL: "SELECT 1"})
+	if err == nil || !strings.Contains(err.Error(), "partition-column") {
+		t.Fatalf("an unpartitioned S3 index must be refused: %v", err)
+	}
+}
