@@ -791,6 +791,17 @@ func (cluster *Cluster) electSwitchoverGroupReplicationCandidate(l []*ServerMoni
 	return -1
 }
 
+// receivedGtid is the GTID position a replica received from its source: the position both elections rank by while the master
+// is down. MariaDB: Gtid_IO_Pos through gtid.NewList. MySQL and Percona: Retrieved_Gtid_Set through gtid.NewMySQLList, the MySQL
+// GTID abstraction that maps a UUID set onto the same model (#2451); Gtid_IO_Pos is a MariaDB column, empty on MySQL before 8.4.
+// A replica without GTID replication has no retrieved set: the list is empty and the election falls back to the binlog position.
+func (cluster *Cluster) receivedGtid(sl *ServerMonitor, ss *dbhelper.SlaveStatus) *gtid.List {
+	if sl.DBVersion.IsMySQLOrPerconaGreater57() && sl.HasGTIDReplication() {
+		return gtid.NewMySQLList(ss.RetrievedGtidSet.String, cluster.GetCrcTable())
+	}
+	return gtid.NewList(ss.GtidIOPos.String)
+}
+
 // Returns a candidate from a list of slaves. If there's only one slave it will be the de facto candidate.
 func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog bool) int {
 	ll := len(l)
@@ -892,7 +903,7 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 				//	seqnos = sl.SlaveGtid.GetSeqNos()
 				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.receivedGtid(sl, ss).GetSeqDomainIdNos(cluster.master.DomainID)
 			}
 		}
 
@@ -1039,7 +1050,7 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 				// Need MySQL GTID support
 				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.receivedGtid(sl, ss).GetSeqDomainIdNos(cluster.master.DomainID)
 			}
 		}
 

@@ -1739,7 +1739,9 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveMariaDBGTID = false
 			}
 			if server.DBVersion.IsMySQLOrPerconaGreater57() && server.HasGTIDReplication() {
-				server.SlaveGtid = gtid.NewList(server.SlaveStatus.ExecutedGtidSet.String)
+				// MySQL and Percona: the executed set through the MySQL GTID abstraction, which maps a UUID set onto the
+				// same model as a MariaDB GTID (the MariaDB parser read a number out of the source UUID, #2451)
+				server.SlaveGtid = gtid.NewMySQLList(server.SlaveStatus.ExecutedGtidSet.String, cluster.GetCrcTable())
 			}
 			server.AddReplicationTag(server.SlaveStatus.ReplicateDoTable.String != "" ||
 				server.SlaveStatus.ReplicateDoDB.String != "" ||
