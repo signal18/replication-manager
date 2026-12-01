@@ -49,7 +49,8 @@ tab's `partnerOf`) and Zone (`cloud18-infra-geo-localizations`). State: the Peer
 (UP / BLOCKER / DOWN) for a peer, provisioned or not for an offer. URI: the peer's
 `api-public-url`; none for an offer, as the For Sale tab hides the offering instance. Nothing
 the two tabs do not already hold for the same user. The Local / Peer / For sale checkboxes
-filter on `row.source`. A click opens the row's tab (`onOpenTab`, Home's `openGlobalTab`).
+filter on `row.source`: Local only by default, the choice kept per browser in
+`localStorage.inventorySources` (try/catch; none saved means Local only). A click opens the row's tab (`onOpenTab`, Home's `openGlobalTab`).
 
 ## Page
 

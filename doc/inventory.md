@@ -43,8 +43,8 @@ for-sale offer whether it is provisioned; the sizing is the plan's (`prov-db-*`)
 - Type in the field under a header to filter that column (the text is searched anywhere in the
   cell, case ignored); the search box above the table searches every column.
 - **Columns** shows or hides columns; the choice is kept in your browser.
-- **Local / Peer / For sale** chooses where the rows come from (all on by default; shown when
-  the instance has those tabs).
+- **Local / Peer / For sale** chooses where the rows come from (shown when the instance has
+  those tabs). Local only by default; your choice is kept in your browser.
 - Click a row to open the object: a database server or an app opens its own page; a proxy or a
   CDC link opens its cluster's dashboard; a peer or for-sale cluster opens the Clusters Peer or
   Clusters For Sale tab, where it is entered or subscribed.

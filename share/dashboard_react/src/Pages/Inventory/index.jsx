@@ -31,6 +31,26 @@ const KINDS = {
   forSale: { label: 'cluster (for sale)', colorScheme: 'gray' }
 }
 
+// the Local / Peer / For sale choice, kept per browser; none saved (a first visit, a private
+// window, storage refused): Local only
+const SOURCES_STORAGE_KEY = 'inventorySources'
+function readSources() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SOURCES_STORAGE_KEY) || 'null')
+    if (Array.isArray(saved)) return saved
+  } catch (e) {
+    /* defaults */
+  }
+  return ['local']
+}
+function writeSources(values) {
+  try {
+    localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(values))
+  } catch (e) {
+    /* the choice lasts the session only */
+  }
+}
+
 // where a row comes from: this instance, a peer's shared cluster, a for-sale offer
 const SOURCES = [
   { value: 'local', label: 'Local' },
@@ -98,7 +118,11 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
   const clusterForSale = useSelector((state) => state.globalClusters.clusterForSale)
   const ownUri = useSelector((state) => state.globalClusters.monitor?.config?.apiPublicUrl)
   const sourceOptions = SOURCES.filter((o) => o.value === 'local' || (o.value === 'peer' ? showPeers : showForSale))
-  const [sources, setSources] = useState(SOURCES.map((o) => o.value))
+  const [sources, setSourcesState] = useState(readSources)
+  const setSources = (values) => {
+    setSourcesState(values)
+    writeSources(values)
+  }
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const [items, setItems] = useState([])
   const [error, setError] = useState(null)
@@ -141,7 +165,8 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
   // local objects, then the peer and for-sale clusters, as the source filter selects
   const rows = useMemo(() => {
     const out = []
-    if (sources.includes('local')) {
+    // without the Peer and For sale tabs there is no choice to make: always the local rows
+    if (sources.includes('local') || !(showPeers || showForSale)) {
       items.forEach((it) => out.push({ ...it, source: 'local', uri: it.uri || ownUri || '' }))
     }
     if (showPeers && sources.includes('peer')) {
