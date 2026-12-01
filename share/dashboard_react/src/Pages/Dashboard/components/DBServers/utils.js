@@ -1,8 +1,25 @@
+import { createElement } from 'react'
+import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import { gtidstring } from '../../../../utility/common'
 
+// The server card shows the detail: the replica's GTID mode as MariaDB reports it
+// (Slave_Pos, Current_Pos), or MySQL's executed GTID set.
+export const getUsingGtidText = (rowData, hasMariadbGtid, hasMysqlGtid) => {
+  if (hasMariadbGtid) {
+    return rowData.replications?.length > 0 ? rowData.replications[0].usingGtid?.String : ''
+  } else if (hasMysqlGtid) {
+    return rowData.gtidExecuted
+  }
+}
+
+// In the servers table, Using GTID is a yes/no: which position MariaDB replicates from
+// (Slave_Pos or Current_Pos) does not matter there; the card shows the detail. A MariaDB
+// replica whose channel uses GTID gets the green check, any other server nothing. MySQL
+// keeps its executed GTID set (a value, not a mode).
 export const getUsingGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
   if (hasMariadbGtid) {
-    return rowData.replications?.length > 0 && rowData.replications[0].usingGtid.String
+    const mode = getUsingGtidText(rowData, hasMariadbGtid, hasMysqlGtid)
+    return createElement(CheckOrCrossIcon, { isValid: !!mode && mode.toLowerCase() !== 'no', isInvalid: false })
   } else if (hasMysqlGtid) {
     return rowData.gtidExecuted
   }
@@ -46,6 +63,18 @@ export const getUsingGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
 }
 
+// The one GTID column of the servers table: a replica shows where it is (its slave
+// position), any other server what it has written (its current GTID); without GTID, the
+// binary log file:position the same way. The grid card keeps both, current and slave.
+export const getServerGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
+  if (!hasMariadbGtid && !hasMysqlGtid) {
+    return `${getCurrentGtid(rowData, false, false)}:${getSlaveGtid(rowData, false, false)}`
+  }
+  return rowData.isSlave
+    ? getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+    : getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+}
+
 export const getCurrentGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return hasMariadbGtid ? 'Current GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File' : ''
 }
@@ -64,6 +93,16 @@ export const getFailCount = (rowData) => {
 
 export const getVersion = (rowData) => {
   return `${rowData.dbVersion.flavor} ${rowData.dbVersion.major} ${rowData.dbVersion.minor} ${rowData.dbVersion.release}`
+}
+
+// The servers table names a server by its host alone: the port says nothing more, except
+// when two servers of the cluster share a host. The card keeps host:port.
+export const getServerTableName = (rowData, servers) => {
+  const shared = (servers || []).filter((s) => s?.host === rowData?.host).length > 1
+  if (shared || !rowData?.port) return getServerDisplayName(rowData)
+  return rowData?.monitorPort && rowData.monitorPort !== rowData.port
+    ? `${rowData.host} (monitored on :${rowData.monitorPort})`
+    : rowData?.host
 }
 
 // host:port of a server, with the port repman monitors it on when that is another

@@ -14,7 +14,7 @@ import {
   getFailCount,
   getSlaveGtid,
   getSlaveGtidHeader,
-  getUsingGtid,
+  getUsingGtidText,
   getUsingGtidHeader,
   getVersion,
   getServerDisplayName
@@ -215,9 +215,7 @@ function DBServerGrid({
                           (rowData.state === 'Slave' && rowData.semiSyncSlaveStatus) ||
                           (rowData.state === 'Master' && rowData.semiSyncMasterStatus) ? (
                             <CustomIcon icon={HiCheck} color='green' />
-                          ) : (
-                            <CustomIcon icon={HiX} color='red' />
-                          )
+                          ) : null
                       }
                     ]
 
@@ -227,8 +225,10 @@ function DBServerGrid({
                         value: `${replication?.masterHost?.String} ${replication?.masterPort?.String}`
                       },
                       {
+                        // the card shows the GTID mode in full (Slave_Pos, Current_Pos, or MySQL's
+                        // executed set); the servers table shows it as a check
                         key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
-                        value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+                        value: getUsingGtidText(rowData, hasMariadbGtid, hasMysqlGtid)
                       },
                       {
                         key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
@@ -324,7 +324,7 @@ function DBServerGrid({
                           dataArray={[
                             {
                               key: getUsingGtidHeader(hasMariadbGtid, hasMysqlGtid),
-                              value: getUsingGtid(rowData, hasMariadbGtid, hasMysqlGtid)
+                              value: getUsingGtidText(rowData, hasMariadbGtid, hasMysqlGtid)
                             },
                             {
                               key: getCurrentGtidHeader(hasMariadbGtid, hasMysqlGtid),
