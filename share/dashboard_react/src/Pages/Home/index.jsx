@@ -50,6 +50,7 @@ import PeerClusterList from '../PeerClusterList'
 import ClustersGlobalSettings from '../ClustersGlobalSettings'
 import GlobalItems, { GlobalLogsTabs } from '../GlobalItems'
 import ResourceManager from '../ResourceManager'
+import Inventory from '../Inventory'
 import TagPill from '../../components/TagPill'
 import Billing from '../Billing'
 import NewClusterModal from '../../components/Modals/NewClusterModal'
@@ -116,6 +117,8 @@ function Home() {
       globalTabsRef.current = ['Clusters Local']
     }
     globalTabsRef.current.push('Dashboard')
+    // every monitored object of the visible clusters, one row each (#1843)
+    globalTabsRef.current.push('Inventory')
     globalTabsRef.current.push('Resources')
     // the instance's settings, named Setup like a cluster's and last (#2268)
     if (loggedUser?.User == "admin") {
@@ -466,6 +469,7 @@ function Home() {
                     ? [<Billing />]
                     : []),
                   <GlobalItems />,
+                  <Inventory onOpenCluster={setDashboardTab} />,
                   <ResourceManager />,
                   ...(globalTabsRef.current.includes('Setup')
                     ? [<ClustersGlobalSettings user={loggedUser} />]

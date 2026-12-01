@@ -182,68 +182,77 @@ export const DataTable = React.memo(function DataTable({
           )}
         </Tbody>
       </Table>
-      {enablePagination && (
-        <Flex className={styles.paginationContainer}>
-          <HStack>
-            <RMIconButton
-              tooltip='Go to the first page'
-              onClick={() => table.firstPage()}
-              isDisabled={!table.getCanPreviousPage()}
-              icon={HiOutlineChevronDoubleLeft}
-            />
-            <RMIconButton
-              tooltip='Go to the previous page'
-              onClick={() => table.previousPage()}
-              isDisabled={!table.getCanPreviousPage()}
-              icon={HiOutlineChevronLeft}
-            />
-            <RMIconButton
-              tooltip='Go to the next page'
-              onClick={() => table.nextPage()}
-              isDisabled={!table.getCanNextPage()}
-              icon={HiOutlineChevronRight}
-            />
-            <RMIconButton
-              tooltip='Go to the last page'
-              onClick={() => table.lastPage()}
-              isDisabled={!table.getCanNextPage()}
-              icon={HiOutlineChevronDoubleRight}
-            />
-          </HStack>
-
-          <HStack>
-            <HStack gap='1'>
-              <Text>Page</Text>
-              <strong>
-                {table.getState().pagination.pageIndex + 1} of {table.getPageCount().toLocaleString()}
-              </strong>
-            </HStack>
-            <HStack gap='1'>
-              <Text width={100}>| Go to page:</Text>
-              <Input
-                type='number'
-                width={50}
-                min='1'
-                max={table.getPageCount()}
-                defaultValue={table.getState().pagination.pageIndex + 1}
-                onChange={(e) => {
-                  const page = e.target.value ? Number(e.target.value) - 1 : 0
-                  table.setPageIndex(page)
-                }}
-              />
-            </HStack>
-          </HStack>
-          <Dropdown
-            options={pageSizeOptions}
-            selectedValue={table.getState().pagination.pageSize}
-            onChange={(e) => {
-              table.setPageSize(Number(e.value))
-            }}></Dropdown>
-        </Flex>
-      )}
+      {enablePagination && <DataTablePagination table={table} pageSizeOptions={pageSizeOptions} />}
     </>
   )
 })
+
+/**
+ * The pagination controls of a TanStack table (first, previous, next, last, page, page size), shared
+ * by DataTable and the pages that build their own table (the Inventory grid).
+ * @param {{ table: import('@tanstack/react-table').Table<any>, pageSizeOptions: { name: string, value: number }[] }} props
+ */
+export function DataTablePagination({ table, pageSizeOptions }) {
+  return (
+    <Flex className={styles.paginationContainer}>
+      <HStack>
+        <RMIconButton
+          tooltip='Go to the first page'
+          onClick={() => table.firstPage()}
+          isDisabled={!table.getCanPreviousPage()}
+          icon={HiOutlineChevronDoubleLeft}
+        />
+        <RMIconButton
+          tooltip='Go to the previous page'
+          onClick={() => table.previousPage()}
+          isDisabled={!table.getCanPreviousPage()}
+          icon={HiOutlineChevronLeft}
+        />
+        <RMIconButton
+          tooltip='Go to the next page'
+          onClick={() => table.nextPage()}
+          isDisabled={!table.getCanNextPage()}
+          icon={HiOutlineChevronRight}
+        />
+        <RMIconButton
+          tooltip='Go to the last page'
+          onClick={() => table.lastPage()}
+          isDisabled={!table.getCanNextPage()}
+          icon={HiOutlineChevronDoubleRight}
+        />
+      </HStack>
+
+      <HStack>
+        <HStack gap='1'>
+          <Text>Page</Text>
+          <strong>
+            {table.getState().pagination.pageIndex + 1} of {table.getPageCount().toLocaleString()}
+          </strong>
+        </HStack>
+        <HStack gap='1'>
+          <Text width={100}>| Go to page:</Text>
+          <Input
+            type='number'
+            width={50}
+            min='1'
+            max={table.getPageCount()}
+            defaultValue={table.getState().pagination.pageIndex + 1}
+            onChange={(e) => {
+              const page = e.target.value ? Number(e.target.value) - 1 : 0
+              table.setPageIndex(page)
+            }}
+          />
+        </HStack>
+      </HStack>
+      <Dropdown
+        options={pageSizeOptions}
+        selectedValue={table.getState().pagination.pageSize}
+        onChange={(e) => {
+          table.setPageSize(Number(e.value))
+        }}></Dropdown>
+    </Flex>
+  )
+}
 
 /**
  * @param {{ row: import('@tanstack/react-table').Row<any>, table: import('@tanstack/react-table').Table<any>, colSpan: number }} props

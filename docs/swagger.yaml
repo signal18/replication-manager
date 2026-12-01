@@ -1558,6 +1558,52 @@ definitions:
       whitelist:
         type: string
     type: object
+  cluster.InventoryItem:
+    properties:
+      cluster:
+        type: string
+      cpuCores:
+        type: string
+      diskSize:
+        description: GB
+        type: string
+      engine:
+        description: database flavor, proxy type, app type, CDC plugin
+        type: string
+      host:
+        type: string
+      id:
+        type: string
+      isMaintenance:
+        type: boolean
+      kind:
+        description: database | proxy | app | cdc
+        type: string
+      memory:
+        description: MB
+        type: string
+      name:
+        type: string
+      node:
+        description: the agent it runs on, else the one it is placed on
+        type: string
+      orchestrator:
+        type: string
+      port:
+        type: string
+      prevState:
+        type: string
+      serviceName:
+        type: string
+      state:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      version:
+        type: string
+    type: object
   cluster.LedgerAxes:
     properties:
       cores:
@@ -25621,6 +25667,38 @@ paths:
           schema:
             type: string
       summary: Get global logs
+      tags:
+      - Global
+  /api/global/inventory:
+    get:
+      description: 'Returns one row per database server, proxy, app and CDC link of
+        every cluster the caller can see: cluster, kind, name, host, port, engine,
+        version, state, provisioned CPU/memory/disk, orchestrator, node and tags.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The inventory rows
+          schema:
+            items:
+              $ref: '#/definitions/cluster.InventoryItem'
+            type: array
+        "401":
+          description: Unauthenticated resource
+          schema:
+            type: string
+        "500":
+          description: Encoding error
+          schema:
+            type: string
+      summary: Inventory of the monitored objects
       tags:
       - Global
   /api/global/jobs:

@@ -26181,6 +26181,51 @@
                 }
             }
         },
+        "/api/global/inventory": {
+            "get": {
+                "description": "Returns one row per database server, proxy, app and CDC link of every cluster the caller can see: cluster, kind, name, host, port, engine, version, state, provisioned CPU/memory/disk, orchestrator, node and tags.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Global"
+                ],
+                "summary": "Inventory of the monitored objects",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The inventory rows",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.InventoryItem"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated resource",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Encoding error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/global/jobs": {
             "get": {
                 "description": "Returns running and recently completed DB jobs, and current Restic tasks, across all clusters.",
@@ -30582,6 +30627,73 @@
                     "type": "string"
                 },
                 "whitelist": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.InventoryItem": {
+            "type": "object",
+            "properties": {
+                "cluster": {
+                    "type": "string"
+                },
+                "cpuCores": {
+                    "type": "string"
+                },
+                "diskSize": {
+                    "description": "GB",
+                    "type": "string"
+                },
+                "engine": {
+                    "description": "database flavor, proxy type, app type, CDC plugin",
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isMaintenance": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "database | proxy | app | cdc",
+                    "type": "string"
+                },
+                "memory": {
+                    "description": "MB",
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node": {
+                    "description": "the agent it runs on, else the one it is placed on",
+                    "type": "string"
+                },
+                "orchestrator": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "prevState": {
+                    "type": "string"
+                },
+                "serviceName": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "version": {
                     "type": "string"
                 }
             }

@@ -1,0 +1,32 @@
+.inventory {
+  width: 100%;
+  color: var(--text-color);
+
+  .toolbar {
+    margin-bottom: rem(8);
+  }
+  .search {
+    max-width: rem(320);
+  }
+  .count {
+    margin-left: auto;
+    opacity: 0.8;
+  }
+  .tableWrapper {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .filterCell {
+    padding: rem(2) !important;
+    input {
+      min-width: rem(60);
+      background-color: var(--primary-color);
+    }
+  }
+  .row {
+    cursor: pointer;
+    &:hover {
+      background-color: var(--tertiary-color);
+    }
+  }
+}

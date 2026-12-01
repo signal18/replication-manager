@@ -1,0 +1,94 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/version"
+)
+
+// TestGlobalInventory: the inventory lists every object of a cluster the caller may see, one
+// row each with its sizing from the cluster or app configuration, never a credential; a
+// cluster-scoped API token and an anonymous call see nothing, as on the cluster list.
+func TestGlobalInventory(t *testing.T) {
+	repman, cl := newTokenTestManager(t)
+	cl.Conf.ProvOrchestrator = "opensvc"
+	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk, cl.Conf.ProvTags = "4", "8192", "100", "innodb, ,ssd"
+	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "1024", "10"
+	srv := &cluster.ServerMonitor{Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1",
+		DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}}
+	cl.Servers = append(cl.Servers, srv)
+	prx := &cluster.ProxySQLProxy{}
+	prx.Id, prx.Name, prx.Host, prx.Port, prx.Type, prx.State = "px1", "px1", "px1", "6032", config.ConstProxySqlproxy, "ProxyRunning"
+	prx.Pass, prx.ClusterGroup = "proxy-secret", cl
+	cl.Proxies = append(cl.Proxies, prx)
+	cl.Apps = append(cl.Apps, &cluster.App{Id: "app1", Name: "web", Host: "web", Port: "80", Type: "php", State: "AppRunning",
+		Agent: "node2", Pass: "app-secret", Mutex: &sync.Mutex{},
+		AppConfig: &config.AppConfig{ProvAppCpuCores: "2", ProvAppMem: "2048", ProvAppDisk: "20", AppDbPass: "db-secret"}})
+
+	global, err := repman.createAPIToken("alice", APITokenForm{Label: "global"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	repman.handlerMuxGlobalInventory(rr, bearerRequest(global.Token, "/api/global/inventory"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("global token: %d %s", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	for _, secret := range []string{"proxy-secret", "app-secret", "db-secret"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the inventory must carry no credential, found %q", secret)
+		}
+	}
+	var items []cluster.InventoryItem
+	if err := json.Unmarshal(rr.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("want 3 rows (database, proxy, app), got %d: %s", len(items), body)
+	}
+	byKind := map[string]cluster.InventoryItem{}
+	for _, it := range items {
+		if it.Cluster != "c1" {
+			t.Errorf("row %s: cluster %q", it.Name, it.Cluster)
+		}
+		byKind[it.Kind] = it
+	}
+	db := byKind[cluster.InventoryKindDatabase]
+	if db.Engine != "MariaDB" || db.Version != "11.4.2" || db.State != "Master" || db.Node != "node1" ||
+		db.CpuCores != "4" || db.Memory != "8192" || db.DiskSize != "100" || db.Orchestrator != "opensvc" ||
+		strings.Join(db.Tags, ",") != "innodb,ssd" {
+		t.Errorf("database row: %+v", db)
+	}
+	px := byKind[cluster.InventoryKindProxy]
+	if px.Engine != config.ConstProxySqlproxy || px.CpuCores != "1" || px.Memory != "1024" || px.DiskSize != "10" {
+		t.Errorf("proxy row: %+v", px)
+	}
+	app := byKind[cluster.InventoryKindApp]
+	if app.Engine != "php" || app.CpuCores != "2" || app.Memory != "2048" || app.DiskSize != "20" || app.Node != "node2" {
+		t.Errorf("app row: %+v", app)
+	}
+
+	scoped, err := repman.createAPIToken("alice", APITokenForm{Label: "scoped", Clusters: []string{"c1"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr = httptest.NewRecorder()
+	repman.handlerMuxGlobalInventory(rr, bearerRequest(scoped.Token, "/api/global/inventory"))
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Errorf("a cluster-scoped token must see no row: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	repman.handlerMuxGlobalInventory(rr, httptest.NewRequest(http.MethodGet, "/api/global/inventory", nil))
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("an anonymous call must be refused, got %d", rr.Code)
+	}
+}
