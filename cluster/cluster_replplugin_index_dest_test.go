@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -91,5 +92,32 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 	}
 	if c := read(cl.analyticIndexPath("b")); !c.Enabled || len(c.Indexes) != 1 {
 		t.Fatalf("another index after a removal: %+v", c)
+	}
+}
+
+// A TOML written again with the same content keeps its time: the supervisor restarts a plugin
+// whose TOML's time changes.
+func TestWriteReplPluginTOMLUnchangedKeepsTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index-a.toml")
+	cfg := wire.Config{Plugin: "innodb", Enabled: true}
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); !st.ModTime().Equal(old) {
+		t.Fatalf("an unchanged TOML was rewritten: %v", st.ModTime())
+	}
+	cfg.Enabled = false
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.ModTime().Equal(old) {
+		t.Fatal("a changed TOML was not written")
 	}
 }

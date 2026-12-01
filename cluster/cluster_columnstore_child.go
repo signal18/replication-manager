@@ -169,7 +169,9 @@ func writeReplPluginConfig(path string, cfg wire.Config) error {
 	return writeReplPluginTOML(path, cfg, "# replication-manager: written at the seed of the child (#2015, CDC_CORE.md); its tables are in its state once the restore is done\n")
 }
 
-// writeReplPluginTOML writes a plugin's TOML at path, header first.
+// writeReplPluginTOML writes a plugin's TOML at path, header first; a file that already holds the
+// same TOML is left as it is: the supervisor restarts a plugin whose TOML's time changes, and the
+// put of one index rewrote every index's TOML, restarting them all (dev4-dwh 01/12).
 func writeReplPluginTOML(path string, cfg wire.Config, header string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
@@ -178,6 +180,9 @@ func writeReplPluginTOML(path string, cfg wire.Config, header string) error {
 	b.WriteString(header)
 	if err := toml.NewEncoder(&b).Encode(cfg); err != nil {
 		return err
+	}
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, b.Bytes()) {
+		return nil
 	}
 	return os.WriteFile(path, b.Bytes(), 0640)
 }
