@@ -6,7 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { getCurrentGtid, getDelay, getFailCount, getServerDisplayName, getSlaveGtid, getUsingGtid } from './utils'
+import { getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../components/ServerName'
@@ -85,144 +85,47 @@ function DBServers({ selectedCluster, user }) {
         {
           cell: (info) => info.getValue(),
           header: 'Db',
-          maxWidth: 40,
+          // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
+          maxWidth: '64px',
+          width: '64px',
+          minWidth: '64px',
           id: 'dbFlavor'
         }
       ),
       columnHelper.accessor(
         (row) => (
+          // the host alone, the port only when two servers share the host; the full name as
+          // the browser's own tooltip
           <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>
-            <ServerName name={getServerDisplayName(row)} />
+            <span title={getServerDisplayName(row)}>
+              <ServerName name={getServerTableName(row, clusterServers)} />
+            </span>
           </Link>
         ),
         {
           cell: (info) => info.getValue(),
           header: 'Server',
-          width: 280,
+          // Server and GTID share the free width
+          width: '50%',
+          minWidth: '280px',
           id: 'serverName'
         }
       ),
-
-      columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
-        cell: (info) => info.getValue(),
-        header: 'Status',
-        id: 'status'
-      }),
-      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
-        cell: (info) => info.getValue(),
-        header: () => {
-          return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
-        },
-        id: 'usingGtid'
-      }),
-      columnHelper.accessor(
-        (row) => {
-          const gtids = getCurrentGtid(row, hasMariadbGtid, hasMysqlGtid)
-          return <CopyToClipboard text={gtids} textType='GTID' />
-        },
-        {
-          cell: (info) => info.getValue(),
-          header: () => {
-            return hasMariadbGtid ? 'Current GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File' : ''
-          },
-          id: 'currentGtid',
-          minWidth: () => {
-            return hasMysqlGtid ? 0 : 250
-          }
-        }
-      ),
-      columnHelper.accessor(
-        (row) => <CopyToClipboard text={getSlaveGtid(row, hasMariadbGtid, hasMysqlGtid)} textType='GTID' />,
-        {
-          cell: (info) => info.getValue(),
-          header: () => {
-            return hasMariadbGtid ? 'Slave GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'Pos' : ''
-          },
-          id: 'slaveGtid',
-          minWidth: () => {
-            return hasMysqlGtid ? 0 : 250
-          }
-        }
-      ),
-      columnHelper.accessor((row) => getDelay(row), {
-        cell: (info) => info.getValue(),
-        header: 'Delay',
-        id: 'delay'
-      }),
+      // the server's own columns after Server, the replication ones after
       columnHelper.accessor((row) => getFailCount(row), {
         cell: (info) => info.getValue(),
         header: 'Fail Cnt',
+        width: '44px',
+        minWidth: '44px',
+        maxWidth: '44px',
         id: 'failCount'
       }),
-      columnHelper.accessor(
-        (row) => <CheckOrCrossIcon isValid={row.prefered} isInvalid={row.ignored} variant='thumb' />,
-        {
-          cell: (info) => info.getValue(),
-          header: 'Prf Ign',
-          maxWidth: 40,
-          id: 'prfIgn'
-        }
-      ),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} />, {
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.isMaintenance} isInvalid={false} />, {
         cell: (info) => info.getValue(),
         header: 'In Mnt',
-        id: 'inMaintenance'
-      }),
-      columnHelper.accessor(
-        (row) => (
-          <CheckOrCrossIcon
-            isValid={row.replications?.length > 0 && row.replications[0].slaveIoRunning.String == 'Yes'}
-          />
-        ),
-        {
-          cell: (info) => info.getValue(),
-          header: 'IO Thr',
-          id: 'ioThr',
-          maxWidth: 40
-        }
-      ),
-      columnHelper.accessor(
-        (row) => (
-          <CheckOrCrossIcon
-            isValid={row.replications?.length > 0 && row.replications[0].slaveSqlRunning.String == 'Yes'}
-          />
-        ),
-        {
-          cell: (info) => info.getValue(),
-          header: 'SQL Thr',
-          id: 'sqlThr',
-          maxWidth: 40
-        }
-      ),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly == 'ON'} />, {
-        cell: (info) => info.getValue(),
-        header: 'Ro Sts',
-        id: 'roSts',
-        maxWidth: 40
-      }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} />, {
-        cell: (info) => info.getValue(),
-        header: 'Ign RO',
-        id: 'ignRO',
-        maxWidth: 40
-      }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} />, {
-        cell: (info) => info.getValue(),
-        header: 'Evt Sch',
-        id: 'evtSch',
-        maxWidth: 40
-      }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMasterStatus} />, {
-        cell: (info) => info.getValue(),
-        header: 'Mst Syn',
-        id: 'mstSyn',
-        maxWidth: 40
-      }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlaveStatus} />, {
-        cell: (info) => info.getValue(),
-        header: 'Rep Syn',
-        id: 'repSyn',
-        maxWidth: 40
+        id: 'inMaintenance',
+        maxWidth: '40px',
+        width: '40px'
       }),
       columnHelper.accessor((row) => {
         if (row.hasConfigDiff) {
@@ -239,7 +142,120 @@ function DBServers({ selectedCluster, user }) {
         cell: (info) => info.getValue(),
         header: 'Cfg Diff',
         id: 'cfgDiff',
-        maxWidth: 40
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
+        cell: (info) => info.getValue(),
+        header: 'Status',
+        width: '80px',
+        minWidth: '80px',
+        maxWidth: '80px',
+        id: 'status'
+      }),
+      // one GTID column: the replica's position, or the server's current GTID
+      columnHelper.accessor(
+        (row) => <CopyToClipboard text={getServerGtid(row, hasMariadbGtid, hasMysqlGtid)} textType='GTID' />,
+        {
+          cell: (info) => info.getValue(),
+          header: () => {
+            return hasMariadbGtid ? 'GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File:Pos' : ''
+          },
+          id: 'gtid',
+          width: '50%',
+          minWidth: '250px'
+        }
+      ),
+      columnHelper.accessor((row) => getDelay(row), {
+        cell: (info) => info.getValue(),
+        header: 'Delay',
+        width: '56px',
+        minWidth: '56px',
+        maxWidth: '56px',
+        id: 'delay'
+      }),
+      columnHelper.accessor(
+        (row) => <CheckOrCrossIcon isValid={row.prefered} isInvalid={row.ignored} variant='thumb' />,
+        {
+          cell: (info) => info.getValue(),
+          header: 'Prf Ign',
+          maxWidth: '40px',
+          width: '40px',
+          id: 'prfIgn'
+        }
+      ),
+      columnHelper.accessor((row) => getUsingGtid(row, hasMariadbGtid, hasMysqlGtid), {
+        cell: (info) => info.getValue(),
+        header: () => (hasMysqlGtid && !hasMariadbGtid ? 'Executed GTID Set' : 'Use GTID'),
+        width: '48px',
+        minWidth: '48px',
+        maxWidth: '48px',
+        id: 'usingGtid'
+      }),
+      columnHelper.accessor(
+        (row) => (
+          <CheckOrCrossIcon
+            isValid={row.replications?.length > 0 && row.replications[0].slaveIoRunning.String == 'Yes'}
+            isInvalid={row.replications?.length > 0}
+          />
+        ),
+        {
+          cell: (info) => info.getValue(),
+          header: 'IO Thr',
+          id: 'ioThr',
+          maxWidth: '40px',
+          width: '40px'
+        }
+      ),
+      columnHelper.accessor(
+        (row) => (
+          <CheckOrCrossIcon
+            isValid={row.replications?.length > 0 && row.replications[0].slaveSqlRunning.String == 'Yes'}
+            isInvalid={row.replications?.length > 0}
+          />
+        ),
+        {
+          cell: (info) => info.getValue(),
+          header: 'SQL Thr',
+          id: 'sqlThr',
+          maxWidth: '40px',
+          width: '40px'
+        }
+      ),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly == 'ON'} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'Ro Sts',
+        id: 'roSts',
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'Ign RO',
+        id: 'ignRO',
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'Evt Sch',
+        id: 'evtSch',
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMasterStatus} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'Mst Syn',
+        id: 'mstSyn',
+        maxWidth: '40px',
+        width: '40px'
+      }),
+      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlaveStatus} isInvalid={false} />, {
+        cell: (info) => info.getValue(),
+        header: 'Rep Syn',
+        id: 'repSyn',
+        maxWidth: '40px',
+        width: '40px'
       })
     ],
     [
@@ -256,6 +272,7 @@ function DBServers({ selectedCluster, user }) {
       user,
       openCompareModal,
       showGridView,
+      clusterServers
     ]
   )
 
