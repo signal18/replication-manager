@@ -101,6 +101,10 @@ func NewList(s string) *List {
 	return gl
 }
 
+// NewMySQLList returns the GTIDs of a MySQL GTID set (the text of gtid_executed or of Retrieved_Gtid_Set). Each UUID of the set gives one
+// Gtid per group of intervals: the untagged group first when there is one, then each tag in the order of the text. ServerID is the CRC-64 of
+// the upper-case UUID, DomainID is 0 for the untagged group and the CRC-64 of the upper-case tag for a tagged one, SeqNo is the upper endpoint
+// of the highest interval of the group. An upper endpoint does not keep the gaps of a group (1-50:60-100 and 1-100 give the same Gtid).
 func NewMySQLList(s string, crcTable *crc64.Table) *List {
 	gl := new(List)
 	if s == "" {
@@ -112,8 +116,7 @@ func NewMySQLList(s string, crcTable *crc64.Table) *List {
 	s = re.ReplaceAllString(s, "")
 	l := strings.Split(strings.ReplaceAll(s, " ", ""), ",")
 	for _, g := range l {
-		gtid := NewMySQLGtid(g, crcTable)
-		*gl = append(*gl, *gtid)
+		*gl = append(*gl, newMySQLGtids(g, crcTable)...)
 	}
 	return gl
 }
@@ -128,9 +131,138 @@ func NewGtid(s string) *Gtid {
 	return g
 }
 
+// NewMySQLGtid returns the Gtid of one element of a MySQL GTID set (a UUID and its intervals, see NewMySQLList). It returns a single
+// Gtid: when the element has several groups (untagged and tagged intervals, or several tags) the first one, the untagged group when
+// there is one. NewMySQLList returns all of them.
 func NewMySQLGtid(s string, crcTable *crc64.Table) *Gtid {
-	g := new(Gtid)
+	g := newMySQLGtids(s, crcTable)[0]
+	return &g
+}
+
+// newMySQLGtids returns the Gtids of one element of a MySQL GTID set, at least one. An element with more than one interval or tag
+// (uuid:1-50:60-100, uuid:1-100:tag:1-50, uuid:tag:1-5:other:1-3) is read by groups when it is made of intervals and tags only, each
+// tag is followed by an interval and each upper endpoint fits in 64 bits. Every other element is read as it always was: uuid,
+// uuid:interval or uuid:tag:interval.
+func newMySQLGtids(s string, crcTable *crc64.Table) []Gtid {
 	f := strings.Split(s, ":")
+	if len(f) > 2 {
+		if gs, ok := newMySQLGtidGroups(f, crcTable); ok {
+			return gs
+		}
+	}
+	return []Gtid{newMySQLGtidOneGroup(f, crcTable)}
+}
+
+// mysqlGtidGroup is the intervals of one UUID under one tag ("" for the untagged group): the upper endpoint of the highest one.
+type mysqlGtidGroup struct {
+	tag string // upper-case
+	seq uint64
+}
+
+// newMySQLGtidGroups reads f (the colon-separated fields of an element: the UUID, then intervals and tags) by groups: the intervals
+// before any tag are the untagged group, the intervals after a tag belong to it. It reports false for an element that is not made of
+// intervals and tags, in which a tag occurrence has no interval, or in which an upper endpoint does not fit in 64 bits, so that such an
+// element keeps its former reading.
+func newMySQLGtidGroups(f []string, crcTable *crc64.Table) ([]Gtid, bool) {
+	groups := make([]mysqlGtidGroup, 0, 2)
+	cur := -1
+	bare := false // the last tag occurrence has no interval yet
+	for _, tok := range f[1:] {
+		switch {
+		case isMySQLGtidInterval(tok):
+			if cur < 0 {
+				groups = append(groups, mysqlGtidGroup{})
+				cur = 0
+			}
+			upper := tok
+			if k := strings.IndexByte(tok, '-'); k >= 0 {
+				upper = tok[k+1:]
+			}
+			seq, err := strconv.ParseUint(upper, 10, 64)
+			if err != nil {
+				return nil, false
+			}
+			if seq > groups[cur].seq {
+				groups[cur].seq = seq
+			}
+			bare = false
+		case isMySQLGtidTag(tok):
+			if bare {
+				return nil, false
+			}
+			bare = true
+			tag := strings.ToUpper(tok)
+			cur = -1
+			for k := range groups {
+				if groups[k].tag == tag {
+					cur = k
+				}
+			}
+			if cur < 0 {
+				groups = append(groups, mysqlGtidGroup{tag: tag})
+				cur = len(groups) - 1
+			}
+		default:
+			return nil, false
+		}
+	}
+	if len(groups) == 0 || bare {
+		return nil, false
+	}
+	serverID := crc64.Checksum([]byte(strings.ToUpper(f[0])), crcTable)
+	gs := make([]Gtid, 0, len(groups))
+	for _, g := range groups {
+		gtid := Gtid{ServerID: serverID, SeqNo: g.seq}
+		if g.tag != "" {
+			gtid.DomainID = crc64.Checksum([]byte(g.tag), crcTable)
+		}
+		gs = append(gs, gtid)
+	}
+	return gs, true
+}
+
+// isMySQLGtidInterval tells whether s is an interval of a GTID set: a number, or two numbers joined by a dash.
+func isMySQLGtidInterval(s string) bool {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	if i == len(s) {
+		return true
+	}
+	if s[i] != '-' {
+		return false
+	}
+	i++
+	j := i
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	return j > i && j == len(s)
+}
+
+// isMySQLGtidTag tells whether s is a GTID tag: a letter or an underscore, then letters, digits and underscores, 32 characters at most.
+func isMySQLGtidTag(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// newMySQLGtidOneGroup is the reading of an element as a UUID with one interval, or one tag and one interval (f its colon-separated
+// fields): the sequence is the upper endpoint of the interval, 1 without one.
+func newMySQLGtidOneGroup(f []string, crcTable *crc64.Table) Gtid {
+	var g Gtid
 	seq := "1"
 	if len(f) == 2 {
 		if strings.Contains(f[1], "-") {
