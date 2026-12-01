@@ -133,6 +133,7 @@ type electionRun struct {
 	step        string // label of the scenario in the check names (F, R, S, E)
 	scenario    func(*electionRun)
 	recovered   bool                     // the scenario recovery ran
+	abandoned   string                   // why the lab is left as it is for an explicit recovery: neither the recovery nor the cleanup touch it
 	stopped     []*cluster.ServerMonitor // servers this test stopped: started again at the end, whatever the verdict
 	schemaOwned bool                     // the schema was created by this run: only then it is dropped
 	cl          *cluster.Cluster
@@ -145,6 +146,7 @@ type electionRun struct {
 	control     []string // scenarios that ran without the defect premise
 	skipped     []string // scenarios that could not run
 	rows        int
+	anyUUID     bool // the scenario does not depend on the primary's server_uuid shape: the decimal-UUID SKIP gate of run() is not applied (named-only pending-catch-up scenario)
 	premiseUsed bool // the test established a defect premise (r.premise)
 }
 
@@ -456,7 +458,7 @@ func (r *electionRun) run() bool {
 		return r.check("setup", false, "the master %s is not MySQL or Percona", master.URL)
 	}
 	// Nothing to exercise without the data premise of the defect: SKIP before any change.
-	if uuid, err := electionQuery(master, "SELECT @@server_uuid"); err != nil || !electionDecimalThirdGroup(uuid) {
+	if uuid, err := electionQuery(master, "SELECT @@server_uuid"); !r.anyUUID && (err != nil || !electionDecimalThirdGroup(uuid)) {
 		r.test.SkipReason = fmt.Sprintf("the primary's server_uuid %q has no decimal-only third group (err=%v): the MariaDB parser derives 0 from it, the defect cannot show", uuid, err)
 		r.skipped = append(r.skipped, r.test.SkipReason)
 		return true
@@ -958,6 +960,15 @@ func (r *electionRun) cleanup() {
 	if len(r.failed) > 0 {
 		r.dump("failure-state-at-cleanup")
 	}
+	if r.abandoned != "" {
+		// the reads above change nothing; nothing below is run
+		var stopped []string
+		for _, s := range r.stopped {
+			stopped = append(stopped, s.URL)
+		}
+		r.errf("cleanup NOT RUN: %s. Nothing is started, repointed, switched back, written or dropped while the failover is active; stopped by this test: %v; schema %s (created by this run: %t) is left in place, the preferred flags as they are. The disposable lab needs an explicit recovery.", r.abandoned, stopped, r.schema, r.schemaOwned)
+		return
+	}
 	r.restoreStopped()
 	primary := r.cl.GetMaster()
 	if primary == nil {
@@ -965,6 +976,20 @@ func (r *electionRun) cleanup() {
 	}
 	r.finalChecks(primary, r.cl.Servers)
 	r.restorePrefered()
+}
+
+// abandon leaves the lab as it is: no recovery, no cleanup action (restart, replication start, write, drop, preferred flags)
+// runs after it. A scenario calls it when it cannot tell that the topology is idle (a failover still active): the run is a
+// FAIL the scenario records itself, and an operator recovers the lab.
+func (r *electionRun) abandon(reason string) {
+	r.abandoned = reason
+	r.recovered = true
+}
+
+// resume ends an abandon: the scenario confirmed that the topology is idle, the recovery and the cleanup run as for any run.
+func (r *electionRun) resume() {
+	r.abandoned = ""
+	r.recovered = false
 }
 
 // restorePrefered puts the preferred flags back as the test found them.

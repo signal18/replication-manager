@@ -279,6 +279,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testElectionGTIDPositionalErrant" {
 			res = regtest.TestElectionGTIDPositionalErrant(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testElectionPendingRelayLogCatchUp" {
+			res = regtest.TestElectionPendingRelayLogCatchUp(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testElectionMMSwitchSingleWriter" {
 			res = regtest.TestElectionMMSwitchSingleWriter(cl, test.ConfigFile, &test)
 		}
