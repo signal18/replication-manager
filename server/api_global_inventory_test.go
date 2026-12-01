@@ -64,7 +64,7 @@ func TestGlobalInventory(t *testing.T) {
 		byKind[it.Kind] = it
 	}
 	db := byKind[cluster.InventoryKindDatabase]
-	if db.Engine != "MariaDB" || db.Version != "11.4.2" || db.State != "Master" || db.Node != "node1" ||
+	if db.Engine != "MariaDB" || db.Version != "11.4.2" || db.State != "Master" || db.Agent != "node1" ||
 		db.CpuCores != 4 || db.MemoryGB != 8 || db.DiskGB != 1024 || db.Orchestrator != "opensvc" ||
 		strings.Join(db.Tags, ",") != "innodb,ssd" {
 		t.Errorf("database row: %+v", db)
@@ -74,7 +74,7 @@ func TestGlobalInventory(t *testing.T) {
 		t.Errorf("proxy row: %+v", px)
 	}
 	app := byKind[cluster.InventoryKindApp]
-	if app.Engine != "php" || app.CpuCores != 2 || app.MemoryGB != 2 || app.DiskGB != 20 || app.Node != "node2" {
+	if app.Engine != "php" || app.CpuCores != 2 || app.MemoryGB != 2 || app.DiskGB != 20 || app.Agent != "node2" {
 		t.Errorf("app row: %+v", app)
 	}
 
@@ -95,53 +95,43 @@ func TestGlobalInventory(t *testing.T) {
 	}
 }
 
-// TestGlobalInventoryAgents: the orchestrator's agents are rows only for a caller holding
-// cluster-show-agents (the Agents page's grant), one row per host with its clusters listed.
-func TestGlobalInventoryAgents(t *testing.T) {
+// TestGlobalInventoryAgent: every row names its agent with the agent's description from the
+// cluster's agent list, and a child cluster's server listed by its parent without an agent
+// takes the one its own cluster reports. No agent row.
+func TestGlobalInventoryAgent(t *testing.T) {
 	repman, cl := newTokenTestManager(t)
-	cl.Conf.ProvOrchestrator = "opensvc"
-	cl.Agents = []cluster.Agent{{Id: "n1", HostName: "node1", CpuCores: 8, MemBytes: 16 << 30, OsName: "Linux", OsKernel: "6.1", Status: "up", Version: "3.0"}}
+	cl.Agents = []cluster.Agent{{Id: "n1", HostName: "node1", CpuCores: 8, MemBytes: 16 << 30, OsName: "Linux", OsKernel: "6.1"}}
+	cl.Servers = append(cl.Servers,
+		&cluster.ServerMonitor{Id: "db1", Name: "db1", Host: "db1", Port: "3306", State: "Master", Agent: "node1"},
+		&cluster.ServerMonitor{Id: "dbc", Name: "dbc", Host: "dbc", Port: "3306", State: "Slave", SourceClusterName: "child"})
+	child := &cluster.Cluster{Name: "child", Conf: &config.Config{}, APIUsers: map[string]cluster.APIUser{}}
+	child.Agents = []cluster.Agent{{HostName: "node9", CpuCores: 4, OsName: "Linux", OsKernel: "5.15"}}
+	child.Servers = append(child.Servers, &cluster.ServerMonitor{Id: "dbc", Name: "dbc", Host: "dbc", Port: "3306", Agent: "node9"})
+	repman.Clusters["child"] = child
 
-	agentRows := func(tok string) []cluster.InventoryItem {
-		rr := httptest.NewRecorder()
-		repman.handlerMuxGlobalInventory(rr, bearerRequest(tok, "/api/global/inventory"))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("inventory: %d %s", rr.Code, rr.Body.String())
-		}
-		var items []cluster.InventoryItem
-		if err := json.Unmarshal(rr.Body.Bytes(), &items); err != nil {
-			t.Fatal(err)
-		}
-		var out []cluster.InventoryItem
-		for _, it := range items {
-			if it.Kind == cluster.InventoryKindAgent {
-				out = append(out, it)
-			}
-		}
-		return out
-	}
-
-	without, err := repman.createAPIToken("alice", APITokenForm{Label: "no-agents"}, "")
+	tok, err := repman.createAPIToken("alice", APITokenForm{Label: "inv"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows := agentRows(without.Token); len(rows) != 0 {
-		t.Errorf("without cluster-show-agents no agent row, got %+v", rows)
+	rr := httptest.NewRecorder()
+	repman.handlerMuxGlobalInventory(rr, bearerRequest(tok.Token, "/api/global/inventory"))
+	var items []cluster.InventoryItem
+	if err := json.Unmarshal(rr.Body.Bytes(), &items); err != nil {
+		t.Fatal(rr.Code, err)
 	}
-
-	alice := cl.APIUsers["alice"]
-	cl.SetUserGrants(&alice, "db-show cluster-switchover grant-show token cluster-show-agents")
-	cl.APIUsers["alice"] = alice
-	with, err := repman.createAPIToken("alice", APITokenForm{Label: "agents"}, "")
-	if err != nil {
-		t.Fatal(err)
+	got := map[string]cluster.InventoryItem{}
+	for _, it := range items {
+		if it.Kind == "agent" {
+			t.Errorf("no agent row expected, got %+v", it)
+		}
+		if it.Cluster == "c1" {
+			got[it.Id] = it
+		}
 	}
-	rows := agentRows(with.Token)
-	if len(rows) != 1 {
-		t.Fatalf("one agent row, got %+v", rows)
+	if a := got["db1"]; a.Agent != "node1" || a.AgentOs != "Linux 6.1" || a.AgentCpuCores != 8 || a.AgentMemoryGB != 16 {
+		t.Errorf("db1 agent: %+v", a)
 	}
-	a := rows[0]
-	if a.Name != "node1" || a.Cluster != "c1" || a.Engine != "Linux 6.1" || a.CpuCores != 8 || a.MemoryGB != 16 || a.State != "up" || a.Version != "3.0" || a.Orchestrator != "opensvc" {
-		t.Errorf("agent row: %+v", a)
+	if c := got["dbc"]; c.Agent != "node9" || c.SourceCluster != "child" || c.AgentOs != "Linux 5.15" {
+		t.Errorf("the child's server under its parent: %+v", c)
 	}
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useNavigate } from 'react-router-dom'
-import { Checkbox, CheckboxGroup, Flex, Text, Tooltip } from '@chakra-ui/react'
+import { Checkbox, CheckboxGroup, Flex, Select, Text, Tooltip } from '@chakra-ui/react'
 import { createColumnHelper } from '@tanstack/react-table'
 import { globalClustersService } from '../../services/globalClustersService'
 import ServerStatus from '../../components/ServerStatus'
@@ -27,7 +27,6 @@ const KINDS = {
   proxy: { label: 'proxy', colorScheme: 'green' },
   app: { label: 'app', colorScheme: 'gray' },
   cdc: { label: 'CDC link', colorScheme: 'orange' },
-  agent: { label: 'agent', colorScheme: 'teal' },
   peer: { label: 'cluster (peer)', colorScheme: 'gray' },
   forSale: { label: 'cluster (for sale)', colorScheme: 'gray' }
 }
@@ -100,7 +99,7 @@ const clusterRow = (c, source) => {
     memoryGb: Math.round((num(c['prov-db-memory']) / 1024) * 100) / 100,
     diskGb: num(c['prov-db-disk-size']),
     orchestrator: c['prov-orchestrator'] || '',
-    node: '',
+    agent: '',
     partner: partnerOf(c),
     zone: c['cloud18-infra-geo-localizations'] || '',
     tags: []
@@ -163,6 +162,10 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
     }
   }, [refreshInterval, showPeers, showForSale])
 
+  // the agent filter: one agent picked in the list of the agents present ('' = all), exact match
+  const [agentFilter, setAgentFilter] = useState('')
+  const agentOptions = useMemo(() => [...new Set(items.map((it) => it.agent).filter(Boolean))].sort(), [items])
+
   // local objects, then the peer and for-sale clusters, as the source filter selects
   const rows = useMemo(() => {
     const out = []
@@ -176,20 +179,12 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
     if (showForSale && sources.includes('forSale')) {
       ;(clusterForSale || []).forEach((c) => c?.['cluster-name'] && out.push(clusterRow(c, 'forSale')))
     }
-    return out
-  }, [items, clusterPeers, clusterForSale, sources, showPeers, showForSale, ownUri])
+    return agentFilter ? out.filter((r) => r.agent === agentFilter) : out
+  }, [items, clusterPeers, clusterForSale, sources, showPeers, showForSale, ownUri, agentFilter])
 
   const columns = useMemo(
     () => [
-      // an agent serves several clusters: their list, cut on one line, whole in the tooltip
-      columnHelper.accessor('cluster', {
-        header: 'Cluster',
-        cell: (info) => (
-          <Text className={styles.ellipsis} title={info.getValue()}>
-            {info.getValue()}
-          </Text>
-        )
-      }),
+      columnHelper.accessor('cluster', { header: 'Cluster' }),
       columnHelper.accessor((row) => KINDS[row.kind]?.label || row.kind, {
         id: 'kind',
         header: 'Kind',
@@ -200,8 +195,7 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       columnHelper.accessor('name', { header: 'Name' }),
       columnHelper.accessor('host', { header: 'Host' }),
       columnHelper.accessor('port', { header: 'Port', sortingFn: numericSort }),
-      // a database's flavor, a proxy's or an app's type, a CDC plugin, an agent's OS and kernel
-      columnHelper.accessor('engine', { header: 'Engine / OS' }),
+      columnHelper.accessor('engine', { header: 'Engine' }),
       columnHelper.accessor('version', { header: 'Version', sortingFn: 'alphanumeric' }),
       columnHelper.accessor('state', {
         header: 'State',
@@ -222,7 +216,23 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       columnHelper.accessor('memoryGb', { header: 'Memory (GB)', sortingFn: numericSort, cell: sizeCell }),
       columnHelper.accessor('diskGb', { header: 'Disk (GB)', sortingFn: numericSort, cell: sizeCell }),
       columnHelper.accessor('orchestrator', { header: 'Orchestrator' }),
-      columnHelper.accessor('node', { header: 'Node' }),
+      // the orchestrator agent the object runs on; its OS, cores and memory in the tooltip
+      columnHelper.accessor('agent', {
+        header: 'Agent',
+        cell: (info) => {
+          const r = info.row.original
+          const details = [r.agentOs, r.agentCpuCores ? `${r.agentCpuCores} cores` : '', r.agentMemoryGb ? `${r.agentMemoryGb} GB` : '']
+            .filter(Boolean)
+            .join(' · ')
+          return details ? (
+            <Tooltip label={details} openDelay={300}>
+              <Text as='span'>{info.getValue()}</Text>
+            </Tooltip>
+          ) : (
+            info.getValue() || ''
+          )
+        }
+      }),
       columnHelper.accessor((row) => row.partner || '', { id: 'partner', header: 'Partner' }),
       columnHelper.accessor((row) => row.zone || '', { id: 'zone', header: 'Zone' }),
       // one line, cut with an ellipsis, the whole list in the tooltip; the filter reads the full text
@@ -248,10 +258,7 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
   // a row opens its object's page: a database server's or an app's own page; a proxy or a CDC
   // link has none, so its cluster's dashboard, where it is listed
   const openRow = (row) => {
-    if (row.kind === 'agent') {
-      // an agent has no page of its own (its clusters list it under Monitoring > Nodes)
-      return
-    } else if (row.source === 'peer' || row.source === 'forSale') {
+    if (row.source === 'peer' || row.source === 'forSale') {
       // a peer's cluster is entered from its own tab (login to the peer, subscription)
       if (onOpenTab) onOpenTab(row.source === 'peer' ? 'Clusters Peer' : 'Clusters For Sale')
     } else if (row.kind === 'database') {
@@ -277,29 +284,41 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       singleLineRows
       onRowClick={openRow}
       rowTitle={(row) =>
-        row.kind === 'agent'
-          ? undefined
-          : row.source !== 'local'
-            ? 'Open its tab'
-            : row.kind === 'database' || row.kind === 'app'
-              ? 'Open its page'
-              : 'Open its cluster'
+        row.source !== 'local' ? 'Open its tab' : row.kind === 'database' || row.kind === 'app' ? 'Open its page' : 'Open its cluster'
       }
       countLabel='objects'
       emptyText={loaded ? 'No object found' : 'Loading…'}
       error={error}
       toolbar={
-        sourceOptions.length > 1 && (
-          <CheckboxGroup value={sources} onChange={setSources}>
-            <Flex gap={3} className={styles.sources}>
-              {sourceOptions.map((o) => (
-                <Checkbox key={o.value} value={o.value} size='sm'>
-                  {o.label}
-                </Checkbox>
+        <>
+          {agentOptions.length > 0 && (
+            <Select
+              size='sm'
+              borderRadius='full'
+              width='auto'
+              aria-label='Agent'
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}>
+              <option value=''>All agents</option>
+              {agentOptions.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
               ))}
-            </Flex>
-          </CheckboxGroup>
-        )
+            </Select>
+          )}
+          {sourceOptions.length > 1 && (
+            <CheckboxGroup value={sources} onChange={setSources}>
+              <Flex gap={3} className={styles.sources}>
+                {sourceOptions.map((o) => (
+                  <Checkbox key={o.value} value={o.value} size='sm'>
+                    {o.label}
+                  </Checkbox>
+                ))}
+              </Flex>
+            </CheckboxGroup>
+          )}
+        </>
       }
     />
   )

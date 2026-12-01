@@ -15,11 +15,6 @@ One row per monitored object:
 - **proxy** servers (ProxySQL, MaxScale, HAProxy, ...),
 - **apps**,
 - **CDC links** (the change-data-capture links of a cluster's master),
-- **agents**: the orchestrator's nodes the clusters run on (the Monitoring > Nodes list), one row
-  per host, its Cluster column listing the clusters it serves, with its OS and kernel (in Engine /
-  OS), cores, memory, version and status; an agent reports no disk. Shown for the clusters where
-  you hold `cluster-show-agents`, under the Local filter. A click on an agent opens nothing (it has
-  no page of its own),
 - on a Cloud18 instance, one row per cluster of the **Clusters Peer** list (kind
   `cluster (peer)`) and of the **Clusters For Sale** list (kind `cluster (for sale)`): a peer
   gives no detail of its servers, so these rows carry the cluster-level data those tabs show.
@@ -33,7 +28,10 @@ Columns:
   setting is written in, sorted as numbers. It comes from the cluster configuration
   (`prov-db-cpu-cores`, `prov-db-memory`, `prov-db-disk-size`, the `prov-proxy-*` equivalents)
   or of the app's own configuration (`prov-app-*`); empty for a CDC link
-- Orchestrator (`prov-orchestrator`) and Node (the agent the object runs on)
+- Orchestrator (`prov-orchestrator`) and Agent: the orchestrator agent (node) the object runs on,
+  its OS, cores and memory in a tooltip when the cluster knows them. A child cluster's server
+  listed under its parent shows the agent its own cluster reports. The **All agents** list above
+  the table picks one agent to see everything on it
 - Partner and Zone: for a peer or for-sale cluster, as the For Sale tab shows them
 - Tags (`prov-db-tags`, `prov-proxy-tags`), on one line; hover to read the whole list
 - URI: the replication-manager instance the object belongs to (this instance for a local

@@ -6,7 +6,6 @@ package cluster
 
 import (
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -19,7 +18,6 @@ const (
 	InventoryKindProxy    = "proxy"
 	InventoryKindApp      = "app"
 	InventoryKindCDC      = "cdc"
-	InventoryKindAgent    = "agent"
 )
 
 // InventoryItem is one monitored object of a cluster, flattened for the instance-wide
@@ -30,24 +28,31 @@ const (
 // configuration's unit parser (a bare memory is MB, a bare disk GB, "4G" or "1T" converted) and
 // given as numbers in GB; 0 when unset or unreadable. A CDC link is not provisioned here: 0.
 type InventoryItem struct {
-	Cluster       string   `json:"cluster"`
-	Topology      string   `json:"topology"` // the cluster's topology (master-slave, galera, ...)
-	Uri           string   `json:"uri"`      // the replication-manager instance the object belongs to (api-public-url)
-	Kind          string   `json:"kind"`     // database | proxy | app | cdc | agent
-	Id            string   `json:"id"`
-	Name          string   `json:"name"`
-	Host          string   `json:"host"`
-	Port          string   `json:"port"`
-	Engine        string   `json:"engine"` // database flavor, proxy type, app type, CDC plugin
-	Version       string   `json:"version"`
-	State         string   `json:"state"`
-	PrevState     string   `json:"prevState"`
-	IsMaintenance bool     `json:"isMaintenance"`
-	CpuCores      float64  `json:"cpuCores"`
-	MemoryGB      float64  `json:"memoryGb"`
-	DiskGB        float64  `json:"diskGb"`
-	Orchestrator  string   `json:"orchestrator"`
-	Node          string   `json:"node"` // the agent it runs on, else the one it is placed on
+	Cluster       string  `json:"cluster"`
+	Topology      string  `json:"topology"` // the cluster's topology (master-slave, galera, ...)
+	Uri           string  `json:"uri"`      // the replication-manager instance the object belongs to (api-public-url)
+	Kind          string  `json:"kind"`     // database | proxy | app | cdc
+	Id            string  `json:"id"`
+	Name          string  `json:"name"`
+	Host          string  `json:"host"`
+	Port          string  `json:"port"`
+	Engine        string  `json:"engine"` // database flavor, proxy type, app type, CDC plugin
+	Version       string  `json:"version"`
+	State         string  `json:"state"`
+	PrevState     string  `json:"prevState"`
+	IsMaintenance bool    `json:"isMaintenance"`
+	CpuCores      float64 `json:"cpuCores"`
+	MemoryGB      float64 `json:"memoryGb"`
+	DiskGB        float64 `json:"diskGb"`
+	Orchestrator  string  `json:"orchestrator"`
+	Agent         string  `json:"agent"` // the orchestrator agent it runs on, else the one it is placed on
+	// SourceCluster: the cluster that owns the object when another cluster lists it (a child
+	// cluster's server seen under its parent); its agent is read there (ResolveAgents)
+	SourceCluster string `json:"sourceCluster,omitempty"`
+	// the agent's own description, when the cluster's agent list has it (the Agents page's data)
+	AgentOs       string   `json:"agentOs,omitempty"`
+	AgentCpuCores int64    `json:"agentCpuCores,omitempty"`
+	AgentMemoryGB float64  `json:"agentMemoryGb,omitempty"`
 	ServiceName   string   `json:"serviceName"`
 	Tags          []string `json:"tags"`
 }
@@ -83,8 +88,8 @@ func inventorySizing(cores, mem, disk string) (float64, float64, float64) {
 	return c, memGB, diskGB
 }
 
-// inventoryNode: the agent the object runs on, else the one it is placed on.
-func inventoryNode(working, placed string) string {
+// inventoryAgent: the agent the object runs on, else the one it is placed on.
+func inventoryAgent(working, placed string) string {
 	if working != "" {
 		return working
 	}
@@ -117,7 +122,7 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 		it := InventoryItem{
 			Cluster: cluster.Name, Id: m.GetId(), Name: m.GetName(), Host: m.GetHost(), Port: m.GetPort(),
 			State: m.GetState(), PrevState: m.GetPrevState(), ServiceName: m.GetServiceName(),
-			Node: m.GetAgent(), Tags: []string{},
+			Agent: m.GetAgent(), Tags: []string{},
 		}
 		if v := m.GetVersion(); v != nil {
 			it.Engine = v.Flavor
@@ -127,7 +132,10 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 		case *ServerMonitor:
 			it.Kind = InventoryKindDatabase
 			it.IsMaintenance = o.IsMaintenance
-			it.Node = inventoryNode(o.GetWorkingAgent(), o.Agent)
+			it.Agent = inventoryAgent(o.GetWorkingAgent(), o.Agent)
+			if o.SourceClusterName != "" && o.SourceClusterName != cluster.Name {
+				it.SourceCluster = o.SourceClusterName
+			}
 			it.Orchestrator = orchestrator
 			if conf != nil {
 				it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(conf.ProvCores, conf.ProvMem, conf.ProvDisk)
@@ -155,7 +163,7 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			Cluster: cluster.Name, Kind: InventoryKindProxy, Id: p.GetId(), Name: p.GetName(),
 			Host: p.GetHost(), Port: p.GetPort(), Engine: p.GetType(), Version: p.GetVersion(),
 			State: p.GetState(), ServiceName: p.GetServiceName(), Orchestrator: orchestrator,
-			Node: inventoryNode(p.GetWorkingAgent(), p.GetAgent()), Tags: []string{},
+			Agent: inventoryAgent(p.GetWorkingAgent(), p.GetAgent()), Tags: []string{},
 		}
 		if conf != nil {
 			it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(conf.ProvProxCores, conf.ProvProxMem, conf.ProvProxDisk)
@@ -176,8 +184,50 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 	}
 	for i := range items {
 		items[i].Topology, items[i].Uri = topology, uri
+		cluster.describeInventoryAgent(&items[i])
 	}
 	return items
+}
+
+// describeInventoryAgent fills the row's agent description from the cluster's agent list
+// (cluster.Agents, the Agents page's data), matched on the host name.
+func (cluster *Cluster) describeInventoryAgent(it *InventoryItem) {
+	if it.Agent == "" {
+		return
+	}
+	for _, a := range cluster.Agents {
+		if a.HostName == it.Agent || a.Id == it.Agent {
+			it.AgentOs = strings.TrimSpace(a.OsName + " " + a.OsKernel)
+			it.AgentCpuCores = a.CpuCores
+			it.AgentMemoryGB = math.Round(float64(a.MemBytes)/(1<<30)*100) / 100
+			return
+		}
+	}
+}
+
+// ResolveInventoryAgents reads, for a row of an object another cluster owns (SourceCluster),
+// its agent in its owner cluster, where it is placed and runs: the copy a parent cluster keeps
+// of its child's server may not carry it. owner returns that cluster, nil when unknown.
+func ResolveInventoryAgents(items []InventoryItem, owner func(name string) *Cluster) {
+	for i := range items {
+		it := &items[i]
+		if it.SourceCluster == "" || it.Kind != InventoryKindDatabase {
+			continue
+		}
+		oc := owner(it.SourceCluster)
+		if oc == nil {
+			continue
+		}
+		for _, s := range oc.GetServers() {
+			if s != nil && (s.Id == it.Id || (s.Host == it.Host && s.Port == it.Port)) {
+				if a := inventoryAgent(s.GetWorkingAgent(), s.Agent); a != "" {
+					it.Agent = a
+				}
+				oc.describeInventoryAgent(it)
+				break
+			}
+		}
+	}
 }
 
 // inventoryItem reads the app under its lock (its refresh workers write it).
@@ -187,64 +237,10 @@ func (app *App) inventoryItem(clusterName, orchestrator string) InventoryItem {
 	it := InventoryItem{
 		Cluster: clusterName, Kind: InventoryKindApp, Id: app.Id, Name: app.Name, Host: app.Host,
 		Port: app.Port, Engine: app.Type, Version: app.Version, State: app.State, PrevState: app.PrevState,
-		ServiceName: app.ServiceName, Orchestrator: orchestrator, Node: app.Agent, Tags: []string{},
+		ServiceName: app.ServiceName, Orchestrator: orchestrator, Agent: app.Agent, Tags: []string{},
 	}
 	if c := app.AppConfig; c != nil {
 		it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(c.ProvAppCpuCores, c.ProvAppMem, c.ProvAppDisk)
 	}
 	return it
-}
-
-// InventoryAgents returns the orchestrator's agents (nodes) the cluster runs on, one row each, as
-// the cluster's Agents page lists them (cluster.Agents): host, OS and kernel (Engine), cores,
-// memory, version and status. An agent reports no disk. Cluster is this cluster; the instance
-// view merges the rows of an agent serving several clusters (MergeInventoryAgents).
-func (cluster *Cluster) InventoryAgents() []InventoryItem {
-	items := []InventoryItem{}
-	orchestrator, uri := "", ""
-	if cluster.Conf != nil {
-		orchestrator, uri = cluster.Conf.ProvOrchestrator, cluster.Conf.APIPublicURL
-	}
-	for _, a := range cluster.Agents {
-		name := a.HostName
-		if name == "" {
-			name = a.Id
-		}
-		if name == "" {
-			continue
-		}
-		items = append(items, InventoryItem{
-			Cluster: cluster.Name, Kind: InventoryKindAgent, Id: name, Name: name, Host: name,
-			Engine: strings.TrimSpace(a.OsName + " " + a.OsKernel), Version: a.Version, State: a.Status,
-			CpuCores: float64(a.CpuCores), MemoryGB: math.Round(float64(a.MemBytes)/(1<<30)*100) / 100,
-			Orchestrator: orchestrator, Node: name, Uri: uri, Tags: []string{},
-		})
-	}
-	return items
-}
-
-// MergeInventoryAgents folds the agent rows of several clusters into one row per agent (by
-// host), its Cluster the comma-separated, sorted list of the clusters it serves.
-func MergeInventoryAgents(rows []InventoryItem) []InventoryItem {
-	byHost := map[string]*InventoryItem{}
-	clusters := map[string][]string{}
-	order := []string{}
-	for _, r := range rows {
-		if _, ok := byHost[r.Host]; !ok {
-			row := r
-			byHost[r.Host] = &row
-			order = append(order, r.Host)
-		}
-		clusters[r.Host] = append(clusters[r.Host], r.Cluster)
-	}
-	out := make([]InventoryItem, 0, len(order))
-	sort.Strings(order)
-	for _, h := range order {
-		row := *byHost[h]
-		names := clusters[h]
-		sort.Strings(names)
-		row.Cluster = strings.Join(names, ", ")
-		out = append(out, row)
-	}
-	return out
 }

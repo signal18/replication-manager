@@ -31,18 +31,16 @@ endpoint returns the flat list instead.
   converted) and sent as numbers, `cpuCores`, `memoryGb` and `diskGb` (GB, two decimals), so one
   unit per column and a numeric sort. 0 when unset or unreadable (shown empty). A CDC link is not
   provisioned here: 0.
-- **Node**: the working agent when the object reports one, else its placement agent.
+- **Agent**: the working agent when the object reports one, else its placement agent. A
+  server another cluster owns (a child cluster's server listed by its parent, its
+  `SourceClusterName` set) takes it from its owner cluster (`ResolveInventoryAgents`), whose copy
+  carries it. `agentOs`, `agentCpuCores`, `agentMemoryGb` describe that agent from the cluster's
+  `Agents` list (the Agents page's data, already in every cluster's JSON), for the cell's
+  tooltip. No row per agent. The page's agent dropdown (the agents present) filters on an exact
+  match, the column's text filter still works. Test `TestGlobalInventoryAgent`.
 
 - **Topology and URI**: every local row carries its cluster's `GetTopology()` and the
   instance's `api-public-url` (the GUI falls back to the monitor's `apiPublicUrl`).
-
-- **Agents**: `Cluster.InventoryAgents()` turns the cluster's `Agents` (the orchestrator's
-  nodes, the data of the Agents page) into kind `agent` rows: host, `osName osKernel` as Engine,
-  cores, `memBytes` in GB, version, status; no disk (an agent reports none). They are added only
-  for a cluster where the caller holds `cluster-show-agents`, checked quietly through the ACL
-  rule `/api/global/inventory/agents` (`clusterACLRules`); `MergeInventoryAgents` makes one row
-  per host with its clusters comma-separated. Tests `TestGlobalInventoryAgents`,
-  `TestMergeInventoryAgents`.
 
 ### Peer and for-sale rows
 

@@ -30645,6 +30645,20 @@ const docTemplate = `{
         "cluster.InventoryItem": {
             "type": "object",
             "properties": {
+                "agent": {
+                    "description": "the orchestrator agent it runs on, else the one it is placed on",
+                    "type": "string"
+                },
+                "agentCpuCores": {
+                    "type": "integer"
+                },
+                "agentMemoryGb": {
+                    "type": "number"
+                },
+                "agentOs": {
+                    "description": "the agent's own description, when the cluster's agent list has it (the Agents page's data)",
+                    "type": "string"
+                },
                 "cluster": {
                     "type": "string"
                 },
@@ -30668,17 +30682,13 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "kind": {
-                    "description": "database | proxy | app | cdc | agent",
+                    "description": "database | proxy | app | cdc",
                     "type": "string"
                 },
                 "memoryGb": {
                     "type": "number"
                 },
                 "name": {
-                    "type": "string"
-                },
-                "node": {
-                    "description": "the agent it runs on, else the one it is placed on",
                     "type": "string"
                 },
                 "orchestrator": {
@@ -30691,6 +30701,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "serviceName": {
+                    "type": "string"
+                },
+                "sourceCluster": {
+                    "description": "SourceCluster: the cluster that owns the object when another cluster lists it (a child\ncluster's server seen under its parent); its agent is read there (ResolveAgents)",
                     "type": "string"
                 },
                 "state": {

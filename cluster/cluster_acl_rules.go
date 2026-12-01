@@ -203,8 +203,6 @@ var clusterACLRules = []ACLRule{
 	// the snapshot plugins of the cluster and their settings, never a secret (#2456): read
 	// as the volume snapshots are
 	{"/volume-snapshot-plugins", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup, config.GrantGlobalSettings}},
-	// the agent rows of the instance inventory (#1843): the grant of the Agents page
-	{"/api/global/inventory/agents", nil, []string{config.GrantClusterShowAgents}},
 	// Sharding
 	{"/actions/monitor-schemas", nil, []string{config.GrantClusterSharding}},
 	{"/schema", nil, []string{config.GrantClusterSharding}},
