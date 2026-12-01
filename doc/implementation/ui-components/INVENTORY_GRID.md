@@ -78,9 +78,11 @@ tab `Inventory` (between Dashboard and Resources).
 
 ## Tabs while the monitor loads
 
-`Pages/Home` lists only Clusters Local until `monitor.config` is in, then every instance tab at
-once. Before, Dashboard, Inventory and Resources showed first and moved right when Clusters Peer
-and For Sale arrived, so a click aimed at Inventory could land on For Sale.
+`Pages/Home` computes the instance tabs in the render (`useMemo`, mirrored into
+`globalTabsRef` for the refresh ticker): only Clusters Local until `monitor.config` is in, then
+every tab at once, so the tabs never shift right under a click when Clusters Peer and For Sale
+arrive. If the config is still missing after 3 s, every tab but Peer and For Sale shows. (A first
+version set the ref in an effect: nothing re-rendered after it, so the tabs stayed hidden.)
 
 ## Adding a column
 
