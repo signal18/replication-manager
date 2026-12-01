@@ -15,6 +15,11 @@ One row per monitored object:
 - **proxy** servers (ProxySQL, MaxScale, HAProxy, ...),
 - **apps**,
 - **CDC links** (the change-data-capture links of a cluster's master),
+- **agents**: the orchestrator's nodes the clusters run on (the Monitoring > Nodes list), one row
+  per host, its Cluster column listing the clusters it serves, with its OS and kernel (in Engine /
+  OS), cores, memory, version and status; an agent reports no disk. Shown for the clusters where
+  you hold `cluster-show-agents`, under the Local filter. A click on an agent opens nothing (it has
+  no page of its own),
 - on a Cloud18 instance, one row per cluster of the **Clusters Peer** list (kind
   `cluster (peer)`) and of the **Clusters For Sale** list (kind `cluster (for sale)`): a peer
   gives no detail of its servers, so these rows carry the cluster-level data those tabs show.

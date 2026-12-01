@@ -30668,7 +30668,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "kind": {
-                    "description": "database | proxy | app | cdc",
+                    "description": "database | proxy | app | cdc | agent",
                     "type": "string"
                 },
                 "memoryGb": {

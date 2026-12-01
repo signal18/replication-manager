@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ const (
 	InventoryKindProxy    = "proxy"
 	InventoryKindApp      = "app"
 	InventoryKindCDC      = "cdc"
+	InventoryKindAgent    = "agent"
 )
 
 // InventoryItem is one monitored object of a cluster, flattened for the instance-wide
@@ -31,7 +33,7 @@ type InventoryItem struct {
 	Cluster       string   `json:"cluster"`
 	Topology      string   `json:"topology"` // the cluster's topology (master-slave, galera, ...)
 	Uri           string   `json:"uri"`      // the replication-manager instance the object belongs to (api-public-url)
-	Kind          string   `json:"kind"`     // database | proxy | app | cdc
+	Kind          string   `json:"kind"`     // database | proxy | app | cdc | agent
 	Id            string   `json:"id"`
 	Name          string   `json:"name"`
 	Host          string   `json:"host"`
@@ -191,4 +193,58 @@ func (app *App) inventoryItem(clusterName, orchestrator string) InventoryItem {
 		it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(c.ProvAppCpuCores, c.ProvAppMem, c.ProvAppDisk)
 	}
 	return it
+}
+
+// InventoryAgents returns the orchestrator's agents (nodes) the cluster runs on, one row each, as
+// the cluster's Agents page lists them (cluster.Agents): host, OS and kernel (Engine), cores,
+// memory, version and status. An agent reports no disk. Cluster is this cluster; the instance
+// view merges the rows of an agent serving several clusters (MergeInventoryAgents).
+func (cluster *Cluster) InventoryAgents() []InventoryItem {
+	items := []InventoryItem{}
+	orchestrator, uri := "", ""
+	if cluster.Conf != nil {
+		orchestrator, uri = cluster.Conf.ProvOrchestrator, cluster.Conf.APIPublicURL
+	}
+	for _, a := range cluster.Agents {
+		name := a.HostName
+		if name == "" {
+			name = a.Id
+		}
+		if name == "" {
+			continue
+		}
+		items = append(items, InventoryItem{
+			Cluster: cluster.Name, Kind: InventoryKindAgent, Id: name, Name: name, Host: name,
+			Engine: strings.TrimSpace(a.OsName + " " + a.OsKernel), Version: a.Version, State: a.Status,
+			CpuCores: float64(a.CpuCores), MemoryGB: math.Round(float64(a.MemBytes)/(1<<30)*100) / 100,
+			Orchestrator: orchestrator, Node: name, Uri: uri, Tags: []string{},
+		})
+	}
+	return items
+}
+
+// MergeInventoryAgents folds the agent rows of several clusters into one row per agent (by
+// host), its Cluster the comma-separated, sorted list of the clusters it serves.
+func MergeInventoryAgents(rows []InventoryItem) []InventoryItem {
+	byHost := map[string]*InventoryItem{}
+	clusters := map[string][]string{}
+	order := []string{}
+	for _, r := range rows {
+		if _, ok := byHost[r.Host]; !ok {
+			row := r
+			byHost[r.Host] = &row
+			order = append(order, r.Host)
+		}
+		clusters[r.Host] = append(clusters[r.Host], r.Cluster)
+	}
+	out := make([]InventoryItem, 0, len(order))
+	sort.Strings(order)
+	for _, h := range order {
+		row := *byHost[h]
+		names := clusters[h]
+		sort.Strings(names)
+		row.Cluster = strings.Join(names, ", ")
+		out = append(out, row)
+	}
+	return out
 }

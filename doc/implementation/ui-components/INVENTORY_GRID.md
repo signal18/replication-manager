@@ -36,6 +36,14 @@ endpoint returns the flat list instead.
 - **Topology and URI**: every local row carries its cluster's `GetTopology()` and the
   instance's `api-public-url` (the GUI falls back to the monitor's `apiPublicUrl`).
 
+- **Agents**: `Cluster.InventoryAgents()` turns the cluster's `Agents` (the orchestrator's
+  nodes, the data of the Agents page) into kind `agent` rows: host, `osName osKernel` as Engine,
+  cores, `memBytes` in GB, version, status; no disk (an agent reports none). They are added only
+  for a cluster where the caller holds `cluster-show-agents`, checked quietly through the ACL
+  rule `/api/global/inventory/agents` (`clusterACLRules`); `MergeInventoryAgents` makes one row
+  per host with its clusters comma-separated. Tests `TestGlobalInventoryAgents`,
+  `TestMergeInventoryAgents`.
+
 ### Peer and for-sale rows
 
 Not from the endpoint: the page reuses the redux lists of the Clusters Peer and Clusters For Sale

@@ -94,3 +94,54 @@ func TestGlobalInventory(t *testing.T) {
 		t.Errorf("an anonymous call must be refused, got %d", rr.Code)
 	}
 }
+
+// TestGlobalInventoryAgents: the orchestrator's agents are rows only for a caller holding
+// cluster-show-agents (the Agents page's grant), one row per host with its clusters listed.
+func TestGlobalInventoryAgents(t *testing.T) {
+	repman, cl := newTokenTestManager(t)
+	cl.Conf.ProvOrchestrator = "opensvc"
+	cl.Agents = []cluster.Agent{{Id: "n1", HostName: "node1", CpuCores: 8, MemBytes: 16 << 30, OsName: "Linux", OsKernel: "6.1", Status: "up", Version: "3.0"}}
+
+	agentRows := func(tok string) []cluster.InventoryItem {
+		rr := httptest.NewRecorder()
+		repman.handlerMuxGlobalInventory(rr, bearerRequest(tok, "/api/global/inventory"))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("inventory: %d %s", rr.Code, rr.Body.String())
+		}
+		var items []cluster.InventoryItem
+		if err := json.Unmarshal(rr.Body.Bytes(), &items); err != nil {
+			t.Fatal(err)
+		}
+		var out []cluster.InventoryItem
+		for _, it := range items {
+			if it.Kind == cluster.InventoryKindAgent {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+
+	without, err := repman.createAPIToken("alice", APITokenForm{Label: "no-agents"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := agentRows(without.Token); len(rows) != 0 {
+		t.Errorf("without cluster-show-agents no agent row, got %+v", rows)
+	}
+
+	alice := cl.APIUsers["alice"]
+	cl.SetUserGrants(&alice, "db-show cluster-switchover grant-show token cluster-show-agents")
+	cl.APIUsers["alice"] = alice
+	with, err := repman.createAPIToken("alice", APITokenForm{Label: "agents"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := agentRows(with.Token)
+	if len(rows) != 1 {
+		t.Fatalf("one agent row, got %+v", rows)
+	}
+	a := rows[0]
+	if a.Name != "node1" || a.Cluster != "c1" || a.Engine != "Linux 6.1" || a.CpuCores != 8 || a.MemoryGB != 16 || a.State != "up" || a.Version != "3.0" || a.Orchestrator != "opensvc" {
+		t.Errorf("agent row: %+v", a)
+	}
+}

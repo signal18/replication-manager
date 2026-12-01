@@ -27,6 +27,7 @@ const KINDS = {
   proxy: { label: 'proxy', colorScheme: 'green' },
   app: { label: 'app', colorScheme: 'gray' },
   cdc: { label: 'CDC link', colorScheme: 'orange' },
+  agent: { label: 'agent', colorScheme: 'teal' },
   peer: { label: 'cluster (peer)', colorScheme: 'gray' },
   forSale: { label: 'cluster (for sale)', colorScheme: 'gray' }
 }
@@ -180,7 +181,15 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
 
   const columns = useMemo(
     () => [
-      columnHelper.accessor('cluster', { header: 'Cluster' }),
+      // an agent serves several clusters: their list, cut on one line, whole in the tooltip
+      columnHelper.accessor('cluster', {
+        header: 'Cluster',
+        cell: (info) => (
+          <Text className={styles.ellipsis} title={info.getValue()}>
+            {info.getValue()}
+          </Text>
+        )
+      }),
       columnHelper.accessor((row) => KINDS[row.kind]?.label || row.kind, {
         id: 'kind',
         header: 'Kind',
@@ -191,7 +200,8 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       columnHelper.accessor('name', { header: 'Name' }),
       columnHelper.accessor('host', { header: 'Host' }),
       columnHelper.accessor('port', { header: 'Port', sortingFn: numericSort }),
-      columnHelper.accessor('engine', { header: 'Engine' }),
+      // a database's flavor, a proxy's or an app's type, a CDC plugin, an agent's OS and kernel
+      columnHelper.accessor('engine', { header: 'Engine / OS' }),
       columnHelper.accessor('version', { header: 'Version', sortingFn: 'alphanumeric' }),
       columnHelper.accessor('state', {
         header: 'State',
@@ -238,7 +248,10 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
   // a row opens its object's page: a database server's or an app's own page; a proxy or a CDC
   // link has none, so its cluster's dashboard, where it is listed
   const openRow = (row) => {
-    if (row.source === 'peer' || row.source === 'forSale') {
+    if (row.kind === 'agent') {
+      // an agent has no page of its own (its clusters list it under Monitoring > Nodes)
+      return
+    } else if (row.source === 'peer' || row.source === 'forSale') {
       // a peer's cluster is entered from its own tab (login to the peer, subscription)
       if (onOpenTab) onOpenTab(row.source === 'peer' ? 'Clusters Peer' : 'Clusters For Sale')
     } else if (row.kind === 'database') {
@@ -264,7 +277,13 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       singleLineRows
       onRowClick={openRow}
       rowTitle={(row) =>
-        row.source !== 'local' ? 'Open its tab' : row.kind === 'database' || row.kind === 'app' ? 'Open its page' : 'Open its cluster'
+        row.kind === 'agent'
+          ? undefined
+          : row.source !== 'local'
+            ? 'Open its tab'
+            : row.kind === 'database' || row.kind === 'app'
+              ? 'Open its page'
+              : 'Open its cluster'
       }
       countLabel='objects'
       emptyText={loaded ? 'No object found' : 'Loading…'}
