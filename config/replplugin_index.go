@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ReplicationPluginIndex is one index of an analytic child's denormalize mode (the CDC core,
@@ -46,6 +47,11 @@ type ReplicationPluginIndex struct {
 	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
 	// indexes side by side (CDC_S3_STREAM.md)
 	Destination string `mapstructure:"destination" toml:"destination" json:"destination,omitempty"`
+	// Generation: when the index was added (Unix nanoseconds), part of its id in the plugin: an
+	// index removed and added again with the same definition is a new index, filled again by its
+	// init; replacing an index keeps it (a changed definition has a new id anyway). Set by
+	// PutReplicationPluginIndex, never by the caller.
+	Generation int64 `mapstructure:"generation" toml:"generation" json:"generation,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -168,8 +174,10 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 	defer replPluginIndexMu.Unlock()
 	next := make([]ReplicationPluginIndex, 0, len(conf.ReplicationPluginIndexes)+1)
 	found := false
+	idx.Generation = time.Now().UnixNano() // added: a new index
 	for _, e := range conf.ReplicationPluginIndexes {
 		if e.Name == idx.Name {
+			idx.Generation = e.Generation // replaced: the same index
 			next, found = append(next, idx), true
 			continue
 		}

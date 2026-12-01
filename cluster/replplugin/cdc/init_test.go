@@ -947,3 +947,16 @@ func TestPrunePaused(t *testing.T) {
 	}
 }
 
+
+// An index's id: its definition, and its generation when it has one (added again after a removal:
+// a new id, its init runs again); no generation keeps the ids of before.
+func TestIndexIDGeneration(t *testing.T) {
+	idx := wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}
+	plain := indexID(idx)
+	idx.Generation = 1
+	g1 := indexID(idx)
+	idx.Generation = 2
+	if g1 == plain || indexID(idx) == g1 || indexID(wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}) != plain {
+		t.Fatal("generation in the id")
+	}
+}

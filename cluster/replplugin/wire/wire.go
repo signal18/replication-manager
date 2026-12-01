@@ -233,10 +233,13 @@ type S3StreamManifest struct {
 // denormalized table carries the primary key columns of every source table, its own primary
 // key.
 type Index struct {
-	Name   string `toml:"name" json:"name"`
-	SQL    string `toml:"sql" json:"sql"`
-	Schema string `toml:"slave_schema" json:"slaveSchema"`
-	Table  string `toml:"slave_table" json:"slaveTable"`
+	Name string `toml:"name" json:"name"`
+	SQL  string `toml:"sql" json:"sql"`
+	// Generation: when replication-manager added the index; part of its id when set (indexID): an
+	// index removed and added again is a new one, its init runs again
+	Generation int64  `toml:"generation" json:"generation,omitempty"`
+	Schema     string `toml:"slave_schema" json:"slaveSchema"`
+	Table      string `toml:"slave_table" json:"slaveTable"`
 	// MaxKeysPerBatch: the keys one unpack restricts the query to; more are split across
 	// unpacks, never dropped; 0: 10000
 	MaxKeysPerBatch int `toml:"max_keys_per_batch" json:"maxKeysPerBatch"`
@@ -1023,4 +1026,3 @@ func ParseSchemaMap(s string) (map[string]string, error) {
 	}
 	return out, nil
 }
-

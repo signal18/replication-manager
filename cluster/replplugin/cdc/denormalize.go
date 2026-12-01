@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/client"
@@ -86,7 +87,12 @@ func (m *indexMeta) lookups() [][]string {
 // indexID is an index's name and a checksum of its query and denormalized table: a change of
 // either is a new index, its init runs again.
 func indexID(idx wire.Index) string {
-	return fmt.Sprintf("%s@%08x", idx.Name, crc32.ChecksumIEEE([]byte(idx.SQL+"\x00"+idx.Schema+"\x00"+idx.Table)))
+	def := idx.SQL + "\x00" + idx.Schema + "\x00" + idx.Table
+	if idx.Generation != 0 {
+		// added again after a removal: a new index, its init runs again
+		def += "\x00" + strconv.FormatInt(idx.Generation, 10)
+	}
+	return fmt.Sprintf("%s@%08x", idx.Name, crc32.ChecksumIEEE([]byte(def)))
 }
 
 // resolveIndexes resolves the indexes of cfg on the source and returns the source tables they

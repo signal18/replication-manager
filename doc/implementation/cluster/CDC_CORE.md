@@ -251,6 +251,14 @@ on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at
 then measured, for the apply's queries and the user's. The status line carries each init's rows read
 against the source's estimate (`inits`), the index list API each index's state.
 
+**An index removed and added again is a new index.** An index's id in the plugin is its name and
+the checksum of its definition (query, destination), and the plugin's State and applied record
+keep the inits done by id: the same definition put back after a removal kept its id, and nothing
+filled it again, its table dropped or not (dev4-dwh 30/11). Adding an index (not replacing one)
+sets its `generation` (`PutReplicationPluginIndex`), part of its id when set (`indexID`): added
+again, it gets a new id and its init runs; replaced, it keeps its generation (a changed definition
+has a new id anyway). An index stored before has none and keeps its id.
+
 **A feed that does not get through its work is a state (WARN0372).** Once per window
 (`replication-plugin-stall-timeout`, 600 s by default, 0 never), a feed that has work (an init
 running, checkpoints or bytes waiting) is judged: nothing applied and nothing read in the window is
