@@ -333,6 +333,8 @@ var clusterACLRules = []ACLRule{
 
 	// Cluster Settings
 	{"/settings/actions/reload", nil, []string{config.GrantClusterSettings}},
+	// the S3 engine backed by a bucket of the registered account on the Cloud18 storage: a key made and kept
+	{"/settings/actions/cloud18-s3-engine", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/reload-plan-info", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/git-push", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/git-repair", nil, []string{config.GrantClusterSettings}},

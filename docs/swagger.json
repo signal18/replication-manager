@@ -22347,6 +22347,55 @@
                 }
             }
         },
+        "/api/clusters/{clusterName}/settings/actions/cloud18-s3-engine": {
+            "post": {
+                "description": "With the credential replication-manager keeps for the account this instance is registered with (its STS keys on the Cloud18 storage), creates the bucket \u003csub\u003e-dwh in that account's area, creates an access key of that account limited to the bucket (kept once and reused, encrypted at rest, never returned), stores it as the S3 provider cloud18-dwh and sets it as the S3 engine's provider (prov-db-s3-provider, the s3 db tag). The S3 engine reads its keys at start: a rolling restart loads it. The answer names the bucket and what was made, never a key.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterSettings"
+                ],
+                "summary": "Back the S3 engine with a bucket on the Cloud18 storage",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.Cloud18S3EngineResult"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "The storage refused (its answer), or the instance is not registered to Cloud18",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/settings/actions/discover": {
             "post": {
                 "description": "This endpoint triggers the discovery of settings for the specified cluster.",
@@ -29961,7 +30010,15 @@
                 "error": {
                     "type": "string"
                 },
+                "generation": {
+                    "description": "Generation: when the index was added (Unix nanoseconds), part of its id in the plugin: an\nindex removed and added again with the same definition is a new index, filled again by its\ninit; replacing an index keeps it (a changed definition has a new id anyway). Set by\nPutReplicationPluginIndex, never by the caller.",
+                    "type": "integer"
+                },
                 "init": {
+                    "description": "Init: \"select\" (or empty), a SELECT on a consistent snapshot of the source, range by\nrange; \"backup\" (table mode), the parent's latest split dump",
+                    "type": "string"
+                },
+                "initProgress": {
                     "description": "Init: the first fill's rows read against the source's estimate (approximate), its start and end",
                     "allOf": [
                         {
@@ -30082,6 +30139,30 @@
                 "unreadable": {
                     "description": "not read: the archive answers no contents",
                     "type": "integer"
+                }
+            }
+        },
+        "cluster.Cloud18S3EngineResult": {
+            "type": "object",
+            "properties": {
+                "bucket": {
+                    "type": "string"
+                },
+                "bucketMade": {
+                    "type": "boolean"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "keyMade": {
+                    "type": "boolean"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "restart": {
+                    "description": "Restart: the S3 engine reads its keys at start: a rolling restart loads them",
+                    "type": "string"
                 }
             }
         },
@@ -31967,6 +32048,10 @@
                 "destination": {
                     "description": "Destination: the destination plugin this index goes through, as replication-plugin-destination\nnames one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination\nis a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB\nindexes side by side (CDC_S3_STREAM.md)",
                     "type": "string"
+                },
+                "generation": {
+                    "description": "Generation: when the index was added (Unix nanoseconds), part of its id in the plugin: an\nindex removed and added again with the same definition is a new index, filled again by its\ninit; replacing an index keeps it (a changed definition has a new id anyway). Set by\nPutReplicationPluginIndex, never by the caller.",
+                    "type": "integer"
                 },
                 "init": {
                     "description": "Init: \"select\" (or empty), a SELECT on a consistent snapshot of the source, range by\nrange; \"backup\" (table mode), the parent's latest split dump",

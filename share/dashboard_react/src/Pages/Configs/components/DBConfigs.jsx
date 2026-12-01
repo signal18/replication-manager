@@ -114,6 +114,12 @@ function DBConfigs({ selectedCluster, user, part }) {
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
+  const [s3EngineResult, setS3EngineResult] = useState('')
+  const openConfirm = (title, run) => {
+    setConfirmTitle(title)
+    setIsConfirmModalOpen(true)
+    setConfirmHandler(() => run)
+  }
   const [confirmHandler, setConfirmHandler] = useState(null)
 
   // Tag content modal state (includes doc help section from the same API response)
@@ -672,6 +678,27 @@ function DBConfigs({ selectedCluster, user, part }) {
               {s3EngineProvider.providerSource === 'app' ? `app ${s3EngineProvider.providerApp}` : s3EngineProvider.endpoint}
               {s3EngineProvider.bucket ? ` / ${s3EngineProvider.bucket}` : ' (no bucket)'}
             </Text>
+          )}
+          {s3Providers.some((p) => p.cloud18Sso) && (
+            <Button
+              size='xs'
+              alignSelf='flex-start'
+              isDisabled={user?.grants['cluster-settings'] == false}
+              onClick={() =>
+                openConfirm('Create a bucket of this cluster in your Cloud18 storage area, and a key limited to it, for the S3 engine? The databases then need a rolling restart.', async () => {
+                  try {
+                    const { data } = await configService.cloud18S3Engine(selectedCluster?.name)
+                    setS3EngineResult(`bucket ${data.bucket}${data.bucketMade ? ' (made)' : ''}, provider ${data.provider}${data.keyMade ? ' (key made)' : ''}: ${data.restart}`)
+                  } catch (e) {
+                    setS3EngineResult(String(e?.response?.data || e?.message || e))
+                  }
+                })
+              }>
+              Use a bucket on the Cloud18 storage
+            </Button>
+          )}
+          {s3EngineResult && (
+            <Text fontSize='sm'>{s3EngineResult}</Text>
           )}
         </Flex>
       )

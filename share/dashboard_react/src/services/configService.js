@@ -1,6 +1,7 @@
 import { getApi } from './apiHelper'
 
 export const configService = {
+  cloud18S3Engine,
   addDBTag,
   dropDBTag,
   addProxyTag,
@@ -13,6 +14,11 @@ export const configService = {
   getTagContent,
   getComplianceDiff,
   acceptCompliance,
+}
+
+// the S3 engine backed by a bucket of the registered account on the Cloud18 storage (a key made once, kept)
+function cloud18S3Engine(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/cloud18-s3-engine`)
 }
 
 function addDBTag(clusterName, tag, baseURL) {

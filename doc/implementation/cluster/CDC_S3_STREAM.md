@@ -362,3 +362,26 @@ destination database is created), a DDL's default schema; the CDC's own tables (
 change applies to what comes next: a stream reset moves what is already there (the old copies stay
 where they were: dropping them is the operator's).
 
+
+## The S3 engine on the Cloud18 storage (cloud18-s3-engine)
+
+MariaDB's S3 engine reads its keys from `engine_s3.cnf` at start: the short-lived STS keys of the
+Cloud18 SSO cannot back it (`s3EngineBackendOf` refuses an SSO provider). `SetupCloud18S3Engine`
+(`cluster/cluster_cloud18_s3_engine.go`; API `POST .../settings/actions/cloud18-s3-engine`, grant
+`cluster-settings`; the button of the S3 Engine Provider setting):
+
+1. signs in to the storage with the registered account's stored credential (its identity token,
+   `AssumeRoleWithWebIdentity`, `cluster_s3_sso.go`);
+2. creates the bucket `<sub>-dwh`, `sub` the token's subject (the storage's role policy lets an
+   identity create and use `${jwt:sub}-*`);
+3. creates an access key of that identity through MinIO's admin API
+   (`PUT /minio/admin/v3/add-service-account`, signed with the STS keys, AWS signature v4, service
+   `s3`), its policy the bucket only. The body and the answer are encrypted with the caller's
+   secret key, as MinIO's admin API expects (`minioAdminEncrypt`: salt, algorithm id, nonce, then a
+   `sio` stream under an Argon2id key; written for this call, the AGPL client library is not used);
+4. keeps it as the S3 provider `cloud18-dwh` (the providers' save path encrypts the keys at rest;
+   the API never returns them; no log line holds them), reused on the next call while its bucket is
+   the same: no new key each time;
+5. sets `prov-db-s3-provider` to it and adds the `s3` db tag; a rolling restart loads the engine.
+
+A refusal of the storage (the bucket, the key) is returned with the storage's code and message.

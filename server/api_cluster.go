@@ -270,6 +270,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginReinit)),
 	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/settings/actions/cloud18-s3-engine", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCloud18S3Engine)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/clusters/{clusterName}/cdc-links/{linkId}/actions/{action}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCDCLinkAction)),
