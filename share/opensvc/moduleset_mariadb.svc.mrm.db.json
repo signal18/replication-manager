@@ -2543,6 +2543,25 @@
                 }
             ],
             "fset_name": "mariadb.memory.inmemory"
+        },
+        {
+            "fset_stats": false,
+            "id": 432,
+            "filters": [
+                {
+                    "filter": {
+                        "f_op": "=",
+                        "f_field": "tag_name",
+                        "f_value": "duckdb",
+                        "f_table": "v_tags",
+                        "id": 388
+                    },
+                    "f_order": 0,
+                    "f_log_op": "AND",
+                    "filterset": null
+                }
+            ],
+            "fset_name": "mariadb.engine.duckdb"
         }
     ],
     "rulesets": [
@@ -3903,8 +3922,8 @@
                 {
                     "var_author": "admin Manager",
                     "var_class": "file",
-                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_mcs.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# 10.5.5\\n[mariadb]\\ncharacter_set_server = utf8\\nplugin-load-add=ha_columnstore.so\\nplugin-maturity=beta\\n\\n# Enable compression by default on create, set to NONE to turn off\\n#columnstore_compression_type=SNAPPY\\n\\n# ColumnStore local query flag\\n#columnstore_local_query=0\\n\\n#columnstore_diskjoin_smallsidelimit=0\\n#columnstore_diskjoin_largesidelimit=0\\n#columnstore_diskjoin_bucketsize=100\\n#columnstore_um_mem_limit=0\\n\"}",
-                    "var_updated": "2024-07-29 18:54:02",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_mcs.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# 10.5.5\\n[mariadb]\\ncharacter_set_server = utf8\\nplugin-load-add=ha_columnstore.so\\nplugin-maturity=beta\\n\\n# Enable compression by default on create, set to NONE to turn off\\n#columnstore_compression_type=SNAPPY\\n\\n# ColumnStore local query flag\\n#columnstore_local_query=0\\n\\n#columnstore_diskjoin_smallsidelimit=0\\n#columnstore_diskjoin_largesidelimit=0\\n#columnstore_diskjoin_bucketsize=100\\n# a session's join and aggregation memory before a disk join (MB): the columnstore share's join part\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%loose_columnstore_um_mem_limit=%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%\\n\"}",
+                    "var_updated": "2026-12-01 18:11:34",
                     "var_name": "db_cnf_engine_mcs",
                     "id": 6193
                 },
@@ -4395,6 +4414,22 @@
                     "var_updated": "2026-10-28 22:02:05",
                     "var_name": "db_cnf_mem_with_inmemory",
                     "id": 6379
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/columnstore/Columnstore.settings\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# Columnstore.xml settings set by the ColumnStore image at each start (mcsSetConfig <Section> <Key> <Value>)\\n# the columnstore share of prov-db-memory-shared-pct: block cache 2/3, joins and aggregations 1/3\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%DBBC NumBlocksPct %%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%M\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%HashJoin TotalUmMemory %%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%M\\n\"}",
+                    "var_updated": "2026-12-01 18:11:35",
+                    "var_name": "db_cnf_columnstore_settings",
+                    "id": 6383
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_duckdb.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# mariadb_version: 11.4.13\\n# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/\\n# mariadb_command: INSTALL SONAME 'ha_duckdb';\\n# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image\\n# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.\\n# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.\\n\\n[mariadb]\\nplugin_load_add=ha_duckdb.so\\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M\\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%\\n# Disk: DuckDB's temp directory (spills beyond the memory limit) bounded to 10% of prov-db-disk-size.\\n#%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%loose_duckdb_max_temp_directory_size=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%M\\n\"}",
+                    "var_updated": "2026-12-01 18:11:38",
+                    "var_name": "db_cnf_engine_duckdb",
+                    "id": 6384
                 }
             ],
             "ruleset_public": false,
@@ -4529,7 +4564,8 @@
                 "mariadb.svc.mrm.db.cnf.generic.test_badconfig",
                 "mariadb.svc.mrm.db.cnf.generic.rep_no128krowmaxsize",
                 "mariadb.svc.mrm.db.cnf.generic.enginetidesdb",
-                "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory"
+                "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory",
+                "mariadb.svc.mrm.db.cnf.generic.engineduckdb"
             ],
             "publications": [
                 "replication-manager"
@@ -7981,6 +8017,30 @@
                 "replication-manager"
             ],
             "id": 1188,
+            "responsibles": [
+                "replication-manager"
+            ]
+        },
+        {
+            "fset_name": "mariadb.engine.duckdb",
+            "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+            "variables": [
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "symlink",
+                    "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_engine_duckdb.cnf\",\"target\":\"../replication-manager.d/engine_duckdb.cnf\"}",
+                    "var_updated": "2026-12-01 18:11:42",
+                    "var_name": "link_engine_duckdb",
+                    "id": 6385
+                }
+            ],
+            "ruleset_public": false,
+            "ruleset_type": "contextual",
+            "rulesets": [],
+            "publications": [
+                "replication-manager"
+            ],
+            "id": 1191,
             "responsibles": [
                 "replication-manager"
             ]
