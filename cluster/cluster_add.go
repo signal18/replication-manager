@@ -205,6 +205,7 @@ func (cluster *Cluster) AddDBTag(tag string, dynamic bool) {
 	if !cluster.Configurator.HaveDBTag(tag) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s ", tag)
 		cluster.AddDBTagConfig(tag)
+		cluster.markTagChanged(tag)
 		if cluster.Conf.ProvDBApplyDynamicConfig || dynamic {
 			for _, srv := range cluster.Servers {
 				cmd := "mariadb_command"

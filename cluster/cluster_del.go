@@ -92,6 +92,7 @@ func (cluster *Cluster) CancelRollingReprov() error {
 func (cluster *Cluster) DropDBTag(dtag string, dynamic bool) {
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Dropping database tag %s ", dtag)
+	cluster.markTagChanged(dtag)
 	if cluster.Conf.ProvDBApplyDynamicConfig || dynamic {
 		for _, srv := range cluster.Servers {
 			cmd := "mariadb_default"

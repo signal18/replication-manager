@@ -376,6 +376,7 @@ type ServerMonitor struct {
 	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
 	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
 	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
+	pendingTag                  pendingTagVars                     // the variables of a tag that changed, kept out of the delta until they converge (srv_cnf_pending_tag.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
 	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
 	restoreKeptMu               sync.Mutex                         // guards restoreKept

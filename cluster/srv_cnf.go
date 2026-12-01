@@ -1012,7 +1012,17 @@ func (server *ServerMonitor) WriteDeltaVariables() error {
 	if cluster != nil {
 		managed = cluster.Configurator.TagManagedVariables()
 	}
+	inDelta := make(map[string]bool, len(delta))
 	for _, v := range delta {
+		inDelta[cnfVarKey(v.VariableName)] = true
+	}
+	pending := server.pendingTagFilter(inDelta)
+	for _, v := range delta {
+		// a variable of a tag added or dropped since the server started: the generated value is
+		// the one to come, never the old deployed one (srv_cnf_pending_tag.go)
+		if pending[cnfVarKey(v.VariableName)] {
+			continue
+		}
 		// Never write a line from an empty/malformed name: it would become a fatal bare
 		// "loose_=" that stops mariadbd from starting (#2278).
 		if !config.IsValidConfigVarName(v.VariableName) {
