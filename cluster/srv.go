@@ -329,8 +329,9 @@ type ServerMonitor struct {
 	PendingCgroupShrink             bool                                 `json:"-"`                     // a memory live-shrink lowered the buffer pool and is waiting for the async InnoDB resize to complete before shrinking the cgroup (anti-OOM)
 	pendingK8sMemoryResize          atomic.Pointer[K8sMemoryResizeState] // a native Kubernetes Pod memory resize was requested and is awaiting kubelet confirmation (see cluster_resize_k8s.go); written from the resize-dispatch path, read/cleared from the monitor tick -- different goroutines, so atomic not a plain pointer (GetPendingK8sMemoryResize/SetPendingK8sMemoryResize below)
 	eventSchema                     atomic.Pointer[EventSchema]          // the scheduled database events of the last schema scan (schema_events.go); written by the scan, read by the schema diff and the /schema/events view -- different goroutines, so atomic
-	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
-	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
+	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie; written and read under restartParamsMu (SetRestartParams/GetRestartParams): the API, the jobs refresh and the background restart write it from different goroutines
+	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie; under restartParamsMu, like RestartNode
+	restartParamsMu                 sync.Mutex                           // guards RestartNode and RestartRid
 	jobMutex                        sync.Mutex                           // protects IsRunningJobs flag
 	configGenMutex                  sync.Mutex                           // protects config generation operations
 	dbLogMigrateMutex               sync.Mutex                           // serializes concurrent attempts at the lazy legacy->backup-backed fetched DB log migration
@@ -345,7 +346,6 @@ type ServerMonitor struct {
 	snapshotsRunning            atomic.Int32
 	binlogCopyRunning           atomic.Int32
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
-	restartInProgress           atomic.Bool                        // a restart of this server runs in the background (CheckRestartContainerCookies): the monitor tick never waits for it, and it is never started twice
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation

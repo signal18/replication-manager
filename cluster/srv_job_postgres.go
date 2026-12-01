@@ -282,8 +282,7 @@ func (server *ServerMonitor) checkPostgresJobsVersion() error {
 		return fmt.Errorf("jobs script refresh on %s: %w", server.URL, err)
 	}
 	server.pgJobsScriptSum = newsum
-	server.RestartNode = ""
-	server.RestartRid = RestartRidJobsContainer
+	server.SetRestartParams("", RestartRidJobsContainer)
 	// The rolling jobs upgrade waits for this cookie: a MariaDB server clears it once the
 	// dbjobs file is sent (srv_job.go); here the refreshed key and the sidecar restart ARE
 	// the upgrade, so the wait ended in "Timeout waiting for jobs upgrade" on every

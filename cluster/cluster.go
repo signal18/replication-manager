@@ -381,6 +381,7 @@ type Cluster struct {
 	bootstrapDR                 bootstrapDRState     `json:"-"` // DR replication-manager URL offered to init containers (bootstrap_dr.go)
 	backupProgress              sync.Map             `json:"-"` // key server/kind -> *BackupProgress (cluster_backup_progress.go)
 	backupDiscoveries           sync.Map             `json:"-"` // key server URL: a backup folder discovery runs (backup_discovery.go)
+	restartsRunning             sync.Map             `json:"-"` // key server URL: a restart of that server runs in the background (CheckRestartContainerCookies); by URL, since the monitor may replace a server object while its restart waits
 	// backup discovery (#2073): the candidates of each server's last discovery (key server URL,
 	// a *backupCandidateSet replaced whole), the outcome of a Register (key artifact path, a
 	// backupRegisterResult: a path names one server, each server's backup folder holding its

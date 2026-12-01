@@ -366,27 +366,59 @@ func TestCleanupRestartCookies_NilServers(t *testing.T) {
 
 // TestCheckRestartContainerCookies_RestartInProgressSkipped: a server whose restart already
 // runs in the background is not restarted a second time, and the check returns at once
-// (the monitor tick waits for it, so it must never wait for a restart).
+// (the monitor tick waits for it, so it must never wait for a restart). The guard is keyed
+// by URL: a replaced server object with the same URL is skipped too.
 func TestCheckRestartContainerCookies_RestartInProgressSkipped(t *testing.T) {
 	cluster := setupTestCluster(t, 1)
 	defer cleanupTestCluster(t, cluster)
 
 	srv := cluster.Servers[0]
-	srv.RestartNode = "node1"
+	srv.SetRestartNode("node1")
 	if err := srv.SetRestartContainerCookie(); err != nil {
 		t.Fatalf("Failed to create cookie: %v", err)
 	}
-	srv.restartInProgress.Store(true)
+	cluster.restartsRunning.Store(srv.URL, struct{}{})
 
 	cluster.CheckRestartContainerCookies()
 
-	if !srv.restartInProgress.Load() {
+	if _, running := cluster.restartsRunning.Load(srv.URL); !running {
 		t.Error("the running restart's guard must stay set")
 	}
 	if !srv.HasRestartContainerCookie() {
 		t.Error("the cookie belongs to the running restart and must not be consumed")
 	}
-	if srv.RestartNode != "node1" {
-		t.Errorf("the running restart's parameters must be kept, got node %q", srv.RestartNode)
+	if node, _ := srv.GetRestartParams(); node != "node1" {
+		t.Errorf("the running restart's parameters must be kept, got node %q", node)
+	}
+}
+
+// TestRunRestartContainerCookie_PanicRecovered: a panic in the background restart never
+// reaches the monitor (F2): it is logged, the cookie and the parameters are consumed so the
+// next tick does not retry it, and the guard is released.
+func TestRunRestartContainerCookie_PanicRecovered(t *testing.T) {
+	cluster := setupTestCluster(t, 1)
+	defer cleanupTestCluster(t, cluster)
+
+	srv := cluster.Servers[0]
+	srv.SetRestartParams("node1", "")
+	if err := srv.SetRestartContainerCookie(); err != nil {
+		t.Fatalf("Failed to create cookie: %v", err)
+	}
+	cluster.restartsRunning.Store(srv.URL, struct{}{})
+	savedConf := cluster.Conf
+	cluster.Conf = nil // RestartDatabaseService dereferences the configuration: a panic
+	func() {
+		defer func() { cluster.Conf = savedConf }()
+		cluster.runRestartContainerCookie(srv, "node1", "")
+	}()
+
+	if _, running := cluster.restartsRunning.Load(srv.URL); running {
+		t.Error("the guard must be released after a panic")
+	}
+	if srv.HasRestartContainerCookie() {
+		t.Error("the cookie must be consumed after a panic, or every tick retries the restart")
+	}
+	if node, rid := srv.GetRestartParams(); node != "" || rid != "" {
+		t.Errorf("the parameters must be cleared after a panic, got %q %q", node, rid)
 	}
 }

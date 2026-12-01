@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -1667,8 +1668,7 @@ func (cluster *Cluster) CheckRestartContainerCookies() {
 
 		if srv.HasRestartContainerCookie() {
 			// Get the stored parameters
-			nodeParam := srv.RestartNode
-			ridParam := srv.RestartRid
+			nodeParam, ridParam := srv.GetRestartParams()
 
 			if ridParam == RestartRidJobsContainer && !srv.IsDown() {
 				running, err := srv.HasRunningDBJobs()
@@ -1700,26 +1700,44 @@ func (cluster *Cluster) CheckRestartContainerCookies() {
 			// generic path stops the server and waits for the monitor to see it Failed,
 			// and the tick waits for every task it started (wg.Wait), so a restart run in
 			// the tick froze the cluster's monitoring until the wait gave up, without
-			// starting the server again. One restart at a time per server.
-			if !srv.restartInProgress.CompareAndSwap(false, true) {
+			// starting the server again. One restart at a time per server, keyed by URL:
+			// the monitor may replace the server object while the restart waits, and a
+			// guard on the object would then let the next tick start a second restart.
+			if _, running := cluster.restartsRunning.LoadOrStore(srv.URL, struct{}{}); running {
 				continue
 			}
-			go func(srv *ServerMonitor, nodeParam, ridParam string) {
-				defer srv.restartInProgress.Store(false)
-				err := cluster.RestartDatabaseService(srv, nodeParam, ridParam)
-				if err != nil {
-					if cluster.Conf != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-							"Failed to restart server %s: %s", srv.URL, err)
-					}
-					// Delete cookie even on error to avoid infinite retries
-					srv.DelRestartContainerCookie()
-					// Clear stored parameters
-					srv.RestartNode = ""
-					srv.RestartRid = ""
-				}
-			}(srv, nodeParam, ridParam)
+			go cluster.runRestartContainerCookie(srv, nodeParam, ridParam)
 		}
+	}
+}
+
+// runRestartContainerCookie runs the restart a restart container cookie asks for, in its own
+// goroutine. RestartDatabaseService consumes the cookie and clears the parameters on
+// success; on an error or a panic they are consumed here, so a failed restart is not
+// retried at every tick. A panic is logged and never reaches the monitor (F2), and the
+// guard is always released.
+func (cluster *Cluster) runRestartContainerCookie(srv *ServerMonitor, nodeParam, ridParam string) {
+	defer cluster.restartsRunning.Delete(srv.URL)
+	failed := func(reason string) {
+		if cluster.Conf != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
+				"Failed to restart server %s: %s", srv.URL, reason)
+		}
+		// Delete cookie even on error to avoid infinite retries
+		srv.DelRestartContainerCookie()
+		srv.SetRestartParams("", "")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			stack := debug.Stack()
+			if len(stack) > 4096 {
+				stack = stack[:4096]
+			}
+			failed(fmt.Sprintf("internal error: %v\n%s", r, stack))
+		}
+	}()
+	if err := cluster.RestartDatabaseService(srv, nodeParam, ridParam); err != nil {
+		failed(err.Error())
 	}
 }
 
@@ -1735,10 +1753,11 @@ func (cluster *Cluster) CleanupRestartCookies() {
 
 		// Check if restart cookie exists
 		if srv.HasRestartContainerCookie() {
+			node, rid := srv.GetRestartParams()
 			if cluster.Conf != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 					"Cleaning up lingering restart container cookie for server %s (node: %s, rid: %s)",
-					srv.URL, srv.RestartNode, srv.RestartRid)
+					srv.URL, node, rid)
 			}
 
 			// Delete the cookie
@@ -1747,8 +1766,7 @@ func (cluster *Cluster) CleanupRestartCookies() {
 		}
 
 		// Clear any stored parameters (whether cookie existed or not)
-		srv.RestartNode = ""
-		srv.RestartRid = ""
+		srv.SetRestartParams("", "")
 	}
 
 	for _, srv := range cluster.Servers {
