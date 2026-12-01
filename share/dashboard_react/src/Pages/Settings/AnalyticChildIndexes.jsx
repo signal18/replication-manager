@@ -126,7 +126,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               <FormControl>
                 <FormLabel>Partition column</FormLabel>
                 <Input value={form.partitionColumn} onChange={set('partitionColumn')} placeholder='created_at' />
-                <FormHelperText>A DATE, DATETIME or TIMESTAMP column, when the destination is partitioned.</FormHelperText>
+                <FormHelperText>When the destination is partitioned: a DATE, DATETIME or TIMESTAMP column for a time period, an INT or BIGINT column for an id range (1M, 2M ... 50M). NOT NULL in both cases.</FormHelperText>
               </FormControl>
               <FormControl>
                 <FormLabel>Partition period</FormLabel>
