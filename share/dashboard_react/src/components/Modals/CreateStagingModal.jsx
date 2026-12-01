@@ -73,7 +73,7 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
     setIndexes(indexes.map((x, n) => (n === i ? { ...x, [field]: value } : x)))
     setPlan(null)
   }
-  // the engines of the MariaDB child, from the back end (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3,
+  // the engines of the MariaDB child, from the back end (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3,
   // packed Aria), each enabled or with its reason
   const enginesOf = () => typeOf(childType)?.engines || []
   const engineValueOf = (x) =>

@@ -121,3 +121,52 @@ func TestOwnTablesDecideTheirEngine(t *testing.T) {
 type ownTables struct{ InnoDB }
 
 func (ownTables) CreateFromSchema(context.Context, *sqlx.Conn, wire.SchemaElement) error { return nil }
+
+// The apply of each engine of the MariaDB destination, one table: row for the engines that take
+// the events as they come, consolidated for ColumnStore and DuckDB, consolidated by partition for
+// S3. ColumnStore is supported and never transactional for the apply (its checkpoints go through
+// the InnoDB staging); its table is deleted then loaded, an InnoDB table written by INSERTs.
+func TestInnoDBDestinationColumnstore(t *testing.T) {
+	for e, want := range map[string]EngineApply{"": ApplyRow, "InnoDB": ApplyRow, "Aria": ApplyRow, "RocksDB": ApplyRow, "TidesDB": ApplyRow,
+		"Columnstore": ApplyConsolidated, "columnstore": ApplyConsolidated, "DuckDB": ApplyConsolidated, "S3": ApplyConsolidatedByPartition} {
+		if got := EngineApplyOf(e); got != want {
+			t.Errorf("%q: %v, want %v", e, got, want)
+		}
+	}
+	if why := (InnoDB{}).RefuseEngine("Columnstore"); why != "" {
+		t.Fatalf("ColumnStore refused: %s", why)
+	}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := regexp.QuoteMeta("SELECT SUPPORT, IFNULL(TRANSACTIONS, 'NO') FROM information_schema.ENGINES WHERE UPPER(ENGINE) = UPPER(?)")
+	mock.ExpectQuery(q).WithArgs("Columnstore").WillReturnRows(sqlmock.NewRows([]string{"s", "t"}).AddRow("YES", "YES"))
+	if tx, why := (InnoDB{}).CheckEngine(context.Background(), conn, "Columnstore"); tx || why != "" {
+		t.Fatalf("ColumnStore: supported, through the staging: %v %q", tx, why)
+	}
+	// the apply asks the table's engine: ColumnStore, its keys deleted (explicit keys, no join),
+	// then LOAD DATA LOCAL
+	eq := regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")
+	mock.ExpectQuery(eq).WithArgs("d", "o").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("Columnstore"))
+	mock.ExpectExec("LOAD DATA LOCAL INFILE 'Reader::n' INTO TABLE `d`.`o`").WillReturnResult(sqlmock.NewResult(0, 1))
+	tf := wire.TableFiles{Schema: "d", Table: "o", KeyColumns: []string{"id"}, Inserts: "i", InsertRows: 1}
+	if q, err := (InnoDB{}).Apply(context.Background(), conn, "d", "o", tf, map[string][]byte{"i": []byte("1\tx\n")}, "n", nil); err != nil {
+		t.Fatalf("ColumnStore apply: %v (%s)", err, q)
+	}
+	// an InnoDB table: INSERTs
+	mock.ExpectQuery(eq).WithArgs("d", "p").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectExec("INSERT INTO `d`.`p`").WillReturnResult(sqlmock.NewResult(0, 1))
+	tf.Table = "p"
+	if q, err := (InnoDB{}).Apply(context.Background(), conn, "d", "p", tf, map[string][]byte{"i": []byte("1\tx\n")}, "n", nil); err != nil {
+		t.Fatalf("InnoDB apply: %v (%s)", err, q)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -108,7 +108,7 @@ func TestChildTypesListed(t *testing.T) {
 		engines[e.Value] = e
 		order = append(order, e.Value)
 	}
-	if strings.Join(order, ",") != "innodb,aria,tidesdb,rocksdb,duckdb,s3,aria-packed" {
+	if strings.Join(order, ",") != "innodb,aria,tidesdb,rocksdb,columnstore,duckdb,s3,aria-packed" {
 		t.Fatalf("engines %v", order)
 	}
 	for value, want := range map[string]struct {
@@ -119,6 +119,7 @@ func TestChildTypesListed(t *testing.T) {
 		"aria":        {true, ""},
 		"tidesdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"rocksdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
+		"columnstore": {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"duckdb":      {false, "requires the enterprise plan"},
 		"s3":          {false, "plugin not installed on this instance"},
 		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
@@ -131,18 +132,19 @@ func TestChildTypesListed(t *testing.T) {
 	// and TidesDB are enabled whatever the parent loads, and the child gets each index engine's tag
 	parent.Conf.ProvDbDockerEnginesBundle, parent.Conf.ProvDbImg = true, "mariadb:11.4"
 	for _, e := range childEngines(parent) {
-		if (e.Value == "rocksdb" || e.Value == "tidesdb") && !e.Enabled {
+		if (e.Value == "rocksdb" || e.Value == "tidesdb" || e.Value == "columnstore") && !e.Enabled {
 			t.Errorf("engine %s with the bundle: %+v", e.Value, e)
 		}
 	}
-	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}})
-	if strings.Join(tags, ",") != "myrocks,duckdb" {
+	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}, {Name: "e", TargetEngine: "Columnstore"}})
+	// a ColumnStore index: the mcs tag (the bundle's ColumnStore) and localinfile (its loads)
+	if strings.Join(tags, ",") != "myrocks,duckdb,mcs,localinfile" {
 		t.Errorf("the child's engine tags: %v", tags)
 	}
 	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); len(tags) != 0 {
 		t.Errorf("no bundle on a custom image: %v", tags)
 	}
-	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "duckdb": false, "aria-packed": false} {
+	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "columnstore": false, "duckdb": false, "aria-packed": false} {
 		if engines[value].Partitionable != part {
 			t.Errorf("engine %s: partition option %v, want %v", value, engines[value].Partitionable, part)
 		}
@@ -162,6 +164,7 @@ func TestChildIndexEngine(t *testing.T) {
 	}{
 		{idx("MyISAM", ""), "target engine MyISAM"},
 		{idx("DuckDB", "ts"), "partitions itself"},
+		{idx("Columnstore", "ts"), "partitions itself"},
 		{idx("DuckDB", ""), "DuckDB"},
 		{idx("S3", "ts"), "S3"},
 	} {
@@ -179,7 +182,11 @@ func TestChildIndexEngine(t *testing.T) {
 	if !strings.Contains(strings.Join(plan.Notes, " "), "rocksdb_max_row_locks") {
 		t.Errorf("RocksDB's limits not in the notes: %v", plan.Notes)
 	}
-	if cluster.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || cluster.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || cluster.IndexEngineDestination("Aria") != "" {
+	// ColumnStore: an engine of the MariaDB destination itself (no plugin behind the scenes, no plan)
+	if err := childIndexEngineOf(parent, &plan, idx("Columnstore", "")); err != nil || !strings.Contains(strings.Join(plan.Notes, " "), "consolidated apply") {
+		t.Errorf("ColumnStore: %v %v", err, plan.Notes)
+	}
+	if cluster.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || cluster.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || cluster.IndexEngineDestination("Aria") != "" || cluster.IndexEngineDestination("Columnstore") != "" {
 		t.Error("the engines' plugins behind the scenes")
 	}
 }

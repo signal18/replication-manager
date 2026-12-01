@@ -31,9 +31,10 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   (`repl-mariadb-mariadb-native`, or `repl-mysql-mysql-native` under a MySQL parent, with the
   Staging option; `repl-mariadb-mariadb-cdc`; `repl-columnstore-columnstore-native`, topology
   columnstore), the label its manifest's ("Native", "MariaDB CDC", "ColumnStore native"). The
-  MariaDB CDC kind carries the engine per index (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3, packed
-  Aria, `childEngines`, see CDC_CORE.md): DuckDB and S3 are engines of its indexes, written by their
-  enterprise plugins behind the scenes, never kinds (one MariaDB child, every MariaDB engine, every
+  MariaDB CDC kind carries the engine per index (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB,
+  S3, packed Aria, `childEngines`, see CDC_CORE.md): ColumnStore is written by the MariaDB CDC plugin
+  itself (a consolidated apply), DuckDB and S3 by their enterprise plugins behind the scenes; none
+  is a kind (one MariaDB child, every MariaDB engine, every
   stream in it). Each kind is enabled, or
   listed disabled with its reason: "plugin not installed on this instance", "requires the
   enterprise plan", "engine not loadable". Never hidden. The user picks an engine, never a plugin.
@@ -41,7 +42,7 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   RocksDB needed the myrocks tag on the parent): an engine that is not built in is enabled when
   the engines bundle can load it on the image the child runs (`EnginesBundleLoads`: the bundle on,
   an official MariaDB image) or the parent's image already carries it, and the child gets the tag
-  of each index's engine (`childEngineTags`: myrocks, tidesdb, duckdb, s3) on top of the parent's
+  of each index's engine (`childEngineTags`: myrocks, tidesdb, mcs with localinfile, duckdb, s3) on top of the parent's
   tags at its creation; the plan lists them. A refused plan (confirm false: no logical backup on the
   parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes, action, plan}`
   (`writePlanRefusal`), the modal shows the reason, keeps every kind, the mode and the index rows

@@ -523,9 +523,42 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
 | Aria | the MariaDB destination, through the InnoDB staging | in the staging's transaction | yes | never (built in) |
 | TidesDB | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `tidesdb` tag, a release with its package) |
 | RocksDB (MyRocks) | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `myrocks` tag) |
+| ColumnStore | the MariaDB destination, through the InnoDB staging, deleted then loaded | in the staging's transaction | no (a column store) | engine not loadable (the `mcs` tag: the engines bundle on an official image) |
 | DuckDB | the DuckDB plugin (enterprise) | its own | no (a column store) | requires the enterprise plan; engine not loaded (the `duckdb` tag) |
 | S3 | the S3 plugin (enterprise), rebuilt by partition | in the delta's transaction | yes (off: the whole table rebuilt every round) | requires the enterprise plan; plugin not installed |
 | Aria, packed | designed, not built | in the delta's transaction | no: whole table only | not available yet |
+
+**The apply of each engine** is a property of its storage, one table in the MariaDB destination
+(`cdc.EngineApplyOf`, `cluster/replplugin/cdc/innodb.go`):
+
+- **row**: InnoDB, Aria, RocksDB, TidesDB: the events applied as they come (`ApplyDeleteThenInsert`,
+  multi-row INSERTs: the target's local_infile may be off);
+- **consolidated**: ColumnStore, DuckDB: engines that cannot take row-level deletes and updates
+  cheaply. The index's InnoDB staging (`_stage_rows`/`_stage_keys`) accumulates the checkpoints with
+  their position over the merge interval (every round with 0), then the merge deletes the changed
+  keys and bulk-loads the rows (`ApplyDeleteThenLoad`, LOAD DATA LOCAL; the child gets the
+  `localinfile` tag with a ColumnStore index); packed Aria (designed, whole-table rebuild, below)
+  belongs here too;
+- **consolidated by partition**: S3: the same staging, the merge rebuilds the partition touched (or
+  the whole table) and swaps it in with `EXCHANGE PARTITION`, the path of `repl-mariadb-s3-cdc`.
+
+The merge interval and the staging only make sense for the consolidated kinds. ColumnStore is
+written by the MariaDB destination itself (`repl-mariadb-mariadb-cdc`, the engine a parameter of
+the index, no plugin of its own, `IndexEngineDestination` "" for it): `CheckEngine` counts it as not
+transactional, so its checkpoints go through the staging; its table is made from the index's
+columns only (`dbhelper.ReplaceWithColumnstoreTable`, the conversion of the ColumnStore seed:
+no key, ColumnStore's types, COLUMNSTORE_CONVERSION.md), never an `ALTER ... ENGINE=Columnstore`
+of the InnoDB table with its key; `Apply` asks the table's engine on the target
+(`dbhelper.TableEngineConn`) and deletes then loads a ColumnStore table. DuckDB and S3 are still
+written by their own plugins (enterprise, `IndexEngineDestination`).
+
+**Not yet: the insert-only merge.** A merge window that holds only INSERT events for an index's
+tables could skip the delete step (ColumnStore and DuckDB append, S3 loads into the current
+partition). It needs the event kind per table in the checkpoint (today a table's deletes carry the
+keys of its inserted rows too, which makes a replayed checkpoint give the same table), recorded in
+the staging, and a merge whose rows and staging purge commit together (today two transactions: a
+crash between them would load the appended rows twice into a table without a key). Then the
+index status says the last merge was append-only or consolidated.
 
 - **No MyISAM** (not crash safe; Aria is the non-transactional engine) and no page-compressed
   InnoDB: the MariaDB destination refuses `target_engine MyISAM` (`RefuseEngine`), the plan refuses
@@ -549,10 +582,10 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
   partitioned table's row format), and a partition packed in place makes the partitioned table
   unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
   applied, packed, swapped by `RENAME TABLE`.
-- **ColumnStore** is a MariaDB engine too, but its server is its own image (ColumnStore is built
-  into it, not a plugin of the official image), so its servers are fed by their own replication
-  plugin (`repl-columnstore-columnstore-native`), a kind of child: the child's image is chosen at its
-  creation, an index cannot change it.
+- **ColumnStore** is an engine of an index of the MariaDB child (above), from the engines bundle on
+  the official image (ENGINES_BUNDLE.md). The ColumnStore native kind
+  (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
+  native replication.
 
 ## Ready for parallel query
 

@@ -158,9 +158,19 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			}
 		}
 	}
-	// the index's own engine (another than the target's default InnoDB)
+	// the index's own engine (another than the target's default InnoDB); a ColumnStore table is
+	// made again from the columns only (ColumnStore takes no key and fewer types): an ALTER of the
+	// InnoDB table with its key is refused
 	if engineChecker(a.dest) != nil {
-		if engine := idx.TargetEngineName(); engine != "" && !strings.EqualFold(engine, "InnoDB") {
+		if engine := idx.TargetEngineName(); IsColumnstoreEngine(engine) {
+			if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, e.Schema, e.Table); err != nil {
+				return fmt.Errorf("index %s: the engine of %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+			} else if !IsColumnstoreEngine(cur) {
+				if _, queries, _, err := dbhelper.ReplaceWithColumnstoreTable(ctx, db, conn, nil, e.Schema, e.Table); err != nil {
+					return fmt.Errorf("index %s: %s.%s to ColumnStore: %w (%s)", idx.Name, e.Schema, e.Table, err, strings.Join(queries, "; "))
+				}
+			}
+		} else if engine != "" && !strings.EqualFold(engine, "InnoDB") {
 			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, e.Table, engine, nil); err != nil {
 				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, e.Table, engine, err, q)
 			}

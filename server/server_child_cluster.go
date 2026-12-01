@@ -265,7 +265,7 @@ type ChildEngine struct {
 }
 
 // childEngines are the engines of the MariaDB child, in the order the user sees them: InnoDB,
-// Aria, TidesDB, RocksDB, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
+// Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
 // is not built in is enabled when the child's own tag loads it (the engines bundle on the image
 // the child runs, the parent's: EnginesBundleLoads; the child gets the tag of each index's engine
 // at its creation), or when the parent's master already has it loaded (an image that carries it);
@@ -304,6 +304,8 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		{"aria", "Aria (through the InnoDB staging)", "Aria", "Aria", "", true, true, false},
 		{"tidesdb", "TidesDB", "TidesDB", "TIDESDB", "tidesdb", false, true, false},
 		{"rocksdb", "RocksDB (MyRocks)", "RocksDB", "ROCKSDB", "myrocks", false, true, false},
+		// written by the MariaDB destination itself (consolidated apply: staging, delete then load)
+		{"columnstore", "ColumnStore (columnar)", "Columnstore", "Columnstore", "mcs", false, false, false},
 		{"duckdb", "DuckDB (columnar)", "DuckDB", "DUCKDB", "duckdb", false, false, true},
 		{"s3", "S3 (rebuilt by partition)", "S3", "S3", "s3", false, true, true},
 	} {
@@ -319,21 +321,34 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 	return append(out, ChildEngine{Value: "aria-packed", Label: "Aria, packed (read-only, whole table)", TargetEngine: "Aria", Reason: "not available yet: its rebuild path is designed (CDC_CORE.md)"})
 }
 
-// tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb).
+// tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb, mcs ColumnStore).
 func tag2engine(tag string) string {
-	if tag == "myrocks" {
+	switch tag {
+	case "myrocks":
 		return "rocksdb"
+	case "mcs":
+		return "columnstore"
 	}
 	return tag
 }
 
 // childEngineTags are the db tags the child needs for its indexes' engines (the bundle's tags:
-// myrocks, tidesdb, duckdb, s3), each once, in the indexes' order.
+// myrocks, tidesdb, mcs, duckdb, s3), each once, in the indexes' order. A ColumnStore index is
+// loaded with LOAD DATA LOCAL: localinfile with mcs, as the columnstore topology
+// (addColumnstoreTag; the default security configuration sets local_infile = 0).
 func childEngineTags(conf *config.Config, image string, indexes []config.ReplicationPluginIndex) []string {
 	var out []string
-	for _, idx := range indexes {
-		if tag, ok := cluster.EnginesBundleLoads(conf, image, idx.TargetEngine); ok && tag != "" && !slices.Contains(out, tag) {
+	add := func(tag string) {
+		if tag != "" && !slices.Contains(out, tag) {
 			out = append(out, tag)
+		}
+	}
+	for _, idx := range indexes {
+		if tag, ok := cluster.EnginesBundleLoads(conf, image, idx.TargetEngine); ok {
+			add(tag)
+		}
+		if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), "columnstore") {
+			add("localinfile")
 		}
 	}
 	return out
@@ -341,15 +356,15 @@ func childEngineTags(conf *config.Config, image string, indexes []config.Replica
 
 // childIndexEngines: the target engines an index of the MariaDB child may name (childEngines),
 // lower case; "" is InnoDB.
-var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "duckdb": true, "s3": true}
+var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "columnstore": true, "duckdb": true, "s3": true}
 
 // childColumnStores: the engines that partition themselves (no partition option).
-var childColumnStores = map[string]bool{"duckdb": true}
+var childColumnStores = map[string]bool{"columnstore": true, "duckdb": true}
 
 // childTypeHelp: what each kind of child is for and the minimum it reserves, by plugin type.
 var childTypeHelp = map[string]string{
 	"native":      "Replicates live from the parent's master with the native replication, to test a migration (another release) under its real writes. 2 databases; with Staging, a copy detached for the dev team.",
-	"cdc":         "Fed by CDC from the parent's binlog, in table mode (copies of chosen tables) or index mode (named denormalized indexes), every stream in this one child; each index in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3). At least 4 DBU, 1 database.",
+	"cdc":         "Fed by CDC from the parent's binlog, in table mode (copies of chosen tables) or index mode (named denormalized indexes), every stream in this one child; each index in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3). At least 4 DBU, 1 database.",
 	"columnstore": "Native replication into ColumnStore servers (their own image): the parent's tables converted to ColumnStore at the seed. At least 2 DBU per server, 1 database.",
 }
 
@@ -436,7 +451,7 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.ReplicationPluginIndex) error {
 	engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine))
 	if !childIndexEngines[engine] {
-		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, DuckDB or S3", idx.Name, idx.TargetEngine)
+		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB or S3", idx.Name, idx.TargetEngine)
 	}
 	if childColumnStores[engine] && idx.PartitionColumn != "" {
 		return fmt.Errorf("index %s: %s partitions itself: no partition option", idx.Name, idx.TargetEngine)
@@ -452,6 +467,8 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 		}
 	}
 	switch engine {
+	case "columnstore":
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a ColumnStore table, written by the MariaDB destination with a consolidated apply: its checkpoints go through the InnoDB staging, merged by deleting the changed keys and bulk-loading the rows; the table has no key and ColumnStore's types (widened integers...); the child gets the mcs and localinfile tags and ColumnStore from the engines bundle (ENGINES_BUNDLE.md)")
 	case "tidesdb":
 		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child gets the tidesdb tag; it needs a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
 	case "rocksdb":

@@ -35,7 +35,7 @@ func columnstoreSampleColumns() []dbhelper.TableColumn {
 }
 
 func TestColumnstoreTableDDL(t *testing.T) {
-	conv, err := columnstoreTableDDL("conv", "src__mcs", columnstoreSampleColumns(),
+	conv, err := dbhelper.ColumnstoreTableDDL("conv", "src__mcs", columnstoreSampleColumns(),
 		[]dbhelper.TableCheck{{Name: "CONSTRAINT_1", Clause: "`t` > -100"}, {Name: "j", Clause: "json_valid(`j`)"}, {Name: "len", Clause: "octet_length(`nm`) > 0"}},
 		dbhelper.TableOptions{Engine: "InnoDB", Charset: "utf8mb4", Collation: "utf8mb4_general_ci", Comment: "orders", Partitioned: true},
 		[]string{"PRIMARY", "name"}, []string{"fk_customer"})
@@ -92,12 +92,12 @@ func TestColumnstoreTableDDLRefusal(t *testing.T) {
 		{Name: "d", DataType: "decimal", ColumnType: "decimal(65,10)", Precision: ni(65)},
 		{Name: "x", DataType: "vector", ColumnType: "vector(3)"},
 	} {
-		if _, err := columnstoreTableDDL("s", "t", []dbhelper.TableColumn{c}, nil, dbhelper.TableOptions{}, nil, nil); err == nil || !strings.Contains(err.Error(), "column "+c.Name) {
+		if _, err := dbhelper.ColumnstoreTableDDL("s", "t", []dbhelper.TableColumn{c}, nil, dbhelper.TableOptions{}, nil, nil); err == nil || !strings.Contains(err.Error(), "column "+c.Name) {
 			t.Errorf("%s must be refused naming its column, got %v", c.ColumnType, err)
 		}
 	}
 	// a comment ColumnStore would read as an option is dropped
-	conv, err := columnstoreTableDDL("s", "t", []dbhelper.TableColumn{{Name: "a", DataType: "int", ColumnType: "int(11)", Nullable: true, Comment: "autoincrement"}},
+	conv, err := dbhelper.ColumnstoreTableDDL("s", "t", []dbhelper.TableColumn{{Name: "a", DataType: "int", ColumnType: "int(11)", Nullable: true, Comment: "autoincrement"}},
 		nil, dbhelper.TableOptions{Comment: "compression=0"}, nil, nil)
 	if err != nil || strings.Contains(conv.DDL, "COMMENT") {
 		t.Errorf("comments read as ColumnStore options must go: %v\n%s", err, conv.DDL)
@@ -105,7 +105,7 @@ func TestColumnstoreTableDDLRefusal(t *testing.T) {
 }
 
 func TestColumnstoreChecks(t *testing.T) {
-	conv, err := columnstoreTableDDL("s", "t", columnstoreSampleColumns(), []dbhelper.TableCheck{{Name: "j", Clause: "json_valid(`j`)"}}, dbhelper.TableOptions{}, nil, nil)
+	conv, err := dbhelper.ColumnstoreTableDDL("s", "t", columnstoreSampleColumns(), []dbhelper.TableCheck{{Name: "j", Clause: "json_valid(`j`)"}}, dbhelper.TableOptions{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
