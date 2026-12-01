@@ -20,11 +20,12 @@ Columns:
 - Cluster, Kind, Name, Host, Port
 - Engine (database flavor, proxy type, app type, CDC plugin) and Version
 - State, in the colours of the cluster dashboard, and a MAINTENANCE pill on a server in maintenance
-- CPU, Memory (MB), Disk (GB): the provisioned sizing of the cluster configuration
+- CPU, Memory (GB), Disk (GB): the provisioned sizing, converted to GB whatever unit the
+  setting is written in, sorted as numbers. It comes from the cluster configuration
   (`prov-db-cpu-cores`, `prov-db-memory`, `prov-db-disk-size`, the `prov-proxy-*` equivalents)
   or of the app's own configuration (`prov-app-*`); empty for a CDC link
 - Orchestrator (`prov-orchestrator`) and Node (the agent the object runs on)
-- Tags (`prov-db-tags`, `prov-proxy-tags`)
+- Tags (`prov-db-tags`, `prov-proxy-tags`), on one line; hover to read the whole list
 
 ## How to use it
 - Click a column header to sort on it, click again to reverse.

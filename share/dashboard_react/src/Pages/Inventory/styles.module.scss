@@ -23,6 +23,16 @@
       background-color: var(--primary-color);
     }
   }
+  // one line per row, as the servers table
+  .cell {
+    white-space: nowrap;
+  }
+  .ellipsis {
+    max-width: rem(220);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .row {
     cursor: pointer;
     &:hover {

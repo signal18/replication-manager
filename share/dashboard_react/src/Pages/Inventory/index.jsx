@@ -17,6 +17,7 @@ import {
   Text,
   Th,
   Thead,
+  Tooltip,
   Tr
 } from '@chakra-ui/react'
 import {
@@ -90,6 +91,8 @@ const textFilter = (row, columnId, filterValue) => {
 
 const columnHelper = createColumnHelper()
 
+const sizeCell = (info) => (info.getValue() ? info.getValue().toLocaleString(undefined, { maximumFractionDigits: 2 }) : '')
+
 function Inventory({ onOpenCluster }) {
   const navigate = useNavigate()
   const dispatch = useDispatch()
@@ -153,18 +156,30 @@ function Inventory({ onOpenCluster }) {
       columnHelper.accessor('state', {
         header: 'State',
         cell: (info) => (
-          <Flex gap={1} justify='center' wrap='wrap'>
+          <Flex gap={1} justify='center' wrap='nowrap'>
             <ServerStatus state={info.getValue()} />
             {info.row.original.isMaintenance && <TagPill text='MAINTENANCE' colorScheme='orange' />}
           </Flex>
         )
       }),
-      columnHelper.accessor('cpuCores', { header: 'CPU', sortingFn: 'alphanumeric' }),
-      columnHelper.accessor('memory', { header: 'Memory (MB)', sortingFn: 'alphanumeric' }),
-      columnHelper.accessor('diskSize', { header: 'Disk (GB)', sortingFn: 'alphanumeric' }),
+      // numbers from the API (cores, GB), sorted as numbers; 0 = not provisioned, shown empty
+      columnHelper.accessor('cpuCores', { header: 'CPU', sortingFn: 'basic', cell: sizeCell }),
+      columnHelper.accessor('memoryGb', { header: 'Memory (GB)', sortingFn: 'basic', cell: sizeCell }),
+      columnHelper.accessor('diskGb', { header: 'Disk (GB)', sortingFn: 'basic', cell: sizeCell }),
       columnHelper.accessor('orchestrator', { header: 'Orchestrator' }),
       columnHelper.accessor('node', { header: 'Node' }),
-      columnHelper.accessor((row) => (row.tags || []).join(', '), { id: 'tags', header: 'Tags', enableSorting: false })
+      // one line, cut with an ellipsis, the whole list in the tooltip; the filter reads the full text
+      columnHelper.accessor((row) => (row.tags || []).join(', '), {
+        id: 'tags',
+        header: 'Tags',
+        enableSorting: false,
+        cell: (info) =>
+          info.getValue() ? (
+            <Tooltip label={info.getValue()} openDelay={300}>
+              <Text className={styles.ellipsis}>{info.getValue()}</Text>
+            </Tooltip>
+          ) : null
+      })
     ],
     []
   )
@@ -327,7 +342,7 @@ function Inventory({ onOpenCluster }) {
                   onClick={() => openRow(row.original)}
                   title={row.original.kind === 'database' || row.original.kind === 'app' ? 'Open its page' : 'Open its cluster'}>
                   {row.getVisibleCells().map((cell) => (
-                    <Td key={cell.id} className={tableStyles.tableColumn}>
+                    <Td key={cell.id} className={`${tableStyles.tableColumn} ${styles.cell}`}>
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </Td>
                   ))}

@@ -25,9 +25,12 @@ endpoint returns the flat list instead.
   `Monitor` interface (`cluster/monitor.go`), the proxies through `DatabaseProxy`, the apps
   under their lock (`App.inventoryItem`). Only identity, state and sizing fields: no credential
   (the Go test checks that the proxy and app passwords never appear).
-- **Sizing**: `prov-db-cpu-cores` / `prov-db-memory` (MB) / `prov-db-disk-size` (GB) for a
-  database, the `prov-proxy-*` keys for a proxy, the app's own `prov-app-*`. Values are passed
-  as written in the configuration. A CDC link is not provisioned here: none.
+- **Sizing**: `prov-db-cpu-cores` / `prov-db-memory` / `prov-db-disk-size` for a database, the
+  `prov-proxy-*` keys for a proxy, the app's own `prov-app-*`. Parsed with the configuration's unit
+  parser (`config.ParseUnitMeasurementToInt`: a bare memory is MB, a bare disk GB, `4G`, `1T`
+  converted) and sent as numbers, `cpuCores`, `memoryGb` and `diskGb` (GB, two decimals), so one
+  unit per column and a numeric sort. 0 when unset or unreadable (shown empty). A CDC link is not
+  provisioned here: 0.
 - **Node**: the working agent when the object reports one, else its placement agent.
 
 ## Page
@@ -48,6 +51,8 @@ tab `Inventory` (between Dashboard and Resources).
   `DataTablePagination` for any page that builds its own TanStack table.
 - Virtualisation: not used (no virtualiser in the dependencies); pagination at 25 to 250 rows a
   page keeps a large fleet fast.
+- One line per row, as the servers table: cells do not wrap; the tags are cut with an ellipsis
+  and shown whole in a tooltip (the column filter still matches the full list).
 - Row click: a database opens `/clusters/{cluster}/{id}`, an app `/clusters/{cluster}/apps/{id}`;
   a proxy and a CDC link have no page of their own and open their cluster's dashboard.
 

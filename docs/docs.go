@@ -30649,11 +30649,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "cpuCores": {
-                    "type": "string"
+                    "type": "number"
                 },
-                "diskSize": {
-                    "description": "GB",
-                    "type": "string"
+                "diskGb": {
+                    "type": "number"
                 },
                 "engine": {
                     "description": "database flavor, proxy type, app type, CDC plugin",
@@ -30672,9 +30671,8 @@ const docTemplate = `{
                     "description": "database | proxy | app | cdc",
                     "type": "string"
                 },
-                "memory": {
-                    "description": "MB",
-                    "type": "string"
+                "memoryGb": {
+                    "type": "number"
                 },
                 "name": {
                     "type": "string"

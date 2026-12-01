@@ -19,8 +19,8 @@ import (
 func TestGlobalInventory(t *testing.T) {
 	repman, cl := newTokenTestManager(t)
 	cl.Conf.ProvOrchestrator = "opensvc"
-	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk, cl.Conf.ProvTags = "4", "8192", "100", "innodb, ,ssd"
-	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "1024", "10"
+	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk, cl.Conf.ProvTags = "4", "8G", "1T", "innodb, ,ssd"
+	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "512", "1"
 	srv := &cluster.ServerMonitor{Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1",
 		DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}}
 	cl.Servers = append(cl.Servers, srv)
@@ -30,7 +30,7 @@ func TestGlobalInventory(t *testing.T) {
 	cl.Proxies = append(cl.Proxies, prx)
 	cl.Apps = append(cl.Apps, &cluster.App{Id: "app1", Name: "web", Host: "web", Port: "80", Type: "php", State: "AppRunning",
 		Agent: "node2", Pass: "app-secret", Mutex: &sync.Mutex{},
-		AppConfig: &config.AppConfig{ProvAppCpuCores: "2", ProvAppMem: "2048", ProvAppDisk: "20", AppDbPass: "db-secret"}})
+		AppConfig: &config.AppConfig{ProvAppCpuCores: "2", ProvAppMem: "2G", ProvAppDisk: "20G", AppDbPass: "db-secret"}})
 
 	global, err := repman.createAPIToken("alice", APITokenForm{Label: "global"}, "")
 	if err != nil {
@@ -63,16 +63,16 @@ func TestGlobalInventory(t *testing.T) {
 	}
 	db := byKind[cluster.InventoryKindDatabase]
 	if db.Engine != "MariaDB" || db.Version != "11.4.2" || db.State != "Master" || db.Node != "node1" ||
-		db.CpuCores != "4" || db.Memory != "8192" || db.DiskSize != "100" || db.Orchestrator != "opensvc" ||
+		db.CpuCores != 4 || db.MemoryGB != 8 || db.DiskGB != 1024 || db.Orchestrator != "opensvc" ||
 		strings.Join(db.Tags, ",") != "innodb,ssd" {
 		t.Errorf("database row: %+v", db)
 	}
 	px := byKind[cluster.InventoryKindProxy]
-	if px.Engine != config.ConstProxySqlproxy || px.CpuCores != "1" || px.Memory != "1024" || px.DiskSize != "10" {
+	if px.Engine != config.ConstProxySqlproxy || px.CpuCores != 1 || px.MemoryGB != 0.5 || px.DiskGB != 1 {
 		t.Errorf("proxy row: %+v", px)
 	}
 	app := byKind[cluster.InventoryKindApp]
-	if app.Engine != "php" || app.CpuCores != "2" || app.Memory != "2048" || app.DiskSize != "20" || app.Node != "node2" {
+	if app.Engine != "php" || app.CpuCores != 2 || app.MemoryGB != 2 || app.DiskGB != 20 || app.Node != "node2" {
 		t.Errorf("app row: %+v", app)
 	}
 

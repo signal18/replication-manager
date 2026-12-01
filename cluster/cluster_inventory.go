@@ -4,7 +4,13 @@
 
 package cluster
 
-import "strings"
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/signal18/replication-manager/config"
+)
 
 // The kinds of an inventory row (InventoryItem.Kind).
 const (
@@ -17,9 +23,10 @@ const (
 // InventoryItem is one monitored object of a cluster, flattened for the instance-wide
 // inventory grid (GET /api/global/inventory, #1843): a database server, a proxy, an app or a
 // CDC link. It carries identity, state and the provisioned sizing only, never a credential.
-// CpuCores, Memory (MB) and DiskSize (GB) are the provisioned values of the cluster
-// configuration (prov-db-*, prov-proxy-*) or of the app's own configuration (prov-app-*),
-// as written there; a CDC link is not provisioned here and has none.
+// CpuCores, MemoryGB and DiskGB are the provisioned values of the cluster configuration
+// (prov-db-*, prov-proxy-*) or of the app's own configuration (prov-app-*), parsed with the
+// configuration's unit parser (a bare memory is MB, a bare disk GB, "4G" or "1T" converted) and
+// given as numbers in GB; 0 when unset or unreadable. A CDC link is not provisioned here: 0.
 type InventoryItem struct {
 	Cluster       string   `json:"cluster"`
 	Kind          string   `json:"kind"` // database | proxy | app | cdc
@@ -32,9 +39,9 @@ type InventoryItem struct {
 	State         string   `json:"state"`
 	PrevState     string   `json:"prevState"`
 	IsMaintenance bool     `json:"isMaintenance"`
-	CpuCores      string   `json:"cpuCores"`
-	Memory        string   `json:"memory"`   // MB
-	DiskSize      string   `json:"diskSize"` // GB
+	CpuCores      float64  `json:"cpuCores"`
+	MemoryGB      float64  `json:"memoryGb"`
+	DiskGB        float64  `json:"diskGb"`
 	Orchestrator  string   `json:"orchestrator"`
 	Node          string   `json:"node"` // the agent it runs on, else the one it is placed on
 	ServiceName   string   `json:"serviceName"`
@@ -50,6 +57,26 @@ func inventoryTags(s string) []string {
 		}
 	}
 	return out
+}
+
+// The measurement tags of the sizing settings (config.Config prov-*-memory, prov-*-disk-size).
+const (
+	inventoryMemTag  = "M,bytes,required"
+	inventoryDiskTag = "G,bytes,required"
+)
+
+// inventorySizing parses the provisioned cores, memory and disk as written in the
+// configuration into cores and GB (two decimals); an unset or unreadable value gives 0.
+func inventorySizing(cores, mem, disk string) (float64, float64, float64) {
+	c, _ := strconv.ParseFloat(strings.TrimSpace(cores), 64)
+	var memGB, diskGB float64
+	if mb, err := config.ParseUnitMeasurementToInt(inventoryMemTag, mem, true); err == nil {
+		memGB = math.Round(float64(mb)/1024*100) / 100
+	}
+	if gb, err := config.ParseUnitMeasurementToInt(inventoryDiskTag, disk, true); err == nil {
+		diskGB = float64(gb)
+	}
+	return c, memGB, diskGB
 }
 
 // inventoryNode: the agent the object runs on, else the one it is placed on.
@@ -99,7 +126,7 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			it.Node = inventoryNode(o.GetWorkingAgent(), o.Agent)
 			it.Orchestrator = orchestrator
 			if conf != nil {
-				it.CpuCores, it.Memory, it.DiskSize = conf.ProvCores, conf.ProvMem, conf.ProvDisk
+				it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(conf.ProvCores, conf.ProvMem, conf.ProvDisk)
 				it.Tags = inventoryTags(conf.ProvTags)
 			}
 		case *CDCLink:
@@ -127,7 +154,7 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			Node: inventoryNode(p.GetWorkingAgent(), p.GetAgent()), Tags: []string{},
 		}
 		if conf != nil {
-			it.CpuCores, it.Memory, it.DiskSize = conf.ProvProxCores, conf.ProvProxMem, conf.ProvProxDisk
+			it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(conf.ProvProxCores, conf.ProvProxMem, conf.ProvProxDisk)
 			it.Tags = inventoryTags(conf.ProvProxTags)
 		}
 		items = append(items, it)
@@ -152,7 +179,7 @@ func (app *App) inventoryItem(clusterName, orchestrator string) InventoryItem {
 		ServiceName: app.ServiceName, Orchestrator: orchestrator, Node: app.Agent, Tags: []string{},
 	}
 	if c := app.AppConfig; c != nil {
-		it.CpuCores, it.Memory, it.DiskSize = c.ProvAppCpuCores, c.ProvAppMem, c.ProvAppDisk
+		it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(c.ProvAppCpuCores, c.ProvAppMem, c.ProvAppDisk)
 	}
 	return it
 }
