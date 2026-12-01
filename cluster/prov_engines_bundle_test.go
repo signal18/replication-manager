@@ -470,3 +470,24 @@ func TestColumnstoreEntrypointSyntax(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+// The entrypoint's process lookup: a zombie never counts as running (a stop waited 900 s on
+// "[DMLProc] <defunct>"), a name over 15 characters (WriteEngineServer) is found by its executable.
+func TestColumnstoreEntrypointProcPids(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	bin := t.TempDir()
+	ps := "#!/bin/sh\nprintf '%s\\n' '  450 Z    [DMLProc] <defunct>' '  456 Sl   /usr/bin/DMLProc' '  446 Sl   /usr/bin/WriteEngineServer' '  452 Z    [DDLProc] <defunct>'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(ps), 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := `eval "$(sed -n '/^proc_pids()/,/^}/p;/^proc_alive()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+echo "dml=$(proc_pids DMLProc) wes=$(proc_pids WriteEngineServer)"; proc_alive DDLProc && echo ddl-alive || echo ddl-dead`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "dml=456 wes=446\nddl-dead" {
+		t.Fatalf("%v %q", err, out)
+	}
+}

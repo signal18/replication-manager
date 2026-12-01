@@ -339,11 +339,24 @@ start_node() {
 	return 1
 }
 
+# The live processes of a ColumnStore program, by the name of its executable, never a zombie.
+# CMAPI never waits for the processes it spawns: DMLProc and DDLProc fork their main process and
+# the first one stays a zombie ("[DMLProc] <defunct>") that pgrep -x counts as running; a stop
+# then waited 900 s on it, the container was killed before the BRM save (a test cluster, 2026-12-01).
+# Not pgrep either for WriteEngineServer: a process name is 15 characters, pgrep -x never matched
+# it.
+proc_pids() {
+	ps -eo pid=,stat=,args= 2>/dev/null | awk -v n="$1" '$2 !~ /^Z/ { k = split($3, a, "/"); if (a[k] == n) print $1 }'
+}
+proc_alive() {
+	[ -n "$(proc_pids "$1")" ]
+}
+
 # CMAPI 23.10's container dispatcher starts PrimProc right after controllernode (no delay in its
 # process table): when controllernode is slower to listen on 8616, PrimProc cannot mark the system
 # ready ("SessionManager::setSystemState() failed (network)" in its log) and every ColumnStore
 # query answers "The system is not yet ready to accept queries" until PrimProc restarts
-# (RapidSpace, 2026-12-01). Once the DBRM answers, when PrimProc's log of this start (the lines
+# (a test cluster, 2026-12-01). Once the DBRM answers, when PrimProc's log of this start (the lines
 # after $1) says so, PrimProc is restarted the way CMAPI starts it (as mysql, jemalloc
 # preloaded), and DMLProc and DDLProc with it when they run (the primary): their connection to the
 # PrimProc they started with is gone, the first UPDATE after it failed ("ExeMgr Error 999").
@@ -354,7 +367,7 @@ restart_primproc_if_not_ready() {
 	fi
 	log "PrimProc started before the DBRM answered, ColumnStore not ready: PrimProc restarted"
 	for p in DMLProc DDLProc; do
-		if pgrep -x "$p" >/dev/null; then
+		if proc_alive "$p"; then
 			running="$running $p"
 			stop_proc "$p" 30
 		fi
@@ -364,12 +377,12 @@ restart_primproc_if_not_ready() {
 	for p in PrimProc $running; do
 		gosu mysql env MALLOC_CONF= LD_PRELOAD="$jemalloc" "/usr/bin/$p" >>"$CS_LOG_DIR/$(echo "$p" | tr '[:upper:]' '[:lower:]').log" 2>&1 &
 		for i in $(seq 1 30); do
-			if pgrep -x "$p" >/dev/null; then
+			if proc_alive "$p"; then
 				break
 			fi
 			sleep 1
 		done
-		if ! pgrep -x "$p" >/dev/null; then
+		if ! proc_alive "$p"; then
 			log "$p did not start again"
 			return 1
 		fi
@@ -382,15 +395,17 @@ restart_primproc_if_not_ready() {
 # fallback when CMAPI does not answer: stop one process with SIGTERM, bounded, then SIGKILL
 stop_proc() {
 	local name="$1" wait="$2" i
-	pgrep -x "$name" >/dev/null || return 0
+	proc_alive "$name" || return 0
 	log "stopping $name"
-	pkill -TERM -x "$name" || true
+	# shellcheck disable=SC2046
+	kill -TERM $(proc_pids "$name") 2>/dev/null || true
 	for i in $(seq 1 "$wait"); do
-		pgrep -x "$name" >/dev/null || return 0
+		proc_alive "$name" || return 0
 		sleep 1
 	done
 	log "$name still running after $wait s, killed"
-	pkill -KILL -x "$name" || true
+	# shellcheck disable=SC2046
+	kill -KILL $(proc_pids "$name") 2>/dev/null || true
 }
 
 # the package's stop order (mariadb-columnstore-stop.sh) and timeouts (its units), then
@@ -399,7 +414,7 @@ stop_columnstore_by_hand() {
 	local dbrm_timeout worker=""
 	dbrm_timeout="$(/usr/bin/mcsGetConfig SystemConfig DBRMTimeout 2>/dev/null || true)"
 	# the BRM is saved from a running workernode only: never a save of nothing over the last one
-	pgrep -x workernode >/dev/null && worker=1
+	proc_alive workernode && worker=1
 	stop_proc DMLProc 900
 	stop_proc DDLProc 2
 	stop_proc WriteEngineServer 20
@@ -418,7 +433,7 @@ stop_columnstore_by_hand() {
 
 stop_columnstore() {
 	local out=""
-	if out="$(cmapi PUT node/shutdown)" && echo "$out" | grep -q timestamp && ! pgrep -x workernode >/dev/null; then
+	if out="$(cmapi PUT node/shutdown)" && echo "$out" | grep -q timestamp && ! proc_alive workernode; then
 		log "node stopped by CMAPI (BRM saved)"
 	else
 		log "CMAPI node/shutdown did not stop the node (${out:0:200}): stopping by hand"

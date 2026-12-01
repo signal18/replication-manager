@@ -156,6 +156,16 @@ change.
 3. Stop (SIGTERM): the server, then the node through CMAPI (whose workernode stop saves the BRM),
    else by hand in the package's order with `mcs-savebrm.py`; the BRM is saved only from a running
    workernode, never a save of nothing over the last one. `stop_timeout` is 5 minutes.
+   CMAPI 23.10 never waits for the processes it spawns: DMLProc and DDLProc fork their main
+   process and the first one stays a zombie, which CMAPI's shutdown takes for the process
+   ("Error while stopping DDLProc", HTTP 422): the stop by hand then does it. Its process lookup
+   (`proc_pids`) ignores zombies and matches the executable's name (a 15-character process name
+   never matched WriteEngineServer with `pgrep -x`); before, the stop by hand waited 900 s on the
+   zombie DMLProc and the container was killed before the BRM save (a test cluster, 2026-12-01).
+4. After the start, when PrimProc started before controllernode listened (CMAPI starts it right
+   after, no delay) and logged `SessionManager::setSystemState() failed`, every ColumnStore query
+   answered "The system is not yet ready to accept queries": the entrypoint restarts PrimProc,
+   and DMLProc and DDLProc with it (`restart_primproc_if_not_ready`).
 
 So the `columnstore` topology (a UM and PMs, the join through CMAPI, the rebalance,
 COLUMNSTORE_REBALANCE.md) runs on the official image as on ours: the topology adds the `mcs` tag
