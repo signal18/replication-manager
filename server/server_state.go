@@ -659,10 +659,13 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 		Cores: capCores, MemMB: capMemMB,
 		DiskGB: repman.Conf.ResourceManagerInfraDiskGB, Iops: repman.Conf.ResourceManagerInfraIops,
 	})
-	// The ledger's precedence rule: once a plan sale leaves the over-commit pot negative,
-	// the clusters holding resources above their plan must give them back. Surface it as a
+	repman.feedLedgerForSale(clusters)
+	// The ledger's precedence rule: once a plan sale, or an offer sold or raised, leaves the
+	// borrow room (over-commit pot + what the clusters for sale may release) negative, the
+	// clusters holding resources above their plan must give them back. Surface it as a
 	// global state naming them; the borrow gate already refuses any further loan.
-	if l := repman.resourceManager.Ledger(); l.Known && l.Overdrawn {
+	l := repman.resourceManager.Ledger()
+	if l.Known && l.Overdrawn {
 		var who []string
 		for _, cl := range clusters {
 			if b := repman.resourceManager.BorrowedByCluster(cl.Name); b != (cluster.PhysicalUsage{}) {
@@ -670,8 +673,24 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 			}
 		}
 		repman.SetState("GWARN017", state.State{ErrType: "WARNING", ErrKey: "GWARN017",
-			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN017"], fmt.Sprintf("over-commit pot %.1f cores / %.0f MB / %.0f GB; borrowed by %s",
-				l.OverCommitPot.Cores, l.OverCommitPot.MemBytes/1024/1024, l.OverCommitPot.DiskBytes/1024/1024/1024, strings.Join(who, ", "))),
+			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN017"], fmt.Sprintf("borrow room %.1f cores / %.0f MB / %.0f GB (over-commit pot %.1f cores + %.1f cores releasable from clusters for sale); borrowed by %s",
+				l.BorrowRoom.Cores, l.BorrowRoom.MemBytes/1024/1024, l.BorrowRoom.DiskBytes/1024/1024/1024, l.OverCommitPot.Cores, l.BorrowRoom.Cores-l.OverCommitPot.Cores, strings.Join(who, ", "))),
+			ErrFrom: "REPMAN"})
+	}
+	// Plans sold on the room the clusters for sale hold above their floors: a loan from the
+	// offers, not a sale of theirs. The state names the offers, which must be sold at their
+	// floor; sold or raised before, the room is gone and GWARN016 says the plans are oversold.
+	if l.Known && l.PlansOnForSale {
+		offers := make([]string, 0, len(l.ForSaleByCluster))
+		for name, rel := range l.ForSaleByCluster {
+			if rel.Dbu > 0 || rel.Apu > 0 {
+				offers = append(offers, fmt.Sprintf("%s (%.1f DBU, %.1f APU above its floor)", name, rel.Dbu, rel.Apu))
+			}
+		}
+		sort.Strings(offers)
+		repman.SetState("GWARN029", state.State{ErrType: "WARNING", ErrKey: "GWARN029",
+			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN029"], fmt.Sprintf("plan pot %.1f DBU / %.1f APU, plan room %.1f DBU / %.1f APU; offers: %s",
+				l.PlanPotUnits.Dbu, l.PlanPotUnits.Apu, l.PlanRoomUnits.Dbu, l.PlanRoomUnits.Apu, strings.Join(offers, ", "))),
 			ErrFrom: "REPMAN"})
 	}
 	q := repman.Conf.ResourceManagerInfraQuotaPct / 100.0
@@ -687,7 +706,8 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 	} else if usableMemMB > 0 && cMemMB > usableMemMB {
 		over = fmt.Sprintf("mem %.0f of %.0f MB", cMemMB, usableMemMB)
 	}
-	if over != "" {
+	// Plans that rest on the offers' releasable room are GWARN029's, not an over-sale yet.
+	if over != "" && !(l.Known && l.PlansOnForSale) {
 		repman.SetState("GWARN016", state.State{ErrType: "WARNING", ErrKey: "GWARN016",
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN016"], fmt.Sprintf("contracted %s (quota %.0f%%)", over, repman.Conf.ResourceManagerInfraQuotaPct)),
 			ErrFrom: "REPMAN"})

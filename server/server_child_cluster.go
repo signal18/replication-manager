@@ -626,7 +626,7 @@ func (repman *ReplicationManager) childCapacityCheck(plan ChildPlan) error {
 	if dbu < 1 {
 		dbu = 1 // the floor of a node's plan (planUnitSpec)
 	}
-	if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileDatabase, float64(dbu*plan.DBCount)); !ok {
+	if ok, why := repman.resourceManager.CanPlanIncrease("", cluster.ProfileDatabase, float64(dbu*plan.DBCount)); !ok {
 		return repman.childCapacityRefusal(fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why))
 	}
 	if plan.Proxy != "" && repman.Conf != nil {
@@ -634,7 +634,7 @@ func (repman *ReplicationManager) childCapacityCheck(plan ChildPlan) error {
 		if apu < 1 {
 			apu = 1
 		}
-		if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileCompute, float64(apu)); !ok {
+		if ok, why := repman.resourceManager.CanPlanIncrease("", cluster.ProfileCompute, float64(apu)); !ok {
 			return repman.childCapacityRefusal(fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why))
 		}
 	}

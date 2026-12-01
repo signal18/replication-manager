@@ -31064,6 +31064,22 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "borrowRoom": {
+                    "description": "over-commit pot + ForSale when the switch is on, else the over-commit pot",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "borrowRoomUnits": {
+                    "description": "borrow room per unit (smallest axis)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
                 "borrowed": {
                     "description": "Σ resources granted above the plans (DB config over plan, BKU usage over plan)",
                     "allOf": [
@@ -31080,6 +31096,33 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "consumeForSale": {
+                    "description": "cloud18-self-service-clusters-can-consume-for-sale: the gates count ForSale",
+                    "type": "boolean"
+                },
+                "forSale": {
+                    "description": "releasable physical room, whatever the switch",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "forSaleByCluster": {
+                    "description": "releasable DBU/APU per cluster for sale",
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/cluster.UnitPots"
+                    }
+                },
+                "forSaleUnits": {
+                    "description": "releasable DBU and APU, as sold (BKU stays whole: 0)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
                 "known": {
                     "type": "boolean"
                 },
@@ -31092,7 +31135,7 @@ const docTemplate = `{
                     ]
                 },
                 "overdrawn": {
-                    "description": "an over-commit pot axis is negative: borrowed resources must give way",
+                    "description": "a borrow room axis is negative: borrowed resources must give way",
                     "type": "boolean"
                 },
                 "planPot": {
@@ -31110,6 +31153,26 @@ const docTemplate = `{
                             "$ref": "#/definitions/cluster.UnitPots"
                         }
                     ]
+                },
+                "planRoom": {
+                    "description": "plan pot + ForSale when the switch is on, else the plan pot",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "planRoomUnits": {
+                    "description": "plan room per unit (smallest axis)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
+                "plansOnForSale": {
+                    "description": "the plan pot is negative but the plan room is not: plans rest on room the offers still hold",
+                    "type": "boolean"
                 },
                 "quotaPct": {
                     "type": "number"

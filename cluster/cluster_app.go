@@ -1104,12 +1104,12 @@ func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *Ap
 		// A stateful app (app-stateful: minio, rustfs) is sold in DBU (RESOURCE_MANAGER.md,
 		// "Stateful apps are DBU") and reserves what its DBU reserve, iops included, like a
 		// database: an exhausted io pot refuses it. The refusal says it is a stateful app.
-		if ok, why := cluster.resources.CanPlanIncrease(ProfileDatabase, d.Dbu); !ok {
+		if ok, why := cluster.resources.CanPlanIncrease(cluster.Name, ProfileDatabase, d.Dbu); !ok {
 			return false, "stateful app, counted in DBU: " + why
 		}
 		return true, ""
 	}
-	if ok, why := cluster.resources.CanPlanReserve(ProfileCompute, r.Apu, r.Physical()); !ok {
+	if ok, why := cluster.resources.CanPlanReserve(cluster.Name, ProfileCompute, r.Apu, r.Physical()); !ok {
 		return false, "app, counted in APU: " + why
 	}
 	return true, ""

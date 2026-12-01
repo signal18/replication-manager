@@ -7,7 +7,6 @@
 package server
 
 import (
-	"math"
 	"sort"
 
 	"github.com/signal18/replication-manager/cluster"
@@ -81,7 +80,8 @@ func (repman *ReplicationManager) infraCapacityInputs(clusters []*cluster.Cluste
 // SAME metal projected through the two profiles. Known is false when no
 // capacity is observed or declared: the pool cannot gate anything then.
 // ForSale is the part of planned held by clusters for sale (cloud18-shared) that a
-// self-service client may take (#2144): an offer is provisioned, so it never counts 0; it
+// self-service client may take (#2144), read from the ledger (ResourceLedger.ForSaleUnits),
+// which applies the same room to the plan and borrow gates: an offer is provisioned, so it never counts 0; it
 // keeps what its plans hold once given back to their floors (Cluster.PlanFloorUnits: the
 // plan rules, 1 DBU per node, 1 APU per proxy and per running app instance, an admin-locked
 // plan whole), so it stays on sale with a lower plan instead of losing an app. Its BKU plan
@@ -128,22 +128,38 @@ func (repman *ReplicationManager) infraUnitPool() InfraUnitPool {
 		if !cl.IsProvision {
 			continue // an unprovisioned cluster reserves nothing on the infrastructure
 		}
-		dbu, apu := float64(cl.GetPlanDbu()), rm.AppPlanByCluster(cl.Name).Apu
-		pool.PlannedDbu += dbu
-		pool.PlannedApu += apu
-		if cl.Conf.Cloud18Shared && repman.Conf.Cloud18SelfServiceClustersCanConsumeForSale {
-			floorDbu, floorApu := cl.PlanFloorUnits()
-			pool.ForSaleDbu += math.Max(0, dbu-floorDbu)
-			pool.ForSaleApu += math.Max(0, apu-floorApu)
-		}
+		pool.PlannedDbu += float64(cl.GetPlanDbu())
+		pool.PlannedApu += rm.AppPlanByCluster(cl.Name).Apu
 	}
 	pool.FreeDbu = pool.UsableDbu - pool.PlannedDbu
 	pool.FreeApu = pool.UsableApu - pool.PlannedApu
 	// The ledger knows what the OTHER units already reserved on the same metal: its plan pot
-	// is the honest free figure (usable minus every plan, DBU + APU + BKU, physical).
+	// is the honest free figure (usable minus every plan, DBU + APU + BKU, physical). It also
+	// holds the releasable room of the clusters for sale, the one computation the plan and
+	// borrow gates use (ResourceManager.SetForSale, fed by ProduceContractedCapacityState).
+	repman.feedLedgerForSale(clusters)
 	if l := rm.Ledger(); l.Known {
 		pool.FreeDbu = l.PlanPotUnits.Dbu
 		pool.FreeApu = l.PlanPotUnits.Apu
+		if l.ConsumeForSale {
+			pool.ForSaleDbu = l.ForSaleUnits.Dbu
+			pool.ForSaleApu = l.ForSaleUnits.Apu
+		}
 	}
 	return pool
+}
+
+// feedLedgerForSale gives the ledger the switch and, for every cluster, whether it is for
+// sale and the floor it keeps (Cluster.ForSaleFloor); the ledger derives the releasable room
+// from its own plans. Run on the capacity tick and before a pool read, so a cluster put on
+// sale, or sold, counts at once.
+func (repman *ReplicationManager) feedLedgerForSale(clusters []*cluster.Cluster) {
+	rm := repman.resourceManager
+	if rm == nil {
+		return
+	}
+	rm.SetConsumeForSale(repman.Conf.Cloud18SelfServiceClustersCanConsumeForSale)
+	for _, cl := range clusters {
+		rm.SetForSale(cl.Name, cl.ForSaleFloor())
+	}
 }

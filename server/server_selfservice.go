@@ -397,10 +397,10 @@ func (repman *ReplicationManager) selfServicePoolCheck() (borrowNote string, err
 	if !repman.Conf.Cloud18SelfServiceClustersCanBorrow || repman.resourceManager == nil {
 		return "", short
 	}
-	if ok, why := repman.resourceManager.CanBorrow(cluster.ProfileDatabase, needDbu); !ok {
+	if ok, why := repman.resourceManager.CanBorrow("", cluster.ProfileDatabase, needDbu); !ok {
 		return "", fmt.Errorf("%s; cannot borrow either: %s", short, why)
 	}
-	if ok, why := repman.resourceManager.CanBorrow(cluster.ProfileCompute, needApu); !ok {
+	if ok, why := repman.resourceManager.CanBorrow("", cluster.ProfileCompute, needApu); !ok {
 		return "", fmt.Errorf("%s; cannot borrow either: %s", short, why)
 	}
 	return fmt.Sprintf("created on borrowed capacity: %.0f DBU and %.0f APU not guaranteed (%s; cloud18-self-service-clusters-can-borrow)", needDbu, needApu, short), nil

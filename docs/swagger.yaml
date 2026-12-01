@@ -1861,6 +1861,15 @@ definitions:
         allOf:
         - $ref: '#/definitions/cluster.UnitPots'
         description: over-commit pot per unit (smallest axis)
+      borrowRoom:
+        allOf:
+        - $ref: '#/definitions/cluster.LedgerAxes'
+        description: over-commit pot + ForSale when the switch is on, else the over-commit
+          pot
+      borrowRoomUnits:
+        allOf:
+        - $ref: '#/definitions/cluster.UnitPots'
+        description: borrow room per unit (smallest axis)
       borrowed:
         allOf:
         - $ref: '#/definitions/cluster.LedgerAxes'
@@ -1870,6 +1879,23 @@ definitions:
         allOf:
         - $ref: '#/definitions/cluster.LedgerAxes'
         description: the metal (agents summed, config override winning)
+      consumeForSale:
+        description: 'cloud18-self-service-clusters-can-consume-for-sale: the gates
+          count ForSale'
+        type: boolean
+      forSale:
+        allOf:
+        - $ref: '#/definitions/cluster.LedgerAxes'
+        description: releasable physical room, whatever the switch
+      forSaleByCluster:
+        additionalProperties:
+          $ref: '#/definitions/cluster.UnitPots'
+        description: releasable DBU/APU per cluster for sale
+        type: object
+      forSaleUnits:
+        allOf:
+        - $ref: '#/definitions/cluster.UnitPots'
+        description: 'releasable DBU and APU, as sold (BKU stays whole: 0)'
       known:
         type: boolean
       overCommitPot:
@@ -1877,8 +1903,8 @@ definitions:
         - $ref: '#/definitions/cluster.LedgerAxes'
         description: capacity − reserved − borrowed
       overdrawn:
-        description: 'an over-commit pot axis is negative: borrowed resources must
-          give way'
+        description: 'a borrow room axis is negative: borrowed resources must give
+          way'
         type: boolean
       planPot:
         allOf:
@@ -1888,6 +1914,18 @@ definitions:
         allOf:
         - $ref: '#/definitions/cluster.UnitPots'
         description: plan pot per unit (smallest axis)
+      planRoom:
+        allOf:
+        - $ref: '#/definitions/cluster.LedgerAxes'
+        description: plan pot + ForSale when the switch is on, else the plan pot
+      planRoomUnits:
+        allOf:
+        - $ref: '#/definitions/cluster.UnitPots'
+        description: plan room per unit (smallest axis)
+      plansOnForSale:
+        description: 'the plan pot is negative but the plan room is not: plans rest
+          on room the offers still hold'
+        type: boolean
       quotaPct:
         type: number
       reserved:

@@ -77,8 +77,10 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
    provisioned); the name is a plain name not taken; `dbCount` 1 to 5.
 3. Channels: the parent's `replication-source-name` and the child's own must differ.
 4. Capacity, last (`childCapacityCheck`): the new cluster's reservation, DBU per node × `dbCount`
-   (DBU profile) and the proxy's `prov-proxy-apu` (APU), must fit the plan pot
-   (`ResourceManager.CanPlanIncrease`, the gate of every plan sold). The plan (confirm false, the
+   (DBU profile) and the proxy's `prov-proxy-apu` (APU), must fit the plan pot plus what the
+   clusters for sale hold above their floors (`ResourceManager.CanPlanIncrease`, the gate of every
+   plan sold; the for-sale room behind `cloud18-self-service-clusters-can-consume-for-sale`,
+   RESOURCE_MANAGER.md "The clusters for sale in the ledger"). The plan (confirm false, the
    MCP tools included: they call the route) and the creation run the same function, the creation
    again before `createCluster`, so an exhausted pot refuses both with the same message and
    creates nothing. Before, the plan said yes and the creation checked only a DBU delta over the

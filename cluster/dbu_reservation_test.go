@@ -75,8 +75,8 @@ func TestDBUReservationIsTheOneDefinition(t *testing.T) {
 				}
 				capacityOf(g, p)
 				gc := &Cluster{Name: "apps", resources: g, Conf: &config.Config{}}
-				planOK, _ := g.CanPlanIncrease(ProfileDatabase, N)
-				borrowOK, _ := g.CanBorrow(ProfileDatabase, N)
+				planOK, _ := g.CanPlanIncrease("", ProfileDatabase, N)
+				borrowOK, _ := g.CanBorrow("", ProfileDatabase, N)
 				appOK, _ := gc.appPlanIncreaseAllowed(appcnf, nil)
 				if planOK == short || borrowOK == short || appOK == short {
 					t.Fatalf("short of 1 iops=%v: plan gate %v, borrow gate %v, stateful app gate %v", short, planOK, borrowOK, appOK)
