@@ -19,6 +19,8 @@ import (
 func TestGlobalInventory(t *testing.T) {
 	repman, cl := newTokenTestManager(t)
 	cl.Conf.ProvOrchestrator = "opensvc"
+	cl.Conf.APIPublicURL = "https://repman.example:10005"
+	cl.Topology = "master-slave"
 	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk, cl.Conf.ProvTags = "4", "8G", "1T", "innodb, ,ssd"
 	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "512", "1"
 	srv := &cluster.ServerMonitor{Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1",
@@ -56,8 +58,8 @@ func TestGlobalInventory(t *testing.T) {
 	}
 	byKind := map[string]cluster.InventoryItem{}
 	for _, it := range items {
-		if it.Cluster != "c1" {
-			t.Errorf("row %s: cluster %q", it.Name, it.Cluster)
+		if it.Cluster != "c1" || it.Topology != "master-slave" || it.Uri != "https://repman.example:10005" {
+			t.Errorf("row %s: cluster %q topology %q uri %q", it.Name, it.Cluster, it.Topology, it.Uri)
 		}
 		byKind[it.Kind] = it
 	}

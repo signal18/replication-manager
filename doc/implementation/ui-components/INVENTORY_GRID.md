@@ -33,6 +33,24 @@ endpoint returns the flat list instead.
   provisioned here: 0.
 - **Node**: the working agent when the object reports one, else its placement agent.
 
+- **Topology and URI**: every local row carries its cluster's `GetTopology()` and the
+  instance's `api-public-url` (the GUI falls back to the monitor's `apiPublicUrl`).
+
+### Peer and for-sale rows
+
+Not from the endpoint: the page reuses the redux lists of the Clusters Peer and Clusters For Sale
+tabs (`state.globalClusters.clusterPeers` / `clusterForSale`, loaded by the same
+`getClusterPeers` / `getClusterForSale` thunks, dispatched by the page on its interval when Home
+says the instance has those tabs: props `showPeers`, `showForSale`). A peer list gives no
+object of its clusters, so `clusterRow()` makes one row per cluster: kind `peer` or `forSale`,
+the plan sizing (`prov-db-cpu-cores`, `prov-db-memory` MB to GB, `prov-db-disk-size` GB),
+`prov-orchestrator`, `topology`, Partner (`cloud18-domain / cloud18-sub-domain`, the For Sale
+tab's `partnerOf`) and Zone (`cloud18-infra-geo-localizations`). State: the Peer tab's health
+(UP / BLOCKER / DOWN) for a peer, provisioned or not for an offer. URI: the peer's
+`api-public-url`; none for an offer, as the For Sale tab hides the offering instance. Nothing
+the two tabs do not already hold for the same user. The Local / Peer / For sale checkboxes
+filter on `row.source`. A click opens the row's tab (`onOpenTab`, Home's `openGlobalTab`).
+
 ## Page
 
 `share/dashboard_react/src/Pages/Inventory/index.jsx`, mounted by `Pages/Home` as the global
@@ -45,9 +63,11 @@ tab `Inventory` (between Dashboard and Resources).
   default column filter and the global filter.
 - Column visibility: persisted in `localStorage` under `inventoryColumnVisibility`, every read
   and write in try/catch (a private window keeps the defaults).
-- Look: the DataTable stylesheet (`components/DataTable/styles.module.scss`), the state pill of
-  the dashboard (`components/ServerStatus`), `TagPill` for the kind, Chakra theme variables,
-  so light and dark follow the other pages. The pagination controls are DataTable's, exported as
+- Look: the table sits in `AccordionComponent` (not collapsible), the rounded card of the
+  Clusters Local list, with the DataTable stylesheet inside it (its own square border off). The
+  state pill of the dashboard (`components/ServerStatus`) for local rows; the kind is a solid
+  `TagPill` in the schemes the state pills use (blue, green, gray, orange), readable in light
+  and dark. Search box, filter inputs and buttons are pill-shaped (`borderRadius='full'`). The pagination controls are DataTable's, exported as
   `DataTablePagination` for any page that builds its own TanStack table.
 - Virtualisation: not used (no virtualiser in the dependencies); pagination at 25 to 250 rows a
   page keeps a large fleet fast.
@@ -55,6 +75,12 @@ tab `Inventory` (between Dashboard and Resources).
   and shown whole in a tooltip (the column filter still matches the full list).
 - Row click: a database opens `/clusters/{cluster}/{id}`, an app `/clusters/{cluster}/apps/{id}`;
   a proxy and a CDC link have no page of their own and open their cluster's dashboard.
+
+## Tabs while the monitor loads
+
+`Pages/Home` lists only Clusters Local until `monitor.config` is in, then every instance tab at
+once. Before, Dashboard, Inventory and Resources showed first and moved right when Clusters Peer
+and For Sale arrived, so a click aimed at Inventory could land on For Sale.
 
 ## Adding a column
 

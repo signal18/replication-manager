@@ -29,7 +29,9 @@ const (
 // given as numbers in GB; 0 when unset or unreadable. A CDC link is not provisioned here: 0.
 type InventoryItem struct {
 	Cluster       string   `json:"cluster"`
-	Kind          string   `json:"kind"` // database | proxy | app | cdc
+	Topology      string   `json:"topology"` // the cluster's topology (master-slave, galera, ...)
+	Uri           string   `json:"uri"`      // the replication-manager instance the object belongs to (api-public-url)
+	Kind          string   `json:"kind"`     // database | proxy | app | cdc
 	Id            string   `json:"id"`
 	Name          string   `json:"name"`
 	Host          string   `json:"host"`
@@ -165,6 +167,13 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			continue
 		}
 		items = append(items, a.inventoryItem(cluster.Name, orchestrator))
+	}
+	topology, uri := cluster.GetTopology(), ""
+	if conf != nil {
+		uri = conf.APIPublicURL
+	}
+	for i := range items {
+		items[i].Topology, items[i].Uri = topology, uri
 	}
 	return items
 }

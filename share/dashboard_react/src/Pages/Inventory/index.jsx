@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom'
 import {
   Box,
   Button,
+  Checkbox,
+  CheckboxGroup,
   Flex,
   Input,
   Menu,
@@ -38,21 +40,84 @@ import ServerStatus from '../../components/ServerStatus'
 import TagPill from '../../components/TagPill'
 import { isAutoReloadPaused } from '../../utility/autoReloadPause'
 import { setCluster } from '../../redux/clusterSlice'
+import { getClusterForSale, getClusterPeers } from '../../redux/globalClustersSlice'
+import AccordionComponent from '../../components/AccordionComponent'
 import styles from './styles.module.scss'
 
 // The Inventory tab of the instance view (#1843): one row per monitored object (database,
-// proxy, app, CDC link) of every cluster the user can see, from GET /api/global/inventory.
+// proxy, app, CDC link) of every local cluster the user can see, from GET /api/global/inventory,
+// and one row per cluster of the Clusters Peer and Clusters For Sale lists (the same redux lists
+// those tabs show: a peer gives no object of its clusters, only cluster-level data).
 // The first page of the dashboard on the TanStack grid model: sorting, a filter per column, a
 // global search, the columns shown or hidden per browser, pagination.
 // See doc/implementation/ui-components/INVENTORY_GRID.md.
 
 const COLUMNS_STORAGE_KEY = 'inventoryColumnVisibility'
 
+// the dashboard's solid pills (TagPill), in the colour schemes its state pills use, so they read
+// the same in light and dark
 const KINDS = {
   database: { label: 'database', colorScheme: 'blue' },
-  proxy: { label: 'proxy', colorScheme: 'purple' },
-  app: { label: 'app', colorScheme: 'green' },
-  cdc: { label: 'CDC link', colorScheme: 'orange' }
+  proxy: { label: 'proxy', colorScheme: 'green' },
+  app: { label: 'app', colorScheme: 'gray' },
+  cdc: { label: 'CDC link', colorScheme: 'orange' },
+  peer: { label: 'cluster (peer)', colorScheme: 'gray' },
+  forSale: { label: 'cluster (for sale)', colorScheme: 'gray' }
+}
+
+// where a row comes from: this instance, a peer's shared cluster, a for-sale offer
+const SOURCES = [
+  { value: 'local', label: 'Local' },
+  { value: 'peer', label: 'Peer' },
+  { value: 'forSale', label: 'For sale' }
+]
+
+// a peer cluster's health as the Clusters Peer tab reads it (healthCell): unknown until known
+const peerState = (c) => {
+  if (c?.isFailable === undefined && c?.isDown === undefined && c?.isMasterDown === undefined) return { state: '', color: 'gray' }
+  if (c.isDown || c.isMasterDown) return { state: 'DOWN', color: 'red' }
+  if (!c.isFailable) return { state: 'BLOCKER', color: 'orange' }
+  return { state: 'UP', color: 'green' }
+}
+
+// the Partner column of the Clusters For Sale tab (partnerOf)
+const partnerOf = (c) => [c['cloud18-domain'], c['cloud18-sub-domain']].filter(Boolean).join(' / ')
+
+const num = (v) => (v === undefined || v === null || v === '' || isNaN(v * 1) ? 0 : v * 1)
+
+// one inventory row for a cluster of the peer or for-sale list: its plan sizing (prov-db-memory
+// in MB, prov-db-disk-size in GB, as the peer tabs read them). A for-sale offer keeps no URI: the
+// For Sale tab does not show the offering instance either.
+const clusterRow = (c, source) => {
+  const forSale = source === 'forSale'
+  const st = forSale
+    ? c.isProvisioned === undefined
+      ? { state: '', color: 'gray' }
+      : { state: c.isProvisioned ? 'PROVISIONED' : 'NOT PROVISIONED', color: c.isProvisioned ? 'green' : 'gray' }
+    : peerState(c)
+  return {
+    source,
+    kind: source,
+    cluster: c['cluster-name'],
+    id: c['cluster-name'],
+    name: c['cluster-name'],
+    host: '',
+    port: '',
+    engine: '',
+    version: '',
+    state: st.state,
+    stateColor: st.color,
+    topology: c.topology || '',
+    uri: forSale ? '' : c['api-public-url'] || '',
+    cpuCores: num(c['prov-db-cpu-cores']),
+    memoryGb: Math.round((num(c['prov-db-memory']) / 1024) * 100) / 100,
+    diskGb: num(c['prov-db-disk-size']),
+    orchestrator: c['prov-orchestrator'] || '',
+    node: '',
+    partner: partnerOf(c),
+    zone: c['cloud18-infra-geo-localizations'] || '',
+    tags: []
+  }
 }
 
 const PAGE_SIZE_OPTIONS = [
@@ -93,10 +158,15 @@ const columnHelper = createColumnHelper()
 
 const sizeCell = (info) => (info.getValue() ? info.getValue().toLocaleString(undefined, { maximumFractionDigits: 2 }) : '')
 
-function Inventory({ onOpenCluster }) {
+function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = false }) {
   const navigate = useNavigate()
   const dispatch = useDispatch()
   const clusters = useSelector((state) => state.globalClusters.clusters)
+  const clusterPeers = useSelector((state) => state.globalClusters.clusterPeers)
+  const clusterForSale = useSelector((state) => state.globalClusters.clusterForSale)
+  const ownUri = useSelector((state) => state.globalClusters.monitor?.config?.apiPublicUrl)
+  const sourceOptions = SOURCES.filter((o) => o.value === 'local' || (o.value === 'peer' ? showPeers : showForSale))
+  const [sources, setSources] = useState(SOURCES.map((o) => o.value))
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const [items, setItems] = useState([])
   const [error, setError] = useState(null)
@@ -114,6 +184,9 @@ function Inventory({ onOpenCluster }) {
     let alive = true
     const load = async () => {
       if (loadedRef.current && isAutoReloadPaused()) return
+      // the lists of the Clusters Peer and Clusters For Sale tabs, by their own thunks
+      if (showPeers) dispatch(getClusterPeers({}))
+      if (showForSale) dispatch(getClusterForSale({}))
       try {
         const res = await globalClustersService.getGlobalInventory()
         if (alive) {
@@ -136,7 +209,22 @@ function Inventory({ onOpenCluster }) {
       alive = false
       clearInterval(id)
     }
-  }, [refreshInterval])
+  }, [refreshInterval, showPeers, showForSale])
+
+  // local objects, then the peer and for-sale clusters, as the source filter selects
+  const rows = useMemo(() => {
+    const out = []
+    if (sources.includes('local')) {
+      items.forEach((it) => out.push({ ...it, source: 'local', uri: it.uri || ownUri || '' }))
+    }
+    if (showPeers && sources.includes('peer')) {
+      ;(clusterPeers || []).forEach((c) => c?.['cluster-name'] && out.push(clusterRow(c, 'peer')))
+    }
+    if (showForSale && sources.includes('forSale')) {
+      ;(clusterForSale || []).forEach((c) => c?.['cluster-name'] && out.push(clusterRow(c, 'forSale')))
+    }
+    return out
+  }, [items, clusterPeers, clusterForSale, sources, showPeers, showForSale, ownUri])
 
   const columns = useMemo(
     () => [
@@ -145,7 +233,7 @@ function Inventory({ onOpenCluster }) {
         id: 'kind',
         header: 'Kind',
         cell: (info) => (
-          <TagPill text={info.getValue()} colorScheme={KINDS[info.row.original.kind]?.colorScheme || 'gray'} variant='subtle' />
+          <TagPill text={info.getValue()} colorScheme={KINDS[info.row.original.kind]?.colorScheme || 'gray'} />
         )
       }),
       columnHelper.accessor('name', { header: 'Name' }),
@@ -157,17 +245,24 @@ function Inventory({ onOpenCluster }) {
         header: 'State',
         cell: (info) => (
           <Flex gap={1} justify='center' wrap='nowrap'>
-            <ServerStatus state={info.getValue()} />
+            {info.row.original.source === 'local' ? (
+              <ServerStatus state={info.getValue()} />
+            ) : info.getValue() ? (
+              <TagPill text={info.getValue()} colorScheme={info.row.original.stateColor} />
+            ) : null}
             {info.row.original.isMaintenance && <TagPill text='MAINTENANCE' colorScheme='orange' />}
           </Flex>
         )
       }),
+      columnHelper.accessor('topology', { header: 'Topology' }),
       // numbers from the API (cores, GB), sorted as numbers; 0 = not provisioned, shown empty
       columnHelper.accessor('cpuCores', { header: 'CPU', sortingFn: 'basic', cell: sizeCell }),
       columnHelper.accessor('memoryGb', { header: 'Memory (GB)', sortingFn: 'basic', cell: sizeCell }),
       columnHelper.accessor('diskGb', { header: 'Disk (GB)', sortingFn: 'basic', cell: sizeCell }),
       columnHelper.accessor('orchestrator', { header: 'Orchestrator' }),
       columnHelper.accessor('node', { header: 'Node' }),
+      columnHelper.accessor((row) => row.partner || '', { id: 'partner', header: 'Partner' }),
+      columnHelper.accessor((row) => row.zone || '', { id: 'zone', header: 'Zone' }),
       // one line, cut with an ellipsis, the whole list in the tooltip; the filter reads the full text
       columnHelper.accessor((row) => (row.tags || []).join(', '), {
         id: 'tags',
@@ -179,13 +274,17 @@ function Inventory({ onOpenCluster }) {
               <Text className={styles.ellipsis}>{info.getValue()}</Text>
             </Tooltip>
           ) : null
+      }),
+      columnHelper.accessor('uri', {
+        header: 'URI',
+        cell: (info) => <Text className={styles.ellipsis}>{(info.getValue() || '').replace(/^https?:\/\//, '').replace(/\/+$/, '')}</Text>
       })
     ],
     []
   )
 
   const table = useReactTable({
-    data: items,
+    data: rows,
     columns,
     defaultColumn: { filterFn: textFilter },
     globalFilterFn: textFilter,
@@ -203,7 +302,7 @@ function Inventory({ onOpenCluster }) {
     onPaginationChange: setPagination,
     autoResetPageIndex: false,
     enableSortingRemoval: false,
-    getRowId: (row) => `${row.cluster}/${row.kind}/${row.id}`,
+    getRowId: (row) => `${row.source}/${row.cluster}/${row.kind}/${row.id}`,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
@@ -213,7 +312,10 @@ function Inventory({ onOpenCluster }) {
   // a row opens its object's page: a database server's or an app's own page; a proxy or a CDC
   // link has none, so its cluster's dashboard, where it is listed
   const openRow = (row) => {
-    if (row.kind === 'database') {
+    if (row.source === 'peer' || row.source === 'forSale') {
+      // a peer's cluster is entered from its own tab (login to the peer, subscription)
+      if (onOpenTab) onOpenTab(row.source === 'peer' ? 'Clusters Peer' : 'Clusters For Sale')
+    } else if (row.kind === 'database') {
       navigate(`/clusters/${row.cluster}/${row.id}`)
     } else if (row.kind === 'app') {
       navigate(`/clusters/${row.cluster}/apps/${row.id}`)
@@ -244,7 +346,7 @@ function Inventory({ onOpenCluster }) {
           onSearch={() => {}}
         />
         <Menu closeOnSelect={false}>
-          <MenuButton as={Button} size='sm' leftIcon={<HiViewBoards />} variant='outline'>
+          <MenuButton as={Button} size='sm' borderRadius='full' leftIcon={<HiViewBoards />} variant='outline'>
             Columns
           </MenuButton>
           <MenuList maxH='60vh' overflowY='auto' zIndex={10}>
@@ -269,6 +371,7 @@ function Inventory({ onOpenCluster }) {
         {(columnFilters.length > 0 || globalFilter) && (
           <Button
             size='sm'
+            borderRadius='full'
             variant='ghost'
             onClick={() => {
               setColumnFilters([])
@@ -277,8 +380,24 @@ function Inventory({ onOpenCluster }) {
             Clear filters
           </Button>
         )}
+        {sourceOptions.length > 1 && (
+          <CheckboxGroup
+            value={sources}
+            onChange={(values) => {
+              setSources(values)
+              table.setPageIndex(0)
+            }}>
+            <Flex gap={3} className={styles.sources}>
+              {sourceOptions.map((o) => (
+                <Checkbox key={o.value} value={o.value} size='sm'>
+                  {o.label}
+                </Checkbox>
+              ))}
+            </Flex>
+          </CheckboxGroup>
+        )}
         <Text fontSize='sm' className={styles.count}>
-          {filteredCount === items.length ? `${items.length} objects` : `${filteredCount} of ${items.length} objects`}
+          {filteredCount === rows.length ? `${rows.length} objects` : `${filteredCount} of ${rows.length} objects`}
         </Text>
       </Flex>
       {error && (
@@ -286,7 +405,12 @@ function Inventory({ onOpenCluster }) {
           {error}
         </Text>
       )}
-      <Box className={styles.tableWrapper}>
+      {/* the rounded card of the other lists (Clusters Local): header band and bordered panel */}
+      <AccordionComponent
+        heading='Inventory'
+        allowToggle={false}
+        panelClassName={styles.tableWrapper}
+        body={
         <Table size='sm' className={tableStyles.table}>
           <Thead>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -313,6 +437,7 @@ function Inventory({ onOpenCluster }) {
                     <Th key={header.id} className={`${tableStyles.tableHeader} ${styles.filterCell}`}>
                       <Input
                         size='xs'
+                        borderRadius='full'
                         value={header.column.getFilterValue() ?? ''}
                         placeholder='filter'
                         aria-label={`Filter ${header.column.columnDef.header}`}
@@ -340,7 +465,13 @@ function Inventory({ onOpenCluster }) {
                   key={row.id}
                   className={`${styles.row} ${index % 2 === 1 ? tableStyles.tableColumnEven : ''}`}
                   onClick={() => openRow(row.original)}
-                  title={row.original.kind === 'database' || row.original.kind === 'app' ? 'Open its page' : 'Open its cluster'}>
+                  title={
+                    row.original.source !== 'local'
+                      ? 'Open its tab'
+                      : row.original.kind === 'database' || row.original.kind === 'app'
+                        ? 'Open its page'
+                        : 'Open its cluster'
+                  }>
                   {row.getVisibleCells().map((cell) => (
                     <Td key={cell.id} className={`${tableStyles.tableColumn} ${styles.cell}`}>
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -351,7 +482,8 @@ function Inventory({ onOpenCluster }) {
             )}
           </Tbody>
         </Table>
-      </Box>
+        }
+      />
       {filteredCount > PAGE_SIZE_OPTIONS[0].value && <DataTablePagination table={table} pageSizeOptions={PAGE_SIZE_OPTIONS} />}
     </Box>
   )

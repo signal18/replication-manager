@@ -7,14 +7,25 @@
   }
   .search {
     max-width: rem(320);
+    input {
+      border-radius: 9999px;
+    }
+  }
+  .sources {
+    padding: 0 rem(8);
   }
   .count {
     margin-left: auto;
     opacity: 0.8;
   }
+  // inside the card's panel, which carries the rounded border: the table draws none of its own
   .tableWrapper {
     width: 100%;
     overflow-x: auto;
+    table {
+      border: none;
+      padding-left: 0;
+    }
   }
   .filterCell {
     padding: rem(2) !important;

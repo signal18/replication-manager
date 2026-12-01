@@ -30702,6 +30702,14 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "topology": {
+                    "description": "the cluster's topology (master-slave, galera, ...)",
+                    "type": "string"
+                },
+                "uri": {
+                    "description": "the replication-manager instance the object belongs to (api-public-url)",
+                    "type": "string"
+                },
                 "version": {
                     "type": "string"
                 }

@@ -99,6 +99,13 @@ function Home() {
   }, [])
 
   useEffect(() => {
+    // Until the monitor's config is in, only Clusters Local: the other tabs come all at once
+    // with it. Listing them before would put Dashboard, Inventory... first, then shift them
+    // right when Clusters Peer and For Sale arrive, under the user's click.
+    if (!monitor?.config) {
+      globalTabsRef.current = ['Clusters Local']
+      return
+    }
     if (monitor?.config?.cloud18) {
       // Hide the fleet tabs when disabled, so clients who don't use peering / the
       // marketplace aren't bothered by them at all. Peers: hidden when
@@ -124,7 +131,7 @@ function Home() {
     if (loggedUser?.User == "admin") {
       globalTabsRef.current.push('Setup')
     }
-  }, [monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
+  }, [!!monitor?.config, monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
 
   // A user with no local cluster stays on Clusters Local: the list says so and, when the
   // user has the Peer or For Sale tab, links to it; no automatic jump to another tab.
@@ -368,12 +375,16 @@ function Home() {
   const openAnalyticSettings = () => openSettingsSection(['isAnalyticChildOpen'])
   // the link of an empty Clusters Local list: the first of Peer and For Sale this user has
   const sharedClustersTab = ['Clusters Peer', 'Clusters For Sale'].find((name) => globalTabsRef.current.includes(name))
-  const openSharedClusters = () => {
-    const tabIndex = globalTabsRef.current.indexOf(sharedClustersTab)
+  const openSharedClusters = () => openGlobalTab(sharedClustersTab)
+  // an instance-level tab by its name (the Inventory's peer and for-sale rows open theirs)
+  const openGlobalTab = (name) => {
+    const tabIndex = globalTabsRef.current.indexOf(name)
     if (tabIndex < 0) return
     selectedTabRef.current = tabIndex
     setSelectedTab(tabIndex)
-    dispatch(sharedClustersTab === 'Clusters Peer' ? getClusterPeers({}) : getClusterForSale({}))
+    if (name === 'Clusters Peer' || name === 'Clusters For Sale') {
+      dispatch(name === 'Clusters Peer' ? getClusterPeers({}) : getClusterForSale({}))
+    }
   }
   const openNewClusterModal = (e) => {
     e.stopPropagation()
@@ -469,7 +480,12 @@ function Home() {
                     ? [<Billing />]
                     : []),
                   <GlobalItems />,
-                  <Inventory onOpenCluster={setDashboardTab} />,
+                  <Inventory
+                    onOpenCluster={setDashboardTab}
+                    onOpenTab={openGlobalTab}
+                    showPeers={globalTabsRef.current.includes('Clusters Peer')}
+                    showForSale={globalTabsRef.current.includes('Clusters For Sale')}
+                  />,
                   <ResourceManager />,
                   ...(globalTabsRef.current.includes('Setup')
                     ? [<ClustersGlobalSettings user={loggedUser} />]
