@@ -514,7 +514,7 @@ The New Child Cluster offers one kind per replication plugin type: **Native**
 mode) and **ColumnStore native** (`repl-columnstore-columnstore-native`). Every MariaDB engine is an
 engine of an index of the MariaDB CDC kind, never a kind; the
 user picks an engine, never a plugin: the plugin that writes it is chosen behind the scenes
-(`cluster.IndexEngineDestination`, `analyticIndexDest`). The list, in the order the user sees
+(`Cluster.IndexEngineDestination`, `analyticIndexDest`; DuckDB: its apply provider, below). The list, in the order the user sees
 (`childEngines`):
 
 | Engine | Written by | Position | Partition option | Shown disabled when |
@@ -524,7 +524,7 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
 | TidesDB | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `tidesdb` tag, a release with its package) |
 | RocksDB (MyRocks) | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `myrocks` tag) |
 | ColumnStore | the MariaDB destination, through the InnoDB staging, deleted then loaded | in the staging's transaction | no (a column store) | engine not loadable (the `mcs` tag: the engines bundle on an official image) |
-| DuckDB | the DuckDB plugin (enterprise) | its own | no (a column store) | requires the enterprise plan; engine not loaded (the `duckdb` tag) |
+| DuckDB | the MariaDB destination's link, applied by its apply provider, the DuckDB plugin (enterprise) | its own | no (a column store) | the DuckDB plugin not installed, or the plan does not grant it (the reason names `repl-mariadb-duckdb-cdc`); engine not loaded (the `duckdb` tag) |
 | S3 | the S3 plugin (enterprise), rebuilt by partition | in the delta's transaction | yes (off: the whole table rebuilt every round) | requires the enterprise plan; plugin not installed |
 | Aria, packed | designed, not built | in the delta's transaction | no: whole table only | not available yet |
 
@@ -549,8 +549,49 @@ transactional, so its checkpoints go through the staging; its table is made from
 columns only (`dbhelper.ReplaceWithColumnstoreTable`, the conversion of the ColumnStore seed:
 no key, ColumnStore's types, COLUMNSTORE_CONVERSION.md), never an `ALTER ... ENGINE=Columnstore`
 of the InnoDB table with its key; `Apply` asks the table's engine on the target
-(`dbhelper.TableEngineConn`) and deletes then loads a ColumnStore table. DuckDB and S3 are still
-written by their own plugins (enterprise, `IndexEngineDestination`).
+(`dbhelper.TableEngineConn`) and deletes then loads a ColumnStore table. S3 is written by its own
+plugin (enterprise, `repl-mariadb-s3-cdc`, its partition path); DuckDB by its apply provider, below.
+
+### Engine apply providers (DuckDB, decided 01/12)
+
+DuckDB stays enterprise: its apply is the private DuckDB plugin's (Signal18 Cloud Enterprise
+License, never in this repository nor in the public CDC library), and DuckDB is still an engine of
+the MariaDB destination for the user: an index of `repl-mariadb-mariadb-cdc` with `targetEngine`
+DuckDB, a consolidated apply. The DuckDB plugin is its **apply provider**: what the engine needs and
+the public MariaDB destination cannot give (every session out of the binlog with
+`binlog_format=MIXED`, `dbhelper.SessionNoBinlogMixed`: the engine refuses row events; the tables it
+refuses: no primary key, partitioned, other character sets, generated, invisible or BIT columns;
+the `INSTALL SONAME` of the engine) is in its binary, which runs the public CDC core like any
+destination.
+
+- **The mapping** is declared by the manifests (`applyProvider`: `{"plugin":
+  "repl-mariadb-mariadb-cdc", "engines": ["duckdb"]}`), read from the plugin directories
+  (`Cluster.indexEngineApplyProvider`, an installed provider first). repman declares it for the
+  DuckDB plugin by name (`cdcPlugins`), so a binary delivered before its manifest carried the field
+  is still the provider. `Cluster.IndexEngineDestination` (a method now: it reads the plugin
+  directories) is S3's plugin for S3, the apply provider for any other engine, "" for the engines
+  the MariaDB destination writes itself.
+- **The process**: `analyticIndexDest` routes a DuckDB index of the MariaDB destination to the
+  provider (also an index whose `destination` names the MariaDB destination explicitly): its
+  `index-<name>.toml` says `plugin = "repl-mariadb-duckdb-cdc"`, as the TOMLs written before did,
+  so an existing child's TOMLs are not rewritten (same bytes, same time: the supervisor restarts
+  nothing) and their positions (keyed by the TOML's name) stay. The old names stay aliases
+  (`duckdb`, `replplugin-duckdb`, an index with `destination = "duckdb"` and no engine).
+  `TestDuckDBIndexOfAnOlderChildKeepsItsTOML` proves it on a child shaped like a running one.
+- **The link** (`cdcLinkManifest`): a feed of an index whose engine its plugin provides is shown and
+  managed as `repl-mariadb-mariadb-cdc` (name, label "MariaDB CDC", icon), with `engine` and
+  `applyPlugin` in its JSON; the provider's tier, actions and settings kept. The index list gives
+  `plugin` (the link's) and `applyPlugin` (the binary's), the GUI "written by
+  repl-mariadb-mariadb-cdc, DuckDB applied by repl-mariadb-duckdb-cdc".
+- **Not installed or not granted**: the New Child Cluster lists DuckDB greyed with the reason naming
+  the provider ("plugin not installed on this instance (repl-mariadb-duckdb-cdc)", "requires the
+  enterprise plan (repl-mariadb-duckdb-cdc)"), the plan and the index put refuse it; an index kept
+  anyway stops with the supervisor's reason. Never another engine: the public MariaDB destination
+  refuses a DuckDB index (`InnoDB.RefuseEngine`, at the index's schema and at the apply), it never
+  writes one with a row session.
+- **The DuckDB child in table mode** (`replication-plugin-destination = repl-mariadb-duckdb-cdc`,
+  below) is unchanged: a feed without an index stays a link of the DuckDB plugin.
+- S3 is out of this model: its own plugin, its partition path.
 
 **Not yet: the insert-only merge.** A merge window that holds only INSERT events for an index's
 tables could skip the delete step (ColumnStore and DuckDB append, S3 loads into the current

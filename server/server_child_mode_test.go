@@ -120,8 +120,8 @@ func TestChildTypesListed(t *testing.T) {
 		"tidesdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"rocksdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"columnstore": {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
-		"duckdb":      {false, "requires the enterprise plan"},
-		"s3":          {false, "plugin not installed on this instance"},
+		"duckdb":      {false, "requires the enterprise plan (repl-mariadb-duckdb-cdc)"},
+		"s3":          {false, "plugin not installed on this instance (repl-mariadb-s3-cdc)"},
 		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
 	} {
 		if e := engines[value]; e.Enabled != want.enabled || e.Reason != want.reason {
@@ -186,7 +186,7 @@ func TestChildIndexEngine(t *testing.T) {
 	if err := childIndexEngineOf(parent, &plan, idx("Columnstore", "")); err != nil || !strings.Contains(strings.Join(plan.Notes, " "), "consolidated apply") {
 		t.Errorf("ColumnStore: %v %v", err, plan.Notes)
 	}
-	if cluster.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || cluster.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || cluster.IndexEngineDestination("Aria") != "" || cluster.IndexEngineDestination("Columnstore") != "" {
+	if parent.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || parent.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || parent.IndexEngineDestination("Aria") != "" || parent.IndexEngineDestination("Columnstore") != "" {
 		t.Error("the engines' plugins behind the scenes")
 	}
 }

@@ -1154,6 +1154,8 @@ definitions:
     properties:
       appliedGtid:
         type: string
+      applyPlugin:
+        type: string
       capturedGtid:
         type: string
       destination:
@@ -1164,8 +1166,10 @@ definitions:
           indexes side by side (CDC_S3_STREAM.md)
         type: string
       destinationTable:
-        description: 'Destination: the denormalized table, schema.table; Plugin: the
-          plugin that writes it'
+        description: |-
+          Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;
+          ApplyPlugin: the plugin whose binary applies its engine when that is another one (the
+          enterprise DuckDB plugin for a DuckDB index of the MariaDB destination)
         type: string
       error:
         type: string

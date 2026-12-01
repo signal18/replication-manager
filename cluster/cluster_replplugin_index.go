@@ -116,33 +116,112 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 // own (the position is keyed by the TOML's name), beside the child's own plugin.
 const replPluginIndexDestPrefix = "index-"
 
-// analyticIndexDest is the destination plugin of index e: its own (canonical name), or the
-// child's (replication-plugin-destination) when it names none or the same one.
+// analyticIndexDest is the plugin whose binary writes index e, its process: its own destination
+// (canonical name), else the child's (replication-plugin-destination); for the MariaDB destination,
+// the writer of the index's engine when it is not the MariaDB destination itself
+// (IndexEngineDestination: S3's plugin, DuckDB's apply provider). The names stay those the TOMLs
+// hold (repl-mariadb-duckdb-cdc for a DuckDB index), so no index TOML is rewritten.
 func (cluster *Cluster) analyticIndexDest(e config.ReplicationPluginIndex) string {
-	main := CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
-	if d := CanonicalReplicationPluginName(e.Destination); d != "" {
-		return d
+	d := CanonicalReplicationPluginName(e.Destination)
+	if d == "" {
+		d = CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
 	}
-	// S3 and DuckDB are engines of the MariaDB destination for the user; the plugins that write
-	// them are the enterprise ones, so such an index goes there behind the scenes (no plugin name to
-	// pick)
-	if IndexEngineDestination(e.TargetEngine) != "" && main == ReplicationPluginMariaDBMariaDBCDC {
-		return IndexEngineDestination(e.TargetEngine)
+	if d == ReplicationPluginMariaDBMariaDBCDC {
+		if w := cluster.IndexEngineDestination(e.TargetEngine); w != "" {
+			return w
+		}
 	}
-	return main
+	return d
 }
 
-// IndexEngineDestination is the plugin that writes an engine of the MariaDB destination when it is
-// not the MariaDB destination itself: S3 (rebuilt by partition) and DuckDB, each in its enterprise
-// plugin; "" for every other engine (InnoDB, Aria, TidesDB: the MariaDB destination).
-func IndexEngineDestination(engine string) string {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "s3":
-		return ReplicationPluginMariaDBS3CDC
-	case "duckdb":
-		return ReplicationPluginMariaDBDuckDBCDC
+// analyticIndexLink is the plugin index e's link is shown and managed under, and the plugin that
+// applies it when that is another one (an apply provider: the DuckDB engine of the MariaDB
+// destination is the link of repl-mariadb-mariadb-cdc, applied by repl-mariadb-duckdb-cdc).
+func (cluster *Cluster) analyticIndexLink(e config.ReplicationPluginIndex) (link, apply string) {
+	apply = cluster.analyticIndexDest(e)
+	m := cluster.cdcManifestOf(apply)
+	engine := e.TargetEngine
+	if strings.TrimSpace(engine) == "" && m.ApplyProvider != nil && len(m.ApplyProvider.Engines) == 1 {
+		engine = m.ApplyProvider.Engines[0]
 	}
-	return ""
+	if m.ApplyProvider != nil && m.ApplyProvider.Provides(m.ApplyProvider.Plugin, engine) {
+		return CanonicalReplicationPluginName(m.ApplyProvider.Plugin), apply
+	}
+	return apply, ""
+}
+
+// IndexEngineDestination is the plugin whose binary writes an index of engine on the MariaDB
+// destination when it is not the MariaDB destination itself, "" otherwise (InnoDB, Aria, TidesDB,
+// RocksDB, ColumnStore): S3, a destination of its own (rebuilt by partition, repl-mariadb-s3-cdc);
+// any other engine, its apply provider (indexEngineApplyProvider: the enterprise DuckDB plugin for
+// DuckDB), whose index stays a link of the MariaDB destination.
+func (cluster *Cluster) IndexEngineDestination(engine string) string {
+	engine = strings.ToLower(strings.TrimSpace(engine))
+	if engine == "s3" {
+		return ReplicationPluginMariaDBS3CDC
+	}
+	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
+}
+
+// indexEngineApplyProvider is the plugin whose manifest declares it applies engine for dest
+// (ApplyProvider): an installed one first, else one repman knows by name (the DuckDB plugin, so a
+// DuckDB index is routed to it, and refused with its reason, when it is not delivered); "" none.
+// The candidates: the plugins repman knows, then every plugin manifest in the plugin directories,
+// sorted.
+func (cluster *Cluster) indexEngineApplyProvider(dest, engine string) string {
+	if engine == "" || engine == "innodb" {
+		return ""
+	}
+	fallback := ""
+	for _, name := range cluster.replPluginCandidates() {
+		if !cluster.cdcManifestOf(name).ApplyProvider.Provides(dest, engine) {
+			continue
+		}
+		if cluster != nil {
+			if _, err := cluster.replPluginBinary(name); err == nil {
+				return name
+			}
+		}
+		if fallback == "" {
+			fallback = name
+		}
+	}
+	return fallback
+}
+
+// replPluginCandidates are the names of the CDC plugins repman knows, then of every plugin whose
+// manifest (<binary>.manifest.json) is in the plugin directories, canonical and each once.
+func (cluster *Cluster) replPluginCandidates() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(n string) {
+		if n = CanonicalReplicationPluginName(n); n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	for _, d := range cdcPlugins {
+		add(d.name)
+	}
+	if cluster == nil || cluster.Conf == nil {
+		return out
+	}
+	var found []string
+	for _, dir := range cluster.replPluginDirs() {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.manifest.json"))
+		for _, f := range files {
+			// the replication plugins' binaries only (repl-*, replplugin-*): not the log, archive or
+			// snapshot plugins sharing the directory
+			if n := strings.TrimSuffix(filepath.Base(f), ".manifest.json"); strings.HasPrefix(n, "repl-") || strings.HasPrefix(n, wire.BinaryPrefix) {
+				found = append(found, n)
+			}
+		}
+	}
+	sort.Strings(found)
+	for _, n := range found {
+		add(n)
+	}
+	return out
 }
 
 // analyticIndexPath is the TOML of index name on this child: index-<name>.toml, its own process.

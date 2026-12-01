@@ -35,12 +35,17 @@ func (InnoDB) Session() []string {
 
 // RefuseEngine: the MariaDB destination writes the engines of the target that take row writes
 // (InnoDB, Aria, TidesDB, RocksDB...; CheckEngine asks the target): the S3 engine takes none, its
-// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc. MyISAM is no destination
-// engine (not crash safe; Aria is the non-transactional one).
+// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc. DuckDB is applied by its
+// apply provider, the enterprise DuckDB plugin (a session out of the binlog, binlog_format MIXED:
+// the engine refuses row events), which replication-manager runs for a DuckDB index: this binary
+// never writes one, never silently another engine. MyISAM is no destination engine (not crash
+// safe; Aria is the non-transactional one).
 func (InnoDB) RefuseEngine(engine string) string {
 	switch {
 	case strings.EqualFold(engine, "S3"):
 		return "target_engine S3: S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"
+	case strings.EqualFold(engine, "DuckDB"):
+		return "target_engine DuckDB: applied by the enterprise DuckDB plugin (repl-mariadb-duckdb-cdc), which replication-manager runs for a DuckDB index when it is installed and the plan grants it"
 	case strings.EqualFold(engine, "MyISAM"):
 		return "target_engine MyISAM: not a destination engine, Aria is the non-transactional one"
 	}
@@ -111,6 +116,9 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	engine, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, table)
 	if err != nil {
 		return q, fmt.Errorf("the engine of %s.%s: %w", schema, table, err)
+	}
+	if why := (InnoDB{}).RefuseEngine(engine); why != "" {
+		return "", fmt.Errorf("%s.%s: %s", schema, table, why)
 	}
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return ApplyDeleteThenLoad(ctx, conn, schema, table, t, files, name, keys)

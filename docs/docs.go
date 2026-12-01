@@ -30113,6 +30113,9 @@ const docTemplate = `{
                 "appliedGtid": {
                     "type": "string"
                 },
+                "applyPlugin": {
+                    "type": "string"
+                },
                 "capturedGtid": {
                     "type": "string"
                 },
@@ -30121,7 +30124,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "destinationTable": {
-                    "description": "Destination: the denormalized table, schema.table; Plugin: the plugin that writes it",
+                    "description": "Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;\nApplyPlugin: the plugin whose binary applies its engine when that is another one (the\nenterprise DuckDB plugin for a DuckDB index of the MariaDB destination)",
                     "type": "string"
                 },
                 "error": {

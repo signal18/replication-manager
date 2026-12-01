@@ -55,7 +55,7 @@ export const cdcIndexRows = (s) => {
   return [
     { key: 'State', value: <Box>{stateBadge(s)} {s.error ? <Text as='span' fontSize='sm' color='red.500'>{s.error}</Text> : null}</Box> },
     ...(s.initProgress ? [{ key: 'Init', value: <InitProgress init={s.initProgress} /> }] : []),
-    { key: 'Destination', value: `${s.destinationTable} (${s.targetEngine || 'InnoDB'}), written by ${s.plugin || '-'}` },
+    { key: 'Destination', value: `${s.destinationTable} (${s.targetEngine || 'InnoDB'}), written by ${s.plugin || '-'}${s.applyPlugin ? `, ${s.targetEngine || 'its engine'} applied by ${s.applyPlugin} (enterprise)` : ''}` },
     { key: 'Mode / init', value: `${s.mode || 'index'} / ${s.init || 'select'}` },
     { key: 'Query', value: <Query sql={s.sql} /> },
     { key: 'Partitioning', value: part },

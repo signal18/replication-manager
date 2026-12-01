@@ -33,11 +33,14 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   columnstore), the label its manifest's ("Native", "MariaDB CDC", "ColumnStore native"). The
   MariaDB CDC kind carries the engine per index (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB,
   S3, packed Aria, `childEngines`, see CDC_CORE.md): ColumnStore is written by the MariaDB CDC plugin
-  itself (a consolidated apply), DuckDB and S3 by their enterprise plugins behind the scenes; none
+  itself (a consolidated apply), DuckDB applied by its apply provider, the enterprise DuckDB plugin
+  (the index still a link of the MariaDB CDC plugin, CDC_CORE.md "Engine apply providers"), S3 by its
+  own enterprise plugin behind the scenes; none
   is a kind (one MariaDB child, every MariaDB engine, every
   stream in it). Each kind is enabled, or
   listed disabled with its reason: "plugin not installed on this instance", "requires the
-  enterprise plan", "engine not loadable". Never hidden. The user picks an engine, never a plugin.
+  enterprise plan" (for the DuckDB and S3 engines, followed by the plugin that writes them),
+  "engine not loadable". Never hidden. The user picks an engine, never a plugin.
   The child's engines are its own (fixed 30/11: they followed the parent's loaded plugins, so
   RocksDB needed the myrocks tag on the parent): an engine that is not built in is enabled when
   the engines bundle can load it on the image the child runs (`EnginesBundleLoads`: the bundle on,

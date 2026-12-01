@@ -323,13 +323,7 @@ func (cluster *Cluster) replPluginBinary(plugin string) (string, error) {
 	if strings.ContainsAny(plugin, `/\`) || plugin == "" {
 		return "", fmt.Errorf("invalid plugin name %q", plugin)
 	}
-	dirs := []string{filepath.Join(cluster.Conf.WorkingDir, logplugin.PluginDirName)}
-	if exe, err := os.Executable(); err == nil {
-		if real, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = real
-		}
-		dirs = append(dirs, filepath.Join(filepath.Dir(exe), "..", "plugins"))
-	}
+	dirs := cluster.replPluginDirs()
 	names := replPluginBinaryNames(plugin)
 	for _, name := range names {
 		for _, d := range dirs {
@@ -340,6 +334,19 @@ func (cluster *Cluster) replPluginBinary(plugin string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("binary %s not found in %s", strings.Join(names, " or "), strings.Join(dirs, ", "))
+}
+
+// replPluginDirs are where the plugins' binaries are looked for, in order: the delivered ones
+// (<WorkingDir>/plugins), then the ones built next to this binary (build/binaries/.. -> build/plugins).
+func (cluster *Cluster) replPluginDirs() []string {
+	dirs := []string{filepath.Join(cluster.Conf.WorkingDir, logplugin.PluginDirName)}
+	if exe, err := os.Executable(); err == nil {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+		dirs = append(dirs, filepath.Join(filepath.Dir(exe), "..", "plugins"))
+	}
+	return dirs
 }
 
 // replPluginSourcePass is the password of the cluster that monitors the plugin's source

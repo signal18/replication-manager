@@ -152,9 +152,9 @@ type ReplicationTopology struct {
 | `repl-mysql-mariadb-native` | native | external source, multi-source (logical, async) | binlog (built in) | free |
 | `repl-postgresql-postgresql-native` | native | stream (physical), logical (publication and subscription) | postgresql (built in) | free |
 | `repl-columnstore-columnstore-native` | native | columnstore | columnstore (built in) | free |
-| `repl-mariadb-mariadb-cdc` | cdc | copy, denormalize; engine a parameter (InnoDB, Aria) | external | free |
+| `repl-mariadb-mariadb-cdc` | cdc | copy, denormalize; engine a parameter (InnoDB, Aria, TidesDB, RocksDB, ColumnStore; DuckDB through its apply provider) | external | free |
 | `repl-mariadb-columnstore-cdc` | cdc | copy, denormalize | external | free (community-maintained) |
-| `repl-mariadb-duckdb-cdc` | cdc | copy, denormalize | external | enterprise |
+| `repl-mariadb-duckdb-cdc` | cdc | copy (a DuckDB child in table mode); the apply provider of the DuckDB engine of `repl-mariadb-mariadb-cdc`'s indexes | external | enterprise |
 | `repl-mariadb-s3-cdc` | cdc | S3 by partition: the delta kept by partition, each changed partition rebuilt and exchanged | external | enterprise |
 | `repl-mariadb-s3files-cdc` | cdc | Parquet files in a bucket (also the migration path) | external | enterprise |
 | `repl-mariadb-kafka-cdc` | cdc | a topic per index | external | enterprise |
@@ -405,6 +405,14 @@ interface. A function is a verb of every plugin, or the bootstrap of one plugin.
   binary's `<binary>.manifest.json` (the file it already ships, read once per change): `source`,
   `target`, `topologies`, `settings` (a name the environment carries only), `actions`; the tier is
   the one the supervisor enforces. A known plugin keeps its name whatever its binary says.
+- **Apply providers** (`applyProvider` in the manifest: `{"plugin": "repl-mariadb-mariadb-cdc",
+  "engines": ["duckdb"]}`): the binary applies those engines of the other plugin's destination. An
+  index of one of them runs this binary (its TOML's `plugin`), and its link is shown and managed as
+  the other plugin's (`cdcLinkManifest`: the destination's name, label and icon, the engine and the
+  provider in the JSON as `engine` and `applyPlugin`; the provider's tier, actions and settings
+  kept, its binary being the one run). repman declares it for the DuckDB plugin (binaries delivered
+  before their manifest said so); any other binary declares it in its manifest, read from the plugin
+  directories (`indexEngineApplyProvider`). CDC_CORE.md "Engine apply providers".
 - **The verbs**: `Status`, `Start`, `Stop`, `Rejoin` are the supervisor's, as before (the status
   line, the TOML's enabled flag, resume or rebuild). `StartCopyEvents`, `StopCopyEvents`,
   `StartApplyEvents`, `StopApplyEvents` only when the binary's manifest lists them:

@@ -269,8 +269,9 @@ type ChildEngine struct {
 // is not built in is enabled when the child's own tag loads it (the engines bundle on the image
 // the child runs, the parent's: EnginesBundleLoads; the child gets the tag of each index's engine
 // at its creation), or when the parent's master already has it loaded (an image that carries it);
-// for DuckDB and S3, also when their enterprise plugin is on this instance and the seat's plan
-// grants it. Packed Aria is designed, not available yet.
+// for DuckDB and S3, also when the enterprise plugin that writes them is on this instance and the
+// seat's plan grants it: S3's own destination, DuckDB's apply provider (the DuckDB index stays a link
+// of the MariaDB destination). Packed Aria is designed, not available yet.
 func childEngines(parent *cluster.Cluster) []ChildEngine {
 	m := parent.GetMaster()
 	loaded := func(plugin, tag string, builtin bool) (bool, string) {
@@ -285,13 +286,19 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		}
 		return false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"
 	}
+	// the plugin whose binary writes the engine: S3's own, DuckDB's apply provider (the manifests'
+	// ApplyProvider); missing or not granted, the engine is greyed with the reason, never written by
+	// another engine's apply
 	granted := func(engine string) (bool, string) {
-		plugin := cluster.IndexEngineDestination(engine)
+		plugin := parent.IndexEngineDestination(engine)
+		if plugin == "" {
+			return false, "no plugin of this instance applies it"
+		}
 		if _, err := parent.ReplicationPluginManifest(plugin); err != nil {
-			return false, "plugin not installed on this instance"
+			return false, "plugin not installed on this instance (" + plugin + ")"
 		}
 		if err := parent.ReplicationPluginAllowed(plugin); err != nil {
-			return false, "requires the enterprise plan"
+			return false, "requires the enterprise plan (" + plugin + ")"
 		}
 		return true, ""
 	}
@@ -370,8 +377,8 @@ var childTypeHelp = map[string]string{
 
 // childTypesOf lists the kinds of child of parent, one per replication plugin type, labelled by
 // the plugin's manifest: the native plugin always (with its staging option); the MariaDB CDC
-// plugin, its engines listed per index (DuckDB and S3 are engines of its indexes, written by their
-// enterprise plugins behind the scenes, never a kind: one MariaDB child, every MariaDB engine);
+// plugin, its engines listed per index (DuckDB and S3 are engines of its indexes, written by
+// enterprise plugins behind the scenes: DuckDB's apply provider, S3's own destination, never a kind: one MariaDB child, every MariaDB engine);
 // the ColumnStore native plugin. A plugin missing or not granted stays listed, disabled, with the
 // reason.
 func childTypesOf(parent *cluster.Cluster) []ChildType {
@@ -456,7 +463,7 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 	if childColumnStores[engine] && idx.PartitionColumn != "" {
 		return fmt.Errorf("index %s: %s partitions itself: no partition option", idx.Name, idx.TargetEngine)
 	}
-	if d := cluster.IndexEngineDestination(engine); d != "" {
+	if d := parent.IndexEngineDestination(engine); d != "" {
 		if err := parent.ReplicationPluginAllowed(d); err != nil {
 			return fmt.Errorf("index %s: %s: %w", idx.Name, idx.TargetEngine, err)
 		}

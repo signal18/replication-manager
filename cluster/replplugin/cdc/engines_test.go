@@ -24,6 +24,10 @@ func TestInnoDBDestinationEngines(t *testing.T) {
 	if why := (InnoDB{}).RefuseEngine("MyISAM"); why == "" {
 		t.Fatal("MyISAM is no destination engine")
 	}
+	// DuckDB: its apply is the enterprise DuckDB plugin's (out of the binlog, MIXED), never this one's
+	if why := (InnoDB{}).RefuseEngine("DuckDB"); !strings.Contains(why, "repl-mariadb-duckdb-cdc") {
+		t.Fatalf("DuckDB: %q", why)
+	}
 	for _, e := range []string{"", "InnoDB", "Aria", "TidesDB", "RocksDB"} {
 		if why := (InnoDB{}).RefuseEngine(e); why != "" {
 			t.Errorf("%s refused: %s", e, why)

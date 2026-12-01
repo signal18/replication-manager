@@ -5,8 +5,6 @@
 package cluster
 
 import (
-	"strings"
-
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
@@ -16,9 +14,12 @@ import (
 // tables its destination may use, and the source it reads with which user.
 type CDCIndexStatus struct {
 	config.ReplicationPluginIndex
-	// Destination: the denormalized table, schema.table; Plugin: the plugin that writes it
+	// Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;
+	// ApplyPlugin: the plugin whose binary applies its engine when that is another one (the
+	// enterprise DuckDB plugin for a DuckDB index of the MariaDB destination)
 	Destination string `json:"destinationTable"`
 	Plugin      string `json:"plugin"`
+	ApplyPlugin string `json:"applyPlugin,omitempty"`
 	// State: init (its first fill running), applying (filled, the binlog applied), waiting (the
 	// feed holds it, its init not started), stopped (the feed is not running: Error says why)
 	State string `json:"state"`
@@ -50,7 +51,7 @@ type CDCIndexStatus struct {
 // its feed says of it, in the indexes' order.
 func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 	// each index is read from the feed that holds it: the child's own plugin, or its index's own
-	// destination's (DuckDB, S3: a process of their own)
+	// destination's or its engine's apply provider's (S3, DuckDB: a process of their own)
 	feeds := map[string]*CDCFeedState{}
 	for _, r := range cluster.CDCReplications() {
 		if c, ok := r.(CDCReplication); ok {
@@ -67,13 +68,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
 			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped", MergeEvery: cluster.indexMergeInterval(idx)}
-		s.Plugin = strings.TrimSpace(idx.Destination)
-		if s.Plugin == "" {
-			s.Plugin = IndexEngineDestination(strings.ToLower(idx.TargetEngine))
-		}
-		if s.Plugin == "" {
-			s.Plugin = strings.TrimSpace(cluster.Conf.ReplicationPluginDestination)
-		}
+		s.Plugin, s.ApplyPlugin = cluster.analyticIndexLink(idx)
 		if feed != nil {
 			s.SourceCluster, s.SourceHost, s.SourceUser = feed.Config.SourceCluster, feed.Config.Source.Host, feed.Config.Source.User
 			s.SourceUserIs = cluster.cdcSourceUserIs(feed.Config.Source.User)
