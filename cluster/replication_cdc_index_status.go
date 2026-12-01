@@ -42,17 +42,22 @@ type CDCIndexStatus struct {
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
 // its feed says of it, in the indexes' order.
 func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
-	var feed *CDCFeedState
+	// each index is read from the feed that holds it: the child's own plugin, or its index's own
+	// destination's (DuckDB, S3: a process of their own)
+	feeds := map[string]*CDCFeedState{}
 	for _, r := range cluster.CDCReplications() {
 		if c, ok := r.(CDCReplication); ok {
-			if s, err := c.Feed(); err == nil && len(s.Config.Indexes) > 0 {
-				feed = &s
-				break
+			if s, err := c.Feed(); err == nil {
+				s := s
+				for _, i := range s.Config.Indexes {
+					feeds[i.Name] = &s
+				}
 			}
 		}
 	}
 	out := []CDCIndexStatus{}
 	for _, idx := range cluster.Conf.ReplicationPluginIndexList() {
+		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
 			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped"}
 		s.Plugin = strings.TrimSpace(idx.Destination)

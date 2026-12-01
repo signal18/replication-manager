@@ -601,10 +601,12 @@ func nextSeqBase(stateSeq int64, appliedPath string, tr Transport) int64 {
 	return seq
 }
 
-// prunePaused drops from done the pauses of the indexes this applier does not hold (their id: a
-// removed index, or a changed one, whose new definition has a new id); true when one was dropped.
+// prunePaused drops from done what it records of the indexes this applier does not hold (their id:
+// a removed index, or a changed one, whose new definition has a new id): their pauses, their done
+// inits and their ready marks (the ready list named an index once per definition it ever had);
+// true when one was dropped.
 func (a *applier) prunePaused(done *wire.Applied) bool {
-	if len(done.Paused) == 0 {
+	if len(done.Paused) == 0 && len(done.Indexes) == 0 && len(done.Inits) == 0 {
 		return false
 	}
 	known := map[string]bool{}
@@ -618,6 +620,21 @@ func (a *applier) prunePaused(done *wire.Applied) bool {
 	for id := range done.Paused {
 		if !known[id] {
 			delete(done.Paused, id)
+			pruned = true
+		}
+	}
+	kept := done.Indexes[:0:0]
+	for _, id := range done.Indexes {
+		if known[id] {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) != len(done.Indexes) {
+		done.Indexes, pruned = kept, true
+	}
+	for k := range done.Inits {
+		if id, _, _ := strings.Cut(k, "|"); !known[id] {
+			delete(done.Inits, k)
 			pruned = true
 		}
 	}

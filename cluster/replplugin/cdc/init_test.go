@@ -937,9 +937,10 @@ func TestInitPartDeletes(t *testing.T) {
 func TestPrunePaused(t *testing.T) {
 	idx := wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}
 	a := &applier{indexes: []*indexMeta{{idx: idx}}}
-	done := &wire.Applied{Paused: map[string]string{indexID(idx): "a DDL", "sales@00000000": "an old DDL"}}
-	if !a.prunePaused(done) || len(done.Paused) != 1 || done.Paused[indexID(idx)] == "" {
-		t.Fatalf("%+v", done.Paused)
+	done := &wire.Applied{Paused: map[string]string{indexID(idx): "a DDL", "sales@00000000": "an old DDL"},
+		Indexes: []string{"sales@00000000", indexID(idx)}, Inits: map[string]string{"sales@00000000|dwh.sales": "0-1-1", indexID(idx) + "|dwh.sales": "0-1-2"}}
+	if !a.prunePaused(done) || len(done.Paused) != 1 || done.Paused[indexID(idx)] == "" || len(done.Indexes) != 1 || len(done.Inits) != 1 {
+		t.Fatalf("%+v", done)
 	}
 	if a.prunePaused(done) {
 		t.Fatal("nothing more to prune")
