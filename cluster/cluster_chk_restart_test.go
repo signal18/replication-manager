@@ -45,8 +45,7 @@ func TestCheckRestartContainerCookies_WithCookie(t *testing.T) {
 	}
 
 	// Test: Set parameters and cookie
-	server.RestartNode = "node1"
-	server.RestartRid = "container#jobs"
+	server.SetRestartParams("node1", "container#jobs")
 	err := server.SetRestartContainerCookie()
 	if err != nil {
 		t.Fatalf("Failed to create cookie: %v", err)
@@ -58,23 +57,22 @@ func TestCheckRestartContainerCookies_WithCookie(t *testing.T) {
 	}
 
 	// Verify: Parameters are stored
-	if server.RestartNode != "node1" {
-		t.Errorf("Expected RestartNode 'node1', got: %s", server.RestartNode)
+	if restartNodeOf(server) != "node1" {
+		t.Errorf("Expected RestartNode 'node1', got: %s", restartNodeOf(server))
 	}
-	if server.RestartRid != "container#jobs" {
-		t.Errorf("Expected RestartRid 'container#jobs', got: %s", server.RestartRid)
+	if restartRidOf(server) != "container#jobs" {
+		t.Errorf("Expected RestartRid 'container#jobs', got: %s", restartRidOf(server))
 	}
 
 	// Test: Delete cookie manually
 	server.DelRestartContainerCookie()
-	server.RestartNode = ""
-	server.RestartRid = ""
+	server.SetRestartParams("", "")
 
 	// Verify: Cookie deleted and parameters cleared
 	if server.HasRestartContainerCookie() {
 		t.Error("Cookie should be deleted")
 	}
-	if server.RestartNode != "" || server.RestartRid != "" {
+	if restartNodeOf(server) != "" || restartRidOf(server) != "" {
 		t.Error("Parameters should be cleared")
 	}
 
@@ -127,11 +125,11 @@ func TestRestartParameterStorage(t *testing.T) {
 	server.SetRestartRid("container#jobs")
 
 	// Verify: Parameters are stored
-	if server.RestartNode != "test-node" {
-		t.Errorf("Expected RestartNode 'test-node', got: %s", server.RestartNode)
+	if restartNodeOf(server) != "test-node" {
+		t.Errorf("Expected RestartNode 'test-node', got: %s", restartNodeOf(server))
 	}
-	if server.RestartRid != "container#jobs" {
-		t.Errorf("Expected RestartRid 'container#jobs', got: %s", server.RestartRid)
+	if restartRidOf(server) != "container#jobs" {
+		t.Errorf("Expected RestartRid 'container#jobs', got: %s", restartRidOf(server))
 	}
 
 	// Test: Create cookie
@@ -146,14 +144,13 @@ func TestRestartParameterStorage(t *testing.T) {
 	}
 
 	// Test: Clear parameters
-	server.RestartNode = ""
-	server.RestartRid = ""
+	server.SetRestartParams("", "")
 
 	// Verify: Parameters cleared
-	if server.RestartNode != "" {
+	if restartNodeOf(server) != "" {
 		t.Error("RestartNode should be empty")
 	}
-	if server.RestartRid != "" {
+	if restartRidOf(server) != "" {
 		t.Error("RestartRid should be empty")
 	}
 
@@ -205,8 +202,7 @@ func BenchmarkCheckRestartContainerCookies_WithCookies(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		// Create cookies
 		for _, srv := range cluster.Servers {
-			srv.RestartNode = "node1"
-			srv.RestartRid = ""
+			srv.SetRestartParams("node1", "")
 			srv.SetRestartContainerCookie()
 		}
 
@@ -224,15 +220,13 @@ func TestCleanupRestartCookies(t *testing.T) {
 	// Simulate lingering cookies from previous run by setting cookies and parameters
 	for i, srv := range cluster.Servers {
 		if i%2 == 0 { // Set cookies on even-indexed servers
-			srv.RestartNode = fmt.Sprintf("node-%d", i)
-			srv.RestartRid = fmt.Sprintf("rid-%d", i)
+			srv.SetRestartParams(fmt.Sprintf("node-%d", i), fmt.Sprintf("rid-%d", i))
 			err := srv.SetRestartContainerCookie()
 			if err != nil {
 				t.Fatalf("Failed to set restart cookie for server %d: %v", i, err)
 			}
 		} else { // Set parameters without cookies on odd-indexed servers
-			srv.RestartNode = fmt.Sprintf("orphan-node-%d", i)
-			srv.RestartRid = fmt.Sprintf("orphan-rid-%d", i)
+			srv.SetRestartParams(fmt.Sprintf("orphan-node-%d", i), fmt.Sprintf("orphan-rid-%d", i))
 		}
 	}
 
@@ -243,7 +237,7 @@ func TestCleanupRestartCookies(t *testing.T) {
 		if srv.HasRestartContainerCookie() {
 			cookieCount++
 		}
-		if srv.RestartNode != "" || srv.RestartRid != "" {
+		if restartNodeOf(srv) != "" || restartRidOf(srv) != "" {
 			paramCount++
 		}
 		if i%2 == 0 && !srv.HasRestartContainerCookie() {
@@ -268,11 +262,11 @@ func TestCleanupRestartCookies(t *testing.T) {
 		if srv.HasRestartContainerCookie() {
 			t.Errorf("Server %d still has restart cookie after cleanup", i)
 		}
-		if srv.RestartNode != "" {
-			t.Errorf("Server %d still has RestartNode='%s' after cleanup", i, srv.RestartNode)
+		if restartNodeOf(srv) != "" {
+			t.Errorf("Server %d still has RestartNode='%s' after cleanup", i, restartNodeOf(srv))
 		}
-		if srv.RestartRid != "" {
-			t.Errorf("Server %d still has RestartRid='%s' after cleanup", i, srv.RestartRid)
+		if restartRidOf(srv) != "" {
+			t.Errorf("Server %d still has RestartRid='%s' after cleanup", i, restartRidOf(srv))
 		}
 	}
 }
@@ -312,8 +306,7 @@ func TestCleanupRestartCookies_EmptyCluster(t *testing.T) {
 		if srv.HasRestartContainerCookie() {
 			srv.DelRestartContainerCookie()
 		}
-		srv.RestartNode = ""
-		srv.RestartRid = ""
+		srv.SetRestartParams("", "")
 	}
 
 	// Cleanup should not error on empty cluster
@@ -324,7 +317,7 @@ func TestCleanupRestartCookies_EmptyCluster(t *testing.T) {
 		if srv.HasRestartContainerCookie() {
 			t.Errorf("Server %d unexpectedly has restart cookie", i)
 		}
-		if srv.RestartNode != "" || srv.RestartRid != "" {
+		if restartNodeOf(srv) != "" || restartRidOf(srv) != "" {
 			t.Errorf("Server %d has unexpected parameters", i)
 		}
 	}
@@ -340,8 +333,7 @@ func TestCleanupRestartCookies_NilServers(t *testing.T) {
 
 	// Set a cookie on first server
 	if len(cluster.Servers) > 0 && cluster.Servers[0] != nil {
-		cluster.Servers[0].RestartNode = "test-node"
-		cluster.Servers[0].RestartRid = "test-rid"
+		cluster.Servers[0].SetRestartParams("test-node", "test-rid")
 		err := cluster.Servers[0].SetRestartContainerCookie()
 		if err != nil {
 			t.Fatalf("Failed to set cookie: %v", err)
@@ -357,7 +349,7 @@ func TestCleanupRestartCookies_NilServers(t *testing.T) {
 			if srv.HasRestartContainerCookie() {
 				t.Errorf("Server %d still has cookie after cleanup", i)
 			}
-			if srv.RestartNode != "" || srv.RestartRid != "" {
+			if restartNodeOf(srv) != "" || restartRidOf(srv) != "" {
 				t.Errorf("Server %d still has parameters after cleanup", i)
 			}
 		}
@@ -366,27 +358,64 @@ func TestCleanupRestartCookies_NilServers(t *testing.T) {
 
 // TestCheckRestartContainerCookies_RestartInProgressSkipped: a server whose restart already
 // runs in the background is not restarted a second time, and the check returns at once
-// (the monitor tick waits for it, so it must never wait for a restart).
+// (the monitor tick waits for it, so it must never wait for a restart). The guard is keyed
+// by URL: a replaced server object with the same URL is skipped too.
 func TestCheckRestartContainerCookies_RestartInProgressSkipped(t *testing.T) {
 	cluster := setupTestCluster(t, 1)
 	defer cleanupTestCluster(t, cluster)
 
 	srv := cluster.Servers[0]
-	srv.RestartNode = "node1"
+	srv.SetRestartNode("node1")
 	if err := srv.SetRestartContainerCookie(); err != nil {
 		t.Fatalf("Failed to create cookie: %v", err)
 	}
-	srv.restartInProgress.Store(true)
+	cluster.restartsRunning.Store(srv.URL, struct{}{})
 
 	cluster.CheckRestartContainerCookies()
 
-	if !srv.restartInProgress.Load() {
+	if _, running := cluster.restartsRunning.Load(srv.URL); !running {
 		t.Error("the running restart's guard must stay set")
 	}
 	if !srv.HasRestartContainerCookie() {
 		t.Error("the cookie belongs to the running restart and must not be consumed")
 	}
-	if srv.RestartNode != "node1" {
-		t.Errorf("the running restart's parameters must be kept, got node %q", srv.RestartNode)
+	if node, _ := srv.GetRestartParams(); node != "node1" {
+		t.Errorf("the running restart's parameters must be kept, got node %q", node)
 	}
 }
+
+// TestRunRestartContainerCookie_PanicRecovered: a panic in the background restart never
+// reaches the monitor (F2): it is logged, the cookie and the parameters are consumed so the
+// next tick does not retry it, and the guard is released.
+func TestRunRestartContainerCookie_PanicRecovered(t *testing.T) {
+	cluster := setupTestCluster(t, 1)
+	defer cleanupTestCluster(t, cluster)
+
+	srv := cluster.Servers[0]
+	srv.SetRestartParams("node1", "")
+	if err := srv.SetRestartContainerCookie(); err != nil {
+		t.Fatalf("Failed to create cookie: %v", err)
+	}
+	cluster.restartsRunning.Store(srv.URL, struct{}{})
+	savedConf := cluster.Conf
+	cluster.Conf = nil // RestartDatabaseService dereferences the configuration: a panic
+	func() {
+		defer func() { cluster.Conf = savedConf }()
+		cluster.runRestartContainerCookie(srv, "node1", "")
+	}()
+
+	if _, running := cluster.restartsRunning.Load(srv.URL); running {
+		t.Error("the guard must be released after a panic")
+	}
+	if srv.HasRestartContainerCookie() {
+		t.Error("the cookie must be consumed after a panic, or every tick retries the restart")
+	}
+	if node, rid := srv.GetRestartParams(); node != "" || rid != "" {
+		t.Errorf("the parameters must be cleared after a panic, got %q %q", node, rid)
+	}
+}
+
+// restartNodeOf and restartRidOf read the restart parameters under their lock: a
+// background restart started by CheckRestartContainerCookies may clear them meanwhile.
+func restartNodeOf(s *ServerMonitor) string { n, _ := s.GetRestartParams(); return n }
+func restartRidOf(s *ServerMonitor) string  { _, r := s.GetRestartParams(); return r }
