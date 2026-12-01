@@ -5,7 +5,7 @@ import RMButton from '../RMButton'
 import styles from './styles.module.scss'
 import { useDispatch } from 'react-redux'
 import ConfirmModal from '../Modals/ConfirmModal'
-import { runSysBench, cleanupSysBench } from '../../redux/clusterSlice'
+import { runSysBench, cleanupSysBench, stopSysBench } from '../../redux/clusterSlice'
 
 const SYSBENCH_TESTS = [
   { name: 'oltp_read_write', value: 'oltp_read_write' },
@@ -49,6 +49,7 @@ function DropdownSysbench({ clusterName }) {
   const dispatch = useDispatch()
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isCleanupConfirmOpen, setIsCleanupConfirmOpen] = useState(false)
+  const [isStopConfirmOpen, setIsStopConfirmOpen] = useState(false)
   const [selectedThread, setSelectedThread] = useState(THREAD_OPTIONS[0])
   const [selectedTest, setSelectedTest] = useState(SYSBENCH_TESTS[0])
   const [selectedTime, setSelectedTime] = useState(TIME_OPTIONS[0])
@@ -75,6 +76,9 @@ function DropdownSysbench({ clusterName }) {
       <RMButton type='button' onClick={openConfirmModal}>
         Run
       </RMButton>
+      <RMButton type='button' colorScheme='orange' onClick={() => setIsStopConfirmOpen(true)}>
+        Stop
+      </RMButton>
       <RMButton type='button' colorScheme='red' onClick={() => setIsCleanupConfirmOpen(true)}>
         Cleanup
       </RMButton>
@@ -86,6 +90,17 @@ function DropdownSysbench({ clusterName }) {
             ? `Run ${selectedTest.name} for ${selectedTime.name}, scaling threads from 1 to 2×CPU cores?`
             : `Run ${selectedTest.name} on ${selectedTables.name} table(s) with ${selectedThread.name} threads for ${selectedTime.name}?`}
           onConfirmClick={runSysbench}
+        />
+      )}
+      {isStopConfirmOpen && (
+        <ConfirmModal
+          isOpen={isStopConfirmOpen}
+          closeModal={() => setIsStopConfirmOpen(false)}
+          title='Stop the running sysbench? Its tables stay until Cleanup.'
+          onConfirmClick={() => {
+            dispatch(stopSysBench({ clusterName }))
+            setIsStopConfirmOpen(false)
+          }}
         />
       )}
       {isCleanupConfirmOpen && (

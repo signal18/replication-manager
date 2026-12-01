@@ -9375,7 +9375,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: This endpoint runs sysbench for the specified cluster.
+      description: 'This endpoint runs sysbench for the specified cluster. Each sysbench
+        command reads the settings when it starts: a setting changed while a command
+        runs (sysbench-time during a run) applies to the next command, not to the
+        running one. The stop action ends a run.'
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -9428,6 +9431,45 @@ paths:
           schema:
             type: string
       summary: Run sysbench for a specific cluster
+      tags:
+      - ClusterTest
+  /api/clusters/{clusterName}/actions/sysbench-stop:
+    post:
+      description: 'Kills the running sysbench command and starts no further step
+        of the benchmark (prepare, run, next thread count). A stop is not a failure
+        (no WARN0270). The tables stay: the cleanup action drops them.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Sysbench stopped
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: No cluster found
+          schema:
+            type: string
+        "409":
+          description: No sysbench running
+          schema:
+            type: string
+      summary: Stop the running sysbench of a specific cluster
       tags:
       - ClusterTest
   /api/clusters/{clusterName}/actions/unsafe-rejoin/{method}:

@@ -507,7 +507,8 @@ func (cluster *Cluster) RunBench() error {
 }
 
 func (cluster *Cluster) RunSysbench() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
 	if err := cluster.CleanupBench(); err != nil {
 		return err
 	}
@@ -520,7 +521,8 @@ func (cluster *Cluster) RunSysbench() (err error) {
 // RunSysbenchScaleThreads runs the configured test doubling threads from 1 up to 2×cores.
 // Each thread count is logged as a normal entry with IsScale=true and a shared ScaleGroup timestamp.
 func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
 	scaleGroupTime := time.Now()
 
 	prepareStart := time.Now()
@@ -549,6 +551,9 @@ func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
 	for threads <= maxThreads {
 		cluster.Conf.SysbenchThreads = threads
 		_, _, _, threadErr := cluster.RunSysBench("oltp", strconv.Itoa(threads), "1000000", strconv.Itoa(cluster.Conf.SysbenchTime), "complex", scaleGroupTime)
+		if errors.Is(threadErr, errSysbenchStopped) {
+			return threadErr // the tables stay: Cleanup drops them
+		}
 		if threadErr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Scale run at %d threads failed: %s", threads, threadErr)
 			runErr = fmt.Errorf("%d threads: %w", threads, threadErr)
@@ -566,7 +571,8 @@ func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
 }
 
 func (cluster *Cluster) RunSysbenchTPCPerMinuteIncreaseThreads() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
 	if err := cluster.CleanupBench(); err != nil {
 		return err
 	}
@@ -576,7 +582,11 @@ func (cluster *Cluster) RunSysbenchTPCPerMinuteIncreaseThreads() (err error) {
 	threads := 1
 	var runErr error // a failed thread count leaves the benchmark failed (WARN0270)
 	for threads <= 256 {
-		if _, _, _, threadErr := cluster.RunSysBench("tpcc", strconv.Itoa(threads), "1000000", "60", "complex"); threadErr != nil {
+		_, _, _, threadErr := cluster.RunSysBench("tpcc", strconv.Itoa(threads), "1000000", "60", "complex")
+		if errors.Is(threadErr, errSysbenchStopped) {
+			return threadErr
+		}
+		if threadErr != nil {
 			runErr = fmt.Errorf("%d threads: %w", threads, threadErr)
 		}
 		threads = threads * 2
@@ -1062,7 +1072,14 @@ func (cluster *Cluster) sysbenchOutput(step string, cmd *exec.Cmd) ([]byte, erro
 	if env := sysbenchTLSEnv(cmd.Args); len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	out, err := cmd.CombinedOutput()
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cluster.sysbenchRun.exec(cmd)
+	out := buf.Bytes()
+	if errors.Is(err, errSysbenchStopped) {
+		return out, fmt.Errorf("sysbench %s: %w", step, err)
+	}
 	if err == nil {
 		return out, nil
 	}
@@ -1099,6 +1116,10 @@ func sysbenchTLSEnv(args []string) []string {
 // setBenchmarkFailure records the outcome of a benchmark launched by the API: a failure is
 // WARN0270 on the cluster until a benchmark runs through (checkBenchmarkState).
 func (cluster *Cluster) setBenchmarkFailure(err error) {
+	if errors.Is(err, errSysbenchStopped) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Benchmark stopped by an operator: %s", err)
+		err = nil // a stop is not a failure
+	}
 	if err == nil {
 		cluster.benchmarkFailure.Store("")
 		return

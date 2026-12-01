@@ -192,6 +192,7 @@ var toolACLPaths = map[string]string{
 	"cluster-checksum-tables":               "/actions/checksum-all-tables",
 	"cluster-sysbench-run":                  "/actions/sysbench",
 	"cluster-sysbench-cleanup":              "/actions/cluster-sysbench-cleanup",
+	"cluster-sysbench-stop":                 "/actions/sysbench-stop",
 	"cluster-set-setting":                   "/settings/actions/set/{setting}/{value}",
 	"cluster-switch-setting":                "/settings/actions/switch/{setting}",
 	"cluster-bootstrap-replication":         "/actions/replication/bootstrap",

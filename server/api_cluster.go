@@ -777,6 +777,11 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbench)),
 	))
 
+	router.Handle("/api/clusters/{clusterName}/actions/sysbench-stop", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbenchStop)),
+	)).Methods("POST")
+
 	router.Handle("/api/clusters/{clusterName}/actions/sysbench-cleanup", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbenchCleanup)),
@@ -8066,7 +8071,7 @@ func (repman *ReplicationManager) handlerMuxClusterOptimize(w http.ResponseWrite
 
 // handlerMuxClusterSysbench handles the execution of sysbench for a given cluster.
 // @Summary Run sysbench for a specific cluster
-// @Description This endpoint runs sysbench for the specified cluster.
+// @Description This endpoint runs sysbench for the specified cluster. Each sysbench command reads the settings when it starts: a setting changed while a command runs (sysbench-time during a run) applies to the next command, not to the running one. The stop action ends a run.
 // @Tags ClusterTest
 // @Accept json
 // @Produce json
@@ -8133,6 +8138,37 @@ func (repman *ReplicationManager) handlerMuxClusterSysbenchCleanup(w http.Respon
 	} else {
 		http.Error(w, "No cluster found:"+vars["clusterName"], http.StatusNotFound)
 	}
+}
+
+// handlerMuxClusterSysbenchStop stops the running benchmark of a cluster.
+// @Summary Stop the running sysbench of a specific cluster
+// @Description Kills the running sysbench command and starts no further step of the benchmark (prepare, run, next thread count). A stop is not a failure (no WARN0270). The tables stay: the cleanup action drops them.
+// @Tags ClusterTest
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {string} string "Sysbench stopped"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No cluster found"
+// @Failure 409 {string} string "No sysbench running"
+// @Router /api/clusters/{clusterName}/actions/sysbench-stop [post]
+func (repman *ReplicationManager) handlerMuxClusterSysbenchStop(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster found:"+vars["clusterName"], http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	if !mycluster.StopSysbench() {
+		http.Error(w, "No sysbench running", http.StatusConflict)
+		return
+	}
+	io.WriteString(w, "Sysbench stopped")
 }
 
 // handlerMuxClusterApplyDynamicConfig handles the application of dynamic configuration for a given cluster.

@@ -4260,7 +4260,7 @@
         },
         "/api/clusters/{clusterName}/actions/sysbench": {
             "post": {
-                "description": "This endpoint runs sysbench for the specified cluster.",
+                "description": "This endpoint runs sysbench for the specified cluster. Each sysbench command reads the settings when it starts: a setting changed while a command runs (sysbench-time during a run) applies to the next command, not to the running one. The stop action ends a run.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4339,6 +4339,61 @@
                     },
                     "500": {
                         "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/actions/sysbench-stop": {
+            "post": {
+                "description": "Kills the running sysbench command and starts no further step of the benchmark (prepare, run, next thread count). A stop is not a failure (no WARN0270). The tables stay: the cleanup action drops them.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTest"
+                ],
+                "summary": "Stop the running sysbench of a specific cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Sysbench stopped",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "No sysbench running",
                         "schema": {
                             "type": "string"
                         }

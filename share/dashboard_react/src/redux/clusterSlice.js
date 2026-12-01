@@ -1976,6 +1976,18 @@ export const cleanupSysBench = createGuardedAsyncThunk('cluster/cleanupSysBench'
   }
 })
 
+export const stopSysBench = createGuardedAsyncThunk('cluster/stopSysBench', async ({ clusterName }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.stopSysbench(clusterName, baseURL)
+    showSuccessBanner('Sysbench stopped', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Sysbench stop failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
 export const runRegressionTests = createGuardedAsyncThunk(
   'cluster/runRegressionTests',
   async ({ clusterName, testName }, thunkAPI) => {

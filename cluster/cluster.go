@@ -461,6 +461,7 @@ type Cluster struct {
 	CanInitNodes                        bool                        `json:"canInitNodes" groups:"web"`
 	errorInitNodes                      error                       `json:"-"`
 	benchmarkFailure                    atomic.Value                `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
+	sysbenchRun                         sysbenchRun                 `json:"-"` // the running benchmark and its sysbench process, for the stop action
 	CanConnectVault                     bool                        `json:"canConnectVault"`
 	errorConnectVault                   error                       `json:"-"`
 	SqlErrorLog                         *logsql.Logger              `json:"-"`

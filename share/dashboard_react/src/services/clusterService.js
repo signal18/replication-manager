@@ -207,6 +207,7 @@ export const clusterService = {
   // Test run APIs
   runSysbench,
   cleanupSysbench,
+  stopSysbench,
   getSysbenchHistory,
   runRegressionTests,
 
@@ -963,6 +964,10 @@ function cleanupSysbench(clusterName, test, baseURL, tables) {
 
 function runRegressionTests(clusterName, testName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/tests/actions/run/${testName}`)
+}
+
+function stopSysbench(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/actions/sysbench-stop`)
 }
 
 function getSysbenchHistory(clusterName, baseURL) {
