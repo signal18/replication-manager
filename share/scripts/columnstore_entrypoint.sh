@@ -339,6 +339,31 @@ start_node() {
 	return 1
 }
 
+# CMAPI 23.10's container dispatcher starts PrimProc a fixed second after controllernode: when
+# controllernode is slower to listen on 8616, PrimProc cannot mark the system ready
+# ("SessionManager::setSystemState() failed (network)" in its log) and every ColumnStore query
+# answers "The system is not yet ready to accept queries" until PrimProc restarts (RapidSpace,
+# 2026-12-01). Once the DBRM answers, PrimProc is restarted when its log of this start (the lines
+# after $1) says so, the way CMAPI starts it (as mysql, jemalloc preloaded).
+restart_primproc_if_not_ready() {
+	local from="$1" jemalloc i
+	if ! tail -n +"$((from + 1))" "$CS_LOG_DIR/primproc.log" 2>/dev/null | grep -q 'setSystemState() failed'; then
+		return 0
+	fi
+	log "PrimProc started before the DBRM answered, ColumnStore not ready: PrimProc restarted"
+	stop_proc PrimProc 10
+	jemalloc="$(ldconfig -p 2>/dev/null | awk '/libjemalloc/ {print $NF; exit}')"
+	gosu mysql env MALLOC_CONF= LD_PRELOAD="$jemalloc" /usr/bin/PrimProc >>"$CS_LOG_DIR/primproc.log" 2>&1 &
+	for i in $(seq 1 30); do
+		if pgrep -x PrimProc >/dev/null; then
+			return 0
+		fi
+		sleep 1
+	done
+	log "PrimProc did not start again"
+	return 1
+}
+
 # fallback when CMAPI does not answer: stop one process with SIGTERM, bounded, then SIGKILL
 stop_proc() {
 	local name="$1" wait="$2" i
@@ -460,6 +485,8 @@ case "${1:-}" in
 		name_node
 		sync_hosts_loop &
 		cs_ok=1
+		# PrimProc's log before this start (restart_primproc_if_not_ready)
+		primproc_from="$(wc -l <"$CS_LOG_DIR/primproc.log" 2>/dev/null || echo 0)"
 		start_cmapi || cs_ok=0
 		if [ "$cs_ok" = 1 ]; then
 			start_node || cs_ok=0
@@ -473,6 +500,9 @@ case "${1:-}" in
 		# UM and remote on a PM (a PM waiting on 127.0.0.1 exited after 180 s)
 		if [ "$cs_ok" = 1 ]; then
 			wait_port 8616 controllernode "$(/usr/bin/mcsGetConfig DBRM_Controller IPAddr 2>/dev/null || echo 127.0.0.1)" || cs_ok=0
+		fi
+		if [ "$cs_ok" = 1 ]; then
+			restart_primproc_if_not_ready "$primproc_from" || cs_ok=0
 		fi
 		if [ "$cs_ok" = 0 ]; then
 			# our image: no server without ColumnStore, as always

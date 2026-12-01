@@ -1,9 +1,9 @@
 # InnoDB, ColumnStore, DuckDB and S3 in one database server: the memory split
 
-One MariaDB database service can carry ColumnStore, S3 and DuckDB with InnoDB: the image
-`signal18/mariadb-columnstore:<release>` (the official image plus ColumnStore and CMAPI) with the
-db tags `mcs,s3,duckdb`, the S3 and DuckDB engines fetched by the engines bundle
-([ENGINES_BUNDLE.md](ENGINES_BUNDLE.md)). The configurator sizes every engine from the same
+One MariaDB database service can carry ColumnStore, S3 and DuckDB with InnoDB: the official image
+with the db tags `mcs,s3,duckdb`, the three engines fetched by the engines bundle
+([ENGINES_BUNDLE.md](ENGINES_BUNDLE.md), ColumnStore with CMAPI), or our image
+`signal18/mariadb-columnstore:<release>`, which ships ColumnStore. The configurator sizes every engine from the same
 `prov-db-memory`, so that they share the container without an OOM.
 
 ## The problem
@@ -92,8 +92,8 @@ ColumnStore reads its memory from `/etc/columnstore/Columnstore.xml`, not from a
 file. That file is not renderable whole: CMAPI owns it (the nodes, the dbroots, the module
 names), rewrites it on every node at each node add, and it lives on the ColumnStore volume. So the
 configurator renders only the settings, one `<Section> <Key> <Value>` per line, in
-`/etc/mysql/columnstore/Columnstore.settings`, and the image's entrypoint
-(`docker/columnstore/columnstore-entrypoint.sh`, `apply_settings`) sets each into Columnstore.xml
+`/etc/mysql/columnstore/Columnstore.settings`, and the ColumnStore entrypoint
+(`share/scripts/columnstore_entrypoint.sh`, `apply_settings`, the bundle's and our image's) sets each into Columnstore.xml
 with `mcsSetConfig` at every start, after the cgroup setting and before CMAPI starts the processes.
 This is the only image change, and it is generic: the values come from the moduleset. Section,
 key and value are checked against `[A-Za-z0-9_]` / `[A-Za-z0-9%._-]` (nothing of the file reaches
@@ -173,7 +173,7 @@ settings at its start. Not changed.
   `chunkMemMB`.
 - `cluster/srv_cnf.go`: the placeholders.
 - `server/server.go`: the default of `prov-db-memory-shared-pct`.
-- `docker/columnstore/columnstore-entrypoint.sh`: `apply_settings`.
+- `share/scripts/columnstore_entrypoint.sh`: `apply_settings`.
 - `cluster/prov_engines_bundle.go`: the ColumnStore image accepted by the engines bundle.
 - Tests: `cluster/configurator/configurator_engine_mem_test.go`,
   `cluster/prov_engines_bundle_test.go`.
