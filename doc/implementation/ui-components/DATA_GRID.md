@@ -13,6 +13,8 @@ extracted so every long list uses the same one, not a copy per page (T2).
   column whose value is a React element (an action menu).
 - **Columns** menu: show or hide any column with a string header, kept per browser in
   `localStorage[storageKey]` (every read and write in try/catch; no key, no persistence).
+- The filter inputs: white text, a light white placeholder and a white cursor on the header's
+  blue (`--primary-color`, dark blue in both themes).
 - Pagination (25 / 50 / 100 / 250, default 50), DataTable's controls (`DataTablePagination`);
   the page index is not reset by a refresh (`autoResetPageIndex: false`), only by a filter.
 - The rounded card of the other lists (`AccordionComponent`, not collapsible) with the
@@ -41,7 +43,7 @@ Plain TanStack column defs (`createColumnHelper`). Conventions:
 | Server > Process list | processes | kill (ProcessMenu) | id, time |
 | Server > Slow queries | queries | (toolbar: the page's own) | exec time, rows examined, rows sent |
 | Server > Digest queries (PFS or slow log) | digests | EXPLAIN | count, times, rows, plans |
-| Server > Tables | tables, grouped by schema | per table: checksum, repair, analyze; per schema (group row): checksum, analyze | rows, data, index, % |
+| Server > Tables (the server's list, else the cluster's dictionary from `/schema`) | tables, grouped by schema | per table: checksum, repair, analyze; per schema (group row): checksum, analyze | rows, data, index, % |
 | Server > Status | Status Delta, Status InnoDB | - | value |
 | Server > Variables | variables | preserve, edit, the page's own actions | - |
 | Server > Metadata locks | locks | - | lock time |

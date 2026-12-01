@@ -24,11 +24,19 @@
       padding-left: 0;
     }
   }
+  // the filter inputs sit on the header band: white text, a light placeholder and a white
+  // cursor, readable on it in light and dark themes
   .filterCell {
     padding: rem(2) !important;
     input {
       min-width: rem(60);
       background-color: var(--primary-color);
+      color: #fff !important;
+      caret-color: #fff;
+      &::placeholder {
+        color: rgba(255, 255, 255, 0.75);
+        opacity: 1;
+      }
     }
   }
   // one line per row, as the servers table (singleLineRows)
