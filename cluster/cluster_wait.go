@@ -132,6 +132,11 @@ func (cluster *Cluster) WaitClusterStop() error {
 }
 
 func (cluster *Cluster) WaitProxyEqualMaster() error {
+	// a cluster without a proxy has none to wait for: a child of one database (an analytic CDC
+	// child) failed its provision in test mode, "Failed to join master via proxy" (01/12)
+	if len(cluster.Proxies) == 0 {
+		return nil
+	}
 	exitloop := 0
 	ticker := time.NewTicker(time.Millisecond * time.Duration(cluster.Conf.MonitoringTicker*1000))
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting for proxy to join master")
