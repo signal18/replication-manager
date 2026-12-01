@@ -53,6 +53,9 @@ filter on `row.source`. A click opens the row's tab (`onOpenTab`, Home's `openGl
 
 ## Page
 
+The grid itself is the shared `components/DataGrid` (DATA_GRID.md); the page gives it its
+rows, columns, the Local / Peer / For sale checkboxes and the row click.
+
 `share/dashboard_react/src/Pages/Inventory/index.jsx`, mounted by `Pages/Home` as the global
 tab `Inventory` (between Dashboard and Resources).
 

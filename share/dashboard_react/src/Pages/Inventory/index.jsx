@@ -1,47 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useNavigate } from 'react-router-dom'
-import {
-  Box,
-  Button,
-  Checkbox,
-  CheckboxGroup,
-  Flex,
-  Input,
-  Menu,
-  MenuButton,
-  MenuItemOption,
-  MenuList,
-  MenuOptionGroup,
-  Table,
-  Tbody,
-  Td,
-  Text,
-  Th,
-  Thead,
-  Tooltip,
-  Tr
-} from '@chakra-ui/react'
-import {
-  createColumnHelper,
-  flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
-  useReactTable
-} from '@tanstack/react-table'
-import { HiArrowNarrowDown, HiArrowNarrowUp, HiViewBoards } from 'react-icons/hi'
+import { Checkbox, CheckboxGroup, Flex, Text, Tooltip } from '@chakra-ui/react'
+import { createColumnHelper } from '@tanstack/react-table'
 import { globalClustersService } from '../../services/globalClustersService'
-import { DataTablePagination } from '../../components/DataTable'
-import tableStyles from '../../components/DataTable/styles.module.scss'
-import SearchBox from '../../components/SearchBox'
 import ServerStatus from '../../components/ServerStatus'
 import TagPill from '../../components/TagPill'
+import DataGrid, { numericSort } from '../../components/DataGrid'
 import { isAutoReloadPaused } from '../../utility/autoReloadPause'
 import { setCluster } from '../../redux/clusterSlice'
 import { getClusterForSale, getClusterPeers } from '../../redux/globalClustersSlice'
-import AccordionComponent from '../../components/AccordionComponent'
 import styles from './styles.module.scss'
 
 // The Inventory tab of the instance view (#1843): one row per monitored object (database,
@@ -51,8 +19,6 @@ import styles from './styles.module.scss'
 // The first page of the dashboard on the TanStack grid model: sorting, a filter per column, a
 // global search, the columns shown or hidden per browser, pagination.
 // See doc/implementation/ui-components/INVENTORY_GRID.md.
-
-const COLUMNS_STORAGE_KEY = 'inventoryColumnVisibility'
 
 // the dashboard's solid pills (TagPill), in the colour schemes its state pills use, so they read
 // the same in light and dark
@@ -120,40 +86,6 @@ const clusterRow = (c, source) => {
   }
 }
 
-const PAGE_SIZE_OPTIONS = [
-  { name: 'show 25', value: 25 },
-  { name: 'show 50', value: 50 },
-  { name: 'show 100', value: 100 },
-  { name: 'show 250', value: 250 }
-]
-
-// the per-browser column choice; storage may be absent or refuse (private window): defaults then
-function readColumnVisibility() {
-  try {
-    return JSON.parse(localStorage.getItem(COLUMNS_STORAGE_KEY) || '{}') || {}
-  } catch (e) {
-    return {}
-  }
-}
-
-function writeColumnVisibility(visibility) {
-  try {
-    localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(visibility))
-  } catch (e) {
-    /* the choice lasts the session only */
-  }
-}
-
-// one text match for the column filters and the global search: the cell's text contains the
-// typed text, case ignored
-const textFilter = (row, columnId, filterValue) => {
-  const value = row.getValue(columnId)
-  if (value == null) return false
-  return String(Array.isArray(value) ? value.join(' ') : value)
-    .toLowerCase()
-    .includes(String(filterValue).toLowerCase())
-}
-
 const columnHelper = createColumnHelper()
 
 const sizeCell = (info) => (info.getValue() ? info.getValue().toLocaleString(undefined, { maximumFractionDigits: 2 }) : '')
@@ -172,11 +104,6 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
   const [error, setError] = useState(null)
   const [loaded, setLoaded] = useState(false)
   const loadedRef = useRef(false)
-  const [sorting, setSorting] = useState([{ id: 'cluster', desc: false }])
-  const [columnFilters, setColumnFilters] = useState([])
-  const [globalFilter, setGlobalFilter] = useState('')
-  const [columnVisibility, setColumnVisibility] = useState(readColumnVisibility)
-  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 50 })
 
   // own fetch on the dashboard's refresh interval, as the Resources tab; skipped while the
   // auto-reload is paused
@@ -238,7 +165,7 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       }),
       columnHelper.accessor('name', { header: 'Name' }),
       columnHelper.accessor('host', { header: 'Host' }),
-      columnHelper.accessor('port', { header: 'Port', sortingFn: 'alphanumeric' }),
+      columnHelper.accessor('port', { header: 'Port', sortingFn: numericSort }),
       columnHelper.accessor('engine', { header: 'Engine' }),
       columnHelper.accessor('version', { header: 'Version', sortingFn: 'alphanumeric' }),
       columnHelper.accessor('state', {
@@ -256,9 +183,9 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       }),
       columnHelper.accessor('topology', { header: 'Topology' }),
       // numbers from the API (cores, GB), sorted as numbers; 0 = not provisioned, shown empty
-      columnHelper.accessor('cpuCores', { header: 'CPU', sortingFn: 'basic', cell: sizeCell }),
-      columnHelper.accessor('memoryGb', { header: 'Memory (GB)', sortingFn: 'basic', cell: sizeCell }),
-      columnHelper.accessor('diskGb', { header: 'Disk (GB)', sortingFn: 'basic', cell: sizeCell }),
+      columnHelper.accessor('cpuCores', { header: 'CPU', sortingFn: numericSort, cell: sizeCell }),
+      columnHelper.accessor('memoryGb', { header: 'Memory (GB)', sortingFn: numericSort, cell: sizeCell }),
+      columnHelper.accessor('diskGb', { header: 'Disk (GB)', sortingFn: numericSort, cell: sizeCell }),
       columnHelper.accessor('orchestrator', { header: 'Orchestrator' }),
       columnHelper.accessor('node', { header: 'Node' }),
       columnHelper.accessor((row) => row.partner || '', { id: 'partner', header: 'Partner' }),
@@ -283,32 +210,6 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
     []
   )
 
-  const table = useReactTable({
-    data: rows,
-    columns,
-    defaultColumn: { filterFn: textFilter },
-    globalFilterFn: textFilter,
-    state: { sorting, columnFilters, globalFilter, columnVisibility, pagination },
-    onSortingChange: setSorting,
-    onColumnFiltersChange: setColumnFilters,
-    onGlobalFilterChange: setGlobalFilter,
-    onColumnVisibilityChange: (updater) => {
-      setColumnVisibility((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater
-        writeColumnVisibility(next)
-        return next
-      })
-    },
-    onPaginationChange: setPagination,
-    autoResetPageIndex: false,
-    enableSortingRemoval: false,
-    getRowId: (row) => `${row.source}/${row.cluster}/${row.kind}/${row.id}`,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getPaginationRowModel: getPaginationRowModel()
-  })
-
   // a row opens its object's page: a database server's or an app's own page; a proxy or a CDC
   // link has none, so its cluster's dashboard, where it is listed
   const openRow = (row) => {
@@ -327,66 +228,25 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
     }
   }
 
-  const hideableColumns = table.getAllLeafColumns().filter((c) => c.getCanHide())
-  const visibleIds = hideableColumns.filter((c) => c.getIsVisible()).map((c) => c.id)
-  const filteredCount = table.getFilteredRowModel().rows.length
-
   return (
-    <Box className={styles.inventory}>
-      <Flex className={styles.toolbar} gap={2} wrap='wrap' align='center'>
-        <SearchBox
-          className={styles.search}
-          size='sm'
-          value={globalFilter}
-          placeholder='Search every column'
-          onChange={(value) => {
-            setGlobalFilter(value)
-            table.setPageIndex(0)
-          }}
-          onSearch={() => {}}
-        />
-        <Menu closeOnSelect={false}>
-          <MenuButton as={Button} size='sm' borderRadius='full' leftIcon={<HiViewBoards />} variant='outline'>
-            Columns
-          </MenuButton>
-          <MenuList maxH='60vh' overflowY='auto' zIndex={10}>
-            <MenuOptionGroup
-              type='checkbox'
-              value={visibleIds}
-              onChange={(values) => {
-                const next = {}
-                hideableColumns.forEach((c) => {
-                  next[c.id] = values.includes(c.id)
-                })
-                table.setColumnVisibility(next)
-              }}>
-              {hideableColumns.map((c) => (
-                <MenuItemOption key={c.id} value={c.id}>
-                  {typeof c.columnDef.header === 'string' ? c.columnDef.header : c.id}
-                </MenuItemOption>
-              ))}
-            </MenuOptionGroup>
-          </MenuList>
-        </Menu>
-        {(columnFilters.length > 0 || globalFilter) && (
-          <Button
-            size='sm'
-            borderRadius='full'
-            variant='ghost'
-            onClick={() => {
-              setColumnFilters([])
-              setGlobalFilter('')
-            }}>
-            Clear filters
-          </Button>
-        )}
-        {sourceOptions.length > 1 && (
-          <CheckboxGroup
-            value={sources}
-            onChange={(values) => {
-              setSources(values)
-              table.setPageIndex(0)
-            }}>
+    <DataGrid
+      heading='Inventory'
+      data={rows}
+      columns={columns}
+      storageKey='inventoryColumnVisibility'
+      initialSorting={[{ id: 'cluster', desc: false }]}
+      getRowId={(row) => `${row.source}/${row.cluster}/${row.kind}/${row.id}`}
+      singleLineRows
+      onRowClick={openRow}
+      rowTitle={(row) =>
+        row.source !== 'local' ? 'Open its tab' : row.kind === 'database' || row.kind === 'app' ? 'Open its page' : 'Open its cluster'
+      }
+      countLabel='objects'
+      emptyText={loaded ? 'No object found' : 'Loading…'}
+      error={error}
+      toolbar={
+        sourceOptions.length > 1 && (
+          <CheckboxGroup value={sources} onChange={setSources}>
             <Flex gap={3} className={styles.sources}>
               {sourceOptions.map((o) => (
                 <Checkbox key={o.value} value={o.value} size='sm'>
@@ -395,97 +255,9 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
               ))}
             </Flex>
           </CheckboxGroup>
-        )}
-        <Text fontSize='sm' className={styles.count}>
-          {filteredCount === rows.length ? `${rows.length} objects` : `${filteredCount} of ${rows.length} objects`}
-        </Text>
-      </Flex>
-      {error && (
-        <Text color='red.500' fontSize='sm' mb={2}>
-          {error}
-        </Text>
-      )}
-      {/* the rounded card of the other lists (Clusters Local): header band and bordered panel */}
-      <AccordionComponent
-        heading='Inventory'
-        allowToggle={false}
-        panelClassName={styles.tableWrapper}
-        body={
-        <Table size='sm' className={tableStyles.table}>
-          <Thead>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <React.Fragment key={headerGroup.id}>
-                <Tr className={tableStyles.headerRow}>
-                  {headerGroup.headers.map((header) => {
-                    const canSort = header.column.getCanSort()
-                    return (
-                      <Th
-                        key={header.id}
-                        className={`${tableStyles.tableHeader} ${canSort ? tableStyles.sortableColumn : ''}`}
-                        onClick={canSort ? header.column.getToggleSortingHandler() : undefined}>
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                        {{
-                          asc: <HiArrowNarrowUp className={tableStyles.sortIcon} />,
-                          desc: <HiArrowNarrowDown className={tableStyles.sortIcon} />
-                        }[header.column.getIsSorted()] ?? null}
-                      </Th>
-                    )
-                  })}
-                </Tr>
-                <Tr className={tableStyles.headerRow}>
-                  {headerGroup.headers.map((header) => (
-                    <Th key={header.id} className={`${tableStyles.tableHeader} ${styles.filterCell}`}>
-                      <Input
-                        size='xs'
-                        borderRadius='full'
-                        value={header.column.getFilterValue() ?? ''}
-                        placeholder='filter'
-                        aria-label={`Filter ${header.column.columnDef.header}`}
-                        onChange={(e) => {
-                          header.column.setFilterValue(e.target.value || undefined)
-                          table.setPageIndex(0)
-                        }}
-                      />
-                    </Th>
-                  ))}
-                </Tr>
-              </React.Fragment>
-            ))}
-          </Thead>
-          <Tbody>
-            {table.getRowModel().rows.length === 0 ? (
-              <Tr className={tableStyles.nodataRow}>
-                <Td className={tableStyles.tableColumn} colSpan={table.getVisibleLeafColumns().length || 1}>
-                  {loaded ? 'No object found' : 'Loading…'}
-                </Td>
-              </Tr>
-            ) : (
-              table.getRowModel().rows.map((row, index) => (
-                <Tr
-                  key={row.id}
-                  className={`${styles.row} ${index % 2 === 1 ? tableStyles.tableColumnEven : ''}`}
-                  onClick={() => openRow(row.original)}
-                  title={
-                    row.original.source !== 'local'
-                      ? 'Open its tab'
-                      : row.original.kind === 'database' || row.original.kind === 'app'
-                        ? 'Open its page'
-                        : 'Open its cluster'
-                  }>
-                  {row.getVisibleCells().map((cell) => (
-                    <Td key={cell.id} className={`${tableStyles.tableColumn} ${styles.cell}`}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </Td>
-                  ))}
-                </Tr>
-              ))
-            )}
-          </Tbody>
-        </Table>
-        }
-      />
-      {filteredCount > PAGE_SIZE_OPTIONS[0].value && <DataTablePagination table={table} pageSizeOptions={PAGE_SIZE_OPTIONS} />}
-    </Box>
+        )
+      }
+    />
   )
 }
 

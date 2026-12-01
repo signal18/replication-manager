@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState, useRef } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { getDatabaseService } from '../../../../redux/clusterSlice'
 import { createColumnHelper } from '@tanstack/react-table'
-import { Box, Flex, HStack, Input, VStack } from '@chakra-ui/react'
+import { Box, Flex, VStack } from '@chakra-ui/react'
 import styles from '../../styles.module.scss'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import { isEqual } from 'lodash'
 import Toolbar from '../Toolbar'
 
@@ -65,13 +65,16 @@ function ResponseTime({ clusterName, dbId, selectedDBServer }) {
         header: '#'
       }),
       columnHelper.accessor((row) => row.time, {
-        header: 'Time'
+        header: 'Time',
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.count, {
-        header: 'Count'
+        header: 'Count',
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.total, {
-        header: 'Total'
+        header: 'Total',
+        sortingFn: numericSort
       })
     ],
     []
@@ -82,7 +85,7 @@ function ResponseTime({ clusterName, dbId, selectedDBServer }) {
         <Toolbar clusterName={clusterName} tab='responseTime' dbId={dbId} selectedDBServer={selectedDBServer} />
       </Flex>
       <Box className={styles.tableContainer}>
-        <DataTable key="response" data={data} columns={columns} className={styles.table} />
+        <DataGrid key='response' heading='Query response time' data={data} columns={columns} storageKey='serverResponseTimeColumns' />
       </Box>
     </VStack>
   )

@@ -26,7 +26,7 @@ import {
 } from '@chakra-ui/react'
 import { createColumnHelper } from '@tanstack/react-table'
 import { useDispatch, useSelector } from 'react-redux'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import { isEqual } from 'lodash'
 import { getDatabaseService } from '../../../../redux/clusterSlice'
 import Toolbar from '../Toolbar'
@@ -128,6 +128,7 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
         textAlign: 'start'
       }),
       columnHelper.accessor((row) => row.execCount, {
+            sortingFn: numericSort,
         header: 'Count',
         id: 'count'
       }),
@@ -135,14 +136,17 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
         header: 'Times',
         columns: [
           columnHelper.accessor((row) => row.execTimeTotal, {
+            sortingFn: numericSort,
             header: 'Total',
             id: 'total'
           }),
-          columnHelper.accessor((row) => row.execTimeMax.Float64, {
+          columnHelper.accessor((row) => row.execTimeMax?.Float64, {
+            sortingFn: numericSort,
             header: 'Max',
             id: 'max'
           }),
-          columnHelper.accessor((row) => row.execTimeAvgMs.Float64, {
+          columnHelper.accessor((row) => row.execTimeAvgMs?.Float64, {
+            sortingFn: numericSort,
             header: 'Avg',
             id: 'avg'
           })
@@ -153,14 +157,17 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
         id: 'row',
         columns: [
           columnHelper.accessor((row) => row.rowsSent, {
+            sortingFn: numericSort,
             header: 'Sent',
             id: 'sent'
           }),
           columnHelper.accessor((row) => row.rowsSentAvg, {
+            sortingFn: numericSort,
             header: 'Avg',
             id: 'row_avg'
           }),
           columnHelper.accessor((row) => row.rowsScanned, {
+            sortingFn: numericSort,
             header: 'Scan',
             id: 'scan'
           })
@@ -171,14 +178,17 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
         id: 'plans',
         columns: [
           columnHelper.accessor((row) => row.planFullScan, {
+            sortingFn: numericSort,
             header: 'Full',
             id: 'full'
           }),
           columnHelper.accessor((row) => row.planTmpDisk, {
+            sortingFn: numericSort,
             header: 'Disk',
             id: 'disk'
           }),
           columnHelper.accessor((row) => row.planTmpMem, {
+            sortingFn: numericSort,
             header: 'Mem',
             id: 'mem'
           })
@@ -187,6 +197,7 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
       columnHelper.display({
         header: 'Explain',
         id: 'explain',
+        // the row's action: EXPLAIN of its sample query
         cell: (info) => {
           const row = info.row.original
           const hasSample = row.sampleQuery && row.sampleQuery.length > 0
@@ -222,7 +233,7 @@ function DigestQueries({ clusterName, dbId, selectedDBServer, digestMode, toggle
         />
       </Flex>
       <Box className={styles.tableContainer}>
-        <DataTable key='digest' data={data} columns={columns} className={styles.table} />
+        <DataGrid key='digest' heading={digestMode === 'pfs' ? 'Query digests (performance schema)' : 'Query digests (slow log)'} data={data} columns={columns} storageKey='serverDigestColumns' countLabel='digests' />
       </Box>
 
       <Modal isOpen={isOpen} onClose={onClose} size='xl'>

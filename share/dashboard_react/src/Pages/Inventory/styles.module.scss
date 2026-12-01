@@ -1,53 +1,10 @@
-.inventory {
-  width: 100%;
-  color: var(--text-color);
-
-  .toolbar {
-    margin-bottom: rem(8);
-  }
-  .search {
-    max-width: rem(320);
-    input {
-      border-radius: 9999px;
-    }
-  }
-  .sources {
-    padding: 0 rem(8);
-  }
-  .count {
-    margin-left: auto;
-    opacity: 0.8;
-  }
-  // inside the card's panel, which carries the rounded border: the table draws none of its own
-  .tableWrapper {
-    width: 100%;
-    overflow-x: auto;
-    table {
-      border: none;
-      padding-left: 0;
-    }
-  }
-  .filterCell {
-    padding: rem(2) !important;
-    input {
-      min-width: rem(60);
-      background-color: var(--primary-color);
-    }
-  }
-  // one line per row, as the servers table
-  .cell {
-    white-space: nowrap;
-  }
-  .ellipsis {
-    max-width: rem(220);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .row {
-    cursor: pointer;
-    &:hover {
-      background-color: var(--tertiary-color);
-    }
-  }
+// the Inventory's own bits; the grid's look is components/DataGrid
+.sources {
+  padding: 0 rem(8);
+}
+.ellipsis {
+  max-width: rem(220);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
