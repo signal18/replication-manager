@@ -60,6 +60,22 @@ is documented and pinned by `TestMergeContract`, which passes on the previous `g
 `MergeByIdentity` is the identity-keyed operation for MySQL lists: the highest sequence per identity over all the
 entries of both lists, in order of first appearance, as copies.
 
+## Diagnostic
+
+Each election call writes one line to the election log, after the relevant identities are read and never per replica
+(`failedPrimaryGTIDSources`, `logFailedPrimaryGTID`): how many identities were established and how many entries each source
+gave (the master's last-known executed set, the Retrieved sets of the attributed replicas, the master's own UUID). Counts
+only: no GTID text. A missing last-known executed set alone is not the fallback while another source gives an identity.
+
+- Master failed, at least one replica of the cluster on the MySQL or Percona GTID path, identities established: INFO during a
+  failover attempt (`forcingLog`), DEBUG on a monitoring tick.
+- Same, no identity established (the compatibility fallback, which may understate a replica with an empty Retrieved set):
+  WARN during a failover attempt, DEBUG on a tick, as `elecSkipLevel` does, because `electFailoverCandidate` also runs on every
+  tick while the master is failed.
+- Master alive, or no replica on that path (MariaDB, PostgreSQL, no GTID replication, another cluster): no line.
+
+It is a diagnostic of one call, not a tracked state: no state is added.
+
 ## Limits
 
 - The score is a scalar sum of upper endpoints. It does not preserve interval coverage (it is not a GTID-set
