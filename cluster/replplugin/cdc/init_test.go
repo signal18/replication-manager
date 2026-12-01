@@ -150,6 +150,14 @@ func TestPartitionIDRange(t *testing.T) {
 	if _, err := pt.ensure(context.Background(), conn, time.Now(), top, ok); err != nil || pt.last != 60000000 {
 		t.Fatal(err, pt.last)
 	}
+	// the same ids written again: no partition added (it added ahead more at each checkpoint,
+	// counting from the last partition made instead of the highest id written)
+	for i := 0; i < 3; i++ {
+		top, ok = pt.latest([]byte("41000500\tx\n"))
+		if q, err := pt.ensure(context.Background(), conn, time.Now(), top, ok); err != nil || q != "" || pt.last != 60000000 {
+			t.Fatal(q, err, pt.last)
+		}
+	}
 	// no purge on an id range
 	if q, dropped, err := pt.purge(context.Background(), conn, time.Now()); err != nil || q != "" || dropped != nil {
 		t.Fatal(q, dropped, err)
