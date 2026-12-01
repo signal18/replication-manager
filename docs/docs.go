@@ -30037,8 +30037,19 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "lastMerge": {
+                    "type": "string"
+                },
                 "maxKeysPerBatch": {
                     "description": "MaxKeysPerBatch: the packed keys one unpack restricts the query to; 0: the plugin's default",
+                    "type": "integer"
+                },
+                "mergeEvery": {
+                    "description": "MergeEvery: the index's merge interval in seconds, its own or the child's (0: live);\nLastMerge, NextMerge: its last merge and the next one due (RFC 3339); WaitingMB: what its\nprocess has not applied yet",
+                    "type": "integer"
+                },
+                "mergeInterval": {
+                    "description": "MergeInterval: the seconds between two merges of the index's InnoDB staging into its\ndestination (0: every checkpoint applied directly), up to 86400; nil, the child's\nreplication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes\nwhile the other indexes stay live.",
                     "type": "integer"
                 },
                 "mode": {
@@ -30046,6 +30057,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "name": {
+                    "type": "string"
+                },
+                "nextMerge": {
                     "type": "string"
                 },
                 "partitionColumn": {
@@ -30103,6 +30117,9 @@ const docTemplate = `{
                 "targetEngine": {
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
                     "type": "string"
+                },
+                "waitingMb": {
+                    "type": "integer"
                 },
                 "workTables": {
                     "description": "WorkTables: the CDC tables of the destination (replication_manager_schema), made at the\nfirst change after the init as the engine needs them (a staging, a rebuild by partition)",
@@ -32070,6 +32087,10 @@ const docTemplate = `{
                 },
                 "maxKeysPerBatch": {
                     "description": "MaxKeysPerBatch: the packed keys one unpack restricts the query to; 0: the plugin's default",
+                    "type": "integer"
+                },
+                "mergeInterval": {
+                    "description": "MergeInterval: the seconds between two merges of the index's InnoDB staging into its\ndestination (0: every checkpoint applied directly), up to 86400; nil, the child's\nreplication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes\nwhile the other indexes stay live.",
                     "type": "integer"
                 },
                 "mode": {

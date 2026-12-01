@@ -1186,9 +1186,24 @@ definitions:
         - $ref: '#/definitions/wire.InitProgress'
         description: 'Init: the first fill''s rows read against the source''s estimate
           (approximate), its start and end'
+      lastMerge:
+        type: string
       maxKeysPerBatch:
         description: 'MaxKeysPerBatch: the packed keys one unpack restricts the query
           to; 0: the plugin''s default'
+        type: integer
+      mergeEvery:
+        description: |-
+          MergeEvery: the index's merge interval in seconds, its own or the child's (0: live);
+          LastMerge, NextMerge: its last merge and the next one due (RFC 3339); WaitingMB: what its
+          process has not applied yet
+        type: integer
+      mergeInterval:
+        description: |-
+          MergeInterval: the seconds between two merges of the index's InnoDB staging into its
+          destination (0: every checkpoint applied directly), up to 86400; nil, the child's
+          replication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes
+          while the other indexes stay live.
         type: integer
       mode:
         description: |-
@@ -1196,6 +1211,8 @@ definitions:
           into SlaveSchema (SlaveTable renames a single table)
         type: string
       name:
+        type: string
+      nextMerge:
         type: string
       partitionColumn:
         description: |-
@@ -1248,6 +1265,8 @@ definitions:
           TargetEngine: the destination table's engine, as the destination plugin takes them
           (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
         type: string
+      waitingMb:
+        type: integer
       workTables:
         description: |-
           WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
@@ -2660,6 +2679,13 @@ definitions:
       maxKeysPerBatch:
         description: 'MaxKeysPerBatch: the packed keys one unpack restricts the query
           to; 0: the plugin''s default'
+        type: integer
+      mergeInterval:
+        description: |-
+          MergeInterval: the seconds between two merges of the index's InnoDB staging into its
+          destination (0: every checkpoint applied directly), up to 86400; nil, the child's
+          replication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes
+          while the other indexes stay live.
         type: integer
       mode:
         description: |-

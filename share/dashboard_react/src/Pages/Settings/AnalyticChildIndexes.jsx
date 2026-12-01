@@ -33,8 +33,8 @@ const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
-  const initial = index ? { ...index, tables: (index.tables || []).join(', ') } : null
-  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '' })
+  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '' } : null
+  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', mergeInterval: '' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const tableMode = form.mode === 'table'
@@ -50,6 +50,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       : IDENT.test(form.slaveTable) && /^\s*select\b/i.test(form.sql)) &&
     (!partitioned || (IDENT.test(form.partitionColumn) && !!form.partitionPeriod)) &&
     /^[0-9]*$/.test(String(form.partitionPurgeAfterDays ?? '')) &&
+    (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
     !(idRange && purge > 0)
   const save = async () => {
     setSaving(true)
@@ -63,7 +64,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       maxKeysPerBatch: int(form.maxKeysPerBatch),
       rangeStep: int(form.rangeStep),
       partitionsAhead: int(form.partitionsAhead),
-      partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays)
+      partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays),
+      // empty: the child's replication-plugin-merge-interval
+      mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval)
     })
     setSaving(false)
   }
@@ -171,6 +174,11 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormHelperText>The changed keys one unpack restricts the query to; more are split, never dropped. 0: 10000.</FormHelperText>
                 </FormControl>
               )}
+              <FormControl>
+                <FormLabel>Merge interval</FormLabel>
+                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder="the child's" />
+                <FormHelperText>Seconds between two merges of this index's InnoDB staging into its table, up to 86400. 0: every checkpoint applied directly (live). Empty: the child's Merge Interval. A column store (DuckDB, S3) deletes by scanning: merging it hourly (3600) costs far less, while the other indexes stay live.</FormHelperText>
+              </FormControl>
             </Flex>
           </Stack>
         </ModalBody>

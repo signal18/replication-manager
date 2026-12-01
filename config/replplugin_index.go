@@ -52,6 +52,11 @@ type ReplicationPluginIndex struct {
 	// init; replacing an index keeps it (a changed definition has a new id anyway). Set by
 	// PutReplicationPluginIndex, never by the caller.
 	Generation int64 `mapstructure:"generation" toml:"generation" json:"generation,omitempty"`
+	// MergeInterval: the seconds between two merges of the index's InnoDB staging into its
+	// destination (0: every checkpoint applied directly), up to 86400; nil, the child's
+	// replication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes
+	// while the other indexes stay live.
+	MergeInterval *int `mapstructure:"merge-interval" toml:"merge-interval" json:"mergeInterval,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -71,6 +76,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if strings.EqualFold(idx.Name, ReplicationStreamAll) {
 		return fmt.Errorf("index %s: %q is reserved for the stream of the whole published table pattern", idx.Name, ReplicationStreamAll)
+	}
+	if idx.MergeInterval != nil && (*idx.MergeInterval < 0 || *idx.MergeInterval > 86400) {
+		return fmt.Errorf("index %s: merge-interval %d: 0 to 86400 seconds", idx.Name, *idx.MergeInterval)
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":

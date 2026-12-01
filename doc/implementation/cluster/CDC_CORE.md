@@ -251,6 +251,29 @@ on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at
 then measured, for the apply's queries and the user's. The status line carries each init's rows read
 against the source's estimate (`inits`), the index list API each index's state.
 
+## One process per index (decided 01/12)
+
+Each index of an analytic child runs in a process of its own: `index-<name>.toml` in the child's
+plugin directory (`writeReplPluginIndexes`), made from the child's own TOML (the same source,
+target and settings), with that index only. So each index has its own binlog reader (its server
+id), its own position (`cdc_position` is keyed by the TOML's name: one row per index), its own State
+and init, its own staging and its own merge interval: a slow, stalled or failed index delays and
+blocks no other, and the indexes load in parallel. The child's own TOML keeps the tables of its
+rules (table mode); in index mode it runs nothing.
+
+**Why this shape:** the replication plugin interface (REPLICATION_INTERFACE.md) supervises one
+process per link (`superviseReplPlugin`), and an index of another destination already ran in its
+own process (`index-<plugin>.toml`). Making every index such a process is the change of one key
+(the TOML is the index's, not the destination's), with no new mechanism; independent appliers
+inside one process would have needed a scheduler, positions and stagings per applier in the plugin,
+and would still share its capture. **Its cost:** one binlog dump thread on the source per index
+(each reads the same binlog), and one connection set per index on the child.
+
+**Merge interval per index** (`merge-interval` of the index, 0 to 86400; none: the child's
+`replication-plugin-merge-interval`): the process of the index takes it as its
+`merge_interval_ms`. A column store (DuckDB, S3) whose deletes scan merges hourly while the other
+indexes apply each checkpoint directly. Set back to 0, the staging is merged once, as for the child.
+
 **An index removed and added again is a new index.** An index's id in the plugin is its name and
 the checksum of its definition (query, destination), and the plugin's State and applied record
 keep the inits done by id: the same definition put back after a removal kept its id, and nothing

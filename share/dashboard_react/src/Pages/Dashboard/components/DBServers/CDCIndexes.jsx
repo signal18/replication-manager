@@ -59,6 +59,8 @@ export const cdcIndexRows = (s) => {
     { key: 'Mode / init', value: `${s.mode || 'index'} / ${s.init || 'select'}` },
     { key: 'Query', value: <Query sql={s.sql} /> },
     { key: 'Partitioning', value: part },
+    { key: 'Merge', value: s.mergeEvery ? `every ${s.mergeEvery} s through its InnoDB staging${s.lastMerge ? `, last ${s.lastMerge}` : ''}${s.nextMerge ? `, next ${s.nextMerge}` : ''}` : 'live: each checkpoint applied directly' },
+    { key: 'Waiting', value: `${s.waitingMb ?? 0} MB not applied yet` },
     { key: 'Keys per batch / range step', value: `${s.maxKeysPerBatch || 10000} / ${s.rangeStep || 10000}` },
     { key: 'Source', value: `${s.sourceCluster || '-'}${s.sourceHost ? ` (${s.sourceHost})` : ''}` },
     { key: 'GTID captured / applied', value: `${s.capturedGtid || '-'} / ${s.appliedGtid || '-'}` },

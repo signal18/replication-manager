@@ -23,6 +23,13 @@ type CDCIndexStatus struct {
 	// feed holds it, its init not started), stopped (the feed is not running: Error says why)
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
+	// MergeEvery: the index's merge interval in seconds, its own or the child's (0: live);
+	// LastMerge, NextMerge: its last merge and the next one due (RFC 3339); WaitingMB: what its
+	// process has not applied yet
+	MergeEvery int    `json:"mergeEvery"`
+	LastMerge  string `json:"lastMerge,omitempty"`
+	NextMerge  string `json:"nextMerge,omitempty"`
+	WaitingMB  int64  `json:"waitingMb"`
 	// Init: the first fill's rows read against the source's estimate (approximate), its start and end
 	Init *wire.InitProgress `json:"initProgress,omitempty"`
 	// WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
@@ -59,7 +66,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 	for _, idx := range cluster.Conf.ReplicationPluginIndexList() {
 		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
-			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped"}
+			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped", MergeEvery: cluster.indexMergeInterval(idx)}
 		s.Plugin = strings.TrimSpace(idx.Destination)
 		if s.Plugin == "" {
 			s.Plugin = IndexEngineDestination(strings.ToLower(idx.TargetEngine))
@@ -76,6 +83,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 			case feed.Status != nil:
 				st := feed.Status
 				s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
+				s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 				s.State = "waiting"
 				for i := range st.Inits {
 					if st.Inits[i].Index == idx.Name {

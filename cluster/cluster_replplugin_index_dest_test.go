@@ -14,12 +14,12 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// One child holds indexes of several destinations side by side: each destination is a TOML, a
-// process and a position of its own (CDC_S3_STREAM.md); an index without a destination goes
-// through the child's own plugin; a destination left without an index is disabled, its position
-// kept.
+// One process per index (CDC_CORE.md "One process per index"): each index its own TOML
+// (index-<name>.toml), its own reader (server id), position, State, init and merge interval, its
+// destination's plugin; the child's own TOML keeps its rules only; an index removed leaves its
+// TOML disabled, its position kept; the others are untouched.
 func TestAnalyticIndexDestinations(t *testing.T) {
-	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb"}}
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb", ReplicationPluginMergeInterval: 60}}
 	main := cl.analyticPluginPath()
 	base := wire.Config{Plugin: CanonicalReplicationPluginName("innodb"), Enabled: true, SourceCluster: "tpcc",
 		Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306}, Target: wire.Endpoint{Host: "db1.dwh", Port: 3306},
@@ -27,10 +27,11 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 	if err := writeReplPluginConfig(main, base); err != nil {
 		t.Fatal(err)
 	}
-	idx := func(name, dest string) config.ReplicationPluginIndex {
-		return config.ReplicationPluginIndex{Name: name, Mode: "table", Tables: []string{"app." + name}, SlaveSchema: "dwh_" + name, Destination: dest}
+	hourly, live := 3600, 0
+	idx := func(name, dest string, merge *int) config.ReplicationPluginIndex {
+		return config.ReplicationPluginIndex{Name: name, Mode: "table", Tables: []string{"app." + name}, SlaveSchema: "dwh_" + name, Destination: dest, MergeInterval: merge}
 	}
-	for _, e := range []config.ReplicationPluginIndex{idx("a", ""), idx("b", "duckdb"), idx("c", "duckdb"), idx("d", "s3")} {
+	for _, e := range []config.ReplicationPluginIndex{idx("a", "", &live), idx("b", "duckdb", &hourly), idx("c", "duckdb", nil), idx("d", "s3", nil)} {
 		if err := cl.Conf.PutReplicationPluginIndex(e); err != nil {
 			t.Fatal(err)
 		}
@@ -38,8 +39,12 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 	if err := cl.writeReplPluginIndexes(); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.Conf.PutReplicationPluginIndex(idx("all", "")); err == nil {
+	if err := cl.Conf.PutReplicationPluginIndex(idx("all", "", nil)); err == nil {
 		t.Fatal("the index name all is reserved for the whole published pattern")
+	}
+	tooLong := 86401
+	if err := cl.Conf.PutReplicationPluginIndex(idx("e", "", &tooLong)); err == nil {
+		t.Fatal("a merge interval over 86400 is refused")
 	}
 	read := func(path string) wire.Config {
 		t.Helper()
@@ -49,44 +54,42 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 		}
 		return c
 	}
-	names := func(c wire.Config) []string {
-		var out []string
-		for _, i := range c.Indexes {
-			out = append(out, i.Name)
+	if m := read(main); len(m.Indexes) != 0 || len(m.Rules) != 1 || !m.Enabled {
+		t.Fatalf("the child's own plugin keeps its rules only: %+v", m)
+	}
+	ids := map[uint32]bool{}
+	for _, c := range []struct {
+		name, plugin string
+		mergeMs      int
+	}{{"a", "innodb", 0}, {"b", "duckdb", 3600000}, {"c", "duckdb", 60000}, {"d", "s3", 60000}} {
+		path := cl.analyticIndexPath(c.name)
+		if filepath.Base(path) != replPluginIndexDestPrefix+c.name+".toml" {
+			t.Fatalf("index %s's TOML %s", c.name, path)
 		}
-		return out
+		got := read(path)
+		if len(got.Indexes) != 1 || got.Indexes[0].Name != c.name || !got.Enabled || got.Plugin != CanonicalReplicationPluginName(c.plugin) ||
+			got.MergeIntervalMs != c.mergeMs || len(got.Rules) != 0 || got.StartGTID != "" || got.Source != base.Source || got.Target != base.Target {
+			t.Fatalf("index %s's TOML: %+v", c.name, got)
+		}
+		if ids[got.ServerID] || got.ServerID == base.ServerID {
+			t.Fatalf("index %s shares a reader id: %d", c.name, got.ServerID)
+		}
+		ids[got.ServerID] = true
+		if _, err := os.Stat(wire.StatePath(path)); err != nil {
+			t.Fatalf("index %s's state, a done restore (its init by SELECT): %v", c.name, err)
+		}
 	}
-	if m := read(main); len(m.Indexes) != 1 || m.Indexes[0].Name != "a" || len(m.Rules) != 1 {
-		t.Fatalf("the child's own plugin: indexes %v rules %v, want a and its seed's rule", names(m), m.Rules)
-	}
-	duck := cl.analyticIndexPath(CanonicalReplicationPluginName("duckdb"))
-	if filepath.Base(duck) != replPluginIndexDestPrefix+CanonicalReplicationPluginName("duckdb")+".toml" {
-		t.Fatalf("duckdb's TOML %s", duck)
-	}
-	d := read(duck)
-	if got := names(d); len(got) != 2 || got[0] != "b" || got[1] != "c" || !d.Enabled || d.Plugin != CanonicalReplicationPluginName("duckdb") ||
-		len(d.Rules) != 0 || d.StartGTID != "" || d.ServerID == base.ServerID || d.Source != base.Source || d.Target != base.Target {
-		t.Fatalf("duckdb's TOML: %+v", d)
-	}
-	if _, err := os.Stat(wire.StatePath(duck)); err != nil {
-		t.Fatalf("duckdb's state, a done restore (its indexes init by SELECT): %v", err)
-	}
-	s3 := cl.analyticIndexPath(CanonicalReplicationPluginName("s3"))
-	if got := names(read(s3)); len(got) != 1 || got[0] != "d" {
-		t.Fatalf("s3's TOML: %v", got)
-	}
-	if paths := cl.analyticPluginPaths(); len(paths) != 3 || paths[0] != main {
+	if paths := cl.analyticPluginPaths(); len(paths) != 5 || paths[0] != main {
 		t.Fatalf("the child's plugin TOMLs: %v", paths)
 	}
-	// the S3 index removed: its destination is disabled, its TOML and position kept
 	cl.Conf.DeleteReplicationPluginIndex("d")
 	if err := cl.writeReplPluginIndexes(); err != nil {
 		t.Fatal(err)
 	}
-	if c := read(s3); c.Enabled || len(c.Indexes) != 0 {
-		t.Fatalf("a destination without an index: %+v", c)
+	if c := read(cl.analyticIndexPath("d")); c.Enabled || len(c.Indexes) != 0 {
+		t.Fatalf("a removed index's TOML: %+v", c)
 	}
-	if c := read(duck); !c.Enabled || len(c.Indexes) != 2 {
-		t.Fatalf("duckdb's TOML after another destination's change: %+v", c)
+	if c := read(cl.analyticIndexPath("b")); !c.Enabled || len(c.Indexes) != 1 {
+		t.Fatalf("another index after a removal: %+v", c)
 	}
 }

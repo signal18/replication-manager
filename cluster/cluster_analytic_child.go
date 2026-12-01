@@ -160,7 +160,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Destination:     plugin,
 		SourceCluster:   parent.Name,
 		MergeIntervalMs: cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		Indexes:         cluster.replPluginIndexes(parent.Name),
+		Indexes:         nil, // each index its own process (writeReplPluginIndexes)
 		Threads:         cluster.Conf.ReplicationPluginThreads,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
@@ -249,12 +249,17 @@ func (cluster *Cluster) startAnalyticIndexMode(path string, cfg wire.Config, tar
 	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: gtid, RestoreDone: true, SourceWildIgnore: wild}); err != nil {
 		return err
 	}
-	cfg.Enabled, cfg.Rules = true, nil
+	// the child's own TOML copies no table in index mode: it runs nothing, each index runs in its
+	// own process (index-<name>.toml, writeReplPluginIndexes)
+	cfg.Enabled, cfg.Rules, cfg.Indexes = false, nil, nil
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
 	}
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		return err
+	}
 	cluster.CheckReplicationPlugins()
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analytic child %s: index mode, %d indexes filled by %s from GTID %s", cluster.Name, len(cfg.Indexes), cfg.Plugin, gtid)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analytic child %s: index mode, %d indexes, each filled by its own process from its own snapshot (the channel from GTID %s)", cluster.Name, len(cluster.Conf.ReplicationPluginIndexList()), gtid)
 	return nil
 }
 

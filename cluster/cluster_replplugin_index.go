@@ -140,13 +140,9 @@ func IndexEngineDestination(engine string) string {
 	return ""
 }
 
-// analyticIndexPath is the TOML of destination dest on this child: the child's own plugin's, or
-// index-<dest>.toml.
-func (cluster *Cluster) analyticIndexPath(dest string) string {
-	if dest == CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination) {
-		return cluster.analyticPluginPath()
-	}
-	return filepath.Join(cluster.replPluginDir(), replPluginIndexDestPrefix+dest+".toml")
+// analyticIndexPath is the TOML of index name on this child: index-<name>.toml, its own process.
+func (cluster *Cluster) analyticIndexPath(name string) string {
+	return filepath.Join(cluster.replPluginDir(), replPluginIndexDestPrefix+name+".toml")
 }
 
 // analyticPluginPaths are the child's own plugin TOML and every index destination's there is.
@@ -164,6 +160,17 @@ func (cluster *Cluster) replPluginIndexes(parent string) []wire.Index {
 	return cluster.replPluginIndexesOf(parent, CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination))
 }
 
+// replPluginIndexOf is index e as its plugin reads it.
+func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPluginIndex) wire.Index {
+	idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
+		Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
+		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation}
+	if strings.EqualFold(e.Init, wire.InitBackup) {
+		idx.BackupDir = cluster.replPluginBackupDir(parent)
+	}
+	return idx
+}
+
 // replPluginIndexesOf are the indexes that go through destination dest.
 func (cluster *Cluster) replPluginIndexesOf(parent, dest string) []wire.Index {
 	var out []wire.Index
@@ -171,13 +178,7 @@ func (cluster *Cluster) replPluginIndexesOf(parent, dest string) []wire.Index {
 		if cluster.analyticIndexDest(e) != dest {
 			continue
 		}
-		idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
-			Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
-			PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation}
-		if strings.EqualFold(e.Init, wire.InitBackup) {
-			idx.BackupDir = cluster.replPluginBackupDir(parent)
-		}
-		out = append(out, idx)
+		out = append(out, cluster.replPluginIndexOf(parent, e))
 	}
 	return out
 }
@@ -200,12 +201,15 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	return dir
 }
 
-// writeReplPluginIndexes writes the indexes into the analytic child's plugin TOMLs, when the
-// child has its own (made at its seed): the child's own destination's indexes into its TOML;
-// those of another destination into index-<plugin>.toml, made from the child's own (the same
-// source, target and settings, no seed tables) and started with a done restore (its indexes init
-// by SELECT on a consistent snapshot, as an S3 stream's); an index destination left without an
-// index is disabled, its position kept. The supervisor (re)starts each one.
+// writeReplPluginIndexes gives each index of the analytic child a process of its own (decided
+// 01/12, CDC_CORE.md "One process per index"): index-<name>.toml, made from the child's own TOML
+// (the same source, target and settings), with that index only, its own binlog reader (server id),
+// its own position (cdc_position keyed by the TOML's name), its own State and init (started with a
+// done restore: it inits by SELECT on a consistent snapshot) and its own merge interval (the
+// index's merge-interval, else the child's replication-plugin-merge-interval). A slow, stalled or
+// failed index delays no other. The child's own TOML keeps the tables of its rules (table mode),
+// none in index mode: then it runs nothing. A TOML no index wants any more is disabled, its
+// position kept. The supervisor (re)starts each one.
 func (cluster *Cluster) writeReplPluginIndexes() error {
 	if !cluster.HasAnalyticChild() {
 		return nil
@@ -213,26 +217,27 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 	mainPath := cluster.analyticPluginPath()
 	var base wire.Config
 	if _, err := toml.DecodeFile(mainPath, &base); err != nil {
-		return nil // no plugin yet: the seed writes it with its indexes
+		return nil // no plugin yet: the seed writes it
 	}
-	main := CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
-	base.Indexes = cluster.replPluginIndexesOf(base.SourceCluster, main)
-	if err := writeReplPluginConfig(mainPath, base); err != nil {
-		return err
+	if base.Indexes != nil || (len(base.Rules) == 0 && base.Enabled) {
+		main := base
+		main.Indexes = nil
+		main.Enabled = len(base.Rules) > 0
+		if err := writeReplPluginConfig(mainPath, main); err != nil {
+			return err
+		}
 	}
 	want := map[string]bool{}
 	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
 		dest := cluster.analyticIndexDest(e)
-		path := cluster.analyticIndexPath(dest)
-		if path == mainPath || want[path] {
-			continue
-		}
+		path := cluster.analyticIndexPath(e.Name)
 		want[path] = true
 		cfg := base
 		cfg.Plugin, cfg.Destination = dest, dest
-		cfg.ServerID = columnstorePluginServerID(cluster.Name + "/" + replPluginIndexDestPrefix + dest)
+		cfg.ServerID = columnstorePluginServerID(cluster.Name + "/" + replPluginIndexDestPrefix + e.Name)
 		cfg.Rules, cfg.StartGTID, cfg.SourceChannel = nil, "", ""
-		cfg.Indexes = cluster.replPluginIndexesOf(base.SourceCluster, dest)
+		cfg.Indexes = []wire.Index{cluster.replPluginIndexOf(base.SourceCluster, e)}
+		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
 		cfg.Enabled = true
 		if sp := wire.StatePath(path); !fileExists(sp) {
 			if err := os.MkdirAll(filepath.Dir(sp), 0755); err != nil {
@@ -255,6 +260,22 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		}
 	}
 	return nil
+}
+
+// indexMergeInterval is the merge interval of index e, in seconds: its own (merge-interval), else
+// the child's (replication-plugin-merge-interval), capped at 86400.
+func (cluster *Cluster) indexMergeInterval(e config.ReplicationPluginIndex) int {
+	v := cluster.Conf.ReplicationPluginMergeInterval
+	if e.MergeInterval != nil {
+		v = *e.MergeInterval
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 86400 {
+		return 86400
+	}
+	return v
 }
 
 // rewriteReplPluginConfigs applies change to each plugin TOML of paths that exists and writes it
