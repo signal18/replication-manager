@@ -54,11 +54,15 @@ var enginesBundleTagEngines = []struct {
 	{"spider", "spider", "SPIDER", nil},
 }
 
-// isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
-// built by MariaDB's mariadb-docker CI on the official one).
+// isOfficialMariaDBImage: the official mariadb image, or an image built FROM the official one of
+// the same release, so with its MariaDB repository and its mariadb-server package: MariaDB's own
+// DuckDB image (ghcr.io/mariadb/duckdb, built by MariaDB's mariadb-docker CI) and our ColumnStore
+// image (signal18/mariadb-columnstore, docker/columnstore/Dockerfile: mariadb:<release> plus
+// mariadb-plugin-columnstore and CMAPI), so that one server carries ColumnStore, S3 and DuckDB.
 func isOfficialMariaDBImage(ref string) bool {
 	switch dockerImageRepository(ref) {
-	case "mariadb", "library/mariadb", "ghcr.io/mariadb/mariadb", "ghcr.io/mariadb/duckdb":
+	case "mariadb", "library/mariadb", "ghcr.io/mariadb/mariadb", "ghcr.io/mariadb/duckdb",
+		"signal18/mariadb-columnstore":
 		return true
 	}
 	return false

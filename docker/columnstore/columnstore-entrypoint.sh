@@ -119,6 +119,39 @@ configure_memory() {
 	fi
 }
 
+# The Columnstore.xml settings replication-manager's configurator renders (the enginemcs
+# ruleset of the moduleset, file /etc/mysql/columnstore/Columnstore.settings): one
+# "<Section> <Key> <Value>" per line, today the memory of the columnstore share of
+# prov-db-memory-shared-pct (DBBC NumBlocksPct, HashJoin TotalUmMemory, absolute values in
+# MB), so that ColumnStore, InnoDB and DuckDB share the container without an OOM.
+# Columnstore.xml itself is not a rendered file: CMAPI owns it (its nodes, its dbroots,
+# rewritten on every node by each node add), so the rendered values are set into it at each
+# start, before the processes read it. A value 0 keeps ColumnStore's own; no file (a server
+# without the mcs tag, or an older replication-manager), nothing changes.
+CS_SETTINGS=/etc/mysql/columnstore/Columnstore.settings
+apply_settings() {
+	local section key value
+	[ -r "$CS_SETTINGS" ] || return 0
+	while read -r section key value _; do
+		case "$section" in
+			'' | '#'*) continue ;;
+		esac
+		# names and values only: nothing of the file reaches a shell
+		if ! [[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]]; then
+			log "Columnstore.settings: line ignored ($section $key)"
+			continue
+		fi
+		if [[ "$value" =~ ^0+[A-Za-z%]?$ ]]; then
+			continue
+		fi
+		if gosu mysql /usr/bin/mcsSetConfig "$section" "$key" "$value"; then
+			log "Columnstore.xml $section/$key = $value (replication-manager configurator)"
+		else
+			log "could not set Columnstore.xml $section/$key"
+		fi
+	done <"$CS_SETTINGS"
+}
+
 # CMAPI reverse-resolves every node name (gethostbyaddr: the primary detection, the
 # status, the node add) and OpenSVC's cluster DNS answers forward lookups only: each
 # container keeps a block of /etc/hosts with its own name and every node of
@@ -327,6 +360,7 @@ case "${1:-}" in
 		prepare_volume
 		configure_cmapi
 		configure_memory
+		apply_settings
 		log "starting the node $(hostname -f 2>/dev/null || hostname)"
 		sync_hosts || log "could not write the /etc/hosts block of the cluster's nodes"
 		name_node

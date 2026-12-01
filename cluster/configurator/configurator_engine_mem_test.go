@@ -1,0 +1,104 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package configurator
+
+import "testing"
+
+const defaultSharedPct = "threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20,columnstore:20,duckdb:10"
+
+// One server carrying InnoDB, ColumnStore, DuckDB and S3: the analytic shares count only with
+// their tag and come out of InnoDB's, so the sum of the shares never moves.
+func TestAnalyticEngineMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name, mem, shares         string
+		tags                      []string
+		innodb, csCache, csUM, dk string
+		innodbPct, csPct, dkPct   int
+	}{
+		// the default split at 16 GB, all engines: InnoDB 15%, ColumnStore 20%, DuckDB 10%
+		{"16G all engines", "16G", defaultSharedPct, []string{"innodb", "mcs", "duckdb", "s3"}, "2432", "2048", "1024", "1536", 15, 20, 10},
+		// no analytic engine: InnoDB keeps its 45%, nothing for the others
+		{"16G InnoDB only", "16G", defaultSharedPct, []string{"innodb", "s3"}, "7296", "0", "0", "0", 45, 0, 0},
+		// DuckDB alone: InnoDB 35%
+		{"16G DuckDB only", "16G", defaultSharedPct, []string{"duckdb"}, "5632", "0", "0", "1536", 35, 0, 10},
+		// ColumnStore alone: InnoDB 25%
+		{"16G ColumnStore only", "16G", defaultSharedPct, []string{"mcs"}, "4096", "2048", "1024", "0", 25, 20, 0},
+		// shares that do not fit in InnoDB's: scaled down together, InnoDB kept at 10% at least
+		{"over-configured", "16G", "innodb:45,columnstore:40,duckdb:20,fscache:20", []string{"mcs", "duckdb"}, "1792", "2432", "1152", "1792", 11, 23, 11},
+		// a setting written before the analytic shares: nothing for them, InnoDB unchanged
+		{"older setting", "16G", "threads:10,innodb:45,fscache:20", []string{"mcs", "duckdb"}, "7296", "0", "0", "0", 45, 0, 0},
+		// a small node: each loaded engine at least the engine floor
+		{"2G all engines", "2G", defaultSharedPct, []string{"mcs", "duckdb"}, "256", "256", "128", "128", 15, 20, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Configurator{}
+			c.ClusterConfig.ProvMem = tc.mem
+			c.ClusterConfig.ProvMemSharedPct = tc.shares
+			c.SetDBTags(tc.tags)
+			pcts, err := c.memoryPctShared()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pcts["innodb"] != tc.innodbPct || pcts["columnstore"] != tc.csPct || pcts["duckdb"] != tc.dkPct {
+				t.Errorf("shares innodb %d columnstore %d duckdb %d, want %d %d %d", pcts["innodb"], pcts["columnstore"], pcts["duckdb"], tc.innodbPct, tc.csPct, tc.dkPct)
+			}
+			raw, _ := c.ClusterConfig.GetMemoryPctShared()
+			sumRaw, sum := 0, 0
+			for k, v := range raw {
+				if k != "columnstore" && k != "duckdb" {
+					sumRaw += v
+				}
+			}
+			for _, v := range pcts {
+				sum += v
+			}
+			if sum > sumRaw {
+				t.Errorf("effective shares sum %d, above the setting's without the analytic shares (%d)", sum, sumRaw)
+			}
+			if got := c.GetConfigInnoDBBPSize(); got != tc.innodb {
+				t.Errorf("innodb %s, want %s", got, tc.innodb)
+			}
+			if got := c.GetConfigColumnstoreCacheSize(); got != tc.csCache {
+				t.Errorf("columnstore cache %s, want %s", got, tc.csCache)
+			}
+			if got := c.GetConfigColumnstoreUMMemory(); got != tc.csUM {
+				t.Errorf("columnstore UM %s, want %s", got, tc.csUM)
+			}
+			if got := c.GetConfigDuckDBMemoryLimit(); got != tc.dk {
+				t.Errorf("duckdb %s, want %s", got, tc.dk)
+			}
+		})
+	}
+}
+
+func TestDuckDBMaxThreads(t *testing.T) {
+	for cores, want := range map[string]string{"8": "8", "2.5": "2", "": "1", "0": "1", " 4 ": "4"} {
+		c := &Configurator{}
+		c.ClusterConfig.ProvCores = cores
+		if got := c.GetConfigDuckDBMaxThreads(); got != want {
+			t.Errorf("cores %q: %s, want %s", cores, got, want)
+		}
+	}
+}
+
+// The sized lines are uncommented only for an engine with a share on the server.
+func TestAnalyticEngineLineSwitch(t *testing.T) {
+	c := &Configurator{}
+	c.ClusterConfig.ProvMem = "16G"
+	c.ClusterConfig.ProvMemSharedPct = defaultSharedPct
+	c.SetDBTags([]string{"mcs"})
+	if c.GetConfigColumnstoreMemory() != "\n" || c.GetConfigDuckDBMemory() != "" {
+		t.Errorf("mcs only: columnstore %q duckdb %q", c.GetConfigColumnstoreMemory(), c.GetConfigDuckDBMemory())
+	}
+	c.SetDBTags([]string{"duckdb"})
+	if c.GetConfigColumnstoreMemory() != "" || c.GetConfigDuckDBMemory() != "\n" {
+		t.Errorf("duckdb only: columnstore %q duckdb %q", c.GetConfigColumnstoreMemory(), c.GetConfigDuckDBMemory())
+	}
+	// a share of 0 keeps the engine's own sizing
+	c.ClusterConfig.ProvMemSharedPct = "innodb:45,duckdb:0"
+	if c.GetConfigDuckDBMemory() != "" {
+		t.Errorf("duckdb share 0: %q", c.GetConfigDuckDBMemory())
+	}
+}

@@ -1,6 +1,6 @@
 # Configurator: InnoDB buffer pool rounding (#1950)
 
-The configurator sizes the engine buffers as a percentage of the usable memory (`prov-db-memory`, in MB) given by `prov-db-memory-shared-pct` (default `threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20`). Each enabled engine has a floor of 128 MB (`minEngineMemMB`), and a disabled one (0%) stays at 0.
+The configurator sizes the engine buffers as a percentage of the usable memory (`prov-db-memory`, in MB) given by `prov-db-memory-shared-pct` (default `threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20,columnstore:20,duckdb:10`; the last two count only when their engine is loaded and come out of `innodb`: [CONFIGURATOR_ENGINE_MEMORY.md](CONFIGURATOR_ENGINE_MEMORY.md)). Each enabled engine has a floor of 128 MB (`minEngineMemMB`), and a disabled one (0%) stays at 0.
 
 ## Rounding
 - **Every engine buffer except the InnoDB buffer pool** (`engineMemMB`) is rounded down to a power of two (`largestPow2LE`), by design of the memory model.

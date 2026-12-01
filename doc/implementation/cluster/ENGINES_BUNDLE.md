@@ -28,8 +28,17 @@ TidesDB's package is its own source package in MariaDB's repository of each rele
 download fail (its status says so) and the server opens WARN0369, the engine not loaded.
 
 MariaDB's DuckDB image (`ghcr.io/mariadb/duckdb:<release>`, built by MariaDB's CI from the official
-image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image of ours is
-built: the engines come from MariaDB's packages of the exact server release.
+image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image is built for
+the bundle: the engines come from MariaDB's packages of the exact server release.
+
+**Our ColumnStore image** (`signal18/mariadb-columnstore:<release>`, `docker/columnstore/Dockerfile`)
+is the official `mariadb:<release>` plus `mariadb-plugin-columnstore` and CMAPI: the same
+`mariadb-server` package, the same MariaDB repository. The bundle takes it as an official image, so
+one database service carries ColumnStore (the image's) with S3 and DuckDB (the bundle's): tags
+`mcs,s3,duckdb`. The bundle links the image's plugins first, `ha_columnstore.so` included, so the
+server's `--plugin-dir` on the bundle still finds ColumnStore; the image's entrypoint sees the
+`--plugin-dir=...` command (it starts with `-`) and starts ColumnStore's processes as before. How
+the engines share the container's memory: [CONFIGURATOR_ENGINE_MEMORY.md](CONFIGURATOR_ENGINE_MEMORY.md).
 
 ## How it works
 
@@ -43,7 +52,7 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
   (`enginesBundleTagEngines`, `enginesBundleEngines`, `prov_engines_bundle.go`). An extra is a library
   a package needs without declaring it; apt downloads it only when the image lacks it. No such tag, an image
   that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
-  `ghcr.io/mariadb/duckdb`), or the switch off: nothing is rendered, the service is exactly what it
+  `ghcr.io/mariadb/duckdb`, `signal18/mariadb-columnstore`), or the switch off: nothing is rendered, the service is exactly what it
   was.
 - **The init container** (OpenSVC `container#04`, blocking, optional, before `container#db`, in the
   service's network: `netns = container#01`, as the database's, or apt reaches nothing (dev4-dwh

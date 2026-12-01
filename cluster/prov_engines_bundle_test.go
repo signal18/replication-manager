@@ -39,6 +39,12 @@ func TestEnginesBundleEngines(t *testing.T) {
 		{"mariadb:13.0.2", []string{"myrocks"}, true, "rocksdb"},
 		{"ghcr.io/mariadb/duckdb:13.0.2", []string{"duckdb"}, true, "duckdb"},
 		{"ghcr.io/mariadb/mariadb:13.0.2", []string{"s3"}, true, "s3"},
+		// our ColumnStore image is the official one of its release plus ColumnStore: one server
+		// carries ColumnStore (the image's), S3 and DuckDB (the bundle's)
+		{"signal18/mariadb-columnstore:11.8", []string{"mcs", "s3", "duckdb"}, true, "s3 duckdb"},
+		{"docker.io/signal18/mariadb-columnstore:11.8.9", []string{"duckdb"}, true, "duckdb"},
+		{"signal18/mariadb-columnstore:11.8", []string{"mcs"}, true, ""},
+		{"someone/mariadb-columnstore:11.8", []string{"s3"}, true, ""},
 		{"mariadb:13.0.2", []string{"innodb"}, true, ""},
 		{"mariadb:13.0.2", []string{"s3"}, false, ""},
 		{"mysql:8.4", []string{"s3"}, true, ""},

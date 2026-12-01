@@ -1,0 +1,170 @@
+# InnoDB, ColumnStore, DuckDB and S3 in one database server: the memory split
+
+One MariaDB database service can carry ColumnStore, S3 and DuckDB with InnoDB: the image
+`signal18/mariadb-columnstore:<release>` (the official image plus ColumnStore and CMAPI) with the
+db tags `mcs,s3,duckdb`, the S3 and DuckDB engines fetched by the engines bundle
+([ENGINES_BUNDLE.md](ENGINES_BUNDLE.md)). The configurator sizes every engine from the same
+`prov-db-memory`, so that they share the container without an OOM.
+
+## The problem
+
+ColumnStore and DuckDB allocate memory of their own, outside every MariaDB buffer:
+
+| Engine | Memory | Its default |
+|---|---|---|
+| ColumnStore | block cache (PrimProc, `Columnstore.xml` `DBBC/NumBlocksPct`) | 20% of the cgroup |
+| ColumnStore | joins and aggregations (ExeMgr, `HashJoin/TotalUmMemory`) | 65% of the cgroup |
+| DuckDB | buffer manager and query memory (`duckdb_memory_limit`, bytes) | the current plugin: 1 GB when 0; earlier ones: 80% of the RAM DuckDB detects (it OOM-killed a dev host) |
+
+Next to an InnoDB buffer pool of 45%, ColumnStore's 85% or DuckDB's 80% is an OOM.
+
+## The rule
+
+`prov-db-memory-shared-pct` has two more shares, `columnstore` and `duckdb` (T19: the engine's
+name, as `rocksdb`, `tidesdb`, `s3`). Default:
+`threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20,columnstore:20,duckdb:10`.
+
+- **A share counts only when the engine is loaded**: `columnstore` with the db tag `mcs`, `duckdb`
+  with the db tag `duckdb`. Without the tag the share is 0.
+- **It is taken from InnoDB's share**: InnoDB's effective share is `innodb` minus the loaded
+  analytic shares. The sum of the shares is therefore the same with or without the analytic
+  engines: `fscache` (20) and the free margin stay what the plan made them.
+- **InnoDB keeps 10% at least** (`innodbMinSharePct`: it holds the system tables, the
+  replication state and the OLTP tables). Analytic shares that would take it lower are scaled
+  down together, in proportion.
+- A setting written before the two shares (an explicit `prov-db-memory-shared-pct` without them)
+  gives them 0: nothing changes for that cluster, and the engines keep their own sizing (the
+  template lines stay commented, below).
+
+`memoryPctShared` (`cluster/configurator/configurator_engine_mem.go`) applies it; every getter of
+a shared buffer reads it, never the raw setting.
+
+Each engine's memory is its share of the usable memory rounded down to a multiple of 128 MB
+(`chunkMemMB`, InnoDB's buffer pool rule, #1950): a power-of-two round-down would cut up to half.
+
+- **ColumnStore**: two thirds block cache, one third joins and aggregations (ColumnStore's own
+  ratio for a node that is both UM and PM: block cache 50%, UM 25%). The join part is also each
+  session's ceiling before a disk join (`columnstore_um_mem_limit`, MB).
+- **DuckDB**: the whole share is `duckdb_memory_limit` (DuckDB spills to its temp directory beyond
+  it); `duckdb_max_threads` is `prov-db-cpu-cores` (DuckDB's default is every core it sees, the
+  host's in a container).
+
+Default split at 16 GB (`prov-db-memory` 16384 MB), tags `innodb,mcs,duckdb,s3`:
+
+| Share | % | MB rendered |
+|---|---|---|
+| InnoDB buffer pool | 15 (45 - 20 - 10) | 2432 |
+| ColumnStore block cache | 20 x 2/3 | 2048 |
+| ColumnStore joins/aggregations | 20 x 1/3 | 1024 |
+| DuckDB | 10 | 1536 |
+| threads (sessions) | 10 | 1638 budget |
+| Aria, MyISAM, PFS, S3, archive, TidesDB, RocksDB | 8, 4, 4, 1, 1, 1, 1 | 1024, 512, 655, 128, ... |
+| fscache (page cache, binlogs, tmpfs) | 20 | not allocated |
+| free margin | 5 | |
+
+Without `mcs` and `duckdb` the same server keeps InnoDB at 45% (7296 MB). With ColumnStore alone
+InnoDB is 25% (4096 MB), with DuckDB alone 35% (5632 MB). An analytic server that holds little
+OLTP data moves more to the engines by setting the shares (`innodb:45,columnstore:25,duckdb:10`
+leaves InnoDB its minimum 10%).
+
+## The placeholders (cluster/srv_cnf.go)
+
+| Placeholder | Value |
+|---|---|
+| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%` | line switch: a line break when ColumnStore has a share, empty otherwise |
+| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%` | block cache, MB (`GetConfigColumnstoreCacheSize`) |
+| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%` | joins and aggregations, MB (`GetConfigColumnstoreUMMemory`) |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%` | line switch for DuckDB |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%` | DuckDB memory, MB (`GetConfigDuckDBMemoryLimit`) |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%` | DuckDB threads (`GetConfigDuckDBMaxThreads`) |
+
+The sized lines are written `#%%ENV:SVC_CONF_ENV_<ENGINE>_MEMORY%%<line>`, the S3 engine's pattern
+(`cluster_s3_engine.go`): with a share the switch is a line break (the `#` becomes an empty
+comment line, the setting a line of its own); without one, and with a replication-manager that
+does not know the placeholder (it renders it empty), the line stays commented and the engine keeps
+its own sizing. An empty numeric value never reaches the server.
+
+## ColumnStore's own configuration (Columnstore.xml)
+
+ColumnStore reads its memory from `/etc/columnstore/Columnstore.xml`, not from a MariaDB option
+file. That file is not renderable whole: CMAPI owns it (the nodes, the dbroots, the module
+names), rewrites it on every node at each node add, and it lives on the ColumnStore volume. So the
+configurator renders only the settings, one `<Section> <Key> <Value>` per line, in
+`/etc/mysql/columnstore/Columnstore.settings`, and the image's entrypoint
+(`docker/columnstore/columnstore-entrypoint.sh`, `apply_settings`) sets each into Columnstore.xml
+with `mcsSetConfig` at every start, after the cgroup setting and before CMAPI starts the processes.
+This is the only image change, and it is generic: the values come from the moduleset. Section,
+key and value are checked against `[A-Za-z0-9_]` / `[A-Za-z0-9%._-]` (nothing of the file reaches
+a shell); a value 0 keeps ColumnStore's own; no file, nothing changes.
+
+Absolute values: `NumBlocksPct` takes a value with a unit since MCOL-1847 (`primproc.cpp`: a
+trailing letter makes it an absolute, `Config::fromText`), `TotalUmMemory` an absolute unless it
+holds `%` (`resourcemanager.cpp`). Both read in ColumnStore's sources (stable-23.10, the branch
+the 25.10 packages come from).
+
+## The DuckDB variables
+
+Read in the MariaDB DuckDB engine's sources (github.com/MariaDB/duckdb-engine, `ha_duckdb.cc`,
+`runtime/duckdb_manager.cc`, `runtime/duckdb_config.cc`), plugin `DUCKDB`:
+
+- `duckdb_memory_limit` (ULONGLONG, bytes, dynamic: its update runs `SET GLOBAL memory_limit` in
+  DuckDB; 0 = the plugin's fallback of 1 GB). In an option file it takes a unit (`1536M`).
+- `duckdb_max_threads` (ULONGLONG, dynamic, `SET GLOBAL threads`; 0 = DuckDB's default).
+- Also there, not sized here: `duckdb_max_temp_directory_size` (0 = 90% of the free disk) and
+  `duckdb_temp_directory` (default the datadir).
+
+## The rulesets for the collector (T21)
+
+`share/opensvc` is an export: these are created on the collector, then exported.
+
+**1. Ruleset `mariadb.svc.mrm.db.cnf.generic`, new variable `db_cnf_columnstore_settings`**,
+class `file` (in the generic ruleset, as every file: written for every server, its lines commented
+without ColumnStore's share, read only by the ColumnStore image; no symlink, it is not an option
+file):
+
+```json
+{"path":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/columnstore/Columnstore.settings","mode":"%%ENV:CNF_PERMS%%","uid":"%%ENV:MYSQL_UID%%","gid":"%%ENV:MYSQL_GID%%","fmt":"# Columnstore.xml settings set by the ColumnStore image at each start (mcsSetConfig <Section> <Key> <Value>)\n# the columnstore share of prov-db-memory-shared-pct: block cache 2/3, joins and aggregations 1/3\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%DBBC NumBlocksPct %%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%M\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%HashJoin TotalUmMemory %%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%M\n"}
+```
+
+**2. Ruleset `mariadb.svc.mrm.db.cnf.generic`, variable `db_cnf_engine_mcs`** (existing): the
+commented `#columnstore_um_mem_limit=0` line replaced, the rest unchanged:
+
+```json
+{"path":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_mcs.cnf","mode":"%%ENV:CNF_PERMS%%","uid":"%%ENV:MYSQL_UID%%","gid":"%%ENV:MYSQL_GID%%","fmt":"# 10.5.5\n[mariadb]\ncharacter_set_server = utf8\nplugin-load-add=ha_columnstore.so\nplugin-maturity=beta\n\n# Enable compression by default on create, set to NONE to turn off\n#columnstore_compression_type=SNAPPY\n\n# ColumnStore local query flag\n#columnstore_local_query=0\n\n#columnstore_diskjoin_smallsidelimit=0\n#columnstore_diskjoin_largesidelimit=0\n#columnstore_diskjoin_bucketsize=100\n# a session's join and aggregation memory before a disk join (MB): the columnstore share's join part\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%loose_columnstore_um_mem_limit=%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%\n"}
+```
+
+**3. The `duckdb` tag** (filterset `mariadb.engine.duckdb`, ruleset
+`mariadb.svc.mrm.db.cnf.generic.engineduckdb` with the symlink `link_engine_duckdb`, file variable
+`db_cnf_engine_duckdb` in the generic ruleset; not on the collector yet, see ENGINES_BUNDLE.md):
+
+```json
+{"path":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_duckdb.cnf","mode":"%%ENV:CNF_PERMS%%","uid":"%%ENV:MYSQL_UID%%","gid":"%%ENV:MYSQL_GID%%","fmt":"# mariadb_version: 11.4.13\n# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/\n# mariadb_command: INSTALL SONAME 'ha_duckdb';\n# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image\n# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.\n# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.\n\n[mariadb]\nplugin_load_add=ha_duckdb.so\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%\n"}
+```
+
+```json
+{"symlink":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_engine_duckdb.cnf","target":"../replication-manager.d/engine_duckdb.cnf"}
+```
+
+In the back office's tag file `compliance/tags/engine.duckdb.json`, the `fmt` array gains, after
+`plugin_load_add=ha_duckdb.so`, the comment line and the two lines above
+(`"#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M"`,
+`"#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%"`).
+
+## The dynamic resource of the columnstore topology (#2018)
+
+The columnstore topology keeps `prov-db-dynamic-resource` and `prov-db-apply-dynamic-config` off
+(`ErrColumnstoreNoDynamic`). The sizing above does not need them: the values are rendered in the
+configuration at provisioning and at each configuration fetch, and ColumnStore reads its
+settings at its start. Not changed.
+
+## Files
+
+- `cluster/configurator/configurator_engine_mem.go`: the effective shares, the getters.
+- `cluster/configurator/configurator_get.go`: every shared buffer reads the effective shares;
+  `chunkMemMB`.
+- `cluster/srv_cnf.go`: the placeholders.
+- `server/server.go`: the default of `prov-db-memory-shared-pct`.
+- `docker/columnstore/columnstore-entrypoint.sh`: `apply_settings`.
+- `cluster/prov_engines_bundle.go`: the ColumnStore image accepted by the engines bundle.
+- Tests: `cluster/configurator/configurator_engine_mem_test.go`,
+  `cluster/prov_engines_bundle_test.go`.

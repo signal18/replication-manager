@@ -173,6 +173,13 @@ const innodbChunkMB int64 = 128
 // lost for InnoDB, while a chunk multiple keeps the plan's share (-> 7296). Floor and
 // disabled engine as engineMemMB.
 func innodbBufferPoolMB(usableMB, pct int64) int64 {
+	return chunkMemMB(usableMB, pct)
+}
+
+// chunkMemMB is a share of the usable memory rounded down to a multiple of innodbChunkMB:
+// InnoDB's buffer pool, and the analytic engines' memories (ColumnStore, DuckDB), which a
+// power-of-two round-down would cut by up to half. Floor and disabled engine as engineMemMB.
+func chunkMemMB(usableMB, pct int64) int64 {
 	if pct <= 0 {
 		return 0
 	}
@@ -188,7 +195,7 @@ func (configurator *Configurator) GetConfigInnoDBBPSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(innodbBufferPoolMB(usable, int64(sharedmempcts["innodb"])), 10)
 }
 
@@ -197,7 +204,7 @@ func (configurator *Configurator) GetConfigMyISAMKeyBufferSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["myisam"])), 10)
 }
 
@@ -206,7 +213,7 @@ func (configurator *Configurator) GetConfigTokuDBBufferSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["tokudb"])), 10)
 }
 
@@ -215,7 +222,7 @@ func (configurator *Configurator) GetConfigQueryCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["querycache"])), 10)
 }
 
@@ -224,7 +231,7 @@ func (configurator *Configurator) GetConfigAriaCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["aria"])), 10)
 }
 
@@ -233,7 +240,7 @@ func (configurator *Configurator) GetConfigS3CacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["s3"])), 10)
 }
 
@@ -242,7 +249,7 @@ func (configurator *Configurator) GetConfigRocksDBCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["rocksdb"])), 10)
 }
 
@@ -261,7 +268,7 @@ func (configurator *Configurator) GetConfigTidesDBCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["tidesdb"])), 10)
 }
 
@@ -320,7 +327,7 @@ func (configurator *Configurator) GetConfigMaxSessionMemUsedMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	pct := int64(sharedmempcts["threads"])
 	if pct <= 0 {
 		return 0 // disabled -> unlimited
@@ -339,7 +346,7 @@ func (configurator *Configurator) getThreadBudgetMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return usable * int64(sharedmempcts["threads"]) / 100
 }
 
@@ -390,7 +397,7 @@ func (configurator *Configurator) GetConfigPFSMemoryMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	pct, ok := sharedmempcts["pfs"]
 	if !ok {
 		pct = 5

@@ -589,7 +589,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 		totalmem += rocksmem
 	}
 
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	totalmem = totalmem + totalmem*uint64(sharedmempcts["threads"])/100
 	configurator.SetDBMemory(strconv.FormatUint((totalmem / 1024 / 1024), 10))
 	configurator.SetDBCores(Variables.Get("THREAD_POOL_SIZE"))

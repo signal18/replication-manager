@@ -170,7 +170,8 @@ func (cluster *Cluster) hasDatabaseServerUp() bool {
 // ErrColumnstoreNoDynamic: the columnstore topology turns down prov-db-dynamic-resource and
 // prov-db-apply-dynamic-config, which size and tune InnoDB (buffer pool, thread pool, IO
 // threads): a ColumnStore server keeps its plan's resources, its memory sized by ColumnStore
-// from the container's cgroup (#2018)
+// from the container's cgroup (#2018), or by the columnstore share of
+// prov-db-memory-shared-pct where the moduleset renders it (CONFIGURATOR_ENGINE_MEMORY.md)
 var ErrColumnstoreNoDynamic = errors.New("the columnstore topology has no dynamic resource nor dynamic configuration: its servers keep the plan's resources")
 
 // disableColumnstoreDynamic turns the dynamic resource and configuration off on the
