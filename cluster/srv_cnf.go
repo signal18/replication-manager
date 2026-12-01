@@ -82,6 +82,8 @@ func (server *ServerMonitor) GetEnv() map[string]string {
 		"%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%":                server.ClusterGroup.Configurator.GetConfigColumnstoreUMMemory(),
 		"%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%":                  server.ClusterGroup.Configurator.GetConfigDuckDBMemoryLimit(),
 		"%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%":                   server.ClusterGroup.Configurator.GetConfigDuckDBMaxThreads(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%":                          server.ClusterGroup.Configurator.GetConfigDuckDBDisk(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%":       server.ClusterGroup.Configurator.GetConfigDuckDBMaxTempDirectorySize(),
 		"%%ENV:IBPINSTANCES%%":                                      server.ClusterGroup.Configurator.GetConfigInnoDBBPInstances(),
 		"%%ENV:CHECKPOINTIOPS%%":                                    server.ClusterGroup.Configurator.GetConfigInnoDBIOCapacity(),
 		"%%ENV:SVC_CONF_ENV_MAX_IOPS%%":                             server.ClusterGroup.Configurator.GetConfigInnoDBIOCapacityMax(),

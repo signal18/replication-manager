@@ -7,6 +7,8 @@ package configurator
 import (
 	"strconv"
 	"strings"
+
+	"github.com/signal18/replication-manager/config"
 )
 
 // The analytic engines in one database server (CONFIGURATOR_ENGINE_MEMORY.md): ColumnStore
@@ -120,6 +122,27 @@ func (configurator *Configurator) GetConfigDuckDBMaxThreads() string {
 	return strconv.Itoa(int(cores))
 }
 
+// DuckDB spills to its temp directory (the datadir by default) beyond duckdb_memory_limit, and
+// its own cap on that directory (duckdb_max_temp_directory_size, 0) is 90% of the free disk: a
+// large join would fill the database's volume (F3). The configurator bounds it to
+// duckdbTempDiskPct of prov-db-disk-size, the binary logs having theirs
+// (prov-db-binlog-total-size-pct), never under duckdbTempMinMB.
+const (
+	duckdbTempDiskPct = 10
+	duckdbTempMinMB   = 1024
+)
+
+// GetConfigDuckDBMaxTempDirectorySize is duckdb_max_temp_directory_size in MB: duckdbTempDiskPct
+// of prov-db-disk-size, at least duckdbTempMinMB (also the value when the disk size is unknown).
+func (configurator *Configurator) GetConfigDuckDBMaxTempDirectorySize() string {
+	diskGB, err := config.ParseUnitMeasurementToInt("G,bytes,required", configurator.ClusterConfig.ProvDisk, true)
+	mb := int64(diskGB) * 1024 * duckdbTempDiskPct / 100
+	if err != nil || mb < duckdbTempMinMB {
+		mb = duckdbTempMinMB
+	}
+	return strconv.FormatInt(mb, 10)
+}
+
 // The sized lines of the templates are written "#%%ENV:SVC_CONF_ENV_<ENGINE>_MEMORY%%<line>", as
 // the S3 engine's connection lines (cluster_s3_engine.go): the placeholder is a line break when the
 // engine has a share on this server (the "#" becomes an empty comment line, the setting a line of
@@ -135,6 +158,12 @@ func (configurator *Configurator) GetConfigColumnstoreMemory() string {
 // GetConfigDuckDBMemory is the line switch of the DuckDB memory and thread lines.
 func (configurator *Configurator) GetConfigDuckDBMemory() string {
 	return configLineSwitch(configurator.sharedMemMB("duckdb") > 0)
+}
+
+// GetConfigDuckDBDisk is the line switch of the DuckDB temp directory cap: on whenever the server
+// loads DuckDB (its db tag), share or not, since the disk is bounded whatever the memory sizing.
+func (configurator *Configurator) GetConfigDuckDBDisk() string {
+	return configLineSwitch(configurator.HaveDBTag("duckdb"))
 }
 
 func configLineSwitch(on bool) string {

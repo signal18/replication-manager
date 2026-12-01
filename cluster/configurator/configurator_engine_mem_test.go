@@ -102,3 +102,24 @@ func TestAnalyticEngineLineSwitch(t *testing.T) {
 		t.Errorf("duckdb share 0: %q", c.GetConfigDuckDBMemory())
 	}
 }
+
+// DuckDB's temp directory is bounded by the plan's disk whatever its memory share (F3).
+func TestDuckDBMaxTempDirectorySize(t *testing.T) {
+	for disk, want := range map[string]string{"500G": "51200", "100G": "10240", "20G": "2048", "5G": "1024", "": "1024", "x": "1024"} {
+		c := &Configurator{}
+		c.ClusterConfig.ProvDisk = disk
+		if got := c.GetConfigDuckDBMaxTempDirectorySize(); got != want {
+			t.Errorf("disk %q: %s, want %s", disk, got, want)
+		}
+	}
+	c := &Configurator{}
+	c.ClusterConfig.ProvMemSharedPct = "innodb:45,duckdb:0"
+	c.SetDBTags([]string{"duckdb"})
+	if c.GetConfigDuckDBDisk() != "\n" {
+		t.Errorf("duckdb tag, no memory share: disk switch %q, want a line break", c.GetConfigDuckDBDisk())
+	}
+	c.SetDBTags([]string{"mcs"})
+	if c.GetConfigDuckDBDisk() != "" {
+		t.Errorf("no duckdb tag: disk switch %q", c.GetConfigDuckDBDisk())
+	}
+}

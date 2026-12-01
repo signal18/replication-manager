@@ -77,6 +77,8 @@ leaves InnoDB its minimum 10%).
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%` | line switch for DuckDB |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%` | DuckDB memory, MB (`GetConfigDuckDBMemoryLimit`) |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%` | DuckDB threads (`GetConfigDuckDBMaxThreads`) |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%` | line switch of the DuckDB temp cap: a line break with the `duckdb` tag (`GetConfigDuckDBDisk`) |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%` | DuckDB temp directory cap, MB: 10% of `prov-db-disk-size`, 1024 at least (`GetConfigDuckDBMaxTempDirectorySize`) |
 
 The sized lines are written `#%%ENV:SVC_CONF_ENV_<ENGINE>_MEMORY%%<line>`, the S3 engine's pattern
 (`cluster_s3_engine.go`): with a share the switch is a line break (the `#` becomes an empty
@@ -110,8 +112,13 @@ Read in the MariaDB DuckDB engine's sources (github.com/MariaDB/duckdb-engine, `
 - `duckdb_memory_limit` (ULONGLONG, bytes, dynamic: its update runs `SET GLOBAL memory_limit` in
   DuckDB; 0 = the plugin's fallback of 1 GB). In an option file it takes a unit (`1536M`).
 - `duckdb_max_threads` (ULONGLONG, dynamic, `SET GLOBAL threads`; 0 = DuckDB's default).
-- Also there, not sized here: `duckdb_max_temp_directory_size` (0 = 90% of the free disk) and
-  `duckdb_temp_directory` (default the datadir).
+- `duckdb_max_temp_directory_size` (ULONGLONG, bytes, block 1024, dynamic: `SET GLOBAL
+  max_temp_directory_size`; 0 = 90% of the free disk). DuckDB spills there beyond its memory limit,
+  in `duckdb_temp_directory` (default the datadir): left at 0, a large join fills the database's
+  volume (F3). The configurator bounds it to 10% of `prov-db-disk-size`, 1 GB at least
+  (`GetConfigDuckDBMaxTempDirectorySize`, MB; the binary logs have their own
+  `prov-db-binlog-total-size-pct`). Its line has its own switch, on whenever the `duckdb` tag is
+  set, memory share or not: the disk is bounded whatever the memory sizing.
 
 ## The rulesets for the collector (T21)
 
@@ -138,7 +145,7 @@ commented `#columnstore_um_mem_limit=0` line replaced, the rest unchanged:
 `db_cnf_engine_duckdb` in the generic ruleset; not on the collector yet, see ENGINES_BUNDLE.md):
 
 ```json
-{"path":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_duckdb.cnf","mode":"%%ENV:CNF_PERMS%%","uid":"%%ENV:MYSQL_UID%%","gid":"%%ENV:MYSQL_GID%%","fmt":"# mariadb_version: 11.4.13\n# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/\n# mariadb_command: INSTALL SONAME 'ha_duckdb';\n# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image\n# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.\n# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.\n\n[mariadb]\nplugin_load_add=ha_duckdb.so\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%\n"}
+{"path":"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_duckdb.cnf","mode":"%%ENV:CNF_PERMS%%","uid":"%%ENV:MYSQL_UID%%","gid":"%%ENV:MYSQL_GID%%","fmt":"# mariadb_version: 11.4.13\n# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/\n# mariadb_command: INSTALL SONAME 'ha_duckdb';\n# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image\n# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.\n# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.\n\n[mariadb]\nplugin_load_add=ha_duckdb.so\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%\n# Disk: DuckDB's temp directory (spills beyond the memory limit) bounded to 10% of prov-db-disk-size.\n#%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%loose_duckdb_max_temp_directory_size=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%M\n"}
 ```
 
 ```json
@@ -148,7 +155,9 @@ commented `#columnstore_um_mem_limit=0` line replaced, the rest unchanged:
 In the back office's tag file `compliance/tags/engine.duckdb.json`, the `fmt` array gains, after
 `plugin_load_add=ha_duckdb.so`, the comment line and the two lines above
 (`"#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M"`,
-`"#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%"`).
+`"#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%"`),
+then the disk comment and
+`"#%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%loose_duckdb_max_temp_directory_size=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%M"`.
 
 ## The dynamic resource of the columnstore topology (#2018)
 
