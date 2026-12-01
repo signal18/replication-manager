@@ -43,7 +43,7 @@ Plain TanStack column defs (`createColumnHelper`). Conventions:
 | Server > Process list | processes | kill (ProcessMenu) | id, time |
 | Server > Slow queries | queries | (toolbar: the page's own) | exec time, rows examined, rows sent |
 | Server > Digest queries (PFS or slow log) | digests | EXPLAIN | count, times, rows, plans |
-| Server > Tables (the server's list, else the cluster's dictionary from `/schema`) | tables, grouped by schema | per table: checksum, repair, analyze; per schema (group row): checksum, analyze | rows, data, index, % |
+| Server > Tables (the server's list, see Table list freshness) | tables, grouped by schema | per table: checksum, repair, analyze; per schema (group row): checksum, analyze | rows, data, index, % |
 | Server > Status | Status Delta, Status InnoDB | - | value |
 | Server > Variables | variables | preserve, edit, the page's own actions | - |
 | Server > Metadata locks | locks | - | lock time |
@@ -64,3 +64,24 @@ have their own layouts.
 Replace `<DataTable data columns ... />` by `<DataGrid heading='...' data columns
 storageKey='server<Name>Columns' />`, drop the page's own search box and search filter, mark the
 numeric columns `sortingFn: numericSort`, turn an action column into a display column.
+
+## Table list freshness (Server > Tables)
+
+The page shows `GET /api/clusters/{c}/servers/{id}/tables` (`ServerMonitor.GetTables`), the
+last schema scan of that server (`MonitorMasterTableSchema`, and `MonitorSlaveTableSchema`
+with `monitoring-schema-on-replicas`). A scan:
+
+- runs once after the topology is known at each start (it used to be skipped when a dictionary
+  was restored from `dicttables.json`, so after a restart the lists stayed empty and the
+  dictionary kept the tables of before the restart, dropped ones included, until the cron);
+- then on the schema scheduler cron (`monitoring-schema-scheduler-cron`, `0 17 2 * * *` by
+  default: once a day) when `monitoring-schema-scheduler` is on;
+- and on demand: the page's Rescan button, or the cluster's existing schema rescan
+  (`actions/monitor-schemas`, grant `cluster-sharding`).
+
+So a table created or dropped by DDL appears at the next of those; repman does not watch DDL.
+Between a start and the end of its first scan, `GetTables` serves the restored dictionary and
+requests a scan. The list is empty only for a server never scanned with no cached dictionary,
+or one without a table. A scan drops the tables it no longer finds (`FromNormalTablesMap`),
+keeping the checksum state of the others. Data and Index are bytes, shown human-readable and
+sorted on the bytes.

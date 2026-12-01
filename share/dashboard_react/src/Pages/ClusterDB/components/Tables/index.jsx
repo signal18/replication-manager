@@ -6,32 +6,29 @@ import { shallowEqual, useDispatch, useSelector } from 'react-redux'
 import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import tableStyles from '../../../../components/DataTable/styles.module.scss'
 import { isEqual } from 'lodash'
-import { analyzeAllTables, analyzeSchema, analyzeTable, checksumAllTables, checksumCancel, checksumRepairAllTables, checksumSchema, checksumRepairSchema, checksumTable, checksumRepairTable, getDatabaseService, getShardSchema } from '../../../../redux/clusterSlice'
-import { getTablePct } from '../../../../utility/common'
+import { analyzeAllTables, analyzeSchema, analyzeTable, checksumAllTables, checksumCancel, checksumRepairAllTables, checksumSchema, checksumRepairSchema, checksumTable, checksumRepairTable, getDatabaseService, monitorAllSchemas } from '../../../../redux/clusterSlice'
+import { getTablePct, sizeOf } from '../../../../utility/common'
 import Gauge from '../../../../components/Gauge'
 import MenuOptions from '../../../../components/MenuOptions'
 import ConfirmModal from '../../../../components/Modals/ConfirmModal'
 import RMIconButton from '../../../../components/RMIconButton'
-import { HiBan, HiChartBar, HiShieldCheck } from 'react-icons/hi'
+import { HiBan, HiChartBar, HiRefresh, HiShieldCheck } from 'react-icons/hi'
 
-const selectTables = (state) => ({ tables: state.cluster.database.tables, clusterTables: state.cluster.shardSchema, isDesktop: state.common.isDesktop })
+const selectTables = (state) => ({ tables: state.cluster.database.tables, isDesktop: state.common.isDesktop })
 
 const columnHelper = createColumnHelper()
 
 function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize, user }) {
   const dispatch = useDispatch()
-  const { tables, clusterTables, isDesktop } = useSelector(selectTables, shallowEqual)
+  const { tables, isDesktop } = useSelector(selectTables, shallowEqual)
   const [persistent, setPersistent] = useState(usePersistent || false)
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
   const [confirmHandler, setConfirmHandler] = useState(() => () => { })
 
   const groupColumns = ['table_schema']
-  // The server's own table list (servers/{id}/tables) when the monitor has read one; else the
-  // cluster's table dictionary (GET /schema, read on the master, what the Schema tab shows),
-  // which the monitor keeps even when it reads no per-server list.
-  const ownTables = Array.isArray(tables) && tables.length > 0
-  const allData = useMemo(() => (ownTables ? tables : Array.isArray(clusterTables) ? clusterTables : []), [ownTables, tables, clusterTables])
+  // the server's own table list (servers/{id}/tables): the last schema scan of this server
+  const allData = useMemo(() => (Array.isArray(tables) ? tables : []), [tables])
 
   const placement = 'right-end'
   const subMenuPlacement = isDesktop ? placement : 'bottom'
@@ -48,7 +45,6 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
 
   useEffect(() => {
     dispatch(getDatabaseService({ clusterName, serviceName: 'tables', dbId }))
-    dispatch(getShardSchema({ clusterName }))
   }, [])
 
 
@@ -160,13 +156,16 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
         header: 'Rows',
         sortingFn: numericSort
       }),
+      // bytes from the API, shown human-readable, sorted on the bytes
       columnHelper.accessor((row) => row.data_length, {
         header: 'Data',
-        sortingFn: numericSort
+        sortingFn: numericSort,
+        cell: (info) => sizeOf(info.getValue())
       }),
       columnHelper.accessor((row) => row.index_length, {
         header: 'Index',
-        sortingFn: numericSort
+        sortingFn: numericSort,
+        cell: (info) => sizeOf(info.getValue())
       }),
       // Update the syncStatus column accessor to add sortingFn:
       columnHelper.accessor((row) => row.table_sync, {
@@ -288,6 +287,13 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
       <Flex className={styles.actions}>
         <HStack gap='4'>
           <HStack className={styles.search}>
+            <label htmlFor='search'>Schema</label>
+            <RMIconButton icon={HiRefresh} tooltip={'Rescan the schema now (the list is the last scan: at start, then on the schema scheduler cron)'} isDisabled={!user?.grants['cluster-sharding']} onClick={() => {
+              setConfirmTitle(`Confirm a schema scan of the cluster now?`)
+              setConfirmHandler(() => () => dispatch(monitorAllSchemas({ clusterName })))
+              openConfirmModal()
+            }} />
+            <Box className={styles.divider} />
             <label htmlFor='search'>Checksum</label>
             <RMIconButton icon={HiShieldCheck} tooltip={"Checksum All Tables"} isDisabled={!user?.grants['cluster-checksum']} onClick={() => {
               setConfirmTitle(`Confirm run checksum for all schemas and tables?`)
@@ -316,7 +322,7 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
       <Box className={styles.tableContainer}>
       <DataGrid
         key='tables'
-        heading={ownTables ? 'Tables' : "Tables (the cluster's dictionary, read on the master)"}
+        heading='Tables'
         data={allData}
         columns={columns}
         storageKey='serverTablesColumns'

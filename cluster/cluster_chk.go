@@ -759,7 +759,7 @@ func (cluster *Cluster) checksumTables(schema string) bool {
 	defer cluster.checksumRunning.Add(-1)
 	hasErrors := false
 	cancelGen := cluster.checksumCancel.Load()
-	for _, t := range master.Tables {
+	for _, t := range master.GetTables() {
 		if schema != "" && t.TableSchema != schema {
 			continue
 		}
@@ -782,7 +782,7 @@ func (cluster *Cluster) checksumSetNotReached(master *ServerMonitor, schema stri
 	if master.DictTables == nil {
 		return
 	}
-	for _, t := range master.Tables {
+	for _, t := range master.GetTables() {
 		if schema != "" && t.TableSchema != schema {
 			continue
 		}
@@ -1223,7 +1223,7 @@ func (cluster *Cluster) RepairAllTableChecksum() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Repair all tables, master not discovered")
 		return
 	}
-	for _, t := range master.Tables {
+	for _, t := range master.GetTables() {
 		cluster.RepairTableChecksum(t.TableSchema, t.TableName)
 	}
 	cluster.ChecksumSetResultOnSlave()
@@ -1244,7 +1244,7 @@ func (cluster *Cluster) ChecksumCleanResult(schema string) {
 	if master == nil || master.DictTables == nil {
 		return
 	}
-	for _, t := range master.Tables {
+	for _, t := range master.GetTables() {
 		if schema != "" && t.TableSchema != schema {
 			continue
 		}

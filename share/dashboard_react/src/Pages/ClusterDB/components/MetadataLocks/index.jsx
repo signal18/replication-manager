@@ -41,8 +41,12 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
       columnHelper.accessor((row, rowIndex) => rowIndex + 1, {
         header: '#'
       }),
-      columnHelper.accessor((row) => row.lastSeen, {
-        header: 'Time'
+      // the server sends no time of its own for a lock (dbhelper.MetaDataLock): its holder's
+      // thread here, its duration in Lock Time(ms)
+      columnHelper.accessor((row) => row.threadId, {
+        id: 'thread',
+        header: 'Thread',
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.lockMode.String, {
         header: 'Lock Mode'

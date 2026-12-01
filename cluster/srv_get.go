@@ -1459,11 +1459,36 @@ func (server *ServerMonitor) GetSlowLogTable(wg *sync.WaitGroup) error {
 	return nil
 }
 
+// GetTables returns the server's table list: the last schema scan's. The list lives in memory
+// only; a scan runs once after the topology is known at start, then on the scheduler's cron
+// (monitoring-schema-scheduler-cron, once a day by default) and on demand (actions/
+// monitor-schemas). Between the start and the end of the first scan (or when that scan failed),
+// the list is the dictionary restored from dicttables.json, and a scan is requested (WARN0163,
+// run when the state closes). Without that, the server's Tables page, checksum all and analyze
+// all saw no table until the cron. Empty only when neither a scan nor the dictionary knows a
+// table: a server never scanned, or one without a table.
 func (server *ServerMonitor) GetTables() []dbhelper.Table {
-	if server.Tables == nil {
-		server.Tables = make([]dbhelper.Table, 0)
+	if len(server.Tables) > 0 {
+		return server.Tables
 	}
-	return server.Tables
+	tables := make([]dbhelper.Table, 0)
+	if server.DictTables != nil {
+		for _, t := range server.DictTables.ToNewMap() {
+			if t != nil {
+				tables = append(tables, *t)
+			}
+		}
+	}
+	if len(tables) == 0 {
+		return tables
+	}
+	sort.Slice(tables, func(i, j int) bool {
+		return tables[i].DataLength+tables[i].IndexLength > tables[j].DataLength+tables[j].IndexLength
+	})
+	if cluster := server.ClusterGroup; cluster != nil && cluster.Conf != nil && cluster.Conf.MonitorSchemaChange {
+		cluster.SetWaitMonitorSchema()
+	}
+	return tables
 }
 
 func (server *ServerMonitor) GetVTables() map[string]*dbhelper.Table {
