@@ -25,6 +25,9 @@ type redisProductMonitor struct{}
 
 func (redisProductMonitor) Product() string { return "redis" }
 
+// Replicates: Redis/Valkey replication is read as the app's replication links (Replicator).
+func (redisProductMonitor) Replicates() bool { return true }
+
 // maxRedisReply bounds one reply read (INFO is a few KiB).
 const maxRedisReply = 1 << 20
 
@@ -176,7 +179,8 @@ func redisStatusFromInfo(info map[string]string, prev *AppProductStatus) *AppPro
 	for _, k := range []string{"uptime_in_seconds", "connected_clients", "blocked_clients", "maxmemory_policy", "mem_fragmentation_ratio",
 		"evicted_keys", "expired_keys", "rejected_connections", "keyspace_hits", "keyspace_misses",
 		"rdb_last_bgsave_status", "rdb_changes_since_last_save", "aof_enabled", "aof_last_write_status", "aof_last_bgrewrite_status",
-		"master_link_status", "connected_slaves"} {
+		"master_link_status", "connected_slaves", "master_repl_offset", "slave_repl_offset", "slave_read_only", "replica_read_only",
+		"master_last_io_seconds_ago", "master_sync_in_progress"} {
 		put(k, info[k])
 	}
 	put("version", st.Version)

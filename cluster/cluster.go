@@ -365,6 +365,7 @@ type Cluster struct {
 	cfgGroupDisplay             string               `json:"-"`
 	RepMgrVersion               string               `json:"-"`
 	RepMgrFullVersion           string               `json:"-"`
+	RepMgrReleaseLine           string               `json:"-"`
 	RepMgrRestartTime           int64                `json:"-"`
 	RepMgrHostname              string               `json:"-"`
 	exitMsg                     string               `json:"-"`
@@ -685,6 +686,9 @@ type Cluster struct {
 	// CDCLinks: the CDC links of this master to destinations of other instances and its publish
 	// no one reads yet, monitor_cdc objects (MONITOR_PLUGIN.md)
 	CDCLinks []*CDCLink `json:"cdcLinks"`
+	// MonitoredApps: the apps with the Replicator capability (a Valkey and its replicas), shown
+	// with the servers by their role (monitor_app_replication.go), rebuilt each tick
+	MonitoredApps []*AppMonitorRow `json:"monitoredApps"`
 	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
 	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
 	Parents []RemoteCluster `json:"parents"`
@@ -1609,6 +1613,7 @@ func (cluster *Cluster) tickBody() {
 		}
 
 		cluster.EmitAppErrors()
+		cluster.refreshMonitoredApps()
 
 		if cluster.HasDiscoverTopologyMismatchTarget() {
 			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
@@ -2194,6 +2199,9 @@ type ClusterState struct {
 	// RepmgrVersion above stays the base tag for backward compat; the BO reads this
 	// to distinguish a nightly (has a -N-g<hash> suffix) from a release.
 	RepmgrFullVersion string `json:"repmgrFullVersion"`
+	// RepmgrReleaseLine is the release line of this build (e.g. 4.0, server.ReleaseLine): the
+	// BO picks the plugin set of this line first, before reading it from the version string.
+	RepmgrReleaseLine string `json:"repmgrReleaseLine"`
 	// RepmgrRestartTime is when THIS repman process started (Unix seconds) — repman's
 	// own restart time, distinct from the database-side SLA/uptime.
 	RepmgrRestartTime int64  `json:"repmgrRestartTime"`
@@ -2267,6 +2275,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.IsAllDbUp = cluster.IsAllDbUp
 	clsave.RepmgrVersion = cluster.RepMgrVersion
 	clsave.RepmgrFullVersion = cluster.RepMgrFullVersion
+	clsave.RepmgrReleaseLine = cluster.RepMgrReleaseLine
 	clsave.RepmgrRestartTime = cluster.RepMgrRestartTime
 	clsave.RepmgrArch = cluster.Conf.GoArch
 	clsave.RepmgrOS = cluster.Conf.GoOS

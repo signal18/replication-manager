@@ -3836,6 +3836,7 @@ func (repman *ReplicationManager) initCluster(clusterName string) (*cluster.Clus
 	// Report the full git-describe version (nightly detection) and repman's own
 	// process start time to the BO via clusterstate.json — RepMgrVersion stays the base tag.
 	repman.currentCluster.RepMgrFullVersion = repman.Fullversion
+	repman.currentCluster.RepMgrReleaseLine = ReleaseLine
 	repman.currentCluster.RepMgrRestartTime = repman.StartTime.Unix()
 	repman.Lock()
 	repman.Clusters[clusterName] = repman.currentCluster

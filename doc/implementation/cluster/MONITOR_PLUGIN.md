@@ -341,12 +341,24 @@ app's no-route probe, so the app keeps a single state.
   rendered from its template (`OpenSVCProvisionAppV3`), not from a section map yet.
 - `Role()` and `StatusValues()` come from the product plugin when the app has one, `""` and an
   empty map otherwise.
-- **Deviation from the design:** the App does not declare `Replicator` in this version. A Go type
-  cannot answer a capability only sometimes, and a Redis link is not a row of the replication
-  interface (`ReplicationList` holds SQL channels and CDC feeds). The links are carried by the
-  product status (`AppProductStatus.Links`: role, host, port, status, offset lag, lag in seconds),
-  shown in the app's Monitor panel, read only. `Replicator` comes when the replication interface
-  has a link kind for a non-SQL product.
+- **Replicator, decided per app at run time.** `*App` has the methods of `Replicator`; a product
+  plugin that replicates declares it (`AppProductReplicator.Replicates()`: redis yes, memcached
+  no) and `App.CanReplicate()` says it for this app. Callers ask `ReplicatorOf(m)` (the type
+  assertion, then `CanReplicate` when the kind has it), never the bare assertion. A replica's link
+  is a row of the replication interface (a detached `replicationBase`, plugin `app-redis`, type
+  native, no action: `CanFailover` is false): IO = `master_link_status` up, SQL = the replica
+  applies (its process answers), delay = `master_last_io_seconds_ago`, Read/Exec positions = the
+  master's `master_repl_offset` and the replica's `slave_repl_offset` (the lag in bytes is their
+  difference). No `Failover`: an app is never elected.
+- **Shown with the servers.** Each tick `refreshMonitoredApps` lists the apps answering
+  `ReplicatorOf` as `cluster.MonitoredApps` (`AppMonitorRow`: the app's id, its state in the
+  servers' words, Master / Slave / SlaveErr / StandAlone, or Failed / Suspect / Maintenance as the
+  app's own, its replication rows, its product version, its Monitor status). The servers table
+  and the cards show them as rows of the same table (no new column; the expanded row shows the
+  Monitor panel; the name links to the app page; no server menu). The app keeps its one state:
+  the row is a view of it. APPERR015 stays the link-down state. The "))" signal is the
+  cross-cluster link marking, not set for a replica of the same cluster, as for a database
+  replica. `cluster.Topology` is not derived from apps (it drives the database failover).
 
 #### 2. How a product plugin attaches to an app
 
@@ -464,3 +476,22 @@ down, AOF error, maxmemory 0), the findings mapping, the secret never in an erro
 test cluster, one Valkey and one Memcached app provisioned through repman; the panel, the stats; the
 app stopped (state opens), started (state closes). A regtest only if the framework provisions apps
 (checked before writing one).
+
+**Done (02/12).** Unit tests in `cluster/monitor_app_test.go` (the parsers, the findings, a fake
+RESP server with AUTH: a wrong password never in the error, the domains, APPERR013 recorded, the
+off switch, the full app-host rule). Regtest `testAppMonitorProduct` (any cluster): a monitor-only
+app in mode redis on an in-process RESP server, through the monitoring loop: running with its
+status and APPERR017, Failed with APPERR013 when the server stops answering, recovery, then
+`monitor-app-product` off. On dev3 (OpenSVC), cluster `dev3-cache`: `valkey1` (failover, drbd),
+`valkey2` (a replica of valkey1, `--replicaof` in its docker command) and `memcached1` provisioned
+from the templates through the API. Seen: the Monitor panel; APPERR017 in the config states;
+valkey1 primary with one replica link online, valkey2 replica with its master link up; valkey1
+stopped: valkey1 Failed with APPERR013 and valkey2's APPERR015 (link down), started: both closed;
+memcached1 stopped and started the same way. Not triggered live (unit-tested only): APPERR014
+(a failing save) and APPERR016/018 (memory full, refused connections).
+
+Found and fixed on the way: APPERR013 was not in the app's list of check keys (a stopped cache
+was Failed with no state saying why); a monitor-only app with a full app-host was checked on its
+cluster address; and, older than this work, a monitor-only app on an OpenSVC cluster went Failed
+with APPERR012 (its service definition was hashed and refused for its missing image),
+`RefreshAppTemplateMD5` now skips it.

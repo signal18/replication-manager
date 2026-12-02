@@ -29,6 +29,7 @@ import DBFlavourIcon from '../../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../../components/ServerName'
 import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
+import MonitorPanel from '../../../../ClusterApp/components/Overview/MonitorPanel'
 import CDCIndexes from '../CDCIndexes'
 import Filters, { filterRows } from '../Filters'
 import NotFound from '../../../../../components/NotFound'
@@ -150,7 +151,14 @@ function DBServerGrid({
             <VStack width='100%' key={rowData.id} className={styles.card}>
               <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
                 {/* a CDC link is not a server: no server page, its card shows its CDC info */}
-                {rowData.kind === 'monitor_cdc' ? (
+                {rowData.kind === 'monitor_app' ? (
+                  <Link to={`/clusters/${clusterName}/apps/${rowData?.appId}`}>
+                  <HStack>
+                    <DBFlavourIcon dbFlavor={rowData.dbVersion?.flavor} isBlocking={gridColor.length > 0} from='gridView' />
+                    <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
+                  </HStack>
+                  </Link>
+                ) : rowData.kind === 'monitor_cdc' ? (
                   <>
                   <HStack>
                     <DBFlavourIcon
@@ -197,7 +205,7 @@ function DBServerGrid({
                   {...(gridColor.length > 0 ? { colorScheme: gridColor } : {})}
                 />
 
-                {rowData.isExternal ? (
+                {rowData.kind === 'monitor_app' ? null : rowData.isExternal ? (
                   <ExternalReplicaMenu e={rowData.external} linkId={rowData.kind === 'monitor_cdc' ? rowData.id : ''} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
                 ) : (
                 <ServerMenu
@@ -245,6 +253,15 @@ function DBServerGrid({
                       <TagPill key={index} colorScheme={tag.startsWith('NO_') ? 'red' : 'green'} text={tag} />
                     ))}
                 </Flex>
+                {/* an app with the Replicator capability (monitor_app): its product monitor's panel */}
+                {rowData.kind === 'monitor_app' && rowData.monitor && (
+                  <AccordionComponent
+                    headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                    panelClassName={styles.accordionPanel}
+                    heading={'Monitor'}
+                    body={<MonitorPanel monitor={rowData.monitor} />}
+                  />
+                )}
                 {/* a CDC link (monitor_cdc): its CDC info section, beside its replication view */}
                 {rowData.cdcInfo && (
                   <AccordionComponent

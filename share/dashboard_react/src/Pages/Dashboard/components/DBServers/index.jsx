@@ -6,6 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CDCInfo from './CDCInfo'
+import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
 import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
@@ -46,6 +47,10 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         </span>
       )
     }
+    // an app with the Replicator capability (monitor_app): its page is the app's
+    if (row?.kind === 'monitor_app') {
+      return <Link to={`/clusters/${selectedCluster?.name}/apps/${row?.appId}`}>{info.getValue()}</Link>
+    }
     return <Link to={`/clusters/${selectedCluster?.name}/${row?.id}`}>{info.getValue()}</Link>
   }
 
@@ -77,7 +82,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     () => [
       columnHelper.accessor(
         (row) =>
-          selectedCluster?.name && row.isExternal ? (
+          row.kind === 'monitor_app' ? null : selectedCluster?.name && row.isExternal ? (
             <ExternalReplicaMenu e={row.external} linkId={row.kind === 'monitor_cdc' ? row.id : ''} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
           ) : selectedCluster?.name ? (
             <ServerMenu
@@ -313,14 +318,18 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     // failover here repoints its link: AddChildServers): shown once, by its child row
     const childUrls = new Set((selectedCluster?.childServers || []).map((s) => s.url))
     const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
-    return [...own, ...children, ...cdc]
-  }, [clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas])
+    // the apps whose monitor plugin replicates (a Valkey and its replicas, monitor_app): the same
+    // rows, their role and replication from the back end
+    const apps = selectedCluster?.monitoredApps || []
+    return [...own, ...children, ...cdc, ...apps]
+  }, [clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps])
 
-  return clusterServers?.length > 0 ? (
+  return tableData.length > 0 ? (
     <>
       {viewType === 'table' ? (
         <DataTable data={tableData} columns={columns} renderDetails={(row) => {
             if (row?.cdcInfo) return <CDCInfo info={row.cdcInfo} remote={row.remote} />
+            if (row?.kind === 'monitor_app') return row.monitor ? <MonitorPanel monitor={row.monitor} /> : null
             const master = (clusterServers || []).find((s) => s.id === clusterMasterId)
             const indexes = isIndexChild && row?.id === clusterMasterId
             const filters = filterRows(row, master, selectedCluster?.config).length > 0

@@ -2255,6 +2255,11 @@ func (cluster *Cluster) RefreshAppTemplateMD5(app *App) error {
 	if app.IsHashingTemplate {
 		return nil
 	}
+	// a monitor-only app (#2209) is never provisioned: it has no service definition to hash,
+	// and rendering one refuses it (no image) with APPERR012, which failed the app
+	if app.AppConfig != nil && app.AppConfig.IsMonitorOnly() {
+		return nil
+	}
 
 	app.IsHashingTemplate = true
 	defer func() {
