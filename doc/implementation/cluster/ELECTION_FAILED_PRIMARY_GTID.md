@@ -8,7 +8,7 @@ Code: `cluster/cluster_fail.go` (`failedPrimaryGTID`, `buildFailedPrimaryGTID`, 
 ## What is ranked
 
 `electFailoverCandidate` and `electSwitchoverCandidate` rank the replicas by the sequences of a GTID list and elect
-the highest. With a live master the list is the replica's `SlaveGtid`. With the master failed (`stateFailed`) it is
+the highest. With a live master the list is the replica's `SlaveGtid`, filtered as described in "While the master is alive" below. With the master failed (`stateFailed`) it is
 what the replica received from the master. For MySQL and Percona that was the `Retrieved_Gtid_Set` of the managed
 channel, read through `gtid.NewMySQLList` (one entry per UUID, and per tag of that UUID; the sequence is the upper
 endpoint of the highest interval).
@@ -45,8 +45,37 @@ failed master's history: for each such identity, the higher of its executed and 
   (`receivedGtid`, domain of the master). This keeps behaviour unchanged where nothing can be said, and does not
   resolve the case of a replica whose retrieved set was cleared in that corner.
 
-The comparator, the ties, the eligibility rules, the errant-transaction, semi-sync and divergence checks, the
-live-master path, MariaDB, PostgreSQL and replicas without GTID replication are unchanged.
+The comparator, the ties, the eligibility rules, the errant-transaction, semi-sync and divergence checks, MariaDB,
+PostgreSQL and replicas without GTID replication are unchanged. The ranking while the master is alive is described in
+"While the master is alive" below.
+
+## While the master is alive
+
+`electSwitchoverCandidate` (the planned switchover) and `electFailoverCandidate` (reached every monitoring tick by
+`isFoundCandidateMaster`, which only tests for "no candidate") rank a replica by `liveMasterSeqnos`.
+
+- **What was wrong.** They kept `SlaveGtid.GetSeqDomainIdNos(master.DomainID)`. For a MySQL or Percona master the DomainID is 0 and
+  `gtid.NewMySQLList` puts the untagged groups of every UUID on domain 0 and every tag on another domain, so the filter summed the
+  untagged groups of every UUID and dropped every tagged group. A replica behind only in a tag tied with the current one and the
+  first candidate won; the untagged progress of an unrelated UUID (an external source) was counted. A domain is a MariaDB replication
+  stream; for MySQL the namespace of a sequence is the UUID plus its optional tag, and the same tag under two UUIDs is two sequences.
+- **What it is now.** For a replica on the MySQL or Percona GTID path, the score is its **executed** progress on the identities of the
+  master's history: the identities of the master's cached executed set (`GTIDBinlogPos`), the master's own untagged UUID and the
+  identities of the Retrieved sets of the replicas whose managed channel has the master as its source (membership only: received
+  sequences never count while the master is alive). It is the same reference as the failed master's (`masterGTIDFor`, read once per
+  election, before the loop) and the same score (`failedPrimaryGTID.progress`, with no Retrieved set). An identity outside the
+  reference counts for nothing, whichever set holds it; a historical UUID of the master carrying the same tag is its own identity.
+- **Unchanged.** The preferred host (a switchover returns it before ranking), the eligibility checks (a switchover excludes an
+  ineligible candidate before ranking), the refusal of `electFailoverCandidate` when the highest score belongs to an ineligible
+  replica, and the positional fallback when every score is 0. A master that is not on the MySQL or Percona
+  GTID path (MariaDB, PostgreSQL, an unsupported or unknown version; the test is the master's own engine and version, it need not be a
+  replica or have a replication channel), a replica off that path, and an election with no identity established keep the domain filter.
+- **One visible consequence.** Tagged progress now counts, so the FoundCandidateMaster check can answer "no candidate" while the replica
+  ahead only in a tag is ineligible (ERR00032), as it already does for an untagged lead.
+- **Limits.** The cached reference is the last snapshot the monitor acquired; a failed read keeps the previous one, so it can be older
+  than a tick and an identity born since is missing from it. The Retrieved identities of the attributed replicas add the ones they
+  already received; neither source is a guarantee of a complete reference, and neither gives the provenance of a transaction (the
+  identity is the origin; the channel that delivered it is not known). The score is a sum of upper endpoints, not interval containment.
 
 ## Why `utils/gtid` carries the merge, and why `Merge` is untouched
 
@@ -86,8 +115,13 @@ It is a diagnostic of one call, not a tracked state: no state is added.
 - The reference is not persisted: after a repman restart while the master is already down, only the other two
   sources are available.
 - The attribution depends on the topology's resolution of a channel's source; a replica below a relay or on an
-  external source adds no identity.
-- Tags, a replica below a relay and the unattributed paths are covered by unit tests only.
+  external source adds no identity (the same attribution is used while the master is alive).
+- Tags are covered by native runtime runs of a failed-primary election and of a live-primary switchover on MySQL 8.4.13 and Percona 8.4.11-12
+  (untagged history, two tags of one UUID, one native multi-interval group, replicas of different progress). An independent external source
+  with untagged transactions on a replica's extra channel was exercised by native runs, failed-primary and live. A replica below a relay, a
+  replica whose managed channel does not have the master as its source, and the same tag under several UUIDs (a historical primary, an
+  external source) are covered by unit tests only: the multi-tier regtest could not establish its premise (inconclusive), and no runtime run
+  carried a tag under a second UUID.
 
 ## Channels (T27)
 
@@ -97,6 +131,6 @@ cleanup starts the threads again and resets or removes nothing.
 
 ## Test
 
-Unit: `go test ./utils/gtid/` and `go test ./cluster/ -run 'FailedPrimaryGTID|IsReplicatingFromFailedMaster'`.
+Unit: `go test ./utils/gtid/` and `go test ./cluster/ -run 'FailedPrimaryGTID|IsReplicatingFromFailedMaster|LiveGTID'`.
 Regtest (T13), by name only, on a MySQL or Percona master-slave cluster of one master and two replicas:
 `/api/clusters/<cluster>/tests/actions/run/testElectionPendingRelayLogCatchUp`.

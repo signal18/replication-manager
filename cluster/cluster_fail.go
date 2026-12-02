@@ -928,6 +928,27 @@ func (cluster *Cluster) failedPrimaryGTIDFor(l []*ServerMonitor) (failedPrimaryG
 	if m == nil || m.State != stateFailed {
 		return nil, failedPrimaryGTIDSources{}
 	}
+	return cluster.masterGTIDFor(l)
+}
+
+// liveMasterGTIDFor is the same set of identities while the master is ALIVE (read once by each election, before its loop); nil
+// when the master is failed (failedPrimaryGTIDFor reads that case), when the master is not on the MySQL or Percona GTID path (a
+// MariaDB, PostgreSQL, unsupported or unknown version: the domain filter ranks, and a Retrieved identity of an attributed replica must
+// not establish a reference there; the master itself needs no replication channel) and when no identity is established. The master's reference is
+// its cached executed set, which is the last snapshot the monitor acquired: a failed read keeps the previous one, so it can be older
+// than a tick, and an identity born since is missing from it; the Retrieved identities of the attributed replicas add the ones they
+// already received. The reference is therefore not claimed complete, and it carries no provenance of a transaction.
+func (cluster *Cluster) liveMasterGTIDFor(l []*ServerMonitor) failedPrimaryGTID {
+	if m := cluster.master; m == nil || m.State == stateFailed || !m.DBVersion.IsMySQLOrPerconaGreater57() {
+		return nil
+	}
+	rel, _ := cluster.masterGTIDFor(l)
+	return rel
+}
+
+// masterGTIDFor reads the identities of the master's history, whatever its state: the reading of failedPrimaryGTIDFor.
+func (cluster *Cluster) masterGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, failedPrimaryGTIDSources) {
+	m := cluster.master
 	src := failedPrimaryGTIDSources{master: m.URL, own: m.HashUUID != 0}
 	var retrieved []*gtid.List
 	for _, sl := range l {
@@ -968,6 +989,18 @@ func (cluster *Cluster) failedMasterSeqnos(sl *ServerMonitor, ss *dbhelper.Slave
 	return rel.progress(gtid.NewMySQLList(ss.ExecutedGtidSet.String, crc), gtid.NewMySQLList(ss.RetrievedGtidSet.String, crc))
 }
 
+// liveMasterSeqnos are the sequences a replica is ranked by while the master is alive. A replica on the MySQL or Percona GTID path is
+// ranked by its EXECUTED progress on the identities of the master's history (rel, liveMasterGTIDFor): an identity is a UUID and, for a
+// tagged GTID, its tag, so a tag is a namespace inside its UUID and the same tag under another UUID is another sequence. Received
+// (Retrieved) progress does not count while the master is alive. Any other replica, and every replica when no identity is established,
+// keeps the domain filter of the master: the domain is a MariaDB replication stream, and it is 0 for a MySQL or Percona master.
+func (cluster *Cluster) liveMasterSeqnos(sl *ServerMonitor, rel failedPrimaryGTID) []uint64 {
+	if rel == nil || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		return sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+	}
+	return rel.progress(sl.SlaveGtid, nil)
+}
+
 // Returns a candidate from a list of slaves. If there's only one slave it will be the de facto candidate.
 func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog bool) int {
 	ll := len(l)
@@ -980,6 +1013,7 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
 	rel, src := cluster.failedPrimaryGTIDFor(l)
 	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 
 	for i, sl := range l {
 		/* If server is in child cluster, do not elect it in switchover */
@@ -1070,7 +1104,7 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				//	seqnos = sl.SlaveGtid.GetSeqNos()
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
 				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
@@ -1136,6 +1170,7 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
 	rel, src := cluster.failedPrimaryGTIDFor(l)
 	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 	for i, sl := range l {
 		trackposList[i].URL = sl.URL
 		trackposList[i].Indice = i
@@ -1220,7 +1255,7 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				// Need MySQL GTID support
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
 				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
