@@ -79,14 +79,22 @@ at least when a monitor exists, so an app gets a monitor-plugin option".
   declares the database moduleset (151 rulesets; the PostgreSQL one for that flavor), monitor_php the
   PHP moduleset, the redis, memcached and manticore monitors theirs; an App gets it by selecting its
   monitor plugin.
+- **The cluster's configuration becomes a cluster view** (decided 02/12): the topology and HA, the
+  cluster workflows, the replication links and CDC indexes, the plan and units, alerts, ACLs, users,
+  and the **defaults for its members**. Each member (server, proxy, app) = the cluster defaults + its
+  App's template + its overrides.
+- **Databases and proxies migrate to one App per server or proxy, in two steps** (decided 02/12):
+  - **v4**: the App of each server and proxy is **derived at load, read-only, never written**; its
+    rendering is byte-identical to today's, and there is no double monitoring;
+  - **later, once proven on dev3 and the marketplace**: the entries are persisted in
+    `[[saved-<cluster>.apps]]`. Settings in `/etc` stay immutable (T16), and on-premise clients keep
+    their `/etc` file, with the derived view only.
 - Step 1 (the PostgreSQL app delegating to monitor_rdbms) is being implemented.
 
 ### Questions for the maintainer
 
 1. ~~The model~~ **decided**: one App object, any monitor attached, chosen by `app-monitor-mode` (above).
-2. **The App of an existing server or proxy**: derived at load from the cluster configuration (no
-   new file, nothing to sync) first, then persisted as `apps/<name>.toml` once the template is
-   configuration (3.9)? Recommendation: derived first.
+2. ~~The App of an existing server or proxy~~ **decided**: derived at load, read-only, in v4; persisted in `[[saved-<cluster>.apps]]` later, once proven on dev3 and the marketplace (above).
 3. **PostgreSQL's declarations** (the `postgres` moduleset grown on the collector, a configurator
    part, jobs and analytic sidecars): the target, built after the wrappers? And which extensions
    does the first PostgreSQL analytic tag load? Recommendation: yes; the extensions are his call.
@@ -1013,7 +1021,7 @@ declarations (section 3.0).
    family types embedding `MonitorBase`, `monitorForApp` choosing. App JSON keeps its field names.
 4. **The App wrappers for servers and proxies** (section 3.0), with the `Deployment` interface
    (3.5) and the cluster's action workflow (4.5): every `ServerMonitor` and `DatabaseProxy` gets its
-   App, derived at load from the cluster configuration (Q2), its deployment today's database or proxy
+   App, derived at load from the cluster configuration, read-only and never written (decided), its deployment today's database or proxy
    renderer, its monitor the object itself; the ledger feed, live resize, plan gate, rolling workflows
    and billing ask the App. The twenty engine-app bridges disappear (a PostgreSQL member is one App
    with monitor_rdbms). Gate: the rendered definitions byte-identical for every existing server and
@@ -1029,6 +1037,10 @@ declarations (section 3.0).
    moved into the PHP moduleset's rulesets on the collector, monitor_php (php-fpm status, pool,
    opcache, slow requests) embedding monitor_http's route checks, the reload as the `apply-config`
    primitive. Gate: unit tests on recorded status pages, a PHP app resized live on a dev instance.
+7b. **Persisted Apps** (later, once the v4 derived Apps are proven on dev3 and the marketplace):
+   each server's and proxy's App written in `[[saved-<cluster>.apps]]` through the save path (T25);
+   `/etc` settings stay immutable (T16); on-premise clients keep their `/etc` file with the derived
+   view only. The cluster configuration becomes the cluster view plus the members' defaults.
 8. **New proxies as Apps with a flex topology** (candidate, Q4): HAProxy first, on each orchestrator
    that renders flex. Only new proxies. Gate: the proxy regtests per orchestrator.
 9. **Proxmox**: its renderer through the orchestrator interface, lifecycle on the existing VMs first;
