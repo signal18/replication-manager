@@ -717,7 +717,10 @@ query).
     below);
   - otherwise **the first 64 bits of the MD5 of the key**, the MySQL-compatible form:
     `CAST(CONV(LEFT(MD5(CONCAT_WS('|', k1, k2, ...)), 16), 16, 10) AS UNSIGNED)`, so the same id can
-    be computed in MariaDB SQL (and in PostgreSQL:
+    be computed in MariaDB SQL. It is the form repman already uses for the 64-bit id of a MySQL/MariaDB
+    user (`CONV(LEFT(MD5(concat(user,host)), 16), 16, 10)`, `dbhelper` schema.go), with `CONCAT_WS('|', …)`
+    instead of `concat(…)`: the separator keeps two different keys from giving one string (`"ab"`+`"c"`
+    and `"a"`+`"bc"` both give `"abc"` with `concat`). (And in PostgreSQL:
     `('x' || left(md5(concat_ws('|', k1, k2, ...)), 16))::bit(64)::bigint`, read as unsigned);
   - the key is the index's primary key (`indexMeta.key`: every source table's row key, deduplicated (a
     key column joined by an equality appears once), in key order;
@@ -741,11 +744,12 @@ query).
     is indexed there) and an id held by a row with another key is a collision; on the column stores
     (no index to look up), the distinct-id count after each merge (one column scanned, at the merge
     interval);
-  - a collision is a WARNING of the child's HA domain, naming the index, the id and the two keys. On
+  - a collision is the state **WARN0376**, a WARNING of the child's HA domain, naming the index, the id and the two keys. On
     an engine where the key is the primary key (the SQL engines) both rows are kept; on Manticore,
     where the id is the document, the row already there is kept and the newer one is not written
     (the state names it). The feed goes on.
-- **The option** (T14): `doc_id` of the index (TOML `doc_id`, the index API's `docId`), on by default
+- **The option** (T14): the index's `doc-id` in the cluster configuration (`docId` in the index API,
+  `doc_id` in the plugin's own index file written by repman), on by default
   for an index added from now on (written explicitly at its creation), off for an index stored
   before (it has none): an existing index does not change. Turning it on or off changes the index's
   definition, so its id, so it is re-initialized. Manticore refuses an index without it unless its
@@ -763,8 +767,8 @@ use it as it comes:
 
 - an index is a denormalized wide table: the joins are done once, at the apply, so a query reads
   one table;
-- its partitions are natural units for parallel workers (a period, a range of ids, or KEY
-  partitions of equal size);
+- its partitions are natural units for parallel workers: RANGE partitions only (a period, or a
+  fixed-width range of an integer column), never HASH or KEY;
 - the row-store indexes are plain MariaDB tables (InnoDB, Aria, TidesDB, RocksDB, S3), readable by
   a parallel query of the server itself, with no DuckDB needed.
 
