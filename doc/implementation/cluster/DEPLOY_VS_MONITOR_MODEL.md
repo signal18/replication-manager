@@ -10,8 +10,10 @@ The rule this document proposes to write down, from the 02/12 clarification ("so
 monitor on it is not considered an app"):
 
 > **Deployment and monitoring are two separate axes. A deployed thing has at most one deployment
-> and exactly one monitor. "App" names a deployment (a template of the app catalogue), never a
-> monitor.**
+> and exactly one monitor. An app has exactly one monitor and delegates its check to it: the app's
+> state is its monitor's state (one check, one state, one alert). The app's own checks are
+> deployment checks (service definition, live resize, database provisioning, gateway conflicts,
+> resource cap), feeding the same object's states: never a second monitor.**
 
 ---
 
@@ -36,7 +38,7 @@ monitor on it is not considered an app"):
 | | (A) template for everything | (B) two strict worlds | (C) deployment chosen per object, one monitor (recommended) |
 |---|---|---|---|
 | Deployment | app template only | DB/proxy path for every monitored thing; template only for the rest | DB/proxy path **or** template, per object, named |
-| PostgreSQL now | already on template: only the double monitor to fix | moves to a new PG branch of the DB path; existing PG clusters migrated | stays on template; the app check of an engine server stops (one monitor) |
+| PostgreSQL now | already on template: only the double monitor to fix | moves to a new PG branch of the DB path; existing PG clusters migrated | stays on template; the engine app delegates its check to its server monitor (one monitor) |
 | Paying clients (MariaDB, DB path) | every service definition rewritten: a reprovision-class change, rejected | untouched | untouched |
 | Orchestrators | app path exists on OpenSVC only: Kubernetes, on-premise, localhost, SlapOS lose databases | all keep everything | all keep everything; template stays OpenSVC-only |
 | Cost | very high, years of two paths anyway | medium (PG branch + PG migration) | small first step, the rest rides on MONITOR_PLUGIN's steps |
@@ -45,7 +47,8 @@ monitor on it is not considered an app"):
 **Recommendation: (C).** It is the 02/12 rule written as a model: deploy a monitored server with
 whichever path fits (the database path for the paying clients' MariaDB, the template for the
 marketplace PostgreSQL), and give every deployed thing exactly one monitor, chosen by its family.
-Step 1 is small, touches only engine servers (PostgreSQL deployed from a template), and unblocks the
+Step 1 (an app delegates its check to its monitor; for PostgreSQL deployed from a template, that
+monitor is its server's) is small, touches only engine servers, and unblocks the
 waiting PostgreSQL child cluster.
 
 ### Questions for the maintainer
@@ -247,8 +250,15 @@ existing object from one to the other.
   `Backup`, `Backends`, `Routes`).
 - A deployment is a separate object attached to the monitored thing (0 or 1): the database
   service, the proxy service, a template, or none (external).
-- "App" means "deployed from a template". An app deployed from the `postgres` template is a
-  PostgreSQL server: monitor_rdbms, no app check.
+- "App" means "deployed from a template". **Every app has exactly one monitor, and the app's check
+  delegates to it**: monitor_http, monitor_tcp, a product plugin, or, for an app deployed from a
+  database engine template (PostgreSQL), monitor_rdbms, which is its `ServerMonitor`. The app's
+  state is its monitor's state: one check, one state, one alert.
+- **Deployment checks stay with the app**: the service definition (APPERR012, template drift), the
+  live resize (APPERR011), the database provisioning for the app (APPERR008), the gateway conflicts
+  (APPERR005), the PostgreSQL resource cap (the PG slice update). They check the deployment, not
+  the running thing; they feed the same object's states (its domain per T3) and never set its
+  running state. They are not a second monitor.
 
 ### 4.2 The families
 
@@ -303,6 +313,46 @@ type ProductMonitor struct {
 // ServerMonitor (monitor_rdbms), the proxy types (monitor_proxy), CDCLink (monitor_cdc): as in
 // MONITOR_PLUGIN.md; ServerMonitor keeps its own fields until the 3.1 backports stop.
 
+// The app holds its monitor and delegates its check to it.
+type App struct {
+	// ...deployment fields of today: template, plan, routes to publish, secrets, configurator...
+	monitor Monitor // exactly one: *HTTPMonitor, *TCPMonitor, *ProductMonitor, or the engine's *ServerMonitor
+}
+
+func (app *App) Monitor() Monitor { return app.monitor }
+
+// Check: one check, the monitor's. The app never probes on its own.
+func (app *App) Check(wg *sync.WaitGroup) {
+	if _, isServer := app.monitor.(*ServerMonitor); isServer {
+		// monitor_rdbms: the server is checked by the servers' tick (Ping); checking it here
+		// would be a second check. The app only reads the result.
+		if wg != nil {
+			wg.Done()
+		}
+	} else {
+		app.monitor.Check(wg) // monitor_http / monitor_tcp / product: run in the apps batch
+	}
+	app.checkDeployment() // service definition, live resize, db provisioning, gateway, PG cap
+}
+
+// The app's state IS its monitor's: no State field of its own is computed.
+func (app *App) GetState() string { return app.monitor.GetState() }
+func (app *App) IsDown() bool     { return app.monitor.IsDown() }
+
+// Which monitor an app gets, decided once at registration (and on a mode change):
+func (cluster *Cluster) monitorForApp(app *App) Monitor {
+	if s := cluster.engineServerOfApp(app); s != nil {
+		return s // PostgreSQL (or any engine) from a template: monitor_rdbms
+	}
+	if p := appProductMonitorFor(app); p != nil {
+		return newProductMonitor(app, p) // app-monitor-mode redis, memcached, manticore
+	}
+	if app.hasHTTPRoutes() || isHTTPMode(app.AppConfig.AppMonitorMode) {
+		return newHTTPMonitor(app) // routes, http, https, https-cert
+	}
+	return newTCPMonitor(app) // port, ping, TCP routes
+}
+
 // Deployments: thin adapters over today's orchestrator families.
 type dbServiceDeployment struct{ c *Cluster; s *ServerMonitor }   // DatabaseOrchestrator
 type proxyServiceDeployment struct{ c *Cluster; p DatabaseProxy } // ProxyOrchestrator
@@ -314,13 +364,20 @@ type templateDeployment struct{ c *Cluster; a *App }              // AppOrchestr
 | Today | Target |
 |---|---|
 | `ServerMonitor` deployed by the DB path | monitor_rdbms + `dbServiceDeployment` |
-| `ServerMonitor` + engine `App` (PostgreSQL) | monitor_rdbms + `templateDeployment` (the `App` becomes the deployment record: template, configurator, secrets, generated password; no check, no state) |
+| `ServerMonitor` + engine `App` (PostgreSQL) | the `App` (`templateDeployment`) whose monitor is its `ServerMonitor` (monitor_rdbms): its check delegated, its state the server's; its deployment checks kept |
 | `Proxy` / `DatabaseProxy` types | monitor_proxy + `proxyServiceDeployment` |
 | `App` with routes or `http*` mode | monitor_http + `templateDeployment` |
 | `App` with `port`/`ping` mode | monitor_tcp + `templateDeployment` |
 | `App` with a product mode | product monitor + `templateDeployment` |
 | monitor-only `App` | monitor_http or monitor_tcp, no deployment |
 | `CDCLink` | monitor_cdc, no deployment |
+
+**The product path already works this way.** A product app's check is the plugin's:
+`app_chk_ping.go: probeNoRoute` calls the `AppProductMonitor` chosen by `app-monitor-mode`
+(`appProductMonitorFor`), its result is the app's `MonitorStatus`, its findings become the app's
+states (`recordProductFindings`), and there is no port probe beside it. The model generalises that
+dispatch: `monitorForApp` returns a monitor for every app, and the engine case returns the
+`ServerMonitor` instead of a product plugin.
 
 The `App` struct is not split in one move: the check fields (`ErrState`, fail and warn counts,
 `MonitorStatus`) become its monitor's, the rest (template, plan, routes to publish, secrets,
@@ -367,16 +424,24 @@ deployment (`ProvisionAppRoutes`); route **checking** is monitor_http.
 
 **Migration steps of (C)**, each building, its unit tests green, and the gate named:
 
-1. **One monitor for an engine server.** In `maybeRefreshAppsAsync`, an app with
-   `engineServerOfApp(app) != nil` gets no check: no `GetMonitoringStatus`, no app state machine,
-   no APPERR, no app ALERT. What `App.Refresh` does that the server needs is kept, outside the
-   check: `adoptEngineAppCredential` and `GetAppsSubstitutionJSon` (other apps read its address).
-   The app's state shown in the API/GUI is read from its server (`engineServerOfApp(app).State`),
-   never computed. `RefreshAppTemplateMD5` stays (it is deployment drift, APPERR012, config domain).
-   The app actions (start, stop, restart) of an engine app answer with the server's (they already
-   go to the same service). Unit test: an engine app with its server down raises the server state
-   only. Gate: the PostgreSQL stream regtests on a dev instance (failover, switchover, rejoin) and a
-   stopped member giving one ALERT. No MariaDB code path touched.
+1. **The app delegates its check to its monitor; for an engine app, its `ServerMonitor`.**
+   `monitorForApp` (section 4.3) gives every app its one monitor, decided at registration and on a
+   mode change. In this step only the engine case is new: an app with `engineServerOfApp(app) !=
+   nil` has its `ServerMonitor` (monitor_rdbms) as monitor. Its refresh in `maybeRefreshAppsAsync`
+   runs no app check (no `GetMonitoringStatus`, no port probe, no app fail count or debounce, no
+   "app state changed" ALERT): the server is checked once, by the servers' tick (`Ping`), and the
+   app's state, `IsDown` and the row the GUI shows are read from it. What the app refresh does that
+   is not a check stays: `adoptEngineAppCredential`, `GetAppsSubstitutionJSon` (other apps read its
+   address). Its deployment checks stay and feed the same object's states: template drift
+   (`RefreshAppTemplateMD5`, APPERR012), and the live resize, db provisioning, gateway and PG-cap
+   checks where they apply (for an engine server, the cap is the server's, `ServerMonitor.
+   ApplyOpenSVCPGCapIfPending`). The app actions (start, stop, restart) of an engine app are the
+   server's (same service). Product, HTTP and TCP apps are unchanged in this step: the product path
+   already delegates (section 4.4); the HTTP and TCP checks become their own monitor types in step 3.
+   Unit tests: an engine app with its server down gives the server state and one ALERT, its app state
+   equals the server's; a deployment check (APPERR012) still opens on it. Gate: the PostgreSQL
+   stream regtests on a dev instance (failover, switchover, rejoin) and a stopped member giving one
+   ALERT. No MariaDB code path touched.
 2. **Name the deployment.** `DeployKind()` on every monitored object, derived, no config key
    (`db_service` / `proxy_service` / `template` / `external` from `engineAppOfServer`,
    `IsMonitorOnly`, the object type), shown in the server and app pages ("deployed from template
@@ -398,9 +463,12 @@ deployment (`ProvisionAppRoutes`); route **checking** is monitor_http.
 ## 6. What it means for PostgreSQL right now
 
 The PostgreSQL child cluster waiting on this decision can proceed on the template path as it is:
-its deployment is correct under (C). What must change first is step 1 (one monitor): without it,
-every member is watched twice and a stop raises two alerts. Step 1 is a few dozen lines in the app
-refresh, no change to the provisioning, no reprovision of existing PostgreSQL members.
+its deployment is correct under (C). What must change first is step 1: each member's app delegates
+its check to the member's `ServerMonitor`, so the member is checked once, its app shows the
+server's state, and a stop raises one alert. Without it, every member is watched twice and a stop
+raises two alerts. The app keeps its deployment checks (template drift above all). Step 1 is in the
+app refresh and the app's state accessors, no change to the provisioning, no reprovision of existing
+PostgreSQL members.
 
 Not part of this decision, noted for later: the PostgreSQL members cannot be deployed on an
 orchestrator other than OpenSVC (Q3).
