@@ -936,6 +936,11 @@ accumulation and the merge interval apply it unchanged. A customer renamed rewri
 its orders; an item deleted removes its lines, inserted again it brings them back; an order line
 moved to another item is rewritten with it. The keys are split across batches, never dropped
 (`max-keys-per-batch`, and 60000 placeholders at most per query).
+A target that refuses a long `IN` list gets the lookup of step 1 in halves: ColumnStore answers
+error 1178 above its `columnstore_max_allowed_in_values` (6000 by default, below the default
+10000 keys of a batch). The lookup is split and tried again, and the half becomes the cap of the
+index's next lookups (`indexMeta.lookupCap`), so the apply never stalls on that limit, whatever
+`max-keys-per-batch` says.
 
 The unpack reads the source as it is when it runs, past the pack: a change after the pack is read
 then, and again at its own pack, which gives the same rows. The packs published before the

@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-mysql-org/go-mysql/schema"
+	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 func orderLineTable() *schema.Table {
@@ -176,5 +179,56 @@ func TestIndexID(t *testing.T) {
 	b.SQL = "SELECT 2"
 	if indexID(a) == indexID(b) || !strings.HasPrefix(indexID(a), "ol@") || indexID(a) != indexID(a) {
 		t.Fatalf("%s %s", indexID(a), indexID(b))
+	}
+}
+
+// A target that refuses a long IN list (ColumnStore, error 1178 above its
+// columnstore_max_allowed_in_values) gets the rows touched in halves: every key is looked up,
+// once, and the lowered cap holds for the next lookups of the index.
+func TestSelectKeysCappedHalvesOn1178(t *testing.T) {
+	const limit = 3
+	calls := 0
+	lookup := func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
+		calls++
+		if len(c.Keys) > limit {
+			return nil, "SELECT", &mysql.MySQLError{Number: 1178, Message: "Number of values in the IN clause exceeded columnstore_max_allowed_in_values threshold."}
+		}
+		return c.Keys, "", nil
+	}
+	keys := make([][]interface{}, 10)
+	for i := range keys {
+		keys[i] = []interface{}{i}
+	}
+	meta := &indexMeta{}
+	got, _, err := meta.selectKeysCapped(dbhelper.KeyCondition{Columns: []string{"id"}, Keys: keys}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 10 {
+		t.Fatalf("%d keys looked up, want 10", len(got))
+	}
+	for i, k := range got {
+		if k[0] != i {
+			t.Fatalf("key %d is %v: a key lost or repeated", i, k[0])
+		}
+	}
+	if meta.lookupCap == 0 || meta.lookupCap > limit {
+		t.Fatalf("cap %d, want 1..%d", meta.lookupCap, limit)
+	}
+	// the next lookup starts at the learnt cap: no refusal
+	calls = 0
+	if _, _, err := meta.selectKeysCapped(dbhelper.KeyCondition{Columns: []string{"id"}, Keys: keys}, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if want := (10 + meta.lookupCap - 1) / meta.lookupCap; calls != want {
+		t.Fatalf("%d lookups after the cap was learnt, want %d", calls, want)
+	}
+	// any other error is returned as is, never split
+	boom := &mysql.MySQLError{Number: 1146}
+	_, _, err = (&indexMeta{}).selectKeysCapped(dbhelper.KeyCondition{Columns: []string{"id"}, Keys: keys}, func(dbhelper.KeyCondition) ([][]interface{}, string, error) {
+		return nil, "", boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("error %v, want the 1146 as is", err)
 	}
 }
