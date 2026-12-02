@@ -8,47 +8,64 @@ import (
 
 // RollingRestart runs on Kubernetes the sequence it runs on OpenSVC for every replica and for the original
 // primary: stop, wait until the monitor has seen the database Failed, refresh the definition, start and wait
-// for the rejoin of the returning database, then synchronize. The Kubernetes-only rolling pod replacement
-// (K8SRestartDatabaseServiceWaitRejoin) has no way to tell the restarted database's rejoin from another one
-// and completes on Pod Ready, before SQL is available: it must not come back in RollingRestart.
+// for the rejoin of the returning database, then synchronize. Since the cluster action workflow, the order
+// lives in the workflow (cluster_action.go, tested with fakes in cluster_action_test.go) and the calls in the
+// server member's primitives (cluster_action_members.go): this test reads both. The Kubernetes-only rolling
+// pod replacement (K8SRestartDatabaseServiceWaitRejoin) has no way to tell the restarted database's rejoin
+// from another one and completes on Pod Ready, before SQL is available: it must not come back.
 func TestRollingRestartRunsTheSameSequenceOnEveryOrchestrator(t *testing.T) {
-	src, err := os.ReadFile("cluster_roll.go")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(src)
 	}
-	text := string(src)
-	start := strings.Index(text, "func (cluster *Cluster) RollingRestart() error {")
-	end := strings.Index(text, "func (cluster *Cluster) RollingOptimize()")
+	roll := read("cluster_roll.go")
+	start := strings.Index(roll, "func (cluster *Cluster) RollingRestart() error {")
+	end := strings.Index(roll, "func (cluster *Cluster) RollingOptimize()")
 	if start < 0 || end < start {
 		t.Fatal("RollingRestart not found in cluster_roll.go")
 	}
-	body := text[start:end]
+	body := roll[start:end]
 	if strings.Contains(body, "K8SRestartDatabaseServiceWaitRejoin") || strings.Contains(body, "ConstOrchestratorKubernetes") {
 		t.Error("RollingRestart must not special-case Kubernetes: the stop, wait Failed, refresh, start sequence dispatches by orchestrator")
 	}
-	// the same ordered steps, once for the replicas and once for the original primary
-	steps := []string{
-		"cluster.FreezeDatabaseService(",
-		"cluster.StopDatabaseService(",
-		"cluster.WaitDatabaseFailed(",
-		"cluster.UpgradeDatabaseDeploymentOnStart(",
-		"cluster.StartDatabaseWaitRejoin(",
+	if !strings.Contains(body, "cluster.rollingWorkflow(a)") {
+		t.Error("RollingRestart no longer runs the rolling workflow")
 	}
-	for _, who := range []string{"slave", "master"} {
-		pos := 0
-		for _, step := range steps {
-			i := strings.Index(body[pos:], step+who)
-			if i < 0 {
-				t.Fatalf("RollingRestart: %s%s is missing or out of order for the %s", step, who, who)
-			}
-			pos += i + len(step)
+	members := read("cluster_action_members.go")
+	fn := func(name string) string {
+		i := strings.Index(members, "func (m *serverActionMember) "+name+"(")
+		if i < 0 {
+			t.Fatalf("serverActionMember.%s not found", name)
 		}
+		j := strings.Index(members[i+1:], "\nfunc ")
+		return members[i : i+1+j]
 	}
-	// the replicas synchronize after the restart, the original primary too
-	for _, sync := range []string{"slave.WaitSyncToMaster(currentMaster)", "master.WaitSyncToMaster(cluster.master)"} {
-		if !strings.Contains(body, sync) {
-			t.Errorf("RollingRestart lost %s", sync)
+	stop, act, startFn := fn("Stop"), fn("Act"), fn("Start")
+	if strings.Contains(stop+act+startFn, "K8SRestartDatabaseServiceWaitRejoin") {
+		t.Error("the server primitives must not use the Kubernetes pod replacement")
+	}
+	// Stop: freeze, stop, wait Failed, in that order
+	pos := 0
+	for _, step := range []string{"m.freeze(a)", "stop(m.s)", "m.c.WaitDatabaseFailed(m.s)"} {
+		i := strings.Index(stop[pos:], step)
+		if i < 0 {
+			t.Fatalf("serverActionMember.Stop: %s missing or out of order", step)
 		}
+		pos += i + len(step)
+	}
+	if !strings.Contains(act, "m.c.UpgradeDatabaseDeploymentOnStart(m.s, true)") {
+		t.Error("serverActionMember.Act: the restart no longer refreshes the definition with the image kept")
+	}
+	if !strings.Contains(startFn, "m.c.StartDatabaseWaitRejoin(m.s)") || !strings.Contains(startFn, "defer m.unfreeze(a)") {
+		t.Error("serverActionMember.Start: the start with the rejoin wait, or the unfreeze, is missing")
+	}
+	// the replicas and the original primary synchronize after their cycle
+	wf := read("cluster_action.go")
+	if strings.Count(wf, "w.host.syncToMaster(") < 2 {
+		t.Error("the rolling workflow lost the sync of the replicas or of the original primary")
 	}
 }
 

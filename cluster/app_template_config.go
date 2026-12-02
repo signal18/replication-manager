@@ -372,12 +372,25 @@ func shortTemplateVersion(v string) string {
 }
 
 // ApplyAppTemplate applies the app's template to it: the reset from its own template (prov-app-
-// template), the overrides kept, written by the config save, then the existing refresh of the
-// service through the cluster's orchestrator (its definition, then its config and secret maps),
-// which restarts nothing; an orchestrator without them says so.
-// Until the cluster's action workflow exists (DEPLOY_VS_MONITOR_MODEL.md 4.5), this is the apply
-// of the deployment primitive "apply config". It returns what it did.
+// template), the overrides kept, written by the config save, then the cluster action
+// "apply-config" over the app's instances (cluster_action.go): each stopped, its definition and
+// its config and secret maps pushed, started and waited back in its monitor state, one after
+// the other. An orchestrator without the push says so; the failed instance is started again on
+// its previous definition and ERR00143 names it. It returns what it did.
 func (cluster *Cluster) ApplyAppTemplate(app *App) ([]string, error) {
+	done, err := cluster.PrepareAppTemplateApply(app)
+	if err != nil {
+		return done, err
+	}
+	if err := cluster.RunAction(DeployAction{Kind: ActionApplyConfig}, cluster.AppActionMembers(app, "")); err != nil {
+		return done, err
+	}
+	return append(done, "applied: stopped, definition and config maps pushed, started, one instance after the other"), nil
+}
+
+// PrepareAppTemplateApply is the first half of ApplyAppTemplate, quick: the reset from the
+// app's template and the config saved. The API runs the action itself in the background.
+func (cluster *Cluster) PrepareAppTemplateApply(app *App) ([]string, error) {
 	if app == nil || app.AppConfig == nil {
 		return nil, fmt.Errorf("no app")
 	}
@@ -394,17 +407,7 @@ func (cluster *Cluster) ApplyAppTemplate(app *App) ([]string, error) {
 	if err := cluster.WaitConfigSaved(); err != nil {
 		return done, fmt.Errorf("the app's config is not saved yet (%s): nothing was sent to the service", err)
 	}
-	done = append(done, "config saved")
-	orch := cluster.Orchestrator()
-	if err := orch.RefreshAppServiceDefinition(app); err != nil {
-		return done, fmt.Errorf("refresh of the service definition: %w (the service takes the config at its next provision)", err)
-	}
-	done = append(done, "service definition refreshed")
-	if err := orch.UpdateAppConfig(app); err != nil {
-		return done, fmt.Errorf("refresh of the config and secret maps: %w", err)
-	}
-	done = append(done, "config and secret maps refreshed")
-	return done, nil
+	return append(done, "config saved"), nil
 }
 
 // lockConfig and unlockConfig guard the app's config with the app's mutex, when it has one (an

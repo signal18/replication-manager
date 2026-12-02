@@ -1913,6 +1913,18 @@ export const stopProxy = createGuardedAsyncThunk('cluster/stopProxy', async ({ c
   }
 })
 
+export const restartProxy = createGuardedAsyncThunk('cluster/restartProxy', async ({ clusterName, proxyId }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.restartProxy(clusterName, proxyId, baseURL)
+    showSuccessBanner('Proxy restart started (see the maintenance log)', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Restarting proxy failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
 export const abortProxy = createGuardedAsyncThunk('cluster/abortProxy', async ({ clusterName, proxyId }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
@@ -3350,6 +3362,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.pending,
         startProxy.pending,
         stopProxy.pending,
+        restartProxy.pending,
         abortProxy.pending,
         clearProxy.pending,
         provisionApp.pending,
@@ -3438,6 +3451,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.fulfilled,
         startProxy.fulfilled,
         stopProxy.fulfilled,
+        restartProxy.fulfilled,
         abortProxy.fulfilled,
         clearProxy.fulfilled,
         provisionApp.fulfilled,
@@ -3527,6 +3541,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.rejected,
         startProxy.rejected,
         stopProxy.rejected,
+        restartProxy.rejected,
         abortProxy.rejected,
         clearProxy.rejected,
         provisionApp.rejected,

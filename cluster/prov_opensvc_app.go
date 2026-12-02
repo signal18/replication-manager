@@ -138,6 +138,19 @@ func (cluster *Cluster) OpenSVCStopAppService(app *App, node string) error {
 			svc.StopService(agent.Node_id, service.Svc_id)
 		}
 	} else if svc.IsV3() {
+		if !AppRestartAllNodes(node) {
+			// a node given: that instance only, like the restart (#2223), frozen first so the
+			// orchestrator does not start it again or move it while it is stopped; its start
+			// on the node unfreezes it
+			if err := svc.FreezeInstanceV3(node, app.GetServiceName()); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not freeze app %s on %s: %s (stopping it unfrozen)", app.Name, node, err)
+			}
+			if err := svc.StopInstanceV3(node, app.GetServiceName()); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app %s on %s: %s", app.Name, node, err)
+				return err
+			}
+			return nil
+		}
 		err := svc.StopServiceV3(cluster.Name, app.GetServiceName())
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app:  %s ", err)
@@ -170,6 +183,18 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 		return err
 	}
 	svc := cluster.OpenSVCConnect()
+	if svc.IsV3() && !AppRestartAllNodes(node) {
+		// a node given: that instance only, then unfrozen (its stop on the node froze it)
+		if err := svc.StartInstanceV3(node, app.GetServiceName()); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app %s on %s: %s", app.Name, node, err)
+			return err
+		}
+		if err := svc.UnfreezeInstanceV3(node, app.GetServiceName()); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not unfreeze app %s on %s: %s", app.Name, node, err)
+		}
+		app.ArmOpenSVCPGCap()
+		return nil
+	}
 	if svc.IsV3() {
 		err := cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName())
 		if err != nil {

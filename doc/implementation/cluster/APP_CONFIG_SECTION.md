@@ -124,12 +124,12 @@ same app at the same moment keep the last one: accepted (active/standby).
   ticks) and right after a template is saved, deleted, copied locally or refreshed from its
   repository through the API, never per tick (T17); a template that cannot be read changes nothing.
 - **Apply** (`settings/actions/apply-template`, grants app-deployment AND app-provision): the reset
-  from the app's own template, overrides kept, `WaitConfigSaved`, then the existing refresh of the
-  service through the cluster's orchestrator: its definition (`RefreshAppServiceDefinition`) then
-  its config and secret maps (`UpdateAppConfig`), OpenSVC today. Nothing restarts; an orchestrator
-  without them answers "not supported" and the service takes the config at its next provision. **Until the cluster's action workflow exists (`DEPLOY_VS_MONITOR_MODEL.md`
-  4.5), this is the deployment primitive "apply config"**: the workflow will run it over the app's
-  instances (stop, apply, start, node by node, or the reload when the template declares one).
+  from the app's own template, overrides kept, `WaitConfigSaved` (answered by the API), then, in
+  the background, the cluster action `apply-config` over the app's instances
+  (`CLUSTER_ACTION_WORKFLOW.md`): each stopped, its definition (`RefreshAppServiceDefinition`)
+  and its config and secret maps (`UpdateAppConfig`) pushed, started and waited back in its
+  monitor state, one after the other. An orchestrator without the push answers "not supported":
+  that instance is started again on its previous definition and ERR00143 names it.
 
 The moduleset belongs to the monitor plugin, not to the app: an app selects its monitor
 (`app-monitor-mode`) and gets the moduleset through it. No moduleset key in the app's entry.
