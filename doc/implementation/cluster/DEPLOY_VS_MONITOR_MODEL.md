@@ -23,9 +23,9 @@ monitor on it is not considered an app"):
 
 | Family | Deployment today | Monitor today | Double? | Deployment target | Monitor target |
 |---|---|---|---|---|---|
-| MariaDB / MySQL / Percona server | database path (`GenerateDBTemplateMap`, every orchestrator) | `ServerMonitor.Ping` (monitor_rdbms) | no | existing: database path, kept; new on OpenSVC: template implementation of the Deployment layer, when decided (Q3) | monitor_rdbms |
-| PostgreSQL server | **app template only** (`postgres/postgres`, `-standby`, `-peer`), OpenSVC only | `ServerMonitor.Ping` **and** `App.Refresh` | **yes** | template (kept, works today); another orchestrator's implementation only if needed (Q4) | monitor_rdbms only |
-| Proxies (MaxScale, ProxySQL, HAProxy, shard proxy, MyProxy, Consul, external) | proxy path (`OpenSVCGetProxyTemplateSectionMap`, every orchestrator) | `DatabaseProxy.Refresh` via `refreshProxies` | no | existing: proxy path, kept; new on OpenSVC: template (flex or failover), Q2 | monitor_proxy (one per proxy type) |
+| MariaDB / MySQL / Percona server | database path (`GenerateDBTemplateMap`, every orchestrator) | `ServerMonitor.Ping` (monitor_rdbms) | no | existing: database path, kept; new: from a template on any orchestrator implementing the Deployment layer, when decided (Q3) | monitor_rdbms |
+| PostgreSQL server | **app template only** (`postgres/postgres`, `-standby`, `-peer`), OpenSVC only | `ServerMonitor.Ping` **and** `App.Refresh` | **yes** | template (kept, works today), on each orchestrator as it implements the layer | monitor_rdbms only |
+| Proxies (MaxScale, ProxySQL, HAProxy, shard proxy, MyProxy, Consul, external) | proxy path (`OpenSVCGetProxyTemplateSectionMap`, every orchestrator) | `DatabaseProxy.Refresh` via `refreshProxies` | no | existing: proxy path, kept; new: from a template (flex or failover) on any orchestrator implementing the layer, Q2 | monitor_proxy (one per proxy type) |
 | Product apps (Valkey/Redis, Memcached, Manticore) | app template | `App.Refresh`, product plugin replaces the no-route probe | no | template | product plugin (monitor_redis, monitor_memcached, monitor_manticore) |
 | HTTP app (web app with routes) | app template / image | `App.Refresh` (route checks) | no | template | monitor_http |
 | TCP / background app (no route) | app template / image | `App.Refresh` (`port` or `ping` probe) | no | template | monitor_tcp |
@@ -35,44 +35,46 @@ monitor on it is not considered an app"):
 
 ### Options
 
-| | (A) template for everything | (B) two strict worlds | (C) path chosen per object | (D) one Deployment layer, template the reference for new objects (recommended) |
+| | (A) template for everything | (B) two strict worlds | (C) path chosen per object | (D) one orchestrator-agnostic Deployment layer (recommended) |
 |---|---|---|---|---|
-| Deployment | app template only, existing objects migrated | DB/proxy path for every monitored thing; template for the rest | DB/proxy path or template, per object, named | one `Deployment` interface; new objects on OpenSVC through the template implementation; existing objects and other orchestrators keep the DB/proxy implementations behind it |
-| Units, placement, topology, routes | template's | per path, as today | per path, as today | one layer: one ledger feed, one resize, failover/flex topologies and routes for every object |
+| Deployment | app template only, existing objects migrated | DB/proxy path for every monitored thing; template for the rest | DB/proxy path or template, per object, named | one `Deployment` interface; **new objects from a template on any orchestrator that implements it**; existing objects keep the DB/proxy implementations behind it |
+| Units, placement, topology, volumes, routes | template's, OpenSVC only | per path and per orchestrator, as today | per path and per orchestrator, as today | one layer: one ledger feed, one resize, single/failover/flex topologies and routes, each orchestrator implementing them (or answering "not supported") |
+| Orchestrators | Kubernetes, on-premise, localhost, SlapOS, Proxmox lose databases | all keep everything | all keep everything; templates OpenSVC-only | all keep everything; templates on OpenSVC first, then Kubernetes (most parts exist), Proxmox through the orchestrator interface |
 | PostgreSQL now | on template; the double monitor to fix | moves to a new PG branch of the DB path, reprovisioned | stays on template; its app delegates its check to its server monitor | same as (C) |
-| Paying clients (MariaDB, DB path) | definitions rewritten: reprovision, rejected | untouched | untouched | untouched (their objects keep their implementation) |
-| Orchestrators | Kubernetes, on-premise, localhost, SlapOS lose databases | all keep everything | all keep everything | all keep everything |
-| Cost | very high | medium | small, then the monitor plan | small first steps; a new proxy from a template S-M per type; a new MariaDB from a template several weeks + regtests, only when wanted |
+| Paying clients | definitions rewritten: reprovision, rejected | untouched | untouched | untouched (their objects keep their implementation); the Proxmox client's orchestrator-interface work is not delayed by it |
+| Cost | very high | medium | small, then the monitor plan | small first steps (adapters); per orchestrator: Kubernetes M-L, Proxmox per need; new proxies S-M per type; new MariaDB several weeks + regtests |
 | Unblocks the waiting PostgreSQL child cluster | after the migration | after the PG branch and a reprovision | after step 1 (days) | after step 1 (days) |
 
 **Recommendation: (D).** Resource management and orchestration (units, placement, topology,
-volumes, routes, orchestrator) are one Deployment layer for every object, and the app template's
-OpenSVC implementation, the best at failover and load-balanced placement and the only one with
-gateway routes, is its reference for **new** objects. Existing objects keep their implementation
-behind the same interface: no paying client is reprovisioned. Monitoring is unchanged from (C):
-every app delegates its check to its one monitor; for PostgreSQL from a template, its server
-monitor. Order by commercial effect: step 1 (PostgreSQL, one monitor) unblocks the waiting
-PostgreSQL child cluster now; the Deployment interface follows as adapters with no behaviour
-change; new proxies from templates next (load-balanced proxy tier for the marketplace); new MariaDB
-from templates only when the marketplace needs it, after the gaps of section 3.4 are closed.
+volumes, routes, sidecars, image, configuration) are one Deployment layer for every object and
+every orchestrator. A template is the abstract description; each orchestrator implements it:
+OpenSVC first (today's app-template implementation, the strongest at failover and load-balanced
+placement, the only one with gateway routes), Kubernetes next (most of the parts exist in its
+database and proxy code), Proxmox through the orchestrator interface, on-premise and localhost
+where a concern applies. **New objects come from a template on any orchestrator that implements
+the layer**; existing objects keep their implementation behind the same interface: no paying
+client is reprovisioned. Monitoring is unchanged: every app delegates its check to its one
+monitor; for PostgreSQL from a template, its server monitor. Order by commercial effect: step 1
+(PostgreSQL, one monitor) unblocks the waiting PostgreSQL child cluster now; the paying client's
+Proxmox work follows the orchestrator interface and is not delayed by this layer; the Deployment
+interface comes as adapters with no behaviour change; then new proxies from templates; then new
+MariaDB from templates when the marketplace needs it.
 
-(D) is (C) with a direction: (C) allows both paths and stops there, (D) says which one new work
-builds on and makes units and placement one layer instead of three.
+(D) is (C) with a direction: (C) allows both paths and stops there, (D) says what new work builds
+on and makes units, placement and topology one layer instead of one per path and per orchestrator.
 
 ### Questions for the maintainer
 
-1. **The model**: (D), deployment and monitoring as two axes, "app" a deployment word, the
-   Deployment layer one for every object with the template as reference for new objects?
+1. **The model**: (D), deployment and monitoring as two axes, "app" a deployment word, one
+   orchestrator-agnostic Deployment layer for every object, the template its description, new
+   objects from a template on any orchestrator that implements it?
    Recommendation: yes.
 2. **New proxies from templates** (flex, load-balanced, gateway routes): the next deployment item
    after PostgreSQL? Recommendation: yes, HAProxy first.
 3. **New MariaDB clusters from templates**: when? It needs the configuration reference decided
    (moduleset by compliance, recommended, or configurator parity), disk resize, image pinning, the
-   jobs sidecar and a full regtest campaign (section 3.4). Recommendation: after the proxies, on
+   jobs sidecar and a full regtest campaign (section 3.5). Recommendation: after the proxies, on
    demand from the marketplace.
-4. **PostgreSQL outside OpenSVC** (Kubernetes, on-premise): needed? If yes, that orchestrator's
-   implementation of the Deployment interface renders PostgreSQL (option B's branch, there only).
-   Recommendation: no, until a client asks.
 
 ---
 
@@ -89,7 +91,7 @@ The orchestrator interface (`cluster/orchestrator.go`) already separates them, b
 
 | Interface | Methods (abridged) | Implemented by |
 |---|---|---|
-| `DatabaseOrchestrator` | `ProvisionDatabaseService`, `RefreshDatabaseServiceDefinition`, `RestartDatabaseService`, `UpgradeDatabaseService`, `DatabaseServiceDefinition`... | OpenSVC, Kubernetes, localhost, on-premise, SlapOS (the Proxmox orchestrator does not provision databases yet) |
+| `DatabaseOrchestrator` | `ProvisionDatabaseService`, `RefreshDatabaseServiceDefinition`, `RestartDatabaseService`, `UpgradeDatabaseService`, `DatabaseServiceDefinition`... | OpenSVC, Kubernetes, localhost, on-premise, SlapOS; Proxmox through its embedded on-premise backend, plus the VM power actions |
 | `ProxyOrchestrator` | `ProvisionProxyService`, `RefreshProxyServiceDefinition`, `ProxyWorkingNode`... | OpenSVC, Kubernetes, localhost, on-premise |
 | `AppOrchestrator` | `ProvisionAppService`, `RestartAppService`, `RefreshAppServiceDefinition`, `ProvisionAppRoutes`, `WithdrawAppRoutes`... | **OpenSVC only** (`orchestrator_opensvc.go: ProvisionAppService`) |
 
@@ -164,8 +166,9 @@ What each OpenSVC renderer produces:
   restart: two paths to the same container).
 - **Server mechanisms that reach it today** (thanks to the bridges): rolling restart and template
   refresh, the jobs sidecar (`postgres_job.sh`, its upgrade), WAL archiving, DBU via the jobs
-  sidecar, capping on the PG slice, backups of the PostgreSQL job. Missing: every non-OpenSVC
-  orchestrator (no `AppOrchestrator`).
+  sidecar, capping on the PG slice, backups of the PostgreSQL job. Monitoring a PostgreSQL server is
+  not bound to OpenSVC (monitor_rdbms watches an existing one anywhere, on-premise included); only
+  its provisioning from a template is, since `AppOrchestrator` exists on OpenSVC only.
 
 ### 2.4 Proxies
 
@@ -179,7 +182,7 @@ What each OpenSVC renderer produces:
 - **Mechanisms**: template refresh (`RefreshProxyServiceDefinition`), APU sensor
   (`container#sensor`), failover placement, backends and routing (the janitor weights, backend
   maintenance), the runtime change materialized in the proxy config.
-- **Could a proxy be deployed from a template?** Yes, and it gains there (section 3.4): a proxy is
+- **Could a proxy be deployed from a template?** Yes, and it gains there (section 3.5): a proxy is
   stateless (its configuration is fetched from repman at every start), so a template needs no disk
   layout and no jobs, and brings the flex topology (load-balanced instances) and gateway routes the
   proxy path lacks. Its monitor stays monitor_proxy.
@@ -216,15 +219,25 @@ What each OpenSVC renderer produces:
 
 ---
 
-## 3. The Deployment layer: resource management and orchestration
+## 3. The Deployment layer: resource management and orchestration, on every orchestrator
 
-Every deployed object, whatever its family, needs the same things from its deployment: **units**
-(the plan it reserves, what it consumes, the caps, the live resize), **placement** (which nodes),
-a **topology** (single, failover with a moving volume, load-balanced on several nodes),
-**volumes**, **routes** (how a client reaches it), and an **orchestrator** that renders and runs
-it. That is one layer, common to all objects, not a family concern. Today it exists three times
-(database, proxy, template), and the template implementation is the most complete for OpenSVC
-placement and topologies.
+Every deployed object, whatever its family and whatever the orchestrator, needs the same things
+from its deployment: **units** (the plan it reserves, what it consumes, the caps, the live resize),
+**placement** (which nodes or hosts), a **topology** (single, failover with a moving volume,
+load-balanced instances), **volumes**, **routes** (how a client reaches it), **sidecars and jobs**,
+an **image** and its **configuration**. That is one layer, common to all objects and
+**orchestrator-agnostic**:
+
+- a **template** is an abstract deployment description of those concerns, nothing in it names an
+  orchestrator;
+- each **orchestrator implements** the layer: OpenSVC first (today's app-template implementation),
+  Kubernetes (from the existing Kubernetes provisioning code), Proxmox (through the orchestrator
+  interface of `ORCHESTRATOR_INTERFACE.md`), on-premise and localhost where a concern applies, the
+  rest answered `ErrOrchestratorNotSupported` (that design's sentinel).
+
+Monitoring is a separate axis and is not bound to any orchestrator: monitor_rdbms watches an
+existing MariaDB or PostgreSQL server wherever it runs (on-premise included). Only provisioning
+from a template is OpenSVC-only today.
 
 ### 3.1 What is already common: the units ledger
 
@@ -233,59 +246,92 @@ metal; the plan pot and the over-commit pot; plans win over borrowing; the for-s
 `resource_manager.go` (the ratios, `DBUReservation`, `CanGrowBeyondPlan` with
 `prov-db-overcommit-pct`), `cluster_plan.go` (plans and floors), `cluster_bku.go` (BKU,
 WARN0225), `cluster_apu_billing.go`. What is **not** common is everything that feeds it: the plan
-source, the sensor, the cap and the resize driver are written per path (3.2).
+source, the sensor, the cap and the resize driver are written per path and per orchestrator.
 
-### 3.2 Each concern, per path, with code
+### 3.2 The template as an abstract description
 
-| Concern | Database path | Proxy path | App template (OpenSVC) |
-|---|---|---|---|
-| **Units: plan** | `prov-db-*` / `prov-db-dbu` per node (`cluster_plan.go`) | APU, 1 per proxy floor (`cluster_app.go: RefreshComputePlanAPU`, `KindProxy`) | APU from the app plan, or the whole DBU for a stateful app (`appPlanIncreaseAllowed`); an engine server uses the database plan |
-| **Units: sensor** | DBU via the jobs container (`srv_dbu.go`: cgroup + statfs pushed by the sidecar) | APU via `container#sensor` (`cluster_compute_sensor.go`) | APU via `container#sensor`; an engine server via its jobs sidecar |
-| **Caps** | PG slice keywords or docker run_args (`generateDBTemplateV3`, `ServerMonitor.ApplyOpenSVCPGCapIfPending`) | docker caps in the proxy container | PG slice keywords (`appPGKeywords`) or docker caps (`OpenSVCGetAppContainerSection`) |
-| **Live resize** | CPU, memory **and disk** (`cluster_resize_dynamic.go: openSVCResize`, `openSVCResizeCPU`, `openSVCResizeDisk`), over-commit aware | none found | CPU and memory (`app_resize_dynamic.go: openSVCResizeApp`), plus the template's reload task; no disk |
-| **Placement** | one server pinned to one agent (`nodes = server.Agent`), failover nodes only in active-passive/ColumnStore (`prov_opensvc_db_failover.go: dbFailoverPlacement`, `dbFailoverNodes`) | pinned; a single proxy may fail over (`prov_opensvc_prx_failover.go: proxyFailoverPlacement`, behind `prov-proxy-single-failover`) | the app's agents (`OpenSVCGetAppDefaultSection`: `nodes`), any count |
-| **Topology** | single, or failover on DRBD for active-passive only | single, or single-proxy failover | `prov-app-ha-topology`: **failover** (orchestrate ha, a shared volume that moves) or **flex** (`flex_target` = every node: load-balanced instances); per template |
-| **Volumes** | `disk#`/`fs#`/`volume#` from the cluster's disk settings (loop, LVM, ZFS, pools), data/log/backup layout, DRBD `sync#` | `disk#`/`volume#` from `prov-proxy-*` | the template's storages and paths (`deployment.storages`, `deployment.paths`, git and S3 init containers) on OpenSVC pools |
-| **Routes** | none: reached on the cluster network, through a proxy | none on the gateway (proxies are reached on the cluster network) | gateway routes, HTTP and TCP (`ProvisionAppRoutes`, `WithdrawAppRoutes`), conflict detection (`DetectIntraClusterGatewayConflicts`, `DetectCrossClusterGatewayConflicts`), DNS |
-| **Config of the product** | moduleset `mariadb.svc.mrm.db` (collector reference, T21), dbjobs tarball init container | per-type config built by repman, fetched at start (`prov-proxy-start-fetch-config`) | configurator plugins (`app_configurator.go`), start script and config keys, secrets |
-| **Image** | release pinned (`prov_image.go: ResolveDatabaseImage`, `deployImage`) | per-type images (`prov_proxysql_image.go`...) | the template's image (`app_img`) |
-| **Orchestrators** | OpenSVC, Kubernetes, localhost, on-premise, SlapOS | OpenSVC, Kubernetes, localhost, on-premise | OpenSVC only |
+What today's app template already describes, orchestrator-free (`config.AppConfig`, the template
+TOML, `share/app/templates/TEMPLATE_STRUCTURE.md`), and what it lacks to describe a database or a
+proxy:
 
-**Where the database and proxy paths are weaker:** placement and topology. A replicated database
-server is pinned to one node by design (replication is its HA), but nothing on these paths offers
-load-balanced instances (a flex proxy tier: several HAProxy instances behind one name), a failover
-topology chosen per object rather than per cluster setting, or gateway routes (a database or proxy
-exposed through the gateway is today an app). The proxy path has no live resize.
-**Where the template is weaker:** disk live resize, the data/log/backup volume layout, the release
-image pinning, the moduleset as the configuration reference, and every orchestrator but OpenSVC.
+| Concern | In the template today | To add for databases and proxies |
+|---|---|---|
+| Topology | `prov-app-ha-topology`: failover, flex | single (pinned, the replicated server's case) named explicitly |
+| Volumes | `deployment.storages` (volumes, git clones, S3 mounts) and `deployment.paths` | data, logs and backups as roles, sized from the plan; failover-capable or local |
+| Units | the APU plan, or the DBU of a stateful app; an engine uses the database plan | the plan kind per object (DBU, APU, BKU) declared by the template |
+| Routes | HTTP and TCP routes, published on the gateway | none for a replicated database (reached through its proxy); TCP routes for a proxy |
+| Sidecars and jobs | the jobs sidecar (built for PostgreSQL), the sensor, git and S3 init containers | the MariaDB jobs script; the proxy's config fetch at start |
+| Image | `app_img` | release pinning (`ResolveDatabaseImage`) |
+| Configuration | configurator plugins, start script, config keys, secrets | the configuration reference for MariaDB (moduleset by compliance, or configurator parity) |
 
-### 3.3 The Deployment interface
+### 3.3 Each concern, per orchestrator, with code
+
+| Concern | OpenSVC: template (reference) | OpenSVC: database / proxy paths | Kubernetes (today's code) | Proxmox (today's code) | On-premise, localhost |
+|---|---|---|---|---|---|
+| **Units: plan and caps** | APU or DBU; PG slice keywords (`appPGKeywords`) or docker caps (`OpenSVCGetAppContainerSection`) | `prov-db-*` per node; PG slice or docker run_args (`generateDBTemplateV3`); proxies docker caps | container requests and limits from the database plan (`prov_k8s_db.go: k8sDatabaseMemoryMiB`, `k8sDatabaseDeploymentWithLayout`), proxy requests (`prov_k8s_prx.go`) | none: the VM is the client's (`prov-db-host-vmids`), repman never sizes it | none |
+| **Units: live resize** | CPU, memory (`app_resize_dynamic.go: openSVCResizeApp`) | CPU, memory, disk (`cluster_resize_dynamic.go: openSVCResize`, `openSVCResizeCPU`, `openSVCResizeDisk`); none for proxies | in-place Pod resize, memory and CPU (`cluster_resize_k8s.go: k8sResizer`) | none | a client change script (the resize driver's script path) |
+| **Units: sensor** | APU `container#sensor` (`cluster_compute_sensor.go`); engine via the jobs sidecar | DBU via the jobs container (`srv_dbu.go`); proxies `container#sensor` | no sensor container in `prov_k8s_*.go`: to add | none | none |
+| **Placement** | the app's agents, any count (`OpenSVCGetAppDefaultSection`) | pinned per server; failover nodes for active-passive/ColumnStore (`dbFailoverPlacement`) and a single proxy (`proxyFailoverPlacement`) | pinned: a node selector on the agent's hostname label (`k8sHostnameLabel`) | the VM named per server (`hostVM`) | the host |
+| **Topology** | single, **failover** (moving volume), **flex** (n instances) | single, failover (DRBD) for active-passive and a single proxy | one `Deployment` with one replica per server or proxy; no failover beyond the Pod's restart on its node, no multi-replica proxy tier | single; VM power actions (`StopHost`, `StartHost`, `RebootHost`) | single |
+| **Volumes** | template storages and paths on OpenSVC pools | `disk#`/`fs#`/`volume#` (loop, LVM, ZFS, pools), DRBD `sync#` | a PVC per server with its StorageClass and layout (`k8sDatabasePVC`, `k8sPVCLayout`), a PVC for a stateful proxy (`k8sProxyPVC`) | the VM's disks, untouched | the host's paths |
+| **Routes** | gateway routes HTTP/TCP (`ProvisionAppRoutes`), conflicts, DNS | none | a headless Service for the databases (`k8sEnsureHeadlessService`), a ClusterIP Service per proxy (`k8sProxyService`); no Ingress or Gateway | none | none |
+| **Sidecars and jobs** | jobs sidecar (`openSVCAddAppJobsSections`), git/S3 init containers | init container with the jobs tarball, `container#jobs` | init container and the jobs key (`prov_k8s_jobs_key.go`) | jobs over SSH (on-premise embedded) | jobs over SSH |
+| **Image** | `app_img` | pinned release (`prov_image.go`) | pull policy (`k8sImagePullPolicy`), proxy images (`k8sProxyImage`) | the guest's packages | the host's packages |
+| **Configuration and secrets** | configurator plugins, config keys, OpenSVC secrets | moduleset (collector reference), OpenSVC secrets | a Secret per cluster (`k8sEnsureDatabaseSecret`), proxy config fetched at start (`k8sProxyFetchConfigCmds`) | on-premise scripts | on-premise scripts |
+| **Templates (apps)** | yes | - | **no**: `AppOrchestrator` not implemented | no | no |
+
+**Where the database and proxy paths are weaker, on every orchestrator:** placement and topology.
+A replicated server is pinned by design (replication is its HA), but no path offers a
+load-balanced proxy tier, a failover topology chosen per object rather than per cluster setting,
+or gateway routes; proxies have no live resize on OpenSVC. On Kubernetes the gap is the same:
+one replica per object, Services but no Ingress or Gateway, no sensor.
+**Where the OpenSVC template is weaker:** disk live resize, the data/log/backup volume roles,
+release image pinning, the moduleset as configuration reference.
+**Kubernetes is already close to the description**: requests and limits, in-place resize, PVCs with
+a StorageClass, Services, init containers, Secrets are all there for databases and proxies; what it
+lacks is the template reading (apps), flex (replicas > 1 for proxies and apps), routes (an Ingress
+or Gateway), and the sensor.
+**Proxmox** today drives the VM under a database server (power, status) and provisions inside it as
+on-premise does. Its implementation of the layer is lifecycle first, on existing VMs; sizing a VM
+(units), its disks (volumes) and Proxmox HA (failover) come only if a client asks, through the
+orchestrator interface's facets.
+
+### 3.4 The Deployment interface
 
 ```go
-// Deployment: how a thing is provisioned and resourced. One per deployed object, orthogonal to
-// its monitor. The app template's OpenSVC implementation is the reference; the database and
-// proxy renderers implement the same interface for the objects that already use them.
+// DeploySpec: the abstract description a template renders into, orchestrator-free.
+type DeploySpec struct {
+	Topology DeployTopology    // single, failover, flex
+	Nodes    []string          // candidate agents or hosts, ordered
+	Volumes  []DeployVolume    // role (data, logs, backups, app), size, failover-capable
+	Units    ResourcePlan      // DBU / APU / BKU, with its floor
+	Routes   []config.Route    // gateway routes; empty for a server reached on the cluster network
+	Sidecars []DeploySidecar   // jobs, sensor, init (git, S3, config fetch)
+	Image    string            // pinned release
+	Config   DeployConfig      // configurator or moduleset, start script, secrets by reference
+}
+
+type DeployTopology string
+
+const (
+	TopologySingle   DeployTopology = "single"   // one instance pinned to one node
+	TopologyFailover DeployTopology = "failover" // one instance, moves with its volume
+	TopologyFlex     DeployTopology = "flex"     // n instances, load-balanced
+)
+
+// Deployment: one per deployed object, orthogonal to its monitor.
 type Deployment interface {
 	DeployKind() string // "template", "db_service", "proxy_service", "external"
+	Spec() DeploySpec
 	Orchestrator() Orchestrator
 
 	// Units: one plan per object, counted once in the ledger (resource_ledger.go).
-	Plan() ResourcePlan            // DBU or APU (and the BKU of its backups), with its floor
-	Consumed() *ResourceReading    // what the sensor reported
-	Caps() ResourceCaps            // cores and memory as rendered (PG slice or docker)
-	Resize(target ResourcePlan) (applied bool, err error) // live: cpu, memory, disk when the volume allows
+	Consumed() *ResourceReading
+	Resize(target ResourcePlan) (applied bool, err error) // live where the orchestrator can
 
-	// Placement and topology.
-	Nodes() []string               // its agents, ordered
-	Topology() DeployTopology      // single, failover (a moving volume), flex (n instances)
-	Volumes() []DeployVolume       // name, pool, size, failover-capable, mount
-
-	// Routes (gateway, DNS); empty for an object reached on the cluster network only.
-	Routes() []config.Route
 	PublishRoutes() error
 	WithdrawRoutes() error
 
-	// Lifecycle.
 	Provision() error
 	Unprovision() error
 	Start(node string) error
@@ -295,61 +341,59 @@ type Deployment interface {
 	Definition() ([]byte, error)
 }
 
-type DeployTopology string
-
-const (
-	TopologySingle   DeployTopology = "single"   // one instance pinned to one node
-	TopologyFailover DeployTopology = "failover" // one instance, moves with its volume (DRBD)
-	TopologyFlex     DeployTopology = "flex"     // n instances, load-balanced
-)
+// The orchestrator facet that renders a spec (a facet of ORCHESTRATOR_INTERFACE.md's
+// Orchestrator). A backend answers ErrOrchestratorNotSupported for a concern it lacks, per
+// concern, never silently: a flex topology on an orchestrator without it is refused at
+// provision, not degraded.
+type DeploymentRenderer interface {
+	Render(spec DeploySpec, name string) ([]byte, error) // OpenSVC sections, Kubernetes objects...
+	Apply(name string, def []byte) error
+	ResizeLive(name string, target ResourcePlan) (bool, error)
+	Supports(c DeployConcern) bool // topology flex, failover, routes, live resize, sensor...
+}
 
 // The implementations: thin adapters over today's code first, no behaviour change.
-type templateDeployment struct{ c *Cluster; a *App }              // prov_opensvc_app.go, app_resize_dynamic.go, routes
-type dbServiceDeployment struct{ c *Cluster; s *ServerMonitor }   // DatabaseOrchestrator, cluster_resize_dynamic.go
-type proxyServiceDeployment struct{ c *Cluster; p DatabaseProxy } // ProxyOrchestrator
+type templateDeployment struct{ c *Cluster; a *App }              // OpenSVC: prov_opensvc_app.go, app_resize_dynamic.go, routes
+type dbServiceDeployment struct{ c *Cluster; s *ServerMonitor }   // DatabaseOrchestrator of each backend
+type proxyServiceDeployment struct{ c *Cluster; p DatabaseProxy } // ProxyOrchestrator of each backend
 ```
 
 The ledger, the plan gate (`CanGrowBeyondPlan`), the rolling restart (`cluster_roll_plan.go`) and
-the billing then ask the `Deployment`, not the object type. The twenty `engineAppOfServer` /
-`engineServerOfApp` branches of today (section 2.3) are this interface written by hand for one
-case.
+the billing then ask the `Deployment`, not the object type nor the orchestrator name. The twenty
+`engineAppOfServer`/`engineServerOfApp` branches of today (section 2.3) are this interface written by
+hand for one case, and the orchestrator-name comparisons that `ORCHESTRATOR_INTERFACE.md` removes
+for the service lifecycle are removed here for units, placement, topology and routes.
 
-### 3.4 A new database or proxy deployed through the template layer
+### 3.5 A new database or proxy deployed through the layer
 
-The question: can a **new** MariaDB cluster or a **new** proxy be deployed through the template
-Deployment layer, while every existing cluster keeps its path? Moving an existing service from one
-renderer to the other rewrites its definition, a reprovision-class change on a paying client's
-production: that stays excluded. New objects are free.
+The question: can a **new** MariaDB cluster or a **new** proxy be deployed from a template, on any
+orchestrator that implements the layer, while every existing cluster keeps its path? Moving an
+existing service from one renderer to the other rewrites its definition, a reprovision-class
+change on a paying client's production: that stays excluded. New objects are free.
 
 What a new MariaDB server from a template needs, and its size:
 
-| Gap | Needed for new marketplace clusters? | Work | Size |
-|---|---|---|---|
-| Four orchestrators without templates | no: a new cluster on Kubernetes, on-premise, localhost or SlapOS keeps the database path | none under this option | - |
-| Disk pools and the data/log/backup layout | partly: OpenSVC pools (local, DRBD) carry template volumes; the separate log and backup volumes must be expressible in the template | template volumes for data, logs, backups; `prov-db-volume-*` read by the engine template | M |
-| Disk live resize | yes (a plan change grows the disk) | `openSVCResizeDisk` reached from the template deployment (the volume is a template volume) | M |
-| Moduleset as the configuration reference (T21) | yes: the my.cnf sizing per DBU must stay the reference | either the MariaDB configurator renders what the moduleset renders (two references to keep equal), or the engine template applies the moduleset by compliance as the database path does (one reference) | M (compliance) to L (configurator parity) |
-| Release image pinning | yes (an upgrade pins a release, #1862) | `ResolveDatabaseImage` applied to an engine template's image | S |
-| dbjobs: tarball, upgrade on checksum, backups and reseeds | yes | the app jobs sidecar (`openSVCAddAppJobsSections`, built for PostgreSQL) running the MariaDB jobs script, the same paths as the database container | M |
-| DBU sensor | yes | already through the jobs sidecar for an engine server | S |
-| Rolling restart, template refresh | yes | exists (the bridge in `OpenSVCUpdateDatabaseTemplate`) | - |
-| Server mechanisms reached through bridges | yes | the PostgreSQL experience: each server mechanism (upgrade, reprovision, WAL/binlog services, cap) needed its template branch; under the `Deployment` interface they ask it once | M |
-| The T13 gate | yes | the failover, switchover, rejoin and reseed regtests on MariaDB and MySQL deployed from a template | L |
+| Gap | Work | Size |
+|---|---|---|
+| The orchestrator's implementation of the layer | OpenSVC: exists. Kubernetes: map the spec onto today's code (Deployment, PVC, Service, init containers, resize), add the template reading, flex, routes, sensor. Proxmox: lifecycle on existing VMs through the orchestrator interface. Until an orchestrator implements it, a new cluster there keeps the database path | OpenSVC -, Kubernetes M-L, Proxmox per client need |
+| Volume roles (data, logs, backups) | template volumes by role, sized from the plan, on any orchestrator's storage (pools, StorageClasses) | M |
+| Disk live resize | `openSVCResizeDisk` reached from the template deployment; a PVC expansion on Kubernetes | M |
+| Configuration reference (T21) | the engine template applies the moduleset by compliance as the database path does (one reference), or the MariaDB configurator renders the same (two references to keep equal) | M (compliance) to L (parity) |
+| Release image pinning | `ResolveDatabaseImage` applied to an engine template's image | S |
+| dbjobs: tarball, upgrade on checksum, backups and reseeds | the jobs sidecar running the MariaDB jobs script, the same paths as the database container | M |
+| DBU sensor | through the jobs sidecar, as for PostgreSQL; to add on Kubernetes | S |
+| Server mechanisms through the interface | each server mechanism asks the `Deployment` (the PostgreSQL bridges, generalized) | M |
+| The T13 gate | failover, switchover, rejoin and reseed regtests on MariaDB and MySQL from a template, per orchestrator implementing it | L |
 
-Total for MariaDB from a template: several weeks of work and a full regtest campaign, with no
-paying client asking for it today.
+A **new proxy** from a template is much cheaper and gains the most: a proxy is stateless (its
+configuration is fetched from repman at every start, on OpenSVC and on Kubernetes alike), so it
+needs no volume roles, no jobs, no moduleset; it gains the flex topology (load-balanced instances:
+several replicas on Kubernetes) and routes. Size: S to M per proxy type and orchestrator, plus the
+proxy regtests.
 
-A **new proxy** from a template is much cheaper: a proxy is stateless (its configuration is fetched
-from repman at every start), so it needs no disk layout, no jobs and no moduleset; it gains the
-flex topology (several load-balanced instances) and gateway routes, which the proxy path lacks.
-What it needs: per-type templates (HAProxy, ProxySQL, MaxScale) whose start fetches the config as
-the proxy path's init container does, and its `Backends` capability unchanged (monitor_proxy).
-Size: S to M per proxy type, plus the proxy regtests.
-
-**Conclusion**: one Deployment layer, the template implementation as its reference for new objects
-on OpenSVC; the database and proxy renderers stay as implementations of the same interface for
-existing objects and for the orchestrators without templates. No object ever changes
-implementation.
+**Conclusion**: one orchestrator-agnostic Deployment layer, the template its description, each
+orchestrator an implementation (OpenSVC first, the reference); the database and proxy renderers stay
+as implementations for existing objects. No object ever changes implementation.
 
 ---
 
@@ -389,7 +433,7 @@ implementation.
 ### 4.3 The Go shape
 
 ```go
-// Deployment: section 3.3.
+// Deployment: section 3.4.
 
 // Monitor: unchanged from MONITOR_PLUGIN.md (cluster/monitor.go).
 // MonitorBase: unchanged (cluster/monitor_base.go), embedded by every family.
@@ -457,7 +501,7 @@ func (cluster *Cluster) monitorForApp(app *App) Monitor {
 	return newTCPMonitor(app) // port, ping, TCP routes
 }
 
-// Deployments: the adapters of section 3.3.
+// Deployments: the adapters of section 3.4.
 ```
 
 ### 4.4 How today's types map
@@ -510,7 +554,7 @@ deployment (`ProvisionAppRoutes`); route **checking** is monitor_http.
 - **Risk to paying clients**: none on MariaDB; the marketplace PostgreSQL clusters reprovisioned.
 - **PostgreSQL now**: blocked until the branch exists and the members are reprovisioned.
 - **Verdict**: correct in principle (it was the 06/10 rule), too expensive for what it buys; keep
-  its PostgreSQL branch as the answer to Q4 only.
+  its PostgreSQL branch: not needed, a PostgreSQL template rendered by another orchestrator's implementation of the layer does the same.
 
 ### (C) Deployment chosen per object, one monitor by family
 
@@ -526,11 +570,13 @@ deployment (`ProvisionAppRoutes`); route **checking** is monitor_http.
 (C)'s weakness, from section 3: units, placement and topologies stay written three times, and
 new databases and proxies keep the weaker placement of their paths.
 
-### (D) One Deployment layer, the template implementation the reference for new objects (recommended)
+### (D) One orchestrator-agnostic Deployment layer: new objects from a template on any orchestrator that implements it (recommended)
 
 - **Cost**: the monitor steps of (C) unchanged; the `Deployment` interface as adapters first (no
-  behaviour change); then each family's new objects moved onto the template implementation when it
-  is worth it (section 3.4: proxies S-M per type, MariaDB several weeks and a regtest campaign).
+  behaviour change); each orchestrator's implementation of the template description (OpenSVC
+  exists; Kubernetes M-L from its database and proxy code; Proxmox through the orchestrator
+  interface, as its client needs); then each family's new objects from templates when it is worth it
+  (section 3.5: proxies S-M per type and orchestrator, MariaDB several weeks and a regtest campaign).
 - **Risk to paying clients**: none. An existing object keeps its implementation forever (no
   reprovision); its code moves behind the interface, under the regtest gates of the steps that
   touch it. 3.1 backports: the provisioning files stay in place while the adapters wrap them.
@@ -566,18 +612,26 @@ new databases and proxies keep the weaker placement of their paths.
    routes; the check code moves into the family types embedding `MonitorBase`. App JSON keeps its
    field names. (MONITOR_PLUGIN step 4.)
 4. **monitor_proxy.** MONITOR_PLUGIN step 3, one proxy type at a time, its regtest gate.
-5. **The `Deployment` interface** (section 3.3), three adapters over today's code: the template,
-   database and proxy renderers. The ledger feed (plan, sensor, caps), the live resize, the plan
-   gate, the rolling restart and the billing ask it instead of branching on the object type; the
-   engine-app bridges disappear into the template adapter. Behaviour identical; gate: the unit
-   tests of the ledger and resize, the MONITOR_PLUGIN step-1 regtests.
-6. **New proxies from templates**: HAProxy first, then ProxySQL and MaxScale, each a template whose
-   start fetches its configuration from repman, `flex` or `failover` topology, monitor_proxy. Only
-   new proxies; existing ones keep their implementation. Gate: the proxy regtests.
-7. **New MariaDB clusters from templates**, when decided (Q3): the gaps of section 3.4 closed
-   (configuration reference, disk resize, image pinning, jobs sidecar), then the full failover,
-   switchover, rejoin and reseed regtests on MariaDB and MySQL deployed from a template.
-8. **Only if decided (Q4)**: PostgreSQL rendered by a non-OpenSVC orchestrator's implementation.
+5. **The `Deployment` interface** (section 3.4), adapters over today's code for every
+   orchestrator: the OpenSVC template, and each backend's database and proxy renderers. The ledger
+   feed (plan, sensor, caps), the live resize, the plan gate, the rolling restart and the billing ask
+   it instead of branching on the object type or the orchestrator name; the engine-app bridges
+   disappear into the template adapter. Built on the orchestrator interface's registry and facets,
+   not beside them. Behaviour identical; gate: the ledger and resize unit tests, the orchestrator
+   matrix test, the MONITOR_PLUGIN step-1 regtests.
+6. **The Kubernetes implementation of the template description**: the spec mapped onto today's
+   Kubernetes code (Deployment, PVC and StorageClass, Services, init containers, Secrets, in-place
+   resize), plus what it lacks: the template reading (apps on Kubernetes), flex (replicas), routes
+   (an Ingress or Gateway), the sensor. Gate: the Kubernetes regtests (kind).
+7. **New proxies from templates**: HAProxy first, then ProxySQL and MaxScale, on every orchestrator
+   that implements the layer, `flex` or `failover`, monitor_proxy. Only new proxies. Gate: the proxy
+   regtests per orchestrator.
+8. **New MariaDB clusters from templates**, when decided (Q3): the gaps of section 3.5 closed, then
+   the full failover, switchover, rejoin and reseed regtests on MariaDB and MySQL from a template,
+   per orchestrator.
+9. **Proxmox**: its implementation of the layer through the orchestrator interface, lifecycle on the
+   existing VMs first; VM sizing (units), disks (volumes) and Proxmox HA (failover) only on a
+   client's request. Scheduled by the paying client's need, never behind steps 6 to 8.
 
 ---
 
@@ -591,5 +645,6 @@ raises two alerts. The app keeps its deployment checks (template drift above all
 app refresh and the app's state accessors, no change to the provisioning, no reprovision of existing
 PostgreSQL members.
 
-Not part of this decision, noted for later: the PostgreSQL members cannot be deployed on an
-orchestrator other than OpenSVC (Q4).
+PostgreSQL members provisioned from a template run on OpenSVC today; on Kubernetes or Proxmox
+they follow each orchestrator's implementation of the layer (steps 6 and 9). Monitoring an existing
+PostgreSQL anywhere already works (monitor_rdbms).
