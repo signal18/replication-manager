@@ -192,7 +192,8 @@ var primaryKeyOf = func(ctx context.Context, src *sqlx.DB, schema, table string)
 }
 
 // indexFromFields builds an index from its query's result columns; refused when a source
-// table's primary key is not in the result, two columns share a name, or a table is read twice
+// table's primary key is not in the result (a column of it the query joins by an equality to a
+// returned column is held by that column: joinkeys.go), two columns share a name, or a table is read twice
 // (joined twice: its keys could not be told apart).
 func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields []field) (*indexMeta, error) {
 	m := &indexMeta{idx: idx, fields: fields}
@@ -222,6 +223,21 @@ func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields [
 	if len(order) == 0 {
 		return nil, fmt.Errorf("index %s: the query reads no table", idx.Name)
 	}
+	// a primary key column the query does not return may be held by a returned column it is
+	// equal to on every row (joinkeys.go): the first returned column of its class
+	class := equalColumns(joinEqualities(idx.SQL))
+	heldBy := map[colRef]string{}
+	for _, f := range fields {
+		if f.orgTable == "" {
+			continue
+		}
+		if c, ok := class[newColRef(f.schema, f.orgTable, f.orgName)]; ok {
+			if _, set := heldBy[c]; !set {
+				heldBy[c] = f.name
+			}
+		}
+	}
+	inKey := map[string]bool{}
 	for _, o := range order {
 		if o.schema == "" {
 			return nil, fmt.Errorf("index %s: table %s: write its schema in the query", idx.Name, o.table)
@@ -237,10 +253,19 @@ func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields [
 		for _, c := range pk {
 			rc, ok := byTable[o][c]
 			if !ok {
-				return nil, fmt.Errorf("index %s: the query does not return %s.%s.%s, a primary key column of a table it reads: add it", idx.Name, o.schema, o.table, c)
+				if cl, eq := class[newColRef(o.schema, o.table, c)]; eq {
+					rc, ok = heldBy[cl]
+				}
+			}
+			if !ok {
+				return nil, fmt.Errorf("index %s: the query does not return %s.%s.%s, a primary key column of a table it reads: add it, or join it by an equality to a column it returns", idx.Name, o.schema, o.table, c)
 			}
 			t.cols = append(t.cols, rc)
-			m.key = append(m.key, rc)
+			if !inKey[rc] {
+				// a column held for two tables is one column of the key
+				inKey[rc] = true
+				m.key = append(m.key, rc)
+			}
 		}
 		m.tables = append(m.tables, t)
 	}

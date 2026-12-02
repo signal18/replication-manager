@@ -904,6 +904,15 @@ GUI: the Analytic Child settings. The cluster writes the list into the plugin TO
   result columns of one name are refused when the plugin starts: it stops with the reason
   (WARN0242) and restarts with its backoff until the index is fixed or removed;
 - inner joins: a primary key column is never NULL.
+- **deduplicated keys** (`joinkeys.go`): a primary key column the query does not return is held by
+  a returned column it equals on every row, read from the query's text: `a = b` between two
+  qualified columns of named tables, in the ON of an inner join or the WHERE, as a term of an AND,
+  directly or through other equalities (customer's warehouse = orders' = order_line's). The
+  TPC-C `sales` index returns `ol_w_id, ol_d_id, ol_o_id` once for order_line, orders and
+  customer; a column held for two tables is one column of the destination's key. Not used: the ON
+  of an outer join (and any join under its NULL-extended side), USING/NATURAL, an unqualified
+  column, a derived table's column, an OR. A query the parser (TiDB's, MySQL syntax) does not
+  read gives no equality: every key column must then be returned.
 
 **Init.** Once per index (`applied.json` lists the indexes done by name and a checksum of their
 query and table, so a changed query runs its init again; the status's `indexesReady` names them),
