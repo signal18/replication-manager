@@ -137,3 +137,48 @@ func TestReplPluginAllowed(t *testing.T) {
 		t.Fatalf("manifest %+v, %v", m, err)
 	}
 }
+
+// An analytic child of index mode: its data is its indexes, no table named. Its seed restores no
+// backup and sets no channel: the state the indexes start from carries no position and no
+// channel ignore list (startAnalyticIndexMode without a channel issues no SQL).
+func TestAnalyticIndexModeSeedsNoChannel(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Name = "shop-dwh"
+	cl.Conf.WorkingDir = t.TempDir()
+	if cl.analyticIndexMode() {
+		t.Fatal("not an analytic child: no index mode")
+	}
+	cl.Conf.ReplicationPluginDestination = "repl-mariadb-mariadb-cdc"
+	if cl.analyticIndexMode() {
+		t.Fatal("no index named: no index mode")
+	}
+	if err := cl.Conf.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: "orders_a", SQL: "SELECT id, amount FROM shop.orders", SlaveSchema: "dwh", SlaveTable: "orders_a"}); err != nil {
+		t.Fatal(err)
+	}
+	if !cl.analyticIndexMode() {
+		t.Fatal("an index named, no table: index mode")
+	}
+	cl.Conf.ReplicationPluginTables = "shop.orders"
+	if cl.analyticIndexMode() {
+		t.Fatal("tables named: table mode")
+	}
+	cl.Conf.ReplicationPluginTables = ""
+	path := cl.analyticPluginPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv := &ServerMonitor{ClusterGroup: cl}
+	if err := cl.startAnalyticIndexMode(path, wire.Config{Plugin: "repl-mariadb-mariadb-cdc", Destination: "repl-mariadb-mariadb-cdc", SourceCluster: "shop"}, srv, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	st, err := wire.ReadState(wire.StatePath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.GTID != "" || st.SourceWildIgnore != "" || !st.RestoreDone {
+		t.Fatalf("state %+v: no position and no channel rule for an index-mode seed", st)
+	}
+	if got := srv.replPluginReplicateIgnore(); got != "" {
+		t.Fatalf("no channel, no ignore line: %q", got)
+	}
+}

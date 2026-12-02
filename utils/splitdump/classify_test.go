@@ -451,3 +451,46 @@ func TestClassifyStreamSkipLeavesSystemSide(t *testing.T) {
 		t.Errorf("skipped %d, application:\n%s", res.Skipped, app.String())
 	}
 }
+
+// A dump made with --all-databases --add-drop-database drops the target's system schemas: the
+// restore never replays those lines (the child's grant tables were dropped and never created
+// again with --system=users), any other schema's drop is kept.
+func TestIsSystemSchemaDrop(t *testing.T) {
+	for _, l := range []string{
+		"/*!40000 DROP DATABASE IF EXISTS `mysql`*/;\n",
+		"DROP DATABASE IF EXISTS `mysql`;",
+		"drop schema sys;",
+		"/*!40000 DROP DATABASE IF EXISTS `performance_schema`*/;",
+	} {
+		if !IsSystemSchemaDrop(l) {
+			t.Errorf("%q: a system schema drop not seen", l)
+		}
+	}
+	for _, l := range []string{
+		"/*!40000 DROP DATABASE IF EXISTS `cdctest`*/;",
+		"/*!40000 DROP DATABASE IF EXISTS `mysql_app`*/;",
+		"DROP TABLE IF EXISTS `mysql`;",
+		"INSERT INTO t VALUES ('DROP DATABASE mysql;');",
+	} {
+		if IsSystemSchemaDrop(l) {
+			t.Errorf("%q: not a system schema drop", l)
+		}
+	}
+}
+
+// ClassifyStream with the restore's skip leaves the system schema drop out of the
+// application SQL, the rest of the schema's section kept.
+func TestClassifyStreamSkipsSystemSchemaDrop(t *testing.T) {
+	dump := "--\n-- Current Database: `mysql`\n--\n\n/*!40000 DROP DATABASE IF EXISTS `mysql`*/;\n\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ `mysql`;\n\nUSE `mysql`;\n"
+	var app, sys bytes.Buffer
+	res, err := ClassifyStream(strings.NewReader(dump), ClassifyOptions{ApplicationWriter: &app, SystemWriter: &sys, Skip: IsSystemSchemaDrop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(app.String(), "DROP DATABASE") || res.Skipped != 1 {
+		t.Fatalf("drop replayed (skipped %d): %s", res.Skipped, app.String())
+	}
+	if !strings.Contains(app.String(), "USE `mysql`;") {
+		t.Fatalf("the rest of the section lost: %s", app.String())
+	}
+}

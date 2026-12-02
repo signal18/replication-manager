@@ -925,6 +925,15 @@ func (cluster *Cluster) seedFromParent(parent *Cluster, staging bool) error {
 	if cmaster == nil {
 		return fmt.Errorf("no master on %s", cluster.Name)
 	}
+	// an analytic child of index mode holds its indexes only: no backup of the parent restored,
+	// no channel from it, each index filled by its own init (seedAnalyticIndexChild)
+	if !staging && cluster.analyticIndexMode() {
+		if err := cluster.seedAnalyticIndexChild(parent, cmaster); err != nil {
+			return fmt.Errorf("index-mode seed of %s from %s: %w", cmaster.URL, parent.Name, err)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Seed of index-mode child %s from %s: no backup restored, no channel, its %d indexes fill themselves", cluster.Name, parent.Name, len(cluster.Conf.ReplicationPluginIndexList()))
+		return nil
+	}
 	parentStopped, err := cluster.freshenParentBackup(parent, cmaster)
 	if err != nil {
 		return fmt.Errorf("reseed of %s from %s: %w", cmaster.URL, parent.Name, err)

@@ -67,8 +67,10 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   `slaveTable`, `targetEngine`, `partitionColumn`, `partitionPeriod`): a name and a SELECT each, `all`
   refused (the reserved stream name), no name twice, its engine one of the list and, for DuckDB and
   S3, its plugin installed and granted (`childIndexEngineOf`). The
-  indexes are set on the child before its seed; in index mode the seed copies no table (every table
-  keeps replicating natively) and the plugin fills each index from its own init. The MCP
+  indexes are set on the child before its seed; in index mode the seed restores no backup of the parent and sets
+  no channel from it (`seedAnalyticIndexChild`): the indexes are the child's whole data, each filled
+  by its own init (a SELECT on a consistent snapshot of the parent) then the binlog. A child seeded
+  before this kept its native channel: it is left as it is (T27), a new seed sets none. The MCP
   `cluster-create-child` takes `mode` and `indexes` (a JSON array). The child master's card shows
   the mode, and the tables or the index names.
 
