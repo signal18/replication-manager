@@ -765,15 +765,21 @@ host, says the proxy type is deprecated and names the replacement (a `manticore`
 link of the source cluster). The flags stay readable (T16) until a later
 major removes them.
 
-#### 1. The product monitor plugin (`monitor_manticore`), attached to the app
+#### 1. The product monitor plugin (`manticore`), attached to the app
 
-The app is the monitored object (identity, placement, states, actions, stats: monitor_app's base);
-the product plugin is what the app's check asks of Manticore. One mechanism for every product app
-(Valkey, Memcached, Manticore): the template names the product plugin, the app's check calls it in
-place of its TCP probe, its states are the app's states. Capabilities: `Monitor` + `Replicator`, never
-`Failover`, no `Backup` in the first version (a reseed is a re-init of its RT indexes from the source,
-which the core already does). In-process (`cluster/monitor_manticore.go`): the out-of-process monitor
-wire does not exist yet.
+The app is the monitored object (identity, placement, states, actions, stats); the product plugin is
+what the app's check asks of Manticore. **One mechanism for every product app**, the one designed for
+Valkey and Memcached (PR #2483, MONITOR_PLUGIN.md "Apps behind the Monitor interface"):
+`App` answers `Monitor` (`Kind()` monitor_app), the template sets the existing per-app key
+`app-monitor-mode` to the product's name (`redis`, `memcached`, here `manticore`), and the registry of
+`cluster/monitor_app.go` maps that name to an `AppProductMonitor` (`Product()`,
+`Check(ctx, AppProductTarget{Host, Port, Password, Timeout}) (*AppProductStatus, error)`). The product
+check replaces the no-route probe, on the app's interval, in the app's goroutine, with the app's
+debounce and its Suspect / Failed / Running states: one state, no double monitoring. The status it
+returns (version, role, values, links, findings) is the app's; its findings become states (key,
+severity, domain, T3). Manticore adds `cluster/monitor_app_manticore.go` and nothing else to the
+mechanism. `Replicator` is answered when the plugin reports links. No `Failover`, no `Backup` in the
+first version (a reseed is a re-init of its RT indexes from the source, which the core already does).
 
 - **Connect**: SphinxQL on the app's port (9306), the existing client (`router/sphinx.SphinxSQL`),
   `interpolateParams` (no server-side prepared statements), a deadline on every call (F2: a searchd
@@ -782,11 +788,11 @@ wire does not exist yet.
 - **Status and variables**: `SHOW STATUS` and `SHOW VARIABLES` as key/values (`StatusValues`,
   `VariableValues`) for the app page and the graphs (bounded, T18); its tables (`SHOW TABLES`), each
   with its document count and its disk and RAM bytes (`SHOW TABLE <t> STATUS`).
-- **Health**: up when the SphinxQL ping answers; suspect then failed on the app's fail count; a state
+- **Health**: up when the SphinxQL ping answers; suspect then failed on the app's debounce; a finding
   per failing index.
 - **Role**: `standalone`; a node of a Manticore replication cluster reports `cluster_<name>_status` and
   its peers, read only (repman never joins or leaves a node of the client's cluster, T27).
-- **Replication links**: the CDC feeds that write its RT indexes, in the shape of
+- **Links** (`AppProductStatus.Links`): the CDC feeds that write its RT indexes, in the shape of
   `SHOW ALL SLAVES STATUS`: IO thread = the stream read, SQL thread = the apply, the lag, the position
   (checkpoint and GTID), the last error, from the reader's status line. Start, stop and position reset
   act on the feed, as for any CDC link.
@@ -804,16 +810,20 @@ wire does not exist yet.
 - **Topology and storage**: `prov-app-ha-topology = "failover"`, one volume for `/var/lib/manticore`
   (its tables and binlog) on the replicated pool, as valkey's `/data`. No route: it answers on
   `{{app.name}}.{{name}}.svc.cloud18:9306` (and 9312) inside the cluster network only.
-- **Sized in DBU, not APU**: it holds data, so the template sets `app-stateful = true` (as minio): the
-  app is accounted on the Database profile in whole DBU (one DBU = 1 core, 4 GB, 20 GB), reserved in the
-  DBU pool. The 212M-row bench gives the rule of thumb (DBU per hundred million rows) for the user doc.
+- **Sized in DBU, not APU**: valkey and memcached size from the plan's app values (APU); Manticore
+  holds the indexes, a data store, so its template sets `app-stateful = true` (as minio): the app is
+  accounted on the Database profile in whole DBU (one DBU = 1 core, 4 GB, 20 GB), reserved in the DBU
+  pool. Same keys as every app (`prov-app-memory`, `-cpu-cores`, `-disk-size`), only the accounting
+  differs. The 212M-row bench gives the rule of thumb (DBU per hundred million rows) for the user doc.
 - **The old proxy settings** (`prov-sphinx-*`) are not reused: the app's own `prov-app-*` keys size it.
 
 
 #### 3. The CDC destination (`repl-mariadb-manticore-cdc`, public)
 
 A destination plugin on the CDC core (`cluster/replplugin/plugins/manticore`), its target the
-Manticore app's endpoint (`app-host`:`app-port`, inside the cluster network), its connection SphinxQL.
+Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product plugins use; a
+password, if the client sets one, read at connect time from the app's secret, never stored or
+logged), its connection SphinxQL.
 The link is added on the source cluster as a replication link to the app, shown on both: in the
 source's replication links and in the app's (its `Replicator`). Both modes (index and table).
 
