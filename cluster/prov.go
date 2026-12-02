@@ -121,7 +121,7 @@ func (cluster *Cluster) Bootstrap() error {
 			return errors.New("Abording test, can't create bench table")
 		}
 		if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-			for _, server := range cluster.Servers {
+			for _, server := range cluster.ownServers() {
 				server.JobsCreateTable()
 			}
 		}
@@ -185,13 +185,13 @@ func (cluster *Cluster) ProvisionServices() error {
 	for _, server := range servers {
 		err := <-cluster.errorChan
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Provisionning error %s on  %s", err, cluster.Name+"/svc/"+server.Name)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Provisionning error %s on  %s", err, server.ServiceName)
 
 			if hasConfigPath[server.HostCnf] {
 				server.SetConfigPathCookie() // revert the config path cookie since error occured
 			}
 		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Provisionning done for database %s", cluster.Name+"/svc/"+server.Name)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Provisionning done for database %s", server.ServiceName)
 			server.SetProvisionCookie()
 			server.ArmOpenSVCPGCap()
 			server.DelReprovisionCookie()
@@ -408,7 +408,9 @@ func (cluster *Cluster) Unprovision() error {
 		}
 	}
 
-	for _, server := range cluster.Servers {
+	// the cluster's own servers only: a child's server monitored here is its own cluster's
+	ownDB := cluster.ownServers()
+	for _, server := range ownDB {
 		switch cluster.GetOrchestrator() {
 		case config.ConstOrchestratorOpenSVC:
 			go cluster.OpenSVCUnprovisionDatabaseService(server)
@@ -425,19 +427,19 @@ func (cluster *Cluster) Unprovision() error {
 		cluster.UnprovisionDatabaseScript(server)
 	}
 	allGone := true
-	for _, server := range cluster.Servers {
+	for _, server := range ownDB {
 		err := <-cluster.errorChan
 		switch {
 		case err == nil:
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision done for database %s", cluster.Name+"/svc/"+server.Name)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision done for database %s", server.ServiceName)
 			cluster.ForgetInstance(server) // clean slate: datadir, crash events, tracked state (cookies included)
 		case orchestratorNotFound(err):
 			// already gone: as removed (a cluster whose provisioning failed, a second unprovision)
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision of database %s: not found in the orchestrator, already removed", cluster.Name+"/svc/"+server.Name)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision of database %s: not found in the orchestrator, already removed", server.ServiceName)
 			cluster.ForgetInstance(server)
 		default:
 			allGone = false
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision error %s on  %s", err, cluster.Name+"/svc/"+server.Name)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision error %s on  %s", err, server.ServiceName)
 		}
 	}
 	// Every database service answered removed or not found: the cluster is down, the
@@ -529,7 +531,7 @@ func (cluster *Cluster) UpdateDatabaseServiceConfig(server *ServerMonitor, force
 }
 
 func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Upgrading database service %s", cluster.Name+"/svc/"+server.URL)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Upgrading database service %s", server.ServiceName)
 	var err error
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOnPremise:
@@ -649,7 +651,7 @@ func openSVCConfigValue(raw, section, key string) string {
 // and to stop all containers (db + jobs) so both get the new image on start.
 func (cluster *Cluster) StopDatabaseServiceClean(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Clean-stopping database service for upgrade %s", cluster.Name+"/svc/"+server.URL)
+		"Clean-stopping database service for upgrade %s", server.ServiceName)
 
 	if server.Conn != nil {
 		// Set innodb_fast_shutdown=0 while the DB is still running.
@@ -681,7 +683,7 @@ func (cluster *Cluster) StopDatabaseServiceClean(server *ServerMonitor) error {
 }
 
 func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping database service %s", cluster.Name+"/svc/"+server.URL)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping database service %s", server.ServiceName)
 	var err error
 
 	switch cluster.GetOrchestrator() {
@@ -787,7 +789,7 @@ func (cluster *Cluster) ShutdownDatabase(server *ServerMonitor) error {
 }
 
 func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Database service %s", cluster.Name+"/svc/"+server.Name)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Database service %s", server.ServiceName)
 	var err error
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOpenSVC:
@@ -815,7 +817,7 @@ func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 }
 
 func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Restarting Database service %s", cluster.Name+"/svc/"+server.Name)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Restarting Database service %s", server.ServiceName)
 	var err error
 
 	// OpenSVC supports atomic restart with optional RID targeting
@@ -880,7 +882,7 @@ func (cluster *Cluster) BootstrapReplicationCleanup(ftwrl bool) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Cleaning up replication on existing servers")
 	cluster.StateMachine.SetFailoverState()
 	oldMaster := cluster.GetMaster()
-	for _, server := range cluster.Servers {
+	for _, server := range cluster.ownServers() { // never a child's link (T27)
 		err := server.Refresh()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Refresh failed in Cleanup on server %s %s", server.URL, err)
@@ -1034,7 +1036,8 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 		}
 		for _, key := range order {
 			server := cluster.Servers[key]
-			if server.State == stateFailed {
+			if server.State == stateFailed || !cluster.ownsServer(server) {
+				// a child's server monitored here keeps the link its own cluster set (T27)
 				continue
 			}
 			if key == masterKey {

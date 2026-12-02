@@ -111,14 +111,42 @@ Before any workflow runs, `RunAction` (`actionRunner.guard`) refuses and skips, 
 The rolling workflow also skips, with ERR00144, a member it was about to act on as a replica
 while it is the current master.
 
-Found on dev3: the parent cluster monitors its child's `db1` (`AddChildServers`), and that
-monitor carries the parent's service name `dev3/svc/db1`, the parent master's own service. The
-rolling loops skip it today only because it is marked ignored; any path that acts on it as a
-service acts on the parent's master. Cause: `cluster/srv.go`, `newServerMonitor`, computes
-`ServiceName` from the monitoring cluster's name (`cluster.Name + "/svc/" + server.Name`), not
-from the server's source cluster; `cluster/cluster_topo.go`, `AddChildServers`, creates the
-child's server monitor in the parent with the child as source. The topology fix is left to a
-separate change.
+**Found, guarded, cause.** On dev3 the parent cluster monitors its child's `db1`
+(`cluster/cluster_topo.go`, `AddChildServers`, which creates the monitor with the child as its
+source and marks it ignored), and that monitor carried the parent's service name
+`dev3/svc/db1`, the parent master's own service. Cause: `cluster/srv.go`, `newServerMonitor`,
+named every server's service after the monitoring cluster (`cluster.Name + "/svc/" +
+server.Name`). The rolling loops skipped it only because it is ignored.
+
+Fixed in the same change:
+
+- `newServerMonitor` names the service after the owning cluster (`SourceClusterName`, which is
+  the cluster itself for its own servers): the child's `db1` seen from the parent is
+  `dev3-child/svc/db1`. Unchanged for every server a cluster owns.
+- The readers of `ServiceName`, after the fix, for a child's server seen from its parent: the
+  OpenSVC database paths (`prov_opensvc_db.go`: provision, template refresh, config keys, start,
+  stop, restart, abort, clear, unprovision, purge, the collector API lookups, which built the
+  name by hand and now read `ServiceName`), freeze and unfreeze (`prov.go`), the working-node
+  lookup (`srv.go` `GetWorkingOrchestratorNode`, built by hand before), the PostgreSQL cap and
+  instance update (`cluster_resize_dynamic.go`), the server terminal (`server/server_tty.go`,
+  built by hand before), the inventory and the GUI (`GetServiceName`), the log lines of
+  `prov.go`: all now name the child's real service. Kubernetes names its objects from the
+  cluster's namespace and the server's name, not from `ServiceName`: a child's server seen from
+  its parent would still address the parent's namespace there; the loops below keep the parent
+  from acting on it.
+- The loops over `cluster.Servers` that act on a service or a link on behalf of the cluster
+  take its own servers only (`ownServers`, the rule `resizeServers` already applied, now
+  shared): the provision order (`galeraProvisionOrder`, used by `ProvisionServices`), both
+  loops of `Unprovision`, the jobs table at `Bootstrap`, `BootstrapReplicationCleanup` (it reset
+  the child's replication) and the links of `BootstrapReplication` (it repointed the child's
+  link). Loops left as they are, on purpose: the failover, switchover and rejoin paths, which
+  repoint a child's link from the parent by design and already test `SourceClusterName`; the
+  read-only ones (states, counters, getters).
+- Loops that still act on every monitored server, child included, through SQL (not a service,
+  not a link), listed for a decision: `RotatePasswords`, `ApplyMonitorCredential`,
+  `SetDBUserCredentials`, `RevokeDBUserGrants`, `fixAnonUsers`, `fixNoPasswordUsers`,
+  `installPasswordPlugin` (`cluster_sec*.go`), `KeyRotation` (`cluster_key.go`),
+  `SetDBDynamicConfig` (`cluster_set.go`), `DisableSemisync` / `EnableSemisync` (tests).
 
 ## 4. A failed step
 
