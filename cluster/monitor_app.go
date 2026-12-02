@@ -321,10 +321,11 @@ func (app *App) GetVersion() *version.Version {
 	return v
 }
 
-// Role: the product's role, "" for an app without a product plugin.
+// Role: a product-monitored app is a primary in its own right (its product's own replication
+// role, a Redis role:slave, is product information in its status); "" for an app without one.
 func (app *App) Role() string {
-	if st := app.GetProductStatus(); st != nil {
-		return st.Role
+	if _, ok := app.appProductMonitorFor(); ok {
+		return MonitorRolePrimary
 	}
 	return ""
 }

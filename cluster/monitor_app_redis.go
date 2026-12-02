@@ -25,9 +25,6 @@ type redisProductMonitor struct{}
 
 func (redisProductMonitor) Product() string { return "redis" }
 
-// Replicates: Redis/Valkey replication is read as the app's replication links (Replicator).
-func (redisProductMonitor) Replicates() bool { return true }
-
 // maxRedisReply bounds one reply read (INFO is a few KiB).
 const maxRedisReply = 1 << 20
 

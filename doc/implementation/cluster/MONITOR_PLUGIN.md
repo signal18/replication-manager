@@ -339,26 +339,43 @@ app's no-route probe, so the app keeps a single state.
   `Check` = `Refresh`). Same approach as step 1 of monitor_rdbms: no move of App's fields onto
   `MonitorBase` while the 3.1 backports run. `ProvisionSections` answers nil: an app's service is
   rendered from its template (`OpenSVCProvisionAppV3`), not from a section map yet.
-- `Role()` and `StatusValues()` come from the product plugin when the app has one, `""` and an
-  empty map otherwise.
-- **Replicator, decided per app at run time.** `*App` has the methods of `Replicator`; a product
-  plugin that replicates declares it (`AppProductReplicator.Replicates()`: redis yes, memcached
-  no) and `App.CanReplicate()` says it for this app. Callers ask `ReplicatorOf(m)` (the type
-  assertion, then `CanReplicate` when the kind has it), never the bare assertion. A replica's link
-  is a row of the replication interface (a detached `replicationBase`, plugin `app-redis`, type
-  native, no action: `CanFailover` is false): IO = `master_link_status` up, SQL = the replica
-  applies (its process answers), delay = `master_last_io_seconds_ago`, Read/Exec positions = the
-  master's `master_repl_offset` and the replica's `slave_repl_offset` (the lag in bytes is their
-  difference). No `Failover`: an app is never elected.
-- **Shown with the servers.** Each tick `refreshMonitoredApps` lists the apps answering
-  `ReplicatorOf` as `cluster.MonitoredApps` (`AppMonitorRow`: the app's id, its state in the
-  servers' words, Master / Slave / SlaveErr / StandAlone, or Failed / Suspect / Maintenance as the
-  app's own, its replication rows, its product version, its Monitor status). The servers table
-  and the cards show them as rows of the same table (no new column; the expanded row shows the
-  Monitor panel; the name links to the app page; no server menu). The app keeps its one state:
-  the row is a view of it. APPERR015 stays the link-down state. The "))" signal is the
-  cross-cluster link marking, not set for a replica of the same cluster, as for a database
-  replica. `cluster.Topology` is not derived from apps (it drives the database failover).
+- **A product-monitored app is a MASTER in its own right** (decided 02/12, Stéphane). `Role()` is
+  `primary` for every app a product monitor plugin checks, Valkey/Redis and Memcached alike;
+  `StatusValues()` are the plugin's values. Several Memcached masters in one cluster are normal.
+- **Its Replicator capability = the replication-plugin links that target it.** `*App` has the
+  methods of `Replicator`; `App.CanReplicate()` is true when a product plugin checks the app, and
+  callers ask `ReplicatorOf(m)` (the type assertion, then `CanReplicate` when the kind has it).
+  `ReplicationLinks()` holds the CDC / replication-plugin links from a parent cluster into the
+  app, shown as its replication rows like a database master's links from its parent: **none
+  today** (the Redis and Memcached CDC destinations are future work, below), so an empty list.
+  A product's own replication (a Redis `role:slave`, `master_link_status`, its offsets) is
+  product information in the Monitor panel (and APPERR015 when such a link is down), never a
+  replication row: an app never replicates another app. No `Failover`: an app is never elected.
+- **Shown with the servers.** Each tick `refreshMonitoredApps` lists the product-monitored apps as
+  `cluster.MonitoredApps` (`AppMonitorRow`: the app's id, its state in the servers' words,
+  Master, or Failed / Suspect / Maintenance as the app's own, its replication rows, its product
+  version, its Monitor status, shown ignored). The servers table and the cards show them as rows
+  of the same table (no new column; the expanded row shows the Monitor panel; the name links to
+  the app page; no server menu). The app keeps its one state: the row is a view of it.
+  `cluster.Topology` is not derived from apps (it drives the database failover).
+
+#### Future work: a Redis cluster, a cluster of memcache, and their CDC destinations
+
+Design items, not coded.
+
+- **Redis with replicas is a Redis cluster**: a repman cluster of Redis/Valkey servers with its own
+  monitor plugin and topology (master, replicas, their links from `INFO replication`, a failover
+  designed then, if ever), never an app replicating another app.
+- **A cluster of memcache**: a repman cluster made of Memcached masters, each its own MASTER row,
+  with its own monitor. Memcached has no replication: several masters are the cluster.
+- **The CDC destination of these clusters**: one replication-plugin link from a parent cluster
+  targets the Redis cluster or the cluster of memcache (Redis and Memcached are CDC destinations,
+  like the DuckDB and Manticore ones). For a cluster of memcache the link spreads the keys across
+  the masters by **consistent hashing, a parameter of the link**: the hash function, the ring and
+  its virtual nodes, the members (the cluster's memcache masters). Each master shows, as its
+  replication rows, the link rows of the keys it receives (copy = the link reads the parent,
+  apply = the writes into this master). A Redis cluster takes the same link, its own sharding
+  (Redis Cluster slots, or the same consistent hashing over standalone masters) a parameter too.
 
 #### 2. How a product plugin attaches to an app
 
@@ -483,11 +500,11 @@ off switch, the full app-host rule). Regtest `testAppMonitorProduct` (any cluste
 app in mode redis on an in-process RESP server, through the monitoring loop: running with its
 status and APPERR017, Failed with APPERR013 when the server stops answering, recovery, then
 `monitor-app-product` off. On dev3 (OpenSVC), cluster `dev3-cache`: `valkey1` (failover, drbd),
-`valkey2` (a replica of valkey1, `--replicaof` in its docker command) and `memcached1` provisioned
-from the templates through the API. Seen: the Monitor panel; APPERR017 in the config states;
-valkey1 primary with one replica link online, valkey2 replica with its master link up; valkey1
-stopped: valkey1 Failed with APPERR013 and valkey2's APPERR015 (link down), started: both closed;
-memcached1 stopped and started the same way. Not triggered live (unit-tested only): APPERR014
+and `memcached1` provisioned from the templates through the API (a `valkey2` replica of valkey1
+was tried then removed: the app-replica model was dropped for the Redis cluster above). Seen: the
+Monitor panel; APPERR017 in the config states; valkey1 and memcached1 shown as MASTER in the
+servers table; an app stopped: Failed with APPERR013, started: back. APPERR015 was seen live on
+the replica while it existed. Not triggered live (unit-tested only): APPERR014
 (a failing save) and APPERR016/018 (memory full, refused connections).
 
 Found and fixed on the way: APPERR013 was not in the app's list of check keys (a stopped cache

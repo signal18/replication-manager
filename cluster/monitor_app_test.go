@@ -6,8 +6,8 @@ package cluster
 
 import (
 	"bufio"
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"net"
 	"strconv"
 	"strings"
@@ -293,65 +293,54 @@ func TestRefreshAppTemplateMD5MonitorOnly(t *testing.T) {
 	}
 }
 
-// The Replicator capability is decided per app: a Redis/Valkey app answers it, a Memcached app
-// does not; a replica's link is a row of the replication interface; the cluster lists the
-// replicating apps with their role (Master, Slave, SlaveErr), never a failover candidate.
-func TestAppReplicatorCapabilityAndRows(t *testing.T) {
+// Every product-monitored app is a MASTER in its own right, Memcached included, listed with the
+// servers; several Memcached masters in one cluster are normal. Its Replicator capability holds
+// the replication-plugin links targeting it (none yet): a Redis replica's own status stays
+// product information, never a replication row. Never a failover candidate.
+func TestProductAppsAreMasters(t *testing.T) {
 	cl := &Cluster{Name: "c1", Conf: &config.Config{MonitorAppProduct: true}}
-	mk := func(name, mode string) *App {
-		return &App{Id: "ap-" + name, Name: name, Host: name + ".c1.svc.cloud18", Port: "6379", State: stateAppRunning, ClusterGroup: cl, Mutex: &sync.Mutex{},
-			AppConfig: &config.AppConfig{AppHost: name, AppPort: "6379", AppMonitorMode: mode}}
+	mk := func(name, mode, port string) *App {
+		return &App{Id: "ap-" + name, Name: name, Host: name + ".c1.svc.cloud18", Port: port, State: stateAppRunning, ClusterGroup: cl, Mutex: &sync.Mutex{},
+			AppConfig: &config.AppConfig{AppHost: name, AppPort: port, AppMonitorMode: mode}}
 	}
-	master, replica, mc := mk("valkey1", "redis"), mk("valkey2", "redis"), mk("memcached1", "memcached")
-	cl.Apps = []*App{master, replica, mc}
-	master.MonitorStatus = redisStatusFromInfo(parseRedisInfo("valkey_version:8.1.0\nrole:master\nmaster_repl_offset:1000\nslave0:ip=10.0.0.2,port=6379,state=online,offset=900,lag=0\nmaxmemory:10\n"), nil)
-	master.MonitorStatus.Product = "redis"
-	replica.MonitorStatus = redisStatusFromInfo(parseRedisInfo("valkey_version:8.1.0\nrole:slave\nmaster_host:valkey1.c1.svc.cloud18\nmaster_port:6379\nmaster_link_status:up\nmaster_last_io_seconds_ago:1\nslave_repl_offset:900\nslave_read_only:1\nmaxmemory:10\n"), nil)
-	replica.MonitorStatus.Product = "redis"
-	mc.MonitorStatus = &AppProductStatus{Product: "memcached", Flavor: "memcached", Role: MonitorRoleStandalone}
+	vk, replica, mc1, mc2, plain := mk("valkey1", "redis", "6379"), mk("valkey9", "redis", "6379"), mk("memcache1", "memcached", "11211"), mk("memcache2", "memcached", "11211"), mk("web", "", "80")
+	cl.Apps = []*App{vk, replica, mc1, mc2, plain}
+	vk.MonitorStatus = redisStatusFromInfo(parseRedisInfo("valkey_version:8.1.0\nrole:master\nmaster_repl_offset:1000\nmaxmemory:10\n"), nil)
+	// a Redis replica wired by hand outside repman: product information only
+	replica.MonitorStatus = redisStatusFromInfo(parseRedisInfo("valkey_version:8.1.0\nrole:slave\nmaster_host:valkey1.c1.svc.cloud18\nmaster_port:6379\nmaster_link_status:up\nmaxmemory:10\n"), nil)
+	mc1.MonitorStatus = &AppProductStatus{Product: "memcached", Flavor: "memcached", Version: "1.6.45", Role: MonitorRoleStandalone}
+	mc2.MonitorStatus = &AppProductStatus{Product: "memcached", Flavor: "memcached", Version: "1.6.45", Role: MonitorRoleStandalone}
 
-	if _, ok := ReplicatorOf(mc); ok {
-		t.Fatalf("a memcached app must not answer Replicator")
+	for _, a := range []*App{vk, replica, mc1, mc2} {
+		r, ok := ReplicatorOf(a)
+		if !ok || len(r.ReplicationLinks()) != 0 || a.Role() != MonitorRolePrimary || isFailoverCandidate(a) {
+			t.Fatalf("%s: replicator %v links %d role %s", a.Name, ok, len(r.ReplicationLinks()), a.Role())
+		}
 	}
-	if _, ok := ReplicatorOf(replica); !ok {
-		t.Fatalf("a redis app must answer Replicator")
+	if _, ok := ReplicatorOf(plain); ok {
+		t.Fatalf("an app without a product monitor has no Replicator capability")
 	}
-	if isFailoverCandidate(replica) {
-		t.Fatalf("an app is never a failover candidate")
-	}
-	links := replica.ReplicationLinks()
-	if len(links) != 1 {
-		t.Fatalf("replica links: %d", len(links))
-	}
-	row := links[0].Row()
-	if row.SlaveIORunning.String != "Yes" || row.MasterHost.String != "valkey1.c1.svc.cloud18" || row.SecondsBehindMaster.Int64 != 1 || appRowLagBytes(row) != 100 {
-		t.Fatalf("replica row: %+v lag %d", row, appRowLagBytes(row))
-	}
-	if CanFailover(links[0]) {
-		t.Fatalf("a product link is read only")
+	if len(replica.MonitorStatus.Links) != 1 {
+		t.Fatalf("the Redis replica status stays in the product status: %+v", replica.MonitorStatus.Links)
 	}
 	cl.refreshMonitoredApps()
-	if len(cl.MonitoredApps) != 2 {
-		t.Fatalf("monitored apps: %d (memcached must not be listed)", len(cl.MonitoredApps))
+	if len(cl.MonitoredApps) != 4 {
+		t.Fatalf("monitored apps: %d, want the 4 product apps", len(cl.MonitoredApps))
 	}
-	states := map[string]string{}
 	for _, r := range cl.MonitoredApps {
-		states[r.Name] = r.State
+		if r.State != stateMaster || r.IsSlave || len(r.Replications) != 0 {
+			t.Fatalf("%s: state %s isSlave %v links %d", r.Name, r.State, r.IsSlave, len(r.Replications))
+		}
 	}
-	if states["valkey1"] != stateMaster || states["valkey2"] != stateSlave {
-		t.Fatalf("states: %v", states)
-	}
-	// the link down: SlaveErr, the app keeps its own state
-	replica.MonitorStatus = redisStatusFromInfo(parseRedisInfo("valkey_version:8.1.0\nrole:slave\nmaster_host:valkey1.c1.svc.cloud18\nmaster_port:6379\nmaster_link_status:down\nmaxmemory:10\n"), nil)
-	replica.MonitorStatus.Product = "redis"
+	mc2.State = stateFailed
 	cl.refreshMonitoredApps()
 	for _, r := range cl.MonitoredApps {
-		if r.Name == "valkey2" && (r.State != stateSlaveErr || replica.State != stateAppRunning) {
-			t.Fatalf("link down: row %s app %s", r.State, replica.State)
+		if r.Name == "memcache2" && r.State != stateFailed {
+			t.Fatalf("a failed app shows Failed, got %s", r.State)
 		}
 	}
 	b, err := json.Marshal(cl.MonitoredApps)
-	if err != nil || !strings.Contains(string(b), `"slaveIoRunning":{"String":"No"`) || !strings.Contains(string(b), `"kind":"monitor_app"`) {
+	if err != nil || !strings.Contains(string(b), `"kind":"monitor_app"`) || !strings.Contains(string(b), `"replications":[]`) {
 		t.Fatalf("json: %v %s", err, b)
 	}
 }

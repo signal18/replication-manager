@@ -175,9 +175,11 @@ hanging service, settings validation, monitor-only refusal).
 check and one state; a failed product check opens `APPERR013` and goes through the same debounce.
 Its findings (persistence, replication, memory, connections: `APPERR014` to `APPERR018`) are states
 of their own domain. The cluster switch `monitor-app-product` (default true) brings back the port
-probe for every such app. A product that replicates (redis) gives the app the Replicator
-capability: the app is listed with the database servers by its role (Master, Slave, SlaveErr),
-its link as a replication row. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".
+probe for every such app. Every product-monitored app (redis, memcached) is a MASTER in its
+own right, listed with the database servers (Failed when down); its replication rows are the
+replication-plugin links targeting it (the future Redis and Memcached CDC destinations into a
+Redis cluster or a cluster of memcache, consistent hashing a parameter of the link), none today.
+A Redis replica's own status stays product information in its Monitor panel. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".
 
 ## rdbms: the app's monitor is its database server (4.0.1)
 
