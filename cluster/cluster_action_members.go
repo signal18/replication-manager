@@ -393,8 +393,7 @@ func (m *proxyActionMember) Stop(a DeployAction) error {
 	if err := m.c.StopProxyService(m.p); err != nil {
 		return err
 	}
-	m.c.MarkDue(ProxyMember(m.p))
-	return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(nil), m.p.IsDown)
+	return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(nil), m.p.IsDown, func() { m.c.MarkDue(ProxyMember(m.p)) })
 }
 
 // Act: the current definition pushed while the proxy is stopped; an orchestrator without the
@@ -412,8 +411,7 @@ func (m *proxyActionMember) Start(a DeployAction) error {
 	if err := m.c.StartProxyService(m.p); err != nil {
 		return err
 	}
-	m.c.MarkDue(ProxyMember(m.p))
-	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(nil), func() bool { return !m.p.IsDown() })
+	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(nil), func() bool { return !m.p.IsDown() }, func() { m.c.MarkDue(ProxyMember(m.p)) })
 }
 
 func (m *proxyActionMember) Restore(a DeployAction, failedStep string) string {
@@ -517,10 +515,9 @@ func (m *appActionMember) Stop(a DeployAction) error {
 		return err
 	}
 	if m.instanceLevel() {
-		return m.c.waitMemberState(m.ActionName(), "instance down", m.c.memberWait(nil), func() bool { return !m.instanceUp() })
+		return m.c.waitMemberState(m.ActionName(), "instance down", m.c.memberWait(nil), func() bool { return !m.instanceUp() }, nil)
 	}
-	m.markDue()
-	return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(m.app), m.IsDown)
+	return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(m.app), m.IsDown, m.markDue)
 }
 
 // Act: apply-config pushes the definition and the config and secret maps (#2488's apply);
@@ -547,10 +544,9 @@ func (m *appActionMember) Start(a DeployAction) error {
 		return err
 	}
 	if m.instanceLevel() {
-		return m.c.waitMemberState(m.ActionName(), "instance up", m.c.memberWait(nil), m.instanceUp)
+		return m.c.waitMemberState(m.ActionName(), "instance up", m.c.memberWait(nil), m.instanceUp, nil)
 	}
-	m.markDue()
-	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(m.app), func() bool { return !m.IsDown() })
+	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(m.app), func() bool { return !m.IsDown() }, m.markDue)
 }
 
 func (m *appActionMember) Restore(a DeployAction, failedStep string) string {
@@ -586,12 +582,19 @@ func (cluster *Cluster) memberWait(app *App) time.Duration {
 // actionWaitPoll is how often a wait reads the state (a variable for the tests).
 var actionWaitPoll = time.Second
 
-// waitMemberState waits until cond holds, read every actionWaitPoll, for at most d.
-func (cluster *Cluster) waitMemberState(member, what string, d time.Duration, cond func() bool) error {
+// waitMemberState waits until cond holds, read every actionWaitPoll, for at most d. nudge,
+// when set, asks the scheduler for a check of the member at each poll (MarkDue is idempotent):
+// the check right after a stop can still pass while the orchestrator stops the service
+// asynchronously, and the member must not wait a whole check interval for the next one
+// (dev3 2026-12-02: 65 s for valkey1 with one mark only).
+func (cluster *Cluster) waitMemberState(member, what string, d time.Duration, cond func() bool, nudge func()) error {
 	deadline := time.Now().Add(d)
 	for {
 		if cond() {
 			return nil
+		}
+		if nudge != nil {
+			nudge()
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s not %s after %s", member, what, d)
