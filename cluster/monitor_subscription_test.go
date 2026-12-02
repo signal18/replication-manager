@@ -323,3 +323,40 @@ func TestSubscriptionCheckLateNeverBlocks(t *testing.T) {
 	pc.applyMu.Unlock()
 	app.stateApplyMu.Unlock()
 }
+
+// MarkDue: the member is checked at the next tick whatever its interval, once; never a second
+// check while one is in flight; idempotent.
+func TestSubscriptionMarkDue(t *testing.T) {
+	cl := newSubscriptionTestCluster()
+	m := &fakeChecker{id: "a", release: make(chan struct{})}
+	cl.Subscribe(MonitorSubscription{Member: "app/a", Monitor: m, Interval: time.Hour})
+	tick := func() { cl.startDueSubscriptions(cl.subscriptionsSnapshot(nil), time.Now(), nil) }
+	idle := func() {
+		for cl.subscriptionRunning("app/a") {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	tick() // first check, in flight until release
+	if !cl.MarkDue("app/a") || !cl.MarkDue("app/a") {
+		t.Fatal("MarkDue of a subscribed member must answer true")
+	}
+	tick()
+	if m.calls.Load() != 1 {
+		t.Fatalf("MarkDue must not start a second check while one is in flight, got %d", m.calls.Load())
+	}
+	close(m.release)
+	idle()
+	tick()
+	idle()
+	if m.calls.Load() != 2 {
+		t.Fatalf("a marked member must be checked at the next tick, got %d", m.calls.Load())
+	}
+	tick()
+	idle()
+	if m.calls.Load() != 2 {
+		t.Fatalf("the mark is used once, got %d", m.calls.Load())
+	}
+	if cl.MarkDue("app/none") {
+		t.Fatal("MarkDue of an unknown member must answer false")
+	}
+}

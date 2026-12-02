@@ -63,6 +63,7 @@ type monitorSubscription struct {
 	MonitorSubscription
 	seq     uint64
 	running atomic.Bool
+	markDue atomic.Bool // MarkDue: due at the next tick whatever its interval, once
 
 	mu        sync.Mutex    // guards the fields below
 	runStart  time.Time     // the start of the check in flight
@@ -125,6 +126,23 @@ func (cluster *Cluster) Unsubscribe(member string) {
 	r.mu.Unlock()
 }
 
+// ServerMember, ProxyMember and AppMember are the subscription ids of the cluster's members.
+func ServerMember(s *ServerMonitor) string { return subscriptionServerPrefix + s.Id }
+func ProxyMember(p DatabaseProxy) string   { return subscriptionProxyPrefix + p.GetId() }
+func AppMember(a *App) string              { return subscriptionAppPrefix + a.GetId() }
+
+// MarkDue asks for a check of member at the next tick, whatever its interval (an action waiting
+// on the state of what it just stopped or started). Idempotent, never a second check while one
+// is in flight: the mark stays until a check starts. False when member is not subscribed.
+func (cluster *Cluster) MarkDue(member string) bool {
+	s := cluster.subscription(member)
+	if s == nil {
+		return false
+	}
+	s.markDue.Store(true)
+	return true
+}
+
 // subscriptionsSnapshot: the subscriptions keep picks, in subscription order.
 func (cluster *Cluster) subscriptionsSnapshot(keep func(*monitorSubscription) bool) []*monitorSubscription {
 	r := &cluster.subscriptions
@@ -171,7 +189,7 @@ func (cluster *Cluster) subscriptionDue(s *monitorSubscription, cfg MonitorSubsc
 		src.mu.Unlock()
 		return !srcEnd.IsZero() && (lastStart.IsZero() || srcEnd.After(lastStart))
 	}
-	if lastStart.IsZero() || cfg.Interval <= 0 {
+	if lastStart.IsZero() || cfg.Interval <= 0 || s.markDue.Load() {
 		return true
 	}
 	if p, ok := cfg.Monitor.(checkPendingReporter); ok && p.CheckPending() {
@@ -222,6 +240,7 @@ func (cluster *Cluster) startDueSubscriptions(subs []*monitorSubscription, now t
 			continue
 		}
 		run := subscriptionRun{member: cfg.Member, settled: make(chan struct{})}
+		s.markDue.Store(false)
 		s.mu.Lock()
 		s.runStart = now
 		s.lastStart = now
@@ -321,7 +340,7 @@ func (cluster *Cluster) syncMonitorSubscriptions() {
 		if s == nil {
 			continue
 		}
-		id := subscriptionServerPrefix + s.Id
+		id := ServerMember(s)
 		seen[id] = true
 		cluster.Subscribe(MonitorSubscription{Member: id, Monitor: s})
 	}
@@ -329,7 +348,7 @@ func (cluster *Cluster) syncMonitorSubscriptions() {
 		if p == nil {
 			continue
 		}
-		id := subscriptionProxyPrefix + p.GetId()
+		id := ProxyMember(p)
 		seen[id] = true
 		cluster.Subscribe(MonitorSubscription{Member: id, Monitor: cluster.proxyCheckerOf(p)})
 	}
@@ -337,11 +356,11 @@ func (cluster *Cluster) syncMonitorSubscriptions() {
 		if a == nil {
 			continue
 		}
-		id := subscriptionAppPrefix + a.GetId()
+		id := AppMember(a)
 		seen[id] = true
 		sub := MonitorSubscription{Member: id, Monitor: a, Interval: a.subscriptionInterval()}
 		if srv := cluster.appMonitorServer(a); srv != nil {
-			sub.Source = subscriptionServerPrefix + srv.Id
+			sub.Source = ServerMember(srv)
 			sub.Interval = 0
 		}
 		cluster.Subscribe(sub)
