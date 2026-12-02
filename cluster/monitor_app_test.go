@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 const redisInfoMaster = `# Server
@@ -253,5 +254,21 @@ func TestSetAppMonitorModeProduct(t *testing.T) {
 	}
 	if _, ok := appProductMonitorByName(" Redis "); !ok {
 		t.Fatalf("lookup must ignore case and spaces")
+	}
+}
+
+// A product that does not answer is the app's failure: APPERR013 recorded once debounced, closed
+// when it answers again (the state the HA view shows).
+func TestProductCheckFailureRecordsAPPERR013(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{Timeout: 1, MonitorAppProduct: true, AppErrorDebounceThreshold: 1}}
+	app := &App{Id: "ap1", Name: "cache", Host: "127.0.0.1", Port: "1", ClusterGroup: cl, Mutex: &sync.Mutex{},
+		AppErrConsecutiveMap: map[string]int{}, ErrState: map[string]state.State{},
+		AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: "1", AppMonitorMode: "memcached", Deployment: &config.Deployment{}}}
+	if got := app.GetMonitoringStatus(); got != stateFailed {
+		t.Fatalf("a closed port: want %s, got %s", stateFailed, got)
+	}
+	st, ok := app.ErrState[ErrAppProductCheck]
+	if !ok || !strings.Contains(st.ErrDesc, "memcached check of 127.0.0.1:1 failed") {
+		t.Fatalf("APPERR013 not recorded: %v", app.ErrState)
 	}
 }
