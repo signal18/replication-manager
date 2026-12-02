@@ -155,8 +155,11 @@ func (cluster *Cluster) DerivedApps() []DerivedApp {
 				Source:       "prov-db-* (the cluster plan wins over any template size)",
 			},
 		}
-		if c := server.DBUConsumed; c != nil {
-			d.Plan.Consumed, d.Plan.ConsumedSeen = c.Dbu, true
+		// the ledger's copy, read under its lock: never the monitor's own field (F2)
+		if cluster.resources != nil {
+			if c := cluster.resources.GetConsumed(ResourceKey{Cluster: cluster.Name, Server: server.URL}); c != nil {
+				d.Plan.Consumed, d.Plan.ConsumedSeen = c.Dbu, true
+			}
 		}
 		if d.Overrides == nil {
 			d.Overrides = []DerivedAppSetting{}

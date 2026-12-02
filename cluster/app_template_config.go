@@ -373,7 +373,8 @@ func shortTemplateVersion(v string) string {
 
 // ApplyAppTemplate applies the app's template to it: the reset from its own template (prov-app-
 // template), the overrides kept, written by the config save, then the existing refresh of the
-// service on OpenSVC (its definition, then its config and secret maps), which restarts nothing.
+// service through the cluster's orchestrator (its definition, then its config and secret maps),
+// which restarts nothing; an orchestrator without them says so.
 // Until the cluster's action workflow exists (DEPLOY_VS_MONITOR_MODEL.md 4.5), this is the apply
 // of the deployment primitive "apply config". It returns what it did.
 func (cluster *Cluster) ApplyAppTemplate(app *App) ([]string, error) {
@@ -394,15 +395,12 @@ func (cluster *Cluster) ApplyAppTemplate(app *App) ([]string, error) {
 		return done, fmt.Errorf("the app's config is not saved yet (%s): nothing was sent to the service", err)
 	}
 	done = append(done, "config saved")
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-		done = append(done, "the service takes it at its next provision (orchestrator "+cluster.GetOrchestrator()+")")
-		return done, nil
-	}
-	if err := cluster.OpenSVCUpdateAppTemplate(app); err != nil {
-		return done, fmt.Errorf("refresh of the service definition: %w", err)
+	orch := cluster.Orchestrator()
+	if err := orch.RefreshAppServiceDefinition(app); err != nil {
+		return done, fmt.Errorf("refresh of the service definition: %w (the service takes the config at its next provision)", err)
 	}
 	done = append(done, "service definition refreshed")
-	if err := cluster.OpenSVCUpdateAppConfig(app); err != nil {
+	if err := orch.UpdateAppConfig(app); err != nil {
 		return done, fmt.Errorf("refresh of the config and secret maps: %w", err)
 	}
 	done = append(done, "config and secret maps refreshed")

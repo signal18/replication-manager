@@ -98,14 +98,18 @@ ones.
 `flattenTomlValues` diffs an app as one value: key `apps.<name>`, value the entry without its name.
 Its nested tables (routes, paths, variables) have no name to diff by, and an app is the unit of a
 template reset. A peer replays it with `ApplyPeerAppEntry`: the app's config is replaced whole (the
-same parser), an unknown app is added, an `unset` removes the app from the list (the peer
-unprovisioned its service; nothing is unprovisioned here). Two peers changing different keys of the
+same parser, its name checked like a file's), an unknown app is added, an `unset` drops the app
+from the lists only (`dropAppFromList`): the peer that removed it withdrew its service, routes and
+DNS; this repman touches neither the orchestrator nor the gateway. The re-save after a replay
+renders the same bytes (same parser, ciphertexts kept as received), so the echo is subtracted by
+the provenance and nothing bounces; peers share the repman key, as for every replicated secret. Two peers changing different keys of the
 same app at the same moment keep the last one: accepted (active/standby).
 
 ## 5. Template version, overrides, drift
 
 - **`prov-app-template-version`**: `sha256:<hex>` of the template's canonical content
-  (`AppTemplateVersion`). Recorded at the app's creation and at every reset from a template. An app
+  (`AppTemplateVersion`, after `CanonicalizeAppContent`: a change of layout alone that survives
+  the canonicalization, a comment for instance, is a new version and raises the drift). Recorded at the app's creation and at every reset from a template. An app
   saved before it records the current version at the first drift check: it starts without drift.
 - **`prov-app-template-overrides`**: the keys an operator set on purpose, the preserved variables
   of an app. A template-owned setting by its name (`prov-app-memory`, the settings
@@ -121,9 +125,9 @@ same app at the same moment keep the last one: accepted (active/standby).
   repository through the API, never per tick (T17); a template that cannot be read changes nothing.
 - **Apply** (`settings/actions/apply-template`, grants app-deployment AND app-provision): the reset
   from the app's own template, overrides kept, `WaitConfigSaved`, then the existing refresh of the
-  OpenSVC service: its definition (`OpenSVCUpdateAppTemplate`) then its config and secret maps
-  (`OpenSVCUpdateAppConfig`). Nothing restarts; on another orchestrator the service takes it at
-  its next provision. **Until the cluster's action workflow exists (`DEPLOY_VS_MONITOR_MODEL.md`
+  service through the cluster's orchestrator: its definition (`RefreshAppServiceDefinition`) then
+  its config and secret maps (`UpdateAppConfig`), OpenSVC today. Nothing restarts; an orchestrator
+  without them answers "not supported" and the service takes the config at its next provision. **Until the cluster's action workflow exists (`DEPLOY_VS_MONITOR_MODEL.md`
   4.5), this is the deployment primitive "apply config"**: the workflow will run it over the app's
   instances (stop, apply, start, node by node, or the reload when the template declares one).
 

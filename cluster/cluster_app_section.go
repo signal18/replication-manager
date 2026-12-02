@@ -383,12 +383,17 @@ func (cluster *Cluster) ApplyPeerAppEntry(name, content string, unset bool) erro
 	if !cluster.appConfigInSection() {
 		return fmt.Errorf("app-config-in-section is off on this cluster")
 	}
+	if !isSafeAppHostToken(name) {
+		return fmt.Errorf("invalid app name %q", name)
+	}
 	app := cluster.appByName(name)
 	if unset {
 		if app == nil {
 			return nil
 		}
-		return cluster.RemoveAppMonitor(app.AppConfig.AppHost, app.AppConfig.AppPort)
+		cluster.dropAppFromList(app)
+		cluster.Save()
+		return nil
 	}
 	appcnf, _, _, err := cluster.parseAppConfig([]byte(content), name, "peer event apps."+name)
 	if err != nil {
@@ -438,4 +443,29 @@ func (cluster *Cluster) encryptAppSecrets(appcnf *config.AppConfig) bool {
 	a := appcnf.EncryptClearSecrets(cluster.Conf.GetEncryptedString)
 	b := cluster.EncryptDeploymentSecrets(appcnf.Deployment)
 	return a || b
+}
+
+// dropAppFromList removes the app from the cluster's lists only (the replay of a peer's removal):
+// the peer that removed it withdrew its routes, its DNS and its service; this repman touches
+// neither the orchestrator nor the gateway, it forgets the app.
+func (cluster *Cluster) dropAppFromList(app *App) {
+	cluster.Lock()
+	defer cluster.Unlock()
+	apps := make([]*App, 0, len(cluster.Apps))
+	for _, a := range cluster.Apps {
+		if a != app {
+			apps = append(apps, a)
+		}
+	}
+	cluster.Apps = apps
+	confs := make([]*config.AppConfig, 0, len(cluster.Conf.Apps))
+	for _, c := range cluster.Conf.Apps {
+		if c != app.AppConfig {
+			confs = append(confs, c)
+		}
+	}
+	cluster.Conf.Apps = confs
+	cluster.bumpAppListVersion()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
+		"App %s removed by a peer's config: dropped from the list, its service and routes are the peer's", app.Name)
 }

@@ -23,6 +23,7 @@ import (
 // sectionTestApp is an app file of the shape repman writes: routes, paths, volumes, variables
 // (an env, an encrypted secret, a secret in clear as a template literal left it before #2248).
 const sectionTestApp = `app-config-version = 2
+app-db-pass = "dbpass-in-clear"
 app-host = "web"
 app-port = "8080"
 app-monitor-mode = ""
@@ -278,6 +279,19 @@ func TestAppsSectionNoSecretInClear(t *testing.T) {
 	if strings.Contains(content, "in-clear") {
 		t.Fatal("the section holds a secret in clear")
 	}
+	// the event a peer replays carries the entry: no secret in clear either
+	flat, err := flattenTomlValues([]byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range flat {
+		if strings.Contains(v, "in-clear") {
+			t.Fatalf("the event value %s holds a secret in clear", k)
+		}
+	}
+	if got := c.Conf.GetDecryptedPassword("app-db-pass", c.Apps[0].AppConfig.AppDbPass); got != "dbpass-in-clear" {
+		t.Fatalf("app-db-pass decrypts to %q", got)
+	}
 	if got := decryptedSecrets(c, c.Apps[0])["CRON_KEY"]; got != "in-clear" {
 		t.Fatalf("the secret decrypts to %q", got)
 	}
@@ -468,5 +482,24 @@ func deepDiff(a, b reflect.Value, path string) string {
 			return path + ": value"
 		}
 		return ""
+	}
+}
+
+// A peer's entry with an unsafe name is refused; a peer's removal drops the app from the lists
+// only (its service and routes are the peer's).
+func TestApplyPeerAppEntryNameAndRemoval(t *testing.T) {
+	c := newSectionTestCluster(t, map[string][]byte{"web": []byte(sectionTestApp)})
+	if err := c.LoadAppConfigs(); err != nil {
+		t.Fatal(err)
+	}
+	appsFromConf(c)
+	if err := c.ApplyPeerAppEntry("../x", sectionTestApp, false); err == nil {
+		t.Fatal("an unsafe name is refused")
+	}
+	if err := c.ApplyPeerAppEntry("web", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Apps) != 0 || len(c.Conf.Apps) != 0 || !c.IsNeedConfigSave {
+		t.Fatalf("apps %d confs %d save %v", len(c.Apps), len(c.Conf.Apps), c.IsNeedConfigSave)
 	}
 }
