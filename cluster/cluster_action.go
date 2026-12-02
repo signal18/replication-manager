@@ -112,6 +112,7 @@ type actionRunner struct {
 	progress  func(member, step string)                                 // CINF0043
 	failed    func(member, step string, err error, leftAs string)       // ERR00143
 	succeeded func(member string)                                       // clears that member's ERR00143
+	refused   func(member, reason string)                               // ERR00144: a member skipped by the guard
 }
 
 // step logs and records one step.
@@ -176,6 +177,58 @@ func (r *actionRunner) member(m ActionMember, a DeployAction) error {
 	return nil
 }
 
+// refuse records a member the guard skipped: logged, ERR00144, the workflow goes on.
+func (r *actionRunner) refuse(member, reason string) {
+	r.logf(config.LvlErr, "Action %s: %s refused and skipped: %s", r.action, member, reason)
+	if r.refused != nil {
+		r.refused(member, reason)
+	}
+}
+
+// actionOwned is what the guard asks a member: the cluster that owns it and the orchestrator
+// service it acts on ("" when the member has no service name of its own to check).
+type actionOwned interface {
+	OwnerCluster() string
+	ServiceKey() string
+}
+
+// guard keeps the members the cluster running the action owns. It refuses, with ERR00144, and
+// skips: a member owned by another cluster (a child's or a parent's server monitored here), a
+// member whose service is another cluster's, and a member whose service another member already
+// acts on. Found on dev3: the child cluster's db1, monitored by its parent (AddChildServers),
+// carried the parent's service name of the parent's master (dev3/svc/db1).
+func (r *actionRunner) guard(owner string, members []ActionMember) []ActionMember {
+	kept := make([]ActionMember, 0, len(members))
+	services := map[string]string{}
+	for _, m := range members {
+		if m == nil {
+			continue
+		}
+		o, ok := m.(actionOwned)
+		if !ok {
+			kept = append(kept, m)
+			continue
+		}
+		if oc := o.OwnerCluster(); oc != "" && oc != owner {
+			r.refuse(m.ActionName(), "it belongs to cluster "+oc+", not to "+owner)
+			continue
+		}
+		if svc := o.ServiceKey(); svc != "" {
+			if !strings.HasPrefix(svc, owner+"/") {
+				r.refuse(m.ActionName(), "its service "+svc+" is not one of cluster "+owner)
+				continue
+			}
+			if other, dup := services[svc]; dup {
+				r.refuse(m.ActionName(), "its service "+svc+" is the one of "+other)
+				continue
+			}
+			services[svc] = m.ActionName()
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
 // actionWorkflow runs an action across members.
 type actionWorkflow interface {
 	Name() string
@@ -224,6 +277,8 @@ type rollingHost interface {
 	switchoverAway(oldMaster ActionMember) (moved bool, err error)
 	// switchoverBack switches over again once the old master is done (today's final SwitchOver).
 	switchoverBack()
+	// isCurrentMaster: m is the master now (the guard: never act on it as a replica)
+	isCurrentMaster(m ActionMember) bool
 }
 
 // rollingSwitchoverWorkflow: each replica stopped, acted on, started and awaited in sync; then a
@@ -250,6 +305,10 @@ func (w rollingSwitchoverWorkflow) Run(r *actionRunner, members []ActionMember) 
 		a := r.action
 		a.Pass = pass
 		for _, m := range replicas {
+			if w.host.isCurrentMaster(m) {
+				r.refuse(m.ActionName(), "it is the current master, the workflow expected a replica")
+				continue
+			}
 			if m.IsDown() {
 				if w.policy.syncDownReplica {
 					if err := w.host.syncToMaster(m); err != nil {
@@ -361,7 +420,9 @@ func (cluster *Cluster) runActionWith(w actionWorkflow, a DeployAction, members 
 		progress:  func(member, step string) { reg.progress(id, member, step) },
 		failed:    func(member, step string, err error, leftAs string) { reg.fail(a, member, step, err, leftAs) },
 		succeeded: reg.clear,
+		refused:   func(member, reason string) { reg.refuse(a, member, reason) },
 	}
+	members = r.guard(cluster.Name, members)
 	names := make([]string, 0, len(members))
 	for _, m := range members {
 		if m != nil {
@@ -422,6 +483,7 @@ type actionRegistry struct {
 	seq     atomic.Int64
 	running map[int64]*actionProgress
 	failed  map[string]actionFailure
+	refused map[string]actionFailure // per member: the guard skipped it (ERR00144)
 }
 
 type actionProgress struct {
@@ -447,7 +509,7 @@ func (cluster *Cluster) actionRegistry() *actionRegistry {
 	if v, ok := actionRegistries.Load(cluster); ok {
 		return v.(*actionRegistry)
 	}
-	v, _ := actionRegistries.LoadOrStore(cluster, &actionRegistry{running: map[int64]*actionProgress{}, failed: map[string]actionFailure{}})
+	v, _ := actionRegistries.LoadOrStore(cluster, &actionRegistry{running: map[int64]*actionProgress{}, failed: map[string]actionFailure{}, refused: map[string]actionFailure{}})
 	return v.(*actionRegistry)
 }
 
@@ -479,9 +541,16 @@ func (reg *actionRegistry) fail(a DeployAction, member, step string, err error, 
 	reg.mu.Unlock()
 }
 
+func (reg *actionRegistry) refuse(a DeployAction, member, reason string) {
+	reg.mu.Lock()
+	reg.refused[member] = actionFailure{Action: a.String(), Member: member, Err: reason}
+	reg.mu.Unlock()
+}
+
 func (reg *actionRegistry) clear(member string) {
 	reg.mu.Lock()
 	delete(reg.failed, member)
+	delete(reg.refused, member)
 	reg.mu.Unlock()
 }
 
@@ -498,6 +567,9 @@ func (cluster *Cluster) checkActionStates() {
 	for _, p := range reg.running {
 		// keyed by member (state.BuildStateKey): two actions on two members are two states
 		cluster.SetState("CINF0043", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0043"], p.Action, cluster.Name, p.Member, p.Step, p.Since.Format(time.RFC3339)), ErrFrom: "PROV", ServerUrl: p.Member})
+	}
+	for _, f := range reg.refused {
+		cluster.SetState("ERR00144", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00144"], f.Action, f.Member, f.Err), ErrFrom: "PROV", ServerUrl: f.Member})
 	}
 	for _, f := range reg.failed {
 		cluster.SetState("ERR00143", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00143"], f.Action, f.Member, f.Step, f.Err, f.LeftAs), ErrFrom: "PROV", ServerUrl: f.Member})
