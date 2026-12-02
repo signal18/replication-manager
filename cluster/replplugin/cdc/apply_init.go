@@ -381,6 +381,25 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		if !idx.TableMode() && !slices.Contains(done.Indexes, in.Index) {
 			done.Indexes = append(done.Indexes, in.Index)
 		}
+		// the init's end is a position like a checkpoint's: recorded in the destination once its
+		// rows are committed (each partition's part commits on its own, so after them, before
+		// <name>.applied.json), so a restart or a failover of the destination before the first
+		// checkpoint resumes from the snapshot's position, never from an empty one
+		if p, ok := a.positioner(); ok {
+			gtid := m.GTID
+			if gtid == "" {
+				gtid = in.GTID
+			}
+			conn, err := a.session(ctx, db)
+			if err != nil {
+				return err
+			}
+			err = p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: gtid})
+			conn.Close()
+			if err != nil {
+				return fmt.Errorf("index %s: the position at the end of the init, in the destination: %w", idx.Name, err)
+			}
+		}
 	}
 	return nil
 }
