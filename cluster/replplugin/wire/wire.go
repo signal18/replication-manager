@@ -26,7 +26,11 @@ import (
 // WireVersion is the version of this contract; a plugin built for another one is refused.
 // 2: the plugin applies its checkpoints itself (the CDC core, cluster/replplugin/cdc), its
 // status says what it applied and merged; a plugin of wire 1 only captured.
-const WireVersion = 2
+// 3 (release 4.0.1): the index apply is set-based, column stores accumulate (merge interval 60 s
+// by default, 0 refused), the init loads in bulk and reports its progress, apply providers and
+// editions; a replication-manager of another release refuses a plugin built for this one, and
+// the reverse.
+const WireVersion = 3
 
 // BinaryPrefix names a replication plugin binary of the first releases: replplugin-<plugin>.
 // Not "plugin-": the log plugin loader takes every plugin-* it finds. A binary named after its
@@ -116,6 +120,10 @@ type Config struct {
 	// MergeIntervalMs: 0, each checkpoint applied to the destination; more, each checkpoint
 	// applied to an InnoDB staging on the target, merged into the destination at this period
 	MergeIntervalMs int `toml:"merge_interval_ms" json:"mergeIntervalMs"`
+	// MergeIntervalMaxMs: the longest merge period the self-tuning may reach (MergePeriodMs: at
+	// least MergeSelfTuneFactor times the average merge duration); 0, MergeIntervalMaxDefault
+	// seconds; equal to MergeIntervalMs, the self-tuning off
+	MergeIntervalMaxMs int `toml:"merge_interval_max_ms" json:"mergeIntervalMaxMs,omitempty"`
 	// Indexes: the denormalize mode (CDC_CORE.md "Denormalize"), one index per denormalized
 	// table kept up to date from its denormalizing query; none: copy mode only
 	Indexes []Index `toml:"index" json:"indexes,omitempty"`
@@ -410,6 +418,13 @@ type Status struct {
 	MergedAt    string `json:"mergedAt,omitempty"`
 	MergeTookMs int64  `json:"mergeTookMs,omitempty"`
 	NextMergeAt string `json:"nextMergeAt,omitempty"`
+	// the self-tuning of the merge period (MergePeriodMs): the moving average of the merge
+	// durations, the period the next merge waits (from the end of the last one), the maximum it
+	// may reach, and whether the merges cannot keep up at that maximum (the staging grows)
+	MergeAvgMs         int64 `json:"mergeAvgMs,omitempty"`
+	MergePeriodMs      int64 `json:"mergePeriodMs,omitempty"`
+	MergeIntervalMaxMs int64 `json:"mergeIntervalMaxMs,omitempty"`
+	MergeBehind        bool  `json:"mergeBehind,omitempty"`
 	// a capture source (Config.SourceKind): its kind, what it makes the source server keep
 	// for the feed (a PostgreSQL slot's retained WAL) and its bound, and a warning about the
 	// source's settings ("" none)

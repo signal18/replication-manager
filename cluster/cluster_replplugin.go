@@ -630,9 +630,21 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 				at = "never"
 			}
 			cluster.SetState("CINF0030", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0030"], name, cluster.Name, st.MergedSeq, st.MergedGTID, at, st.MergeTookMs, st.AppliedSeq-st.MergedSeq, next), ErrFrom: "REPL"})
-			// the merge is a throughput fact of the child, not its HA: the workload domain (T3)
-			if late := cdcMergeLate(st.NextMergeAt, time.Duration(r.cfg.MergeIntervalMs)*time.Millisecond, time.Now()); late > 0 {
-				cluster.WorkloadStateMachine.AddState("WARN0353@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0353", ErrDesc: fmt.Sprintf(clusterError["WARN0353"], name, cluster.Name, late, time.Duration(r.cfg.MergeIntervalMs)*time.Millisecond, at), ErrFrom: "REPL"})
+			// the merge is a throughput fact of the child, not its HA: the workload domain (T3);
+			// late against the period the plugin waits (self-tuned: MergePeriodMs)
+			period := time.Duration(r.cfg.MergeIntervalMs) * time.Millisecond
+			if st.MergePeriodMs > 0 {
+				period = time.Duration(st.MergePeriodMs) * time.Millisecond
+			}
+			if late := cdcMergeLate(st.NextMergeAt, period, time.Now()); late > 0 {
+				cluster.WorkloadStateMachine.AddState("WARN0353@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0353", ErrDesc: fmt.Sprintf(clusterError["WARN0353"], name, cluster.Name, late, period, at), ErrFrom: "REPL"})
+			}
+			// the merges cannot keep up at the maximum: on the target server, where the staging
+			// grows (T3: server level, workload domain); the plugin computes it from its moving
+			// average, so it does not flap with one slow merge
+			if st.MergeBehind {
+				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
+					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			}
 		}
 	}
@@ -640,6 +652,19 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 	for path, err := range errs {
 		cluster.SetState("WARN0242", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0242"], filepath.Base(path), cluster.Name, "its TOML does not parse: "+err.Error(), time.Duration(0)), ErrFrom: "REPL"})
 	}
+}
+
+// replPluginIndexNames names the indexes of plugin cfg, comma separated: an index's own process
+// holds one; the child's own plugin (no index) is named by def.
+func replPluginIndexNames(cfg wire.Config, def string) string {
+	var names []string
+	for _, i := range cfg.Indexes {
+		names = append(names, i.Name)
+	}
+	if len(names) == 0 {
+		return def
+	}
+	return strings.Join(names, ", ")
 }
 
 // cdcMergeLate is how late the merge due at next (RFC 3339) is at now, once it is due since more

@@ -59,6 +59,11 @@ type ReplicationPluginIndex struct {
 	// replication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes
 	// while the other indexes stay live.
 	MergeInterval *int `mapstructure:"merge-interval" toml:"merge-interval" json:"mergeInterval,omitempty"`
+	// MergeIntervalMax: the longest merge period the self-tuning may reach, in seconds (the period
+	// is the merge interval, or twice the average merge duration when the merges take longer), up to
+	// 86400; nil, the child's replication-plugin-merge-interval-max; equal to the merge interval,
+	// the self-tuning off; below it, counted as the merge interval.
+	MergeIntervalMax *int `mapstructure:"merge-interval-max" toml:"merge-interval-max" json:"mergeIntervalMax,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -81,6 +86,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if idx.MergeInterval != nil && (*idx.MergeInterval < 0 || *idx.MergeInterval > 86400) {
 		return fmt.Errorf("index %s: merge-interval %d: 0 to 86400 seconds", idx.Name, *idx.MergeInterval)
+	}
+	if idx.MergeIntervalMax != nil && (*idx.MergeIntervalMax < 0 || *idx.MergeIntervalMax > 86400) {
+		return fmt.Errorf("index %s: merge-interval-max %d: 0 (the child's) to 86400 seconds", idx.Name, *idx.MergeIntervalMax)
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":
@@ -253,6 +261,9 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 		if e.MergeInterval != nil {
 			part["merge-interval"] = int64(*e.MergeInterval)
+		}
+		if e.MergeIntervalMax != nil {
+			part["merge-interval-max"] = int64(*e.MergeIntervalMax)
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)

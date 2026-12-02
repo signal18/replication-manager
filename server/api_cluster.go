@@ -3688,6 +3688,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerAlertDisable()
 	case "scheduler-rotate-passwords":
 		mycluster.SwitchSchedulerRotatePasswords()
+	case "monitor-app-product":
+		mycluster.SwitchMonitorAppProduct()
 	case "graphite-metrics":
 		mycluster.SwitchGraphiteMetrics()
 	case "graphite-embedded":
@@ -5468,21 +5470,25 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		} else {
 			mycluster.Conf.ReplicationPluginSubscriberTimeout = val
 		}
-	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval":
+	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval", "replication-plugin-merge-interval-max":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {
 			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 or more", name, value)
 		}
-		checkpoint, merge := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval
-		if name == "replication-plugin-checkpoint-interval" {
+		checkpoint, merge, mergeMax := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval, mycluster.Conf.ReplicationPluginMergeIntervalMax
+		switch name {
+		case "replication-plugin-checkpoint-interval":
 			if val == 0 {
 				return fmt.Errorf("invalid value for %s: a checkpoint lasts 1 second or more", name)
 			}
 			checkpoint = val
-		} else {
+		case "replication-plugin-merge-interval":
 			merge = val
+		default:
+			// 0: the default maximum (3600 s); equal to the merge interval: the self-tuning off
+			mergeMax = val
 		}
-		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge); err != nil {
+		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge, mergeMax); err != nil {
 			return err
 		}
 	case "delay-stat-rotate":
@@ -6362,6 +6368,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if applyIsActive(mycluster.Conf.SchedulerRotatePasswords, isactive) != mycluster.Conf.SchedulerRotatePasswords {
 			mycluster.SwitchSchedulerRotatePasswords()
 		}
+	case "monitor-app-product":
+		mycluster.Conf.MonitorAppProduct = applyIsActive(mycluster.Conf.MonitorAppProduct, isactive)
 	case "graphite-metrics":
 		mycluster.Conf.GraphiteMetrics = applyIsActive(mycluster.Conf.GraphiteMetrics, isactive)
 	case "graphite-embedded":

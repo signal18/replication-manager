@@ -571,6 +571,7 @@ type Config struct {
 	ReplicationPluginSubscriberTimeout       int                          `mapstructure:"replication-plugin-subscriber-timeout" toml:"replication-plugin-subscriber-timeout" json:"replicationPluginSubscriberTimeout"`
 	ReplicationPluginStallTimeout            int                          `mapstructure:"replication-plugin-stall-timeout" toml:"replication-plugin-stall-timeout" json:"replicationPluginStallTimeout"`
 	ReplicationPluginMergeInterval           int                          `mapstructure:"replication-plugin-merge-interval" toml:"replication-plugin-merge-interval" json:"replicationPluginMergeInterval"`
+	ReplicationPluginMergeIntervalMax        int                          `mapstructure:"replication-plugin-merge-interval-max" toml:"replication-plugin-merge-interval-max" json:"replicationPluginMergeIntervalMax"`
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
 	ReplicationPluginFeedEnabled             bool                         `mapstructure:"replication-plugin-feed-enabled" toml:"replication-plugin-feed-enabled" json:"replicationPluginFeedEnabled"`
@@ -862,6 +863,7 @@ type Config struct {
 	AppHosts                                  string            `mapstructure:"app-hosts" toml:"app-hosts" json:"appHosts"`
 	AppHostsIPV6                              string            `mapstructure:"app-hosts-ipv6" toml:"app-hosts-ipv6" json:"appHostsIpv6"`
 	AppErrorDebounceThreshold                 int               `mapstructure:"app-error-debounce-threshold" toml:"app-error-debounce-threshold" json:"appErrorDebounceThreshold"`
+	MonitorAppProduct                         bool              `mapstructure:"monitor-app-product" toml:"monitor-app-product" json:"monitorAppProduct"` // the product monitor plugins of the apps (app-monitor-mode redis, memcached...); off: the apps are probed on their port
 	AppRefreshConcurrency                     int               `mapstructure:"app-refresh-concurrency" toml:"app-refresh-concurrency" json:"appRefreshConcurrency"`
 	ProvAppMem                                string            `measurement:"M,bytes,required" mapstructure:"prov-app-memory" toml:"prov-app-memory" json:"provAppMemory" groups:"apps"`
 	ProvAppStartTimeout                       string            `mapstructure:"prov-app-start-timeout" toml:"prov-app-start-timeout" json:"provAppStartTimeout" groups:"apps"`

@@ -615,3 +615,20 @@ func (pt *partitionedTable) ranges() func(name string) (string, string, bool) {
 		return from, pt.p.literal(pt.p.next(s)), true
 	}
 }
+
+// partitionOrigin is the source table column of an index's partition column, nil for an
+// expression. Its smallest value is a lower bound of the query's (a join only drops rows, an
+// outer join's NULL is no minimum): the first partition planned from it is the query's first or
+// an earlier, empty one. MIN on the source table uses its index; MIN on the query reads the whole
+// join (212M rows: minutes before the init's first row).
+func (m *indexMeta) partitionOrigin() *field {
+	if m.part == nil {
+		return nil
+	}
+	for i := range m.fields {
+		if f := m.fields[i]; f.name == m.part.column && f.orgTable != "" && f.schema != "" {
+			return &f
+		}
+	}
+	return nil
+}

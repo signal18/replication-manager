@@ -77,6 +77,9 @@ type selectSource struct {
 	step          int
 	query         string
 	partColumn    string
+	// minOf: index mode, the source table column the partition column comes from: the init's
+	// earliest value is read there (a lower bound of the query's: its index, never the join)
+	minOf *field
 }
 
 func (s *selectSource) open(ctx context.Context) (string, string, error) {
@@ -93,7 +96,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	}
 	from := ""
 	if s.partColumn != "" {
-		if s.query != "" {
+		if s.minOf != nil {
+			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.minOf.schema, s.minOf.orgTable, s.minOf.orgName)
+		} else if s.query != "" {
 			from, q, err = dbhelper.SelectMinOfQuery(ctx, s.conn, s.query, s.partColumn)
 		} else {
 			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.schema, s.table, s.partColumn)
@@ -403,6 +408,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 	ss := &selectSource{db: src, query: meta.idx.SQL}
 	if meta.part != nil {
 		ss.partColumn = meta.part.column
+		ss.minOf = meta.partitionOrigin()
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name}
 	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())

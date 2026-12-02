@@ -31,12 +31,16 @@ import (
 // mergeKeysBatch: the keys of one DELETE of a merge
 const mergeKeysBatch = 1000
 
-// merged is the last merge of the staging, <name>.merged.json.
+// merged is the last merge of the staging, <name>.merged.json: the checkpoint and GTID it holds up
+// to, when it ended (the next merge is due a merge period after it), how long the last merge that
+// had something to merge took, and the moving average of those durations (wire.MergeAvgMs), kept
+// here so that a restart of the plugin keeps its self-tuned period.
 type merged struct {
 	Seq    int64     `json:"seq"`
 	GTID   string    `json:"gtid"`
 	At     time.Time `json:"at"`
 	TookMs int64     `json:"tookMs"`
+	AvgMs  int64     `json:"avgMs,omitempty"`
 }
 
 // StagingNames are the rows and keys tables of the destination schema.table of index in the

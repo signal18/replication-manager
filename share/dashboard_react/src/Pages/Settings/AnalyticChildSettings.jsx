@@ -51,6 +51,7 @@ function AnalyticChildSettings({ selectedCluster, user }) {
   const hSource = `**Replication Plugin Source**\n\nThe parent server whose binlog the replication plugin reads.\n- \`master\`: the parent's master, followed after a failover or a switchover.\n- \`host:port\`: a dedicated replica of the parent (binlog_format ROW, binlog_row_image FULL, log_slave_updates ON, GTID). If it is lost, the plugin pauses with a state: it never moves to another server by itself.\n\nConfig: \`replication-plugin-source\``
   const hCheckpoint = `**Checkpoint Interval**\n\nSeconds of the parent's binlog per checkpoint of the replication plugin: the freshness of the copies when the merge interval is 0.\n\nConfig: \`replication-plugin-checkpoint-interval\``
   const hMerge = `**Merge Interval**\n\nYour choice of freshness against cost, for the indexes whose engine has a consolidated apply: ColumnStore and DuckDB (the staging merged by deleting the changed keys and bulk-loading the rows) and S3 (consolidated by partition: the partition touched rebuilt and swapped in). A row engine (InnoDB, Aria, TidesDB, RocksDB) applies the events as they come and needs no merge interval.\n0: each checkpoint is applied to the copies (freshness of a few seconds).\nMore: each checkpoint goes to an InnoDB staging on this cluster, merged into the copies every this many seconds.\nOn a destination without indexes every batch of keys of a checkpoint scans its table: for tables of a few million rows or more, or a busy parent, 3600 (one hour) costs far less.\nThe default of the indexes: an index with its own merge interval (the index settings) keeps it.\n\nConfig: \`replication-plugin-merge-interval\``
+  const hMergeMax = `**Merge Interval Max**\n\nThe longest merge period of an index that merges its staging (ColumnStore, DuckDB, S3). The period self-tunes: it is the merge interval while the merges are quick, and twice the average merge duration (a moving average of the last merges) when they take longer, so that at most half of the time goes to merging; the next merge is counted from the end of the last one. Above this maximum the period is held here and the staging grows between merges: WARN0375 says so.\n0: 3600 s. At most 86400. Equal to the merge interval: the self-tuning is off (the period is the merge interval).\nThe default of the indexes: an index with its own maximum (the index settings) keeps it.\n\nConfig: \`replication-plugin-merge-interval-max\``
   const hThreads = `**Init Threads**\n\nThe workers that load an index's init on this child, one partition of its destination each at a time (1 to 64).\n\nConfig: \`replication-plugin-threads\``
 
   const dataObject = [
@@ -73,7 +74,8 @@ function AnalyticChildSettings({ selectedCluster, user }) {
           )}
         </Box>
       )
-    }
+    },
+    { clusterSetting: 'replication-plugin-merge-interval-max', key: 'Merge Interval Max (s)', help: h(hMergeMax, 'Merge Interval Max'), value: (<TextForm value={String(conf.replicationPluginMergeIntervalMax || 3600)} regexPattern={'^[0-9]+$'} confirmTitle={'Confirm replication-plugin-merge-interval-max to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-merge-interval-max', value: v }))} />) }
   ]
 
   return (

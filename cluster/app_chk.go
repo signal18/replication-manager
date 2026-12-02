@@ -75,7 +75,7 @@ func buildLocalCheckKey(appHost string, route config.Route) string {
 func (app *App) GetMonitoringStatus() string {
 	cluster := app.ClusterGroup
 	routes := app.GetAppConfig().Deployment.Routes
-	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition}
+	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck}
 	errStates := make(map[string]state.State)
 
 	// Live resize (prov-app-dynamic-resource): a failed one stays visible until one goes through.
@@ -143,7 +143,9 @@ func (app *App) GetMonitoringStatus() string {
 		// answers the expected status in time, https-cert also when its certificate is
 		// valid and not about to expire (else AppWarning).
 		app.ResetAppErrConsecutiveCntExcept("app-port") // routes gone: their debounce counters go with them
-		res := app.runCheck("app-port", noRouteCheckSig(app.AppConfig, app.GetHost()), appCheckInterval(app.AppConfig), time.Now(), func() appCheckResult {
+		_, product := app.appProductMonitorFor()
+		sig := noRouteCheckSig(app.AppConfig, app.GetHost()) + "|product=" + strconv.FormatBool(product)
+		res := app.runCheck("app-port", sig, appCheckInterval(app.AppConfig), time.Now(), func() appCheckResult {
 			errKey, err := app.probeNoRoute(time.Duration(cluster.Conf.Timeout) * time.Second)
 			return appCheckResult{err: err, errKey: errKey}
 		})
@@ -161,6 +163,18 @@ func (app *App) GetMonitoringStatus() string {
 			}
 		}
 		app.SetRouteStatuses(nil)
+		// the product plugin's findings (persistence, replication, memory...): states of their
+		// own domain; one of the HA view makes a running app warn, never fail
+		var productHA bool
+		if product {
+			productHA = app.recordProductFindings(app.GetProductStatus())
+		} else {
+			app.recordProductFindings(nil)
+			app.setProductStatus(nil)
+		}
+		if len(errStates) == 0 && productHA {
+			return stateAppWarning
+		}
 		if _, certOnly := errStates[ErrAppCertificate]; certOnly && len(errStates) == 1 {
 			// the service answers, its certificate needs an operator: a warning (#2209)
 			return stateAppWarning

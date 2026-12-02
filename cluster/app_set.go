@@ -404,10 +404,12 @@ func (app *App) SetSetting(key, value string) error {
 	case "app-monitor-mode":
 		// How an app without a route is probed: port (TCP connect to app-port), ping
 		// (ICMP echo to the host, for a process that listens on nothing, #1919), or http /
-		// https (a GET that must answer app-monitor-expect-status, #2209).
+		// https (a GET that must answer app-monitor-expect-status, #2209), or the name of a
+		// product monitor plugin (redis, memcached..., monitor_app.go).
 		mode := strings.ToLower(strings.TrimSpace(value))
-		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" {
-			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https or https-cert", value)
+		_, product := appProductMonitorByName(mode)
+		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && !product {
+			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
 		}
 		app.AppConfig.AppMonitorMode = mode
 	case "app-monitor-path":

@@ -439,9 +439,16 @@ plugins-enterprise:
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/wire-v$(WIRE_VERSION)/          + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink — one latest set per wire)
-# The .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
+#   enterprise plugins: the same dir + enterprise/
+# The public .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
 # delivers binaries only and the instance verifies against the package .sig. Binary and
 # .sig come from this same build, so they match.
+#
+# Enterprise plugins go to their own directory, enterprise/ under the same wire dir, each with
+# its .sig and its manifest: the BO copies wire-v<N>/ to every instance and wire-v<N>/enterprise/
+# only to the instances whose plan includes the enterprise plugins; on the instance both land in
+# the same plugins/ dir. Enterprise = built from the signer repo's source/<name>/
+# (plugins-enterprise), or a plugin whose <name>.manifest.json carries "tier": "enterprise".
 #
 # Only runs when PLUGIN_SIGNER_USER + TOKEN are set (i.e. CI builds).
 # Skipped silently for dev/source builds.
@@ -450,12 +457,24 @@ plugin-push:
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \
 		rm -rf "$$WIREDIR"; mkdir -p "$$WIREDIR"; \
+		is_enterprise() { [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
+			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$(PLUGIN_BINDIR)/$$1.manifest.json" 2>/dev/null; }; \
 		for name in $(PLUGIN_NAMES); do \
 			bin=$(PLUGIN_BINDIR)/$$name; \
-			if [ -f $$bin ]; then \
+			if [ -f $$bin ] && ! is_enterprise $$name; then \
 				cp $$bin "$$WIREDIR/$$name"; \
 				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
 			fi; \
+		done; \
+		for bin in $(PLUGIN_BINDIR)/*; do \
+			name=$$(basename $$bin); \
+			case "$$name" in *.*) continue;; esac; \
+			[ -f "$$bin" ] && is_enterprise $$name || continue; \
+			mkdir -p "$$WIREDIR/enterprise"; \
+			cp $$bin "$$WIREDIR/enterprise/$$name"; \
+			[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
+			[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+			echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 		done; \
 		cd "$(PLUGIN_SIGNER_CLONE)" && \
 		if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \

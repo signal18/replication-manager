@@ -32,6 +32,16 @@ type CDCIndexStatus struct {
 	LastMerge  string `json:"lastMerge,omitempty"`
 	NextMerge  string `json:"nextMerge,omitempty"`
 	WaitingMB  int64  `json:"waitingMb"`
+	// the self-tuned merge period (CDC_CORE.md): MergeEveryMax, the longest period in seconds (its
+	// own merge-interval-max or the child's, resolved; equal to MergeEvery: the self-tuning off);
+	// from its running process, MergePeriodMs the period the next merge waits from the end of the
+	// last one, LastMergeTookMs and MergeAvgMs the last merge's duration and the moving average of
+	// the durations, MergeBehind the merges cannot keep up at the maximum (WARN0375)
+	MergeEveryMax   int   `json:"mergeEveryMax"`
+	MergePeriodMs   int64 `json:"mergePeriodMs,omitempty"`
+	LastMergeTookMs int64 `json:"lastMergeTookMs,omitempty"`
+	MergeAvgMs      int64 `json:"mergeAvgMs,omitempty"`
+	MergeBehind     bool  `json:"mergeBehind,omitempty"`
 	// Init: the first fill's rows read against the source's estimate (approximate), its start and end
 	Init *wire.InitProgress `json:"initProgress,omitempty"`
 	// WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
@@ -69,6 +79,9 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
 			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped", MergeEvery: cluster.indexMergeInterval(idx)}
+		if s.MergeEvery > 0 {
+			s.MergeEveryMax = cluster.indexMergeIntervalMax(idx)
+		}
 		s.Plugin, s.ApplyPlugin = cluster.analyticIndexLink(idx)
 		if feed != nil {
 			s.SourceCluster, s.SourceHost, s.SourceUser = feed.Config.SourceCluster, feed.Config.Source.Host, feed.Config.Source.User
@@ -80,6 +93,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				f := indexStateOf(idx.Name, feed.Status)
 				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
+				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
 			}
 		}
 		out = append(out, s)
@@ -107,6 +121,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	var s CDCIndexStatus
 	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
+	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
 	s.State = "waiting"
 	for i := range st.Inits {
 		if st.Inits[i].Index == name {

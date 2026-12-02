@@ -1731,7 +1731,16 @@ func (cluster *Cluster) EmitAppErrors() {
 		return
 	}
 	for _, st := range *snap {
-		cluster.SetState(st.ErrKey, st)
+		// a product plugin's finding goes to its domain's state machine (T3), the app's health
+		// to the HA view
+		switch appProductStateDomain(st.ErrKey) {
+		case AppProductDomainWorkload:
+			cluster.WorkloadStateMachine.AddState(st.ErrKey, st)
+		case AppProductDomainConfig:
+			cluster.ConfigStateMachine.AddState(st.ErrKey, st)
+		default:
+			cluster.SetState(st.ErrKey, st)
+		}
 	}
 }
 

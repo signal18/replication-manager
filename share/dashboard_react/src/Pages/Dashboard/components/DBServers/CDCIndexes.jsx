@@ -48,6 +48,9 @@ function Query({ sql }) {
   )
 }
 
+// fmtMs: a duration in ms as ms, s or min
+const fmtMs = (ms) => (ms < 1000 ? `${ms} ms` : ms < 120000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60000).toFixed(1)} min`)
+
 export const cdcIndexRows = (s) => {
   const part = s.partitionColumn
     ? `${s.partitionColumn} by ${s.partitionPeriod || '-'}, ${s.partitionsAhead || 0} ahead${s.partitionPurgeAfterDays ? `, purged after ${s.partitionPurgeAfterDays} days` : ''}`
@@ -60,6 +63,20 @@ export const cdcIndexRows = (s) => {
     { key: 'Query', value: <Query sql={s.sql} /> },
     { key: 'Partitioning', value: part },
     { key: 'Merge', value: s.mergeEvery ? `every ${s.mergeEvery} s through its InnoDB staging${s.lastMerge ? `, last ${s.lastMerge}` : ''}${s.nextMerge ? `, next ${s.nextMerge}` : ''}` : 'live: each checkpoint applied directly' },
+    ...(s.mergeEvery
+      ? [
+          {
+            key: 'Merge period',
+            value: (
+              <Text as='span' fontSize='sm' color={s.mergeBehind ? 'orange.500' : undefined}>
+                {`${s.mergePeriodMs ? `${fmtMs(s.mergePeriodMs)} now` : 'not running'} (min ${s.mergeEvery} s, max ${s.mergeEveryMax || s.mergeEvery} s${s.mergeEveryMax && s.mergeEveryMax <= s.mergeEvery ? ', self-tuning off' : ''})`}
+                {`; last merge took ${s.lastMergeTookMs ? fmtMs(s.lastMergeTookMs) : '-'}, average ${s.mergeAvgMs ? fmtMs(s.mergeAvgMs) : '-'}`}
+                {s.mergeBehind ? '; the merges cannot keep up at the maximum: the staging grows (WARN0375)' : ''}
+              </Text>
+            )
+          }
+        ]
+      : []),
     { key: 'Waiting', value: `${s.waitingMb ?? 0} MB not applied yet` },
     { key: 'Keys per batch / range step', value: `${s.maxKeysPerBatch || 10000} / ${s.rangeStep || 10000}` },
     { key: 'Source', value: `${s.sourceCluster || '-'}${s.sourceHost ? ` (${s.sourceHost})` : ''}` },

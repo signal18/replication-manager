@@ -64,6 +64,10 @@ type applier struct {
 	// staged: the checkpoints go through the InnoDB staging, their position committed there: a
 	// merge interval, or an index of a non-transactional engine (Aria), merged every round
 	staged bool
+	// merging: held by the merge of the staging, which never runs twice at once (mergeWhenDue);
+	// mergeFn: the merge itself, a.merge (a test replaces it)
+	merging sync.Mutex
+	mergeFn func(ctx context.Context, db *sqlx.DB) error
 }
 
 // fill puts what the apply did into a status line.
@@ -109,7 +113,10 @@ func (a *applier) fill(st *wire.Status) {
 		if a.last.Seq > 0 {
 			st.MergedAt = a.last.At.UTC().Format(time.RFC3339)
 		}
-		st.NextMergeAt = a.last.At.Add(time.Duration(a.cfg.MergeIntervalMs) * time.Millisecond).UTC().Format(time.RFC3339)
+		period, behind := a.mergePeriod(a.last)
+		st.NextMergeAt = a.last.At.Add(period).UTC().Format(time.RFC3339)
+		st.MergeAvgMs, st.MergePeriodMs, st.MergeBehind = a.last.AvgMs, period.Milliseconds(), behind
+		st.MergeIntervalMaxMs = wire.MergeIntervalMaxMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs)
 	}
 }
 
@@ -507,9 +514,17 @@ func (a *applier) position(ctx context.Context, db *sqlx.DB, p Positioner) (wire
 	return pos, nil
 }
 
-// mergeWhenDue merges the staging once the merge interval passed since the last merge (the
-// first counted from the first call); done is what the staging holds.
+// mergeWhenDue merges the staging once the merge period passed since the end of the last merge
+// (the first counted from the first call); done is what the staging holds. The period is the
+// merge interval, or longer when the merges take long (wire.MergePeriodMs: twice their moving
+// average, up to merge_interval_max_ms). A merge never overlaps another: the apply loop runs them
+// one after the other in its goroutine, and merging is held across one so that no other caller
+// starts a second (it skips its round instead).
 func (a *applier) mergeWhenDue(ctx context.Context, db *sqlx.DB, done wire.Applied) error {
+	if !a.merging.TryLock() {
+		return nil
+	}
+	defer a.merging.Unlock()
 	path := wire.MergedPath(a.path)
 	last, err := readMerged(path)
 	if err != nil {
@@ -524,21 +539,35 @@ func (a *applier) mergeWhenDue(ctx context.Context, db *sqlx.DB, done wire.Appli
 	a.mu.Lock()
 	a.last = last
 	a.mu.Unlock()
-	if time.Since(last.At) < time.Duration(a.cfg.MergeIntervalMs)*time.Millisecond {
+	if period, _ := a.mergePeriod(last); time.Since(last.At) < period {
 		return nil
 	}
-	next := merged{Seq: last.Seq, GTID: last.GTID, At: time.Now()}
+	// a round with nothing staged since: the last merge's duration and average kept
+	next := merged{Seq: last.Seq, GTID: last.GTID, At: time.Now(), TookMs: last.TookMs, AvgMs: last.AvgMs}
 	if done.Seq != last.Seq {
+		merge := a.mergeFn
+		if merge == nil {
+			merge = a.merge
+		}
 		start := time.Now()
-		if err := a.merge(ctx, db); err != nil {
+		if err := merge(ctx, db); err != nil {
 			return err
 		}
-		next = merged{Seq: done.Seq, GTID: done.GTID, At: time.Now(), TookMs: time.Since(start).Milliseconds()}
+		took := time.Since(start).Milliseconds()
+		// At: the end of the merge, from which the next one is scheduled
+		next = merged{Seq: done.Seq, GTID: done.GTID, At: time.Now(), TookMs: took, AvgMs: wire.MergeAvgMs(last.AvgMs, took)}
 	}
 	a.mu.Lock()
 	a.last = &next
 	a.mu.Unlock()
 	return writeMerged(path, next)
+}
+
+// mergePeriod is the merge period after the last merge m (wire.MergePeriodMs) and whether the
+// merges cannot keep up at the maximum.
+func (a *applier) mergePeriod(m *merged) (time.Duration, bool) {
+	p, behind := wire.MergePeriodMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs, m.AvgMs)
+	return time.Duration(p) * time.Millisecond, behind
 }
 
 // merge merges the staging of every carried table into the destination: the tables of the
