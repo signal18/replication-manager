@@ -65,10 +65,19 @@ over the deployment's primitives. Order by commercial effect: step 1 (PostgreSQL
 first; the paying client's Proxmox work follows the orchestrator interface undelayed; then the
 template as configuration, the App wrappers, PostgreSQL's declarations, monitor_php, proxies.
 
+**Decided (Stéphane, 02/12): the one-App model is adopted**, with: "the app proxies to its monitor,
+at least when a monitor exists, so an app gets a monitor-plugin option".
+- The per-app monitor-plugin option is the existing **`app-monitor-mode`** (T2, T19: one key for one
+  concept), extended with `rdbms`, `proxy`, `php` next to `redis`, `memcached`, `manticore`. Its
+  existing values stay and name the two plain families: `http`, `https`, `https-cert` select
+  monitor_http; `port` (with `tcp` as its alias) and `ping` select monitor_tcp.
+- When a monitor plugin is set, or implied (a database engine app is `rdbms`; a proxy `proxy`), the
+  app delegates its whole check to it (`monitorForApp`, section 4.3): no app probe beside it.
+- Step 1 (the PostgreSQL app delegating to monitor_rdbms) is being implemented.
+
 ### Questions for the maintainer
 
-1. **The model**: one App object for every deployed thing, any monitor attached, today's database
-   and proxy paths as its first implementations? Recommendation: yes.
+1. ~~The model~~ **decided**: one App object, any monitor attached, chosen by `app-monitor-mode` (above).
 2. **The App of an existing server or proxy**: derived at load from the cluster configuration (no
    new file, nothing to sync) first, then persisted as `apps/<name>.toml` once the template is
    configuration (3.9)? Recommendation: derived first.
@@ -706,7 +715,8 @@ func (app *App) Check(wg *sync.WaitGroup) {
 func (app *App) GetState() string { return app.monitor.GetState() }
 func (app *App) IsDown() bool     { return app.monitor.IsDown() }
 
-// Which monitor an app gets, decided once at registration (and on a mode change):
+// Which monitor an app gets (decided 02/12: the option is app-monitor-mode, extended with rdbms,
+// proxy, php; implied rdbms for a database engine app), decided at registration and on a mode change:
 func (cluster *Cluster) monitorForApp(app *App) Monitor {
 	if s := cluster.engineServerOfApp(app); s != nil {
 		return s // PostgreSQL (or any engine) from a template: monitor_rdbms
