@@ -618,14 +618,19 @@ index status says the last merge was append-only or consolidated.
   (`rocksdb_bulk_load`) is not used: it needs sorted, non-overlapping input and is not
   transactional. The package (`mariadb-plugin-rocksdb`) comes from the engines bundle with the
   existing `myrocks` configurator tag (ENGINES_BUNDLE.md).
-- **Packed Aria** (designed): `aria_pack` then `aria_chk -rq` on a flushed, unused table (both in the
-  official image, run by the database jobs container on the datadir) gives a read-only table
-  (Row_format Compressed; an INSERT is refused: "Table is read only"), as packed MyISAM did. It is
-  **whole tables only**: checked on MariaDB 11.5, `EXCHANGE PARTITION` of a packed Aria table is
-  refused ("Non matching attribute 'ROW_FORMAT' between partition and table", whatever the
-  partitioned table's row format), and a partition packed in place makes the partitioned table
-  unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
-  applied, packed, swapped by `RENAME TABLE`.
+- **Packed Aria** (proposed, PR "packed Aria as a consolidated engine"): `aria_pack` then
+  `aria_chk -rq` on a flushed, unused table (both in the official image, run on the datadir) gives a
+  read-only table (Row_format Compressed). Checked again on MariaDB 12.3.4 (2026-12-02): `EXCHANGE
+  PARTITION` of a packed Aria table is still refused ("Non matching attribute 'ROW_FORMAT' between
+  partition and table", whatever the partitioned table's ROW_FORMAT: default, COMPRESSED, DYNAMIC,
+  PAGE), and a partition packed in place makes the partitioned table unreadable (error 174). What
+  works: one packed Aria table per range (`<t>_p0`, `<t>_p25`... the index's RANGE plan) behind a
+  `UNION ALL` view named as the index; MariaDB pushes a condition on the range column into each
+  branch (EXPLAIN: the other branches "no matching row in const table"), and a range rebuilt into a
+  work table, packed, is swapped in by one `RENAME TABLE` (atomic). The proposal: the S3 rebuild
+  path of the public core (`cdc.Rebuilder`: the changed ranges only, from the InnoDB delta) with a
+  RENAME swap instead of EXCHANGE, and the pack as a remote task of the child's database jobs
+  (the dbjobs script, overridable: F6). Not built until the PR's questions are answered.
 - **ColumnStore** is an engine of an index of the MariaDB child (above), from the engines bundle on
   the official image (ENGINES_BUNDLE.md). The ColumnStore native kind
   (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
