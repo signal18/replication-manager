@@ -686,6 +686,9 @@ type Cluster struct {
 	// CDCLinks: the CDC links of this master to destinations of other instances and its publish
 	// no one reads yet, monitor_cdc objects (MONITOR_PLUGIN.md)
 	CDCLinks []*CDCLink `json:"cdcLinks"`
+	// MonitoredApps: the apps with the Replicator capability (a Valkey and its replicas), shown
+	// with the servers by their role (monitor_app_replication.go), rebuilt each tick
+	MonitoredApps []*AppMonitorRow `json:"monitoredApps"`
 	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
 	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
 	Parents []RemoteCluster `json:"parents"`
@@ -1610,6 +1613,7 @@ func (cluster *Cluster) tickBody() {
 		}
 
 		cluster.EmitAppErrors()
+		cluster.refreshMonitoredApps()
 
 		if cluster.HasDiscoverTopologyMismatchTarget() {
 			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})

@@ -22,6 +22,7 @@ import (
 const (
 	MonitorKindRDBMS = "monitor_rdbms"
 	MonitorKindCDC   = "monitor_cdc"
+	// MonitorKindApp (monitor_app.go): an app, its check by its product monitor plugin
 )
 
 // Monitor is what every monitored object answers.
@@ -60,6 +61,21 @@ const (
 // Replicator: the object's replication links, in the replication interface (replication.go).
 type Replicator interface {
 	ReplicationLinks() ReplicationList
+}
+
+// ReplicatorOf: m's replication capability. A kind answers Replicator at compile time and may
+// decide per object at run time with CanReplicate: an app replicates only when its product
+// monitor plugin declares it (Redis/Valkey yes, Memcached no). Callers ask this, never the bare
+// type assertion.
+func ReplicatorOf(m Monitor) (Replicator, bool) {
+	r, ok := m.(Replicator)
+	if !ok {
+		return nil, false
+	}
+	if c, ok := m.(interface{ CanReplicate() bool }); ok && !c.CanReplicate() {
+		return nil, false
+	}
+	return r, true
 }
 
 // Failover: the object may be elected and promoted.

@@ -175,4 +175,6 @@ hanging service, settings validation, monitor-only refusal).
 check and one state; a failed product check opens `APPERR013` and goes through the same debounce.
 Its findings (persistence, replication, memory, connections: `APPERR014` to `APPERR018`) are states
 of their own domain. The cluster switch `monitor-app-product` (default true) brings back the port
-probe for every such app. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".
+probe for every such app. A product that replicates (redis) gives the app the Replicator
+capability: the app is listed with the database servers by its role (Master, Slave, SlaveErr),
+its link as a replication row. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".
