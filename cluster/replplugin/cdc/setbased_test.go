@@ -152,3 +152,26 @@ func TestDeleteKeysInBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A fixed-width RANGE of an integer column (partition_period 25): a small column takes it, the
+// partitions are 0-24, 25-49..., planned like an id range.
+func TestFixedWidthRangePartitioning(t *testing.T) {
+	p, err := newPartitioning(wire.Index{Name: "sales", PartitionColumn: "ol_w_id", PartitionPeriod: "25"})
+	if err != nil || p == nil || p.step != 25 || !p.integer() {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if why := p.takes("smallint"); why != "" {
+		t.Fatalf("a smallint takes a width of 25: %s", why)
+	}
+	parts, err := p.plan(0, 700)
+	if err != nil || len(parts) != 29 || parts[0].LessThan != "25" || parts[28].LessThan != "725" {
+		t.Fatalf("%v %+v", err, parts)
+	}
+	if _, err := newPartitioning(wire.Index{Name: "s", PartitionColumn: "c", PartitionPeriod: "1000000"}); err == nil {
+		t.Fatal("a width of a million or more is an id range (1M...)")
+	}
+	big, _ := newPartitioning(wire.Index{Name: "s", PartitionColumn: "c", PartitionPeriod: "10M"})
+	if big.takes("smallint") == "" {
+		t.Fatal("a smallint is too small for ranges of millions")
+	}
+}

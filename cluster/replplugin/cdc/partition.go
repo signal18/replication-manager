@@ -69,11 +69,16 @@ func newPartitioning(idx wire.Index) (*partitioning, error) {
 	case "":
 		return nil, fmt.Errorf("index %s: partition_column without partition_period (day, week, month, year, or a range of ids: %s)", idx.Name, idStepList)
 	default:
-		n, ok := idSteps[p.period]
-		if !ok {
-			return nil, fmt.Errorf("index %s: partition_period %q: day, week, month, year, or a range of ids: %s", idx.Name, idx.PartitionPeriod, idStepList)
+		if n, ok := idSteps[p.period]; ok {
+			p.step = n * 1000000
+			break
 		}
-		p.step = n * 1000000
+		// a fixed width of an integer column (25: 0-24, 25-49...), BY RANGE as every partitioning
+		w, err := strconv.ParseInt(p.period, 10, 64)
+		if err != nil || w < 1 || w >= 1000000 {
+			return nil, fmt.Errorf("index %s: partition_period %q: day, week, month, year, a range of ids (%s), or a fixed width from 1 to 999999", idx.Name, idx.PartitionPeriod, idStepList)
+		}
+		p.step = w
 	}
 	if p.purge < 0 {
 		return nil, fmt.Errorf("index %s: partition_purge_after_days is 0 (off) or more", idx.Name)
@@ -110,7 +115,11 @@ func (p *partitioning) takes(t string) string {
 		}
 		return ""
 	case "tinyint", "smallint", "mediumint":
-		return fmt.Sprintf("a %s column is too small for ranges of millions: an id range partitions an INT or a BIGINT", t)
+		// a fixed width under a million fits a small column (a warehouse id by 25)
+		if p.step > 0 && p.step < 1000000 {
+			return ""
+		}
+		return fmt.Sprintf("a %s column is too small for ranges of millions: an id range partitions an INT or a BIGINT, or give a width under 1000000", t)
 	}
 	return fmt.Sprintf("a %s column: a partition column is a DATE, DATETIME, TIMESTAMP or an integer", t)
 }
