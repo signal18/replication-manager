@@ -5323,7 +5323,15 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 }
 
 func (repman *ReplicationManager) GetAppTemplates() error {
-	return repman.GetAppTemplatesForCluster("")
+	err := repman.GetAppTemplatesForCluster("")
+	// on the template refresh, never per tick (T17): an app whose template moved on is in drift
+	// (APPERR019, APP_CONFIG_SECTION.md)
+	for _, name := range repman.ClusterList {
+		if cl := repman.getClusterByName(name); cl != nil {
+			cl.CheckAppTemplateDrift()
+		}
+	}
+	return err
 }
 
 func (repman *ReplicationManager) GetAppTemplatesForCluster(clusterName string) error {

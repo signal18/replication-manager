@@ -762,6 +762,11 @@ definitions:
         type: string
       state:
         type: string
+      templateDrift:
+        description: |-
+          TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
+          "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).
+        type: string
       templateMD5:
         type: string
       templateMD5Prov:
@@ -1548,6 +1553,85 @@ definitions:
         type: string
       versions:
         type: integer
+    type: object
+  cluster.DerivedApp:
+    properties:
+      agent:
+        type: string
+      appMonitorMode:
+        description: rdbms | proxy
+        type: string
+      derived:
+        description: 'always true: derived from the cluster''s config, never written'
+        type: boolean
+      host:
+        type: string
+      id:
+        type: string
+      inherits:
+        description: the cluster's defaults it takes
+        items:
+          $ref: '#/definitions/cluster.DerivedAppSetting'
+        type: array
+      kind:
+        description: database | proxy
+        type: string
+      name:
+        type: string
+      overrides:
+        description: what is its own, against the defaults
+        items:
+          $ref: '#/definitions/cluster.DerivedAppSetting'
+        type: array
+      plan:
+        $ref: '#/definitions/cluster.DerivedAppPlan'
+      port:
+        type: string
+      provAppTemplate:
+        type: string
+      state:
+        type: string
+    type: object
+  cluster.DerivedAppPlan:
+    properties:
+      binding:
+        description: the axis the plan's units follow
+        type: string
+      consumed:
+        description: units consumed, from the ledger; 0 unmeasured
+        type: number
+      consumedSeen:
+        description: a consumption reading exists
+        type: boolean
+      planUnitsCap:
+        description: the cluster plan's share for one member (DBU)
+        type: number
+      planned:
+        description: units reserved, from the ledger
+        type: number
+      provAppCpuCores:
+        type: string
+      provAppDiskSize:
+        type: string
+      provAppMemory:
+        type: string
+      source:
+        description: the settings the plan comes from
+        type: string
+      unit:
+        description: DBU (database) or APU (proxy)
+        type: string
+    type: object
+  cluster.DerivedAppSetting:
+    properties:
+      default:
+        description: 'Default: the cluster''s value, set when the member''s differs
+          (an override)'
+        type: string
+      key:
+        type: string
+      value:
+        type: string
     type: object
   cluster.Diff:
     properties:
@@ -2650,6 +2734,21 @@ definitions:
         type: string
       provAppTemplate:
         type: string
+      provAppTemplateOverrides:
+        description: |-
+          ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset
+          from the template (the preserved variables of the database, for an app): a template-owned
+          setting by its name (prov-app-memory), a deployment variable as variables.<NAME>.
+        items:
+          type: string
+        type: array
+      provAppTemplateVersion:
+        description: |-
+          ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the
+          checksum of the template's content (sha256:<hex>, APP_CONFIG_SECTION.md). Recorded at a
+          creation and at a reset from the template; an app saved before it records the template's
+          version of the first drift check. The template's version moves on: APPERR019 (drift).
+        type: string
     type: object
   config.ArchiveConfig:
     properties:
@@ -3400,6 +3499,10 @@ definitions:
         type: boolean
       appApiTokenExpireDays:
         type: integer
+      appConfigInSection:
+        description: 'the apps are saved as [[saved-<cluster>.apps]] in the cluster''s
+          config (APP_CONFIG_SECTION.md); off: one apps/<app>.toml per app, as before'
+        type: boolean
       appErrorDebounceThreshold:
         type: integer
       appHosts:
@@ -6976,10 +7079,14 @@ definitions:
     properties:
       field:
         type: string
+      key:
+        type: string
       new:
         type: string
       old:
         type: string
+      override:
+        type: boolean
     type: object
   server.appTemplateResetPreview:
     properties:
@@ -11113,6 +11220,53 @@ paths:
       summary: Get App Service Config
       tags:
       - Apps
+  /api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template:
+    post:
+      description: 'Applies the app''s own template to it (the app is in drift, APPERR019):
+        the reset from the template with the app''s overrides kept, written by the
+        config save, then the refresh of the OpenSVC service definition and of its
+        config and secret maps; nothing is restarted. Preview it first with reset-from-template/preview.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: steps done
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: App Not Found
+          schema:
+            type: string
+        "500":
+          description: steps done and the error
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Apply the App's Template
+      tags:
+      - Apps
   /api/clusters/{clusterName}/apps/{appName}/settings/actions/reset-from-template:
     post:
       consumes:
@@ -11239,6 +11393,52 @@ paths:
           schema:
             type: string
       summary: Save App to Template
+      tags:
+      - Apps
+  /api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key}:
+    post:
+      description: 'Forgets that the operator set a key of the app on purpose: the
+        next reset from the template takes the template''s value. The key is a template-owned
+        setting (prov-app-memory) or a variable (variables.<NAME>). The app''s value
+        is unchanged until then.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      - description: Override key
+        in: path
+        name: key
+        required: true
+        type: string
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: Override cleared
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: App Not Found or no such override
+          schema:
+            type: string
+      summary: Clear an App Template Override
       tags:
       - Apps
   /api/clusters/{clusterName}/apps/{appName}/storages/{field}/add:
@@ -23891,6 +24091,44 @@ paths:
       summary: Retrieve crashes for a specific cluster
       tags:
       - Cluster
+  /api/clusters/{clusterName}/topology/derived-apps:
+    get:
+      description: 'The cluster''s database servers and proxies shown as apps, derived
+        at read time from the cluster''s config (APP_CONFIG_SECTION.md): implicit
+        template rdbms/<flavor> or proxy/<type>, monitor mode rdbms or proxy, the
+        plan (DBU from prov-db-*, the cluster plan winning over any template size;
+        APU from prov-proxy-*) with its consumption from the ledger, the cluster defaults
+        each member inherits and what it overrides. Read-only: never written, never
+        in the app list, never checked by the apps'' loop; the servers and proxies
+        stay monitored by their own monitors.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: derived apps
+          schema:
+            items:
+              $ref: '#/definitions/cluster.DerivedApp'
+            type: array
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: List the cluster's members as derived apps
+      tags:
+      - Apps
   /api/clusters/{clusterName}/topology/http-logs:
     get:
       deprecated: true

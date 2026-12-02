@@ -6357,6 +6357,70 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template": {
+            "post": {
+                "description": "Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then the refresh of the OpenSVC service definition and of its config and secret maps; nothing is restarted. Preview it first with reset-from-template/preview.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "Apply the App's Template",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "steps done",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "App Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "steps done and the error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/apps/{appName}/settings/actions/reset-from-template": {
             "post": {
                 "description": "Reloads the app template configuration for a specific app in a cluster.",
@@ -6534,6 +6598,69 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Server Not Found\" or \"No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key}": {
+            "post": {
+                "description": "Forgets that the operator set a key of the app on purpose: the next reset from the template takes the template's value. The key is a template-owned setting (prov-app-memory) or a variable (variables.\u003cNAME\u003e). The app's value is unchanged until then.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "Clear an App Template Override",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Override key",
+                        "name": "key",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Override cleared",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "App Not Found or no such override",
                         "schema": {
                             "type": "string"
                         }
@@ -24572,6 +24699,52 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/topology/derived-apps": {
+            "get": {
+                "description": "The cluster's database servers and proxies shown as apps, derived at read time from the cluster's config (APP_CONFIG_SECTION.md): implicit template rdbms/\u003cflavor\u003e or proxy/\u003ctype\u003e, monitor mode rdbms or proxy, the plan (DBU from prov-db-*, the cluster plan winning over any template size; APU from prov-proxy-*) with its consumption from the ledger, the cluster defaults each member inherits and what it overrides. Read-only: never written, never in the app list, never checked by the apps' loop; the servers and proxies stay monitored by their own monitors.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "List the cluster's members as derived apps",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "derived apps",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.DerivedApp"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/topology/http-logs": {
             "get": {
                 "description": "Returns cluster logs for the specified type (in-memory buffer), or — for general/task with ?since=/?until= — a bounded scan of on-disk log history. Available types: general, task, security, workload, ddl, schema, variable-change, sysbench. Without logType returns all logs.",
@@ -29610,6 +29783,10 @@ const docTemplate = `{
                 "state": {
                     "type": "string"
                 },
+                "templateDrift": {
+                    "description": "TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),\n\"\" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).",
+                    "type": "string"
+                },
                 "templateMD5": {
                     "type": "string"
                 },
@@ -30597,6 +30774,118 @@ const docTemplate = `{
                 },
                 "versions": {
                     "type": "integer"
+                }
+            }
+        },
+        "cluster.DerivedApp": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string"
+                },
+                "appMonitorMode": {
+                    "description": "rdbms | proxy",
+                    "type": "string"
+                },
+                "derived": {
+                    "description": "always true: derived from the cluster's config, never written",
+                    "type": "boolean"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "inherits": {
+                    "description": "the cluster's defaults it takes",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.DerivedAppSetting"
+                    }
+                },
+                "kind": {
+                    "description": "database | proxy",
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "overrides": {
+                    "description": "what is its own, against the defaults",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.DerivedAppSetting"
+                    }
+                },
+                "plan": {
+                    "$ref": "#/definitions/cluster.DerivedAppPlan"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "provAppTemplate": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.DerivedAppPlan": {
+            "type": "object",
+            "properties": {
+                "binding": {
+                    "description": "the axis the plan's units follow",
+                    "type": "string"
+                },
+                "consumed": {
+                    "description": "units consumed, from the ledger; 0 unmeasured",
+                    "type": "number"
+                },
+                "consumedSeen": {
+                    "description": "a consumption reading exists",
+                    "type": "boolean"
+                },
+                "planUnitsCap": {
+                    "description": "the cluster plan's share for one member (DBU)",
+                    "type": "number"
+                },
+                "planned": {
+                    "description": "units reserved, from the ledger",
+                    "type": "number"
+                },
+                "provAppCpuCores": {
+                    "type": "string"
+                },
+                "provAppDiskSize": {
+                    "type": "string"
+                },
+                "provAppMemory": {
+                    "type": "string"
+                },
+                "source": {
+                    "description": "the settings the plan comes from",
+                    "type": "string"
+                },
+                "unit": {
+                    "description": "DBU (database) or APU (proxy)",
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.DerivedAppSetting": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "description": "Default: the cluster's value, set when the member's differs (an override)",
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
                 }
             }
         },
@@ -32145,6 +32434,17 @@ const docTemplate = `{
                 },
                 "provAppTemplate": {
                     "type": "string"
+                },
+                "provAppTemplateOverrides": {
+                    "description": "ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset\nfrom the template (the preserved variables of the database, for an app): a template-owned\nsetting by its name (prov-app-memory), a deployment variable as variables.\u003cNAME\u003e.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "provAppTemplateVersion": {
+                    "description": "ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the\nchecksum of the template's content (sha256:\u003chex\u003e, APP_CONFIG_SECTION.md). Recorded at a\ncreation and at a reset from the template; an app saved before it records the template's\nversion of the first drift check. The template's version moves on: APPERR019 (drift).",
+                    "type": "string"
                 }
             }
         },
@@ -33176,6 +33476,10 @@ const docTemplate = `{
                 },
                 "appApiTokenExpireDays": {
                     "type": "integer"
+                },
+                "appConfigInSection": {
+                    "description": "the apps are saved as [[saved-\u003ccluster\u003e.apps]] in the cluster's config (APP_CONFIG_SECTION.md); off: one apps/\u003capp\u003e.toml per app, as before",
+                    "type": "boolean"
                 },
                 "appErrorDebounceThreshold": {
                     "type": "integer"
@@ -38285,11 +38589,17 @@ const docTemplate = `{
                 "field": {
                     "type": "string"
                 },
+                "key": {
+                    "type": "string"
+                },
                 "new": {
                     "type": "string"
                 },
                 "old": {
                     "type": "string"
+                },
+                "override": {
+                    "type": "boolean"
                 }
             }
         },
