@@ -54,6 +54,18 @@ func (m *serverActionMember) ActionKind() string           { return actionKindSe
 func (m *serverActionMember) IsDown() bool                 { return m.s.IsDown() }
 func (m *serverActionMember) ScriptArgs() (string, string) { return m.s.Host, m.s.Port }
 
+// OwnerCluster: the cluster the server belongs to (a child's server monitored by its parent
+// has the child's name).
+func (m *serverActionMember) OwnerCluster() string {
+	if m.s.SourceClusterName != "" {
+		return m.s.SourceClusterName
+	}
+	return m.c.Name
+}
+
+// ServiceKey: the orchestrator service the primitives act on.
+func (m *serverActionMember) ServiceKey() string { return m.s.ServiceName }
+
 func (m *serverActionMember) onPremiseUpgrade(a DeployAction) bool {
 	return a.Kind == ActionUpgrade && m.c.GetOrchestrator() == config.ConstOrchestratorOnPremise
 }
@@ -350,6 +362,12 @@ func (h clusterRollingHost) switchoverAway(oldMaster ActionMember) (bool, error)
 }
 
 func (h clusterRollingHost) switchoverBack() { h.c.SwitchOver() }
+
+func (h clusterRollingHost) isCurrentMaster(m ActionMember) bool {
+	sm := serverOf(m)
+	master := h.c.GetMaster()
+	return sm != nil && master != nil && master.Id == sm.id
+}
 
 // ---------------------------------------------------------------------------------------
 // Proxies

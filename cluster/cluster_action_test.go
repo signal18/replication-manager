@@ -67,9 +67,10 @@ func (m *fakeActionMember) Restore(a DeployAction, failedStep string) string {
 
 // fakeRollingHost: the replicas are the members but the first, the master the first.
 type fakeRollingHost struct {
-	trace     *[]string
-	noMove    bool
-	switchErr error
+	trace         *[]string
+	noMove        bool
+	switchErr     error
+	currentMaster string
 }
 
 func (h *fakeRollingHost) replicas(members []ActionMember) []ActionMember { return members[1:] }
@@ -87,6 +88,9 @@ func (h *fakeRollingHost) switchoverAway(old ActionMember) (bool, error) {
 	return !h.noMove, h.switchErr
 }
 func (h *fakeRollingHost) switchoverBack() { *h.trace = append(*h.trace, "switchover-back") }
+func (h *fakeRollingHost) isCurrentMaster(m ActionMember) bool {
+	return m.ActionName() == h.currentMaster
+}
 
 func testRunner(trace *[]string, a DeployAction) (*actionRunner, *[]string) {
 	var failures []string
@@ -285,5 +289,57 @@ func TestOnPremiseUpgradePolicyKeepsOnePassAndTheBinlogWait(t *testing.T) {
 	c := &Cluster{Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOnPremise}}
 	if p := rollingPolicyFor(c, DeployAction{Kind: ActionUpgrade}); len(p.passes) != 0 || !p.waitBinlogBackup || !p.oldMasterDownErr {
 		t.Errorf("on-premise upgrade policy changed: %+v", p)
+	}
+}
+
+// ownedMember is a server member with an owner cluster and a service name, for the guard.
+type ownedMember struct {
+	fakeActionMember
+	owner   string
+	service string
+}
+
+func (m *ownedMember) OwnerCluster() string { return m.owner }
+func (m *ownedMember) ServiceKey() string   { return m.service }
+
+// The shape found on dev3: the parent "dev3" monitors its child's db1 (AddChildServers), whose
+// service name was computed with the parent's name: dev3/svc/db1, the parent master's service.
+// The guard refuses it (owned by dev3-child, same service as the master), plus a server whose
+// service is another cluster's; the others go on, and each refusal is an ERR00144 naming it.
+func TestGuardRefusesAChildServerCarryingTheParentMastersService(t *testing.T) {
+	var trace []string
+	r, _ := testRunner(&trace, DeployAction{Kind: ActionReprovision})
+	var refused []string
+	r.refused = func(member, reason string) { refused = append(refused, member+": "+reason) }
+	mk := func(name, owner, svc string) *ownedMember {
+		return &ownedMember{fakeActionMember: fakeActionMember{name: name, trace: &trace, state: "running"}, owner: owner, service: svc}
+	}
+	master := mk("db1.dev3", "dev3", "dev3/svc/db1")
+	replica := mk("db2.dev3", "dev3", "dev3/svc/db2")
+	child := mk("db1.dev3-child", "dev3-child", "dev3/svc/db1")
+	foreign := mk("db9.other", "dev3", "other/svc/db9")
+	dup := mk("db2bis.dev3", "dev3", "dev3/svc/db2")
+	kept := r.guard("dev3", []ActionMember{master, replica, child, foreign, dup})
+	if len(kept) != 2 || kept[0] != ActionMember(master) || kept[1] != ActionMember(replica) {
+		t.Fatalf("kept %v", kept)
+	}
+	if len(refused) != 3 || !strings.HasPrefix(refused[0], "db1.dev3-child: it belongs to cluster dev3-child") ||
+		!strings.HasPrefix(refused[1], "db9.other: its service other/svc/db9") ||
+		!strings.HasPrefix(refused[2], "db2bis.dev3: its service dev3/svc/db2 is the one of db2.dev3") {
+		t.Errorf("refusals %v", refused)
+	}
+	// even if such a member reached the rolling loop as a replica while it is the master
+	// (by its service), it is skipped and the others go on
+	w := rollingSwitchoverWorkflow{host: &fakeRollingHost{trace: &trace, currentMaster: "db1.dev3-child"}, policy: rollingPolicy{}}
+	trace, refused = nil, nil
+	if err := w.Run(r, []ActionMember{master, child, replica}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(trace, " ")
+	if strings.Contains(got, "db1.dev3-child:") {
+		t.Errorf("the member that is the current master was acted on as a replica: %s", got)
+	}
+	if !strings.Contains(got, "db2.dev3:stop") || len(refused) != 1 {
+		t.Errorf("the other replica must go on and the refusal be recorded: %s %v", got, refused)
 	}
 }

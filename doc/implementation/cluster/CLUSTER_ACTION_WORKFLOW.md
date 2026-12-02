@@ -98,7 +98,29 @@ Entry points, their guards unchanged:
 | `RollingJobsUpgrade` | outside the workflow: it starts and stops nothing (a cookie per server) |
 | an app restart with a rid (OpenSVC `container#N`) | the orchestrator's own resource restart, outside the workflow |
 
-## 3. A failed step
+## 3. The guard: only the cluster's own members
+
+Before any workflow runs, `RunAction` (`actionRunner.guard`) refuses and skips, with
+**ERR00144** naming the member and the reason, and goes on with the others:
+
+- a server owned by another cluster (its `SourceClusterName` is not the cluster's: a child's or
+  a parent's server monitored here);
+- a server whose service is not one of the cluster's (`<cluster>/...`);
+- a server whose service another member already acts on.
+
+The rolling workflow also skips, with ERR00144, a member it was about to act on as a replica
+while it is the current master.
+
+Found on dev3: the parent cluster monitors its child's `db1` (`AddChildServers`), and that
+monitor carries the parent's service name `dev3/svc/db1`, the parent master's own service. The
+rolling loops skip it today only because it is marked ignored; any path that acts on it as a
+service acts on the parent's master. Cause: `cluster/srv.go`, `newServerMonitor`, computes
+`ServiceName` from the monitoring cluster's name (`cluster.Name + "/svc/" + server.Name`), not
+from the server's source cluster; `cluster/cluster_topo.go`, `AddChildServers`, creates the
+child's server monitor in the parent with the child as source. The topology fix is left to a
+separate change.
+
+## 4. A failed step
 
 The first failed step stops the workflow. The member is restored as found (`Restore`):
 
@@ -113,7 +135,7 @@ untouched. A failure after it (the unprovision, the provision, the start, the re
 server as it is, and ERR00143 says "destroyed and not provisioned again" or "provisioned again
 but not back".
 
-## 4. The client's script (F6)
+## 5. The client's script (F6)
 
 `prov-db-action-script`, `prov-proxy-action-script`, `prov-app-action-script` (TOML, like the
 other `prov-*-script` keys): when set, the script **replaces the Act step** of that member kind.
@@ -130,7 +152,7 @@ Note for later: the older `prov-db-start-script`, `prov-db-stop-script`, `prov-d
 and `prov-db-cleanup-script` still pass the database user and password on the command line
 (masked in the log, visible in the process list). Existing behaviour, left as it is here.
 
-## 5. Logs and states (F11, T3, T5)
+## 6. Logs and states (F11, T3, T5)
 
 - Every step goes to the maintenance log (`ConstLogModMaintenance`): the action and workflow
   with its members at the start, each step of each member, its error, the script's command line
@@ -141,8 +163,10 @@ and `prov-db-cleanup-script` still pass the database user and password on the co
   <what Restore left>". It stays until an action on that member succeeds.
 - Both are raised by `checkActionStates` from the action registry (`cluster_action.go`, one per
   cluster, bounded: one entry per running action and per failed member).
+- **ERR00144** (error, per member): the guard refused and skipped it, with the reason; cleared
+  when an action on that member succeeds.
 
-## 6. The waits: on state, never a ping
+## 7. The waits: on state, never a ping
 
 Servers use the existing waits (`WaitDatabaseFailed`, `StartDatabaseWaitRejoin`,
 `WaitDatabaseStart`), which read the monitor's state. Proxies and apps wait on `IsDown()`, read
@@ -157,7 +181,7 @@ on the other instances.
 `cluster_action_due.go` defines it as a stand-in that asks for nothing; the waits then cover the
 check interval. Whichever of the two changes lands second deletes the stand-in.
 
-## 7. Replication links (T27)
+## 8. Replication links (T27)
 
 The workflow itself runs no SQL on a link.
 
@@ -171,7 +195,7 @@ The workflow itself runs no SQL on a link.
   other channels included (a client's multi-source, a link from another cluster). The reseed and
   the rejoin rebuild the managed channel only. This is existing behaviour, unchanged here.
 
-## 8. Known gaps
+## 9. Known gaps
 
 - An active-passive or single-server cluster gets no rolling reprovision or upgrade (the
   switchover finds no candidate and the master is left alone, as before); its restart is the

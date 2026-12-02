@@ -401,6 +401,7 @@ var ClusterError = map[string]string{
 	"WARN0364":  "Binary log of %s dropped by the flashback rejoin at %s: %d lost transactions rewound, gtid_binlog_state set to %s, their copy in %s; its binlogs %s to %s are gone from the server, a point-in-time restore from a backup before the drop cannot replay them; its next backup closes this",
 	"ERR00142":  "ColumnStore of %s serves no query: %s -- its query engine (PrimProc) is down or its system catalog unreachable, every ColumnStore query fails; restart the database (its ColumnStore with it) through replication-manager, and read the engine's trace files (/var/log/mariadb/columnstore/trace)",
 	"ERR00143":  "Action %s on %s stopped at its %s step: %s -- the member is %s; the action stops there, fix the cause and run it again",
+	"ERR00144":  "Action %s refused %s and skipped it: %s -- the other members went on; check how this member is attached to the cluster",
 	"ERR00141":  "Flashback rejoin of %s stopped at %s before RESET MASTER, its lost transactions are not saved (%s): %s -- the binary log, the link and the server are left as they are; save them (autorejoin-backup-binlog), then rejoin it again",
 	"WARN0365":  "Flashback rejoin of %s kept its binary log at %s, guard %s failed: %s -- with gtid_strict_mode the rejoin position is refused and the rejoin falls back to a reseed",
 	"WARN0366":  "Server %s: its %s backup started %s UTC stopped after %s without completing: %s -- %s; the next backup of this server that completes closes this",
