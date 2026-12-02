@@ -544,10 +544,10 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 		// policy. Previously this branch just called StartDatabaseService with
 		// no config update at all -- a restart on the unchanged image,
 		// silently upgrading nothing on OpenSVC/Kubernetes.
-		if err = cluster.rollingUpgradeStopUpdateStart(server, true, true, "pull"); err != nil {
+		if err = cluster.rollingUpgradeStopUpdateStart(server, "pull"); err != nil {
 			return err
 		}
-		err = cluster.rollingUpgradeStopUpdateStart(server, false, false, "clean")
+		err = cluster.rollingUpgradeStopUpdateStart(server, "clean")
 	}
 	if err == nil {
 		server.SetConfigRefreshCookie()
