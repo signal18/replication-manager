@@ -49,7 +49,9 @@ func TestDuckDBIndexOfAnOlderChildKeepsItsTOML(t *testing.T) {
 		cl.Conf.ReplicationPluginIndexes[i].DocID = nil
 	}
 	// index-sales_duckdb.toml as the child wrote it before, by hand here (the shape of a running
-	// child's file): plugin and destination repl-mariadb-duckdb-cdc
+	// child's file): plugin and destination repl-mariadb-duckdb-cdc. Its merge interval is the
+	// column stores' default and maximum (60 s, 3600 s): a DuckDB index never merges at 0, so a file
+	// with 0 is rewritten, which is right; the test is about the plugin and destination names.
 	var gen int64
 	for _, e := range cl.Conf.ReplicationPluginIndexList() {
 		if e.Name == "sales_duckdb" {
@@ -72,7 +74,8 @@ restore_batch_mb = 0
 source_channel = ""
 destination = "repl-mariadb-duckdb-cdc"
 source_cluster = "tpcc"
-merge_interval_ms = 0
+merge_interval_ms = 60000
+merge_interval_max_ms = 3600000
 source_kind = ""
 threads = 2
 role = ""
