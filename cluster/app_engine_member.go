@@ -107,3 +107,25 @@ func (cluster *Cluster) engineMemberVolumePool(appcnf *config.AppConfig) string 
 	}
 	return strings.TrimSpace(cluster.Conf.ProvVolumeData)
 }
+
+// SizeEngineAppsFromDBPlan gives every engine app of the cluster the database plan's resource
+// (prov-db-memory, prov-db-cpu-cores, prov-db-disk-size, which AlignDBResourceToPlan set from the
+// plan's DBU): a server planned in DBU before its app exists (a PostgreSQL child) keeps that plan,
+// where initDBSizingFromEngineApp would otherwise size the database from the template's app plan
+// at the first provision.
+func (cluster *Cluster) SizeEngineAppsFromDBPlan() {
+	for _, a := range cluster.appsSnapshot() {
+		if a == nil || !isDatabaseEngineApp(a.AppConfig) {
+			continue
+		}
+		if cluster.Conf.ProvMem != "" {
+			a.AppConfig.ProvAppMem = cluster.Conf.ProvMem
+		}
+		if cluster.Conf.ProvCores != "" {
+			a.AppConfig.ProvAppCpuCores = cluster.Conf.ProvCores
+		}
+		if cluster.Conf.ProvDisk != "" {
+			a.AppConfig.ProvAppDisk = cluster.Conf.ProvDisk
+		}
+	}
+}

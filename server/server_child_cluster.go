@@ -911,6 +911,8 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 			if err := cl.AddSeededApp(fmt.Sprintf("db%d", i), "5432", "", childPostgresTemplate, false); err != nil {
 				return cl, fail(err)
 			}
+			// the plan's DBU, never the template's app size
+			cl.SizeEngineAppsFromDBPlan()
 			continue
 		}
 		if err := cl.AddSeededServer(fmt.Sprintf("db%d:3306", i)); err != nil {
