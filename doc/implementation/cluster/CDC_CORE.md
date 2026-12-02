@@ -737,7 +737,7 @@ reseed like a database.
 
 Decided 30/11, revised 02/12: a Manticore node is **an app** (a Cloud18 app template, as `valkey`
 and `memcached`), and the app is a monitored object: `App` implements the one `Monitor` interface
-(MONITOR_PLUGIN.md, monitor_app) and a **product monitor plugin** (`monitor_manticore`) attaches to
+(MONITOR_PLUGIN.md, monitor_app) and a **product monitor plugin** (`app-monitor-mode = "manticore"`) attaches to
 the app, the same mechanism the Valkey and Memcached apps use, so the app has one state and is never
 monitored twice. It is **fed by a CDC destination** (REPLACE and DELETE into its real-time indexes over
 its MySQL protocol), a replication link from the source cluster to the app's endpoint, and **read from
