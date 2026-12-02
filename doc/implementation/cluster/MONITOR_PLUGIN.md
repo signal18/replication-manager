@@ -238,7 +238,13 @@ type MonitorSubscription struct {
 }
 func (cluster *Cluster) Subscribe(s MonitorSubscription) error
 func (cluster *Cluster) Unsubscribe(member string)
+func (cluster *Cluster) MarkDue(member string) bool // checked at the next tick whatever its interval, once
+func ServerMember(*ServerMonitor) string; func ProxyMember(DatabaseProxy) string; func AppMember(*App) string
 ```
+
+`MarkDue` is for an action waiting on the state of what it just stopped or started: one tick,
+not the app's 60 s interval. Idempotent, the mark used by the next check that starts (never a
+second check in flight); an rdbms-mode app follows its server, so the server is the one marked.
 
 The registry has its own mutex, never the cluster's. `syncMonitorSubscriptions` (first thing in
 `TopologyDiscover`) keeps it in step with `cluster.Servers`, `cluster.Proxies` and `cluster.Apps`.
@@ -279,7 +285,9 @@ Inside an app, `runCheck` still keeps each check on its own interval.
     failover. WARN0377 (HA view, the server) says the check is still `connecting` or `collecting`
     (`ServerMonitor.monitorPhase`), set at every tick while it runs.
 - The observation of a member is applied under its own mutex (`App.stateApplyMu`,
-  `proxyChecker.applyMu`), so a late check and `CheckLate` never interleave.
+  `proxyChecker.applyMu`), so a late check and `CheckLate` never interleave. `CheckLate` runs on
+  the tick and only *tries* that mutex: a check holding it (an app's orchestrator call, a
+  proxy's change-state script) is applying its own observation, and the tick never waits on it.
 - **The race left on purpose (F8):** a server's collection past its deadline goes on while the
   topology reads that server. Before, the same case froze the whole monitor, and this only happens
   when the collection outlives the deadline. Moving the collection into locals, published under the
