@@ -321,6 +321,7 @@ type initJob struct {
 	key    string // wire.InitKey
 	elem   wire.SchemaElement
 	keyPos []int
+	doc    *docIDKey // the index's document id, appended to each row; nil: none
 	src    rowSource
 	backup bool
 	// progress: the rows read so far against the source's estimate, in the status line
@@ -410,7 +411,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 		ss.partColumn = meta.part.column
 		ss.minOf = meta.partitionOrigin()
 	}
-	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name}
+	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}
 	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
@@ -458,6 +459,17 @@ func indexSchemaElement(ctx context.Context, src *sqlx.DB, meta *indexMeta) (wir
 			return e, fmt.Errorf("index %s: column %s: no MariaDB type for its result type %d, cast it in the query", idx.Name, f.name, f.typ)
 		}
 		e.Columns = append(e.Columns, c)
+	}
+	if meta.doc != nil {
+		var key []string
+		for _, p := range meta.doc.pos {
+			key = append(key, meta.columns[p])
+		}
+		if why := docIDRefusal(e.Columns, key); why != "" {
+			return e, fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+		e.Columns = append(e.Columns, docIDColumn())
+		e.Indexes = append(e.Indexes, []string{wire.DocIDColumn})
 	}
 	if meta.part != nil {
 		// the partition column is in meta.key already (addPartitionKey): in the PRIMARY KEY
@@ -553,13 +565,23 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		part = &initPart{}
 		return publish(m, files)
 	}
+	want := len(elem.Columns)
+	if j.doc != nil {
+		want-- // the document id, appended to each row
+	}
 	err = j.src.each(ctx, func(r []interface{}) error {
-		if len(r) != len(elem.Columns) {
-			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), len(elem.Columns), elem.Schema, elem.Table)
+		if len(r) != want {
+			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), want, elem.Schema, elem.Table)
 		}
 		k := make([]interface{}, len(j.keyPos))
 		for i, p := range j.keyPos {
 			k[i] = r[p]
+		}
+		if j.doc != nil {
+			var err error
+			if r, err = j.doc.appendTo(r); err != nil {
+				return err
+			}
 		}
 		j.rows.Add(1)
 		part.rows = wire.EncodeTSV(part.rows, r)

@@ -68,6 +68,7 @@ func (sphinxql *SphinxSQL) GetStatus() (map[string]string, error) {
 	if err != nil {
 		return nil, errors.New("Could not get status variables")
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var v Variable
 		err := rows.Scan(&v.Variable_name, &v.Value)
@@ -96,6 +97,7 @@ func (sphinxql *SphinxSQL) GetIndexes() (map[string]string, error) {
 	if err != nil {
 		return nil, errors.New("Could not get status variables")
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var v Indexes
 		err := rows.Scan(&v.Index, &v.Type)
@@ -105,4 +107,29 @@ func (sphinxql *SphinxSQL) GetIndexes() (map[string]string, error) {
 		vars[v.Index] = v.Type
 	}
 	return vars, nil
+}
+
+// GetTableStatus is SHOW TABLE <table> STATUS (Manticore): its documents, disk and RAM bytes...
+func (sphinxql *SphinxSQL) GetTableStatus(table string) (map[string]string, error) {
+	rows, err := sphinxql.Connection.Queryx("SHOW TABLE " + table + " STATUS")
+	if err != nil {
+		return nil, fmt.Errorf("SHOW TABLE %s STATUS: %w", table, err)
+	}
+	defer rows.Close()
+	vars := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		vars[k] = v
+	}
+	return vars, rows.Err()
+}
+
+// Close closes the connection.
+func (sphinxql *SphinxSQL) Close() {
+	if sphinxql.Connection != nil {
+		sphinxql.Connection.Close()
+	}
 }

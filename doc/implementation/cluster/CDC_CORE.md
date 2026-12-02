@@ -698,7 +698,7 @@ index status says the last merge was append-only or consolidated.
   (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
   native replication.
 
-## The document id of an index (design, decided 02/12, to code after review)
+## The document id of an index (decided 02/12, coded)
 
 Every denormalized index (index mode) carries a **document id**: one 64-bit number per row, computed
 by the core from the row's primary key, the same in every destination. Manticore uses it as its
@@ -789,7 +789,21 @@ reseed like a database.
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
   decided, so enterprise by default.
 
-### Sphinx and Manticore: an app fed by the CDC (design, to review before code)
+### Sphinx and Manticore: an app fed by the CDC
+
+**Coded (02/12)**: the document id (above), the product monitor plugin
+(`cluster/monitor_app_manticore.go`), the `manticore` app template (cloud18-templates), the
+destination (`cluster/replplugin/cdc/manticore.go`, binary `cluster/replplugin/plugins/manticore`).
+How it is set up: an app `manticore1` of the analytic child from the `manticore` template, then an
+index of the child with `target-engine = "manticore"` and `target-app = "manticore1"`: its plugin
+TOML targets the app's SphinxQL endpoint, with no merge (no InnoDB on that target). The Manticore
+table is named after the index's `slave-table` (Manticore has no schemas); the core's
+`TableMaker` hook lets the destination make or empty it, `DeletesBySourceKey` sends it the changed
+source keys (deleted by their attributes), `CollisionReporter` lets it check each batch's ids
+before its REPLACE. Not coded yet: the findings of the product plugin (a table that does not answer,
+`binlog_flush`), the SphinxSE tables made by repman, a Manticore replication cluster's peers.
+
+Design (02/12):
 
 Decided 30/11, revised 02/12: a Manticore node is **an app** (a Cloud18 app template, as `valkey`
 and `memcached`), and the app is a monitored object: `App` implements the one `Monitor` interface
@@ -885,7 +899,7 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   integers to `integer` / `bigint` (unsigned 32 bits when the source is unsigned and fits, else
   signed 64), `DECIMAL` / `FLOAT` / `DOUBLE` to `float` (Manticore has no decimal: a SUM differs from
   MariaDB's in the last digits, said in the plan), `DATE` / `DATETIME` / `TIMESTAMP` to `timestamp`,
-  `CHAR` / `VARCHAR` / `TEXT` to `text indexed attribute` (a full-text field and a string attribute
+  `CHAR` / `VARCHAR` / `TEXT` to `string attribute indexed` (a full-text field and a string attribute
   of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
   refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),
   row-wise as a choice of the index (a full-text search index with few attributes).

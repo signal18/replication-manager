@@ -44,6 +44,10 @@ func TestDuckDBIndexOfAnOlderChildKeepsItsTOML(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// stored before the document id existed: no doc-id (nil), as a running child's config holds them
+	for i := range cl.Conf.ReplicationPluginIndexes {
+		cl.Conf.ReplicationPluginIndexes[i].DocID = nil
+	}
 	// index-sales_duckdb.toml as the child wrote it before, by hand here (the shape of a running
 	// child's file): plugin and destination repl-mariadb-duckdb-cdc
 	var gen int64

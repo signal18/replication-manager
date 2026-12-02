@@ -616,6 +616,10 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s ran on its target %s:%d: %s", name, cluster.Name, r.cfg.Target.Host, r.cfg.Target.Port, q)
 		})
 		cluster.SetState("CINF0017", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0017"], name, cluster.Name, st.State, st.GTID, st.AppliedSeq, st.AppliedGTID, st.PendingMB, st.LagSeconds, st.Inserts, st.Updates, st.Deletes, st.Skipped, detail), ErrFrom: "REPL"})
+		if len(st.DocIDCollisions) > 0 {
+			// two keys of an index under one document id: a state, never silent (CDC_CORE.md)
+			cluster.SetState("WARN0376", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0376"], name, cluster.Name, strings.Join(st.DocIDCollisions, "; ")), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
 		if st.LastDDL != "" {
 			// the destination keeps the old structure: a state, not a log line (F7)
 			cluster.SetState("WARN0341", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0341"], name, cluster.Name, st.LastDDL, r.cfg.Target.Host), ErrFrom: "REPL"})

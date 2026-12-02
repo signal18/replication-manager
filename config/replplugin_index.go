@@ -64,6 +64,15 @@ type ReplicationPluginIndex struct {
 	// 86400; nil, the child's replication-plugin-merge-interval-max; equal to the merge interval,
 	// the self-tuning off; below it, counted as the merge interval.
 	MergeIntervalMax *int `mapstructure:"merge-interval-max" toml:"merge-interval-max" json:"mergeIntervalMax,omitempty"`
+	// DocID: the index's rows carry a document id (replication_manager_doc_id: its primary key as
+	// one 64-bit number, the same in every destination, CDC_CORE.md "The document id of an
+	// index"). On for an index added from now on (PutReplicationPluginIndex), nil (off) for one
+	// stored before; changing it fills the index again. Index mode only.
+	DocID *bool `mapstructure:"doc-id" toml:"doc-id" json:"docId,omitempty"`
+	// TargetApp: the app of the cluster the index is written into instead of the child's database
+	// (target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,
+	// the child's master
+	TargetApp string `mapstructure:"target-app" toml:"target-app" json:"targetApp,omitempty"`
 }
 
 // TableMode: the index copies tables as they are.
@@ -89,6 +98,17 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if idx.MergeIntervalMax != nil && (*idx.MergeIntervalMax < 0 || *idx.MergeIntervalMax > 86400) {
 		return fmt.Errorf("index %s: merge-interval-max %d: 0 (the child's) to 86400 seconds", idx.Name, *idx.MergeIntervalMax)
+	}
+	if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), "manticore") {
+		if strings.TrimSpace(idx.TargetApp) == "" {
+			return fmt.Errorf("index %s: a Manticore index names its Manticore app (target-app)", idx.Name)
+		}
+		if idx.DocID != nil && !*idx.DocID {
+			return fmt.Errorf("index %s: a Manticore index needs its document id (doc-id): it is Manticore's document id", idx.Name)
+		}
+		if strings.TrimSpace(idx.PartitionColumn) != "" {
+			return fmt.Errorf("index %s: a Manticore table is not partitioned", idx.Name)
+		}
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":
@@ -201,6 +221,9 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 	for _, e := range conf.ReplicationPluginIndexes {
 		if e.Name == idx.Name {
 			idx.Generation = e.Generation // replaced: the same index
+			if idx.DocID == nil {
+				idx.DocID = e.DocID // not said: kept as it was
+			}
 			next, found = append(next, idx), true
 			continue
 		}
@@ -210,6 +233,10 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 		next = append(next, e)
 	}
 	if !found {
+		if idx.DocID == nil && !idx.TableMode() {
+			on := true // a new index carries its document id unless told otherwise
+			idx.DocID = &on
+		}
 		next = append(next, idx)
 	}
 	conf.ReplicationPluginIndexes = next
@@ -264,6 +291,13 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 		if e.MergeIntervalMax != nil {
 			part["merge-interval-max"] = int64(*e.MergeIntervalMax)
+		}
+		// doc-id is part of the index's id too, when set: kept as set, never dropped
+		if e.DocID != nil {
+			part["doc-id"] = *e.DocID
+		}
+		if e.TargetApp != "" {
+			part["target-app"] = e.TargetApp
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)

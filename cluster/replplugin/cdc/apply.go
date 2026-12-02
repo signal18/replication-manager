@@ -67,6 +67,8 @@ type applier struct {
 	// mergeFn: the merge itself, a.merge (a test replaces it)
 	merging sync.Mutex
 	mergeFn func(ctx context.Context, db *sqlx.DB) error
+	// collisions: the document id collisions found (docid.go), the newest MaxDocIDCollisions
+	collisions []string
 }
 
 // fill puts what the apply did into a status line.
@@ -106,6 +108,7 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
+	st.DocIDCollisions = append([]string(nil), a.collisions...)
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal
 	if a.last != nil && a.cfg.MergeIntervalMs > 0 {
 		st.MergedSeq, st.MergedGTID, st.MergeTookMs = a.last.Seq, a.last.GTID, a.last.TookMs
@@ -459,6 +462,12 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 			}
 			return "", fmt.Errorf("%w (%s)", err, q)
 		}
+		if err := a.checkDocIDsWritten(ctx, conn, t, files); err != nil {
+			if transactional {
+				conn.ExecContext(context.Background(), "ROLLBACK")
+			}
+			return "", err
+		}
 	}
 	if transactional {
 		if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
@@ -545,6 +554,7 @@ func (a *applier) mergeWhenDue(ctx context.Context, db *sqlx.DB, done wire.Appli
 			return err
 		}
 		took := time.Since(start).Milliseconds()
+		a.checkDocIDCounts(ctx, db)
 		// At: the end of the merge, from which the next one is scheduled
 		next = merged{Seq: done.Seq, GTID: done.GTID, At: time.Now(), TookMs: took, AvgMs: wire.MergeAvgMs(last.AvgMs, took)}
 	}
@@ -671,4 +681,30 @@ func (a *applier) prunePaused(done *wire.Applied) bool {
 		}
 	}
 	return pruned
+}
+
+// checkDocIDCounts: after a merge, each index with a document id whose init is done counts its
+// rows against its distinct ids (a column store has no index to look an id up per checkpoint).
+// A failing count is the next merge's to retry: it never fails the merge.
+func (a *applier) checkDocIDCounts(ctx context.Context, db *sqlx.DB) {
+	a.mu.Lock()
+	ready := append([]string(nil), a.done.Indexes...)
+	a.mu.Unlock()
+	var check []wire.Index
+	for _, idx := range a.cfg.Indexes {
+		if idx.DocIDOn() && slices.Contains(ready, indexID(idx)) {
+			check = append(check, idx)
+		}
+	}
+	if len(check) == 0 {
+		return
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	for _, idx := range check {
+		a.checkDocIDCount(ctx, conn, idx, idx.Schema, idx.Table)
+	}
 }

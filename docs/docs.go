@@ -29571,6 +29571,14 @@ const docTemplate = `{
                     "description": "last failed live resize (prov-app-dynamic-resource, APPERR011), \"\" once one goes through",
                     "type": "string"
                 },
+                "monitor": {
+                    "description": "MonitorStatus: the last check of the app's product monitor plugin (monitor_app.go), nil\nwithout one. Replaced whole at each check, never mutated once published.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.AppProductStatus"
+                        }
+                    ]
+                },
                 "name": {
                     "type": "string"
                 },
@@ -29619,6 +29627,96 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "weight": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.AppProductFinding": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string"
+                },
+                "severity": {
+                    "description": "ERROR or WARN",
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.AppProductLink": {
+            "type": "object",
+            "properties": {
+                "host": {
+                    "type": "string"
+                },
+                "lagSeconds": {
+                    "description": "seconds since the last interaction, -1 when unknown",
+                    "type": "integer"
+                },
+                "offsetLag": {
+                    "description": "bytes behind the master, -1 when unknown",
+                    "type": "integer"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "role": {
+                    "description": "\"master\": the link to this app's master; \"replica\": a replica of this app",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "up, down, online, wait_bgsave...",
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.AppProductStatus": {
+            "type": "object",
+            "properties": {
+                "checkedAt": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.AppProductFinding"
+                    }
+                },
+                "flavor": {
+                    "description": "what answered: valkey, redis, memcached",
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "links": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.AppProductLink"
+                    }
+                },
+                "product": {
+                    "description": "the plugin: redis, memcached...",
+                    "type": "string"
+                },
+                "role": {
+                    "description": "primary, replica, standalone",
+                    "type": "string"
+                },
+                "values": {
+                    "description": "a fixed list of keys per product (bounded, F4)",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "version": {
                     "type": "string"
                 }
             }
@@ -30133,6 +30231,10 @@ const docTemplate = `{
                     "description": "Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;\nApplyPlugin: the plugin whose binary applies its engine when that is another one (the\nenterprise DuckDB plugin for a DuckDB index of the MariaDB destination)",
                     "type": "string"
                 },
+                "docId": {
+                    "description": "DocID: the index's rows carry a document id (replication_manager_doc_id: its primary key as\none 64-bit number, the same in every destination, CDC_CORE.md \"The document id of an\nindex\"). On for an index added from now on (PutReplicationPluginIndex), nil (off) for one\nstored before; changing it fills the index again. Index mode only.",
+                    "type": "boolean"
+                },
                 "error": {
                     "type": "string"
                 },
@@ -30248,6 +30350,10 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "targetApp": {
+                    "description": "TargetApp: the app of the cluster the index is written into instead of the child's database\n(target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,\nthe child's master",
+                    "type": "string"
                 },
                 "targetEngine": {
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
@@ -32362,6 +32468,10 @@ const docTemplate = `{
                     "description": "Destination: the destination plugin this index goes through, as replication-plugin-destination\nnames one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination\nis a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB\nindexes side by side (CDC_S3_STREAM.md)",
                     "type": "string"
                 },
+                "docId": {
+                    "description": "DocID: the index's rows carry a document id (replication_manager_doc_id: its primary key as\none 64-bit number, the same in every destination, CDC_CORE.md \"The document id of an\nindex\"). On for an index added from now on (PutReplicationPluginIndex), nil (off) for one\nstored before; changing it fills the index again. Index mode only.",
+                    "type": "boolean"
+                },
                 "generation": {
                     "description": "Generation: when the index was added (Unix nanoseconds), part of its id in the plugin: an\nindex removed and added again with the same definition is a new index, filled again by its\ninit; replacing an index keeps it (a changed definition has a new id anyway). Set by\nPutReplicationPluginIndex, never by the caller.",
                     "type": "integer"
@@ -32420,6 +32530,10 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "targetApp": {
+                    "description": "TargetApp: the app of the cluster the index is written into instead of the child's database\n(target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,\nthe child's master",
+                    "type": "string"
                 },
                 "targetEngine": {
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
@@ -34679,6 +34793,10 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "measurementAutoClampLimit": {
+                    "type": "boolean"
+                },
+                "monitorAppProduct": {
+                    "description": "the product monitor plugins of the apps (app-monitor-mode redis, memcached...); off: the apps are probed on their port",
                     "type": "boolean"
                 },
                 "monitoringAddMonitorScript": {

@@ -107,6 +107,13 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := a.refuseEngine(idx); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
+	if tm, ok := a.dest.(TableMaker); ok {
+		// a target that is not MariaDB (Manticore): the destination makes or empties its table
+		if err := tm.MakeTable(ctx, conn, e); err != nil {
+			return fmt.Errorf("index %s: the destination %s: %w", idx.Name, e.Table, err)
+		}
+		return a.schemaApplied(e, done)
+	}
 	if why := refuseTarget(a.dest, db); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
@@ -181,12 +188,32 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
 		}
 	}
+	return a.schemaApplied(e, done)
+}
+
+// schemaApplied: the table of e is made or emptied, its index starts its init again.
+func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error {
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
 	key := wire.InitKey(e.Index, e.Schema, e.Table)
 	delete(done.Inits, key)
 	delete(done.Paused, e.Index)
 	done.Indexes = slices.DeleteFunc(done.Indexes, func(id string) bool { return id == e.Index })
 	return nil
+}
+
+// TableMaker is a destination whose target is not a MariaDB server (Manticore): it makes the table
+// of a -schema element its own way, or empties it when it exists with the same columns, and the
+// core then runs none of its MariaDB statements on the target (no information_schema, no
+// partitioning, no engine conversion).
+type TableMaker interface {
+	MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error
+}
+
+// CollisionReporter is a destination that finds document id collisions itself, before it writes
+// (Manticore: a REPLACE of another key would overwrite the document): the core gives it the
+// function that records them for the status (WARN0376).
+type CollisionReporter interface {
+	SetCollisionReport(func([]string))
 }
 
 // refuseEngine: this destination takes the index's target_engine, or says why not.
@@ -321,6 +348,15 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		// filled; an engine without ANALYZE answers an error, ignored: the init is done either way.
 		if len(m.Tables) > 0 || in.Part > 0 {
 			dbhelper.AnalyzeTable(db, &version.Version{Flavor: "MariaDB"}, in.Schema+"."+in.Table, false, false, "", "")
+			if !idx.DocIDOn() {
+				// no document id: nothing to count
+			} else if c, err := a.session(ctx, db); err == nil {
+				err = a.checkDocIDCount(ctx, c, idx, in.Schema, in.Table)
+				c.Close()
+				if err != nil {
+					return fmt.Errorf("index %s: %w", idx.Name, err)
+				}
+			}
 		}
 		if done.Inits == nil {
 			done.Inits = map[string]string{}

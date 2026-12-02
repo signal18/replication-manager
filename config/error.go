@@ -412,6 +412,7 @@ var ClusterError = map[string]string{
 	"WARN0373":  "Replication of %s: the operator's %s -- the link stays as it was; try again, or read the server's error log",
 	"WARN0374":  "Server %s is not a failover candidate: its %s differ from the master %s's -- align them, or turn the check off if the difference is wanted",
 	"WARN0375":  "Replication plugin %s of %s: index %s cannot keep up with its merges: %d x their average duration %s is over its maximum merge period %s, the period is held at %s and its staging grows between merges -- raise merge-interval-max (or replication-plugin-merge-interval-max), or lighten the destination's merge (its load, its engine)",
+	"WARN0376":  "Replication plugin %s of %s: document id collision(s), never silent: %s -- two keys of the index give one 64-bit id (rare); the rows stay (a SQL destination keeps both, Manticore keeps the row already there); match these rows by their key, not their id",
 	"CINF0041":  "Replication plugin feed of stream %s of %s: reset from zero requested (%s), the reader stopped until the publisher %s clears the stream and starts a new initial load",
 	"CINF0040":  "Replication plugin %s of %s: its source %s keeps %d MB of log for the feed (bound %d MB)%s",
 	"CINF0030":  "Replication plugin %s of %s: staging merged into the destination up to checkpoint %d (GTID %s) at %s in %d ms, %d checkpoints staged since, next merge in %s",

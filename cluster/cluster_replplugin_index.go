@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -232,6 +233,9 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 	if engine == "s3" {
 		return ReplicationPluginMariaDBS3CDC
 	}
+	if engine == "manticore" {
+		return ReplicationPluginMariaDBManticoreCDC
+	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
 
@@ -320,7 +324,7 @@ func (cluster *Cluster) replPluginIndexes(parent string) []wire.Index {
 func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPluginIndex) wire.Index {
 	idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
 		Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
-		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation}
+		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation, DocID: e.DocID}
 	if strings.EqualFold(e.Init, wire.InitBackup) {
 		idx.BackupDir = cluster.replPluginBackupDir(parent)
 	}
@@ -396,6 +400,17 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
 		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
 		cfg.Enabled = true
+		if e.TargetApp != "" {
+			// written into an app (Manticore): its endpoint, no InnoDB staging there (no merge)
+			app := cluster.GetAppFromName(e.TargetApp)
+			if app == nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, e.TargetApp, cluster.Name)
+				continue
+			}
+			port, _ := strconv.Atoi(app.GetPort())
+			cfg.Target = wire.Endpoint{Host: app.productHost(), Port: port}
+			cfg.MergeIntervalMs, cfg.MergeIntervalMaxMs = 0, 0
+		}
 		if sp := wire.StatePath(path); !fileExists(sp) {
 			if err := os.MkdirAll(filepath.Dir(sp), 0755); err != nil {
 				return err

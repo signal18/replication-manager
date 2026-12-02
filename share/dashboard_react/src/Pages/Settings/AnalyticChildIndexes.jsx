@@ -33,8 +33,8 @@ const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
-  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '' } : null
-  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', mergeInterval: '', mergeIntervalMax: '' })
+  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
+  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const tableMode = form.mode === 'table'
@@ -69,7 +69,10 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       // empty: the child's replication-plugin-merge-interval
       mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval),
       // empty: the child's replication-plugin-merge-interval-max
-      mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax)
+      mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax),
+      // a table copy keeps its own key: no document id
+      docId: tableMode ? undefined : form.docId === 'on',
+      targetApp: String(form.targetEngine || '').toLowerCase() === 'manticore' ? form.targetApp : undefined
     })
     setSaving(false)
   }
@@ -164,6 +167,13 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
               </FormControl>
+              {String(form.targetEngine || '').toLowerCase() === 'manticore' && (
+                <FormControl>
+                  <FormLabel>Target app</FormLabel>
+                  <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder='manticore1' />
+                  <FormHelperText>The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.</FormHelperText>
+                </FormControl>
+              )}
               {tableMode ? (
                 <FormControl>
                   <FormLabel>Range step</FormLabel>
@@ -187,6 +197,16 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <Input value={form.mergeIntervalMax} onChange={set('mergeIntervalMax')} placeholder="the child's (3600)" />
                 <FormHelperText>The longest merge period, up to 86400 seconds. The period self-tunes to twice the average merge duration when merges take longer than the merge interval, up to this; above it the staging grows (WARN0375). Equal to the merge interval: self-tuning off. Empty: the child's Merge Interval Max.</FormHelperText>
               </FormControl>
+              {!tableMode && (
+                <FormControl>
+                  <FormLabel>Document id</FormLabel>
+                  <Select value={form.docId} onChange={set('docId')}>
+                    <option value='on'>on</option>
+                    <option value='off'>off</option>
+                  </Select>
+                  <FormHelperText>Each row carries replication_manager_doc_id, its primary key as one 64-bit number (one integer key as is, else the first 64 bits of the MD5 of the key: CONV(LEFT(MD5(CONCAT_WS('|', key...)),16),16,10)), the same in every engine, to match rows across engines and with Manticore. Collisions are detected (WARN0376). Changing it fills the index again.</FormHelperText>
+                </FormControl>
+              )}
             </Flex>
           </Stack>
         </ModalBody>
@@ -251,6 +271,7 @@ function AnalyticChildIndexes({ clusterName, readOnly }) {
             {idx.mode === 'table' ? `${(idx.tables || []).join(', ')} → ${idx.slaveSchema}${idx.slaveTable ? '.' + idx.slaveTable : ''}` : `${idx.slaveSchema}.${idx.slaveTable}`}
             {idx.partitionColumn ? ` (by ${idx.partitionPeriod} of ${idx.partitionColumn}${idx.partitionPurgeAfterDays ? `, purged after ${idx.partitionPurgeAfterDays} days` : ''})` : ''}
           </Text>
+          {idx.docId && <Badge>doc id</Badge>}
           {(list.ready || []).includes(idx.name) ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>}
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setEditing(idx)}>Edit</RMButton>
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setRemoveName(idx.name)}>Remove</RMButton>
