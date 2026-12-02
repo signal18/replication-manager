@@ -321,7 +321,11 @@ func (app *App) CheckLate(running time.Duration) {
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlDbg,
 		"app %s: its check is still running after %s, counted as a failed check", app.Name, running.Round(time.Second))
-	app.stateApplyMu.Lock()
+	// never wait here (called from the tick): a check applying its own observation holds the
+	// lock, maybe across an orchestrator call; its observation stands for this tick
+	if !app.stateApplyMu.TryLock() {
+		return
+	}
 	defer app.stateApplyMu.Unlock()
 	if app.GetState() == stateMaintenance {
 		return

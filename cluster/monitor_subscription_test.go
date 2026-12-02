@@ -299,3 +299,27 @@ func TestSubscriptionAppsOnlyCluster(t *testing.T) {
 		t.Fatal("the app of a cluster without database servers must be subscribed")
 	}
 }
+
+// CheckLate is called from the tick: it never waits on a check that holds the member's apply
+// lock (an app's orchestrator call, a proxy's change-state script).
+func TestSubscriptionCheckLateNeverBlocks(t *testing.T) {
+	cl := newSubscriptionTestCluster()
+	pr := &Proxy{Id: "px1", ClusterGroup: cl}
+	pc := cl.proxyCheckerOf(pr)
+	app := newAppRefreshTestApp(cl, "a1", nil)
+	pc.applyMu.Lock()
+	app.stateApplyMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		pc.CheckLate(time.Minute)
+		app.CheckLate(time.Minute)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CheckLate waited on a member's apply lock")
+	}
+	pc.applyMu.Unlock()
+	app.stateApplyMu.Unlock()
+}

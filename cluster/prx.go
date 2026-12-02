@@ -542,7 +542,11 @@ func (pc *proxyChecker) Check(wg *sync.WaitGroup) {
 
 // CheckLate: the proxy's Refresh is still running after its deadline: a failed check.
 func (pc *proxyChecker) CheckLate(running time.Duration) {
-	pc.applyMu.Lock()
+	// never wait here (called from the tick): a check applying its result holds the lock, maybe
+	// across the change-state script; its result stands for this tick
+	if !pc.applyMu.TryLock() {
+		return
+	}
 	defer pc.applyMu.Unlock()
 	pc.cluster.applyProxyRefresh(pc.proxy, fmt.Errorf("refresh still running after %s", running.Round(time.Second)))
 }
