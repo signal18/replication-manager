@@ -150,7 +150,17 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc
 	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
 	time.Sleep(time.Duration(delay) * time.Second)
 
-	return svc.ProvisionServiceV3(cluster.Name, s.ServiceName)
+	if err := svc.ProvisionServiceV3(cluster.Name, s.ServiceName); err != nil {
+		return err
+	}
+	if cluster.dbFailoverPlacement() {
+		// A failover service is left stopped by its provision, and its orchestrator does not
+		// start it while the instance with the volume is in warn (the DRBD peer still
+		// syncing): started here, as an app's after its provision (pg-dwh, RapidSpace
+		// 2026-12-02: provisioned, stopped, "Timeout waiting for database to be connected")
+		return cluster.openSVCStartOrRecoverV3(svc, s.ServiceName)
+	}
+	return nil
 }
 
 // OpenSVCUpdateDatabaseTemplate regenerates the service config for a single
