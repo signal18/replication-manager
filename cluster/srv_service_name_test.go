@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"hash/crc64"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -11,7 +12,7 @@ import (
 // the child's db1 carried dev3/svc/db1, the parent master's service). The parent's own
 // servers keep theirs, and only they are the parent's to provision, unprovision or bootstrap.
 func TestParentMonitorOfChildServerCarriesTheChildServiceName(t *testing.T) {
-	c := &Cluster{Name: "dev3", Conf: &config.Config{WorkingDir: t.TempDir()}}
+	c := &Cluster{Name: "dev3", Conf: &config.Config{WorkingDir: t.TempDir()}, crcTable: crc64.MakeTable(crc64.ECMA)}
 	own, err := c.newServerMonitor("db1:3306", "u", "p", false, "", "")
 	if err != nil {
 		t.Fatal(err)
