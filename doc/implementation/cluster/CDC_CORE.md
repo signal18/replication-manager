@@ -273,6 +273,11 @@ and would still share its capture. **Its cost:** one binlog dump thread on the s
 `replication-plugin-merge-interval`): the process of the index takes it as its
 `merge_interval_ms`. A column store (DuckDB, S3) whose deletes scan merges hourly while the other
 indexes apply each checkpoint directly. Set back to 0, the staging is merged once, as for the child.
+Its maximum merge period (`merge-interval-max`; none: the child's
+`replication-plugin-merge-interval-max`) goes the same way as `merge_interval_max_ms` (see "Self-tuning
+merge period"). A change of the child's intervals writes the index TOMLs again from the indexes
+(`writeReplPluginIndexes`): before, it wrote the child's merge interval into every index TOML, and an
+index lost its own interval (a column store got the child's 0) until its next put.
 
 **An index removed and added again is a new index.** An index's id in the plugin is its name and
 the checksum of its definition (query, destination), and the plugin's State and applied record
@@ -478,6 +483,68 @@ grows on the child's disk until its merge (F3).
   - the child killed in the middle of a merge, inside the destination's transaction: the table
     was exactly as before the merge and the staging intact, and the merge run again gave the
     parent's rows.
+
+### Self-tuning merge period
+
+A consolidated destination (ColumnStore, DuckDB, S3) whose merges take long would spend its time
+merging: with a 60 s interval and 50 s merges, the staging is never quiet and the destination is
+always busy. The merge period therefore self-tunes:
+
+- **period = max(merge interval, 2 x average merge duration)**, at most the **maximum**
+  (`wire.MergePeriodMs`, the factor `wire.MergeSelfTuneFactor`). At most half of the time goes to
+  merging. The average is an exponential moving average of the merges that had something to merge
+  (`wire.MergeAvgMs`: the first merge is its own average, each next one moves it by a quarter of
+  the difference, so the last ~8 merges count). A round with nothing staged keeps the average.
+- **The maximum**: per index `merge-interval-max`, else the child's
+  `replication-plugin-merge-interval-max` (default 3600 s; 0 or unset gives 3600), at most 86400,
+  never below the merge interval (a lower value counts as the merge interval). The plugin receives it
+  as `merge_interval_max_ms` (`wire.MergeIntervalMaxMs` resolves the default, the cap and the floor;
+  repman's `indexMergeIntervalMax` uses the same function).
+- **Off-switch (T14)**: a maximum equal to the merge interval turns the self-tuning off: the period is
+  the merge interval, as before, and WARN0375 never opens. A merge interval of 0 (each checkpoint
+  applied, or an Aria index merged every round) is never self-tuned.
+- **Computed in the plugin**, which knows the durations: `mergeWhenDue` (`apply.go`) waits the
+  period, `fill` publishes it. The average is kept in `<name>.merged.json` (`avgMs`, beside `tookMs`),
+  so a restarted plugin keeps its period; a file written before has no average and the next merge
+  starts it.
+- **Scheduled from the end of the previous merge**: the merged record's `at` is taken after the
+  merge returns (`next.At` in `mergeWhenDue`), and the next merge is due `at + period`
+  (`NextMergeAt`).
+- **A merge never overlaps the previous one.** The apply loop (`runOnce`) runs in one goroutine per
+  process, started once (`go ap.run`), and calls the merge synchronously between checkpoints: a slow
+  merge delays the next round, it does not run beside it. `mergeWhenDue` also holds `merging`
+  (`TryLock`) across a merge, so any other caller skips its round instead of starting a second one
+  (`TestMergeNeverOverlaps`).
+- **When the merges cannot keep up at the maximum** (2 x average > maximum: the period is held at the
+  maximum, the staging grows between merges), the plugin says so (`mergeBehind`) and repman opens
+  **WARN0375** on the target server (server level, workload domain, beside WARN0353), naming the
+  index, the average duration, the maximum and the period. The verdict comes from the moving
+  average, so one slow merge does not open it; it is set from the status at each tick and cleared
+  with the workload states, like WARN0353 (no pstates needed). WARN0353 (merge late) is now measured
+  against the self-tuned period.
+- **Status** (`wire.Status`): `mergeTookMs` (the last merge that had something to merge),
+  `mergeAvgMs`, `mergePeriodMs`, `mergeIntervalMaxMs`, `mergeBehind`, `nextMergeAt`. The index list
+  (`replication-plugin-index-list`, `CDCIndexStatus`): `mergeEvery` (the minimum, s), `mergeEveryMax`
+  (the maximum, s, 0 for a live index), `mergePeriodMs`, `lastMergeTookMs`, `mergeAvgMs`,
+  `mergeBehind`. The GUI shows them in the index details ("Merge period"), never as a server table
+  column; the maximum is set in the index form and in the Analytic Child settings.
+
+**Only what the accumulated keys touch is merged or rebuilt** (checked 02/12, no change needed):
+
+- ColumnStore and DuckDB (`mergeTable`, `staging.go`): the merge deletes the staged keys (explicit key
+  batches, or the staged source keys joined) and inserts the staged rows: nothing else of the
+  destination is rewritten. These engines have no partitions to rebuild; a delete by key may still
+  scan the key column inside the engine (ColumnStore extent elimination, DuckDB IN lists), which is
+  the engine's cost per key batch, not a rebuild.
+- S3 (`Rebuilder`, `rebuild.go`): table mode, `changedPartitions` lists the partitions whose InnoDB
+  delta partition has rows (the delta is partitioned like the destination: no read of the S3 data);
+  index mode, `MaintainIndex` rebuilds a partition when its rows to put are not empty or a deleted
+  source key reaches one of its rows, and marks every other partition applied without touching it.
+  The second test (`IndexPartitionTouchedSQL`, a `LIMIT 1` join of the partition with the deleted
+  keys) reads the closed partitions whose applied order is behind, once per archive round: a source
+  key carries no partition value, so without a key-to-partition map (a change of the index model)
+  that probe stays. The rebuild itself is touched-only. The S3 rebuilds are scheduled by the
+  `Rebuilder` (archive interval, partition rows); the self-tuned period schedules the staging merge.
 
 ## The tables of the CDC
 
@@ -1074,6 +1141,8 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `utils/dbhelper/schema_denormalize.go`: the denormalize SQL and the destination position
   (MariaDB and MySQL; a PostgreSQL server never reaches it, T23).
 - `cluster/replplugin/wire/wire.go`: the contract (wire 2, status, create results, manifest).
+- `cluster/replplugin/wire/merge_period.go`: the self-tuned merge period (shared by the plugin and
+  repman).
 - `cluster/cluster_replplugin.go`: the supervisor, the states, the manifest and the plan gate.
 - `cluster/cluster_repl_source.go`: the source and its checks.
 - `cluster/cluster_analytic_child.go`: the analytic child's seed, tags, states, settings.
