@@ -52,6 +52,14 @@ errors, the "))" of a child.
   default; the `{version}` substitution is the parent's MariaDB release and does not apply), one
   database, `MasterSlavePgStream`/`postgresDeclared` so the server is PostgreSQL from its first
   tick, the configurator tag `analytic` (section 6), and the tables or indexes of the request.
+- **The server is an engine app** of the infrastructure's `postgres/postgres` template, the
+  path of every PostgreSQL member repman deploys (Cloud18 PostgreSQL clusters): the app
+  registers itself as the server `db1:5432/postgres` (`registerEngineAppAsServer`), and its
+  service mounts PostgreSQL's data on the template's failover volume. The child's topology is
+  neither pg-stream nor pg-logical, so the member keeps the template's active-passive shape
+  (`isReplicatedEngineCluster` false). Never the database template: it renders a MariaDB service
+  (data under `/var/lib/mysql`, `MYSQL_*` environment) with PostgreSQL's image (RapidSpace 02/12,
+  the first `dm-dwh-pg` never provisioned).
 - **Placement**: the existing active-passive path (OPENSVC_FAILOVER_PLACEMENT.md,
   `applyDBFailoverPlacement`): `prov-disk-type = volume`, `prov-db-volume-data-failover` the
   failover pool (DRBD), `prov-db-agents` the two nodes. OpenSVC runs one instance at a time

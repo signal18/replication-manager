@@ -41,8 +41,9 @@ const (
 	// childPostgresImage: a PostgreSQL child's database image by default
 	// (repl-mariadb-postgresql-cdc, CDC_POSTGRESQL_DESTINATION.md)
 	childPostgresImage = "postgres:17"
-	// childPostgresDatabase: the database of a PostgreSQL child's server (host:port/database)
-	childPostgresDatabase = "postgres"
+	// childPostgresTemplate: the app template of a PostgreSQL child's server, the
+	// infrastructure's active-passive PostgreSQL (one instance that moves with its DRBD volume)
+	childPostgresTemplate = "postgres/postgres"
 	childMasterWait       = 5 * time.Minute
 	childNodesWait        = 2 * time.Minute // the new cluster loads its orchestrator node list on its own tick
 	stagingDBCount        = 3               // the built-in refresh detaches the first of 2 replicas
@@ -900,12 +901,19 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 
 	step("servers")
 	for i := 1; i <= plan.DBCount; i++ {
-		host := fmt.Sprintf("db%d:3306", i)
 		if postgres {
-			// host:port/database: a PostgreSQL server from its first tick
-			host = fmt.Sprintf("db%d:5432/%s", i, childPostgresDatabase)
+			// A PostgreSQL server is an engine app rendered from the infrastructure's postgres
+			// template (the Cloud18 PostgreSQL members' path): its service mounts PostgreSQL's
+			// data on the template's failover volume and registers itself as the server
+			// host:5432/postgres. The database template would render a MariaDB service with
+			// PostgreSQL's image (data under /var/lib/mysql, off the volume, MYSQL_* env):
+			// RapidSpace 02/12, the first dm-dwh-pg never provisioned.
+			if err := cl.AddSeededApp(fmt.Sprintf("db%d", i), "5432", "", childPostgresTemplate, false); err != nil {
+				return cl, fail(err)
+			}
+			continue
 		}
-		if err := cl.AddSeededServer(host); err != nil {
+		if err := cl.AddSeededServer(fmt.Sprintf("db%d:3306", i)); err != nil {
 			return cl, fail(err)
 		}
 	}
