@@ -458,3 +458,24 @@ func TestLinkChannelNames(t *testing.T) {
 		t.Fatal("no WARN0368 for the stopped link")
 	}
 }
+
+// A CDC feed disabled in its TOML (an index-mode child's whole-table feed) is a link, but not a
+// stopped one: no WARN0368. The same row not started (enabled, no runner) still opens it.
+func TestDisabledCDCFeedIsNotAStoppedLink(t *testing.T) {
+	disabled := channel("cdc:repl-mariadb-mariadb-cdc", "db1.parent", "No", "No")
+	disabled.Kind = string(ReplicationKindCDC)
+	disabled.SlaveSQLRunningState = sql.NullString{String: "disabled", Valid: true}
+	if !cdcFeedDisabled(disabled) {
+		t.Fatal("a disabled CDC row is not seen as disabled")
+	}
+	notStarted := disabled
+	notStarted.SlaveSQLRunningState = sql.NullString{String: "not started", Valid: true}
+	if cdcFeedDisabled(notStarted) {
+		t.Fatal("a CDC row not started is seen as disabled")
+	}
+	native := channel("", "db1.parent", "No", "No")
+	native.SlaveSQLRunningState = sql.NullString{String: "disabled", Valid: true}
+	if cdcFeedDisabled(native) {
+		t.Fatal("a native row is never a disabled CDC feed")
+	}
+}
