@@ -74,7 +74,7 @@ func TestApplySourceKeyDeletesRowEngine(t *testing.T) {
 		keys = wire.EncodeTSV(keys, []interface{}{[]byte{byte('0' + i%10)}})
 	}
 	tf := wire.TableFiles{Schema: "dwh", Table: "sales", SourceKeys: []wire.SourceKeyFile{{Table: "tpcc.item1", Columns: []string{"i_id"}, Keys: "k"}}}
-	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` (KEY (`i_id`)) ENGINE=InnoDB SELECT `i_id` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (`i_id`)) ENGINE=InnoDB SELECT `i_id` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`replication_manager_delete_keys` (`i_id`) VALUES (?),")).WillReturnResult(sqlmock.NewResult(0, 30))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE `dwh`.`sales` FROM `dwh`.`sales` JOIN `dwh`.`replication_manager_delete_keys` AS k ON `dwh`.`sales`.`i_id` <=> k.`i_id`")).WillReturnResult(sqlmock.NewResult(0, 300))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TEMPORARY TABLE IF EXISTS `dwh`.`replication_manager_delete_keys`")).WillReturnResult(sqlmock.NewResult(0, 0))

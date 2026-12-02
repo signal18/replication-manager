@@ -238,7 +238,7 @@ func TestDeleteRowsByKeyJoin(t *testing.T) {
 	for i := range keys {
 		keys[i] = []interface{}{int64(i), int64(1)}
 	}
-	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` (KEY (`a`, `b`)) ENGINE=InnoDB SELECT `a`, `b` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (`a`, `b`)) ENGINE=InnoDB SELECT `a`, `b` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`replication_manager_delete_keys` (`a`, `b`) VALUES (?,?),(?,?)")).WillReturnResult(sqlmock.NewResult(0, int64(len(keys))))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE `dwh`.`sales` FROM `dwh`.`sales` JOIN `dwh`.`replication_manager_delete_keys` AS k ON `dwh`.`sales`.`a` <=> k.`a` AND `dwh`.`sales`.`b` <=> k.`b`")).WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TEMPORARY TABLE IF EXISTS `dwh`.`replication_manager_delete_keys`")).WillReturnResult(sqlmock.NewResult(0, 0))

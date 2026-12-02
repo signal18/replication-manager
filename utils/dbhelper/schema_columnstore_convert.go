@@ -305,6 +305,9 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 // long key and secondary indexes, dev4-dwh 30/11).
 const deleteByKeyJoinMin = 20
 
+// deleteByKeyFallbackBatch: the keys of one OR list when DeleteRowsByKeyJoin has no temporary table
+const deleteByKeyFallbackBatch = 500
+
 // DeleteRowsByKeyJoin deletes the rows of schema.table whose key columns equal one of keys, like
 // DeleteRowsByKey, through a join with a session temporary table of the keys (InnoDB, keyed on the
 // key columns, their types copied from the table, in its schema, dropped at the end, filled by
@@ -324,9 +327,23 @@ func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table str
 	cols := quoteColumns(keyColumns)
 	// in the table's schema: a session may have no default database
 	tmp := QuoteMySQLIdentifier(schema) + ".`replication_manager_delete_keys`"
-	create := "CREATE TEMPORARY TABLE " + tmp + " (KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + quoted + " WHERE 1=0"
+	// its own primary key: a hardened server refuses a table without one (innodb_force_primary_key,
+	// error 1173), and a key part may be NULL (a LEFT JOIN's), which a primary key cannot hold
+	create := "CREATE TEMPORARY TABLE " + tmp + " (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + quoted + " WHERE 1=0"
 	if _, err := conn.ExecContext(ctx, create); err != nil {
-		return DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys)
+		// no temporary table: explicit keys, deleteByKeyFallbackBatch at a time (one OR list of
+		// every key took minutes per statement)
+		var q string
+		for start := 0; start < len(keys); start += deleteByKeyFallbackBatch {
+			end := start + deleteByKeyFallbackBatch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			if q, err = DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys[start:end]); err != nil {
+				return q, err
+			}
+		}
+		return q, nil
 	}
 	defer conn.ExecContext(context.Background(), "DROP TEMPORARY TABLE IF EXISTS "+tmp)
 	if q, err := InsertKeys(ctx, conn, schema, "replication_manager_delete_keys", keyColumns, keys, false); err != nil {
