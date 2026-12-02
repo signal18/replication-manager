@@ -278,6 +278,16 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 			return fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 		withDeletes := a.initPartDeletes(wire.InitKey(in.Index, in.Schema, in.Table))
+		if withDeletes {
+			// a table still empty holds none of the part's keys: no delete (on a column store
+			// the first part's 500000 keys were 2500 DELETEs of 200 keys on an empty table)
+			if c, err := a.session(ctx, db); err == nil {
+				if has, _, err := dbhelper.TableHasRows(ctx, c, t.Schema, t.Table); err == nil && !has {
+					withDeletes = false
+				}
+				c.Close()
+			}
+		}
 		groups, skipped := splitByPartition(files[t.Inserts], files[t.Deletes], pt, time.Now().UTC())
 		a.countPurgeSkipped(skipped)
 		jobs := map[string]func(context.Context) error{}

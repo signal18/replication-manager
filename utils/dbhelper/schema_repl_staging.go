@@ -397,3 +397,21 @@ func DropTablesWithPrefix(ctx context.Context, conn sqlx.ExtContext, myver *vers
 	}
 	return done, nil
 }
+
+// TableHasRows says whether schema.table holds at least one row (SELECT 1 ... LIMIT 1, no count):
+// the first part of a CDC init skips deleting its keys from a table it knows is empty. MariaDB and
+// MySQL only (a CDC destination; PostgreSQL has none).
+func TableHasRows(ctx context.Context, conn *sqlx.Conn, schema, table string) (bool, string, error) {
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return false, "", err
+	}
+	query := "SELECT 1 FROM " + quoted + " LIMIT 1"
+	var one int
+	err = conn.QueryRowxContext(ctx, query).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, query, nil
+	}
+	return err == nil, query, err
+}
+

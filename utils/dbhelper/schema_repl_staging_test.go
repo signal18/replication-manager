@@ -289,3 +289,17 @@ func TestDeleteRowsJoinTable(t *testing.T) {
 	}
 }
 
+
+// TableHasRows: one row read at most, an empty table is no error.
+func TestTableHasRows(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`sales` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	if has, _, err := TableHasRows(ctx, conn, "dwh", "sales"); err != nil || has {
+		t.Fatalf("empty: %v %v", has, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`sales` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	if has, _, err := TableHasRows(ctx, conn, "dwh", "sales"); err != nil || !has {
+		t.Fatalf("filled: %v %v", has, err)
+	}
+}
