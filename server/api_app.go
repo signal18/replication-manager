@@ -3980,6 +3980,7 @@ func (repman *ReplicationManager) handlerMuxAppRefreshTemplateFromRepo(w http.Re
 			return
 		}
 
+		go repman.CheckAllAppTemplateDrift() // a template changed: its apps may drift (APPERR019)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write(jsondata)
@@ -4212,6 +4213,7 @@ func (repman *ReplicationManager) handlerMuxAppTemplateContentSave(w http.Respon
 		return
 	}
 
+	go repman.CheckAllAppTemplateDrift() // a template changed: its apps may drift (APPERR019)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("Template saved successfully"))
 }
@@ -4259,6 +4261,7 @@ func (repman *ReplicationManager) handlerMuxAppTemplateContentDelete(w http.Resp
 		return
 	}
 
+	go repman.CheckAllAppTemplateDrift() // a template changed: its apps may drift (APPERR019)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("Template deleted successfully"))
 }
@@ -4313,6 +4316,7 @@ func (repman *ReplicationManager) handlerMuxAppTemplateContentCreateLocalCopy(w 
 		return
 	}
 
+	go repman.CheckAllAppTemplateDrift() // a template changed: its apps may drift (APPERR019)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("Template local copy created successfully"))
 }
