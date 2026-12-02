@@ -18,6 +18,7 @@ func TestDerivedAppsDatabase(t *testing.T) {
 	c.Servers = serverList{
 		{Id: "db1", Name: "db1", Host: "db1", Port: "3306", Agent: "n1", State: "Master"},
 		{Id: "db2", Name: "db2", Host: "db2", Port: "3306", Agent: "n1,n2", State: "Slave"},
+		{Id: "x1", Name: "db1", Host: "db1.child", Port: "3306", SourceClusterName: "child"},
 	}
 	d := c.DerivedApps()
 	if len(d) != 2 || len(c.Apps) != 0 {

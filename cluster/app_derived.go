@@ -128,6 +128,9 @@ func (cluster *Cluster) DerivedApps() []DerivedApp {
 		if server == nil {
 			continue
 		}
+		if server.SourceClusterName != "" && server.SourceClusterName != cluster.Name {
+			continue // a server of another cluster this one replicates from: that cluster's member
+		}
 		d := DerivedApp{
 			Id:             server.Id,
 			Name:           server.Name,
