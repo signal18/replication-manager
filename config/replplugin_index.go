@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +31,10 @@ type ReplicationPluginIndex struct {
 	// range; "backup" (table mode), the parent's latest split dump
 	Init      string `mapstructure:"init" toml:"init" json:"init,omitempty"`
 	RangeStep int    `mapstructure:"range-step" toml:"range-step" json:"rangeStep,omitempty"`
-	// the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of
-	// the result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,
-	// 2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)
+	// the destination's partitioning (BY RANGE), when it needs one: a DATE, DATETIME or TIMESTAMP
+	// column of the result by day, week, month or year, an INT or BIGINT column by ranges of ids
+	// (1M, 2M, 5M, 10M, 20M, 50M), or any integer column by ranges of a fixed width (a number:
+	// 25 for 0-24, 25-49...); the partitions kept ahead (0: 3)
 	PartitionColumn string `mapstructure:"partition-column" toml:"partition-column" json:"partitionColumn,omitempty"`
 	PartitionPeriod string `mapstructure:"partition-period" toml:"partition-period" json:"partitionPeriod,omitempty"`
 	PartitionsAhead int    `mapstructure:"partitions-ahead" toml:"partitions-ahead" json:"partitionsAhead,omitempty"`
@@ -132,7 +134,12 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	case "1m", "2m", "5m", "10m", "20m", "50m":
 		idRange = true
 	default:
-		return fmt.Errorf("index %s: partition-period %q: day, week, month, year, or a range of ids: 1M, 2M, 5M, 10M, 20M or 50M", idx.Name, idx.PartitionPeriod)
+		// a fixed width of an integer column: 25 gives VALUES LESS THAN 25, 50, 75... (RANGE)
+		if n, err := strconv.Atoi(period); err == nil && n >= 1 && n <= maxPartitionWidth {
+			idRange = true
+			break
+		}
+		return fmt.Errorf("index %s: partition-period %q: day, week, month, year, a range of ids (1M, 2M, 5M, 10M, 20M or 50M), or the width of a range of an integer column (1 to %d)", idx.Name, idx.PartitionPeriod, maxPartitionWidth)
 	}
 	if idx.PartitionPurgeAfterDays < 0 {
 		return fmt.Errorf("index %s: partition-purge-after-days is 0 (off) or more", idx.Name)
@@ -217,6 +224,9 @@ func (conf *Config) DeleteReplicationPluginIndex(name string) bool {
 	return found
 }
 
+// maxPartitionWidth: the widest fixed-width range partition-period takes as a number (wider: 1M...)
+const maxPartitionWidth = 999999
+
 // ReplicationPluginIndexesToml renders the list as [[<section>.replication-plugin-index]]
 // tables for the saved config.
 func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error) {
@@ -234,6 +244,15 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 			if v > 0 {
 				part[k] = int64(v)
 			}
+		}
+		// the generation is part of the index's id in its plugin (its position, its init): lost at a
+		// restart, the id changed, the apply forgot the init its capture had done, and the index sat
+		// in init with no row for ever (a test child, 2026-12-02)
+		if e.Generation != 0 {
+			part["generation"] = e.Generation
+		}
+		if e.MergeInterval != nil {
+			part["merge-interval"] = int64(*e.MergeInterval)
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)

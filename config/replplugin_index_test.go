@@ -105,14 +105,14 @@ func TestReplicationPluginIndexTableMode(t *testing.T) {
 // The partition periods: a time period, or one of six id ranges; the purge on a time period only.
 func TestReplicationPluginIndexPartitionPeriods(t *testing.T) {
 	base := ReplicationPluginIndex{Name: "x", Mode: "table", Tables: []string{"a.t"}, SlaveSchema: "p", PartitionColumn: "c"}
-	for _, ok := range []string{"day", "week", "month", "year", "1M", "2M", "5m", "10M", "20M", "50M"} {
+	for _, ok := range []string{"day", "week", "month", "year", "1M", "2M", "5m", "10M", "20M", "50M", "25", "1", "999999"} {
 		i := base
 		i.PartitionPeriod = ok
 		if err := ValidateReplicationPluginIndex(i); err != nil {
 			t.Fatalf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"decade", "3M", "100M", "0M", "M", "1G"} {
+	for _, bad := range []string{"decade", "3M", "100M", "0M", "M", "1G", "0", "-5", "1000000"} {
 		i := base
 		i.PartitionPeriod = bad
 		if err := ValidateReplicationPluginIndex(i); err == nil {
@@ -133,3 +133,35 @@ func TestReplicationPluginIndexPartitionPeriods(t *testing.T) {
 		t.Fatal("a negative purge must be refused")
 	}
 }
+
+// The generation (part of the index's id in its plugin) and the merge interval survive the saved
+// config: lost at a restart, the id changed and the apply forgot the init its capture had done.
+func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
+	conf := &Config{}
+	sixty := 60
+	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", MergeInterval: &sixty, PartitionColumn: "w", PartitionPeriod: "25"}); err != nil {
+		t.Fatal(err)
+	}
+	gen := conf.ReplicationPluginIndexes[0].Generation
+	out, err := conf.ReplicationPluginIndexesToml("saved-c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := toml.Load(out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var back struct {
+		C struct {
+			Indexes []ReplicationPluginIndex `toml:"replication-plugin-index"`
+		} `toml:"saved-c1"`
+	}
+	if err := tree.Unmarshal(&back); err != nil || len(back.C.Indexes) != 1 {
+		t.Fatalf("%v %+v", err, back)
+	}
+	b := back.C.Indexes[0]
+	if gen == 0 || b.Generation != gen || b.MergeInterval == nil || *b.MergeInterval != 60 || b.PartitionPeriod != "25" {
+		t.Fatalf("generation %d -> %d, merge %v, period %q\n%s", gen, b.Generation, b.MergeInterval, b.PartitionPeriod, out)
+	}
+}
+
