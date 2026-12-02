@@ -238,7 +238,8 @@ func (cluster *Cluster) checkCanReprovision(server *ServerMonitor) error {
 	}
 	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
 		var err error
-		if cluster.OpenSVCConnect().IsV3() {
+		svc := cluster.OpenSVCConnect()
+		if svc.IsV3() {
 			_, err = server.GenerateDBTemplateV3()
 		} else {
 			_, err = server.GenerateDBTemplateV2()
@@ -472,7 +473,8 @@ func (m *appActionMember) markDue() {
 // instanceUp reads the orchestrator's instance state of one node (OpenSVC v3): an instance
 // stop or start is not seen by the app's check while other instances answer.
 func (m *appActionMember) instanceUp() bool {
-	nodes, err := m.c.OpenSVCConnect().GetServiceNodeFromStateV3(m.app.GetServiceName())
+	svc := m.c.OpenSVCConnect()
+	nodes, err := svc.GetServiceNodeFromStateV3(m.app.GetServiceName())
 	if err != nil {
 		return false
 	}
@@ -485,7 +487,11 @@ func (m *appActionMember) instanceUp() bool {
 }
 
 func (m *appActionMember) instanceLevel() bool {
-	return m.node != "" && m.c.GetOrchestrator() == config.ConstOrchestratorOpenSVC && m.c.OpenSVCConnect().IsV3()
+	if m.node == "" || m.c.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+		return false
+	}
+	svc := m.c.OpenSVCConnect()
+	return svc.IsV3()
 }
 
 func (m *appActionMember) Stop(a DeployAction) error {
