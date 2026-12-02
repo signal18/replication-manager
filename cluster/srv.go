@@ -491,7 +491,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 		// ran its MySQL query at start: column "engine" does not exist)
 		server.DBVersion.Flavor = "PostgreSQL"
 	}
-	server.ServiceName = cluster.Name + "/svc/" + server.Name
 	server.IsGroupReplicationSlave = false
 	server.IsGroupReplicationMaster = false
 	server.JobResults = config.NewTasksMap()
@@ -508,6 +507,10 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	} else {
 		server.SourceClusterName = cluster.Name
 	}
+	// The orchestrator service is the owning cluster's: a child's server that the parent
+	// monitors (AddChildServers) is the child's service, never the parent's service of the same
+	// short name (dev3: the child's db1 carried dev3/svc/db1, the parent master's service).
+	server.ServiceName = server.SourceClusterName + "/svc/" + server.Name
 
 	if server.Domain != "" {
 		// server.Domain comes from GetDomain()/GetDomainHeadCluster()
@@ -2721,7 +2724,7 @@ func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
 		return nil
 	}
 
-	srvname := cluster.Name + "/svc/" + server.Name
+	srvname := server.ServiceName
 
 	svc := cluster.OpenSVCConnect()
 	agents, err := svc.GetServiceNodeFromState(srvname)
