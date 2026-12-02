@@ -112,10 +112,27 @@ func (m *serverActionMember) Stop(a DeployAction) error {
 	if a.Kind == ActionUpgrade && a.Pass == "pull" {
 		stop = m.c.StopDatabaseServiceClean // innodb_fast_shutdown=0 before a new release
 	}
-	if err := stop(m.s); err != nil {
+	if err := m.stopWhenIdle(stop); err != nil {
 		return err
 	}
 	return m.c.WaitDatabaseFailed(m.s)
+}
+
+// stopWhenIdle retries a stop the orchestrator refuses because an orchestration of the service
+// is still running (OpenSVC 409 "already in progress"), as openSVCRestartWhenIdleV3 does for a
+// restart, bounded by orchestrationSettleTimeout. dev3 2026-12-02: the PostgreSQL switchover
+// restarts the old primary as a standby; the rolling restart's stop of that server came while
+// the switchover's start orchestration was still running and was refused.
+func (m *serverActionMember) stopWhenIdle(stop func(*ServerMonitor) error) error {
+	deadline := time.Now().Add(orchestrationSettleTimeout)
+	for {
+		err := stop(m.s)
+		if err == nil || !isOrchestrationInProgress(err) || time.Now().After(deadline) {
+			return err
+		}
+		m.warnf("Stop of %s refused while an orchestration runs, retrying: %s", m.s.URL, err)
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // Act: the action on the stopped server.
