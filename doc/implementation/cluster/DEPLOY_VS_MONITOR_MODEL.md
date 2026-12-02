@@ -966,6 +966,39 @@ alerts from what the monitors return. The app never schedules monitoring: it onl
 deployment. A member's check interval (`app-monitor-interval`, a route's interval) stays a property
 of its monitor, read by the tick ("due this tick or not"), never a loop of its own.
 
+**An app's ping is a subscription to the cluster monitor** (the maintainer, 02/12):
+- on create or load, a member registers with its cluster: its monitor plugin, its interval, its
+  deadline;
+- the cluster tick is the only scheduler: it calls the subscriptions that are due, one goroutine per
+  member, each with its deadline;
+- the result is published to the member (its state, its GUI row) and to the cluster (HA, alerts,
+  workflows);
+- removing the member unsubscribes it;
+- an `rdbms`-mode app registers no ping of its own: it subscribes to its server's result (the
+  server's subscription is the database server's, checked once).
+
+```go
+// Naming (T19): no monitor subscription exists yet; the nearest pair in the tree is
+// RegisterBackup / UnregisterBackup (backup_discovery_register.go), a different concept (a record),
+// so the maintainer's word is used: Subscribe / Unsubscribe.
+type MonitorSubscription struct {
+	Member   string        // the member's id (server, proxy, app, CDC link)
+	Monitor  Monitor       // its object monitor: ping, collect, die
+	Interval time.Duration // 0 = every tick (servers); an app's app-monitor-interval
+	Deadline time.Duration // the cluster timeout by default
+	Source   string        // for an rdbms-mode app: the server whose result it takes; no ping of its own
+}
+
+func (cluster *Cluster) Subscribe(s MonitorSubscription) error // on create or load
+func (cluster *Cluster) Unsubscribe(member string)             // on removal
+
+// The tick: snapshot the due subscriptions under the lock, run them without it, one goroutine each
+// with its deadline (over it = a failed ping), then publish: servers first and the failover
+// detection, then the others; each result to its member and to the cluster. A subscription with a
+// Source is fed the source's result, never pinged.
+func (cluster *Cluster) runDueSubscriptions(tick int64)
+```
+
 **F2 guard (the perpetual-monitoring invariant):** a slow or hung member, an app above all, must
 never stall the monitoring of the database servers:
 - one goroutine per member, each with a deadline (the cluster `timeout`): what `TopologyDiscover`
@@ -1084,8 +1117,10 @@ declarations (section 3.0).
    opcache, slow requests) embedding monitor_http's route checks, the reload as the `apply-config`
    primitive. Gate: unit tests on recorded status pages, a PHP app resized live on a dev instance.
 7a. **One monitoring scheduler: the cluster tick** (section 4.7), after the derived Apps (v4) and
-   before persisting them: the app batch stops being a loop of its own; each tick walks servers,
-   proxies, apps and CDC links and calls each member's object monitor in its own goroutine with the
+   before persisting them: the app batch stops being a loop of its own; every member subscribes to
+   the cluster monitor on create or load (`cluster.Subscribe`: its monitor plugin, interval, deadline;
+   `Unsubscribe` on removal; an `rdbms`-mode app takes its server's result); each tick calls the due
+   subscriptions, servers, proxies, apps and CDC links, each member's object monitor in its own goroutine with the
    cluster `timeout` as deadline (the `TopologyDiscover` fan-out reused, proxies included), member
    intervals read as "due or not", no lock held across a ping, a member over its deadline counted as
    a failed ping, servers applied and failover detection first. Gate: the failover regtests
