@@ -201,6 +201,7 @@ var tests = []string{
 	"testMaintenancePersistReload",
 	"testAppWarningDebounceAndRecovery",
 	"testAppMonitorHTTP",
+	"testAppMonitorProduct",
 	"testAppCheckInterval",
 	"testAppConditionalVariablesOpenSVC",
 	"testAppConditionalProxiesOpenSVC",
@@ -369,6 +370,7 @@ var testTargets = map[string][]TestTarget{
 	"testJobsRoundTrip":                                                        {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes}}},
 	// its own local web service: any cluster
 	"testAppMonitorHTTP": anyCluster,
+	"testAppMonitorProduct": anyCluster,
 	"testAppCheckInterval": anyCluster,
 	// #2282: provision a two-agent app (OpenSVC v3); the proxies one also needs two proxies on two app agents
 	"testAppConditionalVariablesOpenSVC":                                       {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
