@@ -423,16 +423,17 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		return refuse("replication-plugin-feed-schema-map: " + err.Error())
 	}
 	return wire.Config{
-		SchemaMap:       schemaMap,
-		Plugin:          replStreamPlugin,
-		Enabled:         true,
-		Role:            wire.RoleApply,
-		Transport:       wire.TransportS3,
-		S3:              st,
-		Target:          wire.Endpoint{Host: tm.Host, Port: atoiPort(tm.Port), User: cluster.GetDbUser()},
-		BatchTimeoutMs:  cluster.replPluginCheckpointMs(),
-		MergeIntervalMs: cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		Threads:         cluster.Conf.ReplicationPluginThreads,
+		SchemaMap:          schemaMap,
+		Plugin:             replStreamPlugin,
+		Enabled:            true,
+		Role:               wire.RoleApply,
+		Transport:          wire.TransportS3,
+		S3:                 st,
+		Target:             wire.Endpoint{Host: tm.Host, Port: atoiPort(tm.Port), User: cluster.GetDbUser()},
+		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
+		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		Threads:            cluster.Conf.ReplicationPluginThreads,
 	}, keys, true
 }
 

@@ -394,6 +394,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.Rules, cfg.StartGTID, cfg.SourceChannel = nil, "", ""
 		cfg.Indexes = []wire.Index{cluster.replPluginIndexOf(base.SourceCluster, e)}
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
+		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
 		cfg.Enabled = true
 		if sp := wire.StatePath(path); !fileExists(sp) {
 			if err := os.MkdirAll(filepath.Dir(sp), 0755); err != nil {
@@ -450,6 +451,18 @@ func (cluster *Cluster) indexMergeInterval(e config.ReplicationPluginIndex) int 
 		return 86400
 	}
 	return v
+}
+
+// indexMergeIntervalMax is the maximum merge period of index e, in seconds, the self-tuning's bound
+// (wire.MergePeriodMs): its own (merge-interval-max), else the child's
+// (replication-plugin-merge-interval-max); 0 gives wire.MergeIntervalMaxDefault, at most 86400,
+// never below the index's merge interval (equal to it: the self-tuning off).
+func (cluster *Cluster) indexMergeIntervalMax(e config.ReplicationPluginIndex) int {
+	v := cluster.Conf.ReplicationPluginMergeIntervalMax
+	if e.MergeIntervalMax != nil {
+		v = *e.MergeIntervalMax
+	}
+	return int(wire.MergeIntervalMaxMs(cluster.indexMergeInterval(e)*1000, v*1000) / 1000)
 }
 
 // ConsolidatedMergeIntervalDefault: the merge interval, in seconds, of an index on a column store

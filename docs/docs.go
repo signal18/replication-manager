@@ -30155,16 +30155,36 @@ const docTemplate = `{
                 "lastMerge": {
                     "type": "string"
                 },
+                "lastMergeTookMs": {
+                    "type": "integer"
+                },
                 "maxKeysPerBatch": {
                     "description": "MaxKeysPerBatch: the packed keys one unpack restricts the query to; 0: the plugin's default",
                     "type": "integer"
+                },
+                "mergeAvgMs": {
+                    "type": "integer"
+                },
+                "mergeBehind": {
+                    "type": "boolean"
                 },
                 "mergeEvery": {
                     "description": "MergeEvery: the index's merge interval in seconds, its own or the child's (0: live);\nLastMerge, NextMerge: its last merge and the next one due (RFC 3339); WaitingMB: what its\nprocess has not applied yet",
                     "type": "integer"
                 },
+                "mergeEveryMax": {
+                    "description": "the self-tuned merge period (CDC_CORE.md): MergeEveryMax, the longest period in seconds (its\nown merge-interval-max or the child's, resolved; equal to MergeEvery: the self-tuning off);\nfrom its running process, MergePeriodMs the period the next merge waits from the end of the\nlast one, LastMergeTookMs and MergeAvgMs the last merge's duration and the moving average of\nthe durations, MergeBehind the merges cannot keep up at the maximum (WARN0375)",
+                    "type": "integer"
+                },
                 "mergeInterval": {
                     "description": "MergeInterval: the seconds between two merges of the index's InnoDB staging into its\ndestination (0: every checkpoint applied directly), up to 86400; nil, the child's\nreplication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes\nwhile the other indexes stay live.",
+                    "type": "integer"
+                },
+                "mergeIntervalMax": {
+                    "description": "MergeIntervalMax: the longest merge period the self-tuning may reach, in seconds (the period\nis the merge interval, or twice the average merge duration when the merges take longer), up to\n86400; nil, the child's replication-plugin-merge-interval-max; equal to the merge interval,\nthe self-tuning off; below it, counted as the merge interval.",
+                    "type": "integer"
+                },
+                "mergePeriodMs": {
                     "type": "integer"
                 },
                 "mode": {
@@ -30178,7 +30198,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "partitionColumn": {
-                    "description": "the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of\nthe result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,\n2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)",
+                    "description": "the destination's partitioning (BY RANGE), when it needs one: a DATE, DATETIME or TIMESTAMP\ncolumn of the result by day, week, month or year, an INT or BIGINT column by ranges of ids\n(1M, 2M, 5M, 10M, 20M, 50M), or any integer column by ranges of a fixed width (a number:\n25 for 0-24, 25-49...); the partitions kept ahead (0: 3)",
                     "type": "string"
                 },
                 "partitionPeriod": {
@@ -32358,6 +32378,10 @@ const docTemplate = `{
                     "description": "MergeInterval: the seconds between two merges of the index's InnoDB staging into its\ndestination (0: every checkpoint applied directly), up to 86400; nil, the child's\nreplication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes\nwhile the other indexes stay live.",
                     "type": "integer"
                 },
+                "mergeIntervalMax": {
+                    "description": "MergeIntervalMax: the longest merge period the self-tuning may reach, in seconds (the period\nis the merge interval, or twice the average merge duration when the merges take longer), up to\n86400; nil, the child's replication-plugin-merge-interval-max; equal to the merge interval,\nthe self-tuning off; below it, counted as the merge interval.",
+                    "type": "integer"
+                },
                 "mode": {
                     "description": "Mode: \"index\" (or empty), the query SQL; \"table\", the tables of Tables copied as they are\ninto SlaveSchema (SlaveTable renames a single table)",
                     "type": "string"
@@ -32366,7 +32390,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "partitionColumn": {
-                    "description": "the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of\nthe result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,\n2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)",
+                    "description": "the destination's partitioning (BY RANGE), when it needs one: a DATE, DATETIME or TIMESTAMP\ncolumn of the result by day, week, month or year, an INT or BIGINT column by ranges of ids\n(1M, 2M, 5M, 10M, 20M, 50M), or any integer column by ranges of a fixed width (a number:\n25 for 0-24, 25-49...); the partitions kept ahead (0: 3)",
                     "type": "string"
                 },
                 "partitionPeriod": {
@@ -35316,6 +35340,10 @@ const docTemplate = `{
                 "provDbHostVmids": {
                     "type": "string"
                 },
+                "provDbHttpProxy": {
+                    "description": "HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none",
+                    "type": "string"
+                },
                 "provDbJobsDockerRunArgs": {
                     "type": "string"
                 },
@@ -35344,6 +35372,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provDbNetMask": {
+                    "type": "string"
+                },
+                "provDbNoProxy": {
+                    "description": "names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names",
                     "type": "string"
                 },
                 "provDbOvercommitPct": {
@@ -35920,6 +35952,9 @@ const docTemplate = `{
                     }
                 },
                 "replicationPluginMergeInterval": {
+                    "type": "integer"
+                },
+                "replicationPluginMergeIntervalMax": {
                     "type": "integer"
                 },
                 "replicationPluginPublishCloud18User": {
