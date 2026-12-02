@@ -34,7 +34,7 @@ that wrapping changed nothing.
 
 | Action | Stop | Act | Start |
 |---|---|---|---|
-| restart, apply-config | freeze, `StopDatabaseService`, `WaitDatabaseFailed` | `UpgradeDatabaseDeploymentOnStart(keepImage)`, non-fatal as before | `StartDatabaseWaitRejoin` (in place: `StartDatabaseService` + `WaitDatabaseStart`), unfreeze |
+| restart, apply-config | freeze, `StopDatabaseService` (retried while OpenSVC answers that an orchestration of the service is in progress, bounded like the idle restart), `WaitDatabaseFailed` | `UpgradeDatabaseDeploymentOnStart(keepImage)`, non-fatal as before | `StartDatabaseWaitRejoin` (in place: `StartDatabaseService` + `WaitDatabaseStart`), unfreeze |
 | upgrade, image ("pull" / "clean") | freeze, `StopDatabaseServiceClean` (pull) or `StopDatabaseService` (clean), `WaitDatabaseFailed` | `UpdateDatabaseServiceConfig(forcePull)`: before the stop on OpenSVC, after it on Kubernetes; fatal on a Kubernetes pull, warned otherwise | `StartDatabaseWaitRejoin`, unfreeze |
 | upgrade, on-premise | `StopDatabaseServiceClean`, `WaitDatabaseFailed` | the host step (`rollingUpgradeHostStep`), the upgrade script (`UpgradeDatabaseService`, which starts it) | `WaitDatabaseStart` |
 | reprovision | the check: the orchestrator answers (`Check`) and, on OpenSVC, the definition renders. Nothing is stopped or destroyed | `UnprovisionDatabaseService`, `WaitDatabaseFailed`, `InitDatabaseService` | `StartDatabaseWaitRejoin` (the old master: `WaitDatabaseStart`), then the reseed wait (`waitRollingReseed`) |
@@ -70,7 +70,9 @@ themselves (below).
   ones left out) is put in maintenance, its binlog backup awaited where the policy says, stopped,
   acted on, started, synced with the master, taken out of maintenance; then a switchover
   (`SwitchoverWaitTest`); if the master did not move, the old master is left as it is; else the
-  old master is put in maintenance, each pass run on it with a sync after each, taken out of
+  workflow waits until the monitor sees the old master as a replica (`WaitDatabaseReplica`: a
+  PostgreSQL switchover restarts the old primary as a standby; a MariaDB one is a replica at
+  once), then the old master is put in maintenance, each pass run on it with a sync after each, taken out of
   maintenance; then the switchover back (`SwitchOver`). Two switchovers, as before.
 - **Member by member** (`memberByMemberWorkflow`), for everything else: stop, act, start, one
   member after the other.
@@ -198,7 +200,7 @@ and `prov-db-cleanup-script` still pass the database user and password on the co
 
 Servers use the existing waits (`WaitDatabaseFailed`, `StartDatabaseWaitRejoin`,
 `WaitDatabaseStart`), which read the monitor's state. Proxies and apps wait on `IsDown()`, read
-every second for at most `monitoring-wait-retry` ticks, plus twice the app's check interval for
+every second (the member is marked due at each read) for at most `monitoring-wait-retry` ticks, plus twice the app's check interval for
 an app. After each stop and start, the member is marked due (`MarkDue`): the monitor scheduler
 checks it at the next tick instead of after its interval (60 s by default for an app). An app
 checked through its server (an engine app in rdbms mode) marks its server. One instance of a
