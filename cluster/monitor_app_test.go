@@ -281,3 +281,13 @@ func TestProductCheckFailureRecordsAPPERR013(t *testing.T) {
 		t.Fatalf("short app-host: want the cluster address, got %s", h)
 	}
 }
+
+// A monitor-only app has no service definition: hashing it never refuses it (APPERR012), which
+// failed a monitor-only app on an OpenSVC cluster.
+func TestRefreshAppTemplateMD5MonitorOnly(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
+	app := &App{Id: "ap1", Name: "cache", ClusterGroup: cl, Mutex: &sync.Mutex{}, AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: "6379", AppMonitorOnly: true}}
+	if err := cl.RefreshAppTemplateMD5(app); err != nil || app.getServiceDefinitionError() != "" {
+		t.Fatalf("monitor-only: %v %q", err, app.getServiceDefinitionError())
+	}
+}
