@@ -215,6 +215,98 @@ Each family keeps its own copy of the same state, failure and maintenance bookke
 provisioning section builder and its own check loop: one implementation per concern is the
 interface's base, the family's own work its plugin.
 
+## One scheduler: the cluster tick (as built)
+
+*DEPLOY_VS_MONITOR_MODEL.md section 4.7 and step 7a, as built in `cluster/monitor_subscription.go`.*
+
+There used to be two monitoring loops: the cluster tick pinged the servers under `cluster.Lock()`
+and refreshed the proxies one after the other, and an app batch (`maybeRefreshAppsAsync`) ran
+next to it, single-flight, waited for at most `timeout` + 1 s. Now there is one: **every member
+subscribes to its cluster's monitor, and the tick is the only scheduler.**
+
+**The subscription.**
+
+```go
+type Checker interface { GetId() string; Check(wg *sync.WaitGroup) } // the part of Monitor the tick runs
+
+type MonitorSubscription struct {
+	Member   string        // server/<id>, proxy/<id>, app/<id>
+	Monitor  Checker       // the object monitor; a proxy through its proxyChecker
+	Interval time.Duration // 0 = every tick (servers, proxies); an app: its shortest check interval
+	Deadline time.Duration // 0 = monitorSubscriptionDeadline(timeout) = db-servers-connect-timeout + 1 s
+	Source   string        // an rdbms-mode app: server/<id>, whose result it takes; no ping of its own
+}
+func (cluster *Cluster) Subscribe(s MonitorSubscription) error
+func (cluster *Cluster) Unsubscribe(member string)
+```
+
+The registry has its own mutex, never the cluster's. `syncMonitorSubscriptions` (first thing in
+`TopologyDiscover`) keeps it in step with `cluster.Servers`, `cluster.Proxies` and `cluster.Apps`.
+Those lists are the truth (F5): a member created or loaded is subscribed at the next tick, a
+member dropped is unsubscribed and its app findings leave the aggregate, and an app's interval and
+rdbms source are refreshed.
+
+**The tick.**
+
+| Phase | Where | What | Waited? |
+|---|---|---|---|
+| servers | `TopologyDiscover` → `pingServers` | the ignored servers, then the others, one goroutine each, **without the cluster lock**; the lock is taken after, for the topology | each at most its deadline |
+| proxies | phase 2, `refreshProxies` | one goroutine per proxy (they were sequential), `proxyChecker.Check` = `Refresh` + `applyProxyRefresh` + `FetchStats` | each at most its deadline |
+| apps | phase 2, `startAppChecks` | the due apps, one goroutine each; each publishes its findings when it ends (`publishAppCheck`) | **no** |
+| failover | end of the tick, `CheckFailed` | unchanged, never behind an app | |
+
+**Due rule** (`subscriptionDue`):
+- a member is due when it has never run, when its interval is 0, when a failure is pending
+  (`CheckPending`: an app with a failed check, a fail count, or a debounce below its threshold; it
+  is then checked at every tick, as before), or when its interval has elapsed (`appCheckSlack`);
+- a `Source` member is due once its source has ended a check since its own last run.
+
+Inside an app, `runCheck` still keeps each check on its own interval.
+
+**Deadline** (F2, T18):
+- A check runs in its own goroutine. A watcher closes `settled` at its end or at its deadline,
+  whichever comes first, and the phase waits on `settled` only.
+- A member still running is skipped at the next tick (single-flight, counted). A caller that finds
+  it within its deadline (a provisioning's `TopologyDiscover` next to the tick's) waits for it like
+  one of its own.
+- Past its deadline, the member's `CheckLate` is called once per tick for as long as the check runs:
+  - **an app**: a failed check (`applyFailedObservation`, Suspect then Failed at MaxFail, the
+    transition alerted from `commitStateTransitionAlert`, the one place);
+  - **a proxy**: a failed refresh (`applyProxyRefresh`, the same path as a failed `Refresh`);
+  - **a database server**: **no failure counted.** Only a failed connect counts. The connect is
+    bounded by `db-servers-connect-timeout` (`connectBounded`, and the `agent` check type's HTTP
+    client), so it counts itself. A slow collection on a busy master would otherwise end in a false
+    failover. WARN0377 (HA view, the server) says the check is still `connecting` or `collecting`
+    (`ServerMonitor.monitorPhase`), set at every tick while it runs.
+- The observation of a member is applied under its own mutex (`App.stateApplyMu`,
+  `proxyChecker.applyMu`), so a late check and `CheckLate` never interleave.
+- **The race left on purpose (F8):** a server's collection past its deadline goes on while the
+  topology reads that server. Before, the same case froze the whole monitor, and this only happens
+  when the collection outlives the deadline. Moving the collection into locals, published under the
+  server's lock, is the follow-up that removes it.
+
+**What was removed:** `maybeRefreshAppsAsync`, `appRefreshInProgress`, the `appsDone` wait and
+`appRefreshTickWait` (now `monitorSubscriptionDeadline`), and the sequential loop of
+`refreshProxies`.
+
+**What stays:**
+- `publishedAppErrStates` is read by `EmitAppErrors` as before, now rebuilt from each app's last
+  check.
+- `AppRefreshLast*`: the oldest check in flight, the last end, the longest duration, the app count.
+  `AppRefreshSkippedCount` is the number of apps still checking at this tick.
+- APPERR007 fires on a stuck check only. "Stale" has no meaning once apps run on their interval.
+
+**Tests:** `cluster/monitor_subscription_test.go`:
+- a hung server bounded by its deadline and not waited for again;
+- a hung app that never delays the servers or the failover detection;
+- unsubscribe stops the calls;
+- the interval;
+- an rdbms app reads its server's result;
+- no goroutine leak over 200 ticks;
+- a late proxy counts its failures.
+
+The app-side tests are in `cluster/cluster_app_refresh_test.go`.
+
 ## The path, every step building and passing its tests
 
 1. **The interface, monitor_rdbms behind it** (one monitor plugin for MariaDB, MySQL and PostgreSQL,
