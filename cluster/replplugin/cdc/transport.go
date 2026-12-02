@@ -188,8 +188,9 @@ func decodeCheckpoint(r io.Reader) (wire.Manifest, map[string][]byte, error) {
 	if err := json.Unmarshal(mb, &m); err != nil {
 		return m, nil, err
 	}
-	// wire 1 wrote the same checkpoints (replication-manager applied them): kept after an upgrade
-	if m.Wire != 1 && m.Wire != wire.WireVersion {
+	// wires 1 and 2 wrote the same checkpoints: kept after an upgrade, so a running index does not
+	// restart its init
+	if m.Wire != 1 && m.Wire != 2 && m.Wire != wire.WireVersion {
 		return m, nil, fmt.Errorf("checkpoint of wire %d, this plugin wire %d", m.Wire, wire.WireVersion)
 	}
 	return m, files, nil

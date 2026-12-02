@@ -26,7 +26,11 @@ import (
 // WireVersion is the version of this contract; a plugin built for another one is refused.
 // 2: the plugin applies its checkpoints itself (the CDC core, cluster/replplugin/cdc), its
 // status says what it applied and merged; a plugin of wire 1 only captured.
-const WireVersion = 2
+// 3 (release 4.0.1): the index apply is set-based, column stores accumulate (merge interval 60 s
+// by default, 0 refused), the init loads in bulk and reports its progress, apply providers and
+// editions; a replication-manager of another release refuses a plugin built for this one, and
+// the reverse.
+const WireVersion = 3
 
 // BinaryPrefix names a replication plugin binary of the first releases: replplugin-<plugin>.
 // Not "plugin-": the log plugin loader takes every plugin-* it finds. A binary named after its
