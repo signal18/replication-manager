@@ -63,6 +63,7 @@ const (
 	ReplicationPluginMariaDBS3CDC          = "repl-mariadb-s3-cdc"
 	ReplicationPluginPostgreSQLMariaDBCDC  = "repl-postgresql-mariadb-cdc"
 	ReplicationPluginMariaDBPostgreSQLCDC  = "repl-mariadb-postgresql-cdc"
+	ReplicationPluginMariaDBManticoreCDC   = "repl-mariadb-manticore-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -117,6 +118,8 @@ var cdcPlugins = []cdcPluginDef{
 	// editions, the public one copying tables (its binary replplugin-postgres), the enterprise one
 	// adding the index mode (its manifest: edition enterprise)
 	cdcDef(ReplicationPluginMariaDBPostgreSQLCDC, "postgres", "PostgreSQL CDC", "postgresql", []string{"MariaDB"}, []string{"PostgreSQL"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	// an index written into a Manticore app of the child (target-app), its real-time table
+	cdcDef(ReplicationPluginMariaDBManticoreCDC, "manticore", "Manticore", "manticore", []string{"MariaDB"}, []string{"Manticore"}, CDCTopologyDenormalize),
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.
@@ -135,7 +138,7 @@ type KnownChildDestination struct{ Name, Short, Label string }
 func KnownChildDestinations() []KnownChildDestination {
 	var out []KnownChildDestination
 	for _, d := range cdcPlugins {
-		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" {
+		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || d.short == "manticore" {
 			continue
 		}
 		out = append(out, KnownChildDestination{Name: d.name, Short: d.short, Label: d.manifest.Label})

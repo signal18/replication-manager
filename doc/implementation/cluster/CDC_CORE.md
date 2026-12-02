@@ -698,6 +698,62 @@ index status says the last merge was append-only or consolidated.
   (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
   native replication.
 
+## The document id of an index (decided 02/12, coded)
+
+Every denormalized index (index mode) carries a **document id**: one 64-bit number per row, computed
+by the core from the row's primary key, the same in every destination. Manticore uses it as its
+document id; every other engine carries it, so the rows of one index can be matched across engines
+and joined back by id (a SphinxSE result to its MariaDB rows, a check between two engines of the same
+query).
+
+- **The column**: `replication_manager_doc_id`, the core's prefix for its own columns (as
+  `replication_manager_seq`, `replication_manager_key`), `BIGINT UNSIGNED NOT NULL`, the last column
+  of the destination. Indexed on the row engines (InnoDB, Aria, RocksDB, TidesDB: a secondary index,
+  not unique, so a collision never refuses a row), carried as a plain column on the column stores
+  (ColumnStore, DuckDB, S3), `NUMERIC(20,0)` on PostgreSQL (no unsigned 64-bit type), the document id
+  itself on Manticore.
+- **The value**:
+  - a primary key of **one integer column**: that value as is (a value of 0 or below is refused, see
+    below);
+  - otherwise **the first 64 bits of the MD5 of the key**, the MySQL-compatible form:
+    `CAST(CONV(LEFT(MD5(CONCAT_WS('|', k1, k2, ...)), 16), 16, 10) AS UNSIGNED)`, so the same id can
+    be computed in MariaDB SQL (and in PostgreSQL:
+    `('x' || left(md5(concat_ws('|', k1, k2, ...)), 16))::bit(64)::bigint`, read as unsigned);
+  - the key is the index's primary key (`indexMeta.key`: every source table's row key, deduplicated (a
+    key column joined by an equality appears once), in key order;
+    a partition column added for MariaDB's partitioning is not part of it);
+  - **the exact bytes**: each key value as MariaDB's text protocol renders it (the bytes the core
+    already reads, `ParseTime` off, and writes to its TSV: an integer in decimal, a `DECIMAL` with its
+    scale, a `DATETIME` as `YYYY-MM-DD hh:mm:ss[.ffffff]`, a string in its bytes), joined by `|`, then
+    MD5; the id is the first 8 bytes of the digest, big-endian. Go (`cdc.DocID`) and SQL
+    (`dbhelper.DocIDExpr`, MariaDB and PostgreSQL, T23) are tested against each other on the same rows.
+- **Refused, with the reason, before anything is written** (the index's schema element): a `NULL`-able
+  key column (`CONCAT_WS` skips NULLs: two keys would give one id), a `FLOAT` or `DOUBLE` key column
+  (its text form is not stable), a key column in a character set other than utf8mb4, utf8mb3, ascii
+  or binary (the SQL form must hash the same bytes). At the apply, a NULL key part or a single integer
+  key of 0 or below stops the index with its state (never a guessed id).
+- **Collisions, detected by the core, never silent** (a 64-bit hash of 200M keys collides with a
+  probability near 1/1000; accepted, so detected):
+  - **at the init**: at its last part, the distinct ids against the rows the init read (kept in the
+    reader's applied record with each part, so a restart keeps the count); fewer distinct ids is a
+    collision;
+  - **on the apply**: on the row engines and Manticore, each batch's ids are looked up first (the id
+    is indexed there) and an id held by a row with another key is a collision; on the column stores
+    (no index to look up), the distinct-id count after each merge (one column scanned, at the merge
+    interval);
+  - a collision is a WARNING of the child's HA domain, naming the index, the id and the two keys. On
+    an engine where the key is the primary key (the SQL engines) both rows are kept; on Manticore,
+    where the id is the document, the row already there is kept and the newer one is not written
+    (the state names it). The feed goes on.
+- **The option** (T14): `doc_id` of the index (TOML `doc_id`, the index API's `docId`), on by default
+  for an index added from now on (written explicitly at its creation), off for an index stored
+  before (it has none): an existing index does not change. Turning it on or off changes the index's
+  definition, so its id, so it is re-initialized. Manticore refuses an index without it unless its
+  key is one integer column.
+- **Table mode** keeps its source table's own key: no document id (later, if a cross-engine match of
+  copies is needed).
+
+
 ## Ready for parallel query
 
 Not a promise: MariaDB is prototyping parallel query
@@ -733,87 +789,174 @@ reseed like a database.
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
   decided, so enterprise by default.
 
-### Sphinx and Manticore (design, to review before code)
+### Sphinx and Manticore: an app fed by the CDC
 
-The first non-native destination: it speaks the MySQL protocol (SphinxQL), and Manticore has
-replication.
+**Coded (02/12)**: the document id (above), the product monitor plugin
+(`cluster/monitor_app_manticore.go`), the `manticore` app template (cloud18-templates), the
+destination (`cluster/replplugin/cdc/manticore.go`, binary `cluster/replplugin/plugins/manticore`).
+How it is set up: an app `manticore1` of the analytic child from the `manticore` template, then an
+index of the child with `target-engine = "manticore"` and `target-app = "manticore1"`: its plugin
+TOML targets the app's SphinxQL endpoint, with no merge (no InnoDB on that target). The Manticore
+table is named after the index's `slave-table` (Manticore has no schemas); the core's
+`TableMaker` hook lets the destination make or empty it, `DeletesBySourceKey` sends it the changed
+source keys (deleted by their attributes), `CollisionReporter` lets it check each batch's ids
+before its REPLACE. Not coded yet: the findings of the product plugin (a table that does not answer,
+`binlog_flush`), the SphinxSE tables made by repman, a Manticore replication cluster's peers.
 
-- **Apply**: `REPLACE INTO <rt index> (...) VALUES (...)` for the rows put and `DELETE FROM <rt
-  index> WHERE id IN (...)` for the keys deleted, over SphinxQL. That is the MariaDB destination's
-  delete-then-insert (`cdc.ApplyDeleteThenInsert`) with REPLACE in place of INSERT and a single
-  integer `id` as the key: the plugin reuses the core's batching (rows, placeholders, size, the
-  halving on a refused batch) through a statement option of that function, not a copy (T2). The
-  connection is the existing SphinxQL client (`router/sphinx`, `SphinxSQL.Connect`), with
-  `interpolateParams` (SphinxQL has no server-side prepared statements).
-- **The key**: an RT index's document id is one unsigned 64-bit integer. A destination whose key is
-  one integer column uses it; a composite key is refused, or mapped by a declared hash column
-  (to decide: the refusal is the simple first step).
-- **The index definition**: the RT index's full-text fields and attributes come from the CDC
-  index's columns (table mode) or the columns of its denormalizing query (the `sql_query` model of
-  26/11): a text column is a field (and a string attribute when it is also returned), an integer,
-  float, timestamp or JSON column an attribute of that type. **The plugin creates the RT index**
-  (`CREATE TABLE ... ` on Manticore, which takes it at run time) when it is missing and checks it
-  when it exists; on Sphinx 3, whose RT indexes are declared in `sphinx.conf`, the plugin prints
-  the index's declaration for the client's configuration and refuses to start until the index
-  exists with those columns.
-- **The position**: Sphinx holds no transaction that the position could join. It is kept by the
-  reader on its side (`applied.json`, written after the checkpoint's statements succeeded), as for
-  every destination without a `Positioner`. A crash between the apply and that file re-applies the
-  checkpoint: REPLACE and DELETE by id are idempotent, so the index ends the same. No InnoDB staging
-  on a MariaDB (a second system for one position) and no attribute row in the RT index (it would
-  show in searches, and Sphinx 3 cannot make it atomic either).
-- **Monitoring** (corrected 30/11): a Sphinx / Manticore node is a **real server**, monitored by
-  ServerMonitor through a monitor plugin (MONITOR_PLUGIN.md), not an external replica row and not a
-  proxy. The CDC
-  apply into its RT indexes is its replication link: its IO and SQL threads come from the CDC
-  reader, reported through the monitor plugin, so it shows in the servers table as a server with its own
-  name and logo, with the "))" when it is the child of another cluster.
-- **Versions**: Sphinx 3 has RT indexes declared in its configuration and no transactions across
-  statements; Manticore creates RT tables over SQL, has transactions on one RT index (`BEGIN` ...
-  `COMMIT`: a checkpoint's statements on one index then apply whole), and Galera-based replication
-  of its own cluster (the endpoint may be such a cluster: the plugin writes to one node, the
-  cluster spreads it). The plugin uses a transaction where Manticore offers it, plain statements
-  on Sphinx 3.
-- **Tier** (decided 30/11): open source, free, its code public, as replication-manager's Sphinx
-  support already is.
-- **It leaves the proxy family.** Sphinx routes no client traffic: it is a search index fed from the
-  database. It becomes a server of a cluster of its own, a child of the source cluster, its link
-  the CDC apply.
-- **The proxy type is retired, not broken**:
-  - kept and reused: the SphinxQL client (`router/sphinx`: `Connect`, `GetVariables`, `GetStatus`,
-    `GetVersion`, `GetIndexes`) becomes the plugin's connection and its status reads; the OpenSVC
-    container section (`OpenSVCGetSphinxContainerSection`, its image, ports and volume) is the model
-    of a provisioned endpoint, when one is provisioned at all (the endpoint is the client's by
-    default);
-  - retired: the proxy itself (`cluster/prx_sphinx.go`: `SphinxProxy`, its `Refresh` and
-    janitor weights), the batch reindex task every 5 minutes (`prov-sphinx-reindex-schedule`,
-    `OpenSVCGetSphinxTaskSection`: `indexer --rotate` of a `sql_query` index, replaced by the
-    change stream), the `GetSphinxTemplate` / `GetPodDockerSphinxTemplate` configuration of that
-    batch index, and the `leodido/sphinxsearch` image of 2016;
-  - a configuration with `sphinx = true` (or `sphinx-servers`) keeps starting: the old proxy keeps
-    being monitored as it is during the deprecation, and a warning state of the configuration
-    domain (server level, one per Sphinx host) says the proxy type is deprecated and names the
-    replacement: a Sphinx replication link of the source cluster (its endpoint the same host and
-    SphinxQL port). The flags stay readable (T16) until a later major removes them with the proxy.
-- **A child cluster of Sphinx servers**, provisioned by replication-manager (OpenSVC, the
-  Manticore image), fits better than the client-endpoint model of the other non-native
-  destinations: the node is a server repman monitors anyway, its resources go through the plan
-  (DBU) like a database's, the New Child Cluster can offer it as a kind (a search child, its
-  indexes from the parent's CDC), and a reseed is a re-init of its RT indexes from the parent (the
-  init SELECT), which the core already does. A client's own Sphinx stays possible: a Sphinx server
-  added to a cluster by host and port, not provisioned.
-- **Image**: the official Manticore image (`manticoresearch/manticore`) in place of
-  `leodido/sphinxsearch`. Manticore speaks the SphinxQL of RT indexes (`CREATE TABLE` of an RT
-  table, `REPLACE`, `DELETE ... WHERE id IN`, `BEGIN` / `COMMIT` on one RT table, `SHOW TABLES`,
-  `SHOW STATUS`) on its MySQL port (9306 by default); the image's exact release and that SphinxQL
-  are checked on a dev instance before the plugin is coded.
+Design (02/12):
 
-### Sphinx as a monitored server
+Decided 30/11, revised 02/12: a Manticore node is **an app** (a Cloud18 app template, as `valkey`
+and `memcached`), and the app is a monitored object: `App` implements the one `Monitor` interface
+(MONITOR_PLUGIN.md, monitor_app) and a **product monitor plugin** (`app-monitor-mode = "manticore"`) attaches to
+the app, the same mechanism the Valkey and Memcached apps use, so the app has one state and is never
+monitored twice. It is **fed by a CDC destination** (REPLACE and DELETE into its real-time indexes over
+its MySQL protocol), a replication link from the source cluster to the app's endpoint, and **read from
+MariaDB through SphinxSE**. Free and public. It is no longer a proxy, and it is not a child-cluster
+kind with a provisioning path of its own. Nothing of it is coded yet.
 
-A Sphinx / Manticore node is monitored as a server by a monitor plugin of its own, not an external
-replica row and not a proxy: [MONITOR_PLUGIN.md](MONITOR_PLUGIN.md) (the one monitor interface for
-everything repman monitors; monitor_rdbms and monitor_cdc first, Sphinx among the later monitor
-plugins). Its link is the CDC apply into its RT indexes.
+#### Why it was a proxy, and what the new model keeps
+
+Sphinx was filed as a proxy because MariaDB was its front: the application queries MariaDB, and a
+SphinxSE table (`ENGINE=SPHINX`, `CONNECTION='sphinx://host:9312/index'`) forwards the query to
+searchd. That read path is kept and documented as **the** way an application reads a search index.
+
+| The proxy gave | The new model |
+|---|---|
+| the read path through MariaDB (SphinxSE) | kept: one SphinxSE table per Manticore index, created by repman on request (below) |
+| a SphinxQL client, status and version (`router/sphinx`) | kept: the monitor plugin's connection and per-tick check |
+| an OpenSVC container section (`OpenSVCGetSphinxContainerSection`, the Manticore layout) | removed: the app's provisioning (the `manticore` app template) replaces it |
+| a plain index rebuilt by the `indexer` every 5 minutes (`prov-sphinx-reindex-schedule`, `reindex.sh`, `OpenSVCGetSphinxTaskSection`) | removed: the CDC stream replaces the batch rebuild (fresh to the checkpoint interval, not to the cron) |
+| a plain index of `prov-sphinx-index-query` on the cluster's master (`manticoreConf`), rebuilt from scratch at every container start | removed: RT indexes created over SQL from the CDC index, kept across restarts |
+| the `leodido/sphinxsearch` image of 2016, `GetSphinxTemplate`, `GetPodDockerSphinxTemplate`, janitor weights | removed |
+
+A configuration with `sphinx = true` (or `sphinx-servers`, `prov-sphinx-*`) keeps starting and its
+proxy keeps being monitored during the deprecation; a WARNING of the config domain, one per Sphinx
+host, says the proxy type is deprecated and names the replacement (a `manticore` app fed by a CDC
+link of the source cluster). The flags stay readable (T16) until a later
+major removes them.
+
+#### 1. The product monitor plugin (`app-monitor-mode = "manticore"`)
+
+The mechanism shipped on release/4.0.1 for Redis/Valkey and Memcached (`cluster/monitor_app.go`,
+MONITOR_PLUGIN.md): the app answers `Monitor` as `monitor_app`, and its product plugin is selected by
+`app-monitor-mode`. Manticore adds one file, `cluster/monitor_app_manticore.go`, an
+`AppProductMonitor` registered as `manticore`, and nothing to the mechanism. Its check replaces the
+app's no-route probe, on the app's interval and goroutine, with the app's debounce and states: one
+state, never monitored twice. No `Replicator` (as for the other product apps: the links show in the
+app's Monitor panel), no `Failover`, no `Backup` (a reseed is a re-init of its RT indexes from the
+source, which the CDC core already does).
+
+What its `Check` returns (`AppProductStatus`):
+- **Version and flavor**: `SHOW STATUS` `version` (`manticore`, Manticore `x.y.z`).
+- **Role**: `standalone`, or the node's state in a Manticore replication cluster.
+- **Values** (a fixed key list, bounded F4): uptime, connections, queries and their rate (deltas from
+  `Prev`), average query time, the number of tables, and per table (at most a bounded number) its
+  documents, disk bytes and RAM bytes (`SHOW TABLES`, `SHOW TABLE <t> STATUS`).
+- **Links**: a Manticore replication cluster's peers (`cluster_<name>_*` status), read only (T27).
+  The CDC feeds into its tables are links of the source cluster (its replication links, IO = stream
+  read, SQL = apply) and are listed in the app's Monitor panel beside them.
+- **Findings**, which become the app's states (keys added to the fixed list): a table that does not
+  answer its status (ERROR), the binlog flush not per commit (`binlog_flush` other than 1, WARN: an
+  acknowledged checkpoint can be lost on a crash), a replication cluster node not `primary` (WARN).
+- **Connect**: SphinxQL on the app's port (9306) with the existing client (`router/sphinx`),
+  `interpolateParams`, the target's timeout on every call (F2); the password, if the client set one,
+  from `AppProductTarget.Password`, never logged (F10).
+
+#### 2. The app template (`manticore` in cloud18-templates)
+
+- **Image**: the official `manticoresearch/manticore` at a fixed tag (checked on a dev instance first:
+  its default configuration is the RT mode, `data_dir = /var/lib/manticore`, SphinxQL on 9306, the API
+  port 9312 that SphinxSE needs, HTTP on 9308; the columnar library in the image or through its `EXTRA`
+  switch).
+- **Configuration**: the image's own RT-mode configuration, tuned by its `searchd_*` environment
+  variables (`binlog_flush = 1`, so a commit is on disk before the apply records its position; the
+  threads from the cores); no `index` block, no `source`, **no database credential** (the RT mode reads
+  nothing from a database; the CDC writes into it). No configuration file written by repman.
+- **Topology and storage**: `prov-app-ha-topology = "failover"`, one volume for `/var/lib/manticore`
+  (its tables and binlog) on the replicated pool, as valkey's `/data`. No route: it answers on
+  `{{app.name}}.{{name}}.svc.cloud18:9306` (and 9312) inside the cluster network only.
+- **Sized in DBU, not APU**: valkey and memcached size from the plan's app values (APU); Manticore
+  holds the indexes, a data store, so its template sets `app-stateful = true` (as minio): the app is
+  accounted on the Database profile in whole DBU (one DBU = 1 core, 4 GB, 20 GB), reserved in the DBU
+  pool. Same keys as every app (`prov-app-memory`, `-cpu-cores`, `-disk-size`), only the accounting
+  differs. The 212M-row bench gives the rule of thumb (DBU per hundred million rows) for the user doc.
+- **The old proxy settings** (`prov-sphinx-*`) are not reused: the app's own `prov-app-*` keys size it.
+
+
+#### 3. The CDC destination (`repl-mariadb-manticore-cdc`, public)
+
+A destination plugin on the CDC core (`cluster/replplugin/plugins/manticore`), its target the
+Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product plugins use; a
+password, if the client sets one, read at connect time from the app's secret, never stored or
+logged), its connection SphinxQL.
+The link is added on the source cluster as a replication link to the app, shown on both: in the
+source's replication links and in the app's Monitor panel. Both modes (index and table).
+
+- **Who creates the RT index: the plugin**, from the description every destination gets: in index
+  mode the fields of the denormalizing query described on the source (`indexFromFields`), in table
+  mode the source table's columns. `CREATE TABLE <index> (...)` over SphinxQL when it is missing, a
+  check of its columns when it exists (a mismatch refuses the index with the reason). The type map:
+  integers to `integer` / `bigint` (unsigned 32 bits when the source is unsigned and fits, else
+  signed 64), `DECIMAL` / `FLOAT` / `DOUBLE` to `float` (Manticore has no decimal: a SUM differs from
+  MariaDB's in the last digits, said in the plan), `DATE` / `DATETIME` / `TIMESTAMP` to `timestamp`,
+  `CHAR` / `VARCHAR` / `TEXT` to `string attribute indexed` (a full-text field and a string attribute
+  of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
+  refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),
+  row-wise as a choice of the index (a full-text search index with few attributes).
+- **The document id**: the index's core document id (`replication_manager_doc_id`, "The document
+  id of an index" above): Manticore's document id is that column. A single integer key is its value
+  as is; any other key the MD5-based id. A collision on apply (an id already held by a row of
+  another key, looked up by id) keeps the row already there and raises the core's collision state.
+  The key columns stay attributes, so a query can filter on them and the collision check compares
+  them.
+- **The apply**: per checkpoint and index, `BEGIN`, `DELETE FROM <index> WHERE id IN (...)` for the
+  keys deleted, `REPLACE INTO <index> (...) VALUES (...)` for the rows, `COMMIT` (Manticore's
+  transaction on one RT index: the checkpoint applies whole). The batching is the core's
+  delete-then-insert (`ApplyDeleteThenInsert`) with REPLACE as a statement option, not a copy (T2);
+  a batch stays under searchd's `max_packet_size`.
+- **What the core must stop assuming of the target** (one small interface, `cdc.SQLTarget` false):
+  no `replication_manager_schema` on it (no `cdc_position` row, no staging, no `cdc_%` tables), no
+  `information_schema`, no `ANALYZE TABLE` after the init, `TRUNCATE TABLE <index>` for an init
+  (`Truncater`).
+- **Where its position is stored**: Manticore cannot commit a position with the rows of another
+  table, so the position is the reader's `applied.json` (the core's default without `Positioner`),
+  written after `COMMIT`. A mirror row in a small RT table of the node
+  (`replication_manager_cdc_position`: reader, checkpoint, GTID), written after the data, tells the
+  plugin at start whether the node lost writes it had acknowledged.
+- **Crash behaviour**:
+  - the plugin killed between `COMMIT` and `applied.json`: the checkpoint is applied again; REPLACE
+    and DELETE by id are idempotent, the index ends the same;
+  - searchd killed: with `binlog_flush = 1` every committed transaction is replayed from its binlog at
+    restart; a client node set to flush every second can lose its last second, which the mirror
+    position shows (behind `applied.json`); the checkpoints after it are already freed, so the index
+    is re-initialized and a state says why (never a silent gap);
+  - the source lost or moved: the core's rules (ERR00130, ERR00131, the failover's new master).
+- **Accumulation: none.** An RT index takes row-level REPLACE and DELETE cheaply (RAM chunk, then disk
+  chunks merged by its auto-optimize), so the apply is of the **row** kind, merge interval 0, no
+  InnoDB staging. The knobs that matter are Manticore's (`rt_mem_limit`: fewer, larger disk chunks
+  during the init).
+- **Init**: the core's streamed SELECT into REPLACE batches. If the bench shows it too slow at 200M
+  rows, the faster init is the indexer: a plain index built from the same query in a consistent
+  snapshot (GTID read before it), then `ATTACH TABLE <plain> TO TABLE <rt>`, the delta from that GTID
+  (idempotent, so the overlap is harmless). Measured first, decided after.
+
+#### The read path from MariaDB (SphinxSE)
+
+- The application queries MariaDB; a SphinxSE table reaches the Manticore index.
+- **repman creates it on request, never by default** (F1: a table on the client's database): a
+  setting of the Manticore index, `sphinxse-table = <schema>.<table>` on the source cluster (or any
+  cluster of the instance the application reads). repman then
+  - adds the existing `sphinx` db tag to that cluster (`plugin_load_add = ha_sphinx`, every server:
+    `INSTALL SONAME` is not replicated), applied live where possible, a rolling restart otherwise
+    (the state says which);
+  - creates on its master `CREATE TABLE <schema>.<table> (id BIGINT UNSIGNED NOT NULL, weight INT
+    NOT NULL, query VARCHAR(3072) NOT NULL, <the index's attributes> , INDEX(query)) ENGINE=SPHINX
+    CONNECTION='sphinx://<app host>:9312/<index>'` (the app's name inside the cluster network;
+    replicated to its replicas by the binlog), and changes its `CONNECTION` when the app moves; dropped with the index only if repman created it.
+- Its limits, said in the user doc: SphinxSE passes a query string (`;filter=`, `;groupby=`,
+  `;select=SUM(...)`, `;limit=`), so a cube query is written in that string or in SphinxQL on 9306 for
+  the full Manticore SQL; a MariaDB `GROUP BY` over the SphinxSE table pulls every matching row
+  through the engine. The bench measures both.
 
 ## The source
 

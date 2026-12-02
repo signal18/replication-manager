@@ -283,7 +283,18 @@ type Index struct {
 	// as the destination takes them), "" the destination's default; Engine is its alias
 	TargetEngine string `toml:"target_engine" json:"targetEngine,omitempty"`
 	Engine       string `toml:"engine" json:"-"`
+	// DocID: the index mode's rows carry a document id (DocIDColumn), a 64-bit number computed
+	// from the row's primary key, the same in every destination (CDC_CORE.md, "The document id of
+	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's
+	// id: turning it on or off is a new index, filled again by its init.
+	DocID *bool `toml:"doc_id,omitempty" json:"docId,omitempty"`
 }
+
+// DocIDColumn is the column of an index's document id, the last of its destination table.
+const DocIDColumn = "replication_manager_doc_id"
+
+// DocIDOn: the index carries a document id (index mode only: a table copy keeps its own key).
+func (i Index) DocIDOn() bool { return i.DocID != nil && *i.DocID && !i.TableMode() }
 
 // TargetEngineName is the index's target_engine, or its alias engine.
 func (i Index) TargetEngineName() string {
@@ -405,6 +416,10 @@ type Status struct {
 	// LastDDL: the last DDL read on the source since the plugin started, which no checkpoint
 	// carries: the destination keeps the table's old structure
 	LastDDL string `json:"lastDdl,omitempty"`
+	// DocIDCollisions: the document id collisions found since the plugin started (two rows of
+	// different keys with one id), newest last, at most MaxDocIDCollisions: each names the index,
+	// the id and the keys
+	DocIDCollisions []string `json:"docIdCollisions,omitempty"`
 	// the apply: the last checkpoint applied (to the destination, or to the staging with a
 	// merge interval) and its GTID, the error it retries, the checkpoints waiting
 	AppliedSeq  int64  `json:"appliedSeq"`
@@ -470,6 +485,9 @@ type Status struct {
 
 // MaxSourceStatements bounds Status.SourceStatements.
 const MaxSourceStatements = 20
+
+// MaxDocIDCollisions bounds Status.DocIDCollisions (F4).
+const MaxDocIDCollisions = 10
 
 // CreateResult is one line of a plugin run with -create: a table of its rules, made the
 // destination's on the target (Created), or left as it is with the Reason.

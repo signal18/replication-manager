@@ -73,6 +73,8 @@ type indexMeta struct {
 	// setBased: applied by source key on the target (SourceKeyApplier): no lookup of the rows
 	// touched, larger batches
 	setBased bool
+	// doc: how its document id is computed (docid.go), nil when its doc_id is off
+	doc *docIDKey
 	// lookupCap: the most keys one lookup of the rows touched may list on the target, learnt
 	// from its refusal (0: no refusal yet). ColumnStore refuses an IN list longer than its
 	// columnstore_max_allowed_in_values (6000 by default) with error 1178.
@@ -106,6 +108,11 @@ func indexID(idx wire.Index) string {
 		// added again after a removal: a new index, its init runs again
 		def += "\x00" + strconv.FormatInt(idx.Generation, 10)
 	}
+	if idx.DocID != nil {
+		// the document id set (on or off, by replication-manager from its creation): part of the
+		// definition, an index stored before it (nil) keeps its id
+		def += "\x00doc_id=" + strconv.FormatBool(*idx.DocID)
+	}
 	return fmt.Sprintf("%s@%08x", idx.Name, crc32.ChecksumIEEE([]byte(def)))
 }
 
@@ -127,6 +134,7 @@ func resolveIndexes(ctx context.Context, cfg wire.Config, src *sqlx.DB) ([]*inde
 		if err != nil {
 			return nil, nil, err
 		}
+		m.doc = newDocIDKey(m) // the key before a partition column is added
 		if m.part, err = newPartitioning(idx); err != nil {
 			return nil, nil, err
 		}
@@ -690,6 +698,11 @@ func scanRows(rows *sql.Rows, meta *indexMeta, fn func(r, k []interface{}, out [
 		k := make([]interface{}, len(meta.keyPos))
 		for i, p := range meta.keyPos {
 			k[i] = r[p]
+		}
+		if meta.doc != nil {
+			if r, err = meta.doc.appendTo(r); err != nil {
+				return nil, n, fmt.Errorf("index %s: %w", meta.idx.Name, err)
+			}
 		}
 		out = fn(r, k, out)
 		if n++; flushAt > 0 && n%flushAt == 0 {

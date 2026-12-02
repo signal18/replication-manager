@@ -1,0 +1,487 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+)
+
+// Manticore is the destination of repl-mariadb-manticore-cdc: an index (index mode) written into
+// a Manticore real-time table over its MySQL protocol (SphinxQL), the table named after the
+// index's slave_table (Manticore has no schemas). Its document id is the index's
+// replication_manager_doc_id (docid.go), so an index without it is refused. The apply deletes the
+// rows the changed source keys reach (DELETE ... WHERE on their attributes), then REPLACEs the
+// rows re-queried by id: a checkpoint applied twice gives the same table, so the position is the
+// reader's applied record (no Positioner: Manticore commits no position with the rows). Before
+// a REPLACE, the ids are looked up: one held by another key is a collision, reported (WARN0376)
+// and not written, the row already there kept (CDC_CORE.md, "Sphinx and Manticore").
+type Manticore struct {
+	mu     sync.Mutex
+	cols   map[string][]manticoreColumn // a table's columns, id excluded, in order (DESC)
+	report func([]string)
+}
+
+type manticoreColumn struct{ name, typ string }
+
+func (*Manticore) Name() string            { return "manticore" }
+func (*Manticore) Refuse(TableDesc) string { return "" }
+func (*Manticore) Session() []string       { return nil }
+func (*Manticore) Create(context.Context, *sqlx.Conn, TableDesc) error {
+	return nil
+}
+
+// DeletesBySourceKey: the micro checkpoints carry the changed source keys, the rows they reach
+// deleted by their attributes (the core cannot look destination keys up in SQL on Manticore).
+func (*Manticore) DeletesBySourceKey() bool { return true }
+
+func (m *Manticore) SetCollisionReport(f func([]string)) { m.report = f }
+
+// RefuseEngine: Manticore writes its own tables, target_engine manticore (or none).
+func (*Manticore) RefuseEngine(engine string) string {
+	if engine == "" || strings.EqualFold(engine, "manticore") {
+		return ""
+	}
+	return fmt.Sprintf("target_engine %s: the Manticore destination writes Manticore real-time tables only", engine)
+}
+
+var manticoreName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// manticoreType is the Manticore type of a MariaDB column type: integers bigint (uint for an
+// unsigned type that fits 32 bits: Manticore's int), decimals and floats float, dates timestamp, strings a
+// full-text field that is also a string attribute (searchable and groupable), JSON json; "" for
+// a type it does not take.
+func manticoreType(mariadb string) string {
+	t := strings.ToLower(strings.TrimSpace(mariadb))
+	unsigned := strings.Contains(t, "unsigned")
+	base := t
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "tinyint", "smallint", "mediumint", "int", "integer":
+		if unsigned {
+			return "int"
+		}
+		return "bigint"
+	case "bigint", "year":
+		return "bigint"
+	case "decimal", "numeric", "float", "double", "real":
+		return "float"
+	case "date", "datetime", "timestamp":
+		return "timestamp"
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return "string attribute indexed"
+	case "json":
+		return "json"
+	}
+	return ""
+}
+
+// manticoreDDL is the CREATE TABLE of e: the document id is Manticore's id, every other column
+// an attribute or field of its type, columnar storage (an analytic index).
+func manticoreDDL(e wire.SchemaElement) (string, error) {
+	if !manticoreName.MatchString(e.Table) {
+		return "", fmt.Errorf("table %q: a Manticore table name is letters, digits and _", e.Table)
+	}
+	if e.Mode == wire.IndexModeTable {
+		return "", fmt.Errorf("the Manticore destination takes an index of a query, not a table copy")
+	}
+	if e.PartitionColumn != "" {
+		return "", fmt.Errorf("a Manticore table is not partitioned: remove partition_column")
+	}
+	if len(e.Columns) == 0 || e.Columns[len(e.Columns)-1].Name != wire.DocIDColumn {
+		return "", fmt.Errorf("the index has no document id (doc_id off): Manticore needs it as its document id, set doc_id on")
+	}
+	var defs []string
+	for _, c := range e.Columns[:len(e.Columns)-1] {
+		if strings.EqualFold(c.Name, "id") {
+			return "", fmt.Errorf("column id: reserved for Manticore's document id, give it another alias in the query")
+		}
+		if !manticoreName.MatchString(c.Name) {
+			return "", fmt.Errorf("column %q: a Manticore name is letters, digits and _", c.Name)
+		}
+		mt := manticoreType(c.Type)
+		if mt == "" {
+			return "", fmt.Errorf("column %s: Manticore has no type for %s, cast it in the query", c.Name, c.Type)
+		}
+		defs = append(defs, c.Name+" "+mt)
+	}
+	return fmt.Sprintf("CREATE TABLE %s (%s) engine='columnar'", e.Table, strings.Join(defs, ", ")), nil
+}
+
+// MakeTable is TableMaker: the table of e made, or emptied when it exists with the same columns,
+// made again when its columns differ (an index's table is the index's own).
+func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
+	ddl, err := manticoreDDL(e)
+	if err != nil {
+		return err
+	}
+	m.forget(e.Table)
+	existing, err := m.describe(ctx, conn, e.Table)
+	if err == nil && len(existing) > 0 {
+		same := len(existing) == len(e.Columns)-1
+		for i := 0; same && i < len(existing); i++ {
+			same = strings.EqualFold(existing[i].name, e.Columns[i].Name)
+		}
+		if same {
+			if _, err := conn.ExecContext(ctx, "TRUNCATE TABLE "+e.Table); err != nil {
+				return fmt.Errorf("TRUNCATE TABLE %s: %w", e.Table, err)
+			}
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, "DROP TABLE "+e.Table); err != nil {
+			return fmt.Errorf("DROP TABLE %s: %w", e.Table, err)
+		}
+		m.forget(e.Table)
+	}
+	if _, err := conn.ExecContext(ctx, ddl); err != nil {
+		return fmt.Errorf("%s: %w", ddl, err)
+	}
+	return nil
+}
+
+func (m *Manticore) forget(table string) {
+	m.mu.Lock()
+	delete(m.cols, strings.ToLower(table))
+	m.mu.Unlock()
+}
+
+// describe: the columns of table, id excluded, in order (DESC; a text field that is also an
+// attribute listed once).
+func (m *Manticore) describe(ctx context.Context, conn *sqlx.Conn, table string) ([]manticoreColumn, error) {
+	k := strings.ToLower(table)
+	m.mu.Lock()
+	cols, ok := m.cols[k]
+	m.mu.Unlock()
+	if ok {
+		return cols, nil
+	}
+	rows, err := conn.QueryContext(ctx, "DESC "+table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names, _ := rows.Columns()
+	seen := map[string]bool{}
+	for rows.Next() {
+		vals := make([]interface{}, len(names))
+		for i := range vals {
+			vals[i] = new(string)
+		}
+		if err := rows.Scan(vals...); err != nil {
+			return nil, err
+		}
+		name, typ := *vals[0].(*string), *vals[1].(*string)
+		if strings.EqualFold(name, "id") || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		cols = append(cols, manticoreColumn{name: name, typ: strings.ToLower(typ)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if m.cols == nil {
+		m.cols = map[string][]manticoreColumn{}
+	}
+	m.cols[k] = cols
+	m.mu.Unlock()
+	return cols, nil
+}
+
+// manticoreLiteral is v (as the source sent it, nil for NULL) as a literal of a column of typ:
+// Manticore has no NULL (0, or an empty string); a date is a Unix timestamp.
+func manticoreLiteral(v []byte, typ string) string {
+	switch typ {
+	case "bigint", "uint", "integer", "int", "bool":
+		if v == nil {
+			return "0"
+		}
+		return string(v)
+	case "float":
+		if v == nil {
+			return "0"
+		}
+		return string(v)
+	case "timestamp":
+		if v == nil {
+			return "0"
+		}
+		s := string(v)
+		for _, layout := range []string{"2006-01-02 15:04:05.999999", "2006-01-02 15:04:05", "2006-01-02"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				if t.Unix() < 0 {
+					return "0"
+				}
+				return strconv.FormatInt(t.Unix(), 10)
+			}
+		}
+		return "0"
+	}
+	if v == nil {
+		return "''"
+	}
+	return manticoreQuote(string(v))
+}
+
+func manticoreQuote(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}
+
+// Apply: the rows the changed source keys (and the deleted keys) reach are deleted, then the rows
+// written by id, each batch's ids looked up first (a collision is reported, its row not written).
+func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
+	cols, err := m.describe(ctx, conn, table)
+	if err != nil {
+		return "DESC " + table, err
+	}
+	typeOf := map[string]string{}
+	for _, c := range cols {
+		typeOf[strings.ToLower(c.name)] = c.typ
+	}
+	empty := false
+	if t.Deletes != "" || len(t.SourceKeys) > 0 {
+		var one int64
+		if err := conn.QueryRowxContext(ctx, "SELECT id FROM "+table+" LIMIT 1").Scan(&one); err != nil && strings.Contains(err.Error(), "no rows") {
+			empty = true // nothing to delete (the first part of an init)
+		}
+	}
+	if !empty {
+		for _, sk := range t.SourceKeys {
+			if q, err := m.deleteWhere(ctx, conn, table, sk.Columns, files[sk.Keys], typeOf); err != nil {
+				return q, err
+			}
+		}
+		if t.Deletes != "" {
+			if q, err := m.deleteWhere(ctx, conn, table, t.KeyColumns, files[t.Deletes], typeOf); err != nil {
+				return q, err
+			}
+		}
+	}
+	if t.Inserts == "" {
+		return "", nil
+	}
+	keyPos := make([]int, 0, len(t.KeyColumns))
+	for _, k := range t.KeyColumns {
+		for i, c := range cols {
+			if strings.EqualFold(c.name, k) {
+				keyPos = append(keyPos, i)
+			}
+		}
+	}
+	var batch [][][]byte
+	size := 0
+	flush := func() (string, error) {
+		if len(batch) == 0 {
+			return "", nil
+		}
+		q, err := m.replace(ctx, conn, table, cols, keyPos, batch)
+		batch, size = nil, 0
+		return q, err
+	}
+	var ferr error
+	var fq string
+	forEachTSV(files[t.Inserts], func(f [][]byte) {
+		if ferr != nil {
+			return
+		}
+		if len(f) != len(cols)+1 {
+			ferr = fmt.Errorf("a row of %d values for the %d columns and the id of %s", len(f), len(cols), table)
+			return
+		}
+		batch = append(batch, f)
+		for _, v := range f {
+			size += len(v) + 4
+		}
+		if len(batch) >= manticoreBatchRows || size >= manticoreBatchBytes {
+			fq, ferr = flush()
+		}
+	})
+	if ferr != nil {
+		return fq, ferr
+	}
+	return flush()
+}
+
+// manticoreBatchRows, manticoreBatchBytes: one REPLACE, under searchd's max_packet_size.
+const (
+	manticoreBatchRows  = 1000
+	manticoreBatchBytes = 4 << 20
+)
+
+// replace writes rows (the columns of cols then the id) by id, after their ids are looked up: an
+// id held by another key is a collision, its row not written.
+func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, cols []manticoreColumn, keyPos []int, rows [][][]byte) (string, error) {
+	ids := make([]uint64, 0, len(rows))
+	written := map[uint64]string{}
+	for _, f := range rows {
+		id, err := strconv.ParseUint(string(f[len(f)-1]), 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("document id %q: %w", f[len(f)-1], err)
+		}
+		ids = append(ids, id)
+		written[id] = m.keyText(f, cols, keyPos)
+	}
+	held, err := m.DocIDHolders(ctx, conn, "", table, keyNames(cols, keyPos), ids)
+	if err != nil {
+		return "", err
+	}
+	skip := map[uint64]bool{}
+	var collisions []string
+	for id, k := range held {
+		if got := strings.Join(k, "|"); got != written[id] {
+			skip[id] = true
+			collisions = append(collisions, fmt.Sprintf("index table %s: document id %d is held by key (%s), the row of key (%s) is not written", table, id, got, written[id]))
+		}
+	}
+	if len(collisions) > 0 && m.report != nil {
+		m.report(collisions)
+	}
+	names := []string{"id"}
+	for _, c := range cols {
+		names = append(names, c.name)
+	}
+	var vals []string
+	for i, f := range rows {
+		if skip[ids[i]] {
+			continue
+		}
+		lits := []string{strconv.FormatUint(ids[i], 10)}
+		for j, c := range cols {
+			lits = append(lits, manticoreLiteral(f[j], c.typ))
+		}
+		vals = append(vals, "("+strings.Join(lits, ",")+")")
+	}
+	if len(vals) == 0 {
+		return "", nil
+	}
+	q := "REPLACE INTO " + table + " (" + strings.Join(names, ",") + ") VALUES " + strings.Join(vals, ",")
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		return "REPLACE INTO " + table + fmt.Sprintf(" (%d rows)", len(vals)), err
+	}
+	return "", nil
+}
+
+// keyText is a row's key as the comparison reads it: each key value as Manticore returns it.
+func (m *Manticore) keyText(f [][]byte, cols []manticoreColumn, keyPos []int) string {
+	parts := make([]string, len(keyPos))
+	for i, p := range keyPos {
+		l := manticoreLiteral(f[p], cols[p].typ)
+		if strings.HasPrefix(l, "'") {
+			l = string(f[p])
+		}
+		parts[i] = l
+	}
+	return strings.Join(parts, "|")
+}
+
+func keyNames(cols []manticoreColumn, keyPos []int) []string {
+	out := make([]string, len(keyPos))
+	for i, p := range keyPos {
+		out[i] = cols[p].name
+	}
+	return out
+}
+
+// deleteWhere deletes the rows whose columns cols hold one of the keys of a TSV file: the keys
+// grouped by all their columns but the last, one DELETE per group with an IN on the last.
+func (m *Manticore) deleteWhere(ctx context.Context, conn *sqlx.Conn, table string, cols []string, keys []byte, typeOf map[string]string) (string, error) {
+	if len(cols) == 0 || len(keys) == 0 {
+		return "", nil
+	}
+	lit := func(v []byte, col string) string { return manticoreLiteral(v, typeOf[strings.ToLower(col)]) }
+	groups := map[string][]string{}
+	var order []string
+	forEachTSV(keys, func(f [][]byte) {
+		if len(f) != len(cols) {
+			return
+		}
+		var conds []string
+		for i := 0; i < len(cols)-1; i++ {
+			conds = append(conds, cols[i]+"="+lit(f[i], cols[i]))
+		}
+		g := strings.Join(conds, " AND ")
+		if _, ok := groups[g]; !ok {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], lit(f[len(f)-1], cols[len(cols)-1]))
+	})
+	last := cols[len(cols)-1]
+	for _, g := range order {
+		in := groups[g]
+		for start := 0; start < len(in); start += 1000 {
+			end := min(start+1000, len(in))
+			where := last + " IN (" + strings.Join(in[start:end], ",") + ")"
+			if g != "" {
+				where = g + " AND " + where
+			}
+			q := "DELETE FROM " + table + " WHERE " + where
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return q, err
+			}
+		}
+	}
+	return "", nil
+}
+
+// DocIDHolders is DocIDChecker: the key of the document of each id of ids (Manticore returns an id
+// above 2^63 signed over SQL, and takes it signed in a filter).
+func (m *Manticore) DocIDHolders(ctx context.Context, conn *sqlx.Conn, _ string, table string, keyCols []string, ids []uint64) (map[uint64][]string, error) {
+	out := map[uint64][]string{}
+	for start := 0; start < len(ids); start += docIDLookupBatch {
+		end := min(start+docIDLookupBatch, len(ids))
+		in := make([]string, 0, end-start)
+		for _, id := range ids[start:end] {
+			in = append(in, strconv.FormatInt(int64(id), 10))
+		}
+		sel := append([]string{"id"}, keyCols...)
+		q := fmt.Sprintf("SELECT %s FROM %s WHERE id IN (%s) LIMIT %d", strings.Join(sel, ","), table, strings.Join(in, ","), len(in))
+		rows, err := conn.QueryContext(ctx, q)
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		for rows.Next() {
+			vals := make([]interface{}, len(sel))
+			for i := range vals {
+				vals[i] = new(string)
+			}
+			if err := rows.Scan(vals...); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			signed, err := strconv.ParseInt(*vals[0].(*string), 10, 64)
+			if err != nil {
+				continue
+			}
+			k := make([]string, len(keyCols))
+			for i := range keyCols {
+				k[i] = *vals[i+1].(*string)
+			}
+			out[uint64(signed)] = k
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// DocIDCount is DocIDChecker: the documents of the table, each its own id (a collision never
+// gives two documents: the REPLACE check reports it before).
+func (m *Manticore) DocIDCount(ctx context.Context, conn *sqlx.Conn, _ string, table string) (int64, int64, error) {
+	var n int64
+	if err := conn.QueryRowxContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+		return 0, 0, err
+	}
+	return n, n, nil
+}

@@ -198,3 +198,47 @@ func TestCDCTargetFunctionsMariaDBBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The document id checks of the CDC core, both engines: the same statement quoted for each, the
+// PostgreSQL columns read as text (its id is a NUMERIC(20,0)).
+func TestDocIDCheckBothEngines(t *testing.T) {
+	ctx := context.Background()
+	conn, mock := pgMock(t)
+	mock.ExpectQuery(`SELECT COUNT(*), COUNT(DISTINCT "replication_manager_doc_id") FROM "dwh"."sales"`).
+		WillReturnRows(sqlmock.NewRows([]string{"c", "d"}).AddRow(3, 3))
+	if r, d, _, err := DocIDCount(ctx, conn, "dwh", "sales", "replication_manager_doc_id"); err != nil || r != 3 || d != 3 {
+		t.Errorf("PostgreSQL count: %d %d %v", r, d, err)
+	}
+	mock.ExpectQuery(`SELECT "replication_manager_doc_id"::text, "ol_w_id"::text FROM "dwh"."sales" WHERE "replication_manager_doc_id" IN (18446744073709551615,7)`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "k"}).AddRow("18446744073709551615", "4"))
+	if h, _, err := DocIDHolders(ctx, conn, "dwh", "sales", "replication_manager_doc_id", []string{"ol_w_id"}, []uint64{18446744073709551615, 7}); err != nil || len(h) != 1 || h[0][0] != "18446744073709551615" || h[0][1] != "4" {
+		t.Errorf("PostgreSQL holders: %v %v", h, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+
+	db, my, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mc, err := sqlx.NewDb(db, "mysql").Connx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mc.Close()
+	my.ExpectQuery("SELECT COUNT(*), COUNT(DISTINCT `replication_manager_doc_id`) FROM `dwh`.`sales`").
+		WillReturnRows(sqlmock.NewRows([]string{"c", "d"}).AddRow(3, 2))
+	if r, d, _, err := DocIDCount(ctx, mc, "dwh", "sales", "replication_manager_doc_id"); err != nil || r != 3 || d != 2 {
+		t.Errorf("MariaDB count: %d %d %v", r, d, err)
+	}
+	my.ExpectQuery("SELECT `replication_manager_doc_id`, `ol_w_id` FROM `dwh`.`sales` WHERE `replication_manager_doc_id` IN (7)").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "k"}).AddRow("7", "4"))
+	if h, _, err := DocIDHolders(ctx, mc, "dwh", "sales", "replication_manager_doc_id", []string{"ol_w_id"}, []uint64{7}); err != nil || len(h) != 1 {
+		t.Errorf("MariaDB holders: %v %v", h, err)
+	}
+	if err := my.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
