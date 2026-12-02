@@ -375,6 +375,13 @@ func (h clusterRollingHost) switchoverAway(oldMaster ActionMember) (bool, error)
 		return false, nil
 	}
 	sm.s = s
+	// The old master is acted on once it is back as a replica (the monitor's state): a
+	// PostgreSQL switchover restarts the old primary as a standby, and its stop must not
+	// race that start (dev3 2026-12-02: OpenSVC refused it, 409 then 408 "is starting").
+	// A MariaDB old master is a replica as soon as the switchover ends: no wait.
+	if err := h.c.WaitDatabaseReplica(s); err != nil {
+		return true, fmt.Errorf("the old master %s is not back as a replica after the switchover: %w", s.URL, err)
+	}
 	return true, nil
 }
 
