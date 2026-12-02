@@ -130,13 +130,19 @@ func (app *App) masterAppOf(l AppProductLink) *App {
 // SlaveErr...), its replication rows, its product's version. Rebuilt each tick, never edited.
 type AppMonitorRow struct {
 	MonitorBase
-	AppId           string                 `json:"appId"`
-	IsSlave         bool                   `json:"isSlave"`
-	ReadOnly        string                 `json:"readOnly"`
-	ReplicationType string                 `json:"replicationType"`
-	DBVersion       map[string]interface{} `json:"dbVersion"`
-	Replications    ReplicationList        `json:"replications"`
-	Monitor         *AppProductStatus      `json:"monitor,omitempty"`
+	AppId           string `json:"appId"`
+	IsSlave         bool   `json:"isSlave"`
+	ReadOnly        string `json:"readOnly"`
+	ReplicationType string `json:"replicationType"`
+	// Ignored: an app is never elected (no Failover capability)
+	Ignored bool `json:"ignored"`
+	// BinaryLogFile, BinaryLogPos: the File:Pos column of the servers table, the product's
+	// replication offset (no file: Redis counts bytes)
+	BinaryLogFile string                 `json:"binaryLogFile"`
+	BinaryLogPos  string                 `json:"binaryLogPos"`
+	DBVersion     map[string]interface{} `json:"dbVersion"`
+	Replications  ReplicationList        `json:"replications"`
+	Monitor       *AppProductStatus      `json:"monitor,omitempty"`
 }
 
 // appRowState: the app's state in the servers' words. A failed, suspect or maintenance app keeps
@@ -176,7 +182,7 @@ func (app *App) monitorRow() *AppMonitorRow {
 	app.Unlock()
 	base.State = appRowState(base.State, st, links)
 	row := &AppMonitorRow{MonitorBase: base, AppId: app.Id, IsSlave: len(links) > 0, ReadOnly: "OFF", ReplicationType: string(ReplicationKindNative),
-		Replications: links, Monitor: st, DBVersion: map[string]interface{}{"flavor": ""}}
+		Replications: links, Monitor: st, DBVersion: map[string]interface{}{"flavor": ""}, Ignored: true}
 	if row.Replications == nil {
 		row.Replications = ReplicationList{}
 	}
@@ -185,6 +191,7 @@ func (app *App) monitorRow() *AppMonitorRow {
 		if v, _ := version.NewVersionFromString(st.Flavor, st.Version); v != nil {
 			row.DBVersion = map[string]interface{}{"flavor": st.Flavor, "major": v.Major, "minor": v.Minor, "release": v.Release}
 		}
+		row.BinaryLogPos = st.Values["master_repl_offset"]
 		if row.IsSlave && (st.Values["replica_read_only"] == "1" || st.Values["slave_read_only"] == "1") {
 			row.ReadOnly = "ON"
 		}
