@@ -935,6 +935,52 @@ are deployment checks (section 4.1), its restart the cluster's default workflow 
 backend weights and maintenance (`prx_janitor.go`, `SetMaintenanceHaproxy`) are the cluster's
 routing decisions applied through the proxy's capability.
 
+### 4.7 Two monitoring loops today; one scheduler in the target
+
+**The maintainer (02/12): "that's the problem, we have 2 monitor loops."** Verified on `release/4.0.1`:
+
+| Loop | Where | What it checks | Cadence | Waited by the tick? |
+|---|---|---|---|---|
+| **1. The cluster tick** | `cluster.go`: the run loop sleeps `monitoring-ticker` seconds (default 2) between ticks; `tickBody` | servers: `cluster_topo.go: TopologyDiscover` starts one goroutine per server (`go server.Ping(wg)`, ignored servers first), waits for all; each connect bounded by the cluster `timeout` (`srv_get.go: connectBounded`). Proxies: `prx.go: refreshProxies`, **one** goroutine refreshing the proxies **one after the other** (`pr.Refresh()`), in the same wait group. Then the failover detection, the states, `IsFailable`, `refreshExternalReplicas` (the CDC link rows) | every tick | yes (servers and proxies) |
+| **2. The app batch** | launched by each tick (`trackTickGoroutine(maybeRefreshAppsAsync)`), `cluster_app.go: maybeRefreshAppsAsync` | one goroutine per app, `App.Refresh` → `GetMonitoringStatus` (routes, no-route probe, product plugins: `app_chk_ping.go: probeNoRoute`); each check on its **own interval** (`app_chk_interval.go`: `app-monitor-interval`, a route's `monitor.interval`, 0 = 60 s), bounded by `timeout` | started every tick, but single-flight (`appRefreshInProgress`: a tick that finds a batch still running skips, `AppRefreshSkippedCount`); a check runs only when its interval is due | no: the tick waits **at most** `appRefreshTickWait` (timeout + 1 s) after its own work, then goes on; the batch may outlive the tick |
+| Others | `monitor_cdc_remote.go` (the remote repman read, background, at most every 30 s per remote, `cdcRemoteEvery`); `ScrapeComputeSensors` (every 10 ticks, not waited); `RefreshAllAppTemplateMD5` (a tracked goroutine) | CDC remote state; APU sensors; app definition drift | their own | no |
+
+**Where they share state, lock, or disagree:**
+- **Disagreement**: an engine server (PostgreSQL from a template) is checked by loop 1 each tick and by
+  loop 2 on the app's interval (60 s by default): for up to an interval, the server is Failed while
+  its app is Running, or the reverse; each raises its own alert (section 2.3).
+- **Published state**: loop 2's results are published at the end of a batch
+  (`publishedAppErrStates`, one atomic store) and emitted by the tick (`EmitAppErrors`,
+  `refreshMonitoredApps`): what the tick shows of an app is the last *completed* batch, possibly
+  several ticks old (APPERR007 when it is stale).
+- **Locks**: `TopologyDiscover` holds `cluster.Lock()` for the whole ping phase of the servers (each
+  ping bounded by `timeout`); the app batch takes `cluster.Lock()` for its snapshots
+  (`maybeRefreshAppsAsync`, `appsSnapshot`, `GetAppsSubstitutionJSon`), so a batch still running from
+  an earlier tick waits behind the server ping phase, and the reverse for its short sections.
+- **Proxies**: refreshed sequentially inside the waited group: one slow proxy delays the others and
+  the end of the server phase of the tick.
+
+**Target: one scheduler, the cluster tick.** Each tick walks every member, servers, proxies, apps and
+CDC links, and calls its object monitor: ping, collect, die. The cluster decides HA, workflows and
+alerts from what the monitors return. The app never schedules monitoring: it only describes the
+deployment. A member's check interval (`app-monitor-interval`, a route's interval) stays a property
+of its monitor, read by the tick ("due this tick or not"), never a loop of its own.
+
+**F2 guard (the perpetual-monitoring invariant):** a slow or hung member, an app above all, must
+never stall the monitoring of the database servers:
+- one goroutine per member, each with a deadline (the cluster `timeout`): what `TopologyDiscover`
+  already does for servers (`go server.Ping(wg)`, `connectBounded`), reused for every member (T2);
+  proxies leave their sequential loop for the same fan-out;
+- no lock held across a ping: the member list is snapshotted under the lock, the pings run without
+  it, the results are applied under it (the pattern of `maybeRefreshAppsAsync`'s snapshot, applied to
+  the server phase, which today holds `cluster.Lock()` across the pings);
+- a member over its deadline is a **failed ping**, counted towards its fail count, not waited for:
+  the tick never waits beyond the deadline (the bound `appRefreshTickWait` gives apps today, applied
+  to every member), and a member whose previous check is still running is skipped and counted
+  (`AppRefreshSkippedCount`'s single-flight, per member);
+- the database servers' results are applied and the failover detection runs first; the other
+  members' results are applied after, never in front of a failover decision (as today).
+
 ---
 
 ## 5. The options in detail
@@ -1037,6 +1083,15 @@ declarations (section 3.0).
    moved into the PHP moduleset's rulesets on the collector, monitor_php (php-fpm status, pool,
    opcache, slow requests) embedding monitor_http's route checks, the reload as the `apply-config`
    primitive. Gate: unit tests on recorded status pages, a PHP app resized live on a dev instance.
+7a. **One monitoring scheduler: the cluster tick** (section 4.7), after the derived Apps (v4) and
+   before persisting them: the app batch stops being a loop of its own; each tick walks servers,
+   proxies, apps and CDC links and calls each member's object monitor in its own goroutine with the
+   cluster `timeout` as deadline (the `TopologyDiscover` fan-out reused, proxies included), member
+   intervals read as "due or not", no lock held across a ping, a member over its deadline counted as
+   a failed ping, servers applied and failover detection first. Gate: the failover regtests
+   (`testFailoverNoRplChecksNoSemiSync`, `testSwitchover2TimesReplicationOkNoSemiSyncNoRplCheck`)
+   with their timing unchanged, and the same failover with an app that hangs on purpose (a route that
+   never answers, a product port that accepts and never replies): the failover is not delayed.
 7b. **Persisted Apps** (later, once the v4 derived Apps are proven on dev3 and the marketplace):
    each server's and proxy's App written in `[[saved-<cluster>.apps]]` through the save path (T25);
    `/etc` settings stay immutable (T16); on-premise clients keep their `/etc` file with the derived
