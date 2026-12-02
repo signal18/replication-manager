@@ -167,3 +167,12 @@ public port that does not exist: the gateway terminates TLS on 443. Port routes 
 Tests: `cluster/app_chk_ping_test.go` (mode decision, loopback echo, unresolvable host),
 `cluster/app_chk_http_test.go` (http check built per mode and host, answering / wrong status /
 hanging service, settings validation, monitor-only refusal).
+
+## Product modes (redis, memcached; 4.0.1)
+
+`app-monitor-mode` also takes the name of a product monitor plugin: `redis` (Valkey and Redis) and
+`memcached`. The plugin's check replaces the port probe in `probeNoRoute`, so the app keeps one
+check and one state; a failed product check opens `APPERR013` and goes through the same debounce.
+Its findings (persistence, replication, memory, connections: `APPERR014` to `APPERR018`) are states
+of their own domain. The cluster switch `monitor-app-product` (default true) brings back the port
+probe for every such app. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".

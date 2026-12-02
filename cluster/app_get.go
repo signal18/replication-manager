@@ -149,6 +149,8 @@ type AppAPIView struct {
 	TemplateMD5Prov       string               `json:"templateMD5Prov"`
 	TemplateMD5           string               `json:"templateMD5"`
 	IsHashingTemplate     bool                 `json:"isHashingTemplate"`
+	Kind                  string               `json:"kind"`              // monitor_app
+	Monitor               *AppProductStatus    `json:"monitor,omitempty"` // its product monitor plugin's last check (monitor_app.go)
 }
 
 // GetAppAPIView builds an independent, race-free snapshot of app for the
@@ -190,6 +192,8 @@ func (app *App) GetAppAPIView() *AppAPIView {
 		TemplateMD5Prov:       app.TemplateMD5Prov,
 		TemplateMD5:           app.TemplateMD5,
 		IsHashingTemplate:     app.IsHashingTemplate,
+		Kind:                  MonitorKindApp,
+		Monitor:               app.MonitorStatus, // replaced whole, never mutated once published
 	}
 	if app.RouteStatus != nil {
 		view.RouteStatus = append([]config.RouteStatus(nil), app.RouteStatus...)

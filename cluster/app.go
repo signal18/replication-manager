@@ -100,6 +100,10 @@ type App struct {
 	// CheckResults: the last result of each check, by check, for its interval (#2362).
 	CheckResults map[string]appCheckResult `json:"-"`
 
+	// MonitorStatus: the last check of the app's product monitor plugin (monitor_app.go), nil
+	// without one. Replaced whole at each check, never mutated once published.
+	MonitorStatus *AppProductStatus `json:"monitor,omitempty"`
+
 	// liveResizeMutex serializes the live resizes of the app (ResizeAppDynamicResources);
 	// liveResizePending coalesces the plan changes that arrive meanwhile into one more.
 	liveResizeMutex   sync.Mutex

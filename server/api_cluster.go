@@ -3688,6 +3688,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerAlertDisable()
 	case "scheduler-rotate-passwords":
 		mycluster.SwitchSchedulerRotatePasswords()
+	case "monitor-app-product":
+		mycluster.SwitchMonitorAppProduct()
 	case "graphite-metrics":
 		mycluster.SwitchGraphiteMetrics()
 	case "graphite-embedded":
@@ -6362,6 +6364,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if applyIsActive(mycluster.Conf.SchedulerRotatePasswords, isactive) != mycluster.Conf.SchedulerRotatePasswords {
 			mycluster.SwitchSchedulerRotatePasswords()
 		}
+	case "monitor-app-product":
+		mycluster.Conf.MonitorAppProduct = applyIsActive(mycluster.Conf.MonitorAppProduct, isactive)
 	case "graphite-metrics":
 		mycluster.Conf.GraphiteMetrics = applyIsActive(mycluster.Conf.GraphiteMetrics, isactive)
 	case "graphite-embedded":

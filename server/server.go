@@ -1576,6 +1576,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 
 	flags.BoolVar(&conf.AppOn, "app-on", false, "Enable application mode")
 	flags.IntVar(&conf.AppErrorDebounceThreshold, "app-error-debounce-threshold", 3, "Consecutive app route failures before emitting runtime app errors")
+	flags.BoolVar(&conf.MonitorAppProduct, "monitor-app-product", true, "Monitor the apps whose app-monitor-mode names a product (redis, memcached...) with its product monitor plugin; off: they are probed on their port")
 	flags.IntVar(&conf.AppRefreshConcurrency, "app-refresh-concurrency", 2, "Deprecated, ignored: each app is checked in its own goroutine (#2209)")
 	flags.IntVar(&conf.LogAppLevel, "app-log-level", 3, "Log level for application")
 	flags.StringVar(&conf.ProvAppAgents, "prov-app-agents", "", "App agents for micro services provisionning.")

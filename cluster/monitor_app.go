@@ -1,0 +1,381 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/graphite"
+	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/utils/version"
+)
+
+// monitor_app (MONITOR_PLUGIN.md, "Apps behind the Monitor interface"): an app answers Monitor,
+// and a product monitor plugin, chosen by the app's app-monitor-mode, does its check in place of
+// the plain port probe of an app without a route. One check, one state: the product check is the
+// app's check, never a second monitor next to it.
+
+// MonitorKindApp is the kind of an app.
+const MonitorKindApp = "monitor_app"
+
+// The states a product monitor plugin opens (config.ClusterError), all at server level (the app
+// host). appProductStateDomain says the domain of each (T3).
+const (
+	ErrAppProductCheck       = "APPERR013" // the product check failed (connect, AUTH, protocol): the app's failure
+	ErrAppProductPersistence = "APPERR014" // the dataset is not saved (background save or AOF write failing)
+	ErrAppProductReplication = "APPERR015" // a replica's link to its master is down
+	ErrAppProductMemory      = "APPERR016" // memory near its limit while evicting (or refusing writes)
+	ErrAppProductNoMaxMemory = "APPERR017" // no memory limit: the cache can grow to the node's memory
+	ErrAppProductConnections = "APPERR018" // connections refused or at their limit
+)
+
+// The domains of a finding (T3).
+const (
+	AppProductDomainHA       = "ha"
+	AppProductDomainWorkload = "workload"
+	AppProductDomainConfig   = "config"
+)
+
+// appProductFindingKeys: every key a finding may open, reset when absent.
+var appProductFindingKeys = []string{ErrAppProductPersistence, ErrAppProductReplication, ErrAppProductMemory, ErrAppProductNoMaxMemory, ErrAppProductConnections}
+
+// appProductStateDomain: the state machine an app state goes to (EmitAppErrors). Every other app
+// state is the app's health, in the HA view.
+func appProductStateDomain(key string) string {
+	switch key {
+	case ErrAppProductMemory, ErrAppProductConnections:
+		return AppProductDomainWorkload
+	case ErrAppProductNoMaxMemory:
+		return AppProductDomainConfig
+	}
+	return AppProductDomainHA
+}
+
+// AppProductTarget is what a product plugin connects to. Password is read from the app's secrets
+// at check time and never kept on the status nor written in a log or an error (F10). Prev is the
+// previous status of the same app (nil the first time), for the counters read as deltas.
+type AppProductTarget struct {
+	Host     string
+	Port     string
+	Password string
+	Timeout  time.Duration
+	Prev     *AppProductStatus
+}
+
+// AppProductLink is a replication link the product reports (a Redis replica and its master),
+// read only: repman shows it, it does not repoint it.
+type AppProductLink struct {
+	Role       string `json:"role"` // "master": the link to this app's master; "replica": a replica of this app
+	Host       string `json:"host"`
+	Port       string `json:"port"`
+	Status     string `json:"status"`     // up, down, online, wait_bgsave...
+	OffsetLag  int64  `json:"offsetLag"`  // bytes behind the master, -1 when unknown
+	LagSeconds int64  `json:"lagSeconds"` // seconds since the last interaction, -1 when unknown
+}
+
+// AppProductFinding becomes a state of the app (Key one of appProductFindingKeys).
+type AppProductFinding struct {
+	Key      string `json:"key"`
+	Severity string `json:"severity"` // ERROR or WARN
+	Text     string `json:"text"`
+}
+
+// AppProductStatus is the result of one product check. It is replaced whole at each check, never
+// mutated after it is published: readers take the pointer under the app lock.
+type AppProductStatus struct {
+	Kind      string              `json:"kind"`
+	Product   string              `json:"product"` // the plugin: redis, memcached...
+	Flavor    string              `json:"flavor"`  // what answered: valkey, redis, memcached
+	Version   string              `json:"version"`
+	Role      string              `json:"role"`   // primary, replica, standalone
+	Values    map[string]string   `json:"values"` // a fixed list of keys per product (bounded, F4)
+	Counters  map[string]int64    `json:"-"`      // the raw counters, for the next check's deltas
+	Links     []AppProductLink    `json:"links,omitempty"`
+	Findings  []AppProductFinding `json:"findings,omitempty"`
+	Error     string              `json:"error,omitempty"`
+	CheckedAt time.Time           `json:"checkedAt"`
+}
+
+// AppProductMonitor is a product monitor plugin. Check connects to the target, reads what the
+// product reports and returns it; it must return within the context's deadline.
+type AppProductMonitor interface {
+	Product() string
+	Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
+}
+
+// maxAppProductLinks bounds the links of one status (F4).
+const maxAppProductLinks = 32
+
+var (
+	appProductMonitorsMu sync.RWMutex
+	appProductMonitors   = map[string]AppProductMonitor{}
+)
+
+// registerAppProductMonitor adds a plugin under its product name (the app-monitor-mode value);
+// each plugin file registers itself in its init.
+func registerAppProductMonitor(m AppProductMonitor) {
+	appProductMonitorsMu.Lock()
+	defer appProductMonitorsMu.Unlock()
+	appProductMonitors[strings.ToLower(m.Product())] = m
+}
+
+// appProductMonitorByName: the plugin for an app-monitor-mode value, if one exists.
+func appProductMonitorByName(name string) (AppProductMonitor, bool) {
+	appProductMonitorsMu.RLock()
+	defer appProductMonitorsMu.RUnlock()
+	m, ok := appProductMonitors[strings.ToLower(strings.TrimSpace(name))]
+	return m, ok
+}
+
+// AppProductMonitorNames: the registered products, sorted (the app-monitor-mode values they add).
+func AppProductMonitorNames() []string {
+	appProductMonitorsMu.RLock()
+	defer appProductMonitorsMu.RUnlock()
+	out := make([]string, 0, len(appProductMonitors))
+	for n := range appProductMonitors {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// appProductMonitorFor: the plugin of the app, when its app-monitor-mode names one and the
+// cluster has not switched product monitoring off (monitor-app-product, T14).
+func (app *App) appProductMonitorFor() (AppProductMonitor, bool) {
+	if app.AppConfig == nil {
+		return nil, false
+	}
+	if app.ClusterGroup != nil && app.ClusterGroup.Conf != nil && !app.ClusterGroup.Conf.MonitorAppProduct {
+		return nil, false
+	}
+	return appProductMonitorByName(app.AppConfig.AppMonitorMode)
+}
+
+// appProductPasswordKeys: the app secret holding the product's password, first found wins.
+var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD"}
+
+// appProductPassword reads the product's password from the app's secrets (decrypted), "" when the
+// app has none.
+func (app *App) appProductPassword() string {
+	if app.ClusterGroup == nil {
+		return ""
+	}
+	values := app.ClusterGroup.appSecretValues(app)
+	for _, k := range appProductPasswordKeys {
+		if v := values[k]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// probeProduct runs the product check of the app and publishes its status. The returned error is
+// the app's failure (APPERR013), with the password masked in its text.
+func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	password := app.appProductPassword()
+	t := AppProductTarget{Host: app.GetHost(), Port: app.AppConfig.AppPort, Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
+	st, err := m.Check(ctx, t)
+	now := time.Now()
+	if err != nil {
+		msg := maskSecret(err.Error(), password)
+		app.setProductStatus(&AppProductStatus{Kind: MonitorKindApp, Product: m.Product(), Error: msg, CheckedAt: now})
+		return fmt.Errorf("%s", msg)
+	}
+	if st == nil {
+		st = &AppProductStatus{}
+	}
+	st.Kind, st.Product, st.CheckedAt = MonitorKindApp, m.Product(), now
+	if len(st.Links) > maxAppProductLinks {
+		st.Links = append([]AppProductLink(nil), st.Links[:maxAppProductLinks]...)
+	}
+	for i := range st.Findings {
+		st.Findings[i].Text = maskSecret(st.Findings[i].Text, password)
+	}
+	app.setProductStatus(st)
+	app.sendProductMetrics(st)
+	return nil
+}
+
+// maskSecret removes a secret from a text (F10).
+func maskSecret(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "****")
+}
+
+func (app *App) setProductStatus(st *AppProductStatus) {
+	app.Lock()
+	app.MonitorStatus = st
+	app.Unlock()
+}
+
+// GetProductStatus: the last product status of the app, nil without a product plugin.
+func (app *App) GetProductStatus() *AppProductStatus {
+	app.Lock()
+	defer app.Unlock()
+	return app.MonitorStatus
+}
+
+// recordProductFindings turns the findings of the last product status into the app's states,
+// each key reset when its finding is gone (or the product is not checked any more). It returns
+// whether one of them belongs to the HA view (the app then warns).
+func (app *App) recordProductFindings(st *AppProductStatus) bool {
+	open := map[string]AppProductFinding{}
+	if st != nil && st.Error == "" {
+		for _, f := range st.Findings {
+			open[f.Key] = f
+		}
+	}
+	ha := false
+	for _, key := range appProductFindingKeys {
+		f, ok := open[key]
+		if !ok {
+			app.ResetAppError(key)
+			continue
+		}
+		errType := "WARN"
+		if f.Severity == "ERROR" {
+			errType = "ERROR"
+		}
+		app.RecordAppError(key, state.State{ErrType: errType, ErrKey: key, ErrFrom: "APP", ErrDesc: fmt.Sprintf(config.ClusterError[key], app.GetId(), f.Text), ServerUrl: app.Host})
+		if appProductStateDomain(key) == AppProductDomainHA {
+			ha = true
+		}
+	}
+	return ha
+}
+
+// appProductMetricKeys: the values sent to the graphs, when present (a fixed list, F4).
+var appProductMetricKeys = []string{"used_memory", "maxmemory", "memory_pct", "evicted_keys", "hit_ratio", "connected_clients", "ops_per_sec", "curr_items", "replication_offset_lag"}
+
+// sendProductMetrics queues the app's gauges on the cluster's bounded metrics queue (T18).
+func (app *App) sendProductMetrics(st *AppProductStatus) {
+	cluster := app.ClusterGroup
+	if cluster == nil || cluster.Conf == nil || !cluster.Conf.GraphiteMetrics || cluster.ClusterGraphite == nil {
+		return
+	}
+	name := strings.NewReplacer(".", "-", ":", "-", " ", "_", "/", "_").Replace(app.Name)
+	now := st.CheckedAt.Unix()
+	var metrics []graphite.Metric
+	for _, k := range appProductMetricKeys {
+		v, ok := st.Values[k]
+		if !ok || v == "" {
+			continue
+		}
+		if _, err := strconv.ParseFloat(v, 64); err != nil {
+			continue
+		}
+		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("app.%s.%s", name, k), v, now))
+	}
+	if len(metrics) > 0 {
+		cluster.AddMetrics(metrics)
+	}
+}
+
+// The Monitor interface of an app: kind monitor_app, its check its Refresh, its version, role and
+// values from its product plugin when it has one.
+var _ Monitor = (*App)(nil)
+
+func (app *App) Kind() string { return MonitorKindApp }
+
+// Check is the per-tick check of an app: its Refresh (the product check inside, when it has one).
+func (app *App) Check(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
+	app.Refresh()
+}
+
+// GetVersion: the product's version, nil when unknown.
+func (app *App) GetVersion() *version.Version {
+	st := app.GetProductStatus()
+	if st == nil || st.Version == "" {
+		return nil
+	}
+	v, _ := version.NewVersionFromString(st.Flavor, st.Version)
+	return v
+}
+
+// Role: the product's role, "" for an app without a product plugin.
+func (app *App) Role() string {
+	if st := app.GetProductStatus(); st != nil {
+		return st.Role
+	}
+	return ""
+}
+
+// StatusValues: the product's values (a copy).
+func (app *App) StatusValues() map[string]string {
+	out := map[string]string{}
+	if st := app.GetProductStatus(); st != nil {
+		for k, v := range st.Values {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// VariableValues: the app's variables (a copy).
+func (app *App) VariableValues() map[string]string {
+	app.Lock()
+	defer app.Unlock()
+	out := make(map[string]string, len(app.Variables))
+	for k, v := range app.Variables {
+		out[k] = v
+	}
+	return out
+}
+
+// ProvisionSections: an app's service is rendered from its template (OpenSVCProvisionAppV3), not
+// from a section map yet.
+func (app *App) ProvisionSections() map[string]map[string]string { return nil }
+
+// productPct: part of total in percent, "" when total is unknown or zero.
+func productPct(part, total int64) string {
+	if total <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(float64(part)*100/float64(total), 'f', 1, 64)
+}
+
+// productDelta: the growth of a counter since the previous check, 0 the first time or after a
+// restart (the counter went back).
+func productDelta(prev *AppProductStatus, key string, cur int64) int64 {
+	if prev == nil || prev.Counters == nil {
+		return 0
+	}
+	p, ok := prev.Counters[key]
+	if !ok || cur < p {
+		return 0
+	}
+	return cur - p
+}
+
+// productHumanBytes renders a byte count for a state's text.
+func productHumanBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}

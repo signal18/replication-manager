@@ -11,9 +11,10 @@ import ConfirmModal from "../../../../components/Modals/ConfirmModal";
 import Routes from "./Routes";
 import PathSection from "./Paths";
 import Variables from "./Variables";
+import MonitorPanel from "./MonitorPanel";
 import PropTypes from "prop-types";
 
-const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus }) => {
+const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor }) => {
     const dispatch = useDispatch();
     const deployment = useSelector((state) => state.cluster?.app?.deployment);
     const substitution = useSelector((state) => state.cluster?.app?.substitution);
@@ -153,6 +154,12 @@ const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, use
             <HStack alignContent={"space-between"} w={"100%"}><Heading mb={4}>Deployment Details</Heading></HStack>
             <Flex direction="column" className={styles.sectionWrapper}>
                 <VStack spacing={3} align="stretch">
+                    {monitor && (
+                        <AccordionComponent
+                            heading={'Monitor'}
+                            body={<MonitorPanel monitor={monitor} />}
+                        />
+                    )}
                     <AccordionComponent
                         heading={'General Section'}
                         body={GeneralSectionComponent}
@@ -204,6 +211,7 @@ Overview.propTypes = {
         grants: PropTypes.object,
     }),
     routeStatus: PropTypes.array,
+    monitor: PropTypes.object,
 };
 
 export default Overview;

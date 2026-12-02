@@ -322,7 +322,7 @@ interface's base, the family's own work its plugin.
 
 Nothing is big-bang: each step leaves the tree building, the unit tests and the regtests green.
 
-### Apps behind the Monitor interface: product monitor plugins for Redis (Valkey) and Memcached (design, to review before code)
+### Apps behind the Monitor interface: product monitor plugins for Redis (Valkey) and Memcached
 
 A cache provisioned as an app (the `valkey` and `memcached` templates) keeps its provisioning on the
 app path, and becomes **one monitored object** through the `Monitor` interface: the app answers
@@ -332,15 +332,21 @@ app's no-route probe, so the app keeps a single state.
 
 #### 1. The App answers Monitor (kind monitor_app)
 
+**Coded (02/12, `cluster/monitor_app.go`, `monitor_app_redis.go`, `monitor_app_memcached.go`).**
+
 - `var _ Monitor = (*App)(nil)`, `Kind()` = `monitor_app`, the missing methods added as thin
   accessors over the App's own fields (`GetVersion`, `Role`, `StatusValues`, `VariableValues`,
-  `ProvisionSections` = the app's service sections, `Check` = `Refresh`). Same approach as step 1 of
-  monitor_rdbms: no move of App's fields onto `MonitorBase` while the 3.1 backports run.
-- `Role()` and `StatusValues()` come from the product plugin when the app has one, `""` and the
-  app's own values otherwise.
-- `Replicator` is answered by the App only when its product plugin reports links (Redis replicas);
-  the links are detached rows of the replication interface, as `CDCLink`'s (their verbs answer an
-  error in this first version: repman reads a Redis replication, it does not repoint it).
+  `Check` = `Refresh`). Same approach as step 1 of monitor_rdbms: no move of App's fields onto
+  `MonitorBase` while the 3.1 backports run. `ProvisionSections` answers nil: an app's service is
+  rendered from its template (`OpenSVCProvisionAppV3`), not from a section map yet.
+- `Role()` and `StatusValues()` come from the product plugin when the app has one, `""` and an
+  empty map otherwise.
+- **Deviation from the design:** the App does not declare `Replicator` in this version. A Go type
+  cannot answer a capability only sometimes, and a Redis link is not a row of the replication
+  interface (`ReplicationList` holds SQL channels and CDC feeds). The links are carried by the
+  product status (`AppProductStatus.Links`: role, host, port, status, offset lag, lag in seconds),
+  shown in the app's Monitor panel, read only. `Replicator` comes when the replication interface
+  has a link kind for a non-SQL product.
 
 #### 2. How a product plugin attaches to an app
 
@@ -422,6 +428,34 @@ added later (e.g. a Redis `BGSAVE`), it ships with Swagger and its ACL rule.
 
 Per app: `app-monitor-mode = port` brings back the plain TCP probe. Per cluster:
 `monitor-app-product` (default true) turns every product plugin off, the apps then probed by port.
+
+#### How it is coded
+
+- `AppProductMonitor{Product(); Check(ctx, AppProductTarget)}` and its registry
+  (`registerAppProductMonitor` in each plugin file's `init`, `appProductMonitorByName`,
+  `AppProductMonitorNames`). A new product (Manticore: `monitor_app_manticore.go`,
+  `app-monitor-mode = "manticore"`) adds one file and nothing else.
+- `AppProductTarget{Host, Port, Password, Timeout, Prev}`: `Prev` is the app's previous status, for
+  the counters read as deltas (evictions, rejected connections, ops/s of memcached).
+- `AppProductStatus{Kind, Product, Flavor, Version, Role, Values, Counters, Links, Findings, Error,
+  CheckedAt}` on `App.MonitorStatus` (JSON `monitor`, also in `AppAPIView`), replaced whole at each
+  check, never mutated once published.
+- `probeNoRoute` (app_chk_ping.go) runs the plugin when `appProductMonitorFor` finds one; the
+  check's signature carries `product=true|false` so turning the cluster switch re-runs it at once.
+  `GetMonitoringStatus` (app_chk.go) turns the findings into the app's states
+  (`recordProductFindings`): an HA finding makes a running app `AppWarning`, never `Failed`.
+- `EmitAppErrors` (cluster_app.go) sends each app state to its domain's state machine
+  (`appProductStateDomain`): APPERR016/018 to the workload machine, APPERR017 to the config machine,
+  every other app state to the HA view, as before.
+- The password: `appProductPassword` reads `VALKEY_PASSWORD`, `REDIS_PASSWORD`, `REQUIREPASS` or
+  `MEMCACHED_PASSWORD` from `appSecretValues` at each check; every error and finding text goes
+  through `maskSecret` (F10).
+- Bounds: one INFO reply at most 1 MiB, 512 memcached stat lines, 32 links; the check runs under the
+  cluster timeout in the app's own goroutine of the apps batch (F2). Graph values: a fixed list
+  (`appProductMetricKeys`) on the cluster's bounded metrics queue (T18), as `app.<name>.<key>`.
+- Off switches: `app-monitor-mode` per app (GUI: app Overview, "Monitor mode"), and
+  `monitor-app-product` per cluster (default true; GUI: Settings, Monitoring, "App Product
+  Monitors"; `switch` and `set` API cases in api_cluster.go).
 
 #### 8. Tests and validation
 
