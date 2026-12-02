@@ -367,6 +367,13 @@ func (cluster *Cluster) cdcLinkManifest(cfg wire.Config) (m ReplicationManifest,
 // cdcFeedConfigs are the cluster's feed TOMLs that parse, by path, sorted.
 func (cluster *Cluster) cdcFeedConfigs() ([]string, map[string]wire.Config) {
 	cfgs, _, _ := cluster.readReplPluginConfigs()
+	// the whole-table feed of an index-mode child is off by design (each index runs its own
+	// process): not a link, never shown as a stopped one
+	if cluster.analyticIndexMode() {
+		if c, ok := cfgs[cluster.analyticPluginPath()]; ok && !c.Enabled {
+			delete(cfgs, cluster.analyticPluginPath())
+		}
+	}
 	paths := make([]string, 0, len(cfgs))
 	for p := range cfgs {
 		paths = append(paths, p)

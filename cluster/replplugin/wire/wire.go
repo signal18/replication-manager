@@ -946,7 +946,19 @@ const (
 	CDCRoleReplace = "replace"
 	CDCRoleDelete  = "delete"
 	CDCRoleApplied = "applied"
+	// CDCRoleSourceKeys and CDCRoleDestKeys: the set-based staging's changed keys per source table
+	// of an index, and their copy in a column store's engine at the merge; their names end with
+	// the checksum (8 hex) of the source table's columns (CDCSummedTablePrefix)
+	CDCRoleSourceKeys = "skeys"
+	CDCRoleDestKeys   = "dkeys"
 )
+
+// CDCSummedTablePrefix starts the name of every CDC table of role whose role is followed by an
+// 8-hex checksum (_skeys_<crc>, _dkeys_<crc>): a shortened name keeps the same head for every
+// checksum, the role and the checksum taking the same room.
+func CDCSummedTablePrefix(index, schema, table, role string) string {
+	return strings.TrimSuffix(CDCTableName(index, schema, table, role+"_00000000"), "00000000")
+}
 
 // maxCDCTableName is MariaDB's longest table name.
 const maxCDCTableName = 64

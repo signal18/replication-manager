@@ -974,6 +974,14 @@ join delete on the staging and the row inserts (10000 in all), then a merge of f
 source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
 own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
 
+**Removing an index** (`DeleteReplicationPluginIndex`): its process stopped, its files removed (TOML,
+State, applied, merged, checkpoints), its position row on the child's master deleted and its CDC
+work tables there dropped (`stage_rows`, `stage_keys`, `replace`, `delete`, `applied`, `_skeys_*`,
+`_dkeys_*`); its destination table, the index's data, is kept. An index added again under the same
+name starts from its own init (#2479: a disabled TOML kept its position and replayed it). A TOML an
+older release's removal left (disabled, no index) is purged at the next write of the index TOMLs.
+The whole-table feed of an index-mode child (off by design) is not listed as a link.
+
 The unpack reads the source as it is when it runs, past the pack: a change after the pack is read
 then, and again at its own pack, which gives the same rows. The packs published before the
 index's init are skipped (the init's snapshot holds them), those after it unpack on the current

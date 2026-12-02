@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/splitdump"
 )
 
@@ -104,11 +106,78 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
+	var removed *config.ReplicationPluginIndex
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.Name == name {
+			e := e
+			removed = &e
+		}
+	}
 	if !cluster.Conf.DeleteReplicationPluginIndex(name) {
 		return fmt.Errorf("no index %s", name)
 	}
 	cluster.Save()
-	return cluster.writeReplPluginIndexes()
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		return err
+	}
+	if removed != nil {
+		return cluster.purgeReplPluginIndex(cluster.analyticIndexPath(name), name, removed.SlaveSchema, removed.SlaveTable)
+	}
+	return nil
+}
+
+// purgeReplPluginIndex removes what a removed index leaves (its process stopped first): its TOML,
+// State, applied and merged files and checkpoints, its position on the child's master, and its CDC
+// work tables there (the child is ours; its destination table, the index's data, is kept). A
+// removal that only disabled the TOML left the files behind: a link shown stopped, and an index
+// added again under the same name replayed the old position (#2479). schema and table are the
+// index's destination, "" when unknown (a TOML left by an older removal): then no work table is
+// dropped, its name being unknown.
+func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) error {
+	release := cluster.holdReplPluginAt(path)
+	defer release()
+	for _, f := range []string{path, wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := os.RemoveAll(wire.CheckpointDir(path)); err != nil {
+		return err
+	}
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s of %s removed: no master, its position and work tables stay on the target until the next seed", name, cluster.Name)
+		return nil
+	}
+	ctx := context.Background()
+	reader := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	q, err := dbhelper.DeleteCDCPosition(ctx, m.Conn, wire.CDCSchema, wire.CDCPositionTable, reader)
+	cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: its position %s not dropped on %s: %s", name, cluster.Name, reader, m.URL, err)
+	if err != nil {
+		return err
+	}
+	if schema == "" || table == "" {
+		return nil
+	}
+	var dropped []string
+	for _, t := range wire.CDCWorkTables(name, schema, table) {
+		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
+		if _, err := m.Conn.ExecContext(ctx, q); err != nil {
+			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
+			return err
+		}
+		dropped = append(dropped, q)
+	}
+	for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
+		qs, err := dbhelper.DropTablesWithPrefix(ctx, m.Conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
+		dropped = append(dropped, qs...)
+		if err != nil {
+			cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
+			return err
+		}
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
+	return nil
 }
 
 // replPluginIndexDestPrefix names the TOML of an index destination other than the child's own:
@@ -335,8 +404,20 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			return err
 		}
 	}
+	// an index TOML no index names: switched off (its process stops); one already off is what a
+	// removal of an older release left (its files kept): purged. A removal purges its own
+	// (DeleteReplicationPluginIndex); an enabled one is never purged here, whatever the reason the
+	// index is not listed
 	for _, path := range cluster.analyticPluginPaths()[1:] {
 		if want[path] {
+			continue
+		}
+		var old wire.Config
+		if _, err := toml.DecodeFile(path, &old); err == nil && !old.Enabled && len(old.Indexes) == 0 {
+			name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), replPluginIndexDestPrefix), ".toml")
+			if err := cluster.purgeReplPluginIndex(path, name, "", ""); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := rewriteReplPluginConfigs([]string{path}, func(cfg *wire.Config) { cfg.Indexes, cfg.Enabled = nil, false }); err != nil {

@@ -35,8 +35,8 @@ const (
 // in a column store destination's own engine at the merge. Their name ends with the checksum of
 // the columns (one table per source table of the index).
 const (
-	RoleSourceKeys = "skeys"
-	RoleDestKeys   = "dkeys"
+	RoleSourceKeys = wire.CDCRoleSourceKeys
+	RoleDestKeys   = wire.CDCRoleDestKeys
 )
 
 // colsSum is the checksum of a source table's key columns in a work table's name.
@@ -53,7 +53,7 @@ func SourceKeysTable(index, schema, table string, cols []string) string {
 // SourceKeysPrefix starts the name of every SourceKeysTable of the destination schema.table (a
 // shortened name keeps the same head for every checksum: the role and the checksum fit the same).
 func SourceKeysPrefix(index, schema, table string) string {
-	return strings.TrimSuffix(SourceKeysTable(index, schema, table, nil), colsSum(nil))
+	return wire.CDCSummedTablePrefix(index, schema, table, RoleSourceKeys)
 }
 
 // destKeysTable is the copy of a SourceKeysTable in the destination's engine (a column store).
