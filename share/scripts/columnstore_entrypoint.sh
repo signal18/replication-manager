@@ -392,6 +392,33 @@ restart_primproc_if_not_ready() {
 	return 0
 }
 
+# CMAPI's dispatcher builds the system catalog (dbbuilder 7) at the first start of a node right
+# after it spawns controllernode: when controllernode is slower to listen on 8616, the build fails
+# ("BRM Allocate extent error. [BRM error status: network error]", "Build system catalog was not
+# successful") and is never tried again; every ColumnStore DDL then answers "CAL0009: Error while
+# calling getSysCatDBRoot" (a test cluster, 2026-12-02). Once the DBRM answers, a build whose last
+# result in dbbuilder.log is that failure runs again; a catalog that exists is left intact by
+# dbbuilder itself.
+syscat_last_result() {
+	grep -E 'Build system catalog was not successful|System Catalog created|[Ss]ystem catalog appears to exist|catalog was successful' "$CS_LOG_DIR/dbbuilder.log" 2>/dev/null | tail -1
+}
+build_syscat_if_failed() {
+	case "$(syscat_last_result)" in
+	*"not successful"*) ;;
+	*) return 0 ;;
+	esac
+	log "the system catalog build failed (the DBRM did not answer yet): dbbuilder 7 run again"
+	gosu mysql /usr/bin/dbbuilder 7 >>"$CS_LOG_DIR/dbbuilder.log" 2>&1 || true
+	case "$(syscat_last_result)" in
+	*"not successful"*)
+		log "the system catalog build failed again: see $CS_LOG_DIR/dbbuilder.log"
+		return 1
+		;;
+	esac
+	log "system catalog built"
+	return 0
+}
+
 # fallback when CMAPI does not answer: stop one process with SIGTERM, bounded, then SIGKILL
 stop_proc() {
 	local name="$1" wait="$2" i
@@ -533,6 +560,10 @@ case "${1:-}" in
 		fi
 		if [ "$cs_ok" = 1 ]; then
 			restart_primproc_if_not_ready "$primproc_from" || cs_ok=0
+		fi
+		# the catalog is built on the primary (a PM or UM joining reads the primary's)
+		if [ "$cs_ok" = 1 ] && { [ -z "${COLUMNSTORE_PRIMARY:-}" ] || [ "$COLUMNSTORE_PRIMARY" = "$self" ]; }; then
+			build_syscat_if_failed || cs_ok=0
 		fi
 		if [ "$cs_ok" = 0 ]; then
 			# our image: no server without ColumnStore, as always
