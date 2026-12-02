@@ -765,37 +765,32 @@ host, says the proxy type is deprecated and names the replacement (a `manticore`
 link of the source cluster). The flags stay readable (T16) until a later
 major removes them.
 
-#### 1. The product monitor plugin (`manticore`), attached to the app
+#### 1. The product monitor plugin (`app-monitor-mode = "manticore"`)
 
-The app is the monitored object (identity, placement, states, actions, stats); the product plugin is
-what the app's check asks of Manticore. **One mechanism for every product app**, the one designed for
-Valkey and Memcached (PR #2483, MONITOR_PLUGIN.md "Apps behind the Monitor interface"):
-`App` answers `Monitor` (`Kind()` monitor_app), the template sets the existing per-app key
-`app-monitor-mode` to the product's name (`redis`, `memcached`, here `manticore`), and the registry of
-`cluster/monitor_app.go` maps that name to an `AppProductMonitor` (`Product()`,
-`Check(ctx, AppProductTarget{Host, Port, Password, Timeout}) (*AppProductStatus, error)`). The product
-check replaces the no-route probe, on the app's interval, in the app's goroutine, with the app's
-debounce and its Suspect / Failed / Running states: one state, no double monitoring. The status it
-returns (version, role, values, links, findings) is the app's; its findings become states (key,
-severity, domain, T3). Manticore adds `cluster/monitor_app_manticore.go` and nothing else to the
-mechanism. `Replicator` is answered when the plugin reports links. No `Failover`, no `Backup` in the
-first version (a reseed is a re-init of its RT indexes from the source, which the core already does).
+The mechanism shipped on release/4.0.1 for Redis/Valkey and Memcached (`cluster/monitor_app.go`,
+MONITOR_PLUGIN.md): the app answers `Monitor` as `monitor_app`, and its product plugin is selected by
+`app-monitor-mode`. Manticore adds one file, `cluster/monitor_app_manticore.go`, an
+`AppProductMonitor` registered as `manticore`, and nothing to the mechanism. Its check replaces the
+app's no-route probe, on the app's interval and goroutine, with the app's debounce and states: one
+state, never monitored twice. No `Replicator` (as for the other product apps: the links show in the
+app's Monitor panel), no `Failover`, no `Backup` (a reseed is a re-init of its RT indexes from the
+source, which the CDC core already does).
 
-- **Connect**: SphinxQL on the app's port (9306), the existing client (`router/sphinx.SphinxSQL`),
-  `interpolateParams` (no server-side prepared statements), a deadline on every call (F2: a searchd
-  that hangs never holds the tick).
-- **Version and flavor**: `SHOW STATUS` `version` (Manticore `x.y.z`), the app's logo.
-- **Status and variables**: `SHOW STATUS` and `SHOW VARIABLES` as key/values (`StatusValues`,
-  `VariableValues`) for the app page and the graphs (bounded, T18); its tables (`SHOW TABLES`), each
-  with its document count and its disk and RAM bytes (`SHOW TABLE <t> STATUS`).
-- **Health**: up when the SphinxQL ping answers; suspect then failed on the app's debounce; a finding
-  per failing index.
-- **Role**: `standalone`; a node of a Manticore replication cluster reports `cluster_<name>_status` and
-  its peers, read only (repman never joins or leaves a node of the client's cluster, T27).
-- **Links** (`AppProductStatus.Links`): the CDC feeds that write its RT indexes, in the shape of
-  `SHOW ALL SLAVES STATUS`: IO thread = the stream read, SQL thread = the apply, the lag, the position
-  (checkpoint and GTID), the last error, from the reader's status line. Start, stop and position reset
-  act on the feed, as for any CDC link.
+What its `Check` returns (`AppProductStatus`):
+- **Version and flavor**: `SHOW STATUS` `version` (`manticore`, Manticore `x.y.z`).
+- **Role**: `standalone`, or the node's state in a Manticore replication cluster.
+- **Values** (a fixed key list, bounded F4): uptime, connections, queries and their rate (deltas from
+  `Prev`), average query time, the number of tables, and per table (at most a bounded number) its
+  documents, disk bytes and RAM bytes (`SHOW TABLES`, `SHOW TABLE <t> STATUS`).
+- **Links**: a Manticore replication cluster's peers (`cluster_<name>_*` status), read only (T27).
+  The CDC feeds into its tables are links of the source cluster (its replication links, IO = stream
+  read, SQL = apply) and are listed in the app's Monitor panel beside them.
+- **Findings**, which become the app's states (keys added to the fixed list): a table that does not
+  answer its status (ERROR), the binlog flush not per commit (`binlog_flush` other than 1, WARN: an
+  acknowledged checkpoint can be lost on a crash), a replication cluster node not `primary` (WARN).
+- **Connect**: SphinxQL on the app's port (9306) with the existing client (`router/sphinx`),
+  `interpolateParams`, the target's timeout on every call (F2); the password, if the client set one,
+  from `AppProductTarget.Password`, never logged (F10).
 
 #### 2. The app template (`manticore` in cloud18-templates)
 
@@ -825,7 +820,7 @@ Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product p
 password, if the client sets one, read at connect time from the app's secret, never stored or
 logged), its connection SphinxQL.
 The link is added on the source cluster as a replication link to the app, shown on both: in the
-source's replication links and in the app's (its `Replicator`). Both modes (index and table).
+source's replication links and in the app's Monitor panel. Both modes (index and table).
 
 - **Who creates the RT index: the plugin**, from the description every destination gets: in index
   mode the fields of the denormalizing query described on the source (`indexFromFields`), in table
@@ -838,18 +833,28 @@ source's replication links and in the app's (its `Replicator`). Both modes (inde
   of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
   refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),
   row-wise as a choice of the index (a full-text search index with few attributes).
-- **The document id**: an RT index's id is one unsigned 64-bit integer.
-  - A key of one unsigned integer column: that column.
-  - A composite key (the `sales` index: `ol_w_id, ol_d_id, ol_o_id, ol_number` plus the other
-    tables' keys): **open, Stéphane decides**, two options:
-    - **A. an `id` column of the query**: an integer expression the operator writes (for `sales`,
-      `((ol_w_id * 16 + ol_d_id) * 16777216 + ol_o_id) * 16 + ol_number`), checked once at the init
-      (the count of distinct ids equals the rows read, else the index is refused with the reason).
-      Exact; the operator writes one expression. Recommended.
-    - **B. a 64-bit hash of the key**, computed by the plugin at the apply (the same for REPLACE and
-      DELETE). Automatic; but 212M keys collide with a probability near 1/1000, and a collision
-      silently replaces a row: the init's count check (index rows against rows read) turns it into a
-      state, not a prevention.
+- **The document id is the primary key of the index** (decided 02/12): no hash, no column the
+  operator writes.
+  - **The key packed**: the id packs the index's primary key, the root table's row key (for `sales`,
+    order_line's `ol_w_id, ol_d_id, ol_o_id, ol_number`), each column in a fixed bit width. One
+    unsigned integer column is the id as is.
+  - **The widths**: at the init, the plugin reads each key column's type and its observed range on the
+    source (`MIN` and `MAX`), gives each column the bits its maximum needs, and gives the bits left of
+    63 to the column with the widest range (the one that grows: order ids, not warehouses). For
+    `sales` at 700 warehouses: w 10 bits, d 4, number 4, o_id the remaining 45. The widths are stored
+    in the index's state (the plugin's State, with the index id) and in the Manticore position table;
+    they change only with a new init.
+  - **Refused, with a clear message, before anything is written**: a key column that is not an integer
+    (a string, a date: "the key column X is a VARCHAR: give the root table an integer key, or index it
+    in table mode on a table that has one"); a negative value ("X has negative values"); widths that
+    do not fit 63 bits ("the key needs N bits: drop a key column from the query's root or use a
+    narrower type"). The index is then not created and the state says so.
+  - **Unique, checked**: the packing is exact (each column in its own bits), so two rows get the same
+    id only if they have the same key. The init checks it: the index's document count against the
+    rows read; a lower count (a key that is not unique in the result: a join that is not many-to-one
+    from the root) refuses the index with the reason. Never a silent collision.
+  - **Growth**: a value past its width at the apply (o_id beyond 2^45) stops the feed with a state
+    naming the column and asks for a new init (new widths); it is never truncated.
   - The key columns stay attributes, so a query can filter on them.
 - **The apply**: per checkpoint and index, `BEGIN`, `DELETE FROM <index> WHERE id IN (...)` for the
   keys deleted, `REPLACE INTO <index> (...) VALUES (...)` for the rows, `COMMIT` (Manticore's
