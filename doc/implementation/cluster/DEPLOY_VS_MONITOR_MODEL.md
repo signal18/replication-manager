@@ -6,83 +6,79 @@ This document answers one question those two leave open: **is "app" a way to dep
 way to monitor it?** Today it is both, and the PostgreSQL server is the place where the two meet
 and the monitoring is doubled.
 
-The rule this document proposes to write down, from the 02/12 clarification ("something with a
-monitor on it is not considered an app"):
+The model this document proposes, from the maintainer's 02/12 statements ("something with a monitor
+on it is not considered an app", then "an app can declare a moduleset and configs, which means an
+app is available for every monitor"):
 
-> **Deployment and monitoring are two separate axes. A deployed thing has at most one deployment
-> and exactly one monitor. An app has exactly one monitor and delegates its check to it: the app's
-> state is its monitor's state (one check, one state, one alert). The app's own checks are
-> deployment checks (service definition, live resize, database provisioning, gateway conflicts,
-> resource cap), feeding the same object's states: never a second monitor. The app template is
-> configuration (versioned, overridable per key, drift-checked, applied through the cluster's
-> workflow); a product that needs a real configurator gets its own monitor family and its moduleset
-> (the databases through the RDBMS deployer, PHP first among the apps).**
+> **The App is the universal deployment object. It declares its template, its moduleset(s) (the
+> collector rulesets as configuration reference), its configs (rendered files, start-script keys,
+> preserved overrides), its sidecars (jobs, analytic engines, init containers), its units, volumes,
+> topology and routes; it is versioned as configuration. Any monitor attaches to an app (monitor_rdbms,
+> monitor_proxy, monitor_http, monitor_tcp, the product monitors, monitor_cdc where relevant), and
+> the app delegates its check to it: one check, one state, one alert. The monitor pings, collects and
+> dies; the cluster orchestrates the actions; the deployment layer gives the primitives. A database
+> server is an app with rich declarations (the database moduleset and its configurator, the jobs and
+> analytic sidecars, data/log/backup volumes) and monitor_rdbms; today's database and proxy paths are
+> the first implementations of that App, wrappers with no behaviour change and no reprovisioning.**
 
 ---
 
 ## 1. Decision summary (one page)
 
-### Family x deployment x monitor, today and target
+### Family x App x monitor, today and target
 
-| Family | Deployment today | Monitor today | Double? | Deployment target | Monitor target |
+| Family | Deployed today | Monitor today | Double? | Target: the App declares | Target monitor |
 |---|---|---|---|---|---|
-| MariaDB / MySQL / Percona server | database path (`GenerateDBTemplateMap`, every orchestrator) | `ServerMonitor.Ping` (monitor_rdbms) | no | **RDBMS deployer** (today's path behind the `Deployment` interface), every orchestrator; never a template | monitor_rdbms |
-| PostgreSQL server | **app template only** (`postgres/postgres`, `-standby`, `-peer`), OpenSVC only | `ServerMonitor.Ping` **and** `App.Refresh` | **yes** | **RDBMS deployer, PostgreSQL branch** (with its configurator and sidecars) for new clusters; members deployed from templates kept as they are | monitor_rdbms only (the app delegates to it) |
-| Proxies (MaxScale, ProxySQL, HAProxy, shard proxy, MyProxy, Consul, external) | proxy path (`OpenSVCGetProxyTemplateSectionMap`, every orchestrator) | `DatabaseProxy.Refresh` via `refreshProxies` | no | proxy deployer, kept; new proxies from a template (flex, failover) a candidate (Q3) | monitor_proxy (one per proxy type) |
-| Product apps (Valkey/Redis, Memcached, Manticore) | app template | `App.Refresh`, product plugin replaces the no-route probe | no | app template deployer | product plugin (monitor_redis, monitor_memcached, monitor_manticore) |
-| HTTP app (web app with routes) | app template / image | `App.Refresh` (route checks) | no | app template deployer | monitor_http |
-| TCP / background app (no route) | app template / image | `App.Refresh` (`port` or `ping` probe) | no | app template deployer | monitor_tcp |
-| Monitor-only app (runs elsewhere) | none (`refuseMonitorOnlyApp`) | `App.Refresh` | no | none ("external") | monitor_http or monitor_tcp |
-| App without monitor of its own (columnar storage nodes, workers) | app template | `App.Refresh` (port/ping) | no | app template deployer | monitor_tcp |
-| CDC link | none (a replication-plugin instance) | `CDCLink` (monitor_cdc) | no | none | monitor_cdc |
+| MariaDB / MySQL / Percona server | database path (`GenerateDBTemplateMap`, every orchestrator) | `ServerMonitor.Ping` | no | moduleset `mariadb.svc.mrm.db` (151 rulesets) + configurator, jobs / engines / xtrabackup sidecars, data/log/backup volumes; rendered by today's database path (wrapper, same definition) | monitor_rdbms |
+| PostgreSQL server | app template (`postgres/postgres`, `-standby`, `-peer`), OpenSVC only | `ServerMonitor.Ping` **and** `App.Refresh` | **yes** | already an App: gains moduleset `postgres.svc.mrm.db` + a configurator part, jobs and analytic sidecars, data/WAL/backup volumes | monitor_rdbms (the app delegates to it) |
+| Proxies (MaxScale, ProxySQL, HAProxy, shard proxy, MyProxy, Consul, external) | proxy path (every orchestrator) | `DatabaseProxy.Refresh` | no | moduleset `mariadb.svc.mrm.proxy`, the config repman builds from the topology, sensor; rendered by today's proxy path (wrapper); a new proxy may declare flex | monitor_proxy |
+| PHP app | app template + the app configurator (`php`) | `App.Refresh` (routes, port) | no | moduleset `php.svc.mrm.db` (pool and php.ini sizing) | monitor_php (decided) |
+| Valkey / Redis, Memcached, Manticore | app template | `App.Refresh` + product plugin | no | its template configs (sizing from the plan), template = configuration (3.9) | monitor_redis, monitor_memcached, monitor_manticore |
+| HTTP app | app template / image | `App.Refresh` (route checks) | no | its template | monitor_http |
+| TCP / background app | app template / image | `App.Refresh` (`port`/`ping`) | no | its template | monitor_tcp |
+| Monitor-only (an existing server or service anywhere) | none | `App.Refresh` or `ServerMonitor.Ping` | no | an App with no deployment ("external") | its family's monitor |
+| CDC link | none (a replication-plugin instance) | `CDCLink` | no | no App unless its reader runs as a deployed service | monitor_cdc |
 
 ### Options
 
-| | (A) template for everything | (B) two strict worlds | (C) path chosen per object | (D) one Deployment interface, specialized deployers (recommended) |
+| | (A) template for everything | (B) two strict worlds | (C) path chosen per object | (D) one App object, any monitor (recommended) |
 |---|---|---|---|---|
-| Deployment | app template only, existing objects migrated | DB/proxy path for every monitored thing; template for the rest | DB/proxy path or template, per object | one orchestrator-agnostic `Deployment` interface; the **RDBMS deployer** (sidecars, configurator) for every database, PostgreSQL included; the proxy deployer; the **app template deployer** for apps (no configurator), and maybe new proxies |
-| Units, placement, topology, sidecars, routes | template's, OpenSVC only | per path and orchestrator | per path and orchestrator | one interface, each orchestrator implementing its primitives (or answering "not supported") |
-| Orchestrators | Kubernetes, on-premise, localhost, SlapOS, Proxmox lose databases | all keep everything | all keep everything; templates OpenSVC-only | all keep everything; Kubernetes already implements most of the RDBMS deployer; Proxmox through the orchestrator interface |
-| PostgreSQL | on template; the double monitor to fix | a PG branch of the DB path, existing members reprovisioned | stays on template | now: the app delegates its check to monitor_rdbms (step 1); target: the RDBMS deployer's PostgreSQL branch for new clusters, existing members untouched |
-| Paying clients | definitions rewritten: reprovision, rejected | untouched | untouched | untouched; the Proxmox client's orchestrator-interface work not delayed |
-| Cost | very high | medium | small | small first steps; PostgreSQL branch several weeks (configurator and regtests the largest part); proxies from templates S-M per type |
-| Unblocks the waiting PostgreSQL child cluster | after the migration | after the branch and a reprovision | after step 1 (days) | after step 1 (days) |
+| Object | App and server and proxy, separate | separate | separate, named | **one App** for every deployed thing; the server, proxy or app check is its monitor |
+| Deployment | app template only, existing objects migrated | DB/proxy path for monitored things, template for the rest | DB/proxy path or template, per object | the App's declarations, rendered by an orchestrator; today's database and proxy paths are the first renderers (wrappers), the template renderer the third |
+| Configuration | per path | per path | per path | the App's moduleset(s) and configs, versioned as configuration (3.9); the configurator = the moduleset + plan-driven rendering |
+| Orchestrators | Kubernetes, on-premise, localhost, SlapOS, Proxmox lose databases | all keep everything | all keep everything | all keep everything: each renders what it supports, "not supported" otherwise |
+| PostgreSQL | template; double monitor to fix | PG branch of the DB path, members reprovisioned | template | already an App: step 1 gives it one monitor; its declarations grow (moduleset, configurator part, sidecars) without moving its deployment |
+| Paying clients | reprovisioned: rejected | untouched | untouched | untouched: their servers and proxies get an App wrapper whose rendered definition is byte-identical (the gate), no reprovision |
+| Cost | very high | medium | small | small first steps; the wrappers M (the identity gate); PostgreSQL declarations several weeks (configurator, regtests); monitor_php M |
+| Unblocks the waiting PostgreSQL child cluster | after the migration | after the branch and a reprovision | after step 1 | after step 1 (days) |
 
-**Recommendation: (D).** One orchestrator-agnostic `Deployment` interface (units, placement,
-topology, volumes, sidecars, image, routes, and a configurator for the deployments that have one),
-implemented by specialized deployers. The **RDBMS deployer** is the rich one: the jobs sidecar, the
-analytic engines bundle, the configurator (memory split between engines from the DBU plan, tags,
-engine settings, the moduleset as reference, preserved variables, drift states), the
-data/log/backup volumes, the reseed and backup integration. It deploys **every
-database on every orchestrator**: new MariaDB from templates is not a goal. **The app template is configuration** (in the config
-repo, per-key overrides, a drift state, applied through the cluster's workflow: section 3.9), and
-a product that needs a real configurator gets its monitor family and its moduleset. So PostgreSQL's target is
-a PostgreSQL branch of the RDBMS deployer, with its own configurator part and sidecars; the template
-stays for the members deployed so far. Monitoring as decided: every app delegates its check to its
-one monitor (for PostgreSQL from a template, monitor_rdbms). Three layers: an object monitor pings,
-collects and dies; the cluster monitor decides and orchestrates (topology, election, failover,
-switchover, rolling workflows, placement), each action going up to it and run as a workflow it
-selects by topology and family over the deployment's stop/act/start primitives (section 4.5);
-the deployment acts. What `ServerMonitor` holds today that is cluster or deployment logic is listed
-in section 4.6, to move later. Order by commercial effect: step 1
-(one monitor for PostgreSQL) unblocks the waiting PostgreSQL child cluster now; the paying client's
-Proxmox work follows the orchestrator interface undelayed; the `Deployment` interface as adapters;
-the PostgreSQL branch; new proxies from templates as a candidate.
+**Recommendation: (D), refined into one object.** The App is the universal deployment object and any
+monitor attaches to it. "Database deployer vs app template" collapses into one App with richer or
+poorer declarations: a MariaDB server is an App declaring the database moduleset and its
+configurator, the jobs and analytic sidecars and its volumes, watched by monitor_rdbms; a PHP site
+an App declaring the PHP moduleset, watched by monitor_php; a Valkey an App with its template
+configs, watched by monitor_redis. The configurator is the App's moduleset plus the rendering from
+the plan. Today's database and proxy paths become the first implementations of that App, as
+wrappers, with no behaviour change and no reprovisioning. Monitoring and actions as written: the
+app delegates its check to its monitor (ping, collect, die), the cluster orchestrates the actions
+over the deployment's primitives. Order by commercial effect: step 1 (PostgreSQL, one monitor)
+first; the paying client's Proxmox work follows the orchestrator interface undelayed; then the
+template as configuration, the App wrappers, PostgreSQL's declarations, monitor_php, proxies.
 
 ### Questions for the maintainer
 
-1. **The model**: (D), deployment and monitoring as two axes, one orchestrator-agnostic
-   `Deployment` interface, the RDBMS deployer for every database, the app template (no
-   configurator) for apps? Recommendation: yes.
-2. **PostgreSQL on the RDBMS deployer** (section 3.6) as the target, for new clusters only, existing
-   template members untouched; built after the interface adapters? Recommendation: yes. And its
-   analytic ruleset: which extensions does the first PostgreSQL analytic tag load?
-3. **New proxies from templates** (flex, load-balanced, routes): a candidate after PostgreSQL, or
-   not at all? Recommendation: after PostgreSQL, HAProxy first, only if a marketplace offer needs a
-   load-balanced proxy tier.
-4. ~~The `php` app configurator~~ **decided**: no exception; PHP gets monitor_php and its
-   configuration from the PHP moduleset (section 3.8), and every product with configuration needs
-   follows the same rule.
+1. **The model**: one App object for every deployed thing, any monitor attached, today's database
+   and proxy paths as its first implementations? Recommendation: yes.
+2. **The App of an existing server or proxy**: derived at load from the cluster configuration (no
+   new file, nothing to sync) first, then persisted as `apps/<name>.toml` once the template is
+   configuration (3.9)? Recommendation: derived first.
+3. **PostgreSQL's declarations** (the `postgres` moduleset grown on the collector, a configurator
+   part, jobs and analytic sidecars): the target, built after the wrappers? And which extensions
+   does the first PostgreSQL analytic tag load? Recommendation: yes; the extensions are his call.
+4. **New proxies as Apps with a flex topology**: a candidate after PostgreSQL, or not at all?
+   Recommendation: after PostgreSQL, HAProxy first, only if a marketplace offer needs a load-balanced
+   proxy tier.
+5. ~~PHP configurator~~ **decided**: monitor_php and the PHP moduleset (3.8).
 
 ---
 
@@ -238,7 +234,7 @@ orchestrator implements its primitives (OpenSVC, Kubernetes, Proxmox through the
 interface of `ORCHESTRATOR_INTERFACE.md`, on-premise and localhost where a concern applies, the
 rest answered `ErrOrchestratorNotSupported`).
 
-**Three deployers implement it, of very different richness:**
+**Three renderers implement it today, of very different richness; with the App (3.0) they become the renderers of one object whose declarations are richer or poorer:**
 
 - the **RDBMS deployer** (today's database path): the full implementation, for MariaDB, MySQL and
   Percona, and the target for PostgreSQL (3.5). Its sidecars and its configurator are what make it
@@ -259,6 +255,67 @@ places: the PostgreSQL engine templates (moved by 3.6) and the `php` runtime con
 
 Monitoring is a separate axis and is not bound to any deployer or orchestrator: monitor_rdbms
 watches an existing MariaDB or PostgreSQL server wherever it runs, on-premise included.
+
+### 3.0 The App: the universal deployment object
+
+Everything in this section is the App's content. An App declares:
+
+| Declaration | MariaDB server (today's database path) | PostgreSQL (today's template) | Proxy (today's proxy path) | PHP app | Valkey app | HTTP / TCP app |
+|---|---|---|---|---|---|---|
+| Template | the database "template" written in Go (`GenerateDBTemplateMap`) | `postgres/postgres`... | the proxy "template" in Go (`OpenSVCGetProxyTemplateSectionMap`) | its template | its template | its template |
+| Moduleset(s) | `mariadb.svc.mrm.db` (151 rulesets) | `postgres.svc.mrm.db` (2 rulesets, to grow) | `mariadb.svc.mrm.proxy` | `php.svc.mrm.db` | none | none |
+| Configs | the configurator's rendering from the DBU plan, preserved variables | the app configurator's rendering (to become the configurator part) | the configuration repman builds from the topology | pool, php.ini from the plan | start-script keys from the plan | its files and keys |
+| Sidecars | jobs (tarball, checksum upgrade), engines bundle, xtrabackup bundle | jobs (`postgres_job.sh`) | sensor, config fetch at start | sensor | sensor | sensor, git/S3 init |
+| Units | DBU (+ BKU) | DBU (the database plan) | APU | APU | APU | APU |
+| Volumes | data, logs, backups | data (WAL, backups to add) | config | template's | template's | template's |
+| Topology | single (replicated) or failover (active-passive) | single or failover | single, single failover, (flex: new) | failover, flex | failover | failover, flex |
+| Routes | none | none | (TCP routes: new) | HTTP | none | HTTP / TCP |
+| Monitor | monitor_rdbms | monitor_rdbms | monitor_proxy | monitor_php | monitor_redis | monitor_http / monitor_tcp |
+
+```go
+// App: the universal deployment object (cluster/app.go grows into it).
+type App struct {
+	Name     string
+	Template TemplateRef      // name and version (the template repo commit or a content hash)
+	Modulesets []ModulesetRef // collector rulesets: the configuration reference (T21)
+	Configs  AppConfigs       // rendered files, start-script keys, preserved overrides (3.9)
+	Sidecars []DeploySidecar  // jobs, engines, xtrabackup, sensor, init (3.5)
+	Units    ResourcePlan     // DBU / APU / BKU (3.1)
+	Volumes  []DeployVolume
+	Topology DeployTopology
+	Routes   []config.Route
+
+	deployment Deployment // the renderer: rdbms (today's database path), proxy, template; nil = external
+	monitor    Monitor    // monitor_rdbms, monitor_proxy, monitor_http, monitor_tcp, product, monitor_cdc
+}
+
+// The configurator is the moduleset plus the plan-driven rendering.
+type Configurator interface {
+	Render(app *App) (map[string]string, error) // file -> content, overrides applied
+	Diff(app *App) (ConfigDiff, error)          // drift: WARN0179 for a database, its state for any app
+}
+
+func (app *App) Configurator() Configurator // the MariaDB configurator for mariadb.svc.mrm.db, the PostgreSQL part, PHP...
+func (app *App) Check(wg *sync.WaitGroup)  // delegates to app.monitor (4.3)
+func (app *App) RunAction(a DeployAction) error { return app.ClusterGroup.RunAction(app, a) } // 4.5
+
+// Today's objects as Apps, wrappers first:
+//   ServerMonitor -> its App derived from the cluster's prov-db-* settings; deployment =
+//                    rdbmsDeployment (GenerateDBTemplateMap, the K8s and on-premise renderers);
+//                    monitor = the ServerMonitor itself (monitor_rdbms).
+//   DatabaseProxy -> its App derived from prov-proxy-*; deployment = proxyDeployment; monitor = the proxy.
+//   App           -> deployment = templateDeployment; monitor chosen by monitorForApp.
+```
+
+The gate of the wrappers is the **identity of the rendered definition**: for every existing server
+and proxy, the definition rendered through its App equals, byte for byte, the one rendered today,
+on OpenSVC and on Kubernetes. Nothing is reprovisioned, nothing is refreshed by the change.
+
+The rest of this section describes the parts of the App: the units (3.1), why a database's
+declarations are richer (3.2), what a plain template declares (3.3), each concern per orchestrator
+(3.4), the `Deployment` renderer interface (3.5), PostgreSQL's declarations (3.6), proxies (3.7),
+products with a configurator (3.8), the template as configuration (3.9). Where they say "RDBMS
+deployer", read "the App's database declarations and their renderer".
 
 ### 3.1 What is already common: the units ledger
 
@@ -438,6 +495,11 @@ The ledger, the plan gate (`CanGrowBeyondPlan`), the rolling restart and the bil
 `Deployment`, not the object type nor the orchestrator name.
 
 ### 3.6 PostgreSQL: the target is the RDBMS deployer
+
+**With the App (3.0):** a PostgreSQL member is already an App; the target is that its App declares
+what a database declares (the moduleset and its configurator part, the jobs and analytic sidecars,
+the data/WAL/backup volumes), rendered on every orchestrator. Its deployment is never moved: its
+declarations grow. The pieces and costs below are the same.
 
 PostgreSQL is a database: it needs a jobs sidecar (it already has one, built for the template:
 `postgres_job.sh`, `checkPostgresJobsVersion`), its own analytic extensions as a release-bound
@@ -883,16 +945,21 @@ routing decisions applied through the proxy's capability.
 (C)'s weakness, from section 3: units, placement and topologies stay written three times, and
 new databases and proxies keep the weaker placement of their paths.
 
-### (D) One orchestrator-agnostic Deployment interface, specialized deployers (recommended)
+### (D) One App object, any monitor attached (recommended)
 
-- **Cost**: the monitor steps of (C) unchanged; the `Deployment` interface as adapters first (no
-  behaviour change); the PostgreSQL branch of the RDBMS deployer (section 3.6: several weeks, the
-  configurator and the regtests the largest part); proxies from templates as a candidate (S-M per
-  type and orchestrator).
-- **Risk to paying clients**: none. Their databases stay on the RDBMS deployer, which is today's
-  path behind an interface; no object changes deployer (no reprovision); each step touching it keeps
-  the regtest gates. 3.1 backports: the provisioning files stay in place while the adapters wrap them.
-- **PostgreSQL now**: unblocked by step 1, as (C); its target deployer is the RDBMS one.
+(D) refined into one object: the `Deployment` interface of the earlier (D) is the App's renderer;
+the "RDBMS deployer", the proxy deployer and the app template are one App with richer or poorer
+declarations (section 3.0).
+
+- **Cost**: the monitor steps unchanged; the template as configuration (3.9, M); the App wrappers for
+  servers and proxies (M, most of it the byte-identity gate); PostgreSQL's declarations (3.6: several
+  weeks, the configurator part and the regtests the largest part); monitor_php and its moduleset (M);
+  new flex proxies as a candidate (S-M per type and orchestrator).
+- **Risk to paying clients**: none. Their servers and proxies get an App wrapper whose rendered
+  definition is byte-identical to today's (the gate of step 4): no reprovision, no refresh caused by
+  the change; each step touching the database path keeps the regtest gates. 3.1 backports: the
+  provisioning files stay in place while the wrappers call them.
+- **PostgreSQL now**: unblocked by step 1; its target is richer declarations on the App it already is.
 
 **Migration steps of (D)**, each building, its unit tests green, and the gate named:
 
@@ -914,55 +981,36 @@ new databases and proxies keep the weaker placement of their paths.
    equals the server's; a deployment check (APPERR012) still opens on it. Gate: the PostgreSQL
    stream regtests on a dev instance (failover, switchover, rejoin) and a stopped member giving one
    ALERT. No MariaDB code path touched.
-2. **Name the deployment.** `DeployKind()` on every monitored object, derived, no config key
-   (`rdbms` / `proxy` / `template` / `external` from `engineAppOfServer`,
-   `IsMonitorOnly`, the object type), shown in the server and app pages ("deployed from template
-   postgres/postgres"). The twenty `engineAppOfServer`/`engineServerOfApp` checks call one accessor
-   (T2). Behaviour identical.
-3. **monitor_http and monitor_tcp.** The `App` answers `Monitor` already (kind monitor_app); its
-   `Kind()` becomes `monitor_http`, `monitor_tcp` or the product's, from `app-monitor-mode` and its
-   routes; the check code moves into the family types embedding `MonitorBase`. App JSON keeps its
-   field names. (MONITOR_PLUGIN step 4.)
-4. **monitor_proxy.** MONITOR_PLUGIN step 3, one proxy type at a time, its regtest gate.
-5. **The `Deployment` interface** (section 3.5), adapters over today's code for every
-   orchestrator: the RDBMS deployer (with `Configured`: today's configurator behind
-   `DeployConfigurator`), the proxy deployer, the app template deployer. The ledger feed (plan,
-   sensor, caps), the live resize, the plan gate, the rolling restart and the billing ask it instead
-   of branching on the object type or the orchestrator name. Built on the orchestrator interface's
-   registry and facets, not beside them. The actions go up to the cluster (section 4.5): the
-   deployers expose `Stop`/`Act`/`Start`, the members' monitors the facts (role, health,
-   can-switchover, rejoined), the cluster selects the workflow by topology and family; the rolling
-   restart, reprovision, upgrade and jobs upgrade become the rolling workflow's `Run` (the code
-   stays in the cluster), an app's restart the default workflow, an engine app's actions its
-   cluster's rdbms workflow. Behaviour identical; gate: the ledger, resize and
-   configurator unit tests, the orchestrator matrix test, the MONITOR_PLUGIN step-1 regtests.
-6. **The PostgreSQL branch of the RDBMS deployer** (section 3.6): the service on OpenSVC and
-   Kubernetes, the PostgreSQL configurator part (memory split, tags with the analytic ruleset,
-   preserved variables, diff, dynamic apply), the replication bootstrap in the
-   `repl-postgresql-postgresql` plugin, the analytic extensions sidecar, the marketplace builder on
-   `prov-db-*` for new clusters. Existing template members untouched. Gate: PostgreSQL stream and
-   logical regtests on OpenSVC and Kubernetes.
-7. **The app template is configuration** (section 3.9): `apps/*.toml` and the cluster's local
-   templates staged in the config repo, every app write through `SaveCallBack` (T25), the template
-   version recorded on the app, per-key overrides kept over a refresh, a drift state against the
-   template's version, apply-config as a deployment primitive run by the cluster's workflow, the
-   history and overrides in the GUI. Gate: unit tests of the save path and the staging, the config
+2. **The template is configuration** (section 3.9): `apps/*.toml` and the cluster's local templates
+   staged in the config repo, every app write through `SaveCallBack` (T25), the template version
+   recorded on the App, per-key overrides kept over a refresh, a drift state against the template's
+   version, history and overrides in the GUI. Gate: the save path and staging unit tests, the config
    sync between two peers, a template change on a dev instance raising then clearing the drift state.
-8. **monitor_php and the PHP moduleset** (section 3.8): the sizing formulas of
-   `appConfiguratorSizing` moved into the PHP moduleset's rulesets on the collector, then exported
-   (T21); the template names the product (`app-monitor-mode = "php"`) instead of
-   `prov-app-configurator`; monitor_php (ping the php-fpm status, collect pool, opcache and slow
-   requests, die) embedding monitor_http's route checks; the reload as the `apply-config` primitive.
-   Existing PHP apps keep their rendered files until their next apply. Valkey/Redis, Memcached and
-   Manticore may keep their simple sizing in their templates once step 7 makes templates
-   configuration; a moduleset only if their rules grow into a configurator. Gate:
-   unit tests on recorded status pages, a PHP app on a dev instance resized live.
-9. **New proxies from templates** (candidate, Q3): HAProxy first, `flex` or `failover`, on each
-   orchestrator that implements the app template deployer (OpenSVC; Kubernetes once it reads
-   templates), monitor_proxy. Only new proxies. Gate: the proxy regtests per orchestrator.
-10. **Proxmox**: its implementation of the interface through the orchestrator interface, lifecycle
-   on the existing VMs first; VM sizing (units), disks (volumes) and Proxmox HA (failover) only on a
-   client's request. Scheduled by the paying client's need, never behind steps 6 to 9.
+3. **monitor_http and monitor_tcp** (MONITOR_PLUGIN step 4): the App's check code moves into the
+   family types embedding `MonitorBase`, `monitorForApp` choosing. App JSON keeps its field names.
+4. **The App wrappers for servers and proxies** (section 3.0), with the `Deployment` interface
+   (3.5) and the cluster's action workflow (4.5): every `ServerMonitor` and `DatabaseProxy` gets its
+   App, derived at load from the cluster configuration (Q2), its deployment today's database or proxy
+   renderer, its monitor the object itself; the ledger feed, live resize, plan gate, rolling workflows
+   and billing ask the App. The twenty engine-app bridges disappear (a PostgreSQL member is one App
+   with monitor_rdbms). Gate: the rendered definitions byte-identical for every existing server and
+   proxy (OpenSVC, Kubernetes), the orchestrator matrix test, the MONITOR_PLUGIN step-1 regtests.
+5. **monitor_proxy** (MONITOR_PLUGIN step 3), one proxy type at a time, its regtest gate.
+6. **PostgreSQL's declarations** (section 3.6): the `postgres` moduleset grown on the collector with
+   the analytic ruleset (T21), the PostgreSQL configurator part (memory split, tags, overrides, diff,
+   dynamic apply), the jobs and analytic sidecars, data/WAL/backup volumes, the replication bootstrap
+   in the `repl-postgresql-postgresql` plugin, rendered on OpenSVC and Kubernetes. Existing members
+   keep their definition until their operator applies the new declarations. Gate: PostgreSQL stream
+   and logical regtests on OpenSVC and Kubernetes.
+7. **monitor_php and the PHP moduleset** (section 3.8): the Go sizing of `appConfiguratorSizing`
+   moved into the PHP moduleset's rulesets on the collector, monitor_php (php-fpm status, pool,
+   opcache, slow requests) embedding monitor_http's route checks, the reload as the `apply-config`
+   primitive. Gate: unit tests on recorded status pages, a PHP app resized live on a dev instance.
+8. **New proxies as Apps with a flex topology** (candidate, Q4): HAProxy first, on each orchestrator
+   that renders flex. Only new proxies. Gate: the proxy regtests per orchestrator.
+9. **Proxmox**: its renderer through the orchestrator interface, lifecycle on the existing VMs first;
+   VM sizing (units), disks (volumes) and Proxmox HA (failover) only on a client's request. Scheduled
+   by the paying client's need, never behind steps 2 to 8.
 
 ---
 
@@ -974,7 +1022,8 @@ the member is checked once, its app shows the server's state, and a stop raises 
 keeps its deployment checks (template drift above all). Step 1 is in the app refresh and the app's
 state accessors: no change to the provisioning, no reprovision of existing members.
 
-The target for PostgreSQL is the RDBMS deployer (section 3.6): new PostgreSQL clusters get its
-PostgreSQL branch, with a configurator part and release-bound sidecars, once built. The members
-deployed from templates stay on their template until their operator chooses to reprovision them.
-Monitoring an existing PostgreSQL anywhere already works (monitor_rdbms).
+The target for PostgreSQL (section 3.6): each member is already an App; its App gains the
+database declarations (the `postgres` moduleset grown with an analytic ruleset and a configurator
+part, the jobs and analytic sidecars, data/WAL/backup volumes), rendered on OpenSVC and Kubernetes.
+Nothing is moved or reprovisioned: an existing member takes the new declarations when its operator
+applies them, through the cluster's workflow. Monitoring an existing PostgreSQL anywhere already works (monitor_rdbms).
