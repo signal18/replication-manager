@@ -1,0 +1,181 @@
+# Cluster actions: deployment primitives and the cluster workflow (as built)
+
+The as-built form of the "Actions" section of `DEPLOY_VS_MONITOR_MODEL.md` (4.5): the deployment
+gives the primitives, the cluster owns the workflow. Code: `cluster/cluster_action.go` (the
+workflows, the runner, the script, the states), `cluster/cluster_action_members.go` (the
+primitives of servers, proxies and apps, the rolling host, the waits), `cluster/cluster_roll.go`
+(the rolling entry points).
+
+## 1. The primitives
+
+A member is one deployed instance: a database server, a proxy, an app service or one instance of
+it on a node (`ActionMember`). It gives:
+
+| Primitive | Meaning |
+|---|---|
+| `Stop(a)` | stop it, then wait until its monitor sees it down |
+| `Act(a)` | the action on the stopped member (or before the stop, see `ActsBeforeStop`) |
+| `Start(a)` | start it, then wait until its monitor state is back |
+| `Restore(a, step)` | after a failed step, put it back as found; returns what it is left as |
+| `IsDown()` | the monitor's view |
+| `ScriptArgs()` | host and port for the client's script |
+
+The action (`DeployAction`) is `restart`, `apply-config`, `upgrade` (with its `Pass`, "pull" then
+"clean" on an image orchestrator) or `reprovision`.
+
+The primitives call the cluster's existing service functions, unchanged: the cookies, the client
+start and stop scripts, the freeze and the database waits stay where they were. A primitive an
+orchestrator lacks returns `ErrOrchestratorNotSupported` (the orchestrator interface's sentinel).
+They are not new methods of the `Orchestrator` interface: that interface stays the per-backend
+service layer; the primitives sit one level up, where the cookies and scripts already live, so
+that wrapping changed nothing.
+
+### Servers (`serverActionMember`)
+
+| Action | Stop | Act | Start |
+|---|---|---|---|
+| restart, apply-config | freeze, `StopDatabaseService`, `WaitDatabaseFailed` | `UpgradeDatabaseDeploymentOnStart(keepImage)`, non-fatal as before | `StartDatabaseWaitRejoin` (in place: `StartDatabaseService` + `WaitDatabaseStart`), unfreeze |
+| upgrade, image ("pull" / "clean") | freeze, `StopDatabaseServiceClean` (pull) or `StopDatabaseService` (clean), `WaitDatabaseFailed` | `UpdateDatabaseServiceConfig(forcePull)`: before the stop on OpenSVC, after it on Kubernetes; fatal on a Kubernetes pull, warned otherwise | `StartDatabaseWaitRejoin`, unfreeze |
+| upgrade, on-premise | `StopDatabaseServiceClean`, `WaitDatabaseFailed` | the host step (`rollingUpgradeHostStep`), the upgrade script (`UpgradeDatabaseService`, which starts it) | `WaitDatabaseStart` |
+| reprovision | the check: the orchestrator answers (`Check`) and, on OpenSVC, the definition renders. Nothing is stopped or destroyed | `UnprovisionDatabaseService`, `WaitDatabaseFailed`, `InitDatabaseService` | `StartDatabaseWaitRejoin` (the old master: `WaitDatabaseStart`), then the reseed wait (`waitRollingReseed`) |
+
+### Proxies (`proxyActionMember`)
+
+Stop: `StopProxyService`, wait down. Act: `RefreshProxyServiceDefinition` (skipped where the
+orchestrator has none: the start re-fetches the configuration where it can). Start:
+`StartProxyService`, wait up.
+
+### Apps (`appActionMember`, `AppActionMembers`)
+
+Members: the instance on the node given; else, on OpenSVC v3, one member per running instance
+when the app runs several (a flex app keeps instances up while another restarts); else the
+service as a whole (on OpenSVC v2, its default agent). Stop: `StopAppService(app, node)`, wait
+down. Act: apply-config pushes the definition and the config and secret maps
+(`RefreshAppServiceDefinition`, `UpdateAppConfig`), fatal; restart refreshes the definition,
+non-fatal. Start: `StartAppService(app, node)`, wait up.
+
+On OpenSVC v3, a stop and a start with a node act on that instance only (`StopInstanceV3`,
+`StartInstanceV3`); the stopped instance is frozen so that the orchestrator does not start it
+again or move it, and its start unfreezes it. This also changes `apps/{app}/actions/stop/{node}`
+and `start/{node}` on v3, which stopped and started every instance before (the restart already
+acted on one instance, #2223).
+
+## 2. The workflows
+
+`cluster.RunAction(action, members)` picks the workflow; the rolling entry points pick it
+themselves (below).
+
+- **Rolling with switchover** (`rollingSwitchoverWorkflow`), for the servers of a replicated
+  cluster: for each pass, each replica in the cluster's replica order (`cluster.slaves`, ignored
+  ones left out) is put in maintenance, its binlog backup awaited where the policy says, stopped,
+  acted on, started, synced with the master, taken out of maintenance; then a switchover
+  (`SwitchoverWaitTest`); if the master did not move, the old master is left as it is; else the
+  old master is put in maintenance, each pass run on it with a sync after each, taken out of
+  maintenance; then the switchover back (`SwitchOver`). Two switchovers, as before.
+- **Member by member** (`memberByMemberWorkflow`), for everything else: stop, act, start, one
+  member after the other.
+
+The differences between the rolling actions are kept as a policy (`rollingPolicyFor`), so the
+sequence of each is the one it had:
+
+| Action | Passes | A replica found down | Binlog backup wait | Old master down after the switchover |
+|---|---|---|---|---|
+| restart | one | not touched, still awaited in sync | yes | error |
+| reprovision | one | skipped | no | skipped |
+| upgrade, image | pull, then clean (all replicas per pass; both passes on the old master) | skipped | no | error |
+| upgrade, on-premise | one | skipped | yes | error |
+
+Entry points, their guards unchanged:
+
+| Today's call | Workflow |
+|---|---|
+| `RollingRestart` (failover sync off, `InRollingRestart`) | rolling; with no replica, member by member on the master restarted in place |
+| `RollingReprov` (reentrancy lock, autorejoin required, autoseed and a reseed method piloted) | rolling, whatever the replica count (with none, the switchover leaves the master alone, as before) |
+| `RollingUpgrade` (the image resolved first) / `rollingUpgradeOnPremise` | rolling |
+| `UpgradeDatabaseService` on one server (`rollingUpgradeStopUpdateStart`) | member by member, one pass at a time |
+| app restart (`apps/{app}/actions/restart[/{node}]`), app apply (`settings/actions/apply-template`) | member by member over `AppActionMembers`, in the background |
+| proxy restart (`proxies/{proxy}/actions/restart`, new) | member by member, in the background |
+| `RollingJobsUpgrade` | outside the workflow: it starts and stops nothing (a cookie per server) |
+| an app restart with a rid (OpenSVC `container#N`) | the orchestrator's own resource restart, outside the workflow |
+
+## 3. A failed step
+
+The first failed step stops the workflow. The member is restored as found (`Restore`):
+
+- the stop failed: left running (unfrozen);
+- the action failed on a stopped member: started again on its previous definition (a server
+  waits for its rejoin);
+- the start failed: left as it is.
+
+A reprovision cannot give data back once it is destroyed, so it checks before destroying: the
+orchestrator answers and the definition renders. A failure in the check leaves the server
+untouched. A failure after it (the unprovision, the provision, the start, the reseed) leaves the
+server as it is, and ERR00143 says "destroyed and not provisioned again" or "provisioned again
+but not back".
+
+## 4. The client's script (F6)
+
+`prov-db-action-script`, `prov-proxy-action-script`, `prov-app-action-script` (TOML, like the
+other `prov-*-script` keys): when set, the script **replaces the Act step** of that member kind.
+Stop and start stay repman's (with the existing `prov-db-start-script` / `prov-db-stop-script`
+and proxy ones, which run after them as before).
+
+- Arguments: `action member host port cluster` (no secret).
+- Environment: `GetExecEnv()` (the API credentials, never on the command line), plus
+  `REPMAN_ACTION`, `REPMAN_ACTION_PASS`, `REPMAN_ACTION_MEMBER`, `REPMAN_ACTION_MEMBER_KIND`.
+- Exit 0: done. Anything else fails the step (the member is restored, ERR00143).
+- Its command line and output go to the maintenance log.
+
+Note for later: the older `prov-db-start-script`, `prov-db-stop-script`, `prov-db-bootstrap-script`
+and `prov-db-cleanup-script` still pass the database user and password on the command line
+(masked in the log, visible in the process list). Existing behaviour, left as it is here.
+
+## 5. Logs and states (F11, T3, T5)
+
+- Every step goes to the maintenance log (`ConstLogModMaintenance`): the action and workflow
+  with its members at the start, each step of each member, its error, the script's command line
+  and output, the end. The service calls under a step log what they ran, as before.
+- **CINF0043** (info, one per running action and member): "Action X running on cluster C:
+  member M, step S, since T".
+- **ERR00143** (error, per member): "Action X on M stopped at its S step: error -- the member is
+  <what Restore left>". It stays until an action on that member succeeds.
+- Both are raised by `checkActionStates` from the action registry (`cluster_action.go`, one per
+  cluster, bounded: one entry per running action and per failed member).
+
+## 6. The waits: on state, never a ping
+
+Servers use the existing waits (`WaitDatabaseFailed`, `StartDatabaseWaitRejoin`,
+`WaitDatabaseStart`), which read the monitor's state. Proxies and apps wait on `IsDown()`, read
+every second for at most `monitoring-wait-retry` ticks, plus twice the app's check interval for
+an app. After each stop and start, the member is marked due (`MarkDue`): the monitor scheduler
+checks it at the next tick instead of after its interval (60 s by default for an app). An app
+checked through its server (an engine app in rdbms mode) marks its server. One instance of a
+multi-instance app is waited on the orchestrator's instance state: the app's check still passes
+on the other instances.
+
+`MarkDue` belongs to the monitor subscription (`monitor_subscription.go`). Until it lands,
+`cluster_action_due.go` defines it as a stand-in that asks for nothing; the waits then cover the
+check interval. Whichever of the two changes lands second deletes the stand-in.
+
+## 7. Replication links (T27)
+
+The workflow itself runs no SQL on a link.
+
+- Stopping a server stops every channel it applies, with the process; starting it starts them
+  as they are defined.
+- The switchover away and back moves the managed channel (`replication-source-name`) of the
+  replicas to the new master, through the switchover code and its guards. No other channel.
+- The clean stop of an upgrade sends `SHUTDOWN WAIT FOR ALL SLAVES` on a MariaDB master
+  (`StopDatabaseServiceClean`), as before.
+- **A reprovision destroys the replica's data, so every channel defined on it goes with it**,
+  other channels included (a client's multi-source, a link from another cluster). The reseed and
+  the rejoin rebuild the managed channel only. This is existing behaviour, unchanged here.
+
+## 8. Known gaps
+
+- An active-passive or single-server cluster gets no rolling reprovision or upgrade (the
+  switchover finds no candidate and the master is left alone, as before); its restart is the
+  in-place restart.
+- A single restart of an engine app of a replicated PostgreSQL cluster runs the app's
+  primitives, not the cluster's rolling workflow; the cluster's rolling restart does.
+- The instance-level path of a multi-instance app on OpenSVC v3 is not covered by a regtest yet.
