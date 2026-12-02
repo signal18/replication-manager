@@ -829,6 +829,10 @@ func (server *ServerMonitor) OpenSVCGetDBContainerEnvironment() string {
 	if primary := server.ClusterGroup.columnstorePrimary(); primary != nil && primary.URL != server.URL && primary.Host != "" {
 		env += " COLUMNSTORE_PRIMARY=" + primary.Host
 	}
+	// the declared HTTP proxy of an IPv6-only infrastructure (prov-db-http-proxy)
+	if agent, err := server.ClusterGroup.GetDatabaseAgent(server); err == nil {
+		env += server.ClusterGroup.dbProxyEnvironment(agent.HostName)
+	}
 	return env
 }
 

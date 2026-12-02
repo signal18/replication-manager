@@ -2,6 +2,7 @@ import { Alert, AlertIcon, Box, Button, Flex, HStack, Text, VStack, Slider, Slid
 import React, { useEffect, useState, useCallback } from 'react'
 import RMSwitch from '../../../components/RMSwitch'
 import TableType2 from '../../../components/TableType2'
+import TextForm from '../../../components/TextForm'
 import styles from '../styles.module.scss'
 import { useDispatch, useSelector } from 'react-redux'
 import { getUnitRatios } from '../../../utility/unitRatios'
@@ -656,6 +657,38 @@ function DBConfigs({ selectedCluster, user, part }) {
             }}
           />
         </Flex>
+      )
+    },
+    {
+      // the declared proxy of an IPv6-only infrastructure: the database containers reach IPv4-only
+      // HTTP(S) services (an S3 storage) through it; written at the next service definition push + restart
+      clusterSetting: 'prov-db-http-proxy',
+      key: 'Database HTTP Proxy',
+      help: h(
+        '**Database HTTP Proxy**\n\nThe HTTP(S) proxy the database containers use for what they fetch over HTTP(S): the S3 engine, ColumnStore and DuckDB storage. For an infrastructure whose containers have IPv6 addresses only and must reach an IPv4-only storage. One URL (`http://[2001:db8::1]:3128`), or `node=URL` pairs separated by commas (each database uses its node\'s proxy). Replication, CDC and monitoring do not use it. Applied at the next push of the service definition and restart of each database. Empty: no proxy.',
+        'Database HTTP Proxy'
+      ),
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provDbHttpProxy}
+          confirmTitle={'Confirm prov-db-http-proxy to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-http-proxy', value: v }))}
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-no-proxy',
+      key: 'Database No Proxy',
+      help: h(
+        '**Database No Proxy**\n\nWith a database HTTP proxy: more names, domains (`.example.com`) and ranges (`2001:db8::/32`) reached without it, separated by commas. localhost, 127.0.0.1, ::1 and the orchestrator service names (`.svc.<cluster>`) are always excluded.',
+        'Database No Proxy'
+      ),
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provDbNoProxy}
+          confirmTitle={'Confirm prov-db-no-proxy to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-no-proxy', value: v }))}
+        />
       )
     },
     {

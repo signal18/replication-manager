@@ -5293,6 +5293,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		}
 	case "backup-streaming-bucket":
 		mycluster.SetBackupStreamingBucket(value)
+	case "prov-db-http-proxy":
+		if err := mycluster.SetProvDBHttpProxy(value); err != nil {
+			return err
+		}
+	case "prov-db-no-proxy":
+		if err := mycluster.SetProvDBNoProxy(value); err != nil {
+			return err
+		}
 	case "prov-db-s3-provider":
 		if err := mycluster.SetProvDbS3Provider(value); err != nil {
 			return err
