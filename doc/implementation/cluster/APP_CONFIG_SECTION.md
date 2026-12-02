@@ -117,7 +117,8 @@ same app at the same moment keep the last one: accepted (active/standby).
   template's value and "override kept". `settings/actions/template-override/clear/{key}` forgets one.
 - **Drift, APPERR019** (config domain, WARN, `ConfigStateMachine`): the template's current
   version differs from the app's. Checked on the template refresh (`GetAppTemplates`, every 300
-  ticks), never per tick (T17); a template that cannot be read changes nothing.
+  ticks) and right after a template is saved, deleted, copied locally or refreshed from its
+  repository through the API, never per tick (T17); a template that cannot be read changes nothing.
 - **Apply** (`settings/actions/apply-template`, grants app-deployment AND app-provision): the reset
   from the app's own template, overrides kept, `WaitConfigSaved`, then the existing refresh of the
   OpenSVC service: its definition (`OpenSVCUpdateAppTemplate`) then its config and secret maps
