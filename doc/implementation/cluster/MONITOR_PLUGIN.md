@@ -321,3 +321,112 @@ interface's base, the family's own work its plugin.
 4. **Apps move behind it** (`Routes`), then the non-RDBMS monitor plugins (Sphinx first).
 
 Nothing is big-bang: each step leaves the tree building, the unit tests and the regtests green.
+
+### Apps behind the Monitor interface: product monitor plugins for Redis (Valkey) and Memcached (design, to review before code)
+
+A cache provisioned as an app (the `valkey` and `memcached` templates) keeps its provisioning on the
+app path, and becomes **one monitored object** through the `Monitor` interface: the app answers
+`Monitor` (kind `monitor_app`), and a **product monitor plugin** chosen by the app's configuration
+does its check. There is no second monitor next to the app: the product check **replaces** the
+app's no-route probe, so the app keeps a single state.
+
+#### 1. The App answers Monitor (kind monitor_app)
+
+- `var _ Monitor = (*App)(nil)`, `Kind()` = `monitor_app`, the missing methods added as thin
+  accessors over the App's own fields (`GetVersion`, `Role`, `StatusValues`, `VariableValues`,
+  `ProvisionSections` = the app's service sections, `Check` = `Refresh`). Same approach as step 1 of
+  monitor_rdbms: no move of App's fields onto `MonitorBase` while the 3.1 backports run.
+- `Role()` and `StatusValues()` come from the product plugin when the app has one, `""` and the
+  app's own values otherwise.
+- `Replicator` is answered by the App only when its product plugin reports links (Redis replicas);
+  the links are detached rows of the replication interface, as `CDCLink`'s (their verbs answer an
+  error in this first version: repman reads a Redis replication, it does not repoint it).
+
+#### 2. How a product plugin attaches to an app
+
+- **The key**: the existing `app-monitor-mode` (how an app without a route is probed: `port`,
+  `ping`, `http`, `https`, `https-cert`) takes two more values, `redis` and `memcached` (T2, T19:
+  one key for one concept, no new "product" key). The templates set it:
+  `app-monitor-mode = "redis"` in `valkey`, `"memcached"` in `memcached`.
+- **The registry**: `cluster/monitor_app.go` holds `AppProductMonitor` (in-process, as monitor_cdc
+  and monitor_sphinx; out-of-process with the other non-RDBMS plugins once the monitor wire exists)
+  and a map product name -> plugin:
+  ```go
+  type AppProductMonitor interface {
+      Product() string                                     // "redis", "memcached"
+      Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
+  }
+  type AppProductTarget struct{ Host, Port, Password string; Timeout time.Duration }
+  type AppProductStatus struct {
+      Version  string; Role string
+      Values   map[string]string   // a fixed list of keys per product (bounded)
+      Links    []AppProductLink    // Redis replicas / master link
+      Findings []AppProductFinding // key, severity, domain, text (become states)
+  }
+  ```
+- **Where it runs**: in `probeNoRoute` (`app_chk_ping.go`), the branch of the mode; so it runs on
+  the check interval of the app (#2362), in the app's own goroutine of the apps batch, with the
+  cluster timeout as deadline (F2: a hanging cache costs its timeout, never the monitor's tick).
+  A failed connection or AUTH is the app's failure exactly as a failed port probe is today: the
+  same debounce, the same Suspect / Failed / AppRunning states.
+- **The credential**: read at check time from the app's secret values (`appSecretValues`: the
+  `VALKEY_PASSWORD` / `requirepass` key, or the app's random password when the template uses it),
+  never stored on the status, never logged (F10): an AUTH error is reported as "authentication
+  refused", without the value.
+
+#### 3. monitor_redis (Valkey and Redis)
+
+A minimal RESP client (`AUTH`, `PING`, `INFO`), no new dependency, every read under a deadline.
+- version (`redis_version` / `valkey_version`), mode, uptime;
+- memory: `used_memory` against `maxmemory`, `maxmemory_policy`, `evicted_keys`, `expired_keys`;
+- hit ratio from `keyspace_hits` / `keyspace_misses`, `connected_clients`, `blocked_clients`,
+  `rejected_connections`, `instantaneous_ops_per_sec`;
+- persistence: `rdb_last_save_time`, `rdb_last_bgsave_status`, `aof_enabled`,
+  `aof_last_write_status`, `aof_last_bgrewrite_status`;
+- role and replication: `role`; on a replica `master_host`, `master_port`, `master_link_status`,
+  the offset lag (`master_repl_offset` minus `slave_repl_offset`); on a master each
+  `slaveN` line. Shown as replication links (IO = the link, SQL = applied offset).
+
+#### 4. monitor_memcached
+
+The text protocol `version` and `stats`: `curr_items`, `bytes` against `limit_maxbytes`,
+`evictions`, the hit ratio from `get_hits` / `get_misses`, `curr_connections` against `max_connections`,
+`rejected_connections` / `listen_disabled_num`, uptime. Its own small client (gomemcache in go.mod
+does not expose `stats`).
+
+#### 5. States (T3), alerts (T5), bounds (F4/T18)
+
+Every state is **server level** (`ServerUrl` = the app host), new keys in `config.ClusterError`:
+
+| State | Severity | Domain |
+|---|---|---|
+| connection / AUTH refused (the existing app failure) | WARN then Failed by debounce, as today | HA (the app's state) |
+| persistence failing (bgsave or AOF write `err`) | ERROR: the dataset is not saved | HA |
+| replica link down (`master_link_status:down`) | WARN | HA |
+| memory at 90% of maxmemory with evictions rising / memcached evicting | WARN | workload |
+| no maxmemory set (a cache that can grow to the node's memory) | WARN | config |
+| connections rejected | WARN | workload |
+
+Alerts come from the state machines' transitions (T5), debounced as the app's checks are. Stats are
+a fixed key list per product, replaced each check, never appended (F4); the graphs get the same
+fixed gauges through the existing bounded metrics queue (T18), nothing new to bound.
+
+#### 6. GUI, API (T6)
+
+No new endpoint: the app JSON gains a `monitor` object (kind, product, version, role, values, links,
+last check), read by the app page. The app page's Overview shows a **Monitor** panel (version, role,
+memory bar used/max, hit ratio, ops/s, clients, persistence, replication links). If an action is
+added later (e.g. a Redis `BGSAVE`), it ships with Swagger and its ACL rule.
+
+#### 7. Off switch (T14)
+
+Per app: `app-monitor-mode = port` brings back the plain TCP probe. Per cluster:
+`monitor-app-product` (default true) turns every product plugin off, the apps then probed by port.
+
+#### 8. Tests and validation
+
+Unit tests: the RESP and memcached parsers on recorded INFO / stats outputs (master, replica, link
+down, AOF error, maxmemory 0), the findings mapping, the secret never in an error. On dev3: a small
+test cluster, one Valkey and one Memcached app provisioned through repman; the panel, the stats; the
+app stopped (state opens), started (state closes). A regtest only if the framework provisions apps
+(checked before writing one).
