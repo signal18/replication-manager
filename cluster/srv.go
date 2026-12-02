@@ -1319,7 +1319,12 @@ func (server *ServerMonitor) Refresh() error {
 		server.DBVersion, logs, err = dbhelper.GetDBVersion(server.Conn)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database version %s %s", server.URL, err)
 
-		vars, logs, err := dbhelper.GetVariables(server.Conn, server.DBVersion)
+		// the server's own variables read: its GTID_EXECUTED is the complete set (a MySQL/Percona 5.7+ variables table cuts it at
+		// 1,024 characters) and is there only when this read completed, the one value server.Variables, GTIDExecuted, GTIDBinlogPos
+		// and CurrentGtid are all made from
+		vars, logs, err := dbhelper.GetServerVariables(server.Conn, server.DBVersion)
+		gtidExecuted, gtidRead := vars["GTID_EXECUTED"]
+		checkedGTID := server.DBVersion.IsMySQLOrPerconaGreater57() // the MySQL/Percona 5.7+ path: the only one whose GTID snapshot is published below
 		if err == nil && server.DBVersion != nil && server.DBVersion.IsPostgreSQL() {
 			if _, ok := vars["HOSTNAME"]; !ok {
 				// PostgreSQL has no hostname setting: the graphite series of the server
@@ -1331,6 +1336,12 @@ func (server *ServerMonitor) Refresh() error {
 				vars["HOSTNAME"] = strings.ToUpper(server.Host)
 			}
 		}
+		if !gtidRead && checkedGTID && server.GTIDBinlogPos != nil {
+			// this read did not acquire a GTID set (it failed, or the row is missing): server.Variables, rebuilt below from what was read,
+			// keeps the last set a read did acquire, the one the GTID fields hold, so the raw and the derived values agree. That
+			// set is not fresh. With no such set (a first read that failed) the key stays absent: no empty set stands for it.
+			vars["GTID_EXECUTED"] = server.GTIDExecuted
+		}
 		server.Variables = config.FromNormalStringMap(server.Variables, vars)
 		server.GraphiteHost.Store(server.graphiteHostname())
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
@@ -1338,7 +1349,18 @@ func (server *ServerMonitor) Refresh() error {
 			return nil
 		}
 
-		vars, _, err = dbhelper.GetVariablesCase(server.Conn, server.DBVersion, "LOWER")
+		if checkedGTID {
+			// the GTID snapshot of a MySQL/Percona 5.7+ server (its set, the lists made from it and its UUID hash) is published here, with the
+			// read that acquired it and not after the case-kept read below, so that a failure of that read leaves it consistent with
+			// server.Variables. The other engines publish their GTID fields where they always did, after that read
+			if gtidRead {
+				server.setMySQLGTIDSnapshot(gtidExecuted, vars["SERVER_UUID"])
+			} else {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "No GTID_EXECUTED read from %s: its GTID snapshot stays the previous one", server.URL)
+			}
+		}
+
+		vars, _, err = dbhelper.GetServerVariablesCase(server.Conn, server.DBVersion, "LOWER")
 		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 		if err != nil {
 			return nil
@@ -1517,12 +1539,18 @@ func (server *ServerMonitor) Refresh() error {
 					server.DomainID = uint64(sid)
 				}
 			} else {
-				server.GTIDBinlogPos = gtid.NewMySQLList(server.Variables.Get("GTID_EXECUTED"), server.GetCluster().GetCrcTable())
-				server.GTIDExecuted = server.Variables.Get("GTID_EXECUTED")
-				server.CurrentGtid = server.GTIDBinlogPos
+				if !checkedGTID {
+					// outside the MySQL/Percona 5.7+ path (MySQL before 5.7, an unknown flavor) the GTID fields and the UUID hash are
+					// made here, after the case-kept read, as they always were; the 5.7+ snapshot was published with the variables read above
+					server.GTIDBinlogPos = gtid.NewMySQLList(server.Variables.Get("GTID_EXECUTED"), server.GetCluster().GetCrcTable())
+					server.GTIDExecuted = server.Variables.Get("GTID_EXECUTED")
+					server.CurrentGtid = server.GTIDBinlogPos
+				}
 				server.SlaveGtid = gtid.NewList(server.Variables.Get("GTID_SLAVE_POS"))
-				server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(server.Variables.Get("SERVER_UUID"))), server.GetCluster().GetCrcTable())
-				//		fmt.Fprintf(os.Stdout, "gniac2 "+strings.ToUpper(server.Variables.Get("SERVER_UUID"))+" "+strconv.FormatUint(server.HashUUID, 10))
+				if !checkedGTID {
+					server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(server.Variables.Get("SERVER_UUID"))), server.GetCluster().GetCrcTable())
+					//		fmt.Fprintf(os.Stdout, "gniac2 "+strings.ToUpper(server.Variables.Get("SERVER_UUID"))+" "+strconv.FormatUint(server.HashUUID, 10))
+				}
 			}
 			// group replication is MySQL/Percona: its role was read in the MariaDB branch
 			// only, so never on a server that can run it (#2170)
@@ -1984,6 +2012,18 @@ func (server *ServerMonitor) ReadAllRelayLogs() error {
 		}
 	}
 	return nil
+}
+
+// setMySQLGTIDSnapshot publishes the GTID snapshot of a MySQL or Percona server: the executed set it holds, the lists made from it and
+// the hash of its UUID (the identity the election adds for the primary's own transactions), all from the one variables read that
+// acquired them. The latest snapshot replaces the previous one and nothing accumulates. A refresh whose read did not acquire the set
+// does not call it: the previous snapshot stays, the zero value before a first one, which the election reads as no reference.
+func (server *ServerMonitor) setMySQLGTIDSnapshot(executed, serverUUID string) {
+	crc := server.GetCluster().GetCrcTable()
+	server.GTIDBinlogPos = gtid.NewMySQLList(executed, crc)
+	server.GTIDExecuted = executed
+	server.CurrentGtid = server.GTIDBinlogPos
+	server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(serverUUID)), crc)
 }
 
 func (server *ServerMonitor) LogReplPostion() {

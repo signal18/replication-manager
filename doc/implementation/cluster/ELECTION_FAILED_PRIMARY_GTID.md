@@ -80,9 +80,9 @@ It is a diagnostic of one call, not a tracked state: no state is added.
 
 - The score is a scalar sum of upper endpoints. It does not preserve interval coverage (it is not a GTID-set
   containment test).
-- `GTIDBinlogPos` is read from `performance_schema.global_variables`, whose value column is `varchar(1024)`: a
-  long `gtid_executed` is truncated there, and the reference then loses the identities after the cut. The other two
-  sources still apply. Not fixed by this change.
+- `GTIDBinlogPos` is the complete `gtid_executed`: the server variables read of the monitor takes that one value from
+  `@@GLOBAL.gtid_executed`, because `performance_schema.global_variables` cuts it at 1,024 characters (see
+  `doc/implementation/utils/dbhelper/SERVER_VARIABLES_GTID_EXECUTED.md`).
 - The reference is not persisted: after a repman restart while the master is already down, only the other two
   sources are available.
 - The attribution depends on the topology's resolution of a channel's source; a replica below a relay or on an
