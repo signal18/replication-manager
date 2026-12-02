@@ -163,9 +163,9 @@ PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 
 # ---- Publishing channel -----------------------------------------------------
-# release (default): binaries → plugins/<platform>/wire-v<N>/, version symlink
+# release (default): binaries → plugins/<platform>/<line>/wire-v<N>/, version symlink
 #                    keyed by the base tag (VERSION). Cut on tagged release builds.
-# nightly          : binaries → plugins/<platform>/nightly/wire-v<N>/, OVERWRITTEN
+# nightly          : binaries → plugins/<platform>/<line>/nightly/wire-v<N>/, OVERWRITTEN
 #                    every develop build — one "latest" set per wire version. No
 #                    per-commit dirs and no version symlink. The back office delivers
 #                    a nightly image exactly like a release, but instead of resolving
@@ -173,12 +173,21 @@ PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 #                    nightly/wire-v<N>/). The :nightly image is a moving tag, so a
 #                    nightly container is expected to run the latest image; its
 #                    embedded .sig matches this latest set. Never clobbers release wire-v<N>/.
+#
+# Release line: each line publishes under its own directory, plugins/<platform>/<line>/, so a
+# build of one line never overwrites (rm -rf) the set another line's instances receive, even
+# at the same wire version (3.1.53 and 4.0.1 both publish log-plugin wire 4). The 3.1 line
+# (develop) keeps the original paths, plugins/<platform>/[nightly/]wire-v<N>/; this branch is
+# the 4.0 line. The release symlink and the signer's release-lines.json point at the line's dir,
+# which the back office follows. Change it with the branch, never per build.
+PLUGIN_RELEASE_LINE  ?= 4.0
+PLUGIN_LINE_PREFIX   := $(if $(PLUGIN_RELEASE_LINE),$(PLUGIN_RELEASE_LINE)/)
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
-  PLUGIN_PUBLISH_SUBDIR  := nightly/wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 
