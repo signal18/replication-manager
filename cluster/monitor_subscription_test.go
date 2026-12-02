@@ -239,3 +239,48 @@ func TestSubscriptionLateProxyCountsFailure(t *testing.T) {
 		t.Fatalf("a proxy that answers again must be running, got %q fail %d", pr.GetState(), pr.GetFailCount())
 	}
 }
+
+// The servers are checked without the cluster lock: the API's add and remove paths rebuild
+// cluster.Servers under it meanwhile. Run with -race.
+func TestSubscriptionServerPhaseWithoutClusterLockNoRace(t *testing.T) {
+	cl := newSubscriptionTestCluster()
+	s1 := &ServerMonitor{Id: "db1", ClusterGroup: cl}
+	s2 := &ServerMonitor{Id: "db2", ClusterGroup: cl}
+	cl.Servers = []*ServerMonitor{s1, s2}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				cl.Lock()
+				cl.Servers = []*ServerMonitor{s1, s2}
+				cl.Unlock()
+			}
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		cl.syncMonitorSubscriptions()
+		// a stand-in for each server's check: the lock must be free while it runs
+		for _, id := range []string{"db1", "db2"} {
+			cl.Subscribe(MonitorSubscription{Member: subscriptionServerPrefix + id, Monitor: &fakeChecker{id: id, onCheck: func() {
+				cl.Lock()
+				_ = len(cl.Servers)
+				cl.Unlock()
+			}}})
+		}
+		done := make(chan struct{})
+		go func() { cl.pingServers(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the server phase must not hold the cluster lock across a check")
+		}
+	}
+	close(stop)
+	wg.Wait()
+}

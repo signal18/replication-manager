@@ -149,11 +149,12 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 		return errors.New("Can not discover empty cluster")
 	}
 	// the members subscribe (servers, proxies, apps), then the servers are checked through
-	// their subscriptions
+	// their subscriptions without the cluster lock: no lock is held across a ping
 	cluster.syncMonitorSubscriptions()
+	cluster.pingServers()
+
 	cluster.Lock()
 	defer cluster.Unlock()
-	cluster.pingServers()
 
 	//	cluster.pingServerList()
 	if cluster.StateMachine.IsInFailover() {
