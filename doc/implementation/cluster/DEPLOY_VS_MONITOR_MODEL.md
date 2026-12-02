@@ -56,7 +56,12 @@ database on every orchestrator**: new MariaDB from templates is not a goal. **An
 configurator; anything that needs one is deployed by the RDBMS deployer.** So PostgreSQL's target is
 a PostgreSQL branch of the RDBMS deployer, with its own configurator part and sidecars; the template
 stays for the members deployed so far. Monitoring as decided: every app delegates its check to its
-one monitor (for PostgreSQL from a template, monitor_rdbms). Order by commercial effect: step 1
+one monitor (for PostgreSQL from a template, monitor_rdbms). Three layers: an object monitor pings,
+collects and dies; the cluster monitor decides and orchestrates (topology, election, failover,
+switchover, rolling workflows, placement), each action going up to it and run as a workflow it
+selects by topology and family over the deployment's stop/act/start primitives (section 4.5);
+the deployment acts. What `ServerMonitor` holds today that is cluster or deployment logic is listed
+in section 4.6, to move later. Order by commercial effect: step 1
 (one monitor for PostgreSQL) unblocks the waiting PostgreSQL child cluster now; the paying client's
 Proxmox work follows the orchestrator interface undelayed; the `Deployment` interface as adapters;
 the PostgreSQL branch; new proxies from templates as a candidate.
@@ -290,13 +295,13 @@ source, the sensor, the cap and the resize driver, written per deployer and per 
   generated config (WARN0179), an immutable parameter changed (WARN0102), the configurator not usable
   (WARN0170);
 - **dynamic apply**: a dynamic variable applied live (`GetDatabaseDynamicConfig`); a static one
-  asks the monitor for a restart action, whose workflow is monitor_rdbms's (section 4.5).
+  asks the cluster for a restart action, whose workflow is the cluster's (section 4.5).
 
 **Volumes and lifecycle integration**: data, logs and backups as separate volumes (`disk#`/`fs#`/
 `volume#`, a PVC layout on Kubernetes), DRBD failover for active-passive, the disk live resize, the
 release image pinning (`prov_image.go`), the reseed and backup integration (the jobs sidecar, the
 backup volume, restic). The rolling restart, upgrade and reprovision are not the deployer's: they
-are monitor_rdbms's workflow over the deployer's stop/act/start primitives (section 4.5).
+are the cluster's workflow over the deployer's stop/act/start primitives (section 4.5).
 
 A template can carry a container, a volume and a start script. It cannot carry a memory split
 between engines, a ruleset reference with preserved variables and drift states, or a release-bound
@@ -406,7 +411,7 @@ type DeployConfigurator interface {
 	MemorySplit() map[string]int         // engine -> MB, from the DBU plan (InnoDB, ColumnStore, DuckDB, Aria, fscache...)
 	Render() (map[string]string, error)  // file path -> content, preserved variables applied
 	Diff() (ConfigDiff, error)           // generated vs running: WARN0177 / WARN0179
-	ApplyDynamic() error                 // live variables now; a static change asks the monitor for a restart (4.5)
+	ApplyDynamic() error                 // live variables now; a static change asks the cluster for a restart (4.5)
 }
 
 // Each orchestrator renders a deployment with its primitives (a facet of the Orchestrator of
@@ -450,7 +455,7 @@ generic `postgresql.conf` sizing), against 151 for MariaDB; only unfiltered rule
 - preserved variables (the operator's `ALTER SYSTEM` values), the diff against `pg_settings`
   through `dbhelper` (T1/T23), WARN0177/WARN0179 on PostgreSQL servers;
 - dynamic apply by `pg_settings.context`: a reload for `sighup`/`user`; a `postmaster` setting asks
-  the monitor for a restart action (the rdbms workflow, section 4.5).
+  the cluster for a restart action (its rdbms workflow, section 4.5).
 
 **Cost**, each piece reusing what exists:
 
@@ -486,6 +491,8 @@ and orchestrator, plus the proxy regtests. Only new proxies; existing ones keep 
 
 - Every deployed thing has **exactly one monitor**, chosen by its **family** (what it is), never by
   how it was deployed.
+- A monitor **pings, collects and dies**; the **cluster** decides and orchestrates; the
+  **deployment** acts (section 4.6).
 - A monitor is the `Monitor` interface of `MONITOR_PLUGIN.md` (identity, placement, the per-tick
   check, states, actions, stats), its shared code in the embedded `MonitorBase`, its family work in
   the plugin, its extras as capabilities asked by type assertion (`Replicator`, `Failover`,
@@ -612,22 +619,29 @@ The `App` struct is not split in one move: the check fields (`ErrState`, fail an
 configurator) its deployment's, step by step (section 5). Route **publishing** on the gateway is
 deployment (`ProvisionAppRoutes`); route **checking** is monitor_http.
 
-### 4.5 Actions: the deployment gives the primitives, the monitor owns the workflow
+### 4.5 Actions: the deployment gives the primitives, the cluster owns the workflow
 
-Lifecycle actions are delegated the same way as the check. Rolling is **not** a configurator or a
-deployer feature: it is the RDBMS monitor's workflow.
+Lifecycle actions are delegated like the check, but **upward, to the cluster**. Rolling is neither
+a configurator nor a deployer feature, nor a per-object monitor's: it is the cluster's workflow
+across its members.
 
-- The **deployment** (any deployer, any orchestrator) provides three primitives: `Stop`,
-  `Act(action)` (apply a configuration, upgrade the image, resize, refresh the definition,
+- The **deployment** (any deployer, any orchestrator) provides three primitives per instance:
+  `Stop`, `Act(action)` (apply a configuration, upgrade the image, resize, refresh the definition,
   reprovision...) and `Start`.
-- The **app (or any monitored object) passes the action to its monitor**, which may override the
-  workflow around those primitives. The default is stop, act, start, one instance after the other.
-- **monitor_rdbms** turns it into a rolling workflow: each replica stopped, acted on, started and
-  waited for its rejoin; then a switchover; then the old master the same way. **monitor_http**
-  and **monitor_tcp** keep the default. A **product monitor** can add its own steps (a Redis
-  `BGSAVE` before a restart, for example).
-- So a PostgreSQL app deployed from a template gets the rdbms workflow through its monitor: its
-  restart, upgrade or resize is the rolling one with a switchover, never the app's plain restart.
+- The **app or server passes the action up to its cluster** (the `Cluster` object, the cluster
+  monitor), which orchestrates the workflow across its members: the order of the replicas, the
+  switchover, the old master last; for apps, their placement across nodes (one node at a time, a
+  flex app keeping instances up while another restarts).
+- The **per-object monitor** (monitor_rdbms, monitor_http, monitor_tcp, a product plugin) supplies
+  the facts the cluster needs: role, health, whether it can be switched over, whether it has rejoined.
+  It decides no order.
+- The workflow is **selected by the cluster's topology and family**: a replicated database cluster
+  gets the rolling workflow with a switchover; an active-passive one stop, act, start on its single
+  server (its volume moves, no switchover); apps the default, node by node; a product family may add
+  steps (a Redis `BGSAVE` before a restart, for example).
+- So a PostgreSQL app deployed from a template, being a server of a replicated PostgreSQL cluster,
+  gets that cluster's rdbms workflow: its restart, upgrade or resize is rolling with a switchover,
+  never the app's plain restart.
 
 ```go
 // The deployment's primitives (part of Deployment, section 3.5).
@@ -637,61 +651,129 @@ type DeployAction struct {
 }
 
 type ActionPrimitives interface {
-	Stop(instance string) error
-	Act(instance string, a DeployAction) error // the action itself, the object stopped (or live when the action allows)
-	Start(instance string) error
-	Instances() []string // what the action runs over: the servers of a cluster, a flex app's nodes, one instance
+	Stop() error
+	Act(a DeployAction) error // the action itself, the instance stopped (or live when the action allows)
+	Start() error
 }
 
-// The workflow hook, on the monitor. A monitor without it gets DefaultWorkflow.
-type ActionWorkflow interface {
-	RunAction(p ActionPrimitives, a DeployAction) error
+// The facts a member's monitor gives the cluster (monitor_rdbms answers from the topology,
+// an app monitor from its state).
+type ActionFacts interface {
+	Role() string          // primary, replica, standalone, "" (Monitor.Role)
+	IsHealthy() bool       // running, not suspect, not in maintenance
+	CanSwitchover() bool   // a valid switchover target (monitor_rdbms: the election's checks)
+	HasRejoined() bool     // back in the topology after a start (monitor_rdbms: replication running)
 }
 
-// DefaultWorkflow: stop, act, start, one instance after the other (monitor_http, monitor_tcp).
-func DefaultWorkflow(p ActionPrimitives, a DeployAction) error {
-	for _, i := range p.Instances() {
-		if err := p.Stop(i); err != nil {
+// A member as the workflow sees it: its facts (monitor) and its primitives (deployment).
+type ActionMember struct {
+	Facts ActionFacts
+	Do    ActionPrimitives
+	Node  string
+}
+
+// The cluster-level workflow hook.
+type ClusterWorkflow interface {
+	Run(members []ActionMember, a DeployAction) error
+}
+
+// The cluster selects it by its topology and family.
+func (cluster *Cluster) workflowFor(family string) ClusterWorkflow {
+	switch {
+	case family == "rdbms" && cluster.isReplicatedTopology():
+		return rollingSwitchoverWorkflow{cluster} // replicas, switchover, old master last
+	case family == "rdbms": // active-passive, standalone
+		return defaultWorkflow{}
+	default: // apps, product apps, proxies: node by node
+		return defaultWorkflow{}
+	}
+}
+
+// defaultWorkflow: stop, act, start, one member after the other, waiting for its health.
+type defaultWorkflow struct{}
+
+func (defaultWorkflow) Run(members []ActionMember, a DeployAction) error {
+	for _, m := range members {
+		if err := m.Do.Stop(); err != nil {
 			return err
 		}
-		if err := p.Act(i, a); err != nil {
-			return err // left stopped: a state says why (T27 spirit: never half-done silently)
+		if err := m.Do.Act(a); err != nil {
+			return err // left stopped, with a state saying why
 		}
-		if err := p.Start(i); err != nil {
+		if err := m.Do.Start(); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Dispatch: the object hands the action to its monitor.
-func RunAction(m Monitor, p ActionPrimitives, a DeployAction) error {
-	if w, ok := m.(ActionWorkflow); ok {
-		return w.RunAction(p, a) // monitor_rdbms: replicas, switchover, old master
-	}
-	return DefaultWorkflow(p, a)
+// rollingSwitchoverWorkflow: each replica stopped, acted on, started, its rejoin awaited
+// (HasRejoined); then a switchover to a member that CanSwitchover; then the old master.
+type rollingSwitchoverWorkflow struct{ cluster *Cluster }
+
+// An action asked on one object goes up to its cluster.
+func (app *App) RunAction(a DeployAction) error {
+	return app.ClusterGroup.RunAction(app.monitorFamily(), a)
 }
 ```
 
-`ServerMonitor` (monitor_rdbms) implements `ActionWorkflow` for the whole cluster's servers: the
-replicas first (each stopped, acted on, started, its rejoin awaited), a switchover, then the old
-master; or the master in place when the cluster allows it.
+**Today's code, already at cluster level, mapped onto it:**
 
-**Today's code mapped onto it:**
+| Today | Workflow (cluster) | Facts (per-object monitor) | Primitives (deployment) |
+|---|---|---|---|
+| `cluster_roll.go: RollingRestart` (scheduled by `GetRollingRestartFunction`, `SetSchedulerRollingRestart`) | the loop over `cluster.slaves`, the binlog backup wait, the rejoin wait, `SwitchOver`, then the old master (`rollingRestartMasterInPlace` for the in-place case) | the master, the slaves, their state and rejoin (monitor_rdbms) | `StopDatabaseService`, act = refresh the definition (`OpenSVCUpdateDatabaseTemplate` / `RefreshDatabaseServiceDefinition`), `StartDatabaseService`; on Kubernetes stop = scale to zero, act = patch the pod template, start = scale up |
+| `cluster_roll.go: RollingReprov` | the same order, the switchover between replicas and master | the same | act = `UnprovisionDatabaseService` + `ProvisionDatabaseService` (destroys the data: the reseed follows) |
+| `cluster_roll.go: RollingUpgrade`, `rollingUpgradeOnPremise`, `rollingUpgradeStopUpdateStart`; the host step `cluster_roll_host.go: rollingUpgradeHostStep` | the same order | the same | act = pin the release and refresh the definition (`OpenSVCUpdateDatabaseServiceConfig`), the on-premise upgrade script, or the VM reboot (Proxmox) |
+| `cluster_roll.go: RollingJobsUpgrade` | the same order | the same | act = the jobs script upgrade |
+| `cluster_roll_plan.go` (a plan resize applied by restart) | the same order | the same | act = the plan's caps in the definition |
+| `cluster_actions.go: Switchover`, `cluster.go: SwitchOver`, `cluster_fail.go: MasterFailover` | a step of the rolling workflow | the election's facts (candidate, positions) | none (a topology action, not a deployment one) |
+| an app's restart (`prov_opensvc_app.go: OpenSVCRestartAppService`, per node) | the default workflow, node by node | the app's monitor state | `RestartAppService` split into stop, act, start |
 
-| Today | Workflow (monitor_rdbms) | Primitives (deployment) |
+The rolling code stays where it is, in the cluster: it becomes the rolling workflow's `Run`, the
+facts it reads (`cluster.slaves`, the master, the rejoin) come from the members' monitors, and the
+calls it makes on services become the deployment primitives. The configurator, on its side, renders
+and diffs; a static change it finds asks the cluster for a restart action.
+
+### 4.6 Three layers: object monitor (ping, collect, die), cluster monitor, deployment
+
+- **An object monitor** (monitor_rdbms, monitor_http, monitor_tcp, the product plugins,
+  monitor_cdc) does three things only: **ping** (is it alive?), **collect** (status, variables,
+  replication rows, metrics, findings) and **die** (declare itself suspect then failed, with its fail
+  count and its states). It orchestrates nothing.
+- **The cluster monitor** (the `Cluster` object) owns the intelligence: the topology, the election,
+  failover and switchover, the rejoin and reseed decisions, the rolling restart, upgrade and
+  reprovision workflows, the delegation of actions across members (4.5), and placement.
+- **The deployment layer** provides the primitives (stop, act, start, provision, resize, sidecars,
+  configurator rendering), section 3.
+- The **replication plugin** (REPLICATION_INTERFACE) provides the link verbs (start and stop of
+  copy and apply, change source, reset positions, bootstrap) that the cluster calls; a monitor only
+  reads the links.
+
+**Today's `ServerMonitor` against "ping, collect, die".** Its `Ping` and `Refresh` (`srv.go`) do
+ping, collect (`dbhelper` reads, `CheckVersion`, `CheckBinaryLogs`, `GetPFSQueries`, the `Has*`
+and `Check*` findings) and die (`stateSuspect`, `stateFailed`, the fail count) as they should. What
+in it is really cluster or deployment logic, **listed, not moved now** (the 3.1 backports touch these
+files; each move is its own step with the MONITOR_PLUGIN step-1 regtest gate):
+
+| In ServerMonitor today | What it really is | Belongs to |
 |---|---|---|
-| `cluster_roll.go: RollingRestart` (scheduled by `GetRollingRestartFunction`, `SetSchedulerRollingRestart`) | the loop over `cluster.slaves`, the binlog backup wait, the rejoin wait, `SwitchOver`, then the old master (`rollingRestartMasterInPlace` for the in-place case) | `StopDatabaseService`, `OpenSVCUpdateDatabaseTemplate` / `RefreshDatabaseServiceDefinition` (act: refresh the definition), `StartDatabaseService`; on Kubernetes stop = scale to zero, act = patch the pod template, start = scale up |
-| `cluster_roll.go: RollingReprov` | the same order, the switchover between replicas and master | act = `UnprovisionDatabaseService` + `ProvisionDatabaseService` (destroys the data: the reseed follows) |
-| `cluster_roll.go: RollingUpgrade`, `rollingUpgradeOnPremise`, `rollingUpgradeStopUpdateStart`, the host step `cluster_roll_host.go: rollingUpgradeHostStep` | the same order | act = pin the release and refresh the definition (`OpenSVCUpdateDatabaseServiceConfig`), or the on-premise upgrade script, or the VM reboot (Proxmox) |
-| `cluster_roll.go: RollingJobsUpgrade` | the same order | act = the jobs script upgrade |
-| `cluster_roll_plan.go` (the plan resize applied by restart) | the same order | act = the plan's caps in the definition |
-| `cluster_actions.go: Switchover`, `cluster.go: SwitchOver` | a step of the workflow | none (a topology action, not a deployment one) |
-| `prov_opensvc_app.go: OpenSVCRestartAppService` (an app's restart) | the default workflow | `RestartAppService` split into stop, act, start, per node |
+| The auto-rejoin trigger in `Ping` (`srv.go`: `go server.ReplicationLink().Rejoin()` when a server comes back, `rejoinSlave` after a Suspect replica, the gates on `Autorejoin`, `IsActive`, split brain, staging, designated master) | the decision to rejoin a member | cluster monitor |
+| The read-only fencing in `Ping` (`SetReadOnly` on a non-master, on a standby under arbitration) | a topology decision | cluster monitor |
+| The rejoin workflows (`srv_rejoin.go`: `RejoinLoop`, `rejoinWithMethod`, `RejoinMasterSST`, `RejoinDirectDump`, `RejoinLogicalBackupPick`, `RejoinPreviousSnapshot`, `RejoinScript`; `srv_rejoin_flashback_drop.go`, `srv_rejoin_guard.go`) | a workflow across members (the old master, the new one, the method, the flashback) | cluster monitor (the workflow), replication plugin (the link verbs), deployment (a reseed's stop/act/start) |
+| The reseed and its source choice (`JobReseed*`, `JobReseedMyLoaderFromParent`, `ReseedPointInTime`, `ReseedMasterSST`, `ReseedFailedSince`) | which backup, which source, which member: a cluster decision; the transfer and load: the jobs sidecar | cluster monitor (decision), deployment (jobs sidecar primitive) |
+| The backup jobs (`JobBackup*`) and their scheduling | the schedule and the choice of member are the cluster's; the run is the jobs sidecar's | cluster monitor (schedule), deployment (run) |
+| `SetEventScheduler(true)` on the master in `Refresh` | a role-driven action after a role change | cluster monitor (a step of failover and switchover) |
+| `SetMaster`, `ChangeMasterTo`, `SetReplicationChannel`, `SetReadWrite` | link and role verbs | replication plugin verbs, called by the cluster |
+| `ApplyOpenSVCPGCapIfPending` in `Refresh` (`cluster_resize_dynamic.go`) | applying a resource cap on the orchestrator | deployment (resize primitive) |
+| `JobsCheckStates`, `JobsCheckRunning`, the jobs script upgrade (`checkPostgresJobsVersion`, WARN0147) | the jobs sidecar's state | deployment (a deployment check feeding the server's states) |
+| `checkPreservedMemoryFitsContainer` (WARN0322), `CheckDBConfigPath`, `SetConfigRefreshCookie`, `srv_cnf*.go` | configurator rendering and drift | deployment (the configurator, a deployment check) |
+| `srv_reprov.go` (reprovision cookies, `ReprovCookieReasons`) | a deployment's pending action | deployment |
+| `CheckDisks` | a finding on the volume | collect (stays), its resize remedy the deployment's |
 
-The rolling code does not move into the deployers: it becomes monitor_rdbms's `RunAction`, and the
-calls it makes on services become the primitives. The configurator, on its side, renders and
-diffs; a static change it finds asks the monitor for a restart action.
+The same reading applies to the other families: an app's route publishing and gateway conflicts
+are deployment checks (section 4.1), its restart the cluster's default workflow (4.5); a proxy's
+backend weights and maintenance (`prx_janitor.go`, `SetMaintenanceHaproxy`) are the cluster's
+routing decisions applied through the proxy's capability.
 
 ---
 
@@ -759,7 +841,7 @@ new databases and proxies keep the weaker placement of their paths.
    (`RefreshAppTemplateMD5`, APPERR012), and the live resize, db provisioning, gateway and PG-cap
    checks where they apply (for an engine server, the cap is the server's, `ServerMonitor.
    ApplyOpenSVCPGCapIfPending`). The app actions (start, stop, restart) of an engine app are the
-   server's (same service) and go through monitor_rdbms's workflow (section 4.5). Product, HTTP and TCP apps are unchanged in this step: the product path
+   server's (same service) and go up to the cluster's rdbms workflow (section 4.5). Product, HTTP and TCP apps are unchanged in this step: the product path
    already delegates (section 4.4); the HTTP and TCP checks become their own monitor types in step 3.
    Unit tests: an engine app with its server down gives the server state and one ALERT, its app state
    equals the server's; a deployment check (APPERR012) still opens on it. Gate: the PostgreSQL
@@ -780,10 +862,12 @@ new databases and proxies keep the weaker placement of their paths.
    `DeployConfigurator`), the proxy deployer, the app template deployer. The ledger feed (plan,
    sensor, caps), the live resize, the plan gate, the rolling restart and the billing ask it instead
    of branching on the object type or the orchestrator name. Built on the orchestrator interface's
-   registry and facets, not beside them. The actions go through the monitor (section 4.5): the
-   deployers expose `Stop`/`Act`/`Start`, the rolling restart, reprovision, upgrade and jobs
-   upgrade become monitor_rdbms's `RunAction`, an app's restart the default workflow, and an engine
-   app's actions reach the rdbms workflow through its monitor. Behaviour identical; gate: the ledger, resize and
+   registry and facets, not beside them. The actions go up to the cluster (section 4.5): the
+   deployers expose `Stop`/`Act`/`Start`, the members' monitors the facts (role, health,
+   can-switchover, rejoined), the cluster selects the workflow by topology and family; the rolling
+   restart, reprovision, upgrade and jobs upgrade become the rolling workflow's `Run` (the code
+   stays in the cluster), an app's restart the default workflow, an engine app's actions its
+   cluster's rdbms workflow. Behaviour identical; gate: the ledger, resize and
    configurator unit tests, the orchestrator matrix test, the MONITOR_PLUGIN step-1 regtests.
 6. **The PostgreSQL branch of the RDBMS deployer** (section 3.6): the service on OpenSVC and
    Kubernetes, the PostgreSQL configurator part (memory split, tags with the analytic ruleset,
