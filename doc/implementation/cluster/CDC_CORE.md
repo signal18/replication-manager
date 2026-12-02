@@ -698,6 +698,62 @@ index status says the last merge was append-only or consolidated.
   (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
   native replication.
 
+## The document id of an index (design, decided 02/12, to code after review)
+
+Every denormalized index (index mode) carries a **document id**: one 64-bit number per row, computed
+by the core from the row's primary key, the same in every destination. Manticore uses it as its
+document id; every other engine carries it, so the rows of one index can be matched across engines
+and joined back by id (a SphinxSE result to its MariaDB rows, a check between two engines of the same
+query).
+
+- **The column**: `replication_manager_doc_id`, the core's prefix for its own columns (as
+  `replication_manager_seq`, `replication_manager_key`), `BIGINT UNSIGNED NOT NULL`, the last column
+  of the destination. Indexed on the row engines (InnoDB, Aria, RocksDB, TidesDB: a secondary index,
+  not unique, so a collision never refuses a row), carried as a plain column on the column stores
+  (ColumnStore, DuckDB, S3), `NUMERIC(20,0)` on PostgreSQL (no unsigned 64-bit type), the document id
+  itself on Manticore.
+- **The value**:
+  - a primary key of **one integer column**: that value as is (a value of 0 or below is refused, see
+    below);
+  - otherwise **the first 64 bits of the MD5 of the key**, the MySQL-compatible form:
+    `CAST(CONV(LEFT(MD5(CONCAT_WS('|', k1, k2, ...)), 16), 16, 10) AS UNSIGNED)`, so the same id can
+    be computed in MariaDB SQL (and in PostgreSQL:
+    `('x' || left(md5(concat_ws('|', k1, k2, ...)), 16))::bit(64)::bigint`, read as unsigned);
+  - the key is the index's primary key (`indexMeta.key`: every source table's row key, deduplicated (a
+    key column joined by an equality appears once), in key order;
+    a partition column added for MariaDB's partitioning is not part of it);
+  - **the exact bytes**: each key value as MariaDB's text protocol renders it (the bytes the core
+    already reads, `ParseTime` off, and writes to its TSV: an integer in decimal, a `DECIMAL` with its
+    scale, a `DATETIME` as `YYYY-MM-DD hh:mm:ss[.ffffff]`, a string in its bytes), joined by `|`, then
+    MD5; the id is the first 8 bytes of the digest, big-endian. Go (`cdc.DocID`) and SQL
+    (`dbhelper.DocIDExpr`, MariaDB and PostgreSQL, T23) are tested against each other on the same rows.
+- **Refused, with the reason, before anything is written** (the index's schema element): a `NULL`-able
+  key column (`CONCAT_WS` skips NULLs: two keys would give one id), a `FLOAT` or `DOUBLE` key column
+  (its text form is not stable), a key column in a character set other than utf8mb4, utf8mb3, ascii
+  or binary (the SQL form must hash the same bytes). At the apply, a NULL key part or a single integer
+  key of 0 or below stops the index with its state (never a guessed id).
+- **Collisions, detected by the core, never silent** (a 64-bit hash of 200M keys collides with a
+  probability near 1/1000; accepted, so detected):
+  - **at the init**: at its last part, the distinct ids against the rows the init read (kept in the
+    reader's applied record with each part, so a restart keeps the count); fewer distinct ids is a
+    collision;
+  - **on the apply**: on the row engines and Manticore, each batch's ids are looked up first (the id
+    is indexed there) and an id held by a row with another key is a collision; on the column stores
+    (no index to look up), the distinct-id count after each merge (one column scanned, at the merge
+    interval);
+  - a collision is a WARNING of the child's HA domain, naming the index, the id and the two keys. On
+    an engine where the key is the primary key (the SQL engines) both rows are kept; on Manticore,
+    where the id is the document, the row already there is kept and the newer one is not written
+    (the state names it). The feed goes on.
+- **The option** (T14): `doc_id` of the index (TOML `doc_id`, the index API's `docId`), on by default
+  for an index added from now on (written explicitly at its creation), off for an index stored
+  before (it has none): an existing index does not change. Turning it on or off changes the index's
+  definition, so its id, so it is re-initialized. Manticore refuses an index without it unless its
+  key is one integer column.
+- **Table mode** keeps its source table's own key: no document id (later, if a cross-engine match of
+  copies is needed).
+
+
 ## Ready for parallel query
 
 Not a promise: MariaDB is prototyping parallel query
@@ -833,29 +889,12 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
   refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),
   row-wise as a choice of the index (a full-text search index with few attributes).
-- **The document id is the primary key of the index** (decided 02/12): no hash, no column the
-  operator writes.
-  - **The key packed**: the id packs the index's primary key, the root table's row key (for `sales`,
-    order_line's `ol_w_id, ol_d_id, ol_o_id, ol_number`), each column in a fixed bit width. One
-    unsigned integer column is the id as is.
-  - **The widths**: at the init, the plugin reads each key column's type and its observed range on the
-    source (`MIN` and `MAX`), gives each column the bits its maximum needs, and gives the bits left of
-    63 to the column with the widest range (the one that grows: order ids, not warehouses). For
-    `sales` at 700 warehouses: w 10 bits, d 4, number 4, o_id the remaining 45. The widths are stored
-    in the index's state (the plugin's State, with the index id) and in the Manticore position table;
-    they change only with a new init.
-  - **Refused, with a clear message, before anything is written**: a key column that is not an integer
-    (a string, a date: "the key column X is a VARCHAR: give the root table an integer key, or index it
-    in table mode on a table that has one"); a negative value ("X has negative values"); widths that
-    do not fit 63 bits ("the key needs N bits: drop a key column from the query's root or use a
-    narrower type"). The index is then not created and the state says so.
-  - **Unique, checked**: the packing is exact (each column in its own bits), so two rows get the same
-    id only if they have the same key. The init checks it: the index's document count against the
-    rows read; a lower count (a key that is not unique in the result: a join that is not many-to-one
-    from the root) refuses the index with the reason. Never a silent collision.
-  - **Growth**: a value past its width at the apply (o_id beyond 2^45) stops the feed with a state
-    naming the column and asks for a new init (new widths); it is never truncated.
-  - The key columns stay attributes, so a query can filter on them.
+- **The document id**: the index's core document id (`replication_manager_doc_id`, "The document
+  id of an index" above): Manticore's document id is that column. A single integer key is its value
+  as is; any other key the MD5-based id. A collision on apply (an id already held by a row of
+  another key, looked up by id) keeps the row already there and raises the core's collision state.
+  The key columns stay attributes, so a query can filter on them and the collision check compares
+  them.
 - **The apply**: per checkpoint and index, `BEGIN`, `DELETE FROM <index> WHERE id IN (...)` for the
   keys deleted, `REPLACE INTO <index> (...) VALUES (...)` for the rows, `COMMIT` (Manticore's
   transaction on one RT index: the checkpoint applies whole). The batching is the core's
