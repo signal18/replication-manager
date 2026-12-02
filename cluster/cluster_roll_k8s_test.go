@@ -49,7 +49,7 @@ func TestRollingRestartRunsTheSameSequenceOnEveryOrchestrator(t *testing.T) {
 	}
 	// Stop: freeze, stop, wait Failed, in that order
 	pos := 0
-	for _, step := range []string{"m.freeze(a)", "stop(m.s)", "m.c.WaitDatabaseFailed(m.s)"} {
+	for _, step := range []string{"m.freeze(a)", "m.stopWhenIdle(stop)", "m.c.WaitDatabaseFailed(m.s)"} {
 		i := strings.Index(stop[pos:], step)
 		if i < 0 {
 			t.Fatalf("serverActionMember.Stop: %s missing or out of order", step)
