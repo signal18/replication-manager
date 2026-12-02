@@ -414,7 +414,7 @@ plugins-enterprise:
 				continue; fi; \
 			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
 			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-			      go build -modfile="$$mod" -mod=mod \
+			      go build -tags enterprise -modfile="$$mod" -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s" \
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
 			   && $(PLUGIN_SIGNER_BIN) sign \
