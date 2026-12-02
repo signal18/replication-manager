@@ -945,6 +945,33 @@ error 1178 above its `columnstore_max_allowed_in_values` (6000 by default, below
 index's next lookups (`indexMeta.lookupCap`), so the apply never stalls on that limit, whatever
 `max-keys-per-batch` says.
 
+**Set-based apply (the MariaDB destination, `SourceKeyApplier`).** The MariaDB destination does
+not look up the rows touched: every source table's key columns are columns of the denormalized
+table (and indexed there), so the rows a changed source key reaches are the rows holding it. The
+micro checkpoint carries, per source table, its changed keys (`TableFiles.SourceKeys`, as for S3)
+and the rows the restricted query gives back; its batches are 50000 keys (`max-keys-per-batch` when
+set): only the source's restricted query lists them, on its primary key, never the target.
+
+- direct apply (a transactional engine, no merge interval): per source table, its keys in a keyed
+  temporary table (bulk INSERTs under the placeholder limit) and one `DELETE dest JOIN keys`; then
+  the rows inserted;
+- staged (a column store, Aria, or a merge interval): the rows table gets a key on each source
+  table's columns; per source table its keys accumulate in `cdc_<index>_<schema>_<table>_skeys_<crc>`
+  (InnoDB, keyed), and the checkpoint's own keys delete the staged rows they reach (one join); the
+  merge deletes from the destination with one join per source table, then `INSERT … SELECT` the
+  staged rows. A column store cannot join another engine's table without its cross-engine
+  credentials (ColumnStore CAL0002): the keys are first copied into `…_dkeys_<crc>`, a table of its
+  own engine, and the join is between two ColumnStore tables. A join the engine refuses falls back
+  to explicit keys (1000 at a time, halved on error 1178).
+
+Statements of a 5M-key checkpoint of a one-table ColumnStore index, before and after: before, about
+1000 lookups (IN lists of 5000 to 10000 keys on ColumnStore), 500 source queries, 25000 staging
+deletes of 200 keys (each four statements), 25000 key inserts, 10000 row inserts, then a merge of
+5000 DELETEs of 1000 keys on ColumnStore; after, 100 source queries, per batch one key insert, one
+join delete on the staging and the row inserts (10000 in all), then a merge of four statements per
+source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
+own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
+
 The unpack reads the source as it is when it runs, past the pack: a change after the pack is read
 then, and again at its own pack, which gives the same rows. The packs published before the
 index's init are skipped (the init's snapshot holds them), those after it unpack on the current

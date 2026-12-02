@@ -5,6 +5,8 @@
 package cdc
 
 import (
+	"fmt"
+	"hash/crc32"
 	"strings"
 	"sync"
 
@@ -27,6 +29,42 @@ const (
 	RoleDelete    = wire.CDCRoleDelete
 	RoleApplied   = wire.CDCRoleApplied
 )
+
+// RoleSourceKeys and RoleDestKeys: the source keys a staging accumulates per source table of an
+// index (the set-based apply: the merge deletes the rows they reach with one join), and their copy
+// in a column store destination's own engine at the merge. Their name ends with the checksum of
+// the columns (one table per source table of the index).
+const (
+	RoleSourceKeys = "skeys"
+	RoleDestKeys   = "dkeys"
+)
+
+// colsSum is the checksum of a source table's key columns in a work table's name.
+func colsSum(cols []string) string {
+	return fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(strings.Join(cols, "\x00"))))
+}
+
+// SourceKeysTable is the staging table of the changed keys of the source table whose key the
+// destination's cols hold.
+func SourceKeysTable(index, schema, table string, cols []string) string {
+	return TableName(index, schema, table, RoleSourceKeys+"_"+colsSum(cols))
+}
+
+// SourceKeysPrefix starts the name of every SourceKeysTable of the destination schema.table (a
+// shortened name keeps the same head for every checksum: the role and the checksum fit the same).
+func SourceKeysPrefix(index, schema, table string) string {
+	return strings.TrimSuffix(SourceKeysTable(index, schema, table, nil), colsSum(nil))
+}
+
+// destKeysTable is the copy of a SourceKeysTable in the destination's engine (a column store).
+func destKeysTable(index, schema, table string, cols []string) string {
+	return TableName(index, schema, table, RoleDestKeys+"_"+colsSum(cols))
+}
+
+// sourceKeyIndexName is the key of the staging rows table on a source table's columns.
+func sourceKeyIndexName(cols []string) string {
+	return "replication_manager_sk_" + colsSum(cols)
+}
 
 // TableName is wire.CDCTableName.
 func TableName(index, schema, table, role string) string {

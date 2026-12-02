@@ -142,6 +142,37 @@ func ApplyDeleteThenLoad(ctx context.Context, conn *sqlx.Conn, schema, table str
 	return "", nil
 }
 
+// applySourceKeyDeletes deletes the rows of schema.table that the changed source keys of an
+// index's micro checkpoint reach (t.SourceKeys), one source table at a time: on a row engine in one
+// statement, a join with a keyed temporary table of the keys (DeleteRowsByKeyJoin, its key the
+// source table's columns, which the destination indexes); on a column store (no join with another
+// engine's table) by explicit keys, applyKeysBatch at a time. The rows re-queried after the change
+// are loaded after it (the caller).
+func applySourceKeyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, consolidated bool) (string, error) {
+	for _, sk := range t.SourceKeys {
+		keys := decodeKeys(files[sk.Keys])
+		if len(keys) == 0 {
+			continue
+		}
+		if !consolidated {
+			if q, err := dbhelper.DeleteRowsByKeyJoin(ctx, conn, schema, table, sk.Columns, keys); err != nil {
+				return q, fmt.Errorf("delete in %s.%s by the keys of %s: %w", schema, table, sk.Table, err)
+			}
+			continue
+		}
+		for start := 0; start < len(keys); start += applyKeysBatch {
+			end := start + applyKeysBatch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			if q, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, sk.Columns, keys[start:end]); err != nil {
+				return q, fmt.Errorf("delete in %s.%s by the keys of %s: %w", schema, table, sk.Table, err)
+			}
+		}
+	}
+	return "", nil
+}
+
 // insertRowsBatch, insertArgsMax, insertBytesMax: the rows of one INSERT of
 // ApplyDeleteThenInsert, its placeholders (under MariaDB's 65535) and its values' bytes (well
 // under max_allowed_packet, 16 MB by default) at most; a row larger than insertBytesMax goes alone

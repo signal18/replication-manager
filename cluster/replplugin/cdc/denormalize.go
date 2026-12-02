@@ -46,6 +46,10 @@ import (
 
 const (
 	defaultMaxKeysPerBatch = 10000
+	// setBasedMaxKeysPerBatch: the default for a destination that applies by source key on its
+	// target (SourceKeyApplier): the keys go to the target in a keyed table, never in an IN list,
+	// only the source's restricted query lists them (its primary key, maxArgsPerQuery at most)
+	setBasedMaxKeysPerBatch = 50000
 	// maxArgsPerQuery: the placeholders of one restricted query, under MariaDB's 65535
 	maxArgsPerQuery = 60000
 )
@@ -66,6 +70,9 @@ type indexMeta struct {
 	keyPos  []int    // the positions of key in columns
 	fields  []field  // the result's columns as the source describes them
 	part    *partitioning
+	// setBased: applied by source key on the target (SourceKeyApplier): no lookup of the rows
+	// touched, larger batches
+	setBased bool
 	// lookupCap: the most keys one lookup of the rows touched may list on the target, learnt
 	// from its refusal (0: no refusal yet). ColumnStore refuses an IN list longer than its
 	// columnstore_max_allowed_in_values (6000 by default) with error 1178.
@@ -75,6 +82,9 @@ type indexMeta struct {
 func (m *indexMeta) maxKeys() int {
 	if m.idx.MaxKeysPerBatch > 0 {
 		return m.idx.MaxKeysPerBatch
+	}
+	if m.setBased {
+		return setBasedMaxKeysPerBatch
 	}
 	return defaultMaxKeysPerBatch
 }

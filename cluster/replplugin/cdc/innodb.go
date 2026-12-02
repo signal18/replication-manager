@@ -105,6 +105,10 @@ func IsColumnstoreEngine(engine string) bool {
 	return strings.EqualFold(engine, "Columnstore")
 }
 
+// AppliesSourceKeys is SourceKeyApplier: an index's micro checkpoint is applied set-based, by
+// source key (applySourceKeyDeletes, the staging's source keys tables and their merge).
+func (InnoDB) AppliesSourceKeys() bool { return true }
+
 // Create: the table the target holds is already InnoDB.
 func (InnoDB) Create(context.Context, *sqlx.Conn, TableDesc) error { return nil }
 
@@ -119,6 +123,12 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	}
 	if why := (InnoDB{}).RefuseEngine(engine); why != "" {
 		return "", fmt.Errorf("%s.%s: %s", schema, table, why)
+	}
+	if len(t.SourceKeys) > 0 {
+		if q, err := applySourceKeyDeletes(ctx, conn, schema, table, t, files, EngineApplyOf(engine) == ApplyConsolidated); err != nil {
+			return q, err
+		}
+		t.SourceKeys = nil
 	}
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return ApplyDeleteThenLoad(ctx, conn, schema, table, t, files, name, keys)

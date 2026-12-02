@@ -206,6 +206,15 @@ type SourceKeyDeleter interface {
 	DeletesBySourceKey() bool
 }
 
+// SourceKeyApplier is a destination that applies an index's micro checkpoint by source key on its
+// target, set-based (the MariaDB destination): the changed keys of each source table in a keyed
+// table, the rows they reach deleted with one join, the rows re-queried from the source inserted.
+// No lookup of the rows touched on the target, no IN list of keys sent to it: a column store
+// refused a long one (error 1178), and a lookup per batch read the destination again and again.
+type SourceKeyApplier interface {
+	AppliesSourceKeys() bool
+}
+
 // SchemaCreator is a destination told of each -schema element once its table is made or
 // emptied (S3: its delta tables, whose layout depends on the index's mode and source keys).
 type SchemaCreator interface {
