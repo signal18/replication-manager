@@ -172,7 +172,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Mode:            "csv",
 		ServerID:        columnstorePluginServerID(cluster.Name + "/" + plugin),
 		Source:          wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
-		Target:          wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()},
+		Target:          cluster.replPluginTargetEndpoint(target),
 		Rules:           rules,
 		BatchTimeoutMs:  cluster.replPluginCheckpointMs(),
 		StartGTID:       gtid,
@@ -428,4 +428,16 @@ func (cluster *Cluster) SetReplicationPluginIntervals(checkpoint, merge int) err
 		cfg.BatchTimeoutMs = cluster.replPluginCheckpointMs()
 		cfg.MergeIntervalMs = merge * 1000
 	})
+}
+
+// replPluginTargetEndpoint is the endpoint of a CDC destination server of this cluster: its
+// address and the cluster's database user; a PostgreSQL server (host:port/database) with its
+// kind and database, so the plugin opens it with the PostgreSQL driver
+// (repl-mariadb-postgresql-cdc).
+func (cluster *Cluster) replPluginTargetEndpoint(target *ServerMonitor) wire.Endpoint {
+	e := wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()}
+	if target.IsPostgreSQLHost() {
+		e.Kind, e.Database = wire.EndpointKindPostgreSQL, target.PostgressDB
+	}
+	return e
 }

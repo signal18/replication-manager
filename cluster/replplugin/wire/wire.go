@@ -62,7 +62,13 @@ type Endpoint struct {
 	// Database: the database a source of another engine is read from (a PostgreSQL source
 	// streams one database); "" for a MariaDB source, which carries every schema
 	Database string `toml:"database" json:"database,omitempty"`
+	// Kind: the engine of the endpoint when it is not MariaDB or MySQL: "postgresql" (a
+	// PostgreSQL destination, repl-mariadb-postgresql-cdc); "" the MySQL protocol
+	Kind string `toml:"kind,omitempty" json:"kind,omitempty"`
 }
+
+// EndpointKindPostgreSQL is the Kind of a PostgreSQL endpoint.
+const EndpointKindPostgreSQL = "postgresql"
 
 // Rule selects the tables a plugin carries: a schema and its tables ("*" or empty: every
 // table of the schema).
@@ -482,6 +488,11 @@ type PluginManifest struct {
 	// SingleServer: the destination is written out of the binlog, a child of it has one
 	// database (its replicas would not receive the destination's tables)
 	SingleServer bool `json:"singleServer,omitempty"`
+	// Edition: "public" or "enterprise", the build of a plugin that has both (one name, the
+	// enterprise edition built with the enterprise build tag and signed); "" a plugin of one
+	// build. Modes: the index modes the edition applies ("table", "index"); empty: every mode
+	Edition string   `json:"edition,omitempty"`
+	Modes   []string `json:"modes,omitempty"`
 	// The replication manifest (REPLICATION_INTERFACE.md "The manifest"), in the same file and
 	// read by replication-manager into its own type: "type" ("cdc"), "source" and "target"
 	// (the engines), "topologies" ([{name, transport, consistency}]), "actions" (beyond status,

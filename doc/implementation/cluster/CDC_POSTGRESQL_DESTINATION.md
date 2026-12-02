@@ -1,6 +1,8 @@
 # CDC destination MariaDB → PostgreSQL (`repl-mariadb-postgresql-cdc`)
 
-Status: **design, waiting for the maintainer's go**. Nothing below is coded yet.
+Status: **go given 02/12; coded** (the public edition, the enterprise edition's index apply, the
+child kind, the regtest), the accumulation into PostgreSQL and the post-init index build not yet
+(below, "Not built yet").
 
 The purpose: keep the index of a MariaDB cluster (CDC_CORE.md, "Denormalize": one denormalizing
 query per index, applied set-based) in **RANGE-partitioned PostgreSQL tables**, so analytic queries
@@ -8,33 +10,29 @@ get PostgreSQL's parallel query (several workers per query, partition-wise aggre
 The opposite direction exists (`repl-postgresql-mariadb-cdc`, CDC_SOURCES.md); this one reuses its
 PostgreSQL code and the CDC core unchanged in shape.
 
-## 1. Two builds of one plugin (the rule of 26/11)
+## 1. One plugin, two editions (the rule of 26/11, decided 02/12)
 
-| Build | Where | What it does |
+One plugin name, `repl-mariadb-postgresql-cdc`, two editions of the same destination:
+
+| Edition | Built in | What it applies |
 |---|---|---|
-| **public**: `repl-mariadb-postgresql-cdc` | `cluster/replplugin/plugins/postgresql` (this repository) | **copy mode** (table mode): tables copied as they are into PostgreSQL, the type mapping, the PostgreSQL connection, the position, the RANGE partition option of a copied table |
-| **enterprise**: the index apply provider | plugin-signer `source/` (`release/4.0.1`), same module as the private PostgreSQL source plugin | **index mode**: the set-based apply of an index by source keys into partitioned tables, its accumulation, the parallel init per partition, the index build after the init |
+| **public** | replication-manager: `cluster/replplugin/plugins/postgres` (binary `replplugin-postgres`), the destination `cdc/pgdest.PostgreSQL` (a package of the public CDC core, so only this plugin links the pgx driver) | **table mode**: tables copied as they are (indexes of mode `table`), the type mapping, the PostgreSQL connection, COPY, the position, the RANGE partitions |
+| **enterprise** | plugin-signer `source/repl-mariadb-postgresql-cdc` (`release/4.0.1`), built with the Go build tag `enterprise` and signed (`scripts/build-sign-enterprise.sh`), binary `repl-mariadb-postgresql-cdc` | table mode, and the **index mode**: the same `pgdest.PostgreSQL` with the set-based apply by source key added |
 
-- The pattern is DuckDB's **apply provider** (CDC_CORE.md "Engine apply providers"): the link is
-  always `repl-mariadb-postgresql-cdc`; an index of that link runs the provider's binary, which is
-  built from the public plugin plus its own index apply. Its manifest declares
-  `applyProvider: {"plugin": "repl-mariadb-postgresql-cdc", "modes": ["index"]}`.
-  `ReplicationApplyProvider` today maps engines only: it gains `Modes` (a provider of a mode of a
-  plugin), read by the same `indexEngineApplyProvider` lookup; `analyticIndexDest` routes an index
-  of this link to it. Not installed or not granted: the index is refused at its put and greyed in
-  the GUI with the reason naming the provider, never applied by the public build (the public
-  destination's `RefuseIndex` says so, as `InnoDB.RefuseEngine` refuses DuckDB).
-- **Public, generic, used by several destinations** (allowed in the public core): the MariaDB →
-  PostgreSQL type mapping, the PostgreSQL branches of the `dbhelper` functions the core calls on a
-  target (T23: partition DDL, position, column names, analyze, key-join delete), the target kind in
-  the wire, the PostgreSQL connection of the core.
-- **Private**: the index apply itself (`SourceKeyApplier` on PostgreSQL, the staging and merge,
-  the init per partition, the post-init index build).
-- **Reuse (T2)**: the private module `replplugin-postgresql` already holds the pgx connection
-  (`dsn`, `connect`), the catalog reader (`describeTable`, `quoteIdent`, `literal`) and the type
-  table PostgreSQL → MariaDB. The provider is a second `main` in that module (`cmd/`), sharing them;
-  the reverse type table is checked against the forward one in a round-trip test (a MariaDB type
-  mapped to PostgreSQL and back gives the same type, or is listed as one-way).
+- An instance ships one edition or the other. Its manifest says which: `edition` (`public` or
+  `enterprise`) and `modes` (`["table","index"]` for the enterprise edition), new fields of
+  `wire.PluginManifest`. The public build ships no manifest file: repman knows it by name (an edition
+  without a manifest is the public one). replication-manager looks for the binary named after the
+  plugin first, then the build name (`replplugin-postgres`).
+- The public edition refuses an index of a query with the reason naming the enterprise edition
+  (`cdc.ModeRefuser`, at the index's `-schema` element: WARN0243); the New Child Cluster refuses the
+  plan of such an index on an instance without the enterprise edition.
+- **Public, generic** (in this repository): the MariaDB → PostgreSQL type mapping and every PostgreSQL
+  branch of the `dbhelper` target functions (T23), the target kind in the wire, the PostgreSQL
+  connection of the core, `pgdest.PostgreSQL` (COPY of rows and keys, `DELETE ... USING`, the position).
+- **Private**: the index mode's apply (`cdc.SourceKeyApplier` on PostgreSQL), in the enterprise
+  edition's source; it reuses the public helpers (`pgdest.PostgresDeleteKeys`, `pgdest.PostgresCopyRows`).
+- No apply provider and no `modes` on the apply provider: the edition is the plugin's own build.
 
 ## 2. The PostgreSQL target is a regular server: a PostgreSQL child cluster
 
@@ -138,17 +136,16 @@ In **one PostgreSQL transaction per checkpoint**:
 1. per source table of the index, its changed keys go into a `TEMP` table (`ON COMMIT DROP`) by
    `COPY ... FROM STDIN` (pgx `CopyFrom`), then one
    `DELETE FROM dest d USING keys k WHERE d.c1 = k.c1 AND ...` (an index on those columns exists);
-2. the rows the restricted query gave back go into a `TEMP` rows table by `COPY`, then
-   `INSERT INTO dest SELECT ... FROM rows ON CONFLICT (<primary key>) DO UPDATE SET ...`: a
-   checkpoint applied again gives the same table (idempotent, as the core requires);
+2. the rows the restricted query gave back are COPYed straight into the destination (PostgreSQL
+   routes each to its partition): their keys were deleted in step 1, so a checkpoint applied again
+   gives the same table;
 3. the partitions the rows need exist first (added before the transaction);
 4. `SavePosition`: the row of `replication_manager_schema.cdc_position` (one row per reader) in the
    same transaction (`cdc.Positioner`, the PostgreSQL branch of `dbhelper.SaveCDCPosition` /
    `CDCPosition`).
 
 The public copy mode does the same with the checkpoint's own keys (its table's row key) in place
-of the source keys: COPY keys, `DELETE ... USING`, COPY rows, `INSERT ... ON CONFLICT`, position:
-one transaction.
+of the source keys: COPY keys, `DELETE ... USING`, COPY rows, position: one transaction.
 
 ### Row apply or accumulation
 
@@ -235,8 +232,8 @@ Set by repman's PostgreSQL configurator (moduleset `postgres.svc.mrm.db`, rulese
   the existing one), each covered on both branches in its test. The core never sends MariaDB SQL to
   PostgreSQL; the engine-only paths are taken through the destination's interfaces (`EngineChecker`
   answers "transactional" for PostgreSQL).
-- `ReplicationApplyProvider.Modes`, `cdcDef` of `repl-mariadb-postgresql-cdc` (alias `postgres`),
-  its manifest (free, copy mode; index mode by its provider), the PostgreSQL CDC child kind.
+- `cdcDef` of `repl-mariadb-postgresql-cdc` (alias `postgres`), `wire.PluginManifest.Edition` and
+  `Modes`, the PostgreSQL CDC child kind.
 
 ## 8. GUI, API, states
 
@@ -269,11 +266,26 @@ index mode); the `analytic` tag removed (PostgreSQL's defaults back).
   (`EXPLAIN (ANALYZE, BUFFERS)`), the catch-up during a TPC-C run, and the failover of the
   PostgreSQL node during the run.
 
-## Questions for the maintainer
+## Decisions (02/12)
 
-1. `TINYINT(1)` → `smallint` (faithful: MariaDB stores 0…255 in it) rather than `boolean`?
-2. Index default: direct apply (0) as a row engine, or 60 s accumulation as the consolidated
-   engines? The bench measures both.
-3. `applyProvider.modes` (a provider of the index mode of a plugin) as the extension of the
-   engines-only provider: agreed?
-4. The `analytic` configurator tag and its ruleset on the collector (T21): who applies the ruleset?
+- `TINYINT(1)` → `smallint` (faithful).
+- The index applies directly by default, as a row engine; the accumulation is optional and is
+  measured on the bench.
+- One plugin, two editions (section 1), not an apply provider.
+- The `analytic` configurator ruleset is applied on the collector (T21) by this work's author.
+- No GitHub issue: this pull request is the record.
+
+## As built, and what is not built yet
+
+- A PostgreSQL child is created in index mode: its tables are copied by indexes of mode `table`
+  (each into its own `slave-schema`), its denormalized tables by indexes of a query (enterprise).
+  A table copy into the schema of the same name as its source is refused by the index validation
+  (written for a copy on the same server); to relax for a child of another server.
+- The apply deletes the checkpoint's keys (`DELETE ... USING` a temporary table filled by COPY),
+  then COPYs the rows straight into the destination: the core always deletes a row's key before it
+  loads the row (a replayed checkpoint gives the same table), so no `ON CONFLICT` is needed; a
+  duplicate key stops the apply with its error rather than hiding a bug.
+- **Not built yet**: the accumulation into PostgreSQL (a merge interval on a PostgreSQL destination
+  stops the apply with that reason, WARN0243: its staging is MariaDB SQL today); the primary key
+  built after the init (the init loads into the keyed table); `max_parallel_maintenance_workers`
+  therefore unused.

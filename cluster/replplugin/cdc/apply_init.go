@@ -107,6 +107,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := a.refuseEngine(idx); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
+	if r, ok := a.dest.(ModeRefuser); ok {
+		if why := r.RefuseMode(e.Mode); why != "" {
+			return fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+	}
 	if why := refuseTarget(a.dest, db); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
@@ -240,6 +245,13 @@ type EngineChecker interface {
 	CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (transactional bool, why string)
 }
 
+// ModeRefuser is a destination that says which mode of an index it applies (wire.IndexModeTable,
+// wire.IndexModeIndex; "" it does): an edition of a plugin built without the index mode (the
+// public edition of repl-mariadb-postgresql-cdc) refuses an index of that mode with the reason.
+type ModeRefuser interface {
+	RefuseMode(mode string) string
+}
+
 // EngineRefuser is a destination that says which target_engine of an index it takes ("" it
 // does).
 type EngineRefuser interface {
@@ -320,7 +332,11 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		// the wrong index (dev4-dwh 30/11: an Aria key delete scanning a warehouse). Measured once
 		// filled; an engine without ANALYZE answers an error, ignored: the init is done either way.
 		if len(m.Tables) > 0 || in.Part > 0 {
-			dbhelper.AnalyzeTable(db, &version.Version{Flavor: "MariaDB"}, in.Schema+"."+in.Table, false, false, "", "")
+			flavor := "MariaDB"
+			if dbhelper.IsPostgresConn(db) {
+				flavor = "PostgreSQL"
+			}
+			dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+in.Table, false, false, "", "")
 		}
 		if done.Inits == nil {
 			done.Inits = map[string]string{}

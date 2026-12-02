@@ -429,7 +429,7 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		Role:            wire.RoleApply,
 		Transport:       wire.TransportS3,
 		S3:              st,
-		Target:          wire.Endpoint{Host: tm.Host, Port: atoiPort(tm.Port), User: cluster.GetDbUser()},
+		Target:          cluster.replPluginTargetEndpoint(tm),
 		BatchTimeoutMs:  cluster.replPluginCheckpointMs(),
 		MergeIntervalMs: cluster.Conf.ReplicationPluginMergeInterval * 1000,
 		Threads:         cluster.Conf.ReplicationPluginThreads,

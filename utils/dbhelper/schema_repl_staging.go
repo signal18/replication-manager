@@ -244,6 +244,9 @@ func InsertSelectAll(ctx context.Context, conn *sqlx.Conn, dstSchema, dstTable, 
 
 // DeleteAllRows empties schema.table in the transaction of conn (not TRUNCATE: a DDL commits).
 func DeleteAllRows(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return pgSimpleTableStatement(ctx, conn, "DELETE FROM", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
@@ -320,6 +323,10 @@ func InsertSelectColumns(ctx context.Context, conn *sqlx.Conn, dstSchema, dstTab
 
 // GetColumnNamesConn lists the columns of schema.table in their order.
 func GetColumnNamesConn(ctx context.Context, conn *sqlx.Conn, schema, table string) ([]string, string, error) {
+	if IsPostgresConn(conn) {
+		cols, err := pgStrings(ctx, conn, pgColumnNamesQuery, schema, table)
+		return cols, pgColumnNamesQuery, err
+	}
 	query := "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION"
 	var cols []string
 	err := conn.SelectContext(ctx, &cols, query, schema, table)
@@ -378,10 +385,29 @@ func CreateEngineKeysTable(ctx context.Context, conn *sqlx.Conn, schema, keysTab
 
 // DropTablesWithPrefix drops every table of schema whose name starts with prefix (the CDC's own
 // tables of a target, at a fresh seed), and returns the statements run. The prefix is matched
-// literally (its _ and % escaped). PostgreSQL: ErrNoStorageEngine, nothing is sent (no CDC target).
+// literally (its _ and % escaped). PostgreSQL (a CDC destination: repl-mariadb-postgresql-cdc):
+// the tables of the schema of that name in the server's database, none when it does not exist.
 func DropTablesWithPrefix(ctx context.Context, conn sqlx.ExtContext, myver *version.Version, schema, prefix string) ([]string, error) {
-	if myver != nil && myver.IsPostgreSQL() {
-		return nil, ErrNoStorageEngine
+	if (myver != nil && myver.IsPostgreSQL()) || IsPostgresConn(conn) {
+		like := strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`).Replace(prefix) + "%"
+		query := "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE $2 ORDER BY table_name"
+		var names []string
+		if err := sqlx.SelectContext(ctx, conn, &names, query, schema, like); err != nil {
+			return []string{query}, err
+		}
+		var done []string
+		for _, n := range names {
+			q, err := pgTable(schema, n)
+			if err != nil {
+				return done, err
+			}
+			q = "DROP TABLE IF EXISTS " + q
+			done = append(done, q)
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return done, err
+			}
+		}
+		return done, nil
 	}
 	names, query, err := ListTablesWithPrefix(ctx, conn, schema, prefix)
 	if err != nil {
@@ -399,9 +425,12 @@ func DropTablesWithPrefix(ctx context.Context, conn sqlx.ExtContext, myver *vers
 }
 
 // TableHasRows says whether schema.table holds at least one row (SELECT 1 ... LIMIT 1, no count):
-// the first part of a CDC init skips deleting its keys from a table it knows is empty. MariaDB and
-// MySQL only (a CDC destination; PostgreSQL has none).
+// the first part of a CDC init skips deleting its keys from a table it knows is empty. PostgreSQL: the
+// same statement, quoted its way (a PostgreSQL CDC destination).
 func TableHasRows(ctx context.Context, conn *sqlx.Conn, schema, table string) (bool, string, error) {
+	if IsPostgresConn(conn) {
+		return tableHasRowsPostgres(ctx, conn, schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return false, "", err
