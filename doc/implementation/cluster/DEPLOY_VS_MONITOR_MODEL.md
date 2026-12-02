@@ -14,7 +14,8 @@ monitor on it is not considered an app"):
 > state is its monitor's state (one check, one state, one alert). The app's own checks are
 > deployment checks (service definition, live resize, database provisioning, gateway conflicts,
 > resource cap), feeding the same object's states: never a second monitor. An app template has no
-> configurator: anything that needs one (a database) is deployed by the RDBMS deployer.**
+> configurator: a database is deployed by the RDBMS deployer, and any other product that needs a
+> configurator gets its own monitor family with its configuration from its moduleset (PHP first).**
 
 ---
 
@@ -77,10 +78,9 @@ the PostgreSQL branch; new proxies from templates as a candidate.
 3. **New proxies from templates** (flex, load-balanced, routes): a candidate after PostgreSQL, or
    not at all? Recommendation: after PostgreSQL, HAProxy first, only if a marketplace offer needs a
    load-balanced proxy tier.
-4. **The `php` app configurator** (an application runtime sized by its APU plan through the app
-   configurator): an exception to "no configurator in a template", or moved to start-script keys?
-   Recommendation: keep it as the one runtime exception, named in the rule, until a second one
-   appears.
+4. ~~The `php` app configurator~~ **decided**: no exception; PHP gets monitor_php and its
+   configuration from the PHP moduleset (section 3.8), and every product with configuration needs
+   follows the same rule.
 
 ---
 
@@ -245,12 +245,13 @@ rest answered `ErrOrchestratorNotSupported`).
   from the topology;
 - the **app template deployer**: a simple implementation for apps, a template being an abstract
   description (topology, volumes, units, routes, a jobs or init container, an image). A candidate for
-  new proxies (3.6).
+  new proxies (3.7).
 
-**The rule: an app template has no configurator. Anything that needs a configurator is deployed by
-the RDBMS deployer.** Today's app configurator (`app_configurator.go`, #1850) breaks the rule in two
-places: the PostgreSQL engine templates (moved by 3.5) and the `php` runtime configurator (an
-application runtime sized by its APU plan, Q4).
+**The rule: an app template has no configurator.** A database is deployed by the RDBMS deployer;
+any other product that needs a configurator gets its own monitor family, its configuration from its
+moduleset (3.8). Today's app configurator (`app_configurator.go`, #1850) breaks the rule in two
+places: the PostgreSQL engine templates (moved by 3.6) and the `php` runtime configurator (moved by
+3.8: monitor_php and the PHP moduleset, decided).
 
 Monitoring is a separate axis and is not bound to any deployer or orchestrator: monitor_rdbms
 watches an existing MariaDB or PostgreSQL server wherever it runs, on-premise included.
@@ -483,6 +484,46 @@ topology): no volume roles, no jobs, no moduleset. From a template it gains the 
 (load-balanced instances) and routes, which the proxy deployer lacks. Size: S to M per proxy type
 and orchestrator, plus the proxy regtests. Only new proxies; existing ones keep the proxy deployer.
 
+### 3.8 Products with configuration: their own monitor and their moduleset (PHP first)
+
+**Decided (Stéphane, 02/12): no exception for PHP.** The general rule:
+
+- **any product that needs a configurator gets its own monitor family, and its configuration comes
+  from its moduleset** (its rulesets on the collector, exported to `share/opensvc/` per T21), the way
+  monitor_rdbms goes with the database configurator and its 151 rulesets;
+- **the app template stays configurator-free**: an app with configuration needs is a product, with
+  its monitor plus its moduleset, never a configurator hidden in a template.
+
+**PHP today.** The app configurator (`app_configurator.go`, #1850) renders the engine's moduleset
+when a template sets `prov-app-configurator = "php"`. The moduleset exists:
+`share/opensvc/moduleset_php.svc.mrm.db.json`, rulesets `php.svc.mrm.db.cnf` and
+`php.svc.mrm.db.cnf.generic`, variables `php_fpm_pool_sizing` and `php_ini_sizing`. But the sizing is
+computed in Go, not in the rulesets: `appConfiguratorSizing` derives from the APU plan the opcache
+memory (memory/16 in [64, 256] MB), the php-fpm pool (`pm.max_children` = pool/64 MB in
+[2, 8 x cores], min, max and start spare servers) and `memory_limit`, as `%%ENV:SVC_CONF_ENV_PHP_*%%`
+tokens. The live resize re-runs the configurator script in `container#app` then sends USR2 to the
+php-fpm master through the template's `APP_RELOAD_COMMAND` (`app_resize_dynamic.go`). No monitor
+looks inside PHP: the app is probed by its routes or by `port`.
+
+| Today | Target |
+|---|---|
+| `appConfiguratorSizing` PHP tokens (Go formulas) | the **PHP moduleset**: the formulas as ruleset variables on the collector (pool sizing from the plan's memory and cores, opcache, `memory_limit`), `php.ini` and the pool file rendered from them; Go only passes the plan (memory, cores) |
+| `prov-app-configurator = "php"` in the template | the template names its product (`app-monitor-mode = "php"`), the configuration comes with the product |
+| the reload task (`APP_RELOAD_COMMAND`, USR2) | a deployment primitive (`Act: apply-config`), the cluster's default workflow around it (4.5) |
+| route or port probe | **monitor_php**: **ping** the php-fpm status page (`pm.status_path`, its `ping.path`); **collect** the pool (active, idle and total processes, `listen queue`, `max children reached`, accepted connections), opcache (`opcache_get_status`: memory used and wasted, hit rate, cached scripts, restarts), slow requests (`slow requests` counter, the slowlog when exposed); **die** when the status page does not answer within the timeout, with the fail count and its states |
+| none | states (T3): `max children reached` rising (workload, WARN), opcache full or restarting (config, WARN), listen queue growing (workload, WARN), slow requests rising (workload); the HTTP routes keep being checked by the same monitor (monitor_php embeds monitor_http's route checks) |
+
+**Other app templates with configuration logic, to follow the same path** (the catalogue lives
+outside this repository; to inventory there before each step):
+- **Valkey / Redis**: `maxmemory`, the eviction policy and persistence follow the plan (APPERR017
+  says when `maxmemory` is missing): monitor_redis exists, a Redis moduleset to create;
+- **Memcached**: the memory (`-m`) and connections from the plan: monitor_memcached exists, a
+  moduleset to create;
+- **Manticore**: `searchd` memory and its RT index settings: monitor_manticore exists, a moduleset
+  to create;
+- any template whose start script or `APP_RELOAD_COMMAND` writes configuration from the plan (a web
+  runtime, a worker): a product family, or plain start-script keys when it has no sizing logic.
+
 ---
 
 ## 4. Monitoring: one interface, families as plugins
@@ -517,6 +558,7 @@ and orchestrator, plus the proxy regtests. Only new proxies; existing ones keep 
 | monitor_proxy | one implementation per proxy type (MaxScale, ProxySQL, HAProxy, shard proxy, MyProxy, Consul, external) | `DatabaseProxy.Refresh` | Backends |
 | monitor_http | a web app: its routes, or the `http`/`https`/`https-cert` no-route modes | `GetMonitoringStatus` route branch, `appMonitorHTTPRoute` | Routes |
 | monitor_tcp | a TCP or background app: `port` or `ping` | `probeNoRoute` port/ping branch | Routes (TCP routes) |
+| monitor_php | a PHP application (php-fpm), its configuration from the PHP moduleset | the php-fpm status page; its routes as monitor_http | Routes |
 | monitor_redis, monitor_memcached, monitor_manticore | product apps | the `AppProductMonitor` plugins | Replicator (the CDC links into them) |
 | monitor_cdc | a CDC link | `CDCLink` | Replicator |
 
@@ -875,12 +917,20 @@ new databases and proxies keep the weaker placement of their paths.
    `repl-postgresql-postgresql` plugin, the analytic extensions sidecar, the marketplace builder on
    `prov-db-*` for new clusters. Existing template members untouched. Gate: PostgreSQL stream and
    logical regtests on OpenSVC and Kubernetes.
-7. **New proxies from templates** (candidate, Q3): HAProxy first, `flex` or `failover`, on each
+7. **monitor_php and the PHP moduleset** (section 3.8): the sizing formulas of
+   `appConfiguratorSizing` moved into the PHP moduleset's rulesets on the collector, then exported
+   (T21); the template names the product (`app-monitor-mode = "php"`) instead of
+   `prov-app-configurator`; monitor_php (ping the php-fpm status, collect pool, opcache and slow
+   requests, die) embedding monitor_http's route checks; the reload as the `apply-config` primitive.
+   Existing PHP apps keep their rendered files until their next apply. Then the same path for
+   Valkey/Redis, Memcached and Manticore (their monitors exist, their modulesets to create). Gate:
+   unit tests on recorded status pages, a PHP app on a dev instance resized live.
+8. **New proxies from templates** (candidate, Q3): HAProxy first, `flex` or `failover`, on each
    orchestrator that implements the app template deployer (OpenSVC; Kubernetes once it reads
    templates), monitor_proxy. Only new proxies. Gate: the proxy regtests per orchestrator.
-8. **Proxmox**: its implementation of the interface through the orchestrator interface, lifecycle
+9. **Proxmox**: its implementation of the interface through the orchestrator interface, lifecycle
    on the existing VMs first; VM sizing (units), disks (volumes) and Proxmox HA (failover) only on a
-   client's request. Scheduled by the paying client's need, never behind steps 6 and 7.
+   client's request. Scheduled by the paying client's need, never behind steps 6 to 8.
 
 ---
 
