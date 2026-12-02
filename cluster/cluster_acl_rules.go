@@ -177,6 +177,10 @@ var appACLRules = []ACLRule{
 	{"/resolve-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/reset-from-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/save-to-template", nil, []string{config.GrantAppDeployment}},
+	// the app's configuration against its template (APP_CONFIG_SECTION.md): apply = the reset
+	// plus the refresh of the service, both grants; an override is a deployment choice
+	{"/settings/actions/apply-template", []string{config.GrantAppDeployment, config.GrantProvAppProvision}, nil},
+	{"/settings/actions/template-override/", nil, []string{config.GrantAppDeployment}},
 	{"/actions/start", nil, []string{config.GrantAppStart}},
 	{"/actions/stop", nil, []string{config.GrantAppStop}},
 	{"/actions/abort", nil, []string{config.GrantAppStop}},

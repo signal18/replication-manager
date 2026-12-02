@@ -57,14 +57,18 @@ func (cluster *Cluster) ImportAppConfig(host, port, tomlContent string) error {
 		return fmt.Errorf("app host %q already monitored in cluster %s", host, cluster.Name)
 	}
 
+	// app-config-in-section: the app is an entry of the cluster's config, written by the config
+	// save; no file (APP_CONFIG_SECTION.md)
+	inSection := cluster.appConfigInSection()
 	dirname := filepath.Join(cluster.WorkingDir, "apps")
-	if err := os.MkdirAll(dirname, 0750); err != nil {
-		return err
-	}
-
 	filePath := filepath.Join(dirname, host+".toml")
-	if _, err := os.Stat(filePath); err == nil {
-		return fmt.Errorf("app config file already exists for host %q", host)
+	if !inSection {
+		if err := os.MkdirAll(dirname, 0750); err != nil {
+			return err
+		}
+		if _, err := os.Stat(filePath); err == nil {
+			return fmt.Errorf("app config file already exists for host %q", host)
+		}
 	}
 
 	// A secret the peer holds in clear (an app it created from a template before #2248) is
@@ -73,8 +77,10 @@ func (cluster *Cluster) ImportAppConfig(host, port, tomlContent string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filePath, []byte(tomlContent), 0640); err != nil {
-		return err
+	if !inSection {
+		if err := os.WriteFile(filePath, []byte(tomlContent), 0640); err != nil {
+			return err
+		}
 	}
 
 	// Hold cluster.Lock() across the snapshot, LoadAppConfig's append, and the
@@ -82,7 +88,15 @@ func (cluster *Cluster) ImportAppConfig(host, port, tomlContent string) error {
 	cluster.Lock()
 	before := len(cluster.Conf.Apps)
 
-	loadErr := cluster.LoadAppConfig(dirname, host)
+	var loadErr error
+	if inSection {
+		var appcnf *config.AppConfig
+		if appcnf, _, _, loadErr = cluster.parseAppConfig([]byte(tomlContent), host, "imported app "+host); loadErr == nil {
+			loadErr = cluster.addLoadedAppConfig(appcnf, host, "imported app "+host)
+		}
+	} else {
+		loadErr = cluster.LoadAppConfig(dirname, host)
+	}
 	if loadErr != nil {
 		cluster.Conf.Apps = cluster.Conf.Apps[:before]
 		cluster.Unlock()
@@ -130,12 +144,10 @@ func (cluster *Cluster) ImportAppConfig(host, port, tomlContent string) error {
 		return fmt.Errorf("app host %q port %q was concurrently removed during import", host, port)
 	}
 	if peerToken {
-		if app := cluster.GetAppByConfig(loaded); app != nil {
-			if _, err := cluster.SaveApp(app, ""); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s imported: the peer's API token is not removed from its saved config: %s", host, err)
-			}
-		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App %s imported: the peer's API token is not kept", host)
 	}
+	// the config save writes the imported app, without the peer's token (T25)
+	cluster.Save()
 
 	return nil
 }

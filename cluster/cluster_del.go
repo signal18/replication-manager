@@ -222,6 +222,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 			}
 		}
 		cluster.Unlock()
+		cluster.Save() // the app leaves the cluster's config (APP_CONFIG_SECTION.md)
 		cluster.StateMachine.RemoveFailoverState()
 		// What the app left on the gateway and in the DNS goes with it (curepipe
 		// 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME), and so does

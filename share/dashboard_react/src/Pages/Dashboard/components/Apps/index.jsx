@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import { useSelector } from 'react-redux'
 import AppTable from './AppTable'
 import AppGrid from './AppGrid'
+import DerivedApps from './DerivedApps'
 
 function Apps({ selectedCluster, user }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
@@ -12,7 +13,8 @@ function Apps({ selectedCluster, user }) {
   const showTableView = useCallback(() => setViewType('table'), [])
 
   return clusterApps ? (
-    viewType === 'table' ? (
+    <>
+    {viewType === 'table' ? (
       <AppTable
         apps={clusterApps}
         isDesktop={isDesktop}
@@ -32,7 +34,9 @@ function Apps({ selectedCluster, user }) {
         collectorAPI={selectedCluster?.config?.opensvcUseCollectorApi}
         user={user}
       />
-    )
+    )}
+    <DerivedApps clusterName={selectedCluster?.name} />
+    </>
   ) : null
 }
 

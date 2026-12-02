@@ -164,6 +164,14 @@ func (repman *ReplicationManager) apiAppProtectedHandler(router *mux.Router) {
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppResetFromTemplatePreview)),
 	))
+	router.Handle("/api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppApplyTemplate)),
+	))
+	router.Handle("/api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppClearTemplateOverride)),
+	))
 	router.Handle("/api/clusters/{clusterName}/apps/{appName}/settings/actions/save-as-template", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppSaveAsTemplate)),
@@ -257,11 +265,8 @@ type appTemplateStructureGuideResponse struct {
 	Content string `json:"content"`
 }
 
-type appTemplateFieldChange struct {
-	Field string `json:"field"`
-	Old   string `json:"old"`
-	New   string `json:"new"`
-}
+// appTemplateFieldChange is a line of the reset preview (cluster.AppTemplateFieldChange).
+type appTemplateFieldChange = cluster.AppTemplateFieldChange
 
 type appTemplateResetPreview struct {
 	TemplateName string                   `json:"templateName"`
@@ -1738,6 +1743,8 @@ func (repman *ReplicationManager) handlerMuxModifyDeploymentField(w http.Respons
 					row.Value = mycluster.Conf.GetEncryptedString(mycluster.Conf.GetDecryptedPassword(row.Name, row.Value))
 				}
 				node.AppConfig.Deployment.Variables[index] = row
+				// set on purpose: a reset from the template keeps it (APP_CONFIG_SECTION.md)
+				node.MarkTemplateOverride(cluster.AppTemplateVariableOverride(row.Name))
 			case "paths":
 				if index >= len(node.AppConfig.Deployment.Paths) {
 					http.Error(w, "Index out of range for paths", http.StatusInternalServerError)
@@ -2121,6 +2128,8 @@ func (repman *ReplicationManager) handlerMuxAddDeploymentFieldRow(w http.Respons
 			}
 			// row.Value, _ = mycluster.ParseAppTemplate(row.Value, node.AppClusterSubstitute)
 			mycluster.SetAppVariableValue(node, row)
+			// added on purpose: a reset from the template keeps it (APP_CONFIG_SECTION.md)
+			node.MarkTemplateOverride(cluster.AppTemplateVariableOverride(row.Name))
 		}
 		affected = true
 
@@ -3148,6 +3157,8 @@ func (repman *ReplicationManager) handlerMuxAppSetSetting(w http.ResponseWriter,
 				http.Error(w, fmt.Sprintf("Error setting %s: %s", setting, err.Error()), http.StatusInternalServerError)
 				return
 			}
+			// a template-owned setting set on purpose: a reset from the template keeps it
+			node.MarkTemplateOverride(setting)
 
 			mycluster.ConfigManager.SaveConfig(mycluster, false)
 			w.Write([]byte("Setting updated successfully"))
@@ -3587,7 +3598,7 @@ func (repman *ReplicationManager) handlerMuxAppSaveAsTemplate(w http.ResponseWri
 				template = node.Name
 			}
 			templatePath := filepath.Join(mycluster.Conf.WorkingDir, ".templates", "apps", mycluster.Name, template+".toml")
-			_, err := mycluster.SaveApp(node, templatePath)
+			err := mycluster.SaveAppAsTemplate(node, templatePath)
 			if err != nil {
 				http.Error(w, "Error saving app template: "+err.Error(), http.StatusInternalServerError)
 				return
@@ -3697,6 +3708,82 @@ func (repman *ReplicationManager) handlerMuxAppResetFromTemplate(w http.Response
 	}
 }
 
+// @Summary Apply the App's Template
+// @Description Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then the refresh of the OpenSVC service definition and of its config and secret maps; nothing is restarted. Preview it first with reset-from-template/preview.
+// @Tags Apps
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param appName path string true "App Name"
+// @Success 200 {object} map[string]interface{} "steps done"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "App Not Found"
+// @Failure 500 {object} map[string]interface{} "steps done and the error"
+// @Router /api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template [post]
+func (repman *ReplicationManager) handlerMuxAppApplyTemplate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	node := mycluster.GetAppFromName(vars["appName"])
+	if node == nil {
+		http.Error(w, "App Not Found", http.StatusNotFound)
+		return
+	}
+	done, err := mycluster.ApplyAppTemplate(node)
+	out := map[string]interface{}{"done": done}
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		out["error"] = err.Error()
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// @Summary Clear an App Template Override
+// @Description Forgets that the operator set a key of the app on purpose: the next reset from the template takes the template's value. The key is a template-owned setting (prov-app-memory) or a variable (variables.<NAME>). The app's value is unchanged until then.
+// @Tags Apps
+// @Produce plain
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param appName path string true "App Name"
+// @Param key path string true "Override key"
+// @Success 200 {string} string "Override cleared"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "App Not Found or no such override"
+// @Router /api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key} [post]
+func (repman *ReplicationManager) handlerMuxAppClearTemplateOverride(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	node := mycluster.GetAppFromName(vars["appName"])
+	if node == nil {
+		http.Error(w, "App Not Found", http.StatusNotFound)
+		return
+	}
+	if !node.ClearTemplateOverride(vars["key"]) {
+		http.Error(w, "No such override", http.StatusNotFound)
+		return
+	}
+	mycluster.Save()
+	w.Write([]byte("Override cleared"))
+}
+
 // @Summary Preview Reset App from Template Impact
 // @Description Previews template-owned field changes that would be applied by reset-from-template.
 // @Tags Apps
@@ -3753,150 +3840,22 @@ func (repman *ReplicationManager) handlerMuxAppResetFromTemplatePreview(w http.R
 	_ = json.NewEncoder(w).Encode(preview)
 }
 
+// buildValidatedTempAppConfigFromTemplate: the template's rendering for the app
+// (cluster.BuildAppConfigFromTemplate), without its version.
 func buildValidatedTempAppConfigFromTemplate(mycluster *cluster.Cluster, node *cluster.App, templateName string, forceRefresh bool) (*config.AppConfig, error) {
-	var (
-		content []byte
-		err     error
-	)
-
-	if forceRefresh {
-		content, err = mycluster.RefreshTemplateContent(templateName)
-	} else {
-		content, err = mycluster.GetTemplateContent(templateName)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	parsedContent, err := mycluster.ParseTemplateContent(node, content)
-	if err != nil {
-		return nil, err
-	}
-
-	canonicalContent, _, err := cluster.CanonicalizeAppContent(parsedContent, node.Name)
-	if err != nil {
-		return nil, err
-	}
-
-	newViper, err := mycluster.LoadTemplateToViper(canonicalContent)
-	if err != nil {
-		return nil, err
-	}
-
-	tempConfig := &config.AppConfig{Deployment: config.NewDeploymentConfig()}
-	if err := newViper.Unmarshal(tempConfig); err != nil {
-		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "Error unmarshalling parsed template file %s: %s", templateName, err)
-		return nil, err
-	}
-	mycluster.EncryptDeploymentSecrets(tempConfig.Deployment) // template literals (#2248)
-
-	if tempConfig.Deployment != nil {
-		if resolveErrs := tempConfig.Deployment.ResolvePaths(); len(resolveErrs) > 0 {
-			for _, resolveErr := range resolveErrs {
-				mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr,
-					"App template %q deployment path resolution error: %v", templateName, resolveErr)
-			}
-			return nil, fmt.Errorf("invalid deployment path mapping for template %q", templateName)
-		}
-	}
-
-	return tempConfig, nil
+	tempConfig, _, err := mycluster.BuildAppConfigFromTemplate(node, templateName, forceRefresh)
+	return tempConfig, err
 }
 
+// resetAppFromTemplateWithProjection: the reset from the template, the app's overrides kept
+// (cluster.ResetAppFromTemplate).
 func resetAppFromTemplateWithProjection(mycluster *cluster.Cluster, node *cluster.App, templateName string, forceRefresh bool) error {
-	tempConfig, err := buildValidatedTempAppConfigFromTemplate(mycluster, node, templateName, forceRefresh)
-	if err != nil {
-		return err
-	}
-
-	applyTemplateOwnedProjection(node.AppConfig, tempConfig, templateName)
-	return nil
+	return mycluster.ResetAppFromTemplate(node, templateName, forceRefresh)
 }
 
-func applyTemplateOwnedProjection(dst, src *config.AppConfig, templateName string) {
-	if dst == nil || src == nil {
-		return
-	}
-
-	// Template ownership projection (Milestone 1):
-	// - Preserved (live app identity / unrelated):
-	//   AppHost, AppPort, AppHostsIPV6, AppDbUser, AppDbPass, AppDbSchema,
-	//   AppS3Provider, AppStateful.
-	// - Template-owned (overwritten from validated template):
-	//   Deployment, AppConfigVersion, ProvAppTemplate, ProvAppDockerImg,
-	//   ProvAppDockerCmd, ProvAppType, ProvAppMem, ProvAppCpuCores,
-	//   ProvAppDisk, ProvAppDiskType, ProvAppRouteAddr, ProvAppRoutePort,
-	//   ProvAppRouteMask, ProvAppAgents, ProvAppHATopology,
-	//   ProvAppAgentsFailover.
-	//
-	// AppConfigVersion travels with Deployment: src.Deployment was
-	// canonicalized under src.AppConfigVersion's V1/V2 gate
-	// (CanonicalizeAppVolumesRaw), so leaving dst.AppConfigVersion at a stale
-	// value would let the next load/save canonicalization pass
-	// re-interpret an intentional V2 multi-row Deployment as V1 and merge it
-	// back to one row per pool.
-	dst.Deployment = src.Deployment
-	dst.AppConfigVersion = src.AppConfigVersion
-	dst.ProvAppTemplate = templateName
-	dst.ProvAppDockerImg = src.ProvAppDockerImg
-	dst.ProvAppDockerCmd = src.ProvAppDockerCmd
-	dst.ProvAppType = src.ProvAppType
-	dst.ProvAppMem = src.ProvAppMem
-	dst.ProvAppCpuCores = src.ProvAppCpuCores
-	dst.ProvAppDisk = src.ProvAppDisk
-	dst.ProvAppDiskIops = src.ProvAppDiskIops
-	dst.ProvAppDiskType = src.ProvAppDiskType
-	dst.ProvAppRouteAddr = src.ProvAppRouteAddr
-	dst.ProvAppRoutePort = src.ProvAppRoutePort
-	dst.ProvAppRouteMask = src.ProvAppRouteMask
-	dst.ProvAppAgents = src.ProvAppAgents
-	dst.ProvAppHATopology = src.ProvAppHATopology
-	dst.ProvAppAgentsFailover = src.ProvAppAgentsFailover
-	// ProvAppSizingMode is intentionally not projected: it is app-owned (how the
-	// operator wants to manage resources), not a property the template should dictate.
-}
-
+// buildTemplateProjectionImpact: cluster.TemplateProjectionImpact.
 func buildTemplateProjectionImpact(current, projected *config.AppConfig, templateName string) []appTemplateFieldChange {
-	if current == nil || projected == nil {
-		return nil
-	}
-
-	deploymentSummary := func(d *config.Deployment) string {
-		if d == nil {
-			return "none"
-		}
-		if raw, err := json.Marshal(d); err == nil {
-			return string(raw)
-		}
-		return fmt.Sprintf("paths=%d volumes=%d git=%d s3mounts=%d", len(d.Paths), len(d.Storages.Volumes), len(d.Storages.GitClones), len(d.Storages.S3Mounts))
-	}
-
-	changes := make([]appTemplateFieldChange, 0)
-	appendIfChanged := func(field string, oldVal, newVal string) {
-		if oldVal == newVal {
-			return
-		}
-		changes = append(changes, appTemplateFieldChange{Field: field, Old: oldVal, New: newVal})
-	}
-
-	appendIfChanged("ProvAppTemplate", current.ProvAppTemplate, templateName)
-	appendIfChanged("ProvAppDockerImg", current.ProvAppDockerImg, projected.ProvAppDockerImg)
-	appendIfChanged("ProvAppDockerCmd", current.ProvAppDockerCmd, projected.ProvAppDockerCmd)
-	appendIfChanged("ProvAppType", current.ProvAppType, projected.ProvAppType)
-	appendIfChanged("ProvAppMem", current.ProvAppMem, projected.ProvAppMem)
-	appendIfChanged("ProvAppCpuCores", current.ProvAppCpuCores, projected.ProvAppCpuCores)
-	appendIfChanged("ProvAppDisk", current.ProvAppDisk, projected.ProvAppDisk)
-	appendIfChanged("ProvAppDiskIops", current.ProvAppDiskIops, projected.ProvAppDiskIops)
-	appendIfChanged("ProvAppDiskType", current.ProvAppDiskType, projected.ProvAppDiskType)
-	appendIfChanged("ProvAppRouteAddr", current.ProvAppRouteAddr, projected.ProvAppRouteAddr)
-	appendIfChanged("ProvAppRoutePort", current.ProvAppRoutePort, projected.ProvAppRoutePort)
-	appendIfChanged("ProvAppRouteMask", current.ProvAppRouteMask, projected.ProvAppRouteMask)
-	appendIfChanged("ProvAppAgents", current.ProvAppAgents, projected.ProvAppAgents)
-	appendIfChanged("ProvAppHATopology", current.ProvAppHATopology, projected.ProvAppHATopology)
-	appendIfChanged("ProvAppAgentsFailover", current.ProvAppAgentsFailover, projected.ProvAppAgentsFailover)
-	appendIfChanged("Deployment", deploymentSummary(current.Deployment), deploymentSummary(projected.Deployment))
-
-	return changes
+	return cluster.TemplateProjectionImpact(current, projected, templateName)
 }
 
 // @Summary Resolve App Template Variable Values

@@ -151,6 +151,8 @@ type AppAPIView struct {
 	IsHashingTemplate     bool                 `json:"isHashingTemplate"`
 	Kind                  string               `json:"kind"`              // monitor_app
 	Monitor               *AppProductStatus    `json:"monitor,omitempty"` // its product monitor plugin's last check (monitor_app.go)
+	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019)
+	TemplateDrift string `json:"templateDrift,omitempty"`
 }
 
 // GetAppAPIView builds an independent, race-free snapshot of app for the
@@ -194,6 +196,7 @@ func (app *App) GetAppAPIView() *AppAPIView {
 		IsHashingTemplate:     app.IsHashingTemplate,
 		Kind:                  MonitorKindApp,
 		Monitor:               app.MonitorStatus, // replaced whole, never mutated once published
+		TemplateDrift:         app.TemplateDrift,
 	}
 	if app.RouteStatus != nil {
 		view.RouteStatus = append([]config.RouteStatus(nil), app.RouteStatus...)

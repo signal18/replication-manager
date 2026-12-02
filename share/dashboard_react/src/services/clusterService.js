@@ -1,6 +1,7 @@
 import { getApi } from './apiHelper'
 
 export const clusterService = {
+  getClusterDerivedApps,
   getReplicationPluginStream,
   // Cluster data APIs
   getClusterData,
@@ -1045,6 +1046,11 @@ function addClusterShard(clusterName, shardClusterName, formdata, baseURL) {
 
 function getClusterApps(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/topology/apps`)
+}
+
+// the database servers and proxies as apps derived from the cluster's config, read-only
+function getClusterDerivedApps(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/topology/derived-apps`)
 }
 
 //#region App management APIs

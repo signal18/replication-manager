@@ -12,9 +12,10 @@ import Routes from "./Routes";
 import PathSection from "./Paths";
 import Variables from "./Variables";
 import MonitorPanel from "./MonitorPanel";
+import TemplateConfig from "./TemplateConfig";
 import PropTypes from "prop-types";
 
-const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor }) => {
+const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor, templateDrift }) => {
     const dispatch = useDispatch();
     const deployment = useSelector((state) => state.cluster?.app?.deployment);
     const substitution = useSelector((state) => state.cluster?.app?.substitution);
@@ -161,6 +162,10 @@ const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, use
                         />
                     )}
                     <AccordionComponent
+                        heading={templateDrift ? 'Template Configuration (drift)' : 'Template Configuration'}
+                        body={<TemplateConfig clusterName={clusterName} appId={appId} appConfig={appConfig} templateDrift={templateDrift} />}
+                    />
+                    <AccordionComponent
                         heading={'General Section'}
                         body={GeneralSectionComponent}
                     />
@@ -212,6 +217,7 @@ Overview.propTypes = {
     }),
     routeStatus: PropTypes.array,
     monitor: PropTypes.object,
+    templateDrift: PropTypes.string,
 };
 
 export default Overview;
