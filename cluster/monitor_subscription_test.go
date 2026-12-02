@@ -284,3 +284,18 @@ func TestSubscriptionServerPhaseWithoutClusterLockNoRace(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// A cluster of apps only (no database server) subscribes its apps: they are checked.
+func TestSubscriptionAppsOnlyCluster(t *testing.T) {
+	cl := newSubscriptionTestCluster()
+	app := newAppRefreshTestApp(cl, "cache1", nil)
+	cl.Apps = []*App{app}
+	wg := new(sync.WaitGroup)
+	wg.Add(1)
+	if err := cl.TopologyDiscover(wg); err == nil {
+		t.Fatal("a cluster without database servers has no topology to discover")
+	}
+	if cl.subscription(subscriptionAppPrefix+"cache1") == nil {
+		t.Fatal("the app of a cluster without database servers must be subscribed")
+	}
+}
