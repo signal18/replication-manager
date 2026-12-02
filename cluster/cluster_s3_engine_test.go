@@ -15,6 +15,7 @@ import (
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/version"
 	"gopkg.in/ini.v1"
 )
 
@@ -38,6 +39,8 @@ const s3EngineTemplate = "# mariadb_version: 10.5.3\n" +
 	"#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_region=%%ENV:SVC_CONF_ENV_S3_REGION%%\n" +
 	"#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_access_key=%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%\n" +
 	"#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_secret_key=%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%\n" +
+	"# Path-style URLs (<host>/<bucket>) for any S3 that is not Amazon's, on the MariaDB releases that know it.\n" +
+	"#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path\n" +
 	"loose_s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%M\n"
 
 const testS3Secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
@@ -53,9 +56,17 @@ func s3EngineTestCluster(t *testing.T, providers ...config.S3Provider) *Cluster 
 	return cl
 }
 
+// testMariaDB is the server version the renders use unless a test says otherwise.
+var testMariaDB, _ = version.NewVersionFromString("MariaDB", "12.3.4")
+
 // renderS3Engine renders the template with the cluster's backend, the cache size set.
 func renderS3Engine(cl *Cluster) string {
-	env := cl.S3EngineBackend().env()
+	return renderS3EngineFor(cl, testMariaDB)
+}
+
+// renderS3EngineFor renders the template for a server of version v.
+func renderS3EngineFor(cl *Cluster, v *version.Version) string {
+	env := cl.S3EngineBackend().env(v)
 	env["%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%"] = "64"
 	return misc.ExtractKey(s3EngineTemplate, env)
 }
@@ -81,7 +92,8 @@ func TestS3EngineBackendCustom(t *testing.T) {
 	o := s3EngineOptions(t, renderS3Engine(cl))
 	want := map[string]string{"loose_s3_host_name": "s3.example.com", "loose_s3_port": "9443", "loose_s3_use_http": "OFF",
 		"loose_s3_bucket": "cdc", "loose_s3_region": "eu-west-1", "loose_s3_access_key": "AKIDEXAMPLE",
-		"loose_s3_secret_key": testS3Secret, "loose_s3_pagecache_buffer_size": "64M", "plugin_load_add": "ha_s3.so"}
+		"loose_s3_secret_key": testS3Secret, "loose_s3_pagecache_buffer_size": "64M", "plugin_load_add": "ha_s3.so",
+		"loose_s3_protocol_version": "Path"}
 	for k, v := range want {
 		if o[k] != v {
 			t.Errorf("%s = %q, want %q", k, o[k], v)
@@ -227,5 +239,65 @@ func TestUseS3EngineProviderOf(t *testing.T) {
 	// encrypted either way
 	if raw, err := os.ReadFile(child.s3ProvidersFilePath()); err == nil && strings.Contains(string(raw), testS3Secret) {
 		t.Fatalf("the secret is saved in clear: %s", raw)
+	}
+}
+
+// path-style addressing: any S3 that is not Amazon's (MinIO, the Cloud18 storage, an app) gets
+// loose_s3_protocol_version=Path, on the MariaDB releases whose variable accepts it (MDEV-32884);
+// Amazon keeps MariaDB's default (Auto), and so does a server too old or not yet known.
+func TestS3EnginePathStyle(t *testing.T) {
+	mariadb := func(s string) *version.Version { v, _ := version.NewVersionFromString("MariaDB", s); return v }
+	providers := []config.S3Provider{
+		{Name: "minio", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://minio.crm.example.cloud", Region: "eu-west-1", Bucket: "82-dwh", AccessKey: "AKIDEXAMPLE", SecretKey: testS3Secret},
+		{Name: "app", ProviderSource: config.S3ProviderSourceApp, ProviderApp: "minio1.cluster.svc:9000", Bucket: "data"},
+		{Name: "aws", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://s3.eu-west-1.amazonaws.com", Region: "eu-west-1", Bucket: "b", AccessKey: "AKIDEXAMPLE", SecretKey: testS3Secret},
+		{Name: "aws-global", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "s3.amazonaws.com", Bucket: "b", AccessKey: "AKIDEXAMPLE", SecretKey: testS3Secret},
+		{Name: "aws-cn", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://s3.cn-north-1.amazonaws.com.cn", Bucket: "b", AccessKey: "AKIDEXAMPLE", SecretKey: testS3Secret},
+		{Name: "lookalike", ProviderSource: config.S3ProviderSourceCustom, Endpoint: "https://s3.notamazonaws.com", Bucket: "b", AccessKey: "AKIDEXAMPLE", SecretKey: testS3Secret},
+	}
+	cl := s3EngineTestCluster(t, providers...)
+	cases := []struct {
+		provider, version string
+		want              string // "" = the line stays commented
+	}{
+		{"minio", "12.3.4", "Path"},
+		{"minio", "11.4.2", "Path"},
+		{"minio", "11.8.3", "Path"},
+		{"minio", "10.11.7", "Path"},
+		{"minio", "10.11.6", ""},
+		{"minio", "10.6.17", "Path"},
+		{"minio", "10.6.16", ""},
+		{"minio", "11.2.3", "Path"},
+		{"minio", "11.2.2", ""},
+		{"minio", "10.5.27", ""},
+		{"minio", "10.9.8", ""},
+		{"app", "12.3.4", "Path"},
+		{"lookalike", "12.3.4", "Path"},
+		{"aws", "12.3.4", ""},
+		{"aws-global", "12.3.4", ""},
+		{"aws-cn", "12.3.4", ""},
+	}
+	for _, c := range cases {
+		cl.Conf.ProvDbS3Provider = c.provider
+		o := s3EngineOptions(t, renderS3EngineFor(cl, mariadb(c.version)))
+		if o["loose_s3_host_name"] == "" {
+			t.Fatalf("%s: no backend rendered: %v", c.provider, o)
+		}
+		if got := o["loose_s3_protocol_version"]; got != c.want {
+			t.Errorf("%s on MariaDB %s: s3_protocol_version %q, want %q", c.provider, c.version, got, c.want)
+		}
+	}
+	// unknown version, MySQL: commented
+	cl.Conf.ProvDbS3Provider = "minio"
+	mysql, _ := version.NewVersionFromString("MySQL", "8.4.3")
+	for _, v := range []*version.Version{nil, mysql} {
+		if got := s3EngineOptions(t, renderS3EngineFor(cl, v))["loose_s3_protocol_version"]; got != "" {
+			t.Errorf("version %v: s3_protocol_version %q, want commented", v, got)
+		}
+	}
+	// no backend: commented
+	cl.Conf.ProvDbS3Provider = ""
+	if got := s3EngineOptions(t, renderS3Engine(cl))["loose_s3_protocol_version"]; got != "" {
+		t.Errorf("no backend: s3_protocol_version %q, want commented", got)
 	}
 }

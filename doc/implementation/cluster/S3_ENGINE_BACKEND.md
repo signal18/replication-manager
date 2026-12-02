@@ -42,6 +42,7 @@ without the cluster lock `appEndpointByURL` takes: the resolution runs inside th
 | `%%ENV:SVC_CONF_ENV_S3_REGION%%` | its region |
 | `%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%` | its access key (empty for an app) |
 | `%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%` | its secret key (empty for an app) |
+| `%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%` | a line break when the backend needs path-style URLs and the server accepts `Path`, empty otherwise |
 
 Each connection line of the template is written `#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_x=...`.
 With a backend the placeholder is a line break: the `#` becomes an empty comment line and the
@@ -50,6 +51,26 @@ file was before. A replication-manager that does not know the placeholder render
 (`misc.ExtractKey` replaces an unknown placeholder by ""), so an instance running an older release
 that picks up the new moduleset keeps the lines commented: an uncommented `loose_s3_port=` with an
 empty value could stop MariaDB at start.
+
+## Path-style addressing (`s3_protocol_version`)
+
+With `s3_protocol_version = Auto` (MariaDB's default, what the file left before) MariaDB 12 builds
+virtual-host URLs, `https://<bucket>.<host>/…`: on MinIO, the Cloud18 storage or any S3 that does
+not serve `<bucket>.<host>` in its DNS and certificate, every `ENGINE=S3` fails with "Couldn't
+resolve host name". The line `#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path`
+asks for `https://<host>/<bucket>/…` instead. The placeholder is a line break when:
+
+- the backend is set and its host is not Amazon's (`s3HostIsAWS`: `amazonaws.com`,
+  `*.amazonaws.com`, `*.amazonaws.com.cn` keep MariaDB's default); an app provider is path-style;
+- and the server's `s3_protocol_version` accepts `Path` (`s3PathStyleSupported`): MariaDB from
+  10.6.17, 10.11.7, 11.0.5, 11.1.4, 11.2.3, 11.3.2, and every release from 11.4 (MDEV-32884; before
+  it the variable knew only Auto/Amazon/Original and ignored its value). An older server, an unknown
+  version (not monitored yet, the next render fixes it) and MySQL keep the line commented: an
+  unknown enum value could stop the plugin from loading.
+
+The decision is per server (`env(server.DBVersion)` in `ServerMonitor.GetEnv`), so a cluster
+mixing versions gets the right file on each node. An older replication-manager renders the
+placeholder empty: the line stays commented, as before.
 
 ## The ruleset text (T21)
 
@@ -76,6 +97,8 @@ loose_s3_slave_ignore_updates=1
 #%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_region=%%ENV:SVC_CONF_ENV_S3_REGION%%
 #%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_access_key=%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%
 #%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_secret_key=%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%
+# Path-style URLs (<host>/<bucket>) for any S3 that is not Amazon's, on the MariaDB releases that know it.
+#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path
 loose_s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%M
 ```
 
