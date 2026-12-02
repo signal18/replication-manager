@@ -932,13 +932,13 @@ func (cluster *Cluster) applySingleMountSyncLocked(provider *config.S3Provider, 
 
 	// Persist the updated app configuration. If persistence fails, roll back the
 	// in-memory mutation to avoid reporting a durable change that never persisted.
-	if _, err := cluster.SaveApp(targetApp, ""); err != nil {
+	if err := cluster.persistAppNow(targetApp); err != nil {
 		targetMount.Endpoint = originalEndpoint
 		targetMount.Region = originalRegion
 		targetMount.AccessKey = originalAccessKey
 		targetMount.SecretKey = originalSecretKey
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"S3 sync apply: SaveApp failed for mount %q in app %q; rolled back provider-managed fields: %v",
+			"S3 sync apply: saving failed for mount %q in app %q; rolled back provider-managed fields: %v",
 			target.MountName, target.AppId, err)
 		result.Status = SyncStatusError
 		result.ChangesApplied = nil

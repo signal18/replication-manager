@@ -93,6 +93,12 @@ func (cluster *Cluster) LoadAppConfigs() error {
 		}
 	}
 
+	// The app list is the section's apps then the files of the apps it does not have, unless a
+	// config file sets the list itself (APP_CONFIG_SECTION.md)
+	if _, pinned := cluster.Conf.GetImmuableFlag(appsSectionTable); !pinned {
+		return cluster.loadAppConfigsFromSection(dirname)
+	}
+
 	// Set the new configuration
 	if cluster.Conf.Apps == nil {
 		cluster.Conf.Apps = make([]*config.AppConfig, 0)
@@ -522,15 +528,9 @@ func CanonicalizeAppContent(content []byte, appName string) ([]byte, config.AppT
 	return versionedContent, res, nil
 }
 
-// LoadConfig loads the configuration from a file to the configuration struct.
-// If the file does not exist, it will return an error.
-// If the file exists but cannot be read, it will return the old configuration and the error.
+// LoadAppConfig loads apps/<appname>.toml of dirname into the cluster's app list (Conf.Apps).
+// An error when the file does not exist or cannot be read; the list is then unchanged.
 func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
-
-	// Create a new configuration struct
-	var appcnf config.AppConfig
-	appcnf.Deployment = config.NewDeploymentConfig()
-
 	filename := filepath.Join(dirname, appname+".toml")
 
 	// Load the configuration file
@@ -544,9 +544,43 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		return err
 	}
 
-	canonicalContent, canonicalRes, err := CanonicalizeAppContent(rawContent, appname)
+	appcnf, canonicalContent, canonicalChanged, err := cluster.parseAppConfig(rawContent, appname, filename)
 	if err != nil {
 		return err
+	}
+
+	// the file of a legacy shape is rewritten in its canonical shape, while the file is the
+	// app's store (app-config-in-section off): with the section, the save writes the entry
+	if canonicalChanged && !cluster.appConfigInSection() {
+		t, err := toml.LoadBytes(canonicalContent)
+		if err != nil {
+			return err
+		}
+		if err := cluster.writeTomlAtomically(t, filename); err != nil {
+			return err
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
+			"Canonicalized legacy app config template in %q", filename)
+	}
+
+	return cluster.addLoadedAppConfig(appcnf, appname, filename)
+}
+
+// parseAppConfig reads an app's config, the content of an apps/<app>.toml file or of the app's
+// entry of the cluster's config ([[saved-<cluster>.apps]]): canonicalized, decoded, its paths,
+// volumes and routes checked and normalized, its host defaulted to appname. One parser for both
+// stores, so an app reads the same from either (APP_CONFIG_SECTION.md). source names the store
+// in the logs. It returns the canonical content and whether canonicalizing changed it.
+func (cluster *Cluster) parseAppConfig(rawContent []byte, appname, source string) (*config.AppConfig, []byte, bool, error) {
+	filename := source
+
+	// Create a new configuration struct
+	appcnf := &config.AppConfig{}
+	appcnf.Deployment = config.NewDeploymentConfig()
+
+	canonicalContent, canonicalRes, err := CanonicalizeAppContent(rawContent, appname)
+	if err != nil {
+		return nil, nil, false, err
 	}
 
 	// Open TOML file
@@ -555,23 +589,22 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 	err = appViper.ReadConfig(bytes.NewBuffer(canonicalContent))
 	if err != nil {
 		// If there is an error reading the TOML file don't change the configuration
-		return err
+		return nil, nil, false, err
 	}
 
 	// Decode TOML file into the configuration struct
-	err = appViper.Unmarshal(&appcnf)
+	err = appViper.Unmarshal(appcnf)
 	if err != nil {
 		// If there is an error decoding the TOML file don't change the configuration
-		return err
+		return nil, nil, false, err
 	}
-
 	if appcnf.Deployment != nil {
 		if resolveErrs := appcnf.Deployment.ResolvePaths(); len(resolveErrs) > 0 {
 			for _, resolveErr := range resolveErrs {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
 					"App config %q deployment path resolution error: %v", filename, resolveErr)
 			}
-			return fmt.Errorf("invalid deployment path mapping in app config %q", filename)
+			return nil, nil, false, fmt.Errorf("invalid deployment path mapping in app config %q", filename)
 		}
 		// Normalize volume sizes. Invalid sizes are preserved as-is and logged as
 		// warnings so that apps with stale persisted configs remain loadable.
@@ -589,7 +622,7 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		if err := appcnf.Deployment.ValidateRoutes(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
 				"App config %q has invalid routes: %v — fix route config before restarting", filename, err)
-			return fmt.Errorf("invalid routes in app config %q: %w", filename, err)
+			return nil, nil, false, fmt.Errorf("invalid routes in app config %q: %w", filename, err)
 		}
 		for _, route := range appcnf.Deployment.Routes {
 			if route.Monitor == nil || route.Monitor.AuthType == "" {
@@ -607,18 +640,6 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		}
 	}
 
-	if canonicalRes.Changed {
-		t, err := toml.LoadBytes(canonicalContent)
-		if err != nil {
-			return err
-		}
-		if err := cluster.writeTomlAtomically(t, filename); err != nil {
-			return err
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
-			"Canonicalized legacy app config template in %q", filename)
-	}
-
 	// Fall back to the file name if app-host is unset, unresolved, or unsafe
 	// as a path component (it gets joined into a path by ImportAppConfig/SaveApp).
 	if appcnf.AppHost == "" || strings.Contains(appcnf.AppHost, "{{") {
@@ -634,6 +655,15 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		appcnf.AppPort = "80"
 	}
 
+	if len(appcnf.ProvAppTemplateOverrides) == 0 {
+		appcnf.ProvAppTemplateOverrides = nil // one reading of "none", whatever the store wrote
+	}
+	return appcnf, canonicalContent, canonicalRes.Changed, nil
+}
+
+// addLoadedAppConfig adds a parsed app config to the cluster's app list, unless an app of the
+// same host and port is there already. source names the store in the logs.
+func (cluster *Cluster) addLoadedAppConfig(appcnf *config.AppConfig, appname, filename string) error {
 	// Skip duplicate entries (same host+port already loaded, e.g. from main config).
 	for _, existing := range cluster.Conf.Apps {
 		if existing.AppHost == appcnf.AppHost && existing.AppPort == appcnf.AppPort {
@@ -643,9 +673,9 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		}
 	}
 
-	cluster.Conf.Apps = append(cluster.Conf.Apps, &appcnf)
+	cluster.Conf.Apps = append(cluster.Conf.Apps, appcnf)
 
-	errormap := config.ParseConfigMeasurement(&appcnf, cluster.Conf.DefaultFlagMap, cluster.Conf.MeasurementAutoClampLimit)
+	errormap := config.ParseConfigMeasurement(appcnf, cluster.Conf.DefaultFlagMap, cluster.Conf.MeasurementAutoClampLimit)
 	if len(errormap) > 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error parsing app config %s: %v", appname, errormap)
 		return errormap
@@ -727,6 +757,18 @@ func (cluster *Cluster) SaveAppConfigs() (bool, error) {
 	return has_changed, nil
 }
 
+// SaveAppAsTemplate writes the app's config as a local template (save as template): a template
+// file, not the app's config, which only the config save writes (T25).
+func (cluster *Cluster) SaveAppAsTemplate(app *App, templatePath string) error {
+	if templatePath == "" {
+		return errors.New("no template path")
+	}
+	_, err := cluster.SaveAppConfigFile(app, "", templatePath)
+	return err
+}
+
+// SaveApp writes apps/<app>.toml, the app's store while app-config-in-section is off: called by
+// the config save only (SaveAppConfigs), every other change asks for the save (T25).
 func (cluster *Cluster) SaveApp(app *App, templatePath string) (bool, error) {
 	var has_changed bool
 	_, file, no, ok := runtime.Caller(1)
@@ -766,13 +808,15 @@ func (cluster *Cluster) SaveAppConfigFile(app *App, filePath, templatePath strin
 		return false, err
 	}
 
-	if err := cluster.writeTomlAtomically(t, filePath); err != nil {
-		if os.IsPermission(err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error writing app file atomically: %s", err)
+	if filePath != "" { // "": the template only (SaveAppAsTemplate)
+		if err := cluster.writeTomlAtomically(t, filePath); err != nil {
+			if os.IsPermission(err) {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)
+			} else {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error writing app file atomically: %s", err)
+			}
+			return false, err
 		}
-		return false, err
 	}
 
 	if templatePath != "" {
@@ -1032,6 +1076,8 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 		newViper.Set("app-port", port)
 		newViper.Set("prov-app-docker-img", dockerImg)
 		newViper.Set("prov-app-template", template)
+		// the version of the template the app is rendered from (APP_CONFIG_SECTION.md)
+		newViper.Set("prov-app-template-version", AppTemplateVersion(content))
 
 		// Unmarshal the parsed content into the app configuration
 		err = newViper.Unmarshal(appcnf)

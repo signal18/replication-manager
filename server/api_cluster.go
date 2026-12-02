@@ -1031,6 +1031,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxApps)),
 	))
+	router.Handle("/api/clusters/{clusterName}/topology/derived-apps", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDerivedApps)),
+	))
 	router.Handle("/api/clusters/{clusterName}/users/route-viewers", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxRouteViewers)),
@@ -3788,6 +3792,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		}
 	case "prov-app-dynamic-resource":
 		mycluster.Conf.ProvAppDynamicResource = !mycluster.Conf.ProvAppDynamicResource
+	case "app-config-in-section":
+		mycluster.Conf.AppConfigInSection = !mycluster.Conf.AppConfigInSection
 	case "replication-use-ssl":
 		mycluster.Conf.ReplicationSSL = !mycluster.Conf.ReplicationSSL
 	case "prov-db-docker-run-args-limit":
@@ -5104,6 +5110,11 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			return fmt.Errorf("prov-app-dynamic-resource must be true or false")
 		}
 		mycluster.Conf.ProvAppDynamicResource = *isactive
+	case "app-config-in-section":
+		if isactive == nil {
+			return fmt.Errorf("app-config-in-section must be true or false")
+		}
+		mycluster.Conf.AppConfigInSection = *isactive
 	case "prov-db-dynamic-resource":
 		if isactive == nil {
 			return fmt.Errorf("prov-db-dynamic-resource must be true or false")

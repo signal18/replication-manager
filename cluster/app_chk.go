@@ -75,7 +75,7 @@ func buildLocalCheckKey(appHost string, route config.Route) string {
 func (app *App) GetMonitoringStatus() string {
 	cluster := app.ClusterGroup
 	routes := app.GetAppConfig().Deployment.Routes
-	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck}
+	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck, ErrAppTemplateDrift, ErrAppConfigFileConflict}
 	errStates := make(map[string]state.State)
 
 	// Live resize (prov-app-dynamic-resource): a failed one stays visible until one goes through.
@@ -87,6 +87,15 @@ func (app *App) GetMonitoringStatus() string {
 	// one renders, the provisioning and the definition refresh cannot run before.
 	if msg := app.getServiceDefinitionError(); msg != "" {
 		errStates[ErrAppServiceDefinition] = state.State{ErrType: "ERROR", ErrKey: ErrAppServiceDefinition, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppServiceDefinition], app.GetId(), msg), ServerUrl: app.Host}
+	}
+
+	// The app's configuration (APP_CONFIG_SECTION.md): its template moved on (drift), its old
+	// file says something else than its entry. States of the config domain.
+	if msg := app.getTemplateDrift(); msg != "" {
+		errStates[ErrAppTemplateDrift] = state.State{ErrType: "WARN", ErrKey: ErrAppTemplateDrift, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppTemplateDrift], app.GetId(), msg), ServerUrl: app.Host}
+	}
+	if msg := cluster.appFileConflict(app.Name); msg != "" {
+		errStates[ErrAppConfigFileConflict] = state.State{ErrType: "WARN", ErrKey: ErrAppConfigFileConflict, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppConfigFileConflict], app.GetId(), app.Name, msg), ServerUrl: app.Host}
 	}
 
 	// Database auto-create (#1870): a refused provision stays visible until one goes through.

@@ -104,6 +104,10 @@ type App struct {
 	// without one. Replaced whole at each check, never mutated once published.
 	MonitorStatus *AppProductStatus `json:"monitor,omitempty"`
 
+	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
+	// "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).
+	TemplateDrift string `json:"templateDrift"`
+
 	// liveResizeMutex serializes the live resizes of the app (ResizeAppDynamicResources);
 	// liveResizePending coalesces the plan changes that arrive meanwhile into one more.
 	liveResizeMutex   sync.Mutex
