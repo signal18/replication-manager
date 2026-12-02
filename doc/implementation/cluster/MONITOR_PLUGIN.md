@@ -464,3 +464,22 @@ down, AOF error, maxmemory 0), the findings mapping, the secret never in an erro
 test cluster, one Valkey and one Memcached app provisioned through repman; the panel, the stats; the
 app stopped (state opens), started (state closes). A regtest only if the framework provisions apps
 (checked before writing one).
+
+**Done (02/12).** Unit tests in `cluster/monitor_app_test.go` (the parsers, the findings, a fake
+RESP server with AUTH: a wrong password never in the error, the domains, APPERR013 recorded, the
+off switch, the full app-host rule). Regtest `testAppMonitorProduct` (any cluster): a monitor-only
+app in mode redis on an in-process RESP server, through the monitoring loop: running with its
+status and APPERR017, Failed with APPERR013 when the server stops answering, recovery, then
+`monitor-app-product` off. On dev3 (OpenSVC), cluster `dev3-cache`: `valkey1` (failover, drbd),
+`valkey2` (a replica of valkey1, `--replicaof` in its docker command) and `memcached1` provisioned
+from the templates through the API. Seen: the Monitor panel; APPERR017 in the config states;
+valkey1 primary with one replica link online, valkey2 replica with its master link up; valkey1
+stopped: valkey1 Failed with APPERR013 and valkey2's APPERR015 (link down), started: both closed;
+memcached1 stopped and started the same way. Not triggered live (unit-tested only): APPERR014
+(a failing save) and APPERR016/018 (memory full, refused connections).
+
+Found and fixed on the way: APPERR013 was not in the app's list of check keys (a stopped cache
+was Failed with no state saying why); a monitor-only app with a full app-host was checked on its
+cluster address; and, older than this work, a monitor-only app on an OpenSVC cluster went Failed
+with APPERR012 (its service definition was hashed and refused for its missing image),
+`RefreshAppTemplateMD5` now skips it.
