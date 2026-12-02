@@ -975,3 +975,31 @@ func TestIndexIDGeneration(t *testing.T) {
 		t.Fatal("generation in the id")
 	}
 }
+
+// The partition column of an index comes from a source table: the init's earliest value is
+// read on that table (its index), never on the whole query.
+func TestPartitionOrigin(t *testing.T) {
+	m := &indexMeta{part: &partitioning{column: "ol_w_id"}, fields: []field{{name: "amount"}, {name: "ol_w_id", schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}}
+	if f := m.partitionOrigin(); f == nil || f.orgTable != "order_line1" || f.orgName != "ol_w_id" {
+		t.Fatalf("%+v", f)
+	}
+	m.part.column = "amount"
+	if f := m.partitionOrigin(); f != nil {
+		t.Fatalf("an expression has no origin: %+v", f)
+	}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT @@gtid_current_pos").WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-5"))
+	mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(`ol_w_id`) FROM `s`.`order_line1`")).WillReturnRows(sqlmock.NewRows([]string{"m"}).AddRow("1"))
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), query: "SELECT big join", partColumn: "ol_w_id", minOf: &field{schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}
+	if _, from, err := s.open(context.Background()); err != nil || from != "1" {
+		t.Fatalf("%q %v", from, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
