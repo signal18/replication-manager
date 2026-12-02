@@ -393,6 +393,7 @@ type Cluster struct {
 	bootstrapDR                 bootstrapDRState     `json:"-"` // DR replication-manager URL offered to init containers (bootstrap_dr.go)
 	backupProgress              sync.Map             `json:"-"` // key server/kind -> *BackupProgress (cluster_backup_progress.go)
 	backupDiscoveries           sync.Map             `json:"-"` // key server URL: a backup folder discovery runs (backup_discovery.go)
+	restartsRunning             sync.Map             `json:"-"` // key server URL: a restart of that server runs in the background (CheckRestartContainerCookies); by URL, since the monitor may replace a server object while its restart waits
 	// backup discovery (#2073): the candidates of each server's last discovery (key server URL,
 	// a *backupCandidateSet replaced whole), the outcome of a Register (key artifact path, a
 	// backupRegisterResult: a path names one server, each server's backup folder holding its
@@ -461,6 +462,7 @@ type Cluster struct {
 	CanInitNodes                        bool                        `json:"canInitNodes" groups:"web"`
 	errorInitNodes                      error                       `json:"-"`
 	benchmarkFailure                    atomic.Value                `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
+	sysbenchRun                         sysbenchRun                 `json:"-"` // the running benchmark and its sysbench process, for the stop action
 	CanConnectVault                     bool                        `json:"canConnectVault"`
 	errorConnectVault                   error                       `json:"-"`
 	SqlErrorLog                         *logsql.Logger              `json:"-"`
@@ -1403,10 +1405,13 @@ func (cluster *Cluster) tickBody() {
 			cluster.CleanupRestartCookies()
 			cluster.ReloadLogPlugins()
 			if master := cluster.GetMaster(); master != nil {
+				// The dictionary restored from dicttables.json gives the totals at once, but it
+				// is only the last scan before the restart: tables dropped or created since are
+				// not in it, and the per-server table lists are empty until a scan. The scan
+				// runs once here, cache or not (it used to be skipped when a cache existed,
+				// leaving both stale until the scheduler's cron, 02:17 by default, #1843).
 				cachedTables := master.DictTables.ToNewMap()
-				if len(cachedTables) == 0 {
-					cluster.trackTickGoroutine(cluster.MonitorSchema)
-				} else {
+				if len(cachedTables) > 0 {
 					var tottablesize, totindexsize int64
 					for _, t := range cachedTables {
 						tottablesize += t.DataLength
@@ -1415,6 +1420,7 @@ func (cluster *Cluster) tickBody() {
 					cluster.WorkLoad.DBTableSize = tottablesize
 					cluster.WorkLoad.DBIndexSize = totindexsize
 				}
+				cluster.trackTickGoroutine(cluster.MonitorSchema)
 			}
 			cluster.runOnceAfterTopology = false
 		} else {

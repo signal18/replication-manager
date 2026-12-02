@@ -35,7 +35,9 @@ RUN cp -a /var/lib/columnstore /usr/share/columnstore/var-lib-columnstore && \
     # certificate next to its code at first start
     chown -R mysql:mysql /usr/share/columnstore/cmapi/cmapi_server
 
-# ColumnStore's processes before the server, without systemd (columnstore-entrypoint.sh)
+# ColumnStore's processes before the server, without systemd: the script the engines bundle
+# runs on the official image too, share/scripts/columnstore_entrypoint.sh, copied into this
+# build context by the workflow (columnstore-image.yml) as columnstore-entrypoint.sh
 COPY columnstore-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/columnstore-entrypoint.sh
 

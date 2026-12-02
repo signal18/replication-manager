@@ -150,6 +150,64 @@ func childProxyCredential(parent *cluster.Cluster, proxyType string) (key, cred,
 type ChildPlanRefusal struct {
 	Refusal    string      `json:"refusal"`
 	ChildTypes []ChildType `json:"childTypes"`
+	// Action: what leads past the refusal, when there is one (a logical backup to take, the
+	// quota to raise); the refusal text stays
+	Action *ChildRefusalAction `json:"action,omitempty"`
+	// Plan: what the plan computed before it was refused (kinds, mode, indexes, notes), so the
+	// form shows its options while refused
+	Plan *ChildPlan `json:"plan,omitempty"`
+}
+
+// ChildRefusalAction is the way past a refused plan, as the New Child Cluster offers it.
+type ChildRefusalAction struct {
+	// Kind: logical-backup (take one on ServerID, the parent's backup server, then plan again) or
+	// capacity (raise the quota, or lower the DBU)
+	Kind      string `json:"kind"`
+	Label     string `json:"label"`
+	Help      string `json:"help"`
+	ServerID  string `json:"serverId,omitempty"`
+	Setting   string `json:"setting,omitempty"`
+	Immutable bool   `json:"immutable,omitempty"` // the setting is set in the configuration under /etc
+}
+
+// childRefusal is a refusal of the plan with the action that leads past it.
+type childRefusal struct {
+	err    error
+	action ChildRefusalAction
+}
+
+func (r *childRefusal) Error() string { return r.err.Error() }
+func (r *childRefusal) Unwrap() error { return r.err }
+
+// childBackupRefusal: a parent without a usable logical backup on its backup server offers to take
+// one there (the server's backup-logical action); a type that cannot seed says which can.
+func childBackupRefusal(parent *cluster.Cluster, bcksrv *cluster.ServerMonitor, err error) error {
+	if bcksrv == nil {
+		return err
+	}
+	if t := parent.Conf.BackupLogicalType; t != config.ConstBackupLogicalTypeMysqldump && t != config.ConstBackupLogicalTypeMydumper && t != "script" {
+		return &childRefusal{err: err, action: ChildRefusalAction{Kind: "backup-type", Label: "Set backup-logical-type", Help: "set the parent's backup-logical-type to mysqldump or mydumper (cluster settings, backups), take a logical backup, then check again", Setting: "backup-logical-type"}}
+	}
+	return &childRefusal{err: err, action: ChildRefusalAction{Kind: "logical-backup", Label: "Take a logical backup now", Help: "runs the " + parent.Conf.BackupLogicalType + " backup of " + bcksrv.URL + " (the parent's backup server); the plan is checked again when it is done", ServerID: bcksrv.Id}}
+}
+
+// childCapacityRefusal: the plan pot is the instance's quota of the metal: an admin raises
+// resource-manager-infra-quota-pct in the global settings, or in the configuration under /etc
+// when it is set there; else the child asks fewer DBU.
+func (repman *ReplicationManager) childCapacityRefusal(err error) error {
+	const key = "resource-manager-infra-quota-pct"
+	a := ChildRefusalAction{Kind: "capacity", Label: "Raise the quota or lower the DBU", Setting: key}
+	quota := 0.0
+	if repman.Conf != nil {
+		quota = repman.Conf.ResourceManagerInfraQuotaPct
+		_, a.Immutable = repman.Conf.GetImmuableFlag(key)
+	}
+	if a.Immutable {
+		a.Help = fmt.Sprintf("%s (%.0f%%) is set in the configuration file under /etc: an admin raises it there and restarts replication-manager; or lower the DBU per database of this child (an analytic child takes at least %d)", key, quota, AnalyticChildMinDBU)
+	} else {
+		a.Help = fmt.Sprintf("an admin raises %s (%.0f%%) in the global settings: Resources, Declared capacity, Quota (no restart); or lower the DBU per database of this child (an analytic child takes at least %d)", key, quota, AnalyticChildMinDBU)
+	}
+	return &childRefusal{err: err, action: a}
 }
 
 // writePlanRefusal answers a refused plan: the same status as before (400), its body JSON, the
@@ -160,18 +218,31 @@ func writePlanRefusal(w http.ResponseWriter, parent *cluster.Cluster, plan Child
 	if len(kinds) == 0 {
 		kinds = childTypesOf(parent)
 	}
+	answer := ChildPlanRefusal{Refusal: err.Error(), ChildTypes: kinds, Plan: &plan}
+	plan.ChildTypes = nil // once, at the top
+	var r *childRefusal
+	if errors.As(err, &r) {
+		answer.Action = &r.action
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	json.NewEncoder(w).Encode(ChildPlanRefusal{Refusal: err.Error(), ChildTypes: kinds})
+	json.NewEncoder(w).Encode(answer)
 }
 
 // ChildType is a kind of child a parent can have, as the New Child Cluster lists it: enabled, or
 // disabled with its reason (never hidden).
 type ChildType struct {
+	// Value: the replication plugin the child is fed by (repl-mariadb-mariadb-native,
+	// repl-mariadb-mariadb-cdc, repl-columnstore-columnstore-native): a kind of child is a
+	// replication plugin type, never a storage engine (the engine is chosen per index)
 	Value   string `json:"value"`
-	Label   string `json:"label"`
+	Label   string `json:"label"` // the plugin manifest's label
 	Help    string `json:"help"`
 	CDC     bool   `json:"cdc"`
+	// Topology: the child's topology-target the kind needs ("" the default), its request's topology
+	Topology string `json:"topology,omitempty"`
+	// Staging: the kind takes the staging option (a detached copy, the native plugin only)
+	Staging bool `json:"staging,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Reason  string `json:"reason,omitempty"`
 	// Engines: the destination engines of an index through this kind (the MariaDB destination)
@@ -194,12 +265,13 @@ type ChildEngine struct {
 }
 
 // childEngines are the engines of the MariaDB child, in the order the user sees them: InnoDB,
-// Aria, TidesDB, RocksDB, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
+// Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
 // is not built in is enabled when the child's own tag loads it (the engines bundle on the image
 // the child runs, the parent's: EnginesBundleLoads; the child gets the tag of each index's engine
 // at its creation), or when the parent's master already has it loaded (an image that carries it);
-// for DuckDB and S3, also when their enterprise plugin is on this instance and the seat's plan
-// grants it. Packed Aria is designed, not available yet.
+// for DuckDB and S3, also when the enterprise plugin that writes them is on this instance and the
+// seat's plan grants it: S3's own destination, DuckDB's apply provider (the DuckDB index stays a link
+// of the MariaDB destination). Packed Aria is designed, not available yet.
 func childEngines(parent *cluster.Cluster) []ChildEngine {
 	m := parent.GetMaster()
 	loaded := func(plugin, tag string, builtin bool) (bool, string) {
@@ -214,13 +286,19 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		}
 		return false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"
 	}
+	// the plugin whose binary writes the engine: S3's own, DuckDB's apply provider (the manifests'
+	// ApplyProvider); missing or not granted, the engine is greyed with the reason, never written by
+	// another engine's apply
 	granted := func(engine string) (bool, string) {
-		plugin := cluster.IndexEngineDestination(engine)
+		plugin := parent.IndexEngineDestination(engine)
+		if plugin == "" {
+			return false, "no plugin of this instance applies it"
+		}
 		if _, err := parent.ReplicationPluginManifest(plugin); err != nil {
-			return false, "plugin not installed on this instance"
+			return false, "plugin not installed on this instance (" + plugin + ")"
 		}
 		if err := parent.ReplicationPluginAllowed(plugin); err != nil {
-			return false, "requires the enterprise plan"
+			return false, "requires the enterprise plan (" + plugin + ")"
 		}
 		return true, ""
 	}
@@ -233,6 +311,8 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		{"aria", "Aria (through the InnoDB staging)", "Aria", "Aria", "", true, true, false},
 		{"tidesdb", "TidesDB", "TidesDB", "TIDESDB", "tidesdb", false, true, false},
 		{"rocksdb", "RocksDB (MyRocks)", "RocksDB", "ROCKSDB", "myrocks", false, true, false},
+		// written by the MariaDB destination itself (consolidated apply: staging, delete then load)
+		{"columnstore", "ColumnStore (columnar)", "Columnstore", "Columnstore", "mcs", false, false, false},
 		{"duckdb", "DuckDB (columnar)", "DuckDB", "DUCKDB", "duckdb", false, false, true},
 		{"s3", "S3 (rebuilt by partition)", "S3", "S3", "s3", false, true, true},
 	} {
@@ -248,21 +328,34 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 	return append(out, ChildEngine{Value: "aria-packed", Label: "Aria, packed (read-only, whole table)", TargetEngine: "Aria", Reason: "not available yet: its rebuild path is designed (CDC_CORE.md)"})
 }
 
-// tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb).
+// tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb, mcs ColumnStore).
 func tag2engine(tag string) string {
-	if tag == "myrocks" {
+	switch tag {
+	case "myrocks":
 		return "rocksdb"
+	case "mcs":
+		return "columnstore"
 	}
 	return tag
 }
 
 // childEngineTags are the db tags the child needs for its indexes' engines (the bundle's tags:
-// myrocks, tidesdb, duckdb, s3), each once, in the indexes' order.
+// myrocks, tidesdb, mcs, duckdb, s3), each once, in the indexes' order. A ColumnStore index is
+// loaded with LOAD DATA LOCAL: localinfile with mcs, as the columnstore topology
+// (addColumnstoreTag; the default security configuration sets local_infile = 0).
 func childEngineTags(conf *config.Config, image string, indexes []config.ReplicationPluginIndex) []string {
 	var out []string
-	for _, idx := range indexes {
-		if tag, ok := cluster.EnginesBundleLoads(conf, image, idx.TargetEngine); ok && tag != "" && !slices.Contains(out, tag) {
+	add := func(tag string) {
+		if tag != "" && !slices.Contains(out, tag) {
 			out = append(out, tag)
+		}
+	}
+	for _, idx := range indexes {
+		if tag, ok := cluster.EnginesBundleLoads(conf, image, idx.TargetEngine); ok {
+			add(tag)
+		}
+		if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), "columnstore") {
+			add("localinfile")
 		}
 	}
 	return out
@@ -270,23 +363,27 @@ func childEngineTags(conf *config.Config, image string, indexes []config.Replica
 
 // childIndexEngines: the target engines an index of the MariaDB child may name (childEngines),
 // lower case; "" is InnoDB.
-var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "duckdb": true, "s3": true}
+var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "columnstore": true, "duckdb": true, "s3": true}
 
 // childColumnStores: the engines that partition themselves (no partition option).
-var childColumnStores = map[string]bool{"duckdb": true}
+var childColumnStores = map[string]bool{"columnstore": true, "duckdb": true}
 
-// childTypeHelp: what each kind of child is for and the minimum it reserves.
+// childTypeHelp: what each kind of child is for and the minimum it reserves, by plugin type.
 var childTypeHelp = map[string]string{
-	"native":      "Replicates live from the parent's master with MariaDB replication, to test a migration (another release) under its real writes. 2 databases.",
-	"innodb":      "DWH child: copies of chosen tables, or named denormalized indexes, kept up to date from the parent's binlog, each in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3). At least 4 DBU, 1 database.",
-	"columnstore": "The parent's tables converted to ColumnStore at the seed, fed by replication. At least 2 DBU per server, 1 database.",
+	"native":      "Replicates live from the parent's master with the native replication, to test a migration (another release) under its real writes. 2 databases; with Staging, a copy detached for the dev team.",
+	"cdc":         "Fed by CDC from the parent's binlog, in table mode (copies of chosen tables) or index mode (named denormalized indexes), every stream in this one child; each index in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3). At least 4 DBU, 1 database.",
+	"columnstore": "Native replication into ColumnStore servers (their own image): the parent's tables converted to ColumnStore at the seed. At least 2 DBU per server, 1 database.",
 }
 
-// childTypesOf lists the kinds of child of parent: Native always; MariaDB (the MariaDB destination,
-// its engines listed) and ColumnStore enabled when their plugin is on this instance and the seat's
-// plan grants it, else disabled with the reason.
+// childTypesOf lists the kinds of child of parent, one per replication plugin type, labelled by
+// the plugin's manifest: the native plugin always (with its staging option); the MariaDB CDC
+// plugin, its engines listed per index (DuckDB and S3 are engines of its indexes, written by
+// enterprise plugins behind the scenes: DuckDB's apply provider, S3's own destination, never a kind: one MariaDB child, every MariaDB engine);
+// the ColumnStore native plugin. A plugin missing or not granted stays listed, disabled, with the
+// reason.
 func childTypesOf(parent *cluster.Cluster) []ChildType {
-	out := []ChildType{{Value: "native", Label: "Native", Help: childTypeHelp["native"], Enabled: true}}
+	native := parent.ChildNativePlugin()
+	out := []ChildType{{Value: native, Label: cluster.ReplicationPluginLabel(native), Help: childTypeHelp["native"], Enabled: true, Staging: true}}
 	check := func(t ChildType, plugin string) ChildType {
 		if _, err := parent.ReplicationPluginManifest(plugin); err != nil {
 			t.Reason = "plugin not installed on this instance"
@@ -297,12 +394,12 @@ func childTypesOf(parent *cluster.Cluster) []ChildType {
 		}
 		return t
 	}
-	// one MariaDB kind: every MariaDB engine is an engine of its indexes (DuckDB and S3 included,
-	// written by their enterprise plugins behind the scenes), never a kind of its own
-	t := check(ChildType{Value: "innodb", Label: "MariaDB", Help: childTypeHelp["innodb"], CDC: true}, cluster.ReplicationPluginMariaDBMariaDBCDC)
+	cdc := cluster.ReplicationPluginMariaDBMariaDBCDC
+	t := check(ChildType{Value: cdc, Label: cluster.ReplicationPluginLabel(cdc), Help: childTypeHelp["cdc"], CDC: true}, cdc)
 	t.Engines = childEngines(parent)
 	out = append(out, t)
-	out = append(out, check(ChildType{Value: "columnstore", Label: "ColumnStore", Help: childTypeHelp["columnstore"]}, "columnstore"))
+	cs := cluster.ReplicationPluginColumnStoreNative
+	out = append(out, check(ChildType{Value: cs, Label: cluster.ReplicationPluginLabel(cs), Help: childTypeHelp["columnstore"], Topology: config.TopoColumnstore}, "columnstore"))
 	return out
 }
 
@@ -361,12 +458,12 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.ReplicationPluginIndex) error {
 	engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine))
 	if !childIndexEngines[engine] {
-		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, DuckDB or S3", idx.Name, idx.TargetEngine)
+		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB or S3", idx.Name, idx.TargetEngine)
 	}
 	if childColumnStores[engine] && idx.PartitionColumn != "" {
 		return fmt.Errorf("index %s: %s partitions itself: no partition option", idx.Name, idx.TargetEngine)
 	}
-	if d := cluster.IndexEngineDestination(engine); d != "" {
+	if d := parent.IndexEngineDestination(engine); d != "" {
 		if err := parent.ReplicationPluginAllowed(d); err != nil {
 			return fmt.Errorf("index %s: %s: %w", idx.Name, idx.TargetEngine, err)
 		}
@@ -377,6 +474,8 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 		}
 	}
 	switch engine {
+	case "columnstore":
+		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a ColumnStore table, written by the MariaDB destination with a consolidated apply: its checkpoints go through the InnoDB staging, merged by deleting the changed keys and bulk-loading the rows; the table has no key and ColumnStore's types (widened integers...); the child gets the mcs and localinfile tags and ColumnStore from the engines bundle (ENGINES_BUNDLE.md)")
 	case "tidesdb":
 		plan.Notes = append(plan.Notes, "index "+idx.Name+" is a TidesDB table: the child gets the tidesdb tag; it needs a MariaDB release with the TidesDB package (ENGINES_BUNDLE.md)")
 	case "rocksdb":
@@ -394,11 +493,14 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 // without it nothing can be seeded, so nothing is created.
 func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req ChildRequest, mode childMode) (ChildPlan, error) {
 	plan := ChildPlan{Kind: mode.kind, Parent: parent.Name, ChildTypes: childTypesOf(parent)}
-	backup, _, err := parent.ParentLogicalBackup()
-	if err != nil {
-		return plan, err
+	// the parent's logical backup seeds the child: without it nothing is created, but the rest is
+	// planned first, so a refused plan still shows the form's options (its kinds, mode, indexes)
+	backup, bcksrv, backupErr := parent.ParentLogicalBackup()
+	if backupErr != nil {
+		backupErr = childBackupRefusal(parent, bcksrv, backupErr)
 	}
 	plan.Backup = backup
+	var err error
 	if parent.Conf.TopologyStaging {
 		return plan, fmt.Errorf("%s is itself a staging cluster", parent.Name)
 	}
@@ -490,10 +592,10 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		plan.Notes = append(plan.Notes, "each table of the parent's backup is converted to ColumnStore at the seed: keys removed, types widened or mapped (the log lists every change)")
 		plan.Notes = append(plan.Notes, fmt.Sprintf("%d ColumnStore servers, each its own failover service holding a dbroot; the master is seeded, the others replicate its schema", plan.DBCount))
 	}
-	if plan.Destination != "" && plan.Mode == "index" {
+	if plan.Destination != "" && plan.Mode == "index" && len(plan.IndexNames) > 0 {
 		plan.Notes = append(plan.Notes, "index mode: the indexes "+strings.Join(plan.IndexNames, ", ")+" are filled by "+cluster.CanonicalReplicationPluginName(plan.Destination)+" (or each index's own destination) from a SELECT on a consistent snapshot of the parent, then its binlog; every table keeps replicating natively")
-	} else if plan.Destination != "" {
-		plan.Notes = append(plan.Notes, "the tables of "+plan.Tables+" are made "+plan.Destination+" tables on the child at the seed (never on the parent) by the replication plugin "+cluster.CanonicalReplicationPluginName(plan.Destination)+", which feeds them from the parent's binlog (a replication of the child's master, beside its channel from the parent); a table it cannot hold stays as it is, replicated natively, with a state giving the reason")
+	} else if plan.Destination != "" && plan.Mode != "index" {
+		plan.Notes = append(plan.Notes, "the tables of "+plan.Tables+" are copied on the child at the seed (never on the parent) by the replication plugin "+cluster.CanonicalReplicationPluginName(plan.Destination)+", which feeds them from the parent's binlog (a replication of the child's master, beside its channel from the parent); a table it cannot hold stays as it is, replicated natively, with a state giving the reason")
 		if len(manifest.Tags) > 0 {
 			plan.Notes = append(plan.Notes, "configurator tags added: "+strings.Join(manifest.Tags, ", "))
 		}
@@ -525,6 +627,9 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		return plan, fmt.Errorf("parent %s replicates through replication-source-name %q, the name the %s cluster's own channel would take: change the parent's", parent.Name, plan.SourceName, strings.ToLower(mode.kind))
 	}
 	plan.BackupLogicalType = parent.Conf.BackupLogicalType
+	if backupErr != nil {
+		return plan, backupErr
+	}
 	// last: the plan says yes only when the creation would (childCapacityCheck, both)
 	if err := repman.childCapacityCheck(plan); err != nil {
 		return plan, err
@@ -545,16 +650,16 @@ func (repman *ReplicationManager) childCapacityCheck(plan ChildPlan) error {
 	if dbu < 1 {
 		dbu = 1 // the floor of a node's plan (planUnitSpec)
 	}
-	if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileDatabase, float64(dbu*plan.DBCount)); !ok {
-		return fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why)
+	if ok, why := repman.resourceManager.CanPlanIncrease("", cluster.ProfileDatabase, float64(dbu*plan.DBCount)); !ok {
+		return repman.childCapacityRefusal(fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why))
 	}
 	if plan.Proxy != "" && repman.Conf != nil {
 		apu := repman.Conf.ProvProxyApu
 		if apu < 1 {
 			apu = 1
 		}
-		if ok, why := repman.resourceManager.CanPlanIncrease(cluster.ProfileCompute, float64(apu)); !ok {
-			return fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why)
+		if ok, why := repman.resourceManager.CanPlanIncrease("", cluster.ProfileCompute, float64(apu)); !ok {
+			return repman.childCapacityRefusal(fmt.Errorf("%s cluster %s refused: %s", strings.ToLower(plan.Kind), plan.Name, why))
 		}
 	}
 	return nil

@@ -76,6 +76,14 @@ func (server *ServerMonitor) GetEnv() map[string]string {
 		"%%ENV:SVC_CONF_ENV_TIDESDB_FLUSH_THREADS%%":                server.ClusterGroup.Configurator.GetConfigTidesDBFlushThreads(),
 		"%%ENV:SVC_CONF_ENV_TIDESDB_COMPACTION_THREADS%%":           server.ClusterGroup.Configurator.GetConfigTidesDBCompactionThreads(),
 		"%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%":                        server.ClusterGroup.Configurator.GetConfigS3CacheSize(),
+		"%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%":                   server.ClusterGroup.Configurator.GetConfigColumnstoreMemory(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%":                        server.ClusterGroup.Configurator.GetConfigDuckDBMemory(),
+		"%%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%":               server.ClusterGroup.Configurator.GetConfigColumnstoreCacheSize(),
+		"%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%":                server.ClusterGroup.Configurator.GetConfigColumnstoreUMMemory(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%":                  server.ClusterGroup.Configurator.GetConfigDuckDBMemoryLimit(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%":                   server.ClusterGroup.Configurator.GetConfigDuckDBMaxThreads(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%":                          server.ClusterGroup.Configurator.GetConfigDuckDBDisk(),
+		"%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%":       server.ClusterGroup.Configurator.GetConfigDuckDBMaxTempDirectorySize(),
 		"%%ENV:IBPINSTANCES%%":                                      server.ClusterGroup.Configurator.GetConfigInnoDBBPInstances(),
 		"%%ENV:CHECKPOINTIOPS%%":                                    server.ClusterGroup.Configurator.GetConfigInnoDBIOCapacity(),
 		"%%ENV:SVC_CONF_ENV_MAX_IOPS%%":                             server.ClusterGroup.Configurator.GetConfigInnoDBIOCapacityMax(),
@@ -1012,7 +1020,17 @@ func (server *ServerMonitor) WriteDeltaVariables() error {
 	if cluster != nil {
 		managed = cluster.Configurator.TagManagedVariables()
 	}
+	inDelta := make(map[string]bool, len(delta))
 	for _, v := range delta {
+		inDelta[cnfVarKey(v.VariableName)] = true
+	}
+	pending := server.pendingTagFilter(inDelta)
+	for _, v := range delta {
+		// a variable of a tag added or dropped since the server started: the generated value is
+		// the one to come, never the old deployed one (srv_cnf_pending_tag.go)
+		if pending[cnfVarKey(v.VariableName)] {
+			continue
+		}
 		// Never write a line from an empty/malformed name: it would become a fatal bare
 		// "loose_=" that stops mariadbd from starting (#2278).
 		if !config.IsValidConfigVarName(v.VariableName) {

@@ -1,0 +1,10 @@
+// the Inventory's own bits; the grid's look is components/DataGrid
+.sources {
+  padding: 0 rem(8);
+}
+.ellipsis {
+  max-width: rem(220);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

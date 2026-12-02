@@ -108,6 +108,23 @@ func (cluster *Cluster) SetReplicationPluginDestination(name string) error {
 	return nil
 }
 
+// analyticIndexMode: an analytic child of index mode, its data the named indexes only (no table
+// named in replication-plugin-tables).
+func (cluster *Cluster) analyticIndexMode() bool {
+	return cluster.HasAnalyticChild() && len(analyticRules(cluster.Conf.ReplicationPluginTables)) == 0 && len(cluster.Conf.ReplicationPluginIndexList()) > 0
+}
+
+// seedAnalyticIndexChild seeds an analytic child of index mode: its data is its indexes only,
+// each filled by its own init (a SELECT on a consistent snapshot of the parent) then the
+// binlog. Nothing of the parent's backup is restored and no channel from the parent is set:
+// the indexes are the child's whole data. A link the child already has is left as it is (T27).
+func (cluster *Cluster) seedAnalyticIndexChild(parent *Cluster, target *ServerMonitor) error {
+	if !target.IsMaster() {
+		return fmt.Errorf("%s is not the master of %s", target.URL, cluster.Name)
+	}
+	return cluster.prepareAnalyticChild(parent, target, "")
+}
+
 // prepareAnalyticChild runs on the child master after the parent's backup is restored, its
 // channel from the parent still stopped.
 func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMonitor, channel string) error {
@@ -134,15 +151,20 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 	if source == nil {
 		return fmt.Errorf("no source for the replication plugin on %s (replication-plugin-source %q): see its state", parent.Name, cluster.Conf.ReplicationPluginSource)
 	}
-	gtid, q, err := dbhelper.GetVariableByName(target.Conn, "GTID_SLAVE_POS", target.DBVersion)
-	if err != nil || gtid == "" {
-		cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Analytic child %s: gtid_slave_pos of %s: %v", cluster.Name, target.URL, err)
-		return fmt.Errorf("the position of %s after the restore is unknown (%v): the plugin cannot know where to start", target.URL, err)
-	}
 	rules := analyticRules(cluster.Conf.ReplicationPluginTables)
-	indexMode := len(rules) == 0 && len(cluster.Conf.ReplicationPluginIndexList()) > 0
+	indexMode := cluster.analyticIndexMode()
 	if len(rules) == 0 && !indexMode {
 		return fmt.Errorf("replication-plugin-tables %q names no table, and no index is named", cluster.Conf.ReplicationPluginTables)
+	}
+	// index mode without a channel (seedAnalyticIndexChild): nothing restored, no position to
+	// start from, each index's init takes its own snapshot
+	var gtid, q string
+	if !indexMode || channel != "" {
+		gtid, q, err = dbhelper.GetVariableByName(target.Conn, "GTID_SLAVE_POS", target.DBVersion)
+		if err != nil || gtid == "" {
+			cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Analytic child %s: gtid_slave_pos of %s: %v", cluster.Name, target.URL, err)
+			return fmt.Errorf("the position of %s after the restore is unknown (%v): the plugin cannot know where to start", target.URL, err)
+		}
 	}
 	cfg := wire.Config{
 		Plugin:          plugin,
@@ -241,10 +263,15 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 // destination table from its own init (a SELECT on a consistent snapshot of the parent) then the
 // binlog; the channel ignores the parent's CDC tables, as in table mode.
 func (cluster *Cluster) startAnalyticIndexMode(path string, cfg wire.Config, target *ServerMonitor, channel, gtid string) error {
-	wild, q, err := dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replCDCTables)
-	cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
-	if err != nil {
-		return err
+	var wild string
+	if channel != "" {
+		var q string
+		var err error
+		wild, q, err = dbhelper.AddChannelReplicateWildIgnoreTable(context.Background(), target.Conn, target.DBVersion, channel, replCDCTables)
+		cluster.LogSQL(q, err, target.URL, "AnalyticChild", config.LvlErr, "Wild ignore list of channel %s on %s: %s", channel, target.URL, err)
+		if err != nil {
+			return err
+		}
 	}
 	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: gtid, RestoreDone: true, SourceWildIgnore: wild}); err != nil {
 		return err

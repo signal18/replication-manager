@@ -34,7 +34,21 @@ const (
 	defaultRangeStep = 10000
 	initPartRows     = 10000
 	initPartBytes    = 16 << 20
+	// consolidatedInitPartRows, consolidatedInitPartBytes: the parts of an init into a column
+	// store (ApplyConsolidated): each part is one bulk load, whose fixed cost (seconds on
+	// ColumnStore) dominated a part of 10000 rows (5M rows at 3000 rows/s, a test cluster
+	// 2026-12-02). Still bounded in memory (T18), the transport's bound pausing the stream.
+	consolidatedInitPartRows  = 500000
+	consolidatedInitPartBytes = 128 << 20
 )
+
+// initPartLimits are the rows and bytes of one init part into engine.
+func initPartLimits(engine string) (rows int64, bytes int) {
+	if EngineApplyOf(engine) == ApplyConsolidated {
+		return consolidatedInitPartRows, consolidatedInitPartBytes
+	}
+	return initPartRows, initPartBytes
+}
 
 // rowSource is where an init's rows come from.
 type rowSource interface {
@@ -306,6 +320,9 @@ type initJob struct {
 	rows                atomic.Int64
 	startedAt, doneAt   string
 	estSchema, estTable string // the table whose statistics estimate the total
+	// partRows, partBytes: the bounds of one part (initPartLimits of the index's engine)
+	partRows  int64
+	partBytes int
 }
 
 // progress is the job's line of the status (wire.InitProgress).
@@ -337,6 +354,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 		return nil, err
 	}
 	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos, name: tc.idx.Name, estSchema: tc.srcSchema, estTable: tc.srcTable}
+	j.partRows, j.partBytes = initPartLimits(tc.idx.TargetEngineName())
 	partPos := -1
 	if tc.part != nil {
 		p, _ := positions(cols, []string{tc.part.column})
@@ -383,6 +401,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 		ss.partColumn = meta.part.column
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name}
+	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
 		j.estSchema, j.estTable = meta.tables[0].schema, meta.tables[0].table
@@ -484,8 +503,11 @@ type initPart struct {
 	n          int64
 }
 
-func (p *initPart) full() bool {
-	return p.n >= initPartRows || len(p.rows)+len(p.keys) >= initPartBytes
+func (p *initPart) full(rows int64, bytes int) bool {
+	if rows <= 0 || bytes <= 0 {
+		rows, bytes = initPartRows, initPartBytes
+	}
+	return p.n >= rows || len(p.rows)+len(p.keys) >= bytes
 }
 
 // runInit publishes an init through the transport: its -schema element (the GTID and the
@@ -533,7 +555,7 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		part.rows = wire.EncodeTSV(part.rows, r)
 		part.keys = wire.EncodeTSV(part.keys, k)
 		part.n++
-		if part.full() {
+		if part.full(j.partRows, j.partBytes) {
 			return flush(false)
 		}
 		return nil

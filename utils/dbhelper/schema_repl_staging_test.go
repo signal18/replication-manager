@@ -67,12 +67,23 @@ func TestCreateStagingTables(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__r` LIKE `shop`.`orders`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ENGINE=InnoDB")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__d` (PRIMARY KEY (`id`, `k`)) ENGINE=InnoDB SELECT `id`, `k` FROM `shop`.`orders` WHERE 0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	// a destination without a key (ColumnStore): the rows table gets one on the key columns
+	mock.ExpectQuery("STATISTICS").WithArgs("stg", "shop__orders__r", "id").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ADD KEY `replication_manager_key` (`id`, `k`)")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "replication-manager CDC staging of index i: shop.orders", []string{"id", "k"}); err != nil {
 		t.Fatal(err)
 	}
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+	mock.ExpectQuery("STATISTICS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	if q, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "c", []string{"id"}); err != nil || q != "" {
 		t.Fatalf("existing staging: got %q, %v", q, err)
+	}
+	// an existing staging made without the key (before it existed) gets it
+	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+	mock.ExpectQuery("STATISTICS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ADD KEY `replication_manager_key` (`id`)")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "c", []string{"id"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "r", "d", "shop", "orders", "c", nil); err == nil {
 		t.Fatal("no key column must be refused")
@@ -227,8 +238,8 @@ func TestDeleteRowsByKeyJoin(t *testing.T) {
 	for i := range keys {
 		keys[i] = []interface{}{int64(i), int64(1)}
 	}
-	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` ENGINE=MEMORY AS SELECT `a`, `b` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`replication_manager_delete_keys` (`a`, `b`) VALUES (?, ?), (?, ?)")).WillReturnResult(sqlmock.NewResult(0, int64(len(keys))))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TEMPORARY TABLE `dwh`.`replication_manager_delete_keys` (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (`a`, `b`)) ENGINE=InnoDB SELECT `a`, `b` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`replication_manager_delete_keys` (`a`, `b`) VALUES (?,?),(?,?)")).WillReturnResult(sqlmock.NewResult(0, int64(len(keys))))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE `dwh`.`sales` FROM `dwh`.`sales` JOIN `dwh`.`replication_manager_delete_keys` AS k ON `dwh`.`sales`.`a` <=> k.`a` AND `dwh`.`sales`.`b` <=> k.`b`")).WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TEMPORARY TABLE IF EXISTS `dwh`.`replication_manager_delete_keys`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if _, err := DeleteRowsByKeyJoin(ctx, conn, "dwh", "sales", []string{"a", "b"}, keys); err != nil {
@@ -242,3 +253,39 @@ func TestDeleteRowsByKeyJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Keys go in as few INSERTs as the placeholder limit allows, never one per key.
+func TestInsertKeysChunks(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	n := insertKeysArgsMax/2 + 1 // two columns: one key past one statement
+	keys := make([][]interface{}, n)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i), int64(1)}
+	}
+	mock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO `stg`.`k` (`a`, `b`) VALUES (?,?),")).WillReturnResult(sqlmock.NewResult(0, int64(n-1)))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO `stg`.`k` (`a`, `b`) VALUES (?,?)")).WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := InsertIgnoreKeys(ctx, conn, "stg", "k", []string{"a", "b"}, keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The set-based delete: one join on the keys table, = for source keys, <=> when NULLs match.
+func TestDeleteRowsJoinTable(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	mock.ExpectExec(regexp.QuoteMeta("DELETE `dwh`.`sales` FROM `dwh`.`sales` JOIN `stg`.`sk` AS k ON `dwh`.`sales`.`ol_w_id` = k.`ol_w_id` AND `dwh`.`sales`.`ol_o_id` = k.`ol_o_id`")).WillReturnResult(sqlmock.NewResult(0, 2))
+	if _, err := DeleteRowsJoinTable(ctx, conn, "dwh", "sales", "stg", "sk", []string{"ol_w_id", "ol_o_id"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeleteRowsJoinTable(ctx, conn, "dwh", "sales", "stg", "sk", nil, false); err == nil {
+		t.Fatal("no column must be refused")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+

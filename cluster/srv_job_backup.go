@@ -3879,9 +3879,13 @@ func (server *ServerMonitor) JobReseedMysqldump(ctx context.Context, backupfile 
 	go func() {
 		defer clientStdin.Close()
 		// without the accounts, the dump's account-import role bracket is left out too
-		var skip func(string) bool
+		// never a system schema's drop (--add-drop-database): it removed the grant tables of a
+		// child seeded from its parent, which no --system=users replay recreates
+		skip := splitdump.IsSystemSchemaDrop
 		if !restoreUser {
-			skip = splitdump.IsImportRoleBracket
+			skip = func(line string) bool {
+				return splitdump.IsSystemSchemaDrop(line) || splitdump.IsImportRoleBracket(line)
+			}
 		}
 		result, pumpErr, fromClassify := runReseedMysqldumpPump(clientStdin, cmdstring, dumpStream, artifactWriter, skip)
 		pumpResultCh <- reseedPumpResult{result: result, err: pumpErr, fromClassify: fromClassify}
@@ -3897,7 +3901,7 @@ func (server *ServerMonitor) JobReseedMysqldump(ctx context.Context, backupfile 
 	wg.Wait()
 	pr := <-pumpResultCh
 	if pr.result.Skipped > 0 {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Logical restore of %s on %s: %d line(s) of the dump's account-import role bracket left out (accounts not restored)", backupfile, server.URL, pr.result.Skipped)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Logical restore of %s on %s: %d line(s) left out (a system schema's drop, and without restore-user the dump's account-import role bracket)", backupfile, server.URL, pr.result.Skipped)
 	}
 
 	if clientErr != nil || pr.err != nil {

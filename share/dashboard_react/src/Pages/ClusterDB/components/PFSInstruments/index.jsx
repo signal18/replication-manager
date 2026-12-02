@@ -2,7 +2,7 @@ import { Box, Checkbox, Flex, HStack, Input, Text, VStack, Badge, Button, Alert,
 import React, { useEffect, useMemo, useState } from 'react'
 import styles from '../../styles.module.scss'
 import { createColumnHelper } from '@tanstack/react-table'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid from '../../../../components/DataGrid'
 import { TbCheck, TbX, TbExternalLink, TbAlertCircle } from 'react-icons/tb'
 
 function PFSInstruments({ selectedDBServer, pfsConfigValue, onNavigateToVariables }) {
@@ -124,8 +124,9 @@ function PFSInstruments({ selectedDBServer, pfsConfigValue, onNavigateToVariable
     return instrumentsData.filter(item => item.hasMismatch).length
   }, [instrumentsData])
 
-  const handleSearch = (e) => {
-    setSearch(e.target.value)
+  // the grid's search box is the page's search
+  const handleSearch = (value) => {
+    setSearch(value)
   }
 
   const columnHelper = createColumnHelper()
@@ -258,10 +259,6 @@ function PFSInstruments({ selectedDBServer, pfsConfigValue, onNavigateToVariable
               Variables Page
             </Button>
           )}
-          <HStack className={styles.search}>
-            <label htmlFor='search'>Search</label>
-            <Input id='search' type='search' value={search} onChange={handleSearch} placeholder="Filter instruments..." />
-          </HStack>
         </HStack>
         <Box className={styles.divider} />
         <Checkbox 
@@ -292,12 +289,15 @@ function PFSInstruments({ selectedDBServer, pfsConfigValue, onNavigateToVariable
         </HStack>
       </Flex>
       <Box className={`${styles.tableContainer} ${styles.variableContainer}`} overflow={'auto'}>
-        <DataTable 
-          key="pfs-instruments" 
-          data={filteredData} 
-          columns={columns} 
-          className={styles.table} 
-          enablePagination={true} 
+        <DataGrid
+          key='pfs-instruments'
+          heading='Performance schema instruments'
+          data={filteredData}
+          columns={columns}
+          storageKey='serverPfsInstrumentsColumns'
+          globalFilter={search}
+          onGlobalFilterChange={handleSearch}
+          countLabel='instruments'
         />
       </Box>
     </VStack>

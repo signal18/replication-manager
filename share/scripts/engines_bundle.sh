@@ -18,12 +18,19 @@
 #   <engine>.release  the server release the engine was fetched for: a recreate with the same
 #                 release fetches nothing and needs no network
 #   status        "ok <release> <engines>" or "failed <reason>"
+#   columnstore/root  ColumnStore (engine columnstore, the mcs tag): the whole unpacked package with
+#                 the tools and libraries the image lacks, and CMAPI (not in the repositories after
+#                 11.8.8: CMAPI_PACKAGE_URL, checked against CMAPI_PACKAGE_SHA256), which the
+#                 database container's ColumnStore entrypoint links into place at each start
+#                 (share/scripts/columnstore_entrypoint.sh). Bounded by TREEKB.
 # It never fails the init container (the database must start without it): a failure is written to
 # the log and to the status file. The fetch is bounded (MAXKB) and keeps FLOORKB free on the volume.
 DST="${ENGINES_BUNDLE_DIR:-/bundle}"
 MOUNT="@MOUNT@"
 MAXKB=524288
 FLOORKB=131072
+# ColumnStore's unpacked tree (CMAPI alone is 330 MB unpacked)
+TREEKB=1048576
 
 say() { echo "engines bundle: $*" >&2; }
 status() { printf '%s\n' "$*" >"$DST/status" 2>/dev/null; }
@@ -82,12 +89,18 @@ fetch_engine() {
         fetched="$fetched $e(image)"
         return 0
     fi
-    if [ -f "$DST/plugin/$so" ] && [ ! -L "$DST/plugin/$so" ] && [ "$(cat "$DST/$e.release" 2>/dev/null)" = "$RELEASE" ]; then
+    if [ -f "$DST/plugin/$so" ] && [ ! -L "$DST/plugin/$so" ] && [ "$(cat "$DST/$e.release" 2>/dev/null)" = "$RELEASE" ] &&
+        { [ "$e" != columnstore ] || [ -x "$DST/columnstore/root/usr/bin/PrimProc" ]; }; then
         fetched="$fetched $e"
         return 0
     fi
+    need=$((MAXKB + FLOORKB))
+    if [ "$e" = columnstore ]; then
+        # the tree kept, a previous one replaced only once the new one is complete
+        need=$((need + 2 * TREEKB))
+    fi
     free=$(df -Pk "$DST" | awk 'NR==2 {print $4}')
-    [ -n "$free" ] && [ "$free" -ge $((MAXKB + FLOORKB)) ] || { efail "$DST has ${free:-unknown} KB free, $((MAXKB + FLOORKB)) needed to fetch $pkg"; return 1; }
+    [ -n "$free" ] && [ "$free" -ge "$need" ] || { efail "$DST has ${free:-unknown} KB free, $need needed to fetch $pkg"; return 1; }
     rm -rf "$DST/.work" && mkdir -p "$DST/.work/debs/partial" "$DST/.work/root" || { efail "cannot make $DST/.work"; return 1; }
     if [ -z "$updated" ]; then
         # apt-get update exits 0 when an index could not be fetched: its first warning is kept and
@@ -111,19 +124,44 @@ fetch_engine() {
     *"mariadb-server (= $RELEASE)"*) ;;
     *) efail "$pkg is not built for $RELEASE (it depends on: $depends)"; return 1 ;;
     esac
+    if [ "$e" = columnstore ]; then
+        # CMAPI, ColumnStore's cluster manager: no longer in MariaDB's repositories after 11.8.8, a
+        # pinned package checked against its SHA256 (apt's own downloader, its proxy settings)
+        [ -n "${CMAPI_PACKAGE_URL:-}" ] && [ -n "${CMAPI_PACKAGE_SHA256:-}" ] || { efail "no CMAPI package given"; return 1; }
+        "${APT_HELPER:-/usr/lib/apt/apt-helper}" download-file "$CMAPI_PACKAGE_URL" "$DST/.work/debs/mariadb-columnstore-cmapi_pinned_amd64.deb" "SHA256:$CMAPI_PACKAGE_SHA256" >/dev/null 2>&1 ||
+            { efail "cannot download CMAPI ($CMAPI_PACKAGE_URL) or its SHA256 differs"; return 1; }
+    fi
     kb=$(du -sk "$DST/.work/debs" | awk '{print $1}')
     [ "$kb" -le "$MAXKB" ] || { efail "$pkg and its libraries take $kb KB, over $MAXKB"; return 1; }
     for deb in "$DST"/.work/debs/*.deb; do
         dpkg-deb -x "$deb" "$DST/.work/root" || { efail "cannot unpack $(basename "$deb")"; return 1; }
     done
     [ -f "$DST/.work/root$SRC/$so" ] || { efail "$pkg for $RELEASE holds no $so"; return 1; }
-    cp "$DST/.work/root$SRC/$so" "$DST/plugin/.$so.new" && mv -f "$DST/plugin/.$so.new" "$DST/plugin/$so" || { efail "cannot install $so"; return 1; }
+    # the engine's library, and the package's other plugin libraries the image lacks (ColumnStore's
+    # UDF libraries)
+    for f in "$DST/.work/root$SRC"/*.so; do
+        n=$(basename "$f")
+        [ "$n" = "$so" ] || [ ! -e "$SRC/$n" ] || continue
+        cp "$f" "$DST/plugin/.$n.new" && mv -f "$DST/plugin/.$n.new" "$DST/plugin/$n" || { efail "cannot install $n"; return 1; }
+    done
     # the libraries the engine's packages brought (the image's own are never shadowed: only
     # libraries the image lacks were downloaded)
     for libdir in "$DST"/.work/root/usr/lib/*-linux-gnu "$DST"/.work/root/lib/*-linux-gnu "$DST"/.work/root/usr/lib64; do
         [ -d "$libdir" ] || continue
         find "$libdir" -maxdepth 1 \( -type f -o -type l \) -name 'lib*.so*' -exec cp -P {} "$DST/lib/" \; || { efail "cannot copy the libraries of $pkg"; return 1; }
     done
+    if [ "$e" = columnstore ]; then
+        tkb=$(du -sk "$DST/.work/root" | awk '{print $1}')
+        [ "$tkb" -le "$TREEKB" ] || { efail "ColumnStore unpacked takes $tkb KB, over $TREEKB"; return 1; }
+        [ -x "$DST/.work/root/usr/bin/PrimProc" ] && [ -d "$DST/.work/root/usr/share/columnstore/cmapi" ] ||
+            { efail "$pkg and CMAPI unpacked hold no PrimProc or no CMAPI"; return 1; }
+        rm -rf "$DST/columnstore.old"
+        if [ -d "$DST/columnstore" ]; then
+            mv "$DST/columnstore" "$DST/columnstore.old" || { efail "cannot replace $DST/columnstore"; return 1; }
+        fi
+        mkdir -p "$DST/columnstore" && mv "$DST/.work/root" "$DST/columnstore/root" || { efail "cannot keep ColumnStore's tree"; return 1; }
+        rm -rf "$DST/columnstore.old"
+    fi
     echo "$RELEASE" >"$DST/$e.release"
     rm -rf "$DST/.work"
     fetched="$fetched $e"

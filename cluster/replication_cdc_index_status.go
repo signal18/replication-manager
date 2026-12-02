@@ -5,8 +5,6 @@
 package cluster
 
 import (
-	"strings"
-
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
@@ -16,10 +14,14 @@ import (
 // tables its destination may use, and the source it reads with which user.
 type CDCIndexStatus struct {
 	config.ReplicationPluginIndex
-	// Destination: the denormalized table, schema.table; Plugin: the plugin that writes it
+	// Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;
+	// ApplyPlugin: the plugin whose binary applies its engine when that is another one (the
+	// enterprise DuckDB plugin for a DuckDB index of the MariaDB destination)
 	Destination string `json:"destinationTable"`
 	Plugin      string `json:"plugin"`
-	// State: init (its first fill running), applying (filled, the binlog applied), waiting (the
+	ApplyPlugin string `json:"applyPlugin,omitempty"`
+	// State: init (its first fill running), applying (filled, the binlog applied), failing (filled,
+	// its apply failing and retried: Error says why, WARN0243 on the target server), waiting (the
 	// feed holds it, its init not started), stopped (the feed is not running: Error says why)
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
@@ -50,7 +52,7 @@ type CDCIndexStatus struct {
 // its feed says of it, in the indexes' order.
 func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 	// each index is read from the feed that holds it: the child's own plugin, or its index's own
-	// destination's (DuckDB, S3: a process of their own)
+	// destination's or its engine's apply provider's (S3, DuckDB: a process of their own)
 	feeds := map[string]*CDCFeedState{}
 	for _, r := range cluster.CDCReplications() {
 		if c, ok := r.(CDCReplication); ok {
@@ -67,13 +69,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
 			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped", MergeEvery: cluster.indexMergeInterval(idx)}
-		s.Plugin = strings.TrimSpace(idx.Destination)
-		if s.Plugin == "" {
-			s.Plugin = IndexEngineDestination(strings.ToLower(idx.TargetEngine))
-		}
-		if s.Plugin == "" {
-			s.Plugin = strings.TrimSpace(cluster.Conf.ReplicationPluginDestination)
-		}
+		s.Plugin, s.ApplyPlugin = cluster.analyticIndexLink(idx)
 		if feed != nil {
 			s.SourceCluster, s.SourceHost, s.SourceUser = feed.Config.SourceCluster, feed.Config.Source.Host, feed.Config.Source.User
 			s.SourceUserIs = cluster.cdcSourceUserIs(feed.Config.Source.User)
@@ -81,24 +77,9 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 			case !feed.Running:
 				s.Error = feed.StoppedReason
 			case feed.Status != nil:
-				st := feed.Status
-				s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
-				s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
-				s.State = "waiting"
-				for i := range st.Inits {
-					if st.Inits[i].Index == idx.Name {
-						p := st.Inits[i]
-						s.Init = &p
-						if p.DoneAt == "" && p.StartedAt != "" {
-							s.State = "init"
-						}
-					}
-				}
-				for _, n := range st.IndexesReady {
-					if n == idx.Name {
-						s.State = "applying"
-					}
-				}
+				f := indexStateOf(idx.Name, feed.Status)
+				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
+				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 			}
 		}
 		out = append(out, s)
@@ -118,4 +99,36 @@ func (cluster *Cluster) cdcSourceUserIs(user string) string {
 		return "the replication user (replication-credential)"
 	}
 	return ""
+}
+
+// indexStateOf is what the running feed's status says of index name: its positions, its init, and
+// its state (waiting, init, applying, failing).
+func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
+	var s CDCIndexStatus
+	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
+	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
+	s.State = "waiting"
+	for i := range st.Inits {
+		if st.Inits[i].Index == name {
+			p := st.Inits[i]
+			s.Init = &p
+			if p.DoneAt == "" && p.StartedAt != "" {
+				s.State = "init"
+			}
+		}
+	}
+	for _, n := range st.IndexesReady {
+		if n == name {
+			s.State = "applying"
+		}
+	}
+	// an apply that fails is retried as is: never shown as applying (a ColumnStore index sat
+	// "applying" while each checkpoint failed)
+	if st.ApplyError != "" {
+		s.Error = st.ApplyError
+		if s.State == "applying" {
+			s.State = "failing"
+		}
+	}
+	return s
 }

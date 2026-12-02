@@ -786,7 +786,7 @@ func (server *ServerMonitor) OpenSVCGetDBContainerSection() map[string]string {
 		svccontainer["#command"] = "gdb -ex r -ex thread apply all bt -frame-arguments all full --args mariadbd"
 		svccontainer["##docker_image"] = "quay.io/mariadb-foundation/mariadb-debug:10.11-mdev-33798-knielsen-pkgtest"
 		svccontainer["volume_mounts"] = `/etc/localtime:/etc/localtime:ro {name}/data:/var/lib/mysql:rw {name}/mysql-files:/var/lib/mysql-files:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw`
-		if server.ClusterGroup.HasConfigTopoColumnstore() {
+		if server.ClusterGroup.HasColumnstore() {
 			svccontainer["volume_mounts"] += " {name}/" + columnstoreVolumeDir + ":/var/lib/columnstore:rw {name}/" + columnstoreEtcVolumeDir + ":/etc/columnstore:rw {name}-shm/:/dev/shm:rw"
 			// the image's stop runs the server's shutdown, then ColumnStore's processes and
 			// the BRM save: the 10s default would kill it before the save
@@ -1329,7 +1329,7 @@ func (cluster *Cluster) openSVCGetVolumeDataSection(xtrabackupImage string) map[
 	if len(cluster.enginesBundleEngines()) > 0 {
 		svcvol["directories"] += " " + enginesBundleVolumeDir
 	}
-	if cluster.HasConfigTopoColumnstore() {
+	if cluster.HasColumnstore() {
 		svcvol["directories"] += " " + columnstoreVolumeDir + " " + columnstoreEtcVolumeDir
 	}
 	svcvol["user"] = strconv.Itoa(ownerUID)
@@ -1530,7 +1530,7 @@ func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]strin
 	svcsection["container#db"] = server.OpenSVCGetDBContainerSection()
 	openSVCAddEnginesBundleToDBContainer(svcsection["container#db"], engines)
 	svcsection["volume#02"] = server.ClusterGroup.OpenSVCGetJobsVolumeSecret()
-	if server.ClusterGroup.HasConfigTopoColumnstore() {
+	if server.ClusterGroup.HasColumnstore() {
 		svcsection["volume#03"] = server.ClusterGroup.openSVCGetColumnstoreShmSection()
 	}
 	svcsection["container#jobs"] = server.openSVCGetJobsContainerSection(xtrabackupImage)

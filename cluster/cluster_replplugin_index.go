@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/splitdump"
 )
 
@@ -39,6 +41,11 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
+	}
+	if cluster.analyticIndexDest(idx) == ReplicationPluginMariaDBS3CDC && (strings.TrimSpace(idx.PartitionColumn) == "" || strings.TrimSpace(idx.PartitionPeriod) == "") {
+		// the S3 destination keeps closed partitions in S3 and rebuilds the ones a delta touches: its
+		// plugin refuses an unpartitioned table at its start, a refusal no one saw (dev4-dwh 01/12)
+		return fmt.Errorf("index %s: an S3 index is partitioned: give partition-column and partition-period", idx.Name)
 	}
 	cluster.indexPluginTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
@@ -99,11 +106,78 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
+	var removed *config.ReplicationPluginIndex
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.Name == name {
+			e := e
+			removed = &e
+		}
+	}
 	if !cluster.Conf.DeleteReplicationPluginIndex(name) {
 		return fmt.Errorf("no index %s", name)
 	}
 	cluster.Save()
-	return cluster.writeReplPluginIndexes()
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		return err
+	}
+	if removed != nil {
+		return cluster.purgeReplPluginIndex(cluster.analyticIndexPath(name), name, removed.SlaveSchema, removed.SlaveTable)
+	}
+	return nil
+}
+
+// purgeReplPluginIndex removes what a removed index leaves (its process stopped first): its TOML,
+// State, applied and merged files and checkpoints, its position on the child's master, and its CDC
+// work tables there (the child is ours; its destination table, the index's data, is kept). A
+// removal that only disabled the TOML left the files behind: a link shown stopped, and an index
+// added again under the same name replayed the old position (#2479). schema and table are the
+// index's destination, "" when unknown (a TOML left by an older removal): then no work table is
+// dropped, its name being unknown.
+func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) error {
+	release := cluster.holdReplPluginAt(path)
+	defer release()
+	for _, f := range []string{path, wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := os.RemoveAll(wire.CheckpointDir(path)); err != nil {
+		return err
+	}
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s of %s removed: no master, its position and work tables stay on the target until the next seed", name, cluster.Name)
+		return nil
+	}
+	ctx := context.Background()
+	reader := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	q, err := dbhelper.DeleteCDCPosition(ctx, m.Conn, wire.CDCSchema, wire.CDCPositionTable, reader)
+	cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: its position %s not dropped on %s: %s", name, cluster.Name, reader, m.URL, err)
+	if err != nil {
+		return err
+	}
+	if schema == "" || table == "" {
+		return nil
+	}
+	var dropped []string
+	for _, t := range wire.CDCWorkTables(name, schema, table) {
+		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
+		if _, err := m.Conn.ExecContext(ctx, q); err != nil {
+			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
+			return err
+		}
+		dropped = append(dropped, q)
+	}
+	for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
+		qs, err := dbhelper.DropTablesWithPrefix(ctx, m.Conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
+		dropped = append(dropped, qs...)
+		if err != nil {
+			cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
+			return err
+		}
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
+	return nil
 }
 
 // replPluginIndexDestPrefix names the TOML of an index destination other than the child's own:
@@ -111,33 +185,112 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 // own (the position is keyed by the TOML's name), beside the child's own plugin.
 const replPluginIndexDestPrefix = "index-"
 
-// analyticIndexDest is the destination plugin of index e: its own (canonical name), or the
-// child's (replication-plugin-destination) when it names none or the same one.
+// analyticIndexDest is the plugin whose binary writes index e, its process: its own destination
+// (canonical name), else the child's (replication-plugin-destination); for the MariaDB destination,
+// the writer of the index's engine when it is not the MariaDB destination itself
+// (IndexEngineDestination: S3's plugin, DuckDB's apply provider). The names stay those the TOMLs
+// hold (repl-mariadb-duckdb-cdc for a DuckDB index), so no index TOML is rewritten.
 func (cluster *Cluster) analyticIndexDest(e config.ReplicationPluginIndex) string {
-	main := CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
-	if d := CanonicalReplicationPluginName(e.Destination); d != "" {
-		return d
+	d := CanonicalReplicationPluginName(e.Destination)
+	if d == "" {
+		d = CanonicalReplicationPluginName(cluster.Conf.ReplicationPluginDestination)
 	}
-	// S3 and DuckDB are engines of the MariaDB destination for the user; the plugins that write
-	// them are the enterprise ones, so such an index goes there behind the scenes (no plugin name to
-	// pick)
-	if IndexEngineDestination(e.TargetEngine) != "" && main == ReplicationPluginMariaDBMariaDBCDC {
-		return IndexEngineDestination(e.TargetEngine)
+	if d == ReplicationPluginMariaDBMariaDBCDC {
+		if w := cluster.IndexEngineDestination(e.TargetEngine); w != "" {
+			return w
+		}
 	}
-	return main
+	return d
 }
 
-// IndexEngineDestination is the plugin that writes an engine of the MariaDB destination when it is
-// not the MariaDB destination itself: S3 (rebuilt by partition) and DuckDB, each in its enterprise
-// plugin; "" for every other engine (InnoDB, Aria, TidesDB: the MariaDB destination).
-func IndexEngineDestination(engine string) string {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "s3":
-		return ReplicationPluginMariaDBS3CDC
-	case "duckdb":
-		return ReplicationPluginMariaDBDuckDBCDC
+// analyticIndexLink is the plugin index e's link is shown and managed under, and the plugin that
+// applies it when that is another one (an apply provider: the DuckDB engine of the MariaDB
+// destination is the link of repl-mariadb-mariadb-cdc, applied by repl-mariadb-duckdb-cdc).
+func (cluster *Cluster) analyticIndexLink(e config.ReplicationPluginIndex) (link, apply string) {
+	apply = cluster.analyticIndexDest(e)
+	m := cluster.cdcManifestOf(apply)
+	engine := e.TargetEngine
+	if strings.TrimSpace(engine) == "" && m.ApplyProvider != nil && len(m.ApplyProvider.Engines) == 1 {
+		engine = m.ApplyProvider.Engines[0]
 	}
-	return ""
+	if m.ApplyProvider != nil && m.ApplyProvider.Provides(m.ApplyProvider.Plugin, engine) {
+		return CanonicalReplicationPluginName(m.ApplyProvider.Plugin), apply
+	}
+	return apply, ""
+}
+
+// IndexEngineDestination is the plugin whose binary writes an index of engine on the MariaDB
+// destination when it is not the MariaDB destination itself, "" otherwise (InnoDB, Aria, TidesDB,
+// RocksDB, ColumnStore): S3, a destination of its own (rebuilt by partition, repl-mariadb-s3-cdc);
+// any other engine, its apply provider (indexEngineApplyProvider: the enterprise DuckDB plugin for
+// DuckDB), whose index stays a link of the MariaDB destination.
+func (cluster *Cluster) IndexEngineDestination(engine string) string {
+	engine = strings.ToLower(strings.TrimSpace(engine))
+	if engine == "s3" {
+		return ReplicationPluginMariaDBS3CDC
+	}
+	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
+}
+
+// indexEngineApplyProvider is the plugin whose manifest declares it applies engine for dest
+// (ApplyProvider): an installed one first, else one repman knows by name (the DuckDB plugin, so a
+// DuckDB index is routed to it, and refused with its reason, when it is not delivered); "" none.
+// The candidates: the plugins repman knows, then every plugin manifest in the plugin directories,
+// sorted.
+func (cluster *Cluster) indexEngineApplyProvider(dest, engine string) string {
+	if engine == "" || engine == "innodb" {
+		return ""
+	}
+	fallback := ""
+	for _, name := range cluster.replPluginCandidates() {
+		if !cluster.cdcManifestOf(name).ApplyProvider.Provides(dest, engine) {
+			continue
+		}
+		if cluster != nil {
+			if _, err := cluster.replPluginBinary(name); err == nil {
+				return name
+			}
+		}
+		if fallback == "" {
+			fallback = name
+		}
+	}
+	return fallback
+}
+
+// replPluginCandidates are the names of the CDC plugins repman knows, then of every plugin whose
+// manifest (<binary>.manifest.json) is in the plugin directories, canonical and each once.
+func (cluster *Cluster) replPluginCandidates() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(n string) {
+		if n = CanonicalReplicationPluginName(n); n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	for _, d := range cdcPlugins {
+		add(d.name)
+	}
+	if cluster == nil || cluster.Conf == nil {
+		return out
+	}
+	var found []string
+	for _, dir := range cluster.replPluginDirs() {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.manifest.json"))
+		for _, f := range files {
+			// the replication plugins' binaries only (repl-*, replplugin-*): not the log, archive or
+			// snapshot plugins sharing the directory
+			if n := strings.TrimSuffix(filepath.Base(f), ".manifest.json"); strings.HasPrefix(n, "repl-") || strings.HasPrefix(n, wire.BinaryPrefix) {
+				found = append(found, n)
+			}
+		}
+	}
+	sort.Strings(found)
+	for _, n := range found {
+		add(n)
+	}
+	return out
 }
 
 // analyticIndexPath is the TOML of index name on this child: index-<name>.toml, its own process.
@@ -251,8 +404,20 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			return err
 		}
 	}
+	// an index TOML no index names: switched off (its process stops); one already off is what a
+	// removal of an older release left (its files kept): purged. A removal purges its own
+	// (DeleteReplicationPluginIndex); an enabled one is never purged here, whatever the reason the
+	// index is not listed
 	for _, path := range cluster.analyticPluginPaths()[1:] {
 		if want[path] {
+			continue
+		}
+		var old wire.Config
+		if _, err := toml.DecodeFile(path, &old); err == nil && !old.Enabled && len(old.Indexes) == 0 {
+			name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), replPluginIndexDestPrefix), ".toml")
+			if err := cluster.purgeReplPluginIndex(path, name, "", ""); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := rewriteReplPluginConfigs([]string{path}, func(cfg *wire.Config) { cfg.Indexes, cfg.Enabled = nil, false }); err != nil {

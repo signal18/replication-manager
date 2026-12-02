@@ -60,6 +60,11 @@ type ResourceManager struct {
 	infraCapacity *AgentCapacity
 	storagePlan   map[string]int           // cluster -> prov-db-bku (BKU plan, units)
 	borrowed      map[string]PhysicalUsage // cluster|track -> resources granted above the plan
+	// Clusters for sale (cloud18-shared, #2144): what each keeps once its plans are given back
+	// to their floors (Cluster.PlanFloorUnits). Their plan above that floor is releasable room
+	// the plan and borrow gates count when consumeForSale is on.
+	forSaleFloor   map[string]UnitPots // cluster -> DBU/APU floor (BKU stays whole)
+	consumeForSale bool                // cloud18-self-service-clusters-can-consume-for-sale
 
 	// Unit ratios per workload profile -- owned by the manager, because it is the
 	// point where native resources converge and get projected into units. A database
@@ -153,6 +158,7 @@ func NewResourceManager() *ResourceManager {
 		capacity:         make(map[string]*AgentCapacity),
 		storagePlan:      make(map[string]int),
 		borrowed:         make(map[string]PhysicalUsage),
+		forSaleFloor:     make(map[string]UnitPots),
 		// Default per-profile ratios (the operator's rules; configurable, not locked).
 		// DB from CLOUD18_CREDIT_MODEL.md; Compute mem = 2 GB (NOT the doc's 4 GB): with
 		// refund, contractualising 4 GB for a light app/proxy is wasteful -- reserve
@@ -416,6 +422,7 @@ func (m *ResourceManager) ForgetCluster(clusterName string) {
 		}
 	}
 	delete(m.storagePlan, clusterName)
+	delete(m.forSaleFloor, clusterName)
 	for k := range m.borrowed {
 		if strings.HasPrefix(k, clusterName+"|") {
 			delete(m.borrowed, k)

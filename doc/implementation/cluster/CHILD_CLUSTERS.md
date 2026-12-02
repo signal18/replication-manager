@@ -26,29 +26,51 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   with the caller's own credential (`CreateChildClusterAs`): the same checks as REST.
 - GUI: cluster menu Provision > New Staging Cluster, New Child Cluster: the same modal
   (`CreateStagingModal`, `kind`), the plan or the refusal first, Create after a Check.
-- The kinds of child come from the back end with each plan (`childTypes`, `childTypesOf`): Native,
-  MariaDB (fed by CDC, its indexes each in an engine of its choice: InnoDB, Aria, TidesDB, RocksDB,
-  DuckDB, S3, packed Aria, `childEngines`, see CDC_CORE.md) and ColumnStore, each enabled, or
+- The kinds of child come from the back end with each plan (`childTypes`, `childTypesOf`), one per
+  **replication plugin type**, never a storage engine (01/12): the value is the plugin
+  (`repl-mariadb-mariadb-native`, or `repl-mysql-mysql-native` under a MySQL parent, with the
+  Staging option; `repl-mariadb-mariadb-cdc`; `repl-columnstore-columnstore-native`, topology
+  columnstore), the label its manifest's ("Native", "MariaDB CDC", "ColumnStore native"). The
+  MariaDB CDC kind carries the engine per index (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB,
+  S3, packed Aria, `childEngines`, see CDC_CORE.md): ColumnStore is written by the MariaDB CDC plugin
+  itself (a consolidated apply), DuckDB applied by its apply provider, the enterprise DuckDB plugin
+  (the index still a link of the MariaDB CDC plugin, CDC_CORE.md "Engine apply providers"), S3 by its
+  own enterprise plugin behind the scenes; none
+  is a kind (one MariaDB child, every MariaDB engine, every
+  stream in it). Each kind is enabled, or
   listed disabled with its reason: "plugin not installed on this instance", "requires the
-  enterprise plan", "engine not loadable". Never hidden. The user picks an engine, never a plugin.
+  enterprise plan" (for the DuckDB and S3 engines, followed by the plugin that writes them),
+  "engine not loadable". Never hidden. The user picks an engine, never a plugin.
   The child's engines are its own (fixed 30/11: they followed the parent's loaded plugins, so
   RocksDB needed the myrocks tag on the parent): an engine that is not built in is enabled when
   the engines bundle can load it on the image the child runs (`EnginesBundleLoads`: the bundle on,
   an official MariaDB image) or the parent's image already carries it, and the child gets the tag
-  of each index's engine (`childEngineTags`: myrocks, tidesdb, duckdb, s3) on top of the parent's
+  of each index's engine (`childEngineTags`: myrocks, tidesdb, mcs with localinfile, duckdb, s3) on top of the parent's
   tags at its creation; the plan lists them. A refused plan (confirm false: no logical backup on the
-  parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes}`
-  (`writePlanRefusal`), the modal shows the reason and keeps every kind. The modal's first plan
-  is an empty form: missing tables (table mode) or indexes (index mode) are a note of the plan,
-  refused only at the creation (confirm true).
+  parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes, action, plan}`
+  (`writePlanRefusal`), the modal shows the reason, keeps every kind, the mode and the index rows
+  editable, and the notes of the plan computed before the refusal. The missing logical backup is
+  checked last (after the form is planned), so the other checks still run. `action` leads past
+  the refusal (`childRefusal`), the refusal text kept:
+  - `logical-backup` (no logical backup, or its file gone): "Take a logical backup now" runs the
+    backup-logical action of the parent's backup server (`serverId`), then the modal asks the plan
+    again every 20 s until that refusal is gone (30 min at most);
+  - `backup-type`: the parent's backup-logical-type cannot seed (mysqldump or mydumper needed);
+  - `capacity` (no room in the plan pot): where the quota is raised, `resource-manager-infra-quota-pct`
+    in the global settings (Resources, Declared capacity, Quota, live), or in the configuration under
+    /etc when it is set there (`immutable`, a restart), or lower the child's DBU.
+  The modal's first plan is an empty form: missing tables (table mode) or indexes (index mode)
+  are a note of the plan, refused only at the creation (confirm true).
 - An analytic (CDC) child has a **mode** (`mode`, `childModeOf`): **table** (default), the
   `tables` pattern, each table keeping its schema and name on the child; or **index**, named
   `indexes` with the keys of `replication-plugin-index` (`name`, `sql`, `slaveSchema`,
   `slaveTable`, `targetEngine`, `partitionColumn`, `partitionPeriod`): a name and a SELECT each, `all`
   refused (the reserved stream name), no name twice, its engine one of the list and, for DuckDB and
   S3, its plugin installed and granted (`childIndexEngineOf`). The
-  indexes are set on the child before its seed; in index mode the seed copies no table (every table
-  keeps replicating natively) and the plugin fills each index from its own init. The MCP
+  indexes are set on the child before its seed; in index mode the seed restores no backup of the parent and sets
+  no channel from it (`seedAnalyticIndexChild`): the indexes are the child's whole data, each filled
+  by its own init (a SELECT on a consistent snapshot of the parent) then the binlog. A child seeded
+  before this kept its native channel: it is left as it is (T27), a new seed sets none. The MCP
   `cluster-create-child` takes `mode` and `indexes` (a JSON array). The child master's card shows
   the mode, and the tables or the index names.
 
@@ -61,8 +83,10 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
    provisioned); the name is a plain name not taken; `dbCount` 1 to 5.
 3. Channels: the parent's `replication-source-name` and the child's own must differ.
 4. Capacity, last (`childCapacityCheck`): the new cluster's reservation, DBU per node × `dbCount`
-   (DBU profile) and the proxy's `prov-proxy-apu` (APU), must fit the plan pot
-   (`ResourceManager.CanPlanIncrease`, the gate of every plan sold). The plan (confirm false, the
+   (DBU profile) and the proxy's `prov-proxy-apu` (APU), must fit the plan pot plus what the
+   clusters for sale hold above their floors (`ResourceManager.CanPlanIncrease`, the gate of every
+   plan sold; the for-sale room behind `cloud18-self-service-clusters-can-consume-for-sale`,
+   RESOURCE_MANAGER.md "The clusters for sale in the ledger"). The plan (confirm false, the
    MCP tools included: they call the route) and the creation run the same function, the creation
    again before `createCluster`, so an exhausted pot refuses both with the same message and
    creates nothing. Before, the plan said yes and the creation checked only a DBU delta over the

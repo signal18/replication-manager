@@ -1,18 +1,18 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react'
 import styles from '../../styles.module.scss'
-import { Flex, HStack, Input, Box, VStack, Checkbox, Text } from '@chakra-ui/react'
+import { Flex, HStack, Box, VStack, Checkbox, Text, Td } from '@chakra-ui/react'
 import { createColumnHelper } from '@tanstack/react-table'
 import { shallowEqual, useDispatch, useSelector } from 'react-redux'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
+import tableStyles from '../../../../components/DataTable/styles.module.scss'
 import { isEqual } from 'lodash'
-import { analyzeAllTables, analyzeSchema, analyzeTable, checksumAllTables, checksumCancel, checksumRepairAllTables, checksumSchema, checksumRepairSchema, checksumTable, checksumRepairTable, getDatabaseService } from '../../../../redux/clusterSlice'
-import { getTablePct } from '../../../../utility/common'
+import { analyzeAllTables, analyzeSchema, analyzeTable, checksumAllTables, checksumCancel, checksumRepairAllTables, checksumSchema, checksumRepairSchema, checksumTable, checksumRepairTable, getDatabaseService, monitorAllSchemas } from '../../../../redux/clusterSlice'
+import { getTablePct, sizeOf } from '../../../../utility/common'
 import Gauge from '../../../../components/Gauge'
 import MenuOptions from '../../../../components/MenuOptions'
 import ConfirmModal from '../../../../components/Modals/ConfirmModal'
 import RMIconButton from '../../../../components/RMIconButton'
-import { HiBan, HiChartBar, HiShieldCheck } from 'react-icons/hi'
-import { use } from 'react'
+import { HiBan, HiChartBar, HiRefresh, HiShieldCheck } from 'react-icons/hi'
 
 const selectTables = (state) => ({ tables: state.cluster.database.tables, isDesktop: state.common.isDesktop })
 
@@ -21,16 +21,14 @@ const columnHelper = createColumnHelper()
 function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize, user }) {
   const dispatch = useDispatch()
   const { tables, isDesktop } = useSelector(selectTables, shallowEqual)
-  const [search, setSearch] = useState('')
   const [persistent, setPersistent] = useState(usePersistent || false)
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
   const [confirmHandler, setConfirmHandler] = useState(() => () => { })
 
   const groupColumns = ['table_schema']
-  const [data, setData] = useState(tables || [])
-  const [allData, setAllData] = useState(tables || [])
-  const prevTables = useRef(tables)
+  // the server's own table list (servers/{id}/tables): the last schema scan of this server
+  const allData = useMemo(() => (Array.isArray(tables) ? tables : []), [tables])
 
   const placement = 'right-end'
   const subMenuPlacement = isDesktop ? placement : 'bottom'
@@ -45,41 +43,10 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
     setConfirmHandler(() => () => { })
   }
 
-  const searchData = (serverData) => {
-    const searchedData = serverData?.filter((x) => {
-      const searchValue = search.toLowerCase()
-      if (
-        x.table_schema.toLowerCase().includes(searchValue) ||
-        x.table_name.toLowerCase().includes(searchValue) ||
-        x.engine.toLowerCase().includes(searchValue)
-      ) {
-        return x
-      }
-    }) || []
-    return searchedData
-  }
-
   useEffect(() => {
     dispatch(getDatabaseService({ clusterName, serviceName: 'tables', dbId }))
   }, [])
 
-  useEffect(() => {
-    if (tables?.length > 0) {
-      if (!isEqual(tables, prevTables.current)) {
-        setAllData(tables)
-        setData(searchData(tables))
-        prevTables.current = tables
-      }
-    }
-  }, [tables])
-
-  useEffect(() => {
-    setData(searchData(allData))
-  }, [search])
-
-  const handleSearch = (e) => {
-    setSearch(e.target.value)
-  }
 
   const handleChecksum = (schema, table) => {
     dispatch(checksumTable({ clusterName, schema, table }))
@@ -124,7 +91,11 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
 
   const columns = useMemo(
     () => [
-      columnHelper.accessor((row) => <MenuOptions key={row.id} placement={placement} subMenuPlacement={subMenuPlacement}
+      // the row's actions (checksum, repair, analyze the table)
+      columnHelper.display({
+        id: 'id',
+        header: '#',
+        cell: (info) => { const row = info.row.original; return <MenuOptions key={row.id} placement={placement} subMenuPlacement={subMenuPlacement}
         options={[
           {
             name: 'Checksum',
@@ -141,7 +112,7 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
             onClick: () => {
               openConfirmModal()
               setConfirmTitle(`Confirm run repair for ${row.table_schema}.${row.table_name}?`)
-              setConfirmHandler(() => () => handleChecksumRepair(row.table_schema, row.table_name))
+              setConfirmHandler(() => () => handleRepairChecksum(row.table_schema, row.table_name))
             }
           },
           {
@@ -168,20 +139,12 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
             ]
           }
         ]}
-      />, {
-        id: 'id',
-        header: '#',
-        width: "30px",
-        cell: (info) => {
-          return (info.getValue())
-        }
+      /> }
       }),
       columnHelper.accessor((row) => row.table_schema, {
         id: 'table_schema',
         header: 'Schema',
-        enableGrouping: true,
-        enableHiding: true,
-        cell: () => null,
+        enableGrouping: true
       }),
       columnHelper.accessor((row) => row.table_name, {
         header: 'Name'
@@ -190,13 +153,19 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
         header: 'Engine'
       }),
       columnHelper.accessor((row) => row.table_rows, {
-        header: 'Rows'
+        header: 'Rows',
+        sortingFn: numericSort
       }),
+      // bytes from the API, shown human-readable, sorted on the bytes
       columnHelper.accessor((row) => row.data_length, {
-        header: 'Data'
+        header: 'Data',
+        sortingFn: numericSort,
+        cell: (info) => sizeOf(info.getValue())
       }),
       columnHelper.accessor((row) => row.index_length, {
-        header: 'Index'
+        header: 'Index',
+        sortingFn: numericSort,
+        cell: (info) => sizeOf(info.getValue())
       }),
       // Update the syncStatus column accessor to add sortingFn:
       columnHelper.accessor((row) => row.table_sync, {
@@ -247,30 +216,35 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
       }),
       columnHelper.accessor((row) => getTablePct(row.data_length, row.index_length, tableSize), {
         header: '%',
+        sortingFn: numericSort,
         cell: (info) => {
           if (isNaN(info.getValue())) {
             return ''
           }
           return ( info.getValue())
         }
-      }),
-      {
-        id: 'groupHeader',
-        header: '',
-        meta: {
-          renderGroupHeader: (row) => {
-            return (<Text fontWeight={"bold"}>{row.original.table_schema}</Text>)
-          },
-          groupHeaderMenuColumnRef: 'id',
-          renderGroupHeaderMenu: (row) => (<MenuOptions key={row.id} placement={placement} subMenuPlacement={subMenuPlacement}
+      })
+    ],
+    []
+  )
+
+  // a schema's row in the grouped grid: its actions (checksum, analyze the schema), then its name
+  const renderSchemaRow = (row, colSpan) => {
+    const schema = row.groupingValue
+    return (
+      <>
+        <Td className={tableStyles.tableColumn}>
+          <MenuOptions
+            placement={placement}
+            subMenuPlacement={subMenuPlacement}
             options={[
               {
                 name: 'Checksum',
                 isDisabled: !user?.grants['cluster-checksum'],
                 onClick: () => {
                   openConfirmModal()
-                  setConfirmTitle(`Confirm run checksum for ${row.original.table_schema}?`)
-                  setConfirmHandler(() => () => handleChecksumSchema(row.table_schema))
+                  setConfirmTitle(`Confirm run checksum for ${schema}?`)
+                  setConfirmHandler(() => () => handleChecksumSchema(schema))
                 }
               },
               {
@@ -280,8 +254,8 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
                     name: 'Persistent',
                     isDisabled: !user?.grants['cluster-analyze'],
                     onClick: () => {
-                      setConfirmTitle(`Confirm run analyze for ${row.table_schema}?`)
-                      setConfirmHandler(() => () => handleAnalyzeSchema(row.table_schema, true))
+                      setConfirmTitle(`Confirm run analyze for ${schema}?`)
+                      setConfirmHandler(() => () => handleAnalyzeSchema(schema, true))
                       openConfirmModal()
                     }
                   },
@@ -289,29 +263,36 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
                     name: 'Non-Persistent',
                     isDisabled: !user?.grants['cluster-analyze'],
                     onClick: () => {
-                      setConfirmTitle(`Confirm run analyze for ${row.table_schema}?`)
-                      setConfirmHandler(() => () => handleAnalyzeSchema(row.table_schema, false))
+                      setConfirmTitle(`Confirm run analyze for ${schema}?`)
+                      setConfirmHandler(() => () => handleAnalyzeSchema(schema, false))
                       openConfirmModal()
                     }
                   }
                 ]
               }
             ]}
-          />)
-        },
-        cell: () => null,
-      }
-    ],
-    []
-  )
+          />
+        </Td>
+        <Td className={tableStyles.tableColumn} colSpan={Math.max(colSpan - 1, 1)}>
+          <Text fontWeight='bold'>
+            {schema} ({row.subRows?.length || 0})
+          </Text>
+        </Td>
+      </>
+    )
+  }
 
   return (
     <VStack className={styles.contentContainer}>
       <Flex className={styles.actions}>
         <HStack gap='4'>
           <HStack className={styles.search}>
-            <label htmlFor='search'>Search</label>
-            <Input id='search' type='search' onChange={handleSearch} />
+            <label htmlFor='search'>Schema</label>
+            <RMIconButton icon={HiRefresh} tooltip={'Rescan the schema now (the list is the last scan: at start, then on the schema scheduler cron)'} isDisabled={!user?.grants['cluster-sharding']} onClick={() => {
+              setConfirmTitle(`Confirm a schema scan of the cluster now?`)
+              setConfirmHandler(() => () => dispatch(monitorAllSchemas({ clusterName })))
+              openConfirmModal()
+            }} />
             <Box className={styles.divider} />
             <label htmlFor='search'>Checksum</label>
             <RMIconButton icon={HiShieldCheck} tooltip={"Checksum All Tables"} isDisabled={!user?.grants['cluster-checksum']} onClick={() => {
@@ -339,17 +320,17 @@ function Tables({ clusterName, dbId, selectedDBServer, usePersistent, tableSize,
         </HStack>
       </Flex>
       <Box className={styles.tableContainer}>
-      <DataTable
-        key="tables"
-        data={data}
+      <DataGrid
+        key='tables'
+        heading='Tables'
+        data={allData}
         columns={columns}
-        className={styles.table}
-        initialGrouping={groupColumns}
-        enableGrouping={true}
-        enableExpanding={true}
-        enableSorting={true}
+        storageKey='serverTablesColumns'
+        grouping={groupColumns}
+        renderGroupRow={renderSchemaRow}
         initialSorting={[{ id: 'syncStatus', desc: false }]}
-        columnVisibility={{ "table_schema": false, groupHeader: false }}
+        initialColumnVisibility={{ table_schema: false }}
+        countLabel='tables'
       />
         {isConfirmModalOpen && (
           <ConfirmModal

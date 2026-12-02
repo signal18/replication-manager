@@ -5,7 +5,7 @@ import styles from '../../styles.module.scss'
 import { useDispatch, useSelector } from 'react-redux'
 import { getDatabaseService, preserveVariable, setCustomVariableValue } from '../../../../redux/clusterSlice'
 import { createColumnHelper } from '@tanstack/react-table'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid from '../../../../components/DataGrid'
 import { isEqual } from 'lodash'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
 import RMIconButton from '../../../../components/RMIconButton'
@@ -335,8 +335,9 @@ function Variables({ clusterName, dbId, toggleVariableMode, variableMode, onNavi
     return searchedData
   }
 
-  const handleSearch = (e) => {
-    vDispatch({ type: 'SET_SEARCH', payload: e.target.value })
+  // the grid's search box is the page's search (a link from PFS Instruments opens it on a name)
+  const handleSearch = (value) => {
+    vDispatch({ type: 'SET_SEARCH', payload: value })
   }
 
   const handleDismissAlert = () => {
@@ -877,10 +878,6 @@ function Variables({ clusterName, dbId, toggleVariableMode, variableMode, onNavi
       )}
       <Flex className={styles.actions}>
         <HStack gap='4'>
-          <HStack className={styles.search}>
-            <label htmlFor='search'>Search</label>
-            <Input id='search' type='search' onChange={handleSearch} />
-          </HStack>
           {!showInfoAlert && (
             <RMIconButton
               tooltip="Show important information for DBAs"
@@ -915,7 +912,16 @@ function Variables({ clusterName, dbId, toggleVariableMode, variableMode, onNavi
         </Checkbox>
       </Flex>
       <Box className={`${styles.tableContainer} ${styles.variableContainer}`} overflow={'auto'}>
-        <DataTable key="variables" data={variablesData} columns={columns} className={styles.table} enablePagination={true} />
+        <DataGrid
+          key='variables'
+          heading='Variables'
+          data={variablesData}
+          columns={columns}
+          storageKey='serverVariablesColumns'
+          globalFilter={search}
+          onGlobalFilterChange={handleSearch}
+          countLabel='variables'
+        />
       </Box>
       
       {user?.grants['cluster-settings'] && (

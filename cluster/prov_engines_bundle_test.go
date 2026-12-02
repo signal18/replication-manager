@@ -39,6 +39,15 @@ func TestEnginesBundleEngines(t *testing.T) {
 		{"mariadb:13.0.2", []string{"myrocks"}, true, "rocksdb"},
 		{"ghcr.io/mariadb/duckdb:13.0.2", []string{"duckdb"}, true, "duckdb"},
 		{"ghcr.io/mariadb/mariadb:13.0.2", []string{"s3"}, true, "s3"},
+		// our ColumnStore image is the official one of its release plus ColumnStore: one server
+		// carries ColumnStore (the image's), S3 and DuckDB (the bundle's)
+		{"signal18/mariadb-columnstore:11.8", []string{"mcs", "s3", "duckdb"}, true, "s3 duckdb"},
+		{"docker.io/signal18/mariadb-columnstore:11.8.9", []string{"duckdb"}, true, "duckdb"},
+		{"signal18/mariadb-columnstore:11.8", []string{"mcs"}, true, ""},
+		// on the official image the mcs tag fetches ColumnStore
+		{"mariadb:12.3.4", []string{"mcs", "duckdb", "s3"}, true, "s3 duckdb columnstore"},
+		{"mariadb:12.3.4", []string{"mcs"}, false, ""},
+		{"someone/mariadb-columnstore:11.8", []string{"s3"}, true, ""},
 		{"mariadb:13.0.2", []string{"innodb"}, true, ""},
 		{"mariadb:13.0.2", []string{"s3"}, false, ""},
 		{"mysql:8.4", []string{"s3"}, true, ""},
@@ -168,7 +177,13 @@ for a in "$@"; do case "$a" in -*|Dir::*|install) ;; *) case " $INSTALLED " in *
 	stub("dpkg-deb", `if [ "$1" = -f ]; then printf %s "$DEPENDS"; exit 0; fi
 n=$(basename "$2"); n="${n%%_*}"
 case "$n" in mariadb-plugin-*) e="${n#mariadb-plugin-}"; mkdir -p "$3`+r.src+`" && echo engine > "$3`+r.src+`/ha_$e.so";;
-*) mkdir -p "$3/usr/lib/x86_64-linux-gnu" && echo lib > "$3/usr/lib/x86_64-linux-gnu/$n.so.1";; esac`)
+*) mkdir -p "$3/usr/lib/x86_64-linux-gnu" && echo lib > "$3/usr/lib/x86_64-linux-gnu/$n.so.1";; esac
+case "$n" in mariadb-plugin-columnstore) mkdir -p "$3/usr/bin" && printf '#!/bin/sh\n' > "$3/usr/bin/PrimProc" && chmod +x "$3/usr/bin/PrimProc" && echo udf > "$3`+r.src+`/libudf_mysql.so";;
+mariadb-columnstore-cmapi) mkdir -p "$3/usr/share/columnstore/cmapi";; esac`)
+	// apt-helper download-file <url> <file> SHA256:<sum>: records its call, fails with CMAPI_FAIL
+	stub("apt-helper", `echo "apt-helper $*" >> `+r.calls+`
+[ -n "$CMAPI_FAIL" ] && exit 100
+touch "$3"`)
 	return r
 }
 
@@ -363,3 +378,121 @@ func TestEnginesBundleScriptNoNetwork(t *testing.T) {
 	}
 }
 
+// ColumnStore (the mcs tag): the package with the tools the entrypoint needs, and CMAPI from its
+// pinned URL checked against its SHA256, kept whole as columnstore/root; the engine and its UDF
+// library in the plugin directory; a second run fetches nothing; a CMAPI that cannot be fetched is
+// a failure of ColumnStore alone.
+func TestEnginesBundleScriptColumnstore(t *testing.T) {
+	r := newBundleScriptRig(t)
+	helper := "APT_HELPER=" + filepath.Join(r.bin, "apt-helper")
+	cmapi := []string{"CMAPI_PACKAGE_URL=https://repo/cmapi.deb", "CMAPI_PACKAGE_SHA256=abc"}
+	r.run("duckdb columnstore:curl,iproute2", append(cmapi, helper, "CMAPI_FAIL=1")...)
+	if st := r.read("status"); !strings.HasPrefix(st, "failed columnstore: cannot download CMAPI") || !strings.HasSuffix(st, "ok "+r.release+" duckdb") {
+		t.Fatalf("status %q", st)
+	}
+	if _, err := os.Stat(filepath.Join(r.bundle, "columnstore")); err == nil {
+		t.Fatal("no tree without CMAPI")
+	}
+	r.apt()
+	r.run("columnstore:curl,iproute2", append(cmapi, helper)...)
+	if st := r.read("status"); st != "ok "+r.release+" columnstore" {
+		t.Fatalf("status %q", st)
+	}
+	c := r.apt()
+	if !strings.Contains(c, " mariadb-plugin-columnstore curl iproute2") || !strings.Contains(c, "apt-helper download-file https://repo/cmapi.deb ") || !strings.Contains(c, " SHA256:abc") {
+		t.Fatalf("the package, its extras and CMAPI checked: %s", c)
+	}
+	if r.read("plugin/ha_columnstore.so") != "engine" || r.read("plugin/libudf_mysql.so") != "udf" {
+		t.Fatal("the engine and its UDF library")
+	}
+	for _, p := range []string{"columnstore/root/usr/bin/PrimProc", "columnstore/root/usr/share/columnstore/cmapi"} {
+		if _, err := os.Stat(filepath.Join(r.bundle, p)); err != nil {
+			t.Fatalf("the tree: %v", err)
+		}
+	}
+	r.run("columnstore:curl,iproute2", append(cmapi, helper)...)
+	if c := r.apt(); c != "" {
+		t.Fatalf("a second run fetched again: %s", c)
+	}
+}
+
+// OpenSVC with ColumnStore from the bundle: CMAPI's pinned package in the init command, the
+// database container runs the ColumnStore entrypoint with the server's arguments, ColumnStore's
+// volume directories, /dev/shm and the stop timeout of the BRM save. Our ColumnStore image keeps
+// its own entrypoint; Kubernetes is not given ColumnStore.
+func TestEnginesBundleColumnstoreOpenSVC(t *testing.T) {
+	c := newEnginesBundleCluster("mariadb:12.3.4", "mcs", "duckdb")
+	engines := c.enginesBundleEngines()
+	if !enginesBundleHasColumnstore(engines) || !c.HasColumnstore() {
+		t.Fatalf("engines %v", engines)
+	}
+	cmd := c.openSVCGetEnginesBundleContainerSection(engines, "{env.docker_image}")["command"]
+	if !strings.HasSuffix(cmd, ` | base64 -d | ENGINES='duckdb columnstore:curl,iproute2' CMAPI_PACKAGE_URL='`+columnstoreCMAPIURL+`' CMAPI_PACKAGE_SHA256='`+columnstoreCMAPISHA256+`' sh"`) {
+		t.Fatalf("init command: %s", cmd[max(0, len(cmd)-300):])
+	}
+	db := map[string]string{"volume_mounts": "a:b", "environment": "X=1"}
+	openSVCAddEnginesBundleToDBContainer(db, engines)
+	if db["entrypoint"] != "/bin/bash" || db["command"] != columnstoreEntrypoint+" --plugin-dir="+enginesBundleMount+"/plugin" {
+		t.Fatalf("the database container: %v", db)
+	}
+	if got := c.OpenSVCGetVolumeDataSection()["directories"]; !strings.Contains(got, " "+columnstoreVolumeDir+" "+columnstoreEtcVolumeDir) {
+		t.Errorf("volume directories %q", got)
+	}
+	s := &ServerMonitor{Name: "db1", URL: "db1:3306", Host: "db1", ClusterGroup: c}
+	if sec := s.OpenSVCGetDBContainerSection(); !strings.Contains(sec["volume_mounts"], ":/var/lib/columnstore:rw") || sec["stop_timeout"] != "5m" {
+		t.Errorf("container#db: %v", sec)
+	}
+
+	// unprovisioned with its /dev/shm volume, as the columnstore topology's
+	if got := strings.Join(c.openSVCDBServiceObjects("dwh/svc/db1", "db1"), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
+		t.Errorf("unprovisioned objects: %s", got)
+	}
+
+	img := newEnginesBundleCluster("signal18/mariadb-columnstore:11.8", "mcs", "duckdb")
+	plain := map[string]string{"volume_mounts": "a:b"}
+	openSVCAddEnginesBundleToDBContainer(plain, img.enginesBundleEngines())
+	if plain["entrypoint"] != "" || img.HasColumnstore() {
+		t.Fatalf("our image keeps its entrypoint: %v", plain)
+	}
+	if tag, ok := EnginesBundleLoads(img.Conf, img.Conf.ProvDbImg, "columnstore"); tag != "mcs" || ok {
+		t.Fatalf("our image: ColumnStore not from the bundle, got %q %v", tag, ok)
+	}
+
+	dep := &appsv1.Deployment{}
+	dep.Spec.Template.Spec.Containers = []apiv1.Container{{Name: "db1"}}
+	c.k8sAddEnginesBundle(dep, s)
+	if cmd := dep.Spec.Template.Spec.InitContainers[0].Command[2]; !strings.Contains(cmd, "ENGINES='duckdb'") {
+		t.Fatalf("Kubernetes: no ColumnStore, got %.200s", cmd[max(0, len(cmd)-120):])
+	}
+}
+
+// The ColumnStore entrypoint is valid bash (it runs as the container's entrypoint).
+func TestColumnstoreEntrypointSyntax(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	if out, err := exec.Command("bash", "-n", "../share/scripts/columnstore_entrypoint.sh").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+// The entrypoint's process lookup: a zombie never counts as running (a stop waited 900 s on
+// "[DMLProc] <defunct>"), a name over 15 characters (WriteEngineServer) is found by its executable.
+func TestColumnstoreEntrypointProcPids(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	bin := t.TempDir()
+	ps := "#!/bin/sh\nprintf '%s\\n' '  450 Z    [DMLProc] <defunct>' '  456 Sl   /usr/bin/DMLProc' '  446 Sl   /usr/bin/WriteEngineServer' '  452 Z    [DDLProc] <defunct>'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(ps), 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := `eval "$(sed -n '/^proc_pids()/,/^}/p;/^proc_alive()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+echo "dml=$(proc_pids DMLProc) wes=$(proc_pids WriteEngineServer)"; proc_alive DDLProc && echo ddl-alive || echo ddl-dead`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "dml=456 wes=446\nddl-dead" {
+		t.Fatalf("%v %q", err, out)
+	}
+}

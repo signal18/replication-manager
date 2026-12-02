@@ -156,8 +156,9 @@ BKU are strongly correlated (the same metal through three ratios), so a unit's f
 what the OTHER units hold, and there are TWO limits because a plan is a guarantee: **plan pot** = capacity × quota −
 Σ plans (every cluster, DBU + APU + BKU, physical) gates a PLAN INCREASE (`ResourceManager.CanPlanIncrease`, called by
 `Cluster.CanPlanIncrease` in `ChangePlanUnits`: DBU delta × #nodes, APU delta × #proxies, BKU delta); **over-commit
-pot** = capacity − Σ plans − Σ borrowed gates a BORROW above an existing plan (`CanBorrow`, called in
-`resourceManagerGrowCheck` after the commercial ceiling). Neither pot reads consumption. Inputs: the server feeds
+pot** = capacity − Σ plans − Σ borrowed gates a BORROW above an existing plan (`CanBorrow`: the self-service
+creation on borrowed capacity; the dynamic grow above a plan is not ledger-gated since 2026-10-07, it answers to the
+commercial ceiling and the node's free pool, `resourceManagerGrowCheck`). Neither pot reads consumption. Inputs: the server feeds
 `SetInfraCapacity` from `ProduceContractedCapacityState`; each cluster tick feeds `SetBorrowed(cluster,"db")` = configured
 DB resources over the DBU plan × nodes (`srv_dbu.go`); the 30-tick BKU refresh feeds `SetStoragePlan` + `SetBorrowed(…,"bku")`
 = backup usage over the BKU plan. **Precedence (documented rule): a plan increase always wins over borrowed resources.**
@@ -184,7 +185,41 @@ its plan above the floor is releasable. `infraUnitPool`
 sums that part apart (`forSaleDbu`/`forSaleApu`), `selfServicePoolCheck` admits the creation against free + releasable.
 This is no over-commit: over-commit is measured on resources (what the services consume, the over-commit pot), never on
 plans; the plan pot only gates what is sold. `freeDbu` stays the ledger's plan pot; the enabled-script gets
-`REPMAN_FOR_SALE_DBU`/`APU`. Seen on BSO: −2.4 DBU free, every cluster but one shared, self-service refused.
+`REPMAN_FOR_SALE_DBU`/`APU`. Seen on a client: −2.4 DBU free, every cluster but one shared, self-service refused.
+
+**The clusters for sale in the ledger (2026-12-01).** Until then the #2144 rule lived only in the self-service gate
+and the Cloud18 quote (`infraUnitPool`): the ledger counted every offer's plan as fully reserved, so a create-child or
+create-staging, a plan increase, an app add or a borrow on an infrastructure full of offers was refused although
+that room was held only by unsold offers. The releasable part is now computed in ONE place, the ledger
+(`ResourceManager.forSaleReleasable`), and every gate reads it:
+- **Input.** `Cluster.ForSaleFloor()` (nil unless provisioned and `cloud18-shared`; else `PlanFloorUnits`) is fed by
+  `ResourceManager.SetForSale` from the server tick (`feedLedgerForSale`, run by `ProduceContractedCapacityState` and
+  before each `infraUnitPool` read) and at once by `SwitchCloud18Shared`; `ForgetCluster` drops it. The switch
+  `cloud18-self-service-clusters-can-consume-for-sale` (server scope, default on) reaches the manager through
+  `SetConsumeForSale` (same feeder, and the settings API at once). The ledger derives the releasable room from its
+  OWN plans: per offer, DBU of its servers (`m.plan`) and APU of its proxies and apps (`m.appPlan`) above the floor,
+  and the same share of those plans' physical axes. A stateful app's DBU and the BKU plan are never releasable.
+- **Ledger fields** (`/api/global/resources` → `ledger`): `forSale` (physical), `forSaleUnits`, `forSaleByCluster`
+  (shown whatever the switch), `consumeForSale`, `planRoom` / `borrowRoom` = pot + `forSale` when the switch is on
+  (else the pot), their `…Units`, `plansOnForSale`. The Resource Manager page adds a "Releasable (for sale)" column to
+  the ledger table and a line "Releasable from clusters for sale … → room to sell / room to borrow".
+- **Gates.** `CanPlanIncrease`, `CanPlanReserve` and `CanBorrow` take the requester (a cluster name, `""` for a
+  cluster not created yet) and admit against the room (`gateRoom`): plan changes (`ChangePlanUnits`), app adds
+  (`appPlanIncreaseAllowed`), create-child/staging (`childCapacityCheck`), the self-service borrow fallback. An offer
+  never counts the offers' room for itself. A refusal names both parts: "…; 1.00 DBU free + 3.00 DBU releasable from
+  clusters for sale". `infraUnitPool.ForSaleDbu/Apu` now reads `ledger.forSaleUnits` (0 when the switch is off): the
+  self-service check, the quote and the gates cannot disagree.
+- **Precedence: a loan from the offer, not a sale.** When the offer is sold (`cloud18-shared` off) or raises its
+  plan, the releasable room shrinks and the real plan wins. A BORROW taken on that room gives way like any borrow:
+  `Overdrawn` is measured on the borrow room, so the sale turns it true, GWARN017 names the borrowing clusters,
+  `CanBorrow` refuses further loans, and the existing shrink path brings them back toward their plan. A PLAN sold on
+  that room cannot shrink: while it rests on the offers (`plansOnForSale`: plan pot negative, plan room not), the
+  WARNING state GWARN029 names the offers and what they hold above their floor: they must be sold at their floor;
+  GWARN016 stays silent meanwhile. Once an offer is sold before giving back, the room is gone and GWARN016 (contracted
+  capacity over the limit) fires. Both are states, never log lines.
+- **Switch off**: the ledger still shows the releasable room (dimmed), no gate counts it, `infraUnitPool` reports 0.
+- Tests: `TestLedgerForSaleRoom` (floors, switch off, offer as requester, plan and borrow gates, sale reclaim,
+  forget), `TestClusterForSaleFloor` (resource_ledger_test.go); `TestSelfServicePoolGate` now feeds the ledger.
 
 **Compute sensor for apps + proxies = the om3 daemon's pg metrics (`cluster_compute_sensor.go`, 2026-09-28,
 Stéphane's go; he noted I should have asked sidecar-vs-orchestrator first):** every 10 ticks the cluster GETs

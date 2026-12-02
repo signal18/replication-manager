@@ -178,8 +178,14 @@ func TestSelfServicePoolGate(t *testing.T) {
 	}
 	// A cluster already planned at 2 DBU leaves 1 free: refused (an unprovisioned
 	// cluster reserves nothing, so the fixture must be provisioned to count).
+	// The ledger holds the plan as the cluster loop records it (RefreshDBUPlan) and the
+	// capacity as the server tick feeds it: the for-sale room is computed there (#2144).
 	cl.IsProvision = true
 	cl.Conf.ProvServicePlanDbu = 2
+	repman.resourceManager.SetInfraCapacity(&cluster.AgentCapacity{Cores: 3, MemMB: 12288})
+	planKey := cluster.ResourceKey{Cluster: cl.Name, Server: "db1"}
+	plan2 := repman.resourceManager.DBUReservation(time.Time{}, 2)
+	repman.resourceManager.SetPlan(planKey, &plan2)
 	if err := repman.selfServiceCheck("u@x.io"); err == nil || !contains(err.Error(), "no free DBU") {
 		t.Errorf("1 DBU free must refuse a 2 DBU cluster, got %v", err)
 	}
@@ -225,6 +231,7 @@ func TestSelfServicePoolGate(t *testing.T) {
 	cl.Conf.Cloud18Shared = false
 	// Quota halves the usable pool.
 	cl.Conf.ProvServicePlanDbu = 0
+	repman.resourceManager.SetPlan(planKey, nil)
 	repman.resourceManager.SetQuotaPct(50)
 	if err := repman.selfServiceCheck("u@x.io"); err == nil || !contains(err.Error(), "no free DBU") {
 		t.Errorf("1.5 usable DBU must refuse a 2 DBU cluster, got %v", err)

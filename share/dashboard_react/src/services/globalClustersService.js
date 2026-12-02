@@ -9,6 +9,7 @@ export const globalClustersService = {
   getGlobalAlerts,
   getGlobalMetrics,
   getGlobalResources,
+  getGlobalInventory,
   getGlobalPrice,
   getMyUnits,
   getGlobalLogs,
@@ -61,6 +62,11 @@ function getGlobalAlerts(baseURL) {
 
 function getGlobalMetrics(baseURL) {
   return getApi(baseURL).get('global/metrics')
+}
+
+// the instance's inventory: every database, proxy, app and CDC link of the visible clusters (#1843)
+function getGlobalInventory(baseURL) {
+  return getApi(baseURL).get('global/inventory')
 }
 
 function getGlobalResources(baseURL) {

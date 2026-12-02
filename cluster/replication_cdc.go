@@ -103,11 +103,21 @@ func cdcDef(name, short, label, icon string, source, target []string, topologies
 }
 
 var cdcPlugins = []cdcPluginDef{
-	cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	// the enterprise DuckDB plugin: a destination of its own in table mode (a DuckDB child), and the
+	// apply of the DuckDB engine of the MariaDB destination's indexes, declared here for its
+	// binaries delivered before their manifest said so
+	withApplyProvider(cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+		ReplicationPluginMariaDBMariaDBCDC, "duckdb"),
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB (InnoDB) CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
+}
+
+// withApplyProvider declares d the apply of engines of plugin's destination.
+func withApplyProvider(d cdcPluginDef, plugin string, engines ...string) cdcPluginDef {
+	d.manifest.ApplyProvider = &ReplicationApplyProvider{Plugin: plugin, Engines: engines}
+	return d
 }
 
 // KnownChildDestination is a destination plugin a child cluster of a MariaDB parent can take, known
@@ -214,6 +224,11 @@ func cloneManifest(m ReplicationManifest) ReplicationManifest {
 	m.Topologies = append([]ReplicationTopology(nil), m.Topologies...)
 	m.Actions = append([]string(nil), m.Actions...)
 	m.Settings = append(config.PluginSettings(nil), m.Settings...)
+	if m.ApplyProvider != nil {
+		p := *m.ApplyProvider
+		p.Engines = append([]string(nil), p.Engines...)
+		m.ApplyProvider = &p
+	}
 	return m
 }
 
@@ -258,6 +273,9 @@ func (cluster *Cluster) cdcManifestOf(plugin string) ReplicationManifest {
 		if cdcSettingName.MatchString(st.Name) {
 			m.Settings = append(m.Settings, st)
 		}
+	}
+	if p := bm.ApplyProvider; p != nil && strings.TrimSpace(p.Plugin) != "" && len(p.Engines) > 0 {
+		m.ApplyProvider = &ReplicationApplyProvider{Plugin: CanonicalReplicationPluginName(p.Plugin), Engines: append([]string(nil), p.Engines...)}
 	}
 	m.Tier = wm.Tier // the tier the supervisor enforces (replPluginAllowed)
 	for _, a := range bm.Actions {
@@ -316,14 +334,46 @@ func (cluster *Cluster) cdcFeedReplication(server *ServerMonitor, path string, c
 	name := cdcLinkPrefix + strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	f := &cdcFeed{cluster: cluster, path: path, cfg: cfg}
 	r := &cdcReplication{feed: f}
-	r.replicationBase = newReplicationBase(cluster.cdcManifestOf(cfg.Plugin), server, name, cdcRow(name, f), cdcSourceOf(cfg), cdcSourcePortOf(cfg))
+	m, engine, apply := cluster.cdcLinkManifest(cfg)
+	r.replicationBase = newReplicationBase(m, server, name, cdcRow(name, f), cdcSourceOf(cfg), cdcSourcePortOf(cfg))
 	r.replicationBase.transport = cfg.Transport
+	r.replicationBase.engine, r.replicationBase.applyPlugin = engine, apply
 	return r
+}
+
+// cdcLinkManifest is the manifest a feed's link is shown and managed under: its plugin's, or, for
+// an index whose engine its plugin applies for another destination (ApplyProvider: DuckDB of the
+// MariaDB destination), that destination's, with the engine and the provider beside it. The
+// provider's tier, actions and settings stay: its binary is the one the supervisor runs. A feed
+// without an index (a DuckDB child in table mode) stays its plugin's.
+func (cluster *Cluster) cdcLinkManifest(cfg wire.Config) (m ReplicationManifest, engine, applyPlugin string) {
+	m = cluster.cdcManifestOf(cfg.Plugin)
+	p := m.ApplyProvider
+	if p == nil || len(cfg.Indexes) == 0 {
+		return m, "", ""
+	}
+	engine = cfg.Indexes[0].TargetEngineName()
+	if engine == "" && len(p.Engines) == 1 {
+		engine = p.Engines[0] // an index of an older TOML, routed by its destination (destination = "duckdb")
+	}
+	if !p.Provides(p.Plugin, engine) {
+		return m, "", ""
+	}
+	lm := cluster.cdcManifestOf(p.Plugin)
+	lm.Tier, lm.Actions, lm.Settings = m.Tier, m.Actions, m.Settings
+	return lm, engine, m.Name
 }
 
 // cdcFeedConfigs are the cluster's feed TOMLs that parse, by path, sorted.
 func (cluster *Cluster) cdcFeedConfigs() ([]string, map[string]wire.Config) {
 	cfgs, _, _ := cluster.readReplPluginConfigs()
+	// the whole-table feed of an index-mode child is off by design (each index runs its own
+	// process): not a link, never shown as a stopped one
+	if cluster.analyticIndexMode() {
+		if c, ok := cfgs[cluster.analyticPluginPath()]; ok && !c.Enabled {
+			delete(cfgs, cluster.analyticPluginPath())
+		}
+	}
 	paths := make([]string, 0, len(cfgs))
 	for p := range cfgs {
 		paths = append(paths, p)

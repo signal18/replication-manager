@@ -51,11 +51,11 @@ func (cluster *Cluster) CanPlanIncrease(unit PlanUnit, delta int) (bool, string)
 	}
 	switch unit {
 	case PlanUnitDBU:
-		return cluster.resources.CanPlanIncrease(ProfileDatabase, float64(delta*len(cluster.Servers)))
+		return cluster.resources.CanPlanIncrease(cluster.Name, ProfileDatabase, float64(delta*len(cluster.Servers)))
 	case PlanUnitAPU:
-		return cluster.resources.CanPlanIncrease(ProfileCompute, float64(delta*len(cluster.Proxies)))
+		return cluster.resources.CanPlanIncrease(cluster.Name, ProfileCompute, float64(delta*len(cluster.Proxies)))
 	case PlanUnitBKU:
-		return cluster.resources.CanPlanIncrease(ProfileStorage, float64(delta))
+		return cluster.resources.CanPlanIncrease(cluster.Name, ProfileStorage, float64(delta))
 	}
 	return true, ""
 }
@@ -270,6 +270,17 @@ func (cluster *Cluster) PlanFloorUnits() (dbu, apu float64) {
 		apu += float64(cluster.appInstanceCount(app))
 	}
 	return dbu, apu
+}
+
+// ForSaleFloor is what the ledger needs of a cluster for sale (cloud18-shared, provisioned):
+// the DBU and APU it keeps at its floor (PlanFloorUnits); its plans above are releasable room
+// (ResourceManager.SetForSale, #2144). nil when the cluster is not for sale or holds no plan.
+func (cluster *Cluster) ForSaleFloor() *UnitPots {
+	if !cluster.IsProvision || cluster.Conf == nil || !cluster.Conf.Cloud18Shared {
+		return nil
+	}
+	dbu, apu := cluster.PlanFloorUnits()
+	return &UnitPots{Dbu: dbu, Apu: apu}
 }
 
 // planFlag is the config flag name backing a unit's reservation -- the admin-lock target.

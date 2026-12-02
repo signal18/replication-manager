@@ -823,8 +823,7 @@ func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node strin
 		err = cluster.OpenSVCRestartDatabaseService(server, node, rid)
 		if err == nil {
 			server.DelRestartContainerCookie()
-			server.RestartNode = ""
-			server.RestartRid = ""
+			server.SetRestartParams("", "")
 			server.ArmOpenSVCPGCap() // the restarted container is re-capped once up
 		}
 		return err
@@ -838,8 +837,7 @@ func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node strin
 		err = cluster.K8SForceRepullDatabaseService(server)
 		if err == nil {
 			server.DelRestartContainerCookie()
-			server.RestartNode = ""
-			server.RestartRid = ""
+			server.SetRestartParams("", "")
 		}
 		return err
 	}
@@ -864,8 +862,7 @@ func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node strin
 	}
 
 	server.DelRestartContainerCookie()
-	server.RestartNode = ""
-	server.RestartRid = ""
+	server.SetRestartParams("", "")
 	return nil
 }
 

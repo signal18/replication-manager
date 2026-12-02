@@ -756,6 +756,23 @@ func (s *MCPServer) registerClusterWriteTools() {
 	)
 
 	s.addTool(
+		mcp.NewTool("cluster-sysbench-stop",
+			mcp.WithDescription("Stop the running sysbench benchmark of the cluster: the running sysbench command is killed and no further step starts. A stop is not a failure. The benchmark tables stay; cluster-sysbench-cleanup drops them. Needs the cluster-bench or cluster-test grant."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			if !cl.StopSysbench() {
+				return mcp.NewToolResultError("no sysbench running on this cluster"), nil
+			}
+			return mcp.NewToolResultText(`{"status":"sysbench stopped"}`), nil
+		},
+	)
+
+	s.addTool(
 		mcp.NewTool("cluster-set-setting",
 			mcp.WithDescription("Set a named configuration key to a specific value for a cluster. Use get-cluster-settings first to see available keys and their current values. Common examples: failover-mode=automatic/manual, failover-max-slave-delay=30, db-servers-prefered-master=host:port. Changes take effect immediately without restart.."),
 			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),

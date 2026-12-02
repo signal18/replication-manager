@@ -41,12 +41,12 @@ func (regtest *RegTest) TestRestartCookieBasic(cluster *cluster.Cluster, conf st
 	}
 
 	// Verify parameters are set
-	if server.RestartNode != "master" {
+	if restartNodeOf(server) != "master" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartNode parameter not set correctly")
 		return false
 	}
 
-	if server.RestartRid != "container#jobs" {
+	if restartRidOf(server) != "container#jobs" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartRid parameter not set correctly")
 		return false
 	}
@@ -101,13 +101,13 @@ func (regtest *RegTest) TestRestartCookieLifecycle(cluster *cluster.Cluster, con
 			foundCookie = true
 
 			// Verify parameters are preserved
-			if srv.RestartNode != "slave" {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartNode parameter mismatch: expected 'slave', got '%s'", srv.RestartNode)
+			if restartNodeOf(srv) != "slave" {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartNode parameter mismatch: expected 'slave', got '%s'", restartNodeOf(srv))
 				return false
 			}
 
-			if srv.RestartRid != "container#jobs" {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartRid parameter mismatch: expected 'container#jobs', got '%s'", srv.RestartRid)
+			if restartRidOf(srv) != "container#jobs" {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "RestartRid parameter mismatch: expected 'container#jobs', got '%s'", restartRidOf(srv))
 				return false
 			}
 
@@ -162,7 +162,7 @@ func (regtest *RegTest) TestRestartCookieMultipleServers(cluster *cluster.Cluste
 		if srv.HasRestartContainerCookie() {
 			cookieCount++
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Found restart cookie on server %s (node: %s, rid: %s)",
-				srv.Id, srv.RestartNode, srv.RestartRid)
+				srv.Id, restartNodeOf(srv), restartRidOf(srv))
 		}
 	}
 
@@ -205,7 +205,7 @@ func (regtest *RegTest) TestRestartCookieParameters(cluster *cluster.Cluster, co
 		return false
 	}
 
-	if server.RestartNode != "master" || server.RestartRid != "container#jobs" {
+	if restartNodeOf(server) != "master" || restartRidOf(server) != "container#jobs" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Test 1: Parameters not set correctly")
 		server.DelRestartContainerCookie()
 		return false
@@ -223,7 +223,7 @@ func (regtest *RegTest) TestRestartCookieParameters(cluster *cluster.Cluster, co
 		return false
 	}
 
-	if server.RestartNode != "slave" || server.RestartRid != "" {
+	if restartNodeOf(server) != "slave" || restartRidOf(server) != "" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Test 2: Parameters not set correctly")
 		server.DelRestartContainerCookie()
 		return false
@@ -241,7 +241,7 @@ func (regtest *RegTest) TestRestartCookieParameters(cluster *cluster.Cluster, co
 		return false
 	}
 
-	if server.RestartNode != "" || server.RestartRid != "" {
+	if restartNodeOf(server) != "" || restartRidOf(server) != "" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Test 3: Parameters should be empty")
 		server.DelRestartContainerCookie()
 		return false
@@ -299,11 +299,11 @@ func (regtest *RegTest) TestRestartCookieCleanup(cluster *cluster.Cluster, conf 
 		if srv.HasRestartContainerCookie() {
 			cookieCountAfter++
 		}
-		if srv.RestartNode != "" || srv.RestartRid != "" {
+		if restartNodeOf(srv) != "" || restartRidOf(srv) != "" {
 			paramCountAfter++
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
 				"Server %s still has parameters after cleanup: node='%s', rid='%s'",
-				srv.Id, srv.RestartNode, srv.RestartRid)
+				srv.Id, restartNodeOf(srv), restartRidOf(srv))
 		}
 	}
 
@@ -494,3 +494,8 @@ func (regtest *RegTest) TestRestartCookieConcurrent(cluster *cluster.Cluster, co
 		"Concurrent restart cookie test passed")
 	return true
 }
+
+// restartNodeOf and restartRidOf read the restart parameters under their lock: the
+// background restart may clear them while the test reads.
+func restartNodeOf(s *cluster.ServerMonitor) string { n, _ := s.GetRestartParams(); return n }
+func restartRidOf(s *cluster.ServerMonitor) string  { _, r := s.GetRestartParams(); return r }

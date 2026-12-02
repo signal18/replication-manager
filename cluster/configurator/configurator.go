@@ -589,7 +589,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 		totalmem += rocksmem
 	}
 
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	totalmem = totalmem + totalmem*uint64(sharedmempcts["threads"])/100
 	configurator.SetDBMemory(strconv.FormatUint((totalmem / 1024 / 1024), 10))
 	configurator.SetDBCores(Variables.Get("THREAD_POOL_SIZE"))
@@ -1092,6 +1092,14 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		if err := os.WriteFile(dbjobsPath, []byte(content), 0755); err != nil {
 			configurator.Logger.Errorf("Failed to write embedded dbjobs_new: %s", err)
 		}
+	}
+
+	// The ColumnStore entrypoint (share/scripts/columnstore_entrypoint.sh) with the mcs tag: on
+	// the official image the engines bundle brings ColumnStore and the database container runs
+	// this script, /docker-entrypoint-initdb.d/columnstore_entrypoint (prov_engines_bundle.go). No
+	// extension: the official entrypoint runs *.sh files of that directory at the first start.
+	if configurator.HaveDBTag("mcs") {
+		writeColumnstoreEntrypoint(filepath.Join(Datadir, "init", "init"), configurator.Logger)
 	}
 
 	// Ensure preserved file-path variables have their referenced files in the tarball.

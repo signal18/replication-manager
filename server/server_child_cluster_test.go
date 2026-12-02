@@ -36,11 +36,13 @@ func TestPlanStagingClusterNeedsParentBackupFirst(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a parent without backup server was planned: %+v", plan)
 	}
-	if !strings.Contains(err.Error(), "no backup server") {
-		t.Fatalf("the first refusal must be the missing backup, got %q", err)
+	// a staging parent is refused before the missing backup now: the backup refusal comes last,
+	// once the rest of the form is planned (the New Child Cluster shows its options while refused)
+	if !strings.Contains(err.Error(), "itself a staging cluster") {
+		t.Fatalf("refusal %q", err)
 	}
-	if plan.Name != "" || plan.Backup != "" {
-		t.Fatalf("nothing is planned on a refusal, got %+v", plan)
+	if plan.Backup != "" {
+		t.Fatalf("no backup planned, got %+v", plan)
 	}
 }
 

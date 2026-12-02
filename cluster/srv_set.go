@@ -744,11 +744,32 @@ func (server *ServerMonitor) SetNeedRefreshJobs(value bool) {
 }
 
 func (server *ServerMonitor) SetRestartNode(value string) {
+	server.restartParamsMu.Lock()
 	server.RestartNode = value
+	server.restartParamsMu.Unlock()
 }
 
 func (server *ServerMonitor) SetRestartRid(value string) {
+	server.restartParamsMu.Lock()
 	server.RestartRid = value
+	server.restartParamsMu.Unlock()
+}
+
+// SetRestartParams stores the node and rid of the restart the restart container cookie
+// asks for. The API and the jobs refresh write them while a background restart
+// (CheckRestartContainerCookies) may clear them: always through this lock.
+func (server *ServerMonitor) SetRestartParams(node, rid string) {
+	server.restartParamsMu.Lock()
+	server.RestartNode = node
+	server.RestartRid = rid
+	server.restartParamsMu.Unlock()
+}
+
+// GetRestartParams returns the node and rid stored for the restart container cookie.
+func (server *ServerMonitor) GetRestartParams() (node, rid string) {
+	server.restartParamsMu.Lock()
+	defer server.restartParamsMu.Unlock()
+	return server.RestartNode, server.RestartRid
 }
 
 func (server *ServerMonitor) SetPointInTimeMeta(value backupmgr.PointInTimeMeta) {

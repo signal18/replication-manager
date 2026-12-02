@@ -401,12 +401,18 @@ func openPartitioned(ctx context.Context, conn *sqlx.Conn, p *partitioning, sche
 // checkpoint with the value in its error (WARN0243), never writes it elsewhere; the operator
 // fixes the row or raises the period.
 func (pt *partitionedTable) ensure(ctx context.Context, conn *sqlx.Conn, now time.Time, upTo int64, ok bool) (string, error) {
-	top := pt.last
-	if ok && upTo > top {
-		top = upTo
-	}
 	if ok && upTo > pt.top {
 		pt.top = upTo
+	}
+	// an id range keeps its ahead partitions after the highest value written, never after the last
+	// partition made: from pt.last, each checkpoint added ahead more (910 partitions of 1M for
+	// ids up to 3031, dev4-dwh 01/12); a time period's horizon follows now
+	top := pt.top
+	if !pt.p.integer() {
+		top = pt.last
+		if ok && upTo > top {
+			top = upTo
+		}
 	}
 	target := pt.p.horizon(now, top)
 	if pt.p.integer() && !ok {

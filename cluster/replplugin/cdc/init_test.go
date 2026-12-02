@@ -150,6 +150,14 @@ func TestPartitionIDRange(t *testing.T) {
 	if _, err := pt.ensure(context.Background(), conn, time.Now(), top, ok); err != nil || pt.last != 60000000 {
 		t.Fatal(err, pt.last)
 	}
+	// the same ids written again: no partition added (it added ahead more at each checkpoint,
+	// counting from the last partition made instead of the highest id written)
+	for i := 0; i < 3; i++ {
+		top, ok = pt.latest([]byte("41000500\tx\n"))
+		if q, err := pt.ensure(context.Background(), conn, time.Now(), top, ok); err != nil || q != "" || pt.last != 60000000 {
+			t.Fatal(q, err, pt.last)
+		}
+	}
 	// no purge on an id range
 	if q, dropped, err := pt.purge(context.Background(), conn, time.Now()); err != nil || q != "" || dropped != nil {
 		t.Fatal(q, dropped, err)
@@ -331,8 +339,16 @@ func TestRunInitStream(t *testing.T) {
 	if _, err := runInit(context.Background(), j, func(string) error { return nil }, func(m wire.Manifest, _ map[string][]byte) error { got = append(got, m); return nil }); err != nil || len(got) != 2 || !got[1].Init.Last || len(got[1].Tables) != 0 {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if !(&initPart{n: initPartRows}).full() || !(&initPart{rows: make([]byte, initPartBytes)}).full() || (&initPart{n: 1}).full() {
+	if !(&initPart{n: initPartRows}).full(0, 0) || !(&initPart{rows: make([]byte, initPartBytes)}).full(0, 0) || (&initPart{n: 1}).full(0, 0) {
 		t.Fatal("part bounds")
+	}
+	// a column store's parts are one bulk load each: far larger, still bounded
+	r, b := initPartLimits("Columnstore")
+	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
+		t.Fatal("column store part bounds")
+	}
+	if r, b := initPartLimits("InnoDB"); r != initPartRows || b != initPartBytes {
+		t.Fatal("row engine part bounds")
 	}
 }
 

@@ -12,6 +12,8 @@ need are not in the image either. Read on the official `mariadb:13.0.2` image (U
 | Spider | `mariadb-plugin-spider` (13.0.2), 340 KB | `ha_spider.so` | libc, libgcc_s, libstdc++ (no extra) | yes: only the engine is missing |
 | RocksDB | `mariadb-plugin-rocksdb` (13.0.2, ubu2604), 3.5 MB | `ha_rocksdb.so` | liblz4.so.1, libsnappy.so.1, libzstd.so.1, libz, libstdc++, libgcc_s, libc; the package also declares `rocksdb-tools` and `python3` (MyRocks' hot backup tool), which apt downloads with it when the image lacks them | libzstd, liblz4 and libz; no libsnappy (declared, so fetched), no rocksdb-tools, no python3 |
 | TidesDB | `mariadb-plugin-tidesdb` (13.1.2), 1 MB | `ha_tidesdb.so`, 3.5 MB | libzstd.so.1, liblz4.so.1, libsnappy.so.1, libstdc++, libm, libgcc_s, libc | libzstd and liblz4, no libsnappy |
+| ColumnStore | `mariadb-plugin-columnstore` (12.3.4, ubu2404: `1:12.3.4-25.10.8+maria`), 9.8 MB, 42 MB unpacked | `ha_columnstore.so`, `libregr_mysql.so`, `libudf_mysql.so`, its processes (`PrimProc`, `WriteEngineServer`, `controllernode`, `workernode`, `DMLProc`, `DDLProc`, `StorageManager`), its libraries (`libbrm`...), `mcs-loadbrm.py`/`mcs-savebrm.py` | Depends: binutils, libjemalloc, libsnappy, liblz4, net-tools, python3, procps, gawk, libcurl4t64, libncurses6, libxml2, ... and `mariadb-server (= <release>)` | none of python3, procps, gawk, binutils, net-tools, libjemalloc, libxml2; no curl nor iproute2 (the entrypoint's) |
+| CMAPI | `mariadb-columnstore-cmapi` 23.10.0, 80 MB, 332 MB unpacked (its own Python) | ColumnStore's cluster manager: starts the processes, joins a node | `curl` | no: and **not in MariaDB's repositories after 11.8.8** |
 
 TidesDB's package is its own source package in MariaDB's repository of each release
 (`pool/main/m/mariadb-plugin-tidesdb/`), its version `<server release>-<TidesDB version>`:
@@ -28,8 +30,24 @@ TidesDB's package is its own source package in MariaDB's repository of each rele
 download fail (its status says so) and the server opens WARN0369, the engine not loaded.
 
 MariaDB's DuckDB image (`ghcr.io/mariadb/duckdb:<release>`, built by MariaDB's CI from the official
-image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image of ours is
-built: the engines come from MariaDB's packages of the exact server release.
+image plus `mariadb-plugin-duckdb`) carries the DuckDB engine, not the S3 one. No image is built for
+the bundle: the engines come from MariaDB's packages of the exact server release.
+
+**ColumnStore comes through the bundle too** (the maintainer's decision, 2026-12-01: a MariaDB
+package of each release, as DuckDB and S3): the `mcs` tag on the official image fetches
+`mariadb-plugin-columnstore` of the exact release and CMAPI, and the database container starts
+ColumnStore's processes before the server ([ColumnStore](#columnstore) below). Packages read on
+MariaDB's archive: `mariadb-plugin-columnstore` exists for 11.8.9, 12.3.4 and 13.1.2;
+`mariadb-plugin-duckdb` only for 12.3.4 (its own pool folder `mariadb-plugin-duckdb/`);
+`mariadb-plugin-s3` for all.
+
+**Our ColumnStore image** (`signal18/mariadb-columnstore:<release>`, `docker/columnstore/Dockerfile`)
+is the official `mariadb:<release>` plus `mariadb-plugin-columnstore` and CMAPI, the way before
+the bundle carried ColumnStore; it goes away later (with the hard-coded
+`signal18/mariadb-columnstore:11.8` of the ColumnStore child, `server/server_child_cluster.go`).
+Until then the bundle takes it as an official image for S3 and DuckDB, never fetches ColumnStore
+for it (`enginesBundleEngines` skips `columnstore` there) and leaves its entrypoint alone. How
+the engines share the container's memory: [CONFIGURATOR_ENGINE_MEMORY.md](CONFIGURATOR_ENGINE_MEMORY.md).
 
 ## How it works
 
@@ -39,11 +57,12 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
 
 - **Which engines:** the server's db tags. `s3` fetches `mariadb-plugin-s3`, `duckdb`
   `mariadb-plugin-duckdb`, `myrocks` (the configurator's existing tag) `mariadb-plugin-rocksdb`,
-  `tidesdb` `mariadb-plugin-tidesdb` with the extra package `libsnappy1v5`
+  `tidesdb` `mariadb-plugin-tidesdb` with the extra package `libsnappy1v5`, `mcs`
+  `mariadb-plugin-columnstore` with the extras `curl` and `iproute2` and CMAPI
   (`enginesBundleTagEngines`, `enginesBundleEngines`, `prov_engines_bundle.go`). An extra is a library
   a package needs without declaring it; apt downloads it only when the image lacks it. No such tag, an image
   that is not an official MariaDB one (`mariadb`, `ghcr.io/mariadb/mariadb`,
-  `ghcr.io/mariadb/duckdb`), or the switch off: nothing is rendered, the service is exactly what it
+  `ghcr.io/mariadb/duckdb`, `signal18/mariadb-columnstore`), or the switch off: nothing is rendered, the service is exactly what it
   was.
 - **The init container** (OpenSVC `container#04`, blocking, optional, before `container#db`, in the
   service's network: `netns = container#01`, as the database's, or apt reaches nothing (dev4-dwh
@@ -88,6 +107,87 @@ reader and the command builder (`bundleScript`, `bundleShellCommand`).
 
 Network: `apt-get` reaches MariaDB's repository (which the official image configures) and the
 distribution's, once per release and engine.
+
+## ColumnStore
+
+ColumnStore is not a library only: the plugin talks to ColumnStore's own processes (the DBRM,
+`controllernode` on 8616), and the server aborts without them. So the bundle keeps the whole
+package, and the database container runs an entrypoint that starts them.
+
+**The fetch** (`engines_bundle.sh`, engine `columnstore`, spec `columnstore:curl,iproute2`): the
+package the same way as every engine (unpinned, kept only if its Depends names
+`mariadb-server (= <release>)`), apt downloading with it what the image lacks (python3, procps,
+gawk, binutils, net-tools, libjemalloc2, libxml2, ...) and the extras `curl` and `iproute2`, which
+the entrypoint uses (CMAPI calls, the node's address). Then CMAPI: MariaDB's repositories stopped
+carrying it after 11.8.8, so the bundle downloads the 23.10.0 package our image uses (the 11.8.8
+pool, `columnstoreCMAPIURL`) with apt's own downloader (`apt-helper download-file`, its proxy
+settings), checked against its SHA256 (`columnstoreCMAPISHA256`, from MariaDB's index): any
+other content is refused. Everything is unpacked into `engines/columnstore/root`, kept whole
+(about 450 MB: CMAPI alone is 330 MB, its own Python), bounded to 1 GB (`TREEKB`), with 2 GB
+more free on the volume before the fetch; a previous tree is replaced only once the new one is
+complete. `ha_columnstore.so` and the package's UDF libraries go to `plugin/`, its libraries to
+`lib/`, as for the other engines; `columnstore.release` marks it, so a recreate fetches nothing.
+The init container's timeout is 900 s with ColumnStore (300 s otherwise).
+
+**The start** (`share/scripts/columnstore_entrypoint.sh`): the same script is our image's
+entrypoint (`columnstore-image.yml` copies it into the image's build context) and, on the official
+image, the database container's. The configurator writes it with the `mcs` tag into the service's
+init directory, `/docker-entrypoint-initdb.d/columnstore_entrypoint` (`writeColumnstoreEntrypoint`;
+no extension: the official entrypoint runs the `*.sh` of that directory at the first start, and
+ignores the rest), and `container#db` gets `entrypoint = /bin/bash` and
+`command = /docker-entrypoint-initdb.d/columnstore_entrypoint --plugin-dir=...`
+(`openSVCAddEnginesBundleToDBContainer`). Why a script delivered by the configurator and not a
+moduleset file: it is code (its logic is the image's, versioned with replication-manager, T2), not
+configuration; the moduleset carries ColumnStore's settings (`Columnstore.settings`,
+[CONFIGURATOR_ENGINE_MEMORY.md](CONFIGURATOR_ENGINE_MEMORY.md)), which it applies. No collector
+change.
+
+1. `install_from_bundle` (root only; nothing when `/usr/bin/PrimProc` exists, our image): every
+   file of the tree linked where the package puts it (`cp -rsn`: never over a file of the image),
+   `ldconfig`; the package's `/var/lib/columnstore` and `/etc/columnstore` (CMAPI's configuration
+   included) are what a fresh volume gets.
+2. Then the image's path, unchanged: the volume completed (`prepare_volume`, plus the
+   post-install's directories, `postinstall_dirs`), CMAPI configured (container dispatcher, no
+   CMAPI failover, the cluster's root password as its key), ColumnStore's memory from the cgroup,
+   `Columnstore.settings` applied, CMAPI started as mysql, the node started through it
+   (`mcs-loadbrm.py`, then the processes in order), **a new node joining `COLUMNSTORE_PRIMARY`'s
+   cluster** (`join_cluster`), the DBRM awaited, then the official `docker-entrypoint.sh` with the
+   same arguments.
+3. Stop (SIGTERM): the server, then the node through CMAPI (whose workernode stop saves the BRM),
+   else by hand in the package's order with `mcs-savebrm.py`; the BRM is saved only from a running
+   workernode, never a save of nothing over the last one. `stop_timeout` is 5 minutes.
+   CMAPI 23.10 never waits for the processes it spawns: DMLProc and DDLProc fork their main
+   process and the first one stays a zombie, which CMAPI's shutdown takes for the process
+   ("Error while stopping DDLProc", HTTP 422): the stop by hand then does it. Its process lookup
+   (`proc_pids`) ignores zombies and matches the executable's name (a 15-character process name
+   never matched WriteEngineServer with `pgrep -x`); before, the stop by hand waited 900 s on the
+   zombie DMLProc and the container was killed before the BRM save (a test cluster, 2026-12-01).
+4. After the start, when PrimProc started before controllernode listened (CMAPI starts it right
+   after, no delay) and logged `SessionManager::setSystemState() failed`, every ColumnStore query
+   answered "The system is not yet ready to accept queries": the entrypoint restarts PrimProc,
+   and DMLProc and DDLProc with it (`restart_primproc_if_not_ready`).
+
+So the `columnstore` topology (a UM and PMs, the join through CMAPI, the rebalance,
+COLUMNSTORE_REBALANCE.md) runs on the official image as on ours: the topology adds the `mcs` tag
+(`addColumnstoreTag`), the bundle brings ColumnStore, the entrypoint is the same. A server with
+ColumnStore from the bundle, in any topology, gets ColumnStore's volume directories
+(`columnstore`, `columnstore-etc`), its `/dev/shm` volume and the stop timeout
+(`HasColumnstore`).
+
+**Never a broken server:** no ColumnStore in the bundle (the fetch failed: the status file says
+why), a container not started as root, or ColumnStore's processes not coming up: the server
+starts with `--loose-columnstore=OFF` and WARN0369 (plugin `Columnstore`) reports the engine not
+loaded. A node that cannot join its cluster still fails its start, as in the image: it must not
+serve a cluster of its own.
+
+**Bounded:** the tree (1 GB), the download (512 MB), ColumnStore's logs and CMAPI's output in the
+container, each file truncated over 64 MB (`bound_logs`, every 30 s).
+
+**Kubernetes** is not given ColumnStore (`k8sAddEnginesBundle` leaves it out): its volumes, its
+/dev/shm and the process start are OpenSVC's only so far.
+
+**Not yet:** a CMAPI newer than 23.10.0 (none is published after 11.8.8; 23.10.0 is what our image
+runs with ColumnStore 25.10); arm64 (the CMAPI package pinned is amd64's).
 
 ## The Spider shard proxy
 
@@ -183,6 +283,8 @@ through the command line's plugin directory.
 - `cluster/prov_engines_bundle.go`: the engines, the init container, the database container's mount,
   plugin directory and library path (OpenSVC and Kubernetes), WARN0369.
 - `share/scripts/engines_bundle.sh`: the script (embedded, `share/embed.go`).
+- `share/scripts/columnstore_entrypoint.sh`: ColumnStore's entrypoint, the bundle's and our image's
+  (embedded; written by `writeColumnstoreEntrypoint`, `cluster/configurator/configurator_engine_mem.go`).
 - `cluster/prov_opensvc_db.go`: `container#04`, the database container, the volume directory.
 - `cluster/prov_k8s_db.go`: the Kubernetes counterpart's call.
 - `cluster/prov_opensvc_prx.go`: the shard proxy's init container, container and volume directory.
@@ -190,5 +292,9 @@ through the command line's plugin directory.
 - Tests: `cluster/prov_engines_bundle_test.go` (the engines, the OpenSVC and Kubernetes sections, the
   ENGINES value with the extras, and the script with stand-ins for dpkg-query, apt-get and dpkg-deb:
   a fetch, a failed download, no network on a second run, TidesDB's versioning, a package of
-  another release refused, an extra downloaded only when missing, Spider), and the shard proxy's
-  rendered sections (official image, historical image, no volume, switch off).
+  another release refused, an extra downloaded only when missing, Spider, ColumnStore with CMAPI
+  and without), the ColumnStore rendering (`TestEnginesBundleColumnstoreOpenSVC`: the init
+  command, the entrypoint, the volumes, our image left alone, Kubernetes without it), the
+  entrypoint's syntax, and the shard proxy's rendered sections (official image, historical image,
+  no volume, switch off); `cluster/configurator/configurator_engine_mem_test.go`
+  (`TestWriteColumnstoreEntrypoint`).

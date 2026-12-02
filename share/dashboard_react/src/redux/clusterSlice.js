@@ -1952,10 +1952,10 @@ export const stagingProxy = createGuardedAsyncThunk(
   }
 )
 
-export const runSysBench = createGuardedAsyncThunk('cluster/runSysBench', async ({ clusterName, thread, test, time, tables }, thunkAPI) => {
+export const runSysBench = createGuardedAsyncThunk('cluster/runSysBench', async ({ clusterName, thread, test, time, tables, steps }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await clusterService.runSysbench(clusterName, thread, baseURL, test, time, tables)
+    const { data, status } = await clusterService.runSysbench(clusterName, thread, baseURL, test, time, tables, steps)
     showSuccessBanner('Sysbench ran successfuly!', status, thunkAPI)
     return { data, status }
   } catch (error) {
@@ -1972,6 +1972,18 @@ export const cleanupSysBench = createGuardedAsyncThunk('cluster/cleanupSysBench'
     return { data, status }
   } catch (error) {
     showErrorBanner('Sysbench cleanup failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
+export const stopSysBench = createGuardedAsyncThunk('cluster/stopSysBench', async ({ clusterName }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.stopSysbench(clusterName, baseURL)
+    showSuccessBanner('Sysbench stopped', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Sysbench stop failed!', error, thunkAPI)
     return handleError(error, thunkAPI)
   }
 })

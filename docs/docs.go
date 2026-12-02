@@ -494,6 +494,12 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "409": {
+                        "description": "The cluster is defined in /etc: remove its file first",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Invalid cluster name\" or \"No Valid ACL",
                         "schema": {
@@ -4271,7 +4277,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/actions/sysbench": {
             "post": {
-                "description": "This endpoint runs sysbench for the specified cluster.",
+                "description": "This endpoint runs sysbench for the specified cluster. Each sysbench command reads the settings when it starts: a setting changed while a command runs (sysbench-time during a run) applies to the next command, not to the running one. The stop action ends a run.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4321,6 +4327,12 @@ const docTemplate = `{
                         "description": "Number of tables (sysbench-tables)",
                         "name": "tables",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "all (default: prepare then run), prepare (load the tables only), run (the test on the tables there, nothing dropped or loaded)",
+                        "name": "steps",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -4350,6 +4362,61 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/actions/sysbench-stop": {
+            "post": {
+                "description": "Kills the running sysbench command and starts no further step of the benchmark (prepare, run, next thread count). A stop is not a failure (no WARN0270). The tables stay: the cleanup action drops them.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTest"
+                ],
+                "summary": "Stop the running sysbench of a specific cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Sysbench stopped",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "No sysbench running",
                         "schema": {
                             "type": "string"
                         }
@@ -26137,6 +26204,51 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/global/inventory": {
+            "get": {
+                "description": "Returns one row per database server, proxy, app and CDC link of every cluster the caller can see: cluster, kind, name, host, port, engine, version, state, provisioned CPU/memory/disk, orchestrator, node and tags.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Global"
+                ],
+                "summary": "Inventory of the monitored objects",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The inventory rows",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.InventoryItem"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated resource",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Encoding error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/global/jobs": {
             "get": {
                 "description": "Returns running and recently completed DB jobs, and current Restic tasks, across all clusters.",
@@ -30007,6 +30119,9 @@ const docTemplate = `{
                 "appliedGtid": {
                     "type": "string"
                 },
+                "applyPlugin": {
+                    "type": "string"
+                },
                 "capturedGtid": {
                     "type": "string"
                 },
@@ -30015,7 +30130,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "destinationTable": {
-                    "description": "Destination: the denormalized table, schema.table; Plugin: the plugin that writes it",
+                    "description": "Destination: the denormalized table, schema.table; Plugin: the plugin whose link writes it;\nApplyPlugin: the plugin whose binary applies its engine when that is another one (the\nenterprise DuckDB plugin for a DuckDB index of the MariaDB destination)",
                     "type": "string"
                 },
                 "error": {
@@ -30105,7 +30220,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "state": {
-                    "description": "State: init (its first fill running), applying (filled, the binlog applied), waiting (the\nfeed holds it, its init not started), stopped (the feed is not running: Error says why)",
+                    "description": "State: init (its first fill running), applying (filled, the binlog applied), failing (filled,\nits apply failing and retried: Error says why, WARN0243 on the target server), waiting (the\nfeed holds it, its init not started), stopped (the feed is not running: Error says why)",
                     "type": "string"
                 },
                 "tables": {
@@ -30542,6 +30657,93 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.InventoryItem": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "description": "the orchestrator agent it runs on, else the one it is placed on",
+                    "type": "string"
+                },
+                "agentCpuCores": {
+                    "type": "integer"
+                },
+                "agentMemoryGb": {
+                    "type": "number"
+                },
+                "agentOs": {
+                    "description": "the agent's own description, when the cluster's agent list has it (the Agents page's data)",
+                    "type": "string"
+                },
+                "cluster": {
+                    "type": "string"
+                },
+                "cpuCores": {
+                    "type": "number"
+                },
+                "diskGb": {
+                    "type": "number"
+                },
+                "engine": {
+                    "description": "database flavor, proxy type, app type, CDC plugin",
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isMaintenance": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "database | proxy | app | cdc",
+                    "type": "string"
+                },
+                "memoryGb": {
+                    "type": "number"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "orchestrator": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "prevState": {
+                    "type": "string"
+                },
+                "serviceName": {
+                    "type": "string"
+                },
+                "sourceCluster": {
+                    "description": "SourceCluster: the cluster that owns the object when another cluster lists it (a child\ncluster's server seen under its parent); its agent is read there (ResolveAgents)",
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "topology": {
+                    "description": "the cluster's topology (master-slave, galera, ...)",
+                    "type": "string"
+                },
+                "uri": {
+                    "description": "the replication-manager instance the object belongs to (api-public-url)",
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.LedgerAxes": {
             "type": "object",
             "properties": {
@@ -30877,6 +31079,22 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "borrowRoom": {
+                    "description": "over-commit pot + ForSale when the switch is on, else the over-commit pot",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "borrowRoomUnits": {
+                    "description": "borrow room per unit (smallest axis)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
                 "borrowed": {
                     "description": "Σ resources granted above the plans (DB config over plan, BKU usage over plan)",
                     "allOf": [
@@ -30893,6 +31111,33 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "consumeForSale": {
+                    "description": "cloud18-self-service-clusters-can-consume-for-sale: the gates count ForSale",
+                    "type": "boolean"
+                },
+                "forSale": {
+                    "description": "releasable physical room, whatever the switch",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "forSaleByCluster": {
+                    "description": "releasable DBU/APU per cluster for sale",
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/cluster.UnitPots"
+                    }
+                },
+                "forSaleUnits": {
+                    "description": "releasable DBU and APU, as sold (BKU stays whole: 0)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
                 "known": {
                     "type": "boolean"
                 },
@@ -30905,7 +31150,7 @@ const docTemplate = `{
                     ]
                 },
                 "overdrawn": {
-                    "description": "an over-commit pot axis is negative: borrowed resources must give way",
+                    "description": "a borrow room axis is negative: borrowed resources must give way",
                     "type": "boolean"
                 },
                 "planPot": {
@@ -30923,6 +31168,26 @@ const docTemplate = `{
                             "$ref": "#/definitions/cluster.UnitPots"
                         }
                     ]
+                },
+                "planRoom": {
+                    "description": "plan pot + ForSale when the switch is on, else the plan pot",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.LedgerAxes"
+                        }
+                    ]
+                },
+                "planRoomUnits": {
+                    "description": "plan room per unit (smallest axis)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.UnitPots"
+                        }
+                    ]
+                },
+                "plansOnForSale": {
+                    "description": "the plan pot is negative but the plan room is not: plans rest on room the offers still hold",
+                    "type": "boolean"
                 },
                 "quotaPct": {
                     "type": "number"
@@ -36920,13 +37185,54 @@ const docTemplate = `{
         "server.ChildPlanRefusal": {
             "type": "object",
             "properties": {
+                "action": {
+                    "description": "Action: what leads past the refusal, when there is one (a logical backup to take, the\nquota to raise); the refusal text stays",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/server.ChildRefusalAction"
+                        }
+                    ]
+                },
                 "childTypes": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/server.ChildType"
                     }
                 },
+                "plan": {
+                    "description": "Plan: what the plan computed before it was refused (kinds, mode, indexes, notes), so the\nform shows its options while refused",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/server.ChildPlan"
+                        }
+                    ]
+                },
                 "refusal": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.ChildRefusalAction": {
+            "type": "object",
+            "properties": {
+                "help": {
+                    "type": "string"
+                },
+                "immutable": {
+                    "description": "the setting is set in the configuration under /etc",
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "Kind: logical-backup (take one on ServerID, the parent's backup server, then plan again) or\ncapacity (raise the quota, or lower the DBU)",
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "serverId": {
+                    "type": "string"
+                },
+                "setting": {
                     "type": "string"
                 }
             }
@@ -37001,12 +37307,22 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "label": {
+                    "description": "the plugin manifest's label",
                     "type": "string"
                 },
                 "reason": {
                     "type": "string"
                 },
+                "staging": {
+                    "description": "Staging: the kind takes the staging option (a detached copy, the native plugin only)",
+                    "type": "boolean"
+                },
+                "topology": {
+                    "description": "Topology: the child's topology-target the kind needs (\"\" the default), its request's topology",
+                    "type": "string"
+                },
                 "value": {
+                    "description": "Value: the replication plugin the child is fed by (repl-mariadb-mariadb-native,\nrepl-mariadb-mariadb-cdc, repl-columnstore-columnstore-native): a kind of child is a\nreplication plugin type, never a storage engine (the engine is chosen per index)",
                     "type": "string"
                 }
             }

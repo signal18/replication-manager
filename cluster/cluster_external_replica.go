@@ -339,6 +339,11 @@ func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 	defer func() { sv.ParentLinkStopped = stopped }()
 	for _, l := range cluster.parentLinks(sv) {
 		ss := l.rep.Row()
+		// A CDC feed turned off in its TOML (enabled = false) is stopped on purpose, not broken:
+		// an index-mode child keeps its whole-table feed disabled while its indexes apply.
+		if cdcFeedDisabled(ss) {
+			continue
+		}
 		if cluster.externalReplicaState(ss) != stateSlaveErr {
 			continue
 		}
@@ -353,6 +358,11 @@ func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 		cluster.SetState("WARN0368", state.State{ErrType: config.LvlWarn, ErrDesc: desc, ErrFrom: "TOPO", ServerUrl: sv.URL})
 		stopped = desc
 	}
+}
+
+// cdcFeedDisabled: the row of a CDC feed whose TOML says enabled = false (cdcRow).
+func cdcFeedDisabled(ss dbhelper.SlaveStatus) bool {
+	return ss.Kind == string(ReplicationKindCDC) && ss.SlaveSQLRunningState.String == "disabled"
 }
 
 // externalReplicaGone: an external replica no longer follows this master (the maintainer's

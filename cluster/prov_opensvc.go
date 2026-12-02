@@ -713,11 +713,13 @@ func (cluster *Cluster) openSVCServiceObjects(serviceName, name string) []string
 }
 
 // openSVCDBServiceObjects are the objects of a database service: those of every service,
-// and in the columnstore topology its /dev/shm volume {name}-shm (#2007; preprod: left
-// behind by an unprovision of belair-mcs).
+// and with ColumnStore (the columnstore topology, or the mcs tag with the engines bundle:
+// HasColumnstore, the same rule as the volume's rendering) its /dev/shm volume {name}-shm (#2007;
+// preprod: left behind by an unprovision of belair-mcs; a test cluster 01/12: of a bundle's
+// ColumnStore).
 func (cluster *Cluster) openSVCDBServiceObjects(serviceName, name string) []string {
 	objects := cluster.openSVCServiceObjects(serviceName, name)
-	if cluster.HasConfigTopoColumnstore() {
+	if cluster.HasColumnstore() {
 		objects = append(objects, cluster.Name+"/vol/"+name+"-shm")
 	}
 	return objects

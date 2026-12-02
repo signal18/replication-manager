@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -17,7 +18,7 @@ import (
 // One process per index (CDC_CORE.md "One process per index"): each index its own TOML
 // (index-<name>.toml), its own reader (server id), position, State, init and merge interval, its
 // destination's plugin; the child's own TOML keeps its rules only; an index removed leaves its
-// TOML disabled, its position kept; the others are untouched.
+// TOML disabled, then purged; the others are untouched.
 func TestAnalyticIndexDestinations(t *testing.T) {
 	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb", ReplicationPluginMergeInterval: 60}}
 	main := cl.analyticPluginPath()
@@ -91,5 +92,76 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 	}
 	if c := read(cl.analyticIndexPath("b")); !c.Enabled || len(c.Indexes) != 1 {
 		t.Fatalf("another index after a removal: %+v", c)
+	}
+	// the TOML a removal switched off (or an older release's removal left) is purged at the next
+	// write: TOML, State, applied, merged and checkpoints gone, so the name added again starts
+	// from its own init (#2479); the others untouched
+	dpath := cl.analyticIndexPath("d")
+	for _, f := range []string{wire.AppliedPath(dpath), wire.MergedPath(dpath)} {
+		if err := os.WriteFile(f, []byte("{}"), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(wire.CheckpointDir(dpath), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.writeReplPluginIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{dpath, wire.StatePath(dpath), wire.AppliedPath(dpath), wire.MergedPath(dpath), wire.CheckpointDir(dpath)} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("%s left after the removal: %v", f, err)
+		}
+	}
+	if paths := cl.analyticPluginPaths(); len(paths) != 4 {
+		t.Fatalf("the child's plugin TOMLs after the purge: %v", paths)
+	}
+	if c := read(cl.analyticIndexPath("b")); !c.Enabled || len(c.Indexes) != 1 {
+		t.Fatalf("another index after a purge: %+v", c)
+	}
+}
+
+// The whole-table feed of an index-mode child, off by design, is no link: only its indexes are.
+func TestIndexModeChildHidesItsWholeTableFeed(t *testing.T) {
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC}}
+	if err := writeReplPluginConfig(cl.analyticPluginPath(), wire.Config{Plugin: ReplicationPluginMariaDBMariaDBCDC, Enabled: false, SourceCluster: "tpcc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Conf.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.writeReplPluginIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	paths, _ := cl.cdcFeedConfigs()
+	if len(paths) != 1 || paths[0] != cl.analyticIndexPath("sales") {
+		t.Fatalf("links of an index-mode child: %v", paths)
+	}
+}
+
+// A TOML written again with the same content keeps its time: the supervisor restarts a plugin
+// whose TOML's time changes.
+func TestWriteReplPluginTOMLUnchangedKeepsTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index-a.toml")
+	cfg := wire.Config{Plugin: "innodb", Enabled: true}
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); !st.ModTime().Equal(old) {
+		t.Fatalf("an unchanged TOML was rewritten: %v", st.ModTime())
+	}
+	cfg.Enabled = false
+	if err := writeReplPluginTOML(path, cfg, "# h\n"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.ModTime().Equal(old) {
+		t.Fatal("a changed TOML was not written")
 	}
 }

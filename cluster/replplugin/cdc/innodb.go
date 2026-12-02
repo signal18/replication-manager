@@ -35,12 +35,17 @@ func (InnoDB) Session() []string {
 
 // RefuseEngine: the MariaDB destination writes the engines of the target that take row writes
 // (InnoDB, Aria, TidesDB, RocksDB...; CheckEngine asks the target): the S3 engine takes none, its
-// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc. MyISAM is no destination
-// engine (not crash safe; Aria is the non-transactional one).
+// partitions are rebuilt by the enterprise plugin repl-mariadb-s3-cdc. DuckDB is applied by its
+// apply provider, the enterprise DuckDB plugin (a session out of the binlog, binlog_format MIXED:
+// the engine refuses row events), which replication-manager runs for a DuckDB index: this binary
+// never writes one, never silently another engine. MyISAM is no destination engine (not crash
+// safe; Aria is the non-transactional one).
 func (InnoDB) RefuseEngine(engine string) string {
 	switch {
 	case strings.EqualFold(engine, "S3"):
 		return "target_engine S3: S3 partitions need the enterprise plugin repl-mariadb-s3-cdc"
+	case strings.EqualFold(engine, "DuckDB"):
+		return "target_engine DuckDB: applied by the enterprise DuckDB plugin (repl-mariadb-duckdb-cdc), which replication-manager runs for a DuckDB index when it is installed and the plan grants it"
 	case strings.EqualFold(engine, "MyISAM"):
 		return "target_engine MyISAM: not a destination engine, Aria is the non-transactional one"
 	}
@@ -48,7 +53,9 @@ func (InnoDB) RefuseEngine(engine string) string {
 }
 
 // CheckEngine is EngineChecker: the target supports engine (information_schema.ENGINES), and
-// whether it is transactional. InnoDB, or no engine named, needs no question.
+// whether it is transactional. InnoDB, or no engine named, needs no question. ColumnStore counts
+// as not transactional: its transactions are its own, not InnoDB's, so its checkpoints go through
+// the InnoDB staging with their position, merged into the ColumnStore table (delete then load).
 func (InnoDB) CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (bool, string) {
 	if engine == "" || strings.EqualFold(engine, "InnoDB") {
 		return true, ""
@@ -60,14 +67,72 @@ func (InnoDB) CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (
 	if !ok {
 		return false, fmt.Sprintf("target_engine %s: engine not loaded on the target", engine)
 	}
-	return tx, ""
+	return tx && EngineApplyOf(engine) == ApplyRow, ""
 }
+
+// EngineApply is how the MariaDB destination applies an engine of the target: the apply capability
+// of the storage.
+type EngineApply int
+
+const (
+	// ApplyRow: the events applied as they come (InnoDB, Aria, RocksDB, TidesDB)
+	ApplyRow EngineApply = iota
+	// ApplyConsolidated: an engine that cannot take row-level deletes and updates cheaply; the
+	// index's InnoDB staging accumulates its checkpoints (with their position) over the merge
+	// interval, then the merge deletes the changed keys and bulk-loads the rows (ColumnStore, DuckDB)
+	ApplyConsolidated
+	// ApplyConsolidatedByPartition: the same staging, the merge rebuilds the partition touched (or
+	// the whole table) and swaps it in with EXCHANGE PARTITION (S3, the path of repl-mariadb-s3-cdc)
+	ApplyConsolidatedByPartition
+)
+
+// engineApply: the engines that are not ApplyRow, lower case (one table, every engine of the
+// MariaDB destination's indexes)
+var engineApply = map[string]EngineApply{
+	"columnstore": ApplyConsolidated,
+	"duckdb":      ApplyConsolidated,
+	"s3":          ApplyConsolidatedByPartition,
+}
+
+// EngineApplyOf is the apply of engine (ApplyRow for any engine not in engineApply, InnoDB and "").
+func EngineApplyOf(engine string) EngineApply {
+	return engineApply[strings.ToLower(strings.TrimSpace(engine))]
+}
+
+// IsColumnstoreEngine: engine is ColumnStore, whose table the MariaDB destination makes from the
+// columns only (no key, ColumnStore's types: dbhelper.ReplaceWithColumnstoreTable).
+func IsColumnstoreEngine(engine string) bool {
+	return strings.EqualFold(engine, "Columnstore")
+}
+
+// AppliesSourceKeys is SourceKeyApplier: an index's micro checkpoint is applied set-based, by
+// source key (applySourceKeyDeletes, the staging's source keys tables and their merge).
+func (InnoDB) AppliesSourceKeys() bool { return true }
 
 // Create: the table the target holds is already InnoDB.
 func (InnoDB) Create(context.Context, *sqlx.Conn, TableDesc) error { return nil }
 
+// Apply chooses by the engine of the table on the target (EngineApplyOf): a consolidated engine
+// (ColumnStore) gets its keys deleted then its rows loaded (its bulk path; the child has the
+// localinfile tag with it); a row engine (InnoDB, Aria, TidesDB, RocksDB, the staging) gets
+// INSERTs, not LOAD DATA LOCAL: the target's local_infile may be off (hardening).
 func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
-	// INSERTs, not LOAD DATA LOCAL: the target's local_infile may be off (hardening)
+	engine, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, table)
+	if err != nil {
+		return q, fmt.Errorf("the engine of %s.%s: %w", schema, table, err)
+	}
+	if why := (InnoDB{}).RefuseEngine(engine); why != "" {
+		return "", fmt.Errorf("%s.%s: %s", schema, table, why)
+	}
+	if len(t.SourceKeys) > 0 {
+		if q, err := applySourceKeyDeletes(ctx, conn, schema, table, t, files, EngineApplyOf(engine) == ApplyConsolidated); err != nil {
+			return q, err
+		}
+		t.SourceKeys = nil
+	}
+	if EngineApplyOf(engine) == ApplyConsolidated {
+		return ApplyDeleteThenLoad(ctx, conn, schema, table, t, files, name, keys)
+	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -210,6 +211,20 @@ var importRoleBracket = map[string]bool{
 // GRANT ... TO CURRENT_USER() to the replicas, where the applier is no account.
 func IsImportRoleBracket(line string) bool {
 	return importRoleBracket[strings.TrimSpace(line)]
+}
+
+// systemSchemaDrop matches a DROP DATABASE (or SCHEMA) of a system schema, as mariadb-dump and
+// mysqldump write it with --add-drop-database (`/*!40000 DROP DATABASE IF EXISTS `mysql`*/;`).
+var systemSchemaDrop = regexp.MustCompile("(?i)^\\s*(/\\*!\\d+\\s+)?DROP\\s+(DATABASE|SCHEMA)\\s+(IF\\s+EXISTS\\s+)?`?(mysql|sys|performance_schema|information_schema)`?\\s*(\\*/)?\\s*;")
+
+// IsSystemSchemaDrop reports a dump line that drops a system schema (mysql, sys,
+// performance_schema, information_schema). A restore never replays it: with --all-databases
+// --add-drop-database, the dump drops the target's mysql schema, and with --system=users (the
+// accounts as statements, replayed only with restore-user) nothing creates its grant tables
+// again: the server runs on the accounts it loaded before, and the next start fails on
+// mysql.db missing.
+func IsSystemSchemaDrop(line string) bool {
+	return systemSchemaDrop.MatchString(line)
 }
 
 // captureStreamMetadata mirrors the GTID/binlog-position capture in

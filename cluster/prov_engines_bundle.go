@@ -50,15 +50,44 @@ var enginesBundleTagEngines = []struct {
 	{"duckdb", "duckdb", "DUCKDB", nil},
 	{"tidesdb", "tidesdb", "TIDESDB", []string{"libsnappy1v5"}},
 	{"myrocks", "rocksdb", "ROCKSDB", nil},
+	// ColumnStore (the configurator's mcs tag): the package of the release, with the tools and
+	// libraries the image lacks, and CMAPI, kept whole in the bundle (columnstore/root); its
+	// entrypoint (columnstoreEntrypoint) starts the processes before the server. curl and iproute2
+	// are the entrypoint's (CMAPI calls, the node's address), not the package's.
+	{"mcs", "columnstore", "Columnstore", []string{"curl", "iproute2"}},
 	// the shard proxy's engine (shardProxyEnginesBundle), fetched without a tag
 	{"spider", "spider", "SPIDER", nil},
 }
 
-// isOfficialMariaDBImage: the official mariadb image, or MariaDB's own DuckDB image (ghcr.io/mariadb/duckdb,
-// built by MariaDB's mariadb-docker CI on the official one).
+// The CMAPI package (ColumnStore's cluster manager, which starts the processes and joins a node to
+// its cluster): MariaDB's repositories stopped carrying it after 11.8.8, whose CMAPI 23.10.0 our
+// ColumnStore image pairs with ColumnStore 25.10 (docker/columnstore/Dockerfile, the same URL and
+// SHA256, from MariaDB's index). Pinned: the bundle refuses any other content.
+const (
+	columnstoreCMAPIURL    = "https://archive.mariadb.org/mariadb-11.8.8/repo/ubuntu/pool/main/m/mariadb-columnstore-cmapi/mariadb-columnstore-cmapi_23.10.0_amd64.deb"
+	columnstoreCMAPISHA256 = "a4207e711460275db499fba727a3d876e7b2a64eadd8678d5de3124d098a3d90"
+)
+
+// columnstoreEntrypoint is the ColumnStore entrypoint (share/scripts/columnstore_entrypoint.sh)
+// as the configurator delivers it in the service's init directory, mounted at
+// /docker-entrypoint-initdb.d: without an extension, the official entrypoint never runs it as an
+// init script.
+const columnstoreEntrypoint = "/docker-entrypoint-initdb.d/columnstore_entrypoint"
+
+// isColumnstoreImage: our ColumnStore image, which ships ColumnStore, CMAPI and the entrypoint.
+func isColumnstoreImage(ref string) bool {
+	return dockerImageRepository(ref) == "signal18/mariadb-columnstore"
+}
+
+// isOfficialMariaDBImage: the official mariadb image, or an image built FROM the official one of
+// the same release, so with its MariaDB repository and its mariadb-server package: MariaDB's own
+// DuckDB image (ghcr.io/mariadb/duckdb, built by MariaDB's mariadb-docker CI) and our ColumnStore
+// image (signal18/mariadb-columnstore, docker/columnstore/Dockerfile: mariadb:<release> plus
+// mariadb-plugin-columnstore and CMAPI), so that one server carries ColumnStore, S3 and DuckDB.
 func isOfficialMariaDBImage(ref string) bool {
 	switch dockerImageRepository(ref) {
-	case "mariadb", "library/mariadb", "ghcr.io/mariadb/mariadb", "ghcr.io/mariadb/duckdb":
+	case "mariadb", "library/mariadb", "ghcr.io/mariadb/mariadb", "ghcr.io/mariadb/duckdb",
+		"signal18/mariadb-columnstore":
 		return true
 	}
 	return false
@@ -73,11 +102,34 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 	}
 	var out []string
 	for _, e := range enginesBundleTagEngines {
+		// our ColumnStore image ships ColumnStore: nothing to fetch, nothing to start
+		if e.engine == "columnstore" && isColumnstoreImage(cluster.Conf.ProvDbImg) {
+			continue
+		}
 		if cluster.Configurator.HaveDBTag(e.tag) {
 			out = append(out, e.engine)
 		}
 	}
 	return out
+}
+
+// enginesBundleHasColumnstore: the bundle brings ColumnStore, so the database container runs the
+// ColumnStore entrypoint.
+func enginesBundleHasColumnstore(engines []string) bool {
+	for _, e := range engines {
+		if e == "columnstore" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasColumnstore reports whether the cluster's servers run ColumnStore in their container: the
+// columnstore topology (our image, or the official one with the bundle), or the mcs tag with the
+// engines bundle on the official image. Such a server gets ColumnStore's volume directories, its
+// /dev/shm and the stop timeout of its BRM save.
+func (cluster *Cluster) HasColumnstore() bool {
+	return cluster.HasConfigTopoColumnstore() || enginesBundleHasColumnstore(cluster.enginesBundleEngines())
 }
 
 // EnginesBundleLoads reports whether a db tag on a cluster of this configuration, with the image
@@ -87,7 +139,7 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 func EnginesBundleLoads(conf *config.Config, image, engine string) (tag string, ok bool) {
 	for _, e := range enginesBundleTagEngines {
 		if e.engine == strings.ToLower(engine) {
-			return e.tag, conf.ProvDbDockerEnginesBundle && isOfficialMariaDBImage(image)
+			return e.tag, conf.ProvDbDockerEnginesBundle && isOfficialMariaDBImage(image) && !(e.engine == "columnstore" && isColumnstoreImage(image))
 		}
 	}
 	return "", false
@@ -112,7 +164,11 @@ func (cluster *Cluster) enginesBundleCommand(engines []string) (string, error) {
 		return "", fmt.Errorf("cannot read the engines bundle script: %w", err)
 	}
 	script = []byte(strings.ReplaceAll(string(script), "@MOUNT@", enginesBundleMount))
-	return bundleShellCommand(script, "ENGINES='"+enginesBundleSpec(engines)+"'"), nil
+	env := "ENGINES='" + enginesBundleSpec(engines) + "'"
+	if enginesBundleHasColumnstore(engines) {
+		env += " CMAPI_PACKAGE_URL='" + columnstoreCMAPIURL + "' CMAPI_PACKAGE_SHA256='" + columnstoreCMAPISHA256 + "'"
+	}
+	return bundleShellCommand(script, env), nil
 }
 
 // enginesBundleSpec is the script's ENGINES: each engine, with its extra packages after a colon.
@@ -163,6 +219,10 @@ func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string
 	svccontainer["image"] = image // the server's own image: its exact release
 	svccontainer["rm"] = "true"
 	svccontainer["start_timeout"] = "300s"
+	if enginesBundleHasColumnstore(engines) {
+		// ColumnStore and CMAPI: about 120 MB to download, 450 MB to unpack, once per release
+		svccontainer["start_timeout"] = "900s"
+	}
 	svccontainer["optional"] = "true"
 	svccontainer["run_args"] = "--user 0:0"
 	svccontainer["entrypoint"] = "/bin/sh"
@@ -175,7 +235,9 @@ func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string
 }
 
 // openSVCAddEnginesBundleToDBContainer mounts the bundle read-only in the database container (or
-// the shard proxy's) and points its plugin directory and library path there.
+// the shard proxy's) and points its plugin directory and library path there. With ColumnStore the
+// container runs the ColumnStore entrypoint, which starts its processes (CMAPI) before the server
+// and runs the official entrypoint with the same arguments.
 func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engines []string) {
 	if len(engines) == 0 || len(svccontainer) == 0 {
 		return
@@ -187,13 +249,24 @@ func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engine
 	} else {
 		svccontainer["command"] = enginesBundleServerArgs()
 	}
+	if enginesBundleHasColumnstore(engines) {
+		svccontainer["entrypoint"] = "/bin/bash"
+		svccontainer["command"] = columnstoreEntrypoint + " " + svccontainer["command"]
+	}
 }
 
 // k8sAddEnginesBundle adds the bundle's emptyDir, its init container and, on the database
 // container, the read-only mount, the plugin directory and the library path. An emptyDir lives with
 // the pod: a new pod fetches the engines again.
 func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMonitor) {
-	engines := cluster.enginesBundleEngines()
+	// ColumnStore needs its processes started before the server, its volumes and its /dev/shm:
+	// OpenSVC only so far, a Kubernetes server is not given an engine it could not start
+	var engines []string
+	for _, e := range cluster.enginesBundleEngines() {
+		if e != "columnstore" {
+			engines = append(engines, e)
+		}
+	}
 	if len(engines) == 0 {
 		return
 	}

@@ -159,7 +159,7 @@ func (o LinkOptions) empty() bool {
 type ReplicationManifest struct {
 	Name string `json:"name"` // repl-<source>-<target>-<type>
 	Type string `json:"type"` // ReplicationKind*: native | cdc | trigger
-	// Label and Icon: what the GUI shows for a link of this plugin ("Native", "MariaDB (InnoDB)
+	// Label and Icon: what the GUI shows for a link of this plugin ("Native", "MariaDB
 	// CDC"...) and the icon key it draws (an unknown key: a generic one); an external plugin
 	// gives its own in its manifest, so a new plugin needs no GUI change
 	Label      string                `json:"label,omitempty"`
@@ -171,6 +171,32 @@ type ReplicationManifest struct {
 	Actions    []string              `json:"actions"` // the ReplicationAction* it implements
 	// Settings: its settings and secrets, as the snapshot and archive plugins (step 4)
 	Settings config.PluginSettings `json:"settings,omitempty"`
+	// ApplyProvider: the plugin is the apply of engines of another plugin's destination (the
+	// enterprise DuckDB plugin for the DuckDB engine of repl-mariadb-mariadb-cdc): an index of one
+	// of those engines runs this binary, and its link is shown and managed as the other plugin's,
+	// the engine a parameter of the index (CDC_CORE.md "Engine apply providers")
+	ApplyProvider *ReplicationApplyProvider `json:"applyProvider,omitempty"`
+}
+
+// ReplicationApplyProvider is what a plugin applies for another one: the plugin whose destination
+// it serves (any of its names) and the target engines it applies there.
+type ReplicationApplyProvider struct {
+	Plugin  string   `json:"plugin"`
+	Engines []string `json:"engines"`
+}
+
+// Provides: the provider applies engine (any case) of plugin (any of its names); false for nil.
+func (p *ReplicationApplyProvider) Provides(plugin, engine string) bool {
+	if p == nil || CanonicalReplicationPluginName(p.Plugin) != CanonicalReplicationPluginName(plugin) {
+		return false
+	}
+	engine = strings.TrimSpace(engine)
+	for _, e := range p.Engines {
+		if strings.EqualFold(strings.TrimSpace(e), engine) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReplicationTopology is one topology a plugin sets up.
@@ -308,9 +334,10 @@ func (l *ReplicationList) UnmarshalJSON(b []byte) error {
 	out := make(ReplicationList, 0, len(raw))
 	for _, j := range raw {
 		base := replicationBase{
-			name: j.ConnectionName.String,
-			row:  j.SlaveStatus,
-			ends: replicationEnds{SourceCluster: j.SourceCluster, SourceServer: j.SourceServer, TargetCluster: j.TargetCluster, TargetServer: j.TargetServer},
+			name:      j.ConnectionName.String,
+			row:       j.SlaveStatus,
+			ends:      replicationEnds{SourceCluster: j.SourceCluster, SourceServer: j.SourceServer, TargetCluster: j.TargetCluster, TargetServer: j.TargetServer},
+			transport: j.Transport, engine: j.Engine, applyPlugin: j.ApplyPlugin,
 		}
 		switch {
 		case isNativePlugin(j.Plugin):
@@ -333,11 +360,15 @@ func (l *ReplicationList) UnmarshalJSON(b []byte) error {
 // today's keys, then the plugin and the four ends (their cluster's name, their server's URL).
 type replicationJSON struct {
 	dbhelper.SlaveStatus
-	Plugin        string `json:"plugin"`
-	PluginType    string `json:"pluginType,omitempty"`  // native, cdc, trigger
-	PluginLabel   string `json:"pluginLabel,omitempty"` // the manifest's label, the plugin's name without one
-	PluginIcon    string `json:"pluginIcon,omitempty"`
-	Transport     string `json:"transport,omitempty"` // "" direct, s3 through a bucket
+	Plugin      string `json:"plugin"`
+	PluginType  string `json:"pluginType,omitempty"`  // native, cdc, trigger
+	PluginLabel string `json:"pluginLabel,omitempty"` // the manifest's label, the plugin's name without one
+	PluginIcon  string `json:"pluginIcon,omitempty"`
+	Transport   string `json:"transport,omitempty"` // "" direct, s3 through a bucket
+	// Engine, ApplyPlugin: a link of an index whose engine another plugin applies (DuckDB of the
+	// MariaDB destination): the engine and the plugin whose binary applies it
+	Engine        string `json:"engine,omitempty"`
+	ApplyPlugin   string `json:"applyPlugin,omitempty"`
 	SourceCluster string `json:"sourceCluster"`
 	SourceServer  string `json:"sourceServer"`
 	TargetCluster string `json:"targetCluster"`
@@ -362,6 +393,8 @@ type replicationBase struct {
 	row           dbhelper.SlaveStatus
 	ends          replicationEnds
 	transport     string // "" direct; wire.TransportS3 for the apply end of an S3 stream
+	// engine, applyPlugin: the index's engine and its apply provider, when another plugin applies it
+	engine, applyPlugin string
 }
 
 // newReplicationBase builds the common part, the source resolved among the monitored servers
@@ -392,7 +425,8 @@ func (r *replicationBase) TargetCluster() *Cluster {
 
 // MarshalJSON: the row with today's keys, plus the plugin and the ends.
 func (r *replicationBase) MarshalJSON() ([]byte, error) {
-	j := replicationJSON{SlaveStatus: r.row, Plugin: r.manifest.Name, PluginType: r.manifest.Type, PluginLabel: r.manifest.Label, PluginIcon: r.manifest.Icon, Transport: r.transport}
+	j := replicationJSON{SlaveStatus: r.row, Plugin: r.manifest.Name, PluginType: r.manifest.Type, PluginLabel: r.manifest.Label, PluginIcon: r.manifest.Icon, Transport: r.transport,
+		Engine: r.engine, ApplyPlugin: r.applyPlugin}
 	if j.PluginLabel == "" {
 		j.PluginLabel = r.manifest.Name
 	}

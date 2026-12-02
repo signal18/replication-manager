@@ -21,13 +21,13 @@ import {
   Text,
   Textarea
 } from '@chakra-ui/react'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import RMButton from '../RMButton'
 import { useTheme } from '../../ThemeProvider'
 import parentStyles from './styles.module.scss'
 import { clusterService } from '../../services/clusterService'
-import { createChildCluster, selectClusterS3Providers } from '../../redux/clusterSlice'
+import { createChildCluster, logicalBackup, selectClusterS3Providers } from '../../redux/clusterSlice'
 
 // Staging (#1988) or child (#1997) cluster of a cluster, kind staging or child. A
 // staging cluster detaches a replica for the dev team; a child keeps replicating live,
@@ -42,10 +42,12 @@ import { createChildCluster, selectClusterS3Providers } from '../../redux/cluste
 // which feeds them from the parent's binlog.
 
 // The kinds of child, by replication plugin type, come from the back end with each plan
-// (plan.childTypes: value, label, help, cdc, enabled, reason): a kind whose plugin is not on this
-// instance, or that the plan does not grant, stays listed, disabled, with its reason. Before the
-// first plan answers, only the native kind is offered.
-const NATIVE_KIND = { value: 'native', label: 'Native', help: 'Replicates live from the parent\'s master.', enabled: true }
+// (plan.childTypes: value = the replication plugin, label = its manifest's, help, cdc, topology,
+// staging, enabled, reason), a refused plan included: a kind whose plugin is not on this instance,
+// or that the plan does not grant, stays listed, disabled, with its reason. A kind is a replication
+// plugin type, never a storage engine: the engine is chosen per index. Before the first plan
+// answers, only the native kind is offered.
+const NATIVE_KIND = { value: 'repl-mariadb-mariadb-native', label: 'Native', help: 'Replicates live from the parent\'s master.', enabled: true, staging: true }
 
 // an index of index mode, as the child's replication-plugin-index holds it (the config's keys); its
 // engine is a MariaDB engine, the plugin that writes it chosen by the back end (never picked here),
@@ -54,13 +56,15 @@ const newIndex = () => ({ name: '', sql: '', slaveSchema: '', slaveTable: '', ta
 
 function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canStage = true, isOpen, closeModal }) {
   // the replication plugin type of the child, and the staging option of the Native type
-  const [childType, setChildType] = useState('native')
+  const [childType, setChildType] = useState(NATIVE_KIND.value)
   const [staging, setStaging] = useState(initialKind === 'staging')
-  const kind = childType === 'native' && staging ? 'staging' : 'child'
   const [childTypes, setChildTypes] = useState([NATIVE_KIND])
   const typeOf = (v) => childTypes.find((k) => k.value === v)
+  const nativeValue = (childTypes.find((k) => k.staging) || NATIVE_KIND).value
+  const stagingType = !!typeOf(childType)?.staging
+  const kind = stagingType && staging ? 'staging' : 'child'
   const cdcType = !!typeOf(childType)?.cdc
-  const topology = childType === 'columnstore' ? 'columnstore' : cdcType ? 'analytic' : ''
+  const topology = typeOf(childType)?.topology || (cdcType ? 'analytic' : '')
   const destination = cdcType ? childType : ''
   // a CDC child copies tables as they are (table mode) or fills named denormalized indexes
   const [mode, setMode] = useState('table')
@@ -69,7 +73,7 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
     setIndexes(indexes.map((x, n) => (n === i ? { ...x, [field]: value } : x)))
     setPlan(null)
   }
-  // the engines of the MariaDB child, from the back end (InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3,
+  // the engines of the MariaDB child, from the back end (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3,
   // packed Aria), each enabled or with its reason
   const enginesOf = () => typeOf(childType)?.engines || []
   const engineValueOf = (x) =>
@@ -129,7 +133,7 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
   const changeType = (t, stage = staging) => {
     setChildType(t)
     setPlan(null)
-    if (t === 'columnstore') {
+    if (typeOf(t)?.topology === 'columnstore') {
       setDbImage('signal18/mariadb-columnstore:11.8')
       setDbCount(1)
     } else if (typeOf(t)?.cdc) {
@@ -142,32 +146,65 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
   }
   const [plan, setPlan] = useState(null)
   const [refusal, setRefusal] = useState('')
+  // the way past a refusal ({kind, label, help, serverId, setting, immutable}) and the notes of the
+  // plan computed before it, so the form shows its options while refused
+  const [refusalAction, setRefusalAction] = useState(null)
+  const [refusedNotes, setRefusedNotes] = useState([])
   const [loading, setLoading] = useState(false)
+  // a logical backup taken from the refusal: the plan is asked again until it is done
+  const [backupStarted, setBackupStarted] = useState(null)
+  const backupTimer = useRef(null)
 
   const askPlan = async () => {
     setLoading(true)
     setPlan(null)
     setRefusal('')
+    setRefusalAction(null)
+    setRefusedNotes([])
+    let action = null
     try {
       const { data, status } = await clusterService.createChildCluster(parent, kind, { ...request(), confirm: false })
+      const kinds = data?.childTypes
+      if (Array.isArray(kinds) && kinds.length > 0) {
+        setChildTypes(kinds)
+        // the kinds are the back end's: a value it does not list falls back to its native kind
+        if (!kinds.find((k) => k.value === childType)) {
+          setChildType((kinds.find((k) => k.staging) || kinds[0]).value)
+        }
+      }
       if (status === 200) {
         setPlan(data)
-        if (Array.isArray(data?.childTypes) && data.childTypes.length > 0) {
-          setChildTypes(data.childTypes)
-        }
       } else {
-        // a refused plan still lists the kinds of child: {refusal, childTypes}
-        if (Array.isArray(data?.childTypes) && data.childTypes.length > 0) {
-          setChildTypes(data.childTypes)
-        }
+        // a refused plan: {refusal, childTypes, action, plan}
         const why = typeof data === 'string' ? data : data?.refusal
         setRefusal(why && why.trim() ? why.trim() : `HTTP ${status}`)
+        action = data?.action || null
+        setRefusalAction(action)
+        setRefusedNotes(data?.plan?.notes || [])
       }
     } catch (e) {
       setRefusal(e?.message || String(e))
     }
     setLoading(false)
+    return action
   }
+
+  // Take a logical backup now: the parent's backup server's backup-logical action, then the plan
+  // asked again every 20 s until the refusal is no longer the missing backup (30 min at most)
+  const takeBackup = (serverId) => {
+    dispatch(logicalBackup({ clusterName: parent, serverId }))
+    const started = Date.now()
+    setBackupStarted(started)
+    clearInterval(backupTimer.current)
+    backupTimer.current = setInterval(async () => {
+      const a = await askPlan()
+      if (a?.kind !== 'logical-backup' || Date.now() - started > 30 * 60 * 1000) {
+        clearInterval(backupTimer.current)
+        setBackupStarted(null)
+      }
+    }, 20000)
+  }
+  useEffect(() => () => clearInterval(backupTimer.current), [])
 
   useEffect(() => {
     if (isOpen && parent) {
@@ -203,9 +240,9 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
               </Select>
               <FormHelperText fontSize='xs'>{typeOf(childType)?.help}</FormHelperText>
             </FormControl>
-            {childType === 'native' && (
+            {stagingType && (
               <FormControl>
-                <Checkbox id='child-staging' size='sm' isChecked={staging} isDisabled={!canStage} onChange={(e) => { setStaging(e.target.checked); changeType('native', e.target.checked) }}>
+                <Checkbox id='child-staging' size='sm' isChecked={staging} isDisabled={!canStage} onChange={(e) => { setStaging(e.target.checked); changeType(nativeValue, e.target.checked) }}>
                   Staging: one replica detached as the server the dev team tests on (3 databases)
                 </Checkbox>
               </FormControl>
@@ -311,6 +348,21 @@ function CreateStagingModal({ selectedCluster, kind: initialKind = 'child', canS
             <Box fontSize='sm'>
               {loading && <Text>Checking…</Text>}
               {refusal && <Text color='red.500'>Refused: {refusal}</Text>}
+              {refusalAction && (
+                <Stack spacing={1} mt={1}>
+                  {refusalAction.kind === 'logical-backup' && (
+                    <RMButton size='small' variant='outline' isDisabled={!!backupStarted} onClick={() => takeBackup(refusalAction.serverId)}>
+                      {backupStarted ? 'Logical backup running, checking again every 20 s…' : refusalAction.label}
+                    </RMButton>
+                  )}
+                  <Text fontSize='xs'>{refusalAction.help}</Text>
+                </Stack>
+              )}
+              {refusal && refusedNotes.map((n) => (
+                <Text key={n} fontSize='xs' color='orange.500'>
+                  {n}
+                </Text>
+              ))}
               {plan && (
                 <Stack spacing={1}>
                   <Text>

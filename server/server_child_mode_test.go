@@ -57,8 +57,8 @@ func TestChildModeValidation(t *testing.T) {
 	}
 }
 
-// The kinds of child come from the back end: Native, MariaDB, ColumnStore, each enabled or
-// disabled with its reason. Every MariaDB engine is an engine of the MariaDB kind (DuckDB and S3
+// The kinds of child come from the back end, one per replication plugin type (never a storage
+// engine), labelled by the plugin's manifest, each enabled or disabled with its reason. Every MariaDB engine is an engine of the MariaDB kind (DuckDB and S3
 // included, their enterprise plugins chosen behind the scenes), in the order the user sees.
 func TestChildTypesListed(t *testing.T) {
 	dir := t.TempDir()
@@ -74,33 +74,41 @@ func TestChildTypesListed(t *testing.T) {
 		got[c.Value] = c
 		values = append(values, c.Label)
 	}
-	if strings.Join(values, ",") != "Native,MariaDB,ColumnStore" {
+	if strings.Join(values, ",") != "Native,MariaDB CDC,ColumnStore native" {
 		t.Fatalf("kinds %v", values)
 	}
 	for value, want := range map[string]struct {
 		enabled bool
 		reason  string
 	}{
-		"native":      {true, ""},
-		"innodb":      {true, ""},
-		"columnstore": {false, "plugin not installed on this instance"},
+		cluster.ReplicationPluginMariaDBNative:      {true, ""},
+		cluster.ReplicationPluginMariaDBMariaDBCDC:  {true, ""},
+		cluster.ReplicationPluginColumnStoreNative: {false, "plugin not installed on this instance"},
 	} {
 		c, ok := got[value]
 		if !ok || c.Enabled != want.enabled || c.Reason != want.reason || c.Label == "" || c.Help == "" {
 			t.Errorf("%s: %+v, want enabled %v reason %q", value, c, want.enabled, want.reason)
 		}
 	}
-	if !got["innodb"].CDC || got["native"].CDC || got["columnstore"].CDC {
+	for v := range got {
+		if v != cluster.ReplicationPluginMariaDBNative && v != cluster.ReplicationPluginMariaDBMariaDBCDC && v != cluster.ReplicationPluginColumnStoreNative {
+			t.Errorf("kind %q is not a replication plugin of a child", v)
+		}
+	}
+	if !got[cluster.ReplicationPluginMariaDBNative].Staging || got[cluster.ReplicationPluginColumnStoreNative].Topology != config.TopoColumnstore {
+		t.Error("the staging option of the native kind, the ColumnStore topology")
+	}
+	if !got[cluster.ReplicationPluginMariaDBMariaDBCDC].CDC || got[cluster.ReplicationPluginMariaDBNative].CDC || got[cluster.ReplicationPluginColumnStoreNative].CDC {
 		t.Error("the CDC flag: the MariaDB kind only")
 	}
 	// the engines: the built-ins enabled before the plugins are read, the others with their reason
 	var order []string
 	engines := map[string]ChildEngine{}
-	for _, e := range got["innodb"].Engines {
+	for _, e := range got[cluster.ReplicationPluginMariaDBMariaDBCDC].Engines {
 		engines[e.Value] = e
 		order = append(order, e.Value)
 	}
-	if strings.Join(order, ",") != "innodb,aria,tidesdb,rocksdb,duckdb,s3,aria-packed" {
+	if strings.Join(order, ",") != "innodb,aria,tidesdb,rocksdb,columnstore,duckdb,s3,aria-packed" {
 		t.Fatalf("engines %v", order)
 	}
 	for value, want := range map[string]struct {
@@ -111,8 +119,9 @@ func TestChildTypesListed(t *testing.T) {
 		"aria":        {true, ""},
 		"tidesdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"rocksdb":     {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
-		"duckdb":      {false, "requires the enterprise plan"},
-		"s3":          {false, "plugin not installed on this instance"},
+		"columnstore": {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
+		"duckdb":      {false, "requires the enterprise plan (repl-mariadb-duckdb-cdc)"},
+		"s3":          {false, "plugin not installed on this instance (repl-mariadb-s3-cdc)"},
 		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
 	} {
 		if e := engines[value]; e.Enabled != want.enabled || e.Reason != want.reason {
@@ -123,18 +132,19 @@ func TestChildTypesListed(t *testing.T) {
 	// and TidesDB are enabled whatever the parent loads, and the child gets each index engine's tag
 	parent.Conf.ProvDbDockerEnginesBundle, parent.Conf.ProvDbImg = true, "mariadb:11.4"
 	for _, e := range childEngines(parent) {
-		if (e.Value == "rocksdb" || e.Value == "tidesdb") && !e.Enabled {
+		if (e.Value == "rocksdb" || e.Value == "tidesdb" || e.Value == "columnstore") && !e.Enabled {
 			t.Errorf("engine %s with the bundle: %+v", e.Value, e)
 		}
 	}
-	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}})
-	if strings.Join(tags, ",") != "myrocks,duckdb" {
+	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}, {Name: "e", TargetEngine: "Columnstore"}})
+	// a ColumnStore index: the mcs tag (the bundle's ColumnStore) and localinfile (its loads)
+	if strings.Join(tags, ",") != "myrocks,duckdb,mcs,localinfile" {
 		t.Errorf("the child's engine tags: %v", tags)
 	}
 	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); len(tags) != 0 {
 		t.Errorf("no bundle on a custom image: %v", tags)
 	}
-	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "duckdb": false, "aria-packed": false} {
+	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "columnstore": false, "duckdb": false, "aria-packed": false} {
 		if engines[value].Partitionable != part {
 			t.Errorf("engine %s: partition option %v, want %v", value, engines[value].Partitionable, part)
 		}
@@ -154,6 +164,7 @@ func TestChildIndexEngine(t *testing.T) {
 	}{
 		{idx("MyISAM", ""), "target engine MyISAM"},
 		{idx("DuckDB", "ts"), "partitions itself"},
+		{idx("Columnstore", "ts"), "partitions itself"},
 		{idx("DuckDB", ""), "DuckDB"},
 		{idx("S3", "ts"), "S3"},
 	} {
@@ -171,7 +182,11 @@ func TestChildIndexEngine(t *testing.T) {
 	if !strings.Contains(strings.Join(plan.Notes, " "), "rocksdb_max_row_locks") {
 		t.Errorf("RocksDB's limits not in the notes: %v", plan.Notes)
 	}
-	if cluster.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || cluster.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || cluster.IndexEngineDestination("Aria") != "" {
+	// ColumnStore: an engine of the MariaDB destination itself (no plugin behind the scenes, no plan)
+	if err := childIndexEngineOf(parent, &plan, idx("Columnstore", "")); err != nil || !strings.Contains(strings.Join(plan.Notes, " "), "consolidated apply") {
+		t.Errorf("ColumnStore: %v %v", err, plan.Notes)
+	}
+	if parent.IndexEngineDestination("S3") != cluster.ReplicationPluginMariaDBS3CDC || parent.IndexEngineDestination("duckdb") != cluster.ReplicationPluginMariaDBDuckDBCDC || parent.IndexEngineDestination("Aria") != "" || parent.IndexEngineDestination("Columnstore") != "" {
 		t.Error("the engines' plugins behind the scenes")
 	}
 }
@@ -188,7 +203,9 @@ func TestChildEmptyPlanListsKinds(t *testing.T) {
 		}
 	}
 	rec := httptest.NewRecorder()
-	writePlanRefusal(rec, parent, ChildPlan{}, errors.New("tpcc has no logical backup"))
+	bck := &cluster.ServerMonitor{Id: "db1id", URL: "db1:3306"}
+	parent.Conf.BackupLogicalType = config.ConstBackupLogicalTypeMysqldump
+	writePlanRefusal(rec, parent, ChildPlan{Mode: "index"}, childBackupRefusal(parent, bck, errors.New("tpcc has no logical backup")))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("status %d type %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
@@ -200,12 +217,32 @@ func TestChildEmptyPlanListsKinds(t *testing.T) {
 	for _, k := range got.ChildTypes {
 		kinds[k.Value] = true
 	}
-	for _, want := range []string{"native", "innodb", "columnstore"} {
+	for _, want := range []string{cluster.ReplicationPluginMariaDBNative, cluster.ReplicationPluginMariaDBMariaDBCDC, cluster.ReplicationPluginColumnStoreNative} {
 		if !kinds[want] {
 			t.Errorf("kind %s missing from the refusal: %+v", want, got.ChildTypes)
 		}
 	}
 	if got.Refusal != "tpcc has no logical backup" {
 		t.Errorf("refusal %q", got.Refusal)
+	}
+	if got.Action == nil || got.Action.Kind != "logical-backup" || got.Action.ServerID != "db1id" || got.Action.Label == "" {
+		t.Errorf("the refusal must offer the logical backup: %+v", got.Action)
+	}
+	if got.Plan == nil || got.Plan.Mode != "index" || got.Plan.ChildTypes != nil {
+		t.Errorf("the refusal must carry the plan, its kinds once: %+v", got.Plan)
+	}
+}
+
+// The plan pot refusal says where the quota is raised: the global settings, or /etc when it is
+// set there.
+func TestChildCapacityRefusalAction(t *testing.T) {
+	repman := &ReplicationManager{Conf: &config.Config{ResourceManagerInfraQuotaPct: 50}}
+	var r *childRefusal
+	if !errors.As(repman.childCapacityRefusal(errors.New("no room")), &r) || r.action.Kind != "capacity" || r.action.Immutable || !strings.Contains(r.action.Help, "global settings") {
+		t.Fatalf("mutable quota: %+v", r)
+	}
+	repman.Conf.ImmuableFlagMap = map[string]interface{}{"resource-manager-infra-quota-pct": 50.0}
+	if !errors.As(repman.childCapacityRefusal(errors.New("no room")), &r) || !r.action.Immutable || !strings.Contains(r.action.Help, "/etc") {
+		t.Fatalf("quota set in /etc: %+v", r)
 	}
 }

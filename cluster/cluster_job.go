@@ -42,7 +42,7 @@ func (cluster *Cluster) JobAnalyzeSQL(persistent bool) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analyze tables cancel already running")
 		return errors.New("Analyze tables cancel already running")
 	}
-	if cluster.master.Tables == nil {
+	if len(cluster.master.GetTables()) == 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analyze tables cancel no table list")
 		return errors.New("Analyze tables cancel no table list")
 	}
@@ -53,7 +53,7 @@ func (cluster *Cluster) JobAnalyzeSQL(persistent bool) error {
 
 	// Preserve the old behavior of analyze tables, which is writing to the binlog
 	local := false
-	for _, t := range cluster.master.Tables {
+	for _, t := range cluster.master.GetTables() {
 		//	for _, s := range cluster.slaves {
 		logs, err = dbhelper.AnalyzeTable(server.Conn, server.DBVersion, t.TableSchema+"."+t.TableName, local, persistent, "ALL", "")
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
@@ -81,7 +81,7 @@ func (cluster *Cluster) JobAnalyzeSchema(schema, tablename string, persistent bo
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analyze tables cancel already running")
 		return errors.New("Analyze tables cancel already running")
 	}
-	if cluster.master.Tables == nil {
+	if len(cluster.master.GetTables()) == 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Analyze tables cancel no table list")
 		return errors.New("Analyze tables cancel no table list")
 	}
@@ -92,7 +92,7 @@ func (cluster *Cluster) JobAnalyzeSchema(schema, tablename string, persistent bo
 
 	// Preserve the old behavior of analyze tables, which is writing to the binlog
 	local := false
-	for _, t := range cluster.master.Tables {
+	for _, t := range cluster.master.GetTables() {
 		if t.TableSchema == schema && (tablename == "" || t.TableName == tablename) {
 			logs, err = dbhelper.AnalyzeTable(server.Conn, server.DBVersion, t.TableSchema+"."+t.TableName, local, persistent, "ALL", "")
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)

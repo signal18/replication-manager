@@ -305,12 +305,16 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 // long key and secondary indexes, dev4-dwh 30/11).
 const deleteByKeyJoinMin = 20
 
+// deleteByKeyFallbackBatch: the keys of one OR list when DeleteRowsByKeyJoin has no temporary table
+const deleteByKeyFallbackBatch = 500
+
 // DeleteRowsByKeyJoin deletes the rows of schema.table whose key columns equal one of keys, like
-// DeleteRowsByKey, through a join with a session temporary table of the keys (MEMORY, the key
-// columns' types copied from the table, in its schema, dropped at the end): the plan is one eq_ref per key, with no
-// per-range estimate, whatever the engine. Fewer than deleteByKeyJoinMin keys, or a temporary table
-// the server refuses (a key type MEMORY cannot hold), go through DeleteRowsByKey. conn is one
-// session: the temporary table is its own. MariaDB and MySQL only: a CDC destination is one of them
+// DeleteRowsByKey, through a join with a session temporary table of the keys (InnoDB, keyed on the
+// key columns, their types copied from the table, in its schema, dropped at the end, filled by
+// InsertKeys under the placeholder limit): one statement for any number of keys, the plan one
+// lookup per key, with no per-range estimate, whatever the engine. Fewer than deleteByKeyJoinMin
+// keys, or a temporary table the server refuses, go through DeleteRowsByKey. conn is one session:
+// the temporary table is its own. MariaDB and MySQL only: a CDC destination is one of them
 // (PostgreSQL has no CDC destination).
 func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
 	if len(keys) < deleteByKeyJoinMin || len(keyColumns) == 0 {
@@ -320,35 +324,61 @@ func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table str
 	if err != nil {
 		return "", err
 	}
-	cols := make([]string, len(keyColumns))
-	on := make([]string, len(keyColumns))
-	for i, c := range keyColumns {
-		cols[i] = QuoteMySQLIdentifier(c)
-		on[i] = quoted + "." + cols[i] + " <=> k." + cols[i]
-	}
+	cols := quoteColumns(keyColumns)
 	// in the table's schema: a session may have no default database
 	tmp := QuoteMySQLIdentifier(schema) + ".`replication_manager_delete_keys`"
-	create := "CREATE TEMPORARY TABLE " + tmp + " ENGINE=MEMORY AS SELECT " + strings.Join(cols, ", ") + " FROM " + quoted + " WHERE 1=0"
+	// its own primary key: a hardened server refuses a table without one (innodb_force_primary_key,
+	// error 1173), and a key part may be NULL (a LEFT JOIN's), which a primary key cannot hold
+	create := "CREATE TEMPORARY TABLE " + tmp + " (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + quoted + " WHERE 1=0"
 	if _, err := conn.ExecContext(ctx, create); err != nil {
-		return DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys)
+		// no temporary table: explicit keys, deleteByKeyFallbackBatch at a time (one OR list of
+		// every key took minutes per statement)
+		var q string
+		for start := 0; start < len(keys); start += deleteByKeyFallbackBatch {
+			end := start + deleteByKeyFallbackBatch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			if q, err = DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys[start:end]); err != nil {
+				return q, err
+			}
+		}
+		return q, nil
 	}
 	defer conn.ExecContext(context.Background(), "DROP TEMPORARY TABLE IF EXISTS "+tmp)
-	marks := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(keyColumns)), ", ") + ")"
-	vals := make([]string, 0, len(keys))
-	args := make([]interface{}, 0, len(keys)*len(keyColumns))
-	for _, k := range keys {
-		if len(k) != len(keyColumns) {
-			return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
-		}
-		vals = append(vals, marks)
-		args = append(args, k...)
+	if q, err := InsertKeys(ctx, conn, schema, "replication_manager_delete_keys", keyColumns, keys, false); err != nil {
+		return q, err
 	}
-	insert := "INSERT INTO " + tmp + " (" + strings.Join(cols, ", ") + ") VALUES " + strings.Join(vals, ", ")
-	if _, err := conn.ExecContext(ctx, insert, args...); err != nil {
-		return insert, err
+	return DeleteRowsJoinTable(ctx, conn, schema, table, schema, "replication_manager_delete_keys", keyColumns, true)
+}
+
+// DeleteRowsJoinTable deletes, in one statement, the rows of schema.table whose cols equal a row of
+// the keys table keysSchema.keysTable (the same column names): `DELETE t FROM t JOIN k ON t.c = k.c`,
+// <=> when nullSafe (a NULL key part matching a NULL). The set-based delete of the CDC apply: a
+// checkpoint's keys loaded once in a keyed table, never an IN list on the destination. MariaDB and
+// MySQL only (a CDC destination; PostgreSQL has none).
+func DeleteRowsJoinTable(ctx context.Context, conn *sqlx.Conn, schema, table, keysSchema, keysTable string, cols []string, nullSafe bool) (string, error) {
+	if len(cols) == 0 {
+		return "", fmt.Errorf("no key column for the delete of %s.%s", schema, table)
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	keys, err := QuoteMySQLTableIdentifier(keysSchema + "." + keysTable)
+	if err != nil {
+		return "", err
+	}
+	op := " = "
+	if nullSafe {
+		op = " <=> "
+	}
+	on := make([]string, len(cols))
+	for i, c := range cols {
+		on[i] = quoted + "." + QuoteMySQLIdentifier(c) + op + "k." + QuoteMySQLIdentifier(c)
 	}
 	// the target named in full, not by an alias: an alias needs a default database (error 1046)
-	query := "DELETE " + quoted + " FROM " + quoted + " JOIN " + tmp + " AS k ON " + strings.Join(on, " AND ")
+	query := "DELETE " + quoted + " FROM " + quoted + " JOIN " + keys + " AS k ON " + strings.Join(on, " AND ")
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }

@@ -487,6 +487,7 @@ var GlobalError = map[string]string{
 	"GWARN025": "The configuration file under /etc still holds the old value of %s: %s -- a rotation wrote the new value to the versioned store, which wins at the start, but the file keeps the banned password; fix the cause and rotate again, or edit the file",
 	"GWARN024": "Server credential store %s is behind (%s) -- the server secrets (api-credentials, SMTP, GitLab...) it holds are not the current ones; written again every secret-kv-retry-interval, check the entry's address and sign-in, and that the instance is named",
 	"GWARN028": "support chat: %s",
+	"GWARN029": "Plans sold beyond the sellable capacity rest on the room the clusters for sale hold above their floors: a loan from those offers, sell them at their floor or the plans become oversold: %s",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",

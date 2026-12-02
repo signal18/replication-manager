@@ -1,5 +1,16 @@
 #!/bin/bash
-# replication-manager ColumnStore image entrypoint (#2002).
+# replication-manager ColumnStore entrypoint (#2002), one script for the two ways a MariaDB server
+# gets ColumnStore:
+#   - the engines bundle on the official mariadb image (the mcs db tag, ENGINES_BUNDLE.md): the
+#     bundle's init container fetched mariadb-plugin-columnstore of the image's exact release, the
+#     libraries and tools the image lacks, and CMAPI, into the bundle volume
+#     (/usr/lib/mysql/plugin-bundle/columnstore/root, read-only here); the configurator delivers
+#     this script as /docker-entrypoint-initdb.d/columnstore_entrypoint (no extension: the official
+#     entrypoint never runs it as an init script) and the service runs it as the container's
+#     entrypoint. It first puts the package's files where the package puts them (links into the
+#     bundle, never over a file of the image), then everything below runs as in the image;
+#   - our image signal18/mariadb-columnstore (docker/columnstore/Dockerfile), where the package
+#     and CMAPI are installed: the same script is its entrypoint.
 #
 # ColumnStore needs its own processes before the server: the plugin talks to the DBRM
 # (controllernode, port 8616) and the server aborts without it ("DBRM is read only").
@@ -20,11 +31,21 @@
 # other node after a switch) finds no BRM and no ColumnStore table survives. If CMAPI
 # does not answer, the processes are stopped in the package's order and the BRM saved
 # here.
+#
+# From the bundle, ColumnStore that cannot start (the fetch failed, a process does not come up)
+# never keeps the server down: the server starts without the engine (--columnstore=OFF) and
+# replication-manager reports the engine not loaded (WARN0369). A node that cannot join its
+# cluster still fails its start, as in the image.
 set -euo pipefail
 
 CS_LOG_DIR=/var/log/mariadb/columnstore
+# ColumnStore's logs and CMAPI's output, in the container: each file bounded (F3/F4)
+CS_LOG_MAX_MB=64
 CS_PACKAGE_DIR=/usr/share/columnstore/var-lib-columnstore
 CS_PACKAGE_ETC=/usr/share/columnstore/etc-columnstore
+# the engines bundle's ColumnStore (prov_engines_bundle.go enginesBundleMount)
+CS_BUNDLE_ROOT=/usr/lib/mysql/plugin-bundle/columnstore/root
+CS_FROM_BUNDLE=""
 CMAPI_DIR=/usr/share/columnstore/cmapi
 CMAPI_CONF=/etc/columnstore/cmapi_server.conf
 CMAPI_URL=https://127.0.0.1:8640/cmapi/0.4.0
@@ -54,12 +75,74 @@ cmapi() {
 		-H "x-api-key: $CMAPI_KEY" -H 'Content-Type: application/json' -d '{"timeout": 300}'
 }
 
+# ColumnStore from the engines bundle: the package's files (ColumnStore, CMAPI, the tools and
+# libraries the image lacks) linked where the package puts them, the directories its post-install
+# makes, the library cache. Never over a file of the image (cp -n). Root only (a container run as
+# another user starts the server without ColumnStore). Returns 1 when ColumnStore cannot be
+# installed this way.
+install_from_bundle() {
+	local d
+	if [ -x /usr/bin/PrimProc ]; then
+		return 0 # the image ships ColumnStore
+	fi
+	if [ ! -x "$CS_BUNDLE_ROOT/usr/bin/PrimProc" ] || [ ! -d "$CS_BUNDLE_ROOT/usr/share/columnstore/cmapi" ]; then
+		log "no ColumnStore in the engines bundle ($CS_BUNDLE_ROOT): its status file says why"
+		return 1
+	fi
+	if [ "$(id -u)" != 0 ]; then
+		log "ColumnStore from the engines bundle needs the container to start as root"
+		return 1
+	fi
+	CS_FROM_BUNDLE=1
+	for d in usr bin sbin lib lib64; do
+		if [ -d "$CS_BUNDLE_ROOT/$d" ] && [ ! -L "$CS_BUNDLE_ROOT/$d" ]; then
+			cp -rsn "$CS_BUNDLE_ROOT/$d/." "/$d/" || {
+				log "cannot link the bundle's /$d"
+				return 1
+			}
+		fi
+	done
+	ldconfig || true
+	# the package's /var/lib/columnstore and /etc/columnstore (with CMAPI's configuration): what a
+	# fresh volume gets (prepare_volume)
+	CS_PACKAGE_DIR="$CS_BUNDLE_ROOT/var/lib/columnstore"
+	CS_PACKAGE_ETC="$CS_BUNDLE_ROOT/etc/columnstore"
+	# CMAPI writes its self-signed certificate next to its code: a directory of the container
+	chown mysql:mysql "$CMAPI_DIR/cmapi_server"
+	log "ColumnStore $(cat /usr/share/columnstore/releasenum 2>/dev/null | tr '\n' ' ')from the engines bundle"
+	return 0
+}
+
+# the directories the package's post-install makes (columnstore-post-install), which an image
+# install made once and a bundle start makes in each new container
+postinstall_dirs() {
+	local d tmp
+	for d in archive corefiles trace cpimport install data/bulk/data/import data/bulk/job data/bulk/rollback data/bulk/tmpjob; do
+		mkdir -p "$CS_LOG_DIR/$d"
+	done
+	chmod 777 "$CS_LOG_DIR/cpimport" "$CS_LOG_DIR/install"
+	chmod -R 777 "$CS_LOG_DIR/data"
+	mkdir -p /var/lib/columnstore/data1/systemFiles/dbrm /var/lib/columnstore/local /var/lock/subsys
+	tmp="$(/usr/bin/mcsGetConfig SystemConfig SystemTempFileDir 2>/dev/null || true)"
+	if [ -n "$tmp" ]; then
+		mkdir -p "$tmp"
+		chmod 777 "$tmp"
+	fi
+}
+
+# each ColumnStore log and CMAPI's output kept under CS_LOG_MAX_MB (opened in append mode:
+# truncated in place)
+bound_logs() {
+	find "$CS_LOG_DIR" -type f -size +"${CS_LOG_MAX_MB}"M -exec truncate -s 0 {} + 2>/dev/null || true
+}
+
 prepare_volume() {
 	mkdir -p "$CS_LOG_DIR" /var/lib/columnstore /etc/columnstore
 	# a fresh volume hides the package's files (workernode aborts without local/module,
 	# no Columnstore.xml): copy what is missing, never over what the volume holds
 	cp -a --update=none "$CS_PACKAGE_DIR/." /var/lib/columnstore/
 	cp -a --update=none "$CS_PACKAGE_ETC/." /etc/columnstore/
+	postinstall_dirs
 	chown -R mysql:mysql "$CS_LOG_DIR" /var/lib/columnstore /etc/columnstore
 }
 
@@ -119,6 +202,39 @@ configure_memory() {
 	fi
 }
 
+# The Columnstore.xml settings replication-manager's configurator renders (the enginemcs
+# ruleset of the moduleset, file /etc/mysql/columnstore/Columnstore.settings): one
+# "<Section> <Key> <Value>" per line, today the memory of the columnstore share of
+# prov-db-memory-shared-pct (DBBC NumBlocksPct, HashJoin TotalUmMemory, absolute values in
+# MB), so that ColumnStore, InnoDB and DuckDB share the container without an OOM.
+# Columnstore.xml itself is not a rendered file: CMAPI owns it (its nodes, its dbroots,
+# rewritten on every node by each node add), so the rendered values are set into it at each
+# start, before the processes read it. A value 0 keeps ColumnStore's own; no file (a server
+# without the mcs tag, or an older replication-manager), nothing changes.
+CS_SETTINGS=/etc/mysql/columnstore/Columnstore.settings
+apply_settings() {
+	local section key value
+	[ -r "$CS_SETTINGS" ] || return 0
+	while read -r section key value _; do
+		case "$section" in
+			'' | '#'*) continue ;;
+		esac
+		# names and values only: nothing of the file reaches a shell
+		if ! [[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]]; then
+			log "Columnstore.settings: line ignored ($section $key)"
+			continue
+		fi
+		if [[ "$value" =~ ^0+[A-Za-z%]?$ ]]; then
+			continue
+		fi
+		if gosu mysql /usr/bin/mcsSetConfig "$section" "$key" "$value"; then
+			log "Columnstore.xml $section/$key = $value (replication-manager configurator)"
+		else
+			log "could not set Columnstore.xml $section/$key"
+		fi
+	done <"$CS_SETTINGS"
+}
+
 # CMAPI reverse-resolves every node name (gethostbyaddr: the primary detection, the
 # status, the node add) and OpenSVC's cluster DNS answers forward lookups only: each
 # container keeps a block of /etc/hosts with its own name and every node of
@@ -163,6 +279,7 @@ sync_hosts_loop() {
 	while true; do
 		sleep 30
 		sync_hosts || log "could not refresh the /etc/hosts block of the cluster's nodes"
+		bound_logs
 	done
 }
 
@@ -222,32 +339,118 @@ start_node() {
 	return 1
 }
 
+# The live processes of a ColumnStore program, by the name of its executable, never a zombie.
+# CMAPI never waits for the processes it spawns: DMLProc and DDLProc fork their main process and
+# the first one stays a zombie ("[DMLProc] <defunct>") that pgrep -x counts as running; a stop
+# then waited 900 s on it, the container was killed before the BRM save (a test cluster, 2026-12-01).
+# Not pgrep either for WriteEngineServer: a process name is 15 characters, pgrep -x never matched
+# it.
+proc_pids() {
+	ps -eo pid=,stat=,args= 2>/dev/null | awk -v n="$1" '$2 !~ /^Z/ { k = split($3, a, "/"); if (a[k] == n) print $1 }'
+}
+proc_alive() {
+	[ -n "$(proc_pids "$1")" ]
+}
+
+# CMAPI 23.10's container dispatcher starts PrimProc right after controllernode (no delay in its
+# process table): when controllernode is slower to listen on 8616, PrimProc cannot mark the system
+# ready ("SessionManager::setSystemState() failed (network)" in its log) and every ColumnStore
+# query answers "The system is not yet ready to accept queries" until PrimProc restarts
+# (a test cluster, 2026-12-01). Once the DBRM answers, when PrimProc's log of this start (the lines
+# after $1) says so, PrimProc is restarted the way CMAPI starts it (as mysql, jemalloc
+# preloaded), and DMLProc and DDLProc with it when they run (the primary): their connection to the
+# PrimProc they started with is gone, the first UPDATE after it failed ("ExeMgr Error 999").
+restart_primproc_if_not_ready() {
+	local from="$1" jemalloc p i running=""
+	if ! tail -n +"$((from + 1))" "$CS_LOG_DIR/primproc.log" 2>/dev/null | grep -q 'setSystemState() failed'; then
+		return 0
+	fi
+	log "PrimProc started before the DBRM answered, ColumnStore not ready: PrimProc restarted"
+	for p in DMLProc DDLProc; do
+		if proc_alive "$p"; then
+			running="$running $p"
+			stop_proc "$p" 30
+		fi
+	done
+	stop_proc PrimProc 10
+	jemalloc="$(ldconfig -p 2>/dev/null | awk '/libjemalloc/ {print $NF; exit}')"
+	for p in PrimProc $running; do
+		gosu mysql env MALLOC_CONF= LD_PRELOAD="$jemalloc" "/usr/bin/$p" >>"$CS_LOG_DIR/$(echo "$p" | tr '[:upper:]' '[:lower:]').log" 2>&1 &
+		for i in $(seq 1 30); do
+			if proc_alive "$p"; then
+				break
+			fi
+			sleep 1
+		done
+		if ! proc_alive "$p"; then
+			log "$p did not start again"
+			return 1
+		fi
+		# PrimProc ready before DMLProc connects (CMAPI's own delay for it)
+		sleep 2
+	done
+	return 0
+}
+
+# CMAPI's dispatcher builds the system catalog (dbbuilder 7) at the first start of a node right
+# after it spawns controllernode: when controllernode is slower to listen on 8616, the build fails
+# ("BRM Allocate extent error. [BRM error status: network error]", "Build system catalog was not
+# successful") and is never tried again; every ColumnStore DDL then answers "CAL0009: Error while
+# calling getSysCatDBRoot" (a test cluster, 2026-12-02). Once the DBRM answers, a build whose last
+# result in dbbuilder.log is that failure runs again; a catalog that exists is left intact by
+# dbbuilder itself.
+syscat_last_result() {
+	grep -E 'Build system catalog was not successful|System Catalog created|[Ss]ystem catalog appears to exist|catalog was successful' "$CS_LOG_DIR/dbbuilder.log" 2>/dev/null | tail -1
+}
+build_syscat_if_failed() {
+	case "$(syscat_last_result)" in
+	*"not successful"*) ;;
+	*) return 0 ;;
+	esac
+	log "the system catalog build failed (the DBRM did not answer yet): dbbuilder 7 run again"
+	gosu mysql /usr/bin/dbbuilder 7 >>"$CS_LOG_DIR/dbbuilder.log" 2>&1 || true
+	case "$(syscat_last_result)" in
+	*"not successful"*)
+		log "the system catalog build failed again: see $CS_LOG_DIR/dbbuilder.log"
+		return 1
+		;;
+	esac
+	log "system catalog built"
+	return 0
+}
+
 # fallback when CMAPI does not answer: stop one process with SIGTERM, bounded, then SIGKILL
 stop_proc() {
 	local name="$1" wait="$2" i
-	pgrep -x "$name" >/dev/null || return 0
+	proc_alive "$name" || return 0
 	log "stopping $name"
-	pkill -TERM -x "$name" || true
+	# shellcheck disable=SC2046
+	kill -TERM $(proc_pids "$name") 2>/dev/null || true
 	for i in $(seq 1 "$wait"); do
-		pgrep -x "$name" >/dev/null || return 0
+		proc_alive "$name" || return 0
 		sleep 1
 	done
 	log "$name still running after $wait s, killed"
-	pkill -KILL -x "$name" || true
+	# shellcheck disable=SC2046
+	kill -KILL $(proc_pids "$name") 2>/dev/null || true
 }
 
 # the package's stop order (mariadb-columnstore-stop.sh) and timeouts (its units), then
 # the BRM save and the shared memory cleanup of mcs-workernode's ExecStopPost
 stop_columnstore_by_hand() {
-	local dbrm_timeout
+	local dbrm_timeout worker=""
 	dbrm_timeout="$(/usr/bin/mcsGetConfig SystemConfig DBRMTimeout 2>/dev/null || true)"
+	# the BRM is saved from a running workernode only: never a save of nothing over the last one
+	proc_alive workernode && worker=1
 	stop_proc DMLProc 900
 	stop_proc DDLProc 2
 	stop_proc WriteEngineServer 20
 	stop_proc PrimProc 2
 	stop_proc controllernode "${dbrm_timeout:-20}"
 	stop_proc workernode 750
-	if gosu mysql /usr/bin/mcs-savebrm.py; then
+	if [ -z "$worker" ]; then
+		log "no workernode was running: no BRM to save"
+	elif gosu mysql /usr/bin/mcs-savebrm.py; then
 		log "BRM saved"
 	else
 		log "mcs-savebrm.py failed: the BRM of this run is not saved"
@@ -257,7 +460,7 @@ stop_columnstore_by_hand() {
 
 stop_columnstore() {
 	local out=""
-	if out="$(cmapi PUT node/shutdown)" && echo "$out" | grep -q timestamp && ! pgrep -x workernode >/dev/null; then
+	if out="$(cmapi PUT node/shutdown)" && echo "$out" | grep -q timestamp && ! proc_alive workernode; then
 		log "node stopped by CMAPI (BRM saved)"
 	else
 		log "CMAPI node/shutdown did not stop the node (${out:0:200}): stopping by hand"
@@ -324,23 +527,52 @@ on_stop() {
 # only when the server is what runs (not for a shell, a client, --version...)
 case "${1:-}" in
 	mariadbd | mysqld | -*)
+		if ! install_from_bundle; then
+			# ColumnStore is neither in the image nor in the bundle: the server without it
+			# (loose: an unknown option when the library is missing too)
+			exec docker-entrypoint.sh "$@" --loose-columnstore=OFF
+		fi
 		prepare_volume
 		configure_cmapi
 		configure_memory
+		apply_settings
+		bound_logs
 		log "starting the node $(hostname -f 2>/dev/null || hostname)"
 		sync_hosts || log "could not write the /etc/hosts block of the cluster's nodes"
 		name_node
 		sync_hosts_loop &
-		start_cmapi
-		start_node
+		cs_ok=1
+		# PrimProc's log before this start (restart_primproc_if_not_ready)
+		primproc_from="$(wc -l <"$CS_LOG_DIR/primproc.log" 2>/dev/null || echo 0)"
+		start_cmapi || cs_ok=0
+		if [ "$cs_ok" = 1 ]; then
+			start_node || cs_ok=0
+		fi
 		self="$(hostname -f 2>/dev/null || hostname)"
-		if [ -n "${COLUMNSTORE_PRIMARY:-}" ] && [ "$COLUMNSTORE_PRIMARY" != "$self" ] && fresh_node; then
+		if [ "$cs_ok" = 1 ] && [ -n "${COLUMNSTORE_PRIMARY:-}" ] && [ "$COLUMNSTORE_PRIMARY" != "$self" ] && fresh_node; then
 			wait_port 8640 "the primary's CMAPI" "$COLUMNSTORE_PRIMARY" || true
 			join_cluster || exit 1
 		fi
 		# the DBRM the server needs: controllernode runs on the primary only, local on the
 		# UM and remote on a PM (a PM waiting on 127.0.0.1 exited after 180 s)
-		wait_port 8616 controllernode "$(/usr/bin/mcsGetConfig DBRM_Controller IPAddr 2>/dev/null || echo 127.0.0.1)"
+		if [ "$cs_ok" = 1 ]; then
+			wait_port 8616 controllernode "$(/usr/bin/mcsGetConfig DBRM_Controller IPAddr 2>/dev/null || echo 127.0.0.1)" || cs_ok=0
+		fi
+		if [ "$cs_ok" = 1 ]; then
+			restart_primproc_if_not_ready "$primproc_from" || cs_ok=0
+		fi
+		# the catalog is built on the primary (a PM or UM joining reads the primary's)
+		if [ "$cs_ok" = 1 ] && { [ -z "${COLUMNSTORE_PRIMARY:-}" ] || [ "$COLUMNSTORE_PRIMARY" = "$self" ]; }; then
+			build_syscat_if_failed || cs_ok=0
+		fi
+		if [ "$cs_ok" = 0 ]; then
+			# our image: no server without ColumnStore, as always
+			[ -n "$CS_FROM_BUNDLE" ] || exit 1
+			log "ColumnStore did not start: the server starts without it (--loose-columnstore=OFF)"
+			stop_columnstore_by_hand
+			pkill -TERM -f "python3 -m cmapi_server" 2>/dev/null || true
+			set -- "$@" --loose-columnstore=OFF
+		fi
 		trap on_stop TERM INT
 		docker-entrypoint.sh "$@" &
 		server_pid=$!
@@ -350,7 +582,9 @@ case "${1:-}" in
 			wait "$server_pid" && rc=0 || rc=$?
 		done
 		log "server stopped (exit $rc)"
-		stop_columnstore
+		if [ "$cs_ok" = 1 ]; then
+			stop_columnstore
+		fi
 		exit "$rc"
 		;;
 esac

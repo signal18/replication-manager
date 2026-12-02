@@ -76,7 +76,7 @@ var (
 		Actions:    binlogActions,
 	}
 	columnstoreNativeManifest = ReplicationManifest{
-		Name: ReplicationPluginColumnStoreNative, Type: string(ReplicationKindNative), Label: "Native", Icon: "native",
+		Name: ReplicationPluginColumnStoreNative, Type: string(ReplicationKindNative), Label: "ColumnStore native", Icon: "native",
 		Source: []string{"MariaDB"}, Target: []string{"MariaDB"},
 		Topologies: []ReplicationTopology{{Name: config.TopoColumnstore, Transport: ReplicationTransportLogical, Consistency: ReplicationConsistencyAsync}},
 		Actions:    binlogActions,

@@ -434,7 +434,10 @@ grows on the child's disk until its merge (F3).
 - **More**: each checkpoint goes at once to an InnoDB staging on the child, in
   `replication_manager_schema` (see "The tables of the CDC"). Each destination table of an index
   has two staging tables:
-  - `cdc_<index>_<schema>_<table>_stage_rows`: the rows to put, with the table's structure;
+  - `cdc_<index>_<schema>_<table>_stage_rows`: the rows to put, with the table's structure, and a
+    key `replication_manager_key` on the key columns when the structure has none (a ColumnStore
+    destination has no key: without it, each checkpoint's delete by key read the whole rows table,
+    and a 5M-row checkpoint never finished; an existing staging gets it at the next checkpoint);
   - `cdc_<index>_<schema>_<table>_stage_keys`: every key deleted or replaced, as its primary key.
 
   The staging is written in one InnoDB transaction per checkpoint:
@@ -509,10 +512,12 @@ replication-manager's other tables, never in a schema of their own (`wire.CDCSch
 
 ## Destination engines of the MariaDB child
 
-The New Child Cluster offers three kinds: **Native**, **MariaDB** (fed by CDC, in table or index
-mode) and **ColumnStore**. Every MariaDB engine is an engine of an index of the MariaDB kind; the
+The New Child Cluster offers one kind per replication plugin type: **Native**
+(`repl-mariadb-mariadb-native`), **MariaDB CDC** (`repl-mariadb-mariadb-cdc`, in table or index
+mode) and **ColumnStore native** (`repl-columnstore-columnstore-native`). Every MariaDB engine is an
+engine of an index of the MariaDB CDC kind, never a kind; the
 user picks an engine, never a plugin: the plugin that writes it is chosen behind the scenes
-(`cluster.IndexEngineDestination`, `analyticIndexDest`). The list, in the order the user sees
+(`Cluster.IndexEngineDestination`, `analyticIndexDest`; DuckDB: its apply provider, below). The list, in the order the user sees
 (`childEngines`):
 
 | Engine | Written by | Position | Partition option | Shown disabled when |
@@ -521,9 +526,83 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
 | Aria | the MariaDB destination, through the InnoDB staging | in the staging's transaction | yes | never (built in) |
 | TidesDB | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `tidesdb` tag, a release with its package) |
 | RocksDB (MyRocks) | the MariaDB destination, directly | in the rows' transaction | yes | engine not loaded (the `myrocks` tag) |
-| DuckDB | the DuckDB plugin (enterprise) | its own | no (a column store) | requires the enterprise plan; engine not loaded (the `duckdb` tag) |
+| ColumnStore | the MariaDB destination, through the InnoDB staging, deleted then loaded | in the staging's transaction | no (a column store) | engine not loadable (the `mcs` tag: the engines bundle on an official image) |
+| DuckDB | the MariaDB destination's link, applied by its apply provider, the DuckDB plugin (enterprise) | its own | no (a column store) | the DuckDB plugin not installed, or the plan does not grant it (the reason names `repl-mariadb-duckdb-cdc`); engine not loaded (the `duckdb` tag) |
 | S3 | the S3 plugin (enterprise), rebuilt by partition | in the delta's transaction | yes (off: the whole table rebuilt every round) | requires the enterprise plan; plugin not installed |
 | Aria, packed | designed, not built | in the delta's transaction | no: whole table only | not available yet |
+
+**The apply of each engine** is a property of its storage, one table in the MariaDB destination
+(`cdc.EngineApplyOf`, `cluster/replplugin/cdc/innodb.go`):
+
+- **row**: InnoDB, Aria, RocksDB, TidesDB: the events applied as they come (`ApplyDeleteThenInsert`,
+  multi-row INSERTs: the target's local_infile may be off);
+- **consolidated**: ColumnStore, DuckDB: engines that cannot take row-level deletes and updates
+  cheaply. The index's InnoDB staging (`_stage_rows`/`_stage_keys`) accumulates the checkpoints with
+  their position over the merge interval (every round with 0), then the merge deletes the changed
+  keys and bulk-loads the rows (`ApplyDeleteThenLoad`, LOAD DATA LOCAL; the child gets the
+  `localinfile` tag with a ColumnStore index); packed Aria (designed, whole-table rebuild, below)
+  belongs here too;
+- **consolidated by partition**: S3: the same staging, the merge rebuilds the partition touched (or
+  the whole table) and swaps it in with `EXCHANGE PARTITION`, the path of `repl-mariadb-s3-cdc`.
+
+The merge interval and the staging only make sense for the consolidated kinds. ColumnStore is
+written by the MariaDB destination itself (`repl-mariadb-mariadb-cdc`, the engine a parameter of
+the index, no plugin of its own, `IndexEngineDestination` "" for it): `CheckEngine` counts it as not
+transactional, so its checkpoints go through the staging; its table is made from the index's
+columns only (`dbhelper.ReplaceWithColumnstoreTable`, the conversion of the ColumnStore seed:
+no key, ColumnStore's types, COLUMNSTORE_CONVERSION.md), never an `ALTER ... ENGINE=Columnstore`
+of the InnoDB table with its key; `Apply` asks the table's engine on the target
+(`dbhelper.TableEngineConn`) and deletes then loads a ColumnStore table. S3 is written by its own
+plugin (enterprise, `repl-mariadb-s3-cdc`, its partition path); DuckDB by its apply provider, below.
+
+### Engine apply providers (DuckDB, decided 01/12)
+
+DuckDB stays enterprise: its apply is the private DuckDB plugin's (Signal18 Cloud Enterprise
+License, never in this repository nor in the public CDC library), and DuckDB is still an engine of
+the MariaDB destination for the user: an index of `repl-mariadb-mariadb-cdc` with `targetEngine`
+DuckDB, a consolidated apply. The DuckDB plugin is its **apply provider**: what the engine needs and
+the public MariaDB destination cannot give (every session out of the binlog with
+`binlog_format=MIXED`, `dbhelper.SessionNoBinlogMixed`: the engine refuses row events; the tables it
+refuses: no primary key, partitioned, other character sets, generated, invisible or BIT columns;
+the `INSTALL SONAME` of the engine) is in its binary, which runs the public CDC core like any
+destination.
+
+- **The mapping** is declared by the manifests (`applyProvider`: `{"plugin":
+  "repl-mariadb-mariadb-cdc", "engines": ["duckdb"]}`), read from the plugin directories
+  (`Cluster.indexEngineApplyProvider`, an installed provider first). repman declares it for the
+  DuckDB plugin by name (`cdcPlugins`), so a binary delivered before its manifest carried the field
+  is still the provider. `Cluster.IndexEngineDestination` (a method now: it reads the plugin
+  directories) is S3's plugin for S3, the apply provider for any other engine, "" for the engines
+  the MariaDB destination writes itself.
+- **The process**: `analyticIndexDest` routes a DuckDB index of the MariaDB destination to the
+  provider (also an index whose `destination` names the MariaDB destination explicitly): its
+  `index-<name>.toml` says `plugin = "repl-mariadb-duckdb-cdc"`, as the TOMLs written before did,
+  so an existing child's TOMLs are not rewritten (same bytes, same time: the supervisor restarts
+  nothing) and their positions (keyed by the TOML's name) stay. The old names stay aliases
+  (`duckdb`, `replplugin-duckdb`, an index with `destination = "duckdb"` and no engine).
+  `TestDuckDBIndexOfAnOlderChildKeepsItsTOML` proves it on a child shaped like a running one.
+- **The link** (`cdcLinkManifest`): a feed of an index whose engine its plugin provides is shown and
+  managed as `repl-mariadb-mariadb-cdc` (name, label "MariaDB CDC", icon), with `engine` and
+  `applyPlugin` in its JSON; the provider's tier, actions and settings kept. The index list gives
+  `plugin` (the link's) and `applyPlugin` (the binary's), the GUI "written by
+  repl-mariadb-mariadb-cdc, DuckDB applied by repl-mariadb-duckdb-cdc".
+- **Not installed or not granted**: the New Child Cluster lists DuckDB greyed with the reason naming
+  the provider ("plugin not installed on this instance (repl-mariadb-duckdb-cdc)", "requires the
+  enterprise plan (repl-mariadb-duckdb-cdc)"), the plan and the index put refuse it; an index kept
+  anyway stops with the supervisor's reason. Never another engine: the public MariaDB destination
+  refuses a DuckDB index (`InnoDB.RefuseEngine`, at the index's schema and at the apply), it never
+  writes one with a row session.
+- **The DuckDB child in table mode** (`replication-plugin-destination = repl-mariadb-duckdb-cdc`,
+  below) is unchanged: a feed without an index stays a link of the DuckDB plugin.
+- S3 is out of this model: its own plugin, its partition path.
+
+**Not yet: the insert-only merge.** A merge window that holds only INSERT events for an index's
+tables could skip the delete step (ColumnStore and DuckDB append, S3 loads into the current
+partition). It needs the event kind per table in the checkpoint (today a table's deletes carry the
+keys of its inserted rows too, which makes a replayed checkpoint give the same table), recorded in
+the staging, and a merge whose rows and staging purge commit together (today two transactions: a
+crash between them would load the appended rows twice into a table without a key). Then the
+index status says the last merge was append-only or consolidated.
 
 - **No MyISAM** (not crash safe; Aria is the non-transactional engine) and no page-compressed
   InnoDB: the MariaDB destination refuses `target_engine MyISAM` (`RefuseEngine`), the plan refuses
@@ -547,9 +626,10 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
   partitioned table's row format), and a partition packed in place makes the partitioned table
   unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
   applied, packed, swapped by `RENAME TABLE`.
-- **ColumnStore** is a MariaDB engine too, but its server is its own image (ColumnStore is built
-  into it, not a plugin of the official image), so it stays a kind of child: the child's image is
-  chosen at its creation, an index cannot change it.
+- **ColumnStore** is an engine of an index of the MariaDB child (above), from the engines bundle on
+  the official image (ENGINES_BUNDLE.md). The ColumnStore native kind
+  (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
+  native replication.
 
 ## Ready for parallel query
 
@@ -836,7 +916,9 @@ through the stream ("The stream and its transport"):
    (`Create`), an existing table of the same columns is emptied instead (`Truncater`). The target no
    longer needs the source's tables to make it;
 2. the query runs on the source in one `START TRANSACTION WITH CONSISTENT SNAPSHOT`, its rows
-   published in parts of 10000.
+   published in parts of 10000 (16 MB at most); into a column store (ColumnStore, DuckDB) in parts
+   of 500000 rows (128 MB at most, `initPartLimits`): each part is one bulk load, whose fixed cost
+   made an init of 10000-row parts load 3000 rows/s.
 
 **Capture: the micro_checkpoint_pack.** For the source tables of the indexes, the capture keeps
 the primary keys touched, nothing else, per source table: the keys to replace and the keys to
@@ -859,6 +941,46 @@ accumulation and the merge interval apply it unchanged. A customer renamed rewri
 its orders; an item deleted removes its lines, inserted again it brings them back; an order line
 moved to another item is rewritten with it. The keys are split across batches, never dropped
 (`max-keys-per-batch`, and 60000 placeholders at most per query).
+A target that refuses a long `IN` list gets the lookup of step 1 in halves: ColumnStore answers
+error 1178 above its `columnstore_max_allowed_in_values` (6000 by default, below the default
+10000 keys of a batch). The lookup is split and tried again, and the half becomes the cap of the
+index's next lookups (`indexMeta.lookupCap`), so the apply never stalls on that limit, whatever
+`max-keys-per-batch` says.
+
+**Set-based apply (the MariaDB destination, `SourceKeyApplier`).** The MariaDB destination does
+not look up the rows touched: every source table's key columns are columns of the denormalized
+table (and indexed there), so the rows a changed source key reaches are the rows holding it. The
+micro checkpoint carries, per source table, its changed keys (`TableFiles.SourceKeys`, as for S3)
+and the rows the restricted query gives back; its batches are 50000 keys (`max-keys-per-batch` when
+set): only the source's restricted query lists them, on its primary key, never the target.
+
+- direct apply (a transactional engine, no merge interval): per source table, its keys in a keyed
+  temporary table (bulk INSERTs under the placeholder limit) and one `DELETE dest JOIN keys`; then
+  the rows inserted;
+- staged (a column store, Aria, or a merge interval): the rows table gets a key on each source
+  table's columns; per source table its keys accumulate in `cdc_<index>_<schema>_<table>_skeys_<crc>`
+  (InnoDB, keyed), and the checkpoint's own keys delete the staged rows they reach (one join); the
+  merge deletes from the destination with one join per source table, then `INSERT … SELECT` the
+  staged rows. A column store cannot join another engine's table without its cross-engine
+  credentials (ColumnStore CAL0002): the keys are first copied into `…_dkeys_<crc>`, a table of its
+  own engine, and the join is between two ColumnStore tables. A join the engine refuses falls back
+  to explicit keys (1000 at a time, halved on error 1178).
+
+Statements of a 5M-key checkpoint of a one-table ColumnStore index, before and after: before, about
+1000 lookups (IN lists of 5000 to 10000 keys on ColumnStore), 500 source queries, 25000 staging
+deletes of 200 keys (each four statements), 25000 key inserts, 10000 row inserts, then a merge of
+5000 DELETEs of 1000 keys on ColumnStore; after, 100 source queries, per batch one key insert, one
+join delete on the staging and the row inserts (10000 in all), then a merge of four statements per
+source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
+own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
+
+**Removing an index** (`DeleteReplicationPluginIndex`): its process stopped, its files removed (TOML,
+State, applied, merged, checkpoints), its position row on the child's master deleted and its CDC
+work tables there dropped (`stage_rows`, `stage_keys`, `replace`, `delete`, `applied`, `_skeys_*`,
+`_dkeys_*`); its destination table, the index's data, is kept. An index added again under the same
+name starts from its own init (#2479: a disabled TOML kept its position and replayed it). A TOML an
+older release's removal left (disabled, no index) is purged at the next write of the index TOMLs.
+The whole-table feed of an index-mode child (off by design) is not listed as a link.
 
 The unpack reads the source as it is when it runs, past the pack: a change after the pack is read
 then, and again at its own pack, which gives the same rows. The packs published before the

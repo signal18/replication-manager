@@ -5,7 +5,7 @@ import RMButton from '../RMButton'
 import styles from './styles.module.scss'
 import { useDispatch } from 'react-redux'
 import ConfirmModal from '../Modals/ConfirmModal'
-import { runSysBench, cleanupSysBench } from '../../redux/clusterSlice'
+import { runSysBench, cleanupSysBench, stopSysBench } from '../../redux/clusterSlice'
 
 const SYSBENCH_TESTS = [
   { name: 'oltp_read_write', value: 'oltp_read_write' },
@@ -36,6 +36,14 @@ const THREAD_OPTIONS = [
 
 const TABLE_OPTIONS = [1, 2, 4, 8, 16, 32].map((n) => ({ name: n, value: n }))
 
+// all: the tables dropped, loaded, then the test run; prepare: the load only (a large data set
+// loaded once); run: the test on the tables there, nothing dropped or loaded
+const STEP_OPTIONS = [
+  { name: 'Prepare and run', value: 'all' },
+  { name: 'Prepare only', value: 'prepare' },
+  { name: 'Run on existing tables', value: 'run' }
+]
+
 const TIME_OPTIONS = [
   { name: '100s', value: 100 },
   { name: '5 min', value: 300 },
@@ -49,10 +57,12 @@ function DropdownSysbench({ clusterName }) {
   const dispatch = useDispatch()
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isCleanupConfirmOpen, setIsCleanupConfirmOpen] = useState(false)
+  const [isStopConfirmOpen, setIsStopConfirmOpen] = useState(false)
   const [selectedThread, setSelectedThread] = useState(THREAD_OPTIONS[0])
   const [selectedTest, setSelectedTest] = useState(SYSBENCH_TESTS[0])
   const [selectedTime, setSelectedTime] = useState(TIME_OPTIONS[0])
   const [selectedTables, setSelectedTables] = useState(TABLE_OPTIONS[0])
+  const [selectedSteps, setSelectedSteps] = useState(STEP_OPTIONS[0])
 
   const openConfirmModal = () => {
     setIsConfirmModalOpen(true)
@@ -63,7 +73,7 @@ function DropdownSysbench({ clusterName }) {
   }
 
   const runSysbench = () => {
-    dispatch(runSysBench({ clusterName, thread: selectedThread.value, test: selectedTest.value, time: selectedTime.value, tables: selectedTables.value }))
+    dispatch(runSysBench({ clusterName, thread: selectedThread.value, test: selectedTest.value, time: selectedTime.value, tables: selectedTables.value, steps: selectedSteps.value }))
     closeConfirmModal()
   }
   return (
@@ -72,8 +82,12 @@ function DropdownSysbench({ clusterName }) {
       <Dropdown options={THREAD_OPTIONS} onChange={(value) => setSelectedThread(value)} label='Threads' selectedValue={selectedThread.value} />
       <Dropdown options={TIME_OPTIONS} onChange={(value) => setSelectedTime(value)} label='Time' selectedValue={selectedTime.value} />
       <Dropdown options={TABLE_OPTIONS} onChange={(value) => setSelectedTables(value)} label='Tables' selectedValue={selectedTables.value} />
+      <Dropdown options={STEP_OPTIONS} onChange={(value) => setSelectedSteps(value)} label='Steps' selectedValue={selectedSteps.value} />
       <RMButton type='button' onClick={openConfirmModal}>
         Run
+      </RMButton>
+      <RMButton type='button' colorScheme='orange' onClick={() => setIsStopConfirmOpen(true)}>
+        Stop
       </RMButton>
       <RMButton type='button' colorScheme='red' onClick={() => setIsCleanupConfirmOpen(true)}>
         Cleanup
@@ -84,8 +98,23 @@ function DropdownSysbench({ clusterName }) {
           closeModal={closeConfirmModal}
           title={selectedThread.value === 0
             ? `Run ${selectedTest.name} for ${selectedTime.name}, scaling threads from 1 to 2×CPU cores?`
-            : `Run ${selectedTest.name} on ${selectedTables.name} table(s) with ${selectedThread.name} threads for ${selectedTime.name}?`}
+            : selectedSteps.value === 'prepare'
+              ? `Drop and load the ${selectedTest.name} tables (${selectedTables.name}), no run?`
+              : selectedSteps.value === 'run'
+                ? `Run ${selectedTest.name} on the existing ${selectedTables.name} table(s) with ${selectedThread.name} threads for ${selectedTime.name}, nothing dropped or loaded?`
+                : `Run ${selectedTest.name} on ${selectedTables.name} table(s) with ${selectedThread.name} threads for ${selectedTime.name}?`}
           onConfirmClick={runSysbench}
+        />
+      )}
+      {isStopConfirmOpen && (
+        <ConfirmModal
+          isOpen={isStopConfirmOpen}
+          closeModal={() => setIsStopConfirmOpen(false)}
+          title='Stop the running sysbench? Its tables stay until Cleanup.'
+          onConfirmClick={() => {
+            dispatch(stopSysBench({ clusterName }))
+            setIsStopConfirmOpen(false)
+          }}
         />
       )}
       {isCleanupConfirmOpen && (

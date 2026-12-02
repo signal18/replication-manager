@@ -628,7 +628,11 @@ func (cluster *Cluster) SwitchCloud18Shared() {
 	if cluster.Conf.Cloud18 {
 		cluster.Conf.Cloud18Shared = !cluster.Conf.Cloud18Shared
 	}
-
+	// An offer put on sale lends its plan above the floor; sold, it takes it back at once
+	// (the ledger's sale reclaim, resource_ledger.go).
+	if cluster.resources != nil {
+		cluster.resources.SetForSale(cluster.Name, cluster.ForSaleFloor())
+	}
 }
 func (cluster *Cluster) SwitchCloud18() {
 	cluster.Conf.Cloud18 = !cluster.Conf.Cloud18

@@ -40,7 +40,7 @@ FROM golang:1.26-bookworm AS final
 
 ENV PROXYSQL_VERSION=2.7.3
 ENV MARIADB_VERSION=11.4
-ENV MYDUMPER_VERSION=0.17.1-1
+ENV MYDUMPER_VERSION=1.0.19-1
 # One build (#2444): the dev tree runs ./replication-manager-pro or -osc, whose name
 # selects the install profile; only the layout is fixed here.
 ENV REPLICATION_MANAGER_INSTALL_LAYOUT=package

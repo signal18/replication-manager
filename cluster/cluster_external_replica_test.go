@@ -69,7 +69,7 @@ func TestExternalReplicasFollowTheChildDiscovery(t *testing.T) {
 	if n.State != stateSlave || n.Cluster != "child" || n.PluginLabel != "Native" || n.LagSeconds != 3 || n.GTID != "0-1-42" || !n.CopyRunning || !n.ApplyRunning {
 		t.Errorf("native child master %+v", n)
 	}
-	if d := byServer["db1.dwh:3306"]; d.Cluster != "dwh" || d.PluginLabel != "MariaDB (InnoDB) CDC" || d.PluginType != string(ReplicationKindCDC) {
+	if d := byServer["db1.dwh:3306"]; d.Cluster != "dwh" || d.PluginLabel != "MariaDB CDC" || d.PluginType != string(ReplicationKindCDC) {
 		t.Errorf("CDC child master %+v", d)
 	}
 	if _, ok := byServer["db2.child:3306"]; ok {
@@ -100,10 +100,10 @@ func TestRemoteParentAndChildren(t *testing.T) {
 
 	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginPublishS3Provider: "cloud18", ReplicationPluginCheckpointInterval: 10, ReplicationPluginSubscriberTimeout: 300}}
 	now := time.Now()
-	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
+	row := `{"connectionName":{"String":"cdc:feed","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"secondsBehindMaster":{"Int64":12,"Valid":true},"gtidSlavePos":{"String":"0-1-9","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB CDC","transport":"s3"}`
 	fresh := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", APIPublicURL: "https://dev4.example", AppliedSeq: 540, Replication: []byte(row), Time: now.Add(-5 * time.Second).UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(fresh, 544, now)
-	if e.Server != "db1.dev4-tpcc:3306" || e.Flavor != "MariaDB" || e.Cluster != "dev4-tpcc" || e.URI != "a.dev4.z" || !e.Remote || e.PluginLabel != "MariaDB (InnoDB) CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "all" {
+	if e.Server != "db1.dev4-tpcc:3306" || e.Flavor != "MariaDB" || e.Cluster != "dev4-tpcc" || e.URI != "a.dev4.z" || !e.Remote || e.PluginLabel != "MariaDB CDC" || e.Transport != "s3" || e.State != stateSlave || e.LagCheckpoints != 4 || e.LagSeconds != 12 || !e.ApplyRunning || e.GTID != "0-1-9" || e.Link != "https://dev4.example" || e.Name != "all" {
 		t.Errorf("fresh subscriber %+v", e)
 	}
 	caught := fresh
@@ -226,7 +226,7 @@ func TestCDCLinkIsAMonitoredObject(t *testing.T) {
 	info := &CDCInfo{Index: "all", Path: "s3://repman/2/publishers/p/u/c/all", PublishedSeq: 7, AppliedSeq: 5, LagCheckpoints: 2, CheckpointBytes: 1200}
 	// a remote subscriber: its object's row and version
 	src := &Cluster{Name: "dev3-tpcc", Conf: &config.Config{ReplicationPluginCheckpointInterval: 10}}
-	subRow := `{"connectionName":{"String":"cdc:feed","Valid":true},"usingGtid":{"String":"Slave_Pos","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB (InnoDB) CDC","transport":"s3"}`
+	subRow := `{"connectionName":{"String":"cdc:feed","Valid":true},"usingGtid":{"String":"Slave_Pos","Valid":true},"slaveIoRunning":{"String":"Yes","Valid":true},"slaveSqlRunning":{"String":"Yes","Valid":true},"plugin":"repl-mariadb-mariadb-cdc","pluginType":"cdc","pluginLabel":"MariaDB CDC","transport":"s3"}`
 	sub := wire.S3Subscriber{URI: "a.dev4.z", Cluster: "dev4-tpcc", Server: "db1.dev4-tpcc:3306", Flavor: "MariaDB", DBVersion: []byte(`{"flavor":"MariaDB","major":11}`), Replication: []byte(subRow), Time: time.Now().UTC().Format(time.RFC3339)}
 	e := src.subscriberReplica(sub, 1, time.Now())
 	l := newCDCLink(src, e, sub.Replication, sub.DBVersion, info)
@@ -456,5 +456,26 @@ func TestLinkChannelNames(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no WARN0368 for the stopped link")
+	}
+}
+
+// A CDC feed disabled in its TOML (an index-mode child's whole-table feed) is a link, but not a
+// stopped one: no WARN0368. The same row not started (enabled, no runner) still opens it.
+func TestDisabledCDCFeedIsNotAStoppedLink(t *testing.T) {
+	disabled := channel("cdc:repl-mariadb-mariadb-cdc", "db1.parent", "No", "No")
+	disabled.Kind = string(ReplicationKindCDC)
+	disabled.SlaveSQLRunningState = sql.NullString{String: "disabled", Valid: true}
+	if !cdcFeedDisabled(disabled) {
+		t.Fatal("a disabled CDC row is not seen as disabled")
+	}
+	notStarted := disabled
+	notStarted.SlaveSQLRunningState = sql.NullString{String: "not started", Valid: true}
+	if cdcFeedDisabled(notStarted) {
+		t.Fatal("a CDC row not started is seen as disabled")
+	}
+	native := channel("", "db1.parent", "No", "No")
+	native.SlaveSQLRunningState = sql.NullString{String: "disabled", Valid: true}
+	if cdcFeedDisabled(native) {
+		t.Fatal("a native row is never a disabled CDC feed")
 	}
 }

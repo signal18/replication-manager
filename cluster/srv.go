@@ -342,8 +342,9 @@ type ServerMonitor struct {
 	PendingCgroupShrink             bool                                 `json:"-"`                     // a memory live-shrink lowered the buffer pool and is waiting for the async InnoDB resize to complete before shrinking the cgroup (anti-OOM)
 	pendingK8sMemoryResize          atomic.Pointer[K8sMemoryResizeState] // a native Kubernetes Pod memory resize was requested and is awaiting kubelet confirmation (see cluster_resize_k8s.go); written from the resize-dispatch path, read/cleared from the monitor tick -- different goroutines, so atomic not a plain pointer (GetPendingK8sMemoryResize/SetPendingK8sMemoryResize below)
 	eventSchema                     atomic.Pointer[EventSchema]          // the scheduled database events of the last schema scan (schema_events.go); written by the scan, read by the schema diff and the /schema/events view -- different goroutines, so atomic
-	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
-	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie (owned by cookie mechanism, single writer assumption)
+	RestartNode                     string                               // RestartNode stores node parameter for restart container cookie; written and read under restartParamsMu (SetRestartParams/GetRestartParams): the API, the jobs refresh and the background restart write it from different goroutines
+	RestartRid                      string                               // RestartRid stores rid parameter for restart container cookie; under restartParamsMu, like RestartNode
+	restartParamsMu                 sync.Mutex                           // guards RestartNode and RestartRid
 	jobMutex                        sync.Mutex                           // protects IsRunningJobs flag
 	configGenMutex                  sync.Mutex                           // protects config generation operations
 	dbLogMigrateMutex               sync.Mutex                           // serializes concurrent attempts at the lazy legacy->backup-backed fetched DB log migration
@@ -358,7 +359,6 @@ type ServerMonitor struct {
 	snapshotsRunning            atomic.Int32
 	binlogCopyRunning           atomic.Int32
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
-	restartInProgress           atomic.Bool                        // a restart of this server runs in the background (CheckRestartContainerCookies): the monitor tick never waits for it, and it is never started twice
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
@@ -376,6 +376,7 @@ type ServerMonitor struct {
 	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
 	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
 	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
+	pendingTag                  pendingTagVars                     // the variables of a tag that changed, kept out of the delta until they converge (srv_cnf_pending_tag.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
 	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
 	restoreKeptMu               sync.Mutex                         // guards restoreKept
@@ -1731,10 +1732,12 @@ func (server *ServerMonitor) Refresh() error {
 			server.IsSlave = false
 		}
 		// no channel of replication-source-name: a child cluster's master replicates from its
-		// parent through the parent's name, not its own. Its GTID mode is its channels' (a GTID
-		// channel to the parent is GTID), never left at its zero value: the GUI and the
-		// positions read it (dev4-dwh 30/11: binlog file:pos shown for a GTID link)
-		server.HaveMariaDBGTID = server.DBVersion.IsMariaDB() && nativeLinksUseGTID(native)
+		// parent through the parent's name, not its own. Its GTID mode is its links' (a GTID
+		// channel to the parent, or a CDC feed, which always replicates by GTID), never left at
+		// its zero value: the GUI and the positions read it (dev4-dwh 30/11: binlog file:pos
+		// shown for a GTID link; an index-mode child, which has CDC feeds and no native channel,
+		// was shown positional)
+		server.HaveMariaDBGTID = server.DBVersion.IsMariaDB() && linksUseGTID(server.Replications)
 	} else {
 
 		server.IsSlave = true
@@ -2877,10 +2880,10 @@ func (server *ServerMonitor) refreshReplicationParallelism() {
 // the queries already running on it to finish.
 const replacedPoolGrace = 30 * time.Second
 
-// nativeLinksUseGTID: one of the native channels replicates by MariaDB GTID (Slave_Pos or
-// Current_Pos).
-func nativeLinksUseGTID(native ReplicationList) bool {
-	for _, r := range native {
+// linksUseGTID: one of the links replicates by MariaDB GTID (Slave_Pos or Current_Pos): a native
+// channel in GTID mode, or a CDC feed (its row says Slave_Pos: it captures and applies by GTID).
+func linksUseGTID(links ReplicationList) bool {
+	for _, r := range links {
 		if m := r.Row().UsingGtid.String; m == "Slave_Pos" || m == "Current_Pos" {
 			return true
 		}

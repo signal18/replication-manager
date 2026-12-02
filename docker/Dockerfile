@@ -22,7 +22,7 @@ FROM debian:bookworm-slim
 
 ENV PROXYSQL_VERSION=2.7.3
 ENV MARIADB_VERSION=11.4
-ENV MYDUMPER_VERSION=0.17.1-1
+ENV MYDUMPER_VERSION=1.0.19-1
 # One build (#2444): one server binary; the image sets its install profile
 # (the defaults of the old osc flavour) and the package layout.
 ENV REPLICATION_MANAGER_INSTALL_PROFILE=osc

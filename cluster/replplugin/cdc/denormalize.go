@@ -46,6 +46,10 @@ import (
 
 const (
 	defaultMaxKeysPerBatch = 10000
+	// setBasedMaxKeysPerBatch: the default for a destination that applies by source key on its
+	// target (SourceKeyApplier): the keys go to the target in a keyed table, never in an IN list,
+	// only the source's restricted query lists them (its primary key, maxArgsPerQuery at most)
+	setBasedMaxKeysPerBatch = 50000
 	// maxArgsPerQuery: the placeholders of one restricted query, under MariaDB's 65535
 	maxArgsPerQuery = 60000
 )
@@ -66,11 +70,21 @@ type indexMeta struct {
 	keyPos  []int    // the positions of key in columns
 	fields  []field  // the result's columns as the source describes them
 	part    *partitioning
+	// setBased: applied by source key on the target (SourceKeyApplier): no lookup of the rows
+	// touched, larger batches
+	setBased bool
+	// lookupCap: the most keys one lookup of the rows touched may list on the target, learnt
+	// from its refusal (0: no refusal yet). ColumnStore refuses an IN list longer than its
+	// columnstore_max_allowed_in_values (6000 by default) with error 1178.
+	lookupCap int
 }
 
 func (m *indexMeta) maxKeys() int {
 	if m.idx.MaxKeysPerBatch > 0 {
 		return m.idx.MaxKeysPerBatch
+	}
+	if m.setBased {
+		return setBasedMaxKeysPerBatch
 	}
 	return defaultMaxKeysPerBatch
 }
@@ -490,7 +504,9 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 	}
 	for _, c := range conds {
 		for _, w := range where {
-			keys, q, err := dbhelper.SelectKeysWhere(ctx, target, w.schema, w.table, meta.key, c)
+			keys, q, err := meta.selectKeysCapped(c, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
+				return dbhelper.SelectKeysWhere(ctx, target, w.schema, w.table, meta.key, c)
+			})
 			if err != nil {
 				if w.schema == wire.CDCSchema && isNoSuchTable(err) {
 					continue // nothing accumulated for it yet
@@ -529,6 +545,40 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 		files[t.Inserts] = ins
 	}
 	return t, files, nil
+}
+
+// selectKeysCapped runs lookup on cond's keys, at most meta.lookupCap keys per call. A call the
+// target refuses for the length of its IN list (error 1178: ColumnStore's
+// columnstore_max_allowed_in_values) is split in halves and tried again, and the cap is lowered
+// to the half for the next lookups of the index: the rows touched are never dropped, and the
+// checkpoint never fails on the target's limit whatever max_keys_per_batch says.
+func (m *indexMeta) selectKeysCapped(cond dbhelper.KeyCondition, lookup func(dbhelper.KeyCondition) ([][]interface{}, string, error)) ([][]interface{}, string, error) {
+	var out [][]interface{}
+	for start := 0; start < len(cond.Keys); {
+		end := len(cond.Keys)
+		if m.lookupCap > 0 && end-start > m.lookupCap {
+			end = start + m.lookupCap
+		}
+		part := dbhelper.KeyCondition{Columns: cond.Columns, Keys: cond.Keys[start:end]}
+		keys, q, err := lookup(part)
+		if err != nil {
+			if !isTooManyInValues(err) || end-start < 2 {
+				return out, q, err
+			}
+			m.lookupCap = (end - start) / 2
+			continue // the same start, at the lowered cap
+		}
+		out = append(out, keys...)
+		start = end
+	}
+	return out, "", nil
+}
+
+// isTooManyInValues: error 1178 (ER_CHECK_NOT_IMPLEMENTED), what ColumnStore answers to an IN
+// list longer than its columnstore_max_allowed_in_values.
+func isTooManyInValues(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1178
 }
 
 // unpackBySourceKey is the unpack for a destination that deletes by source key
