@@ -13,9 +13,10 @@ monitor on it is not considered an app"):
 > and exactly one monitor. An app has exactly one monitor and delegates its check to it: the app's
 > state is its monitor's state (one check, one state, one alert). The app's own checks are
 > deployment checks (service definition, live resize, database provisioning, gateway conflicts,
-> resource cap), feeding the same object's states: never a second monitor. An app template has no
-> configurator: a database is deployed by the RDBMS deployer, and any other product that needs a
-> configurator gets its own monitor family with its configuration from its moduleset (PHP first).**
+> resource cap), feeding the same object's states: never a second monitor. The app template is
+> configuration (versioned, overridable per key, drift-checked, applied through the cluster's
+> workflow); a product that needs a real configurator gets its own monitor family and its moduleset
+> (the databases through the RDBMS deployer, PHP first among the apps).**
 
 ---
 
@@ -53,8 +54,9 @@ implemented by specialized deployers. The **RDBMS deployer** is the rich one: th
 analytic engines bundle, the configurator (memory split between engines from the DBU plan, tags,
 engine settings, the moduleset as reference, preserved variables, drift states), the
 data/log/backup volumes, the reseed and backup integration. It deploys **every
-database on every orchestrator**: new MariaDB from templates is not a goal. **An app template has no
-configurator; anything that needs one is deployed by the RDBMS deployer.** So PostgreSQL's target is
+database on every orchestrator**: new MariaDB from templates is not a goal. **The app template is configuration** (in the config
+repo, per-key overrides, a drift state, applied through the cluster's workflow: section 3.9), and
+a product that needs a real configurator gets its monitor family and its moduleset. So PostgreSQL's target is
 a PostgreSQL branch of the RDBMS deployer, with its own configurator part and sidecars; the template
 stays for the members deployed so far. Monitoring as decided: every app delegates its check to its
 one monitor (for PostgreSQL from a template, monitor_rdbms). Three layers: an object monitor pings,
@@ -247,9 +249,11 @@ rest answered `ErrOrchestratorNotSupported`).
   description (topology, volumes, units, routes, a jobs or init container, an image). A candidate for
   new proxies (3.7).
 
-**The rule: an app template has no configurator.** A database is deployed by the RDBMS deployer;
-any other product that needs a configurator gets its own monitor family, its configuration from its
-moduleset (3.8). Today's app configurator (`app_configurator.go`, #1850) breaks the rule in two
+**The rule: the app template is configuration** (3.9): a product's configuration lives in its
+template (start-script keys, files rendered from the plan) or in its moduleset, with the guarantees
+of the cluster configuration either way. A product that needs a real configurator does not hide it
+in a template: a database is deployed by the RDBMS deployer, any other product gets its own monitor
+family with its configuration from its moduleset (3.8). Today's app configurator (`app_configurator.go`, #1850) breaks the rule in two
 places: the PostgreSQL engine templates (moved by 3.6) and the `php` runtime configurator (moved by
 3.8: monitor_php and the PHP moduleset, decided).
 
@@ -491,8 +495,9 @@ and orchestrator, plus the proxy regtests. Only new proxies; existing ones keep 
 - **any product that needs a configurator gets its own monitor family, and its configuration comes
   from its moduleset** (its rulesets on the collector, exported to `share/opensvc/` per T21), the way
   monitor_rdbms goes with the database configurator and its 151 rulesets;
-- **the app template stays configurator-free**: an app with configuration needs is a product, with
-  its monitor plus its moduleset, never a configurator hidden in a template.
+- **no configurator hidden in an app template**: simple sizing rules may live in the template,
+  which is configuration (3.9); a product with real configuration needs is a product family, with its
+  monitor plus its moduleset.
 
 **PHP today.** The app configurator (`app_configurator.go`, #1850) renders the engine's moduleset
 when a template sets `prov-app-configurator = "php"`. The moduleset exists:
@@ -513,16 +518,36 @@ looks inside PHP: the app is probed by its routes or by `port`.
 | route or port probe | **monitor_php**: **ping** the php-fpm status page (`pm.status_path`, its `ping.path`); **collect** the pool (active, idle and total processes, `listen queue`, `max children reached`, accepted connections), opcache (`opcache_get_status`: memory used and wasted, hit rate, cached scripts, restarts), slow requests (`slow requests` counter, the slowlog when exposed); **die** when the status page does not answer within the timeout, with the fail count and its states |
 | none | states (T3): `max children reached` rising (workload, WARN), opcache full or restarting (config, WARN), listen queue growing (workload, WARN), slow requests rising (workload); the HTTP routes keep being checked by the same monitor (monitor_php embeds monitor_http's route checks) |
 
-**Other app templates with configuration logic, to follow the same path** (the catalogue lives
-outside this repository; to inventory there before each step):
-- **Valkey / Redis**: `maxmemory`, the eviction policy and persistence follow the plan (APPERR017
-  says when `maxmemory` is missing): monitor_redis exists, a Redis moduleset to create;
-- **Memcached**: the memory (`-m`) and connections from the plan: monitor_memcached exists, a
-  moduleset to create;
-- **Manticore**: `searchd` memory and its RT index settings: monitor_manticore exists, a moduleset
-  to create;
-- any template whose start script or `APP_RELOAD_COMMAND` writes configuration from the plan (a web
-  runtime, a worker): a product family, or plain start-script keys when it has no sizing logic.
+**Other app templates with configuration logic** (the catalogue lives outside this repository; to
+inventory there): they keep their sizing in their template once the template is configuration
+(3.9), and take the monitor family + moduleset path only if their rules grow into a configurator:
+- **Valkey / Redis**: `maxmemory`, the eviction policy and persistence from the plan (APPERR017 says
+  when `maxmemory` is missing); monitor_redis exists;
+- **Memcached**: the memory (`-m`) and connections from the plan; monitor_memcached exists;
+- **Manticore**: `searchd` memory and its RT index settings; monitor_manticore exists;
+- any template whose start script or `APP_RELOAD_COMMAND` writes configuration from the plan.
+
+### 3.9 The app template is configuration
+
+**Refined (Stéphane, 02/12):** a product's configuration can live in its **app template** (start
+script keys, config files the template renders from the plan) or in its **moduleset**. Either way
+**the template is configuration**, with the same guarantees as the cluster configuration. A product
+whose sizing is simple rules over the plan (Valkey's `maxmemory`, Memcached's `-m`) may keep it in
+its template, **if** the template meets these guarantees; a product that needs a real configurator
+(engines sharing memory, tags, many rulesets: PHP's pool and opcache, the databases) takes the
+monitor family + moduleset path (3.8, 3.2).
+
+| Guarantee (cluster config has it) | App templates today | Missing |
+|---|---|---|
+| **Versioned and tracked** in the config repo, written only through the save path (T25) | the app's config is `<cluster>/apps/<app>.toml`, written by `cluster_app.go: SaveApp`; `SaveCallBack` calls `SaveAppConfigs` (good), but `SaveApp` is also called directly from `ClearAppProvisioned` (`cluster.go`), `app_api_token.go`, `cluster_app_import.go`, `sync_s3_provider.go` and the API (`api_app.go`); **`PushConfigToGit` stages `<cluster>/*.toml` only, not `<cluster>/apps/*.toml`**. The templates themselves live in `.templates/apps` (global and per cluster, editable local copies) and `.templates/repos/apps` (a pull-only cache of `prov-app-template-repo`), none staged | stage `apps/*.toml` and the cluster's local templates in the config repo; every app write through `SaveCallBack` only (the other callers set state and call `Save()`); the app records **which template version** it was rendered from (the template repo commit or a content hash): today it records the template name only (`ProvAppTemplate`; `AppConfigVersion` is a schema migration marker, not a template version) |
+| **Per-key overrides**, like preserved variables | a field-level split in the reset: template-owned fields overwritten, identity fields preserved (`api_app.go: applyTemplateOwnedProjection`); the app settings API changes keys, but nothing remembers that a key was overridden on purpose | an override list per app (key, value, who, when), kept over a template refresh and shown as overridden, the preserved-variables model applied to template keys |
+| **Drift detection** as a state | `RefreshAppTemplateMD5` compares the rendered service definition with the orchestrator's (APPERR012); the reset has an impact preview (`handlerMuxAppResetFromTemplatePreview`, `buildTemplateProjectionImpact`), on demand only | a state when the app's rendered config differs from its template's current version (a new template commit, a local edit), the counterpart of WARN0179, with the diff; checked on the template's refresh, never per tick (T17) |
+| **Changes applied through the cluster's action workflow** | the reset from template rewrites the app config; the change reaches the service by a refresh or reprovision the operator runs; the live resize has its reload task (`APP_RELOAD_COMMAND`) | "apply config" as the deployment primitive (`Act: apply-config`), run by the cluster's workflow over the app's instances (4.5): stop, apply, start, node by node, or the reload when the template declares one |
+| **Visible and editable in the GUI, with history** | the templates API and GUI (`/api/clusters/{cluster}/templates/apps`, local copies, reset and its preview) | the history: the config repo's log of the app's file and of its template (once staged), shown per app with the diff between versions; the override list and the drift state on the app page |
+
+So the four missing pieces are: **the app files and the local templates in the config repo with
+the template version recorded**, **per-key overrides**, **a drift state against the template's
+version**, and **apply-config through the cluster workflow**; the GUI history follows from the first.
 
 ---
 
@@ -917,20 +942,27 @@ new databases and proxies keep the weaker placement of their paths.
    `repl-postgresql-postgresql` plugin, the analytic extensions sidecar, the marketplace builder on
    `prov-db-*` for new clusters. Existing template members untouched. Gate: PostgreSQL stream and
    logical regtests on OpenSVC and Kubernetes.
-7. **monitor_php and the PHP moduleset** (section 3.8): the sizing formulas of
+7. **The app template is configuration** (section 3.9): `apps/*.toml` and the cluster's local
+   templates staged in the config repo, every app write through `SaveCallBack` (T25), the template
+   version recorded on the app, per-key overrides kept over a refresh, a drift state against the
+   template's version, apply-config as a deployment primitive run by the cluster's workflow, the
+   history and overrides in the GUI. Gate: unit tests of the save path and the staging, the config
+   sync between two peers, a template change on a dev instance raising then clearing the drift state.
+8. **monitor_php and the PHP moduleset** (section 3.8): the sizing formulas of
    `appConfiguratorSizing` moved into the PHP moduleset's rulesets on the collector, then exported
    (T21); the template names the product (`app-monitor-mode = "php"`) instead of
    `prov-app-configurator`; monitor_php (ping the php-fpm status, collect pool, opcache and slow
    requests, die) embedding monitor_http's route checks; the reload as the `apply-config` primitive.
-   Existing PHP apps keep their rendered files until their next apply. Then the same path for
-   Valkey/Redis, Memcached and Manticore (their monitors exist, their modulesets to create). Gate:
+   Existing PHP apps keep their rendered files until their next apply. Valkey/Redis, Memcached and
+   Manticore may keep their simple sizing in their templates once step 7 makes templates
+   configuration; a moduleset only if their rules grow into a configurator. Gate:
    unit tests on recorded status pages, a PHP app on a dev instance resized live.
-8. **New proxies from templates** (candidate, Q3): HAProxy first, `flex` or `failover`, on each
+9. **New proxies from templates** (candidate, Q3): HAProxy first, `flex` or `failover`, on each
    orchestrator that implements the app template deployer (OpenSVC; Kubernetes once it reads
    templates), monitor_proxy. Only new proxies. Gate: the proxy regtests per orchestrator.
-9. **Proxmox**: its implementation of the interface through the orchestrator interface, lifecycle
+10. **Proxmox**: its implementation of the interface through the orchestrator interface, lifecycle
    on the existing VMs first; VM sizing (units), disks (volumes) and Proxmox HA (failover) only on a
-   client's request. Scheduled by the paying client's need, never behind steps 6 to 8.
+   client's request. Scheduled by the paying client's need, never behind steps 6 to 9.
 
 ---
 
