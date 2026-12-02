@@ -337,6 +337,9 @@ func TestSubscriptionMarkDue(t *testing.T) {
 		}
 	}
 	tick() // first check, in flight until release
+	for m.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
 	if !cl.MarkDue("app/a") || !cl.MarkDue("app/a") {
 		t.Fatal("MarkDue of a subscribed member must answer true")
 	}

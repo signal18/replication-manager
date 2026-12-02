@@ -108,8 +108,9 @@ func (cluster *Cluster) Subscribe(s MonitorSubscription) error {
 		r.subs = make(map[string]*monitorSubscription)
 	}
 	if cur, ok := r.subs[s.Member]; ok {
+		// Member never changes (read without the lock); the rest under it
 		cur.mu.Lock()
-		cur.MonitorSubscription = s
+		cur.Monitor, cur.Interval, cur.Deadline, cur.Source = s.Monitor, s.Interval, s.Deadline, s.Source
 		cur.mu.Unlock()
 		return nil
 	}
@@ -260,7 +261,7 @@ func (cluster *Cluster) startDueSubscriptions(subs []*monitorSubscription, now t
 					onDone(s)
 				}
 			}()
-			defer cluster.LogPanicToFile("monitor " + s.Member)
+			defer cluster.LogPanicToFile("monitor " + m.GetId())
 			wg := new(sync.WaitGroup)
 			wg.Add(1)
 			m.Check(wg)
