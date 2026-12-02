@@ -135,6 +135,8 @@ var proxyACLRules = []ACLRule{
 	{"/actions/stop", nil, []string{config.GrantProxyStop}},
 	{"/actions/abort", nil, []string{config.GrantProxyStop}},
 	{"/actions/clear", nil, []string{config.GrantProxyStart}},
+	// the cluster action workflow's restart (stop, refresh, start): both grants, like a server's
+	{"/actions/restart", []string{config.GrantProxyStop, config.GrantProxyStart}, nil},
 	{"/actions/staging", nil, []string{config.GrantClusterStaging}},
 }
 

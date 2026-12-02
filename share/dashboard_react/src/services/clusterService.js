@@ -180,6 +180,7 @@ export const clusterService = {
   unprovisionProxy,
   startProxy,
   stopProxy,
+  restartProxy,
   abortProxy,
   clearProxy,
   stagingProxy,
@@ -830,6 +831,10 @@ function startProxy(clusterName, proxyId, baseURL) {
 
 function stopProxy(clusterName, proxyId, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/proxies/${proxyId}/actions/stop`)
+}
+
+function restartProxy(clusterName, proxyId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/proxies/${proxyId}/actions/restart`)
 }
 
 function abortProxy(clusterName, proxyId, baseURL) {
