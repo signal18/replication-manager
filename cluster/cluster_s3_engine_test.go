@@ -301,3 +301,16 @@ func TestS3EnginePathStyle(t *testing.T) {
 		t.Errorf("no backend: s3_protocol_version %q, want commented", got)
 	}
 }
+
+// before the server answers, the version comes from its MariaDB image
+func TestMariaDBImageVersion(t *testing.T) {
+	for image, want := range map[string]bool{
+		"mariadb:12.3.4": true, "docker.io/library/mariadb:11.8": true, "mariadb:10.11.7-ubi": true, "mariadb:latest": true,
+		"mariadb": true, "quay.io/mariadb-foundation/mariadb-devel:11.4": true, "mariadb:10.6.16": false, "mariadb:10.5": false,
+		"mysql:8.4": false, "percona:8.0": false, "": false,
+	} {
+		if got := s3PathStyleSupported(mariaDBImageVersion(image)); got != want {
+			t.Errorf("%q: path-style %v, want %v", image, got, want)
+		}
+	}
+}

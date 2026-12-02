@@ -50,6 +50,44 @@ func s3PathStyleSupported(v *version.Version) bool {
 	return v.GreaterEqualReleaseList(s3PathStyleMariaDB...) || v.GreaterEqual("11.4")
 }
 
+// s3EngineVersion is the version the S3 engine lines are written for: the monitored version, or,
+// while the server has never answered (a first provision, a start after a replication-manager
+// restart with the server down: the config is rendered before the server runs), the version of
+// the MariaDB image it is deployed from (mariadb:12.3.4, a tag without a version such as latest
+// meaning a current MariaDB). nil when neither says.
+func (server *ServerMonitor) s3EngineVersion() *version.Version {
+	if v := server.DBVersion; v != nil && v.Major > 0 {
+		return v
+	}
+	return mariaDBImageVersion(server.deployImage())
+}
+
+// mariaDBImageVersion reads a MariaDB version from an image reference: the repository must name
+// MariaDB; a numeric tag (12.3.4, 11.8, 10.11.7-ubi) gives that version, a tag without a number
+// (latest, lts, none) a current MariaDB. nil for any other image.
+func mariaDBImageVersion(image string) *version.Version {
+	ref := strings.ToLower(strings.TrimSpace(image))
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	repo, tag := ref, ""
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		repo, tag = ref[:i], ref[i+1:]
+	}
+	if !strings.Contains(repo, "mariadb") {
+		return nil
+	}
+	if tag == "" || tag[0] < '0' || tag[0] > '9' {
+		v, _ := version.NewVersionFromString("MariaDB", "99.0.0")
+		return v
+	}
+	v, _ := version.NewVersionFromString("MariaDB", tag)
+	if v.Major == 0 {
+		return nil
+	}
+	return v
+}
+
 // s3HostIsAWS says whether an S3 host is Amazon's (s3.amazonaws.com, s3.<region>.amazonaws.com,
 // the .cn partition): there MariaDB's default addressing (Auto) applies. Any other S3 (MinIO,
 // the Cloud18 storage, OVH, an app provider) is reached with path-style URLs: virtual-host style
