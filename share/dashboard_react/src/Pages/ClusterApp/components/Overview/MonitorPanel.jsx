@@ -9,7 +9,8 @@ import styles from './styles.module.scss'
 
 const bytes = (v) => {
   const n = Number(v)
-  if (!Number.isFinite(n) || n <= 0) return v === '0' ? '0' : ''
+  if (!Number.isFinite(n) || n < 0) return ''
+  if (n === 0) return '0 B'
   const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   let i = 0
   let x = n
