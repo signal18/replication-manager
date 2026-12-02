@@ -271,4 +271,13 @@ func TestProductCheckFailureRecordsAPPERR013(t *testing.T) {
 	if !ok || !strings.Contains(st.ErrDesc, "memcached check of 127.0.0.1:1 failed") {
 		t.Fatalf("APPERR013 not recorded: %v", app.ErrState)
 	}
+	// a full app-host name is called as is, a short one on the app's cluster address
+	app.Host = "cache.c1.svc.cloud18"
+	if h := app.productHost(); h != "127.0.0.1" {
+		t.Fatalf("full app-host: want 127.0.0.1, got %s", h)
+	}
+	app.AppConfig.AppHost = "cache"
+	if h := app.productHost(); h != "cache.c1.svc.cloud18" {
+		t.Fatalf("short app-host: want the cluster address, got %s", h)
+	}
 }

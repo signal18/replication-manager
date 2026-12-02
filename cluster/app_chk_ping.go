@@ -238,7 +238,7 @@ func (app *App) noRouteProbeErrDesc(errKey string, err error) string {
 	case ErrAppCertificate:
 		return fmt.Sprintf(config.ClusterError[ErrAppCertificate], app.GetId(), err.Error())
 	case ErrAppProductCheck:
-		return fmt.Sprintf(config.ClusterError[ErrAppProductCheck], app.GetId(), app.AppConfig.AppMonitorMode, app.GetHost()+":"+app.AppConfig.AppPort, err.Error())
+		return fmt.Sprintf(config.ClusterError[ErrAppProductCheck], app.GetId(), app.AppConfig.AppMonitorMode, app.productHost()+":"+app.AppConfig.AppPort, err.Error())
 	}
 	return fmt.Sprintf(config.ClusterError[ErrAppTCPConnectFailed], app.GetId(), app.GetHost()+":"+app.AppConfig.AppPort+": "+err.Error())
 }

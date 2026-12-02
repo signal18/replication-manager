@@ -187,7 +187,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	password := app.appProductPassword()
-	t := AppProductTarget{Host: app.GetHost(), Port: app.AppConfig.AppPort, Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
+	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
 	st, err := m.Check(ctx, t)
 	now := time.Now()
 	if err != nil {
@@ -208,6 +208,16 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	app.setProductStatus(st)
 	app.sendProductMetrics(st)
 	return nil
+}
+
+// productHost: the host the product check connects to. As the http check
+// (appMonitorHTTPRoute), a full app-host name (with a dot: a service that lives elsewhere, a
+// monitor-only app) is called as is, a short one on the app's cluster address.
+func (app *App) productHost() string {
+	if app.AppConfig != nil && strings.Contains(app.AppConfig.AppHost, ".") {
+		return app.AppConfig.AppHost
+	}
+	return app.GetHost()
 }
 
 // maskSecret removes a secret from a text (F10).
