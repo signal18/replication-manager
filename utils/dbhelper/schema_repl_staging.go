@@ -7,9 +7,11 @@ package dbhelper
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -94,23 +96,44 @@ func CreateStagingTables(ctx context.Context, conn *sqlx.Conn, myver *version.Ve
 	if err := conn.GetContext(ctx, &exists, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?, ?)", stageSchema, rowsTable, keysTable); err != nil {
 		return "", err
 	}
-	if exists == 2 {
-		return "", nil
-	}
-	queries := []string{
+	var queries []string
+	if exists != 2 {
+		queries = []string{
 		"CREATE DATABASE IF NOT EXISTS " + QuoteMySQLIdentifier(stageSchema),
 		// LIKE copies the destination's engine: the staging is InnoDB, transactional
 		"CREATE TABLE IF NOT EXISTS " + rows + " LIKE " + src,
 		"ALTER TABLE " + rows + " ENGINE=InnoDB COMMENT=" + QuoteMySQLString(comment),
 		"CREATE TABLE IF NOT EXISTS " + keys + " (PRIMARY KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + src + " WHERE 0",
+		}
+		for _, q := range queries {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return q, err
+			}
+		}
 	}
-	for _, q := range queries {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
+	// The rows table's lookup by key: every staged checkpoint deletes its keys from it by a join
+	// on the key columns. LIKE copies no key from a destination that has none (ColumnStore makes
+	// its table from the columns only), and without one each delete reads the whole rows table:
+	// the staging slows down as it fills, a large checkpoint never ends. Checked on an existing
+	// staging too (made before this key existed).
+	var leading int
+	if err := conn.GetContext(ctx, &leading, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND SEQ_IN_INDEX = 1 AND COLUMN_NAME = ?", stageSchema, rowsTable, keyColumns[0]); err != nil {
+		return strings.Join(queries, "; "), err
+	}
+	if leading == 0 {
+		q := "ALTER TABLE " + rows + " ADD KEY " + QuoteMySQLIdentifier(stagingRowsKey) + " (" + cols + ")"
+		var me *mysql.MySQLError
+		if _, err := conn.ExecContext(ctx, q); err != nil && !(errors.As(err, &me) && me.Number == 1071) {
+			// 1071: a key longer than the engine allows, the staging works without it (slower)
 			return q, err
 		}
+		queries = append(queries, q)
 	}
 	return strings.Join(queries, "; "), nil
 }
+
+// stagingRowsKey: the key CreateStagingTables adds on the key columns of a rows table.
+const stagingRowsKey = "replication_manager_key"
 
 // InsertIgnoreKeys adds keys to the keys table schema.table (its key columns, their primary
 // key), the ones it holds already left: the staged deletes.

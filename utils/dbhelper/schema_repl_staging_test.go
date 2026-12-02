@@ -67,12 +67,23 @@ func TestCreateStagingTables(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__r` LIKE `shop`.`orders`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ENGINE=InnoDB")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `stg`.`shop__orders__d` (PRIMARY KEY (`id`, `k`)) ENGINE=InnoDB SELECT `id`, `k` FROM `shop`.`orders` WHERE 0")).WillReturnResult(sqlmock.NewResult(0, 0))
+	// a destination without a key (ColumnStore): the rows table gets one on the key columns
+	mock.ExpectQuery("STATISTICS").WithArgs("stg", "shop__orders__r", "id").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ADD KEY `replication_manager_key` (`id`, `k`)")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "replication-manager CDC staging of index i: shop.orders", []string{"id", "k"}); err != nil {
 		t.Fatal(err)
 	}
 	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+	mock.ExpectQuery("STATISTICS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	if q, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "c", []string{"id"}); err != nil || q != "" {
 		t.Fatalf("existing staging: got %q, %v", q, err)
+	}
+	// an existing staging made without the key (before it existed) gets it
+	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+	mock.ExpectQuery("STATISTICS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `stg`.`shop__orders__r` ADD KEY `replication_manager_key` (`id`)")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "shop__orders__r", "shop__orders__d", "shop", "orders", "c", []string{"id"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := CreateStagingTables(ctx, conn, mariadb118, "stg", "r", "d", "shop", "orders", "c", nil); err == nil {
 		t.Fatal("no key column must be refused")

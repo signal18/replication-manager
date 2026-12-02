@@ -434,7 +434,10 @@ grows on the child's disk until its merge (F3).
 - **More**: each checkpoint goes at once to an InnoDB staging on the child, in
   `replication_manager_schema` (see "The tables of the CDC"). Each destination table of an index
   has two staging tables:
-  - `cdc_<index>_<schema>_<table>_stage_rows`: the rows to put, with the table's structure;
+  - `cdc_<index>_<schema>_<table>_stage_rows`: the rows to put, with the table's structure, and a
+    key `replication_manager_key` on the key columns when the structure has none (a ColumnStore
+    destination has no key: without it, each checkpoint's delete by key read the whole rows table,
+    and a 5M-row checkpoint never finished; an existing staging gets it at the next checkpoint);
   - `cdc_<index>_<schema>_<table>_stage_keys`: every key deleted or replaced, as its primary key.
 
   The staging is written in one InnoDB transaction per checkpoint:
