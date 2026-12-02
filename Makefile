@@ -361,6 +361,13 @@ plugin-sigs: plugin-keys
 PLUGIN_ENTERPRISE         ?= OFF
 PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
 PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
+# The signer branch the enterprise source comes from: this checkout's release line (release/X)
+# when the signer has that branch, else main (share/scripts/signer_source_branch.sh). A release
+# line builds against the plugin source of its own cdc API; develop, 3.1 and the nightly keep
+# main. The clone itself stays on main (its keys, plugin-push); the branch's source/ is extracted
+# apart, under build/plugins-enterprise-src.*.
+PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 2>/dev/null || echo main)
+PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
 PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 
 # The keys (and the clone) only when the switch is on: off, the target prints its line only.
@@ -376,8 +383,22 @@ plugins-enterprise:
 		echo "ERROR: the signer repo clone has no source/ directory -- enterprise plugins skipped"; \
 	else \
 		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR) $(PLUGIN_ENTERPRISE_MODDIR); \
+		src="$(PLUGIN_ENTERPRISE_SRC_DIR)"; \
+		if [ "$(PLUGIN_SIGNER_SOURCE_BRANCH)" != "main" ]; then \
+			AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
+			if (cd "$(PLUGIN_SIGNER_CLONE)" && git fetch --quiet --depth 1 "$$AUTH_URL" "$(PLUGIN_SIGNER_SOURCE_BRANCH)" 2>/dev/null); then \
+				bdir=$$(mktemp -d "$(CURDIR)/$(PLUGIN_ENTERPRISE_BRANCH_DIR).XXXXXX") && \
+				(cd "$(PLUGIN_SIGNER_CLONE)" && git archive FETCH_HEAD source) | tar -x -C "$$bdir" && \
+				src="$$bdir/source" && \
+				echo "Enterprise plugin source: signer branch $(PLUGIN_SIGNER_SOURCE_BRANCH)"; \
+			else \
+				echo "Enterprise plugin source: signer main (it has no branch $(PLUGIN_SIGNER_SOURCE_BRANCH))"; \
+			fi; \
+		else \
+			echo "Enterprise plugin source: signer main"; \
+		fi; \
 		built=""; failed=""; \
-		for dir in "$(PLUGIN_ENTERPRISE_SRC_DIR)"/*/; do \
+		for dir in "$$src"/*/; do \
 			dir=$${dir%/}; name=$$(basename "$$dir"); \
 			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
 			case " $(PLUGIN_PUBLIC_NAMES) " in *" $$name "*) \
