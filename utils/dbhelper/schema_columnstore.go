@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/utils/version"
@@ -271,4 +272,31 @@ func GetColumnstoreAutoincrementTables(db *sqlx.DB, myver *version.Version, sche
 		out[s+"."+t] = true
 	}
 	return out, query, rows.Err()
+}
+
+// ColumnstoreProbe reads one row of the ColumnStore table schema.table (SELECT 1 ... LIMIT 1,
+// within timeout): the cheapest statement that goes through ColumnStore's query engine. It
+// answers the error ColumnStore gives when its PrimProc is gone (MCS-2033, "Remote is closed"),
+// nil when it answers. Never information_schema.COLUMNSTORE_*: with PrimProc gone, a read of
+// COLUMNSTORE_TABLES aborted the server (MariaDB 12.3.4, ColumnStore 25.10.8). PostgreSQL has no
+// ColumnStore: ErrNoStorageEngine.
+func ColumnstoreProbe(db *sqlx.DB, myver *version.Version, schema, table string, timeout time.Duration) (string, error) {
+	if myver != nil && myver.IsPostgreSQL() {
+		return "", ErrNoStorageEngine
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	query := "SELECT 1 FROM " + quoted + " LIMIT 1"
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return query, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return query, rows.Err()
 }

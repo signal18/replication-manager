@@ -244,6 +244,9 @@ type ServerMonitor struct {
 	PFSInstruments           *config.StringsMap          `json:"pfsInstruments"`
 	SlowPFSQueries           *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries from slow
 	DictTables               *dbhelper.TablesMap         `json:"-"`
+	// ColumnstoreDown: why ColumnStore serves no query at its last probe (checkColumnstoreEngine),
+	// "" when it answers or is not there: ERR00142 while set
+	ColumnstoreDown string `json:"columnstoreDown,omitempty"`
 	Tables                   []dbhelper.Table            `json:"-"`
 	Disks                    []dbhelper.Disk             `json:"-"`
 	Plugins                  *dbhelper.PluginsMap        `json:"-"`
@@ -1810,6 +1813,7 @@ func (server *ServerMonitor) Refresh() error {
 	if server.HasHighNumberSlowQueries() {
 		cluster.SetState("WARN0088", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["WARN0088"], server.URL), ServerUrl: server.URL, ErrFrom: "MON"})
 	}
+	server.setColumnstoreDownState()
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {
 		if cluster.StateMachine.GetHeartbeats()%60 == 0 {
@@ -1820,6 +1824,7 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
 				server.checkEnginesBundle()
+				server.checkColumnstoreEngine()
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
 			server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
