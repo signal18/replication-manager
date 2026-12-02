@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -571,6 +572,15 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	return nil
 }
 
+// replPluginTargetURL is the URL of the server of the cluster a plugin writes to, "" when it is not
+// one of the cluster's servers.
+func (cluster *Cluster) replPluginTargetURL(cfg wire.Config) string {
+	if srv := cluster.GetServerFromURL(net.JoinHostPort(cfg.Target.Host, strconv.Itoa(cfg.Target.Port))); srv != nil {
+		return srv.URL
+	}
+	return ""
+}
+
 // checkReplPluginStates raises the states of the plugins.
 func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs map[string]error) {
 	sort.Slice(runners, func(i, j int) bool { return runners[i].path < runners[j].path })
@@ -591,7 +601,9 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 		cluster.checkReplPluginSourceStates(r, st)
 		cluster.checkReplPluginStall(r, st)
 		if st.ApplyError != "" {
-			cluster.SetState("WARN0243", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0243"], name, cluster.Name, st.ApplyError), ErrFrom: "REPL"})
+			// on the target server: the apply fails there (T3, server level); the index's own
+			// process names its index in the error, and the index list shows it failing
+			cluster.SetState("WARN0243", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0243"], name, cluster.Name, st.ApplyError), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 		}
 		detail := ""
 		if st.Description != "" {

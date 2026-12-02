@@ -13,7 +13,7 @@ import parentStyles from '../../styles.module.scss'
 // the index settings, linked. Read while shown, every 10 s.
 
 const stateBadge = (s) => {
-  const color = { applying: 'green', init: 'blue', waiting: 'orange', stopped: 'red' }[s.state] || 'gray'
+  const color = { applying: 'green', init: 'blue', waiting: 'orange', failing: 'red', stopped: 'red' }[s.state] || 'gray'
   return <Badge colorScheme={color}>{s.state}</Badge>
 }
 

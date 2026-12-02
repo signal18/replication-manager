@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -65,3 +66,16 @@ func TestPutS3IndexNeedsPartitioning(t *testing.T) {
 		t.Fatalf("an unpartitioned S3 index must be refused: %v", err)
 	}
 }
+
+// An index whose apply fails is shown failing with the error, never applying (it is retried as is).
+func TestReplicationPluginIndexStatusFailing(t *testing.T) {
+	st := wire.Status{IndexesReady: []string{"orders_mcs"}, ApplyError: "checkpoint 4: index orders_mcs: the rows touched: Error 1178"}
+	if got := indexStateOf("orders_mcs", &st); got.State != "failing" || !strings.Contains(got.Error, "1178") {
+		t.Fatalf("%+v", got)
+	}
+	st.ApplyError = ""
+	if got := indexStateOf("orders_mcs", &st); got.State != "applying" || got.Error != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+

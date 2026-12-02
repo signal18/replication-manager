@@ -20,7 +20,8 @@ type CDCIndexStatus struct {
 	Destination string `json:"destinationTable"`
 	Plugin      string `json:"plugin"`
 	ApplyPlugin string `json:"applyPlugin,omitempty"`
-	// State: init (its first fill running), applying (filled, the binlog applied), waiting (the
+	// State: init (its first fill running), applying (filled, the binlog applied), failing (filled,
+	// its apply failing and retried: Error says why, WARN0243 on the target server), waiting (the
 	// feed holds it, its init not started), stopped (the feed is not running: Error says why)
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
@@ -76,24 +77,9 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 			case !feed.Running:
 				s.Error = feed.StoppedReason
 			case feed.Status != nil:
-				st := feed.Status
-				s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
-				s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
-				s.State = "waiting"
-				for i := range st.Inits {
-					if st.Inits[i].Index == idx.Name {
-						p := st.Inits[i]
-						s.Init = &p
-						if p.DoneAt == "" && p.StartedAt != "" {
-							s.State = "init"
-						}
-					}
-				}
-				for _, n := range st.IndexesReady {
-					if n == idx.Name {
-						s.State = "applying"
-					}
-				}
+				f := indexStateOf(idx.Name, feed.Status)
+				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
+				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 			}
 		}
 		out = append(out, s)
@@ -113,4 +99,36 @@ func (cluster *Cluster) cdcSourceUserIs(user string) string {
 		return "the replication user (replication-credential)"
 	}
 	return ""
+}
+
+// indexStateOf is what the running feed's status says of index name: its positions, its init, and
+// its state (waiting, init, applying, failing).
+func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
+	var s CDCIndexStatus
+	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
+	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
+	s.State = "waiting"
+	for i := range st.Inits {
+		if st.Inits[i].Index == name {
+			p := st.Inits[i]
+			s.Init = &p
+			if p.DoneAt == "" && p.StartedAt != "" {
+				s.State = "init"
+			}
+		}
+	}
+	for _, n := range st.IndexesReady {
+		if n == name {
+			s.State = "applying"
+		}
+	}
+	// an apply that fails is retried as is: never shown as applying (a ColumnStore index sat
+	// "applying" while each checkpoint failed)
+	if st.ApplyError != "" {
+		s.Error = st.ApplyError
+		if s.State == "applying" {
+			s.State = "failing"
+		}
+	}
+	return s
 }
