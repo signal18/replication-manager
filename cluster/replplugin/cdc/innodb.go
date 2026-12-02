@@ -6,8 +6,12 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -128,12 +132,49 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applySourceKeyDeletes(ctx, conn, schema, table, t, files, EngineApplyOf(engine) == ApplyConsolidated); err != nil {
 			return q, err
 		}
-		t.SourceKeys = nil
+		t.SourceKeys = nil // the engine read above: ApplySourceKeys' delete without a second read
 	}
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return ApplyDeleteThenLoad(ctx, conn, schema, table, t, files, name, keys)
 	}
+	// a large part (an init's, a bulk change) into a row engine: one LOAD DATA LOCAL when the
+	// target allows it, the INSERTs when it refuses (local_infile off: a hardened target)
+	if t.InsertRows >= bulkLoadMinRows && t.Inserts != "" && !localInfileRefused.Load() {
+		q, err := applyDeleteThenLoadRow(ctx, conn, schema, table, t, files, name, keys)
+		if err == nil || !isLocalInfileRefused(err) {
+			return q, err
+		}
+		localInfileRefused.Store(true)
+	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
+}
+
+// bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one
+// statement) rather than multi-row INSERTs of insertRowsBatch rows: a 210M-row InnoDB init
+// inserted 10000 rows/s.
+const bulkLoadMinRows = 5000
+
+// localInfileRefused: the target refused LOAD DATA LOCAL once; this process inserts from then on.
+var localInfileRefused atomic.Bool
+
+// isLocalInfileRefused: the server refuses LOAD DATA LOCAL (local_infile off: 1148 on MariaDB,
+// 3948 on MySQL, 4166 its client-side form).
+func isLocalInfileRefused(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && (me.Number == 1148 || me.Number == 3948 || me.Number == 4166)
+}
+
+// applyDeleteThenLoadRow is ApplyDeleteThenLoad for a row engine: the keys deleted through a join
+// (one lookup each), the rows loaded with one LOAD DATA LOCAL.
+func applyDeleteThenLoadRow(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
+	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
+		return q, err
+	}
+	q, err := dbhelper.LoadDataLocal(ctx, conn, schema, table, name, files[t.Inserts])
+	if err != nil {
+		return q, fmt.Errorf("load into %s.%s: %w", schema, table, err)
+	}
+	return "", nil
 }
 
 func (InnoDB) Truncate(ctx context.Context, conn *sqlx.Conn, schema, table string) error {

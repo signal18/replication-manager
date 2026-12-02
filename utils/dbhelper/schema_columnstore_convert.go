@@ -352,6 +352,29 @@ func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table str
 	return DeleteRowsJoinTable(ctx, conn, schema, table, schema, "replication_manager_delete_keys", keyColumns, true)
 }
 
+// DeleteRowsByKeyIn deletes, in one statement, the rows of schema.table whose key columns equal
+// one of keys, as one IN list of tuples (`(c1, c2) IN ((?, ?), ...)`; a NULL key part never
+// matches): the delete of an engine that deletes row by row through a join or an OR list but takes
+// an IN list in one pass (DuckDB: 5000 keys in 0.4 s, where a join with a keys table ran for
+// minutes). The caller keeps the list under the server's in_predicate_conversion_threshold, past
+// which the IN list becomes a join again. MariaDB and MySQL only (a CDC destination).
+func DeleteRowsByKeyIn(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
+	if len(keys) == 0 || len(keyColumns) == 0 {
+		return "", nil
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	where, args, err := keysIn(quoted, keyColumns, keys)
+	if err != nil {
+		return "", err
+	}
+	query := "DELETE FROM " + quoted + " WHERE " + where
+	_, err = conn.ExecContext(ctx, query, args...)
+	return query, err
+}
+
 // DeleteRowsJoinTable deletes, in one statement, the rows of schema.table whose cols equal a row of
 // the keys table keysSchema.keysTable (the same column names): `DELETE t FROM t JOIN k ON t.c = k.c`,
 // <=> when nullSafe (a NULL key part matching a NULL). The set-based delete of the CDC apply: a

@@ -260,6 +260,9 @@ type stagedSourceKey struct {
 	table    string
 	cols     []string
 	destKeys string
+	// inList: delete by IN lists of the staged keys (DuckDB: a join of its own deletes row by
+	// row, an IN list in one pass)
+	inList bool
 }
 
 // stagedSourceKeys lists the source keys tables of the staging of the destination schema.table of
@@ -285,7 +288,9 @@ func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schem
 			return nil, fmt.Errorf("the columns of %s: %w (%s)", n, err, q)
 		}
 		sk := stagedSourceKey{table: n, cols: cols}
-		if EngineApplyOf(engine) == ApplyConsolidated {
+		if strings.EqualFold(engine, "DuckDB") {
+			sk.inList = true
+		} else if EngineApplyOf(engine) == ApplyConsolidated {
 			sk.destKeys = destKeysTable(index, schema, table, cols)
 			if q, err := dbhelper.CreateEngineKeysTable(ctx, conn, wire.CDCSchema, sk.destKeys, schema, table, engine, cols); err != nil {
 				// no copy: the explicit keys of the fallback
@@ -303,6 +308,15 @@ func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schem
 // engine refuses falls back to explicit keys, mergeKeysBatch at a time (the halving of an IN list
 // the column store refuses, error 1178).
 func (sk stagedSourceKey) deleteFrom(ctx context.Context, conn, reader *sqlx.Conn, schema, table string) error {
+	if sk.inList {
+		if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, consolidatedKeysBatch, func(batch [][]interface{}) error {
+			_, err := deleteKeysIn(ctx, conn, schema, table, sk.cols, batch)
+			return err
+		}); err != nil {
+			return fmt.Errorf("delete of the staged keys of %s: %w (%s)", sk.table, err, q)
+		}
+		return nil
+	}
 	if sk.destKeys == "" {
 		if _, err := dbhelper.DeleteRowsJoinTable(ctx, conn, schema, table, wire.CDCSchema, sk.table, sk.cols, false); err == nil {
 			return nil
@@ -319,16 +333,11 @@ func (sk stagedSourceKey) deleteFrom(ctx context.Context, conn, reader *sqlx.Con
 		}
 		_ = q
 	}
-	meta := &indexMeta{}
-	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, mergeKeysBatch, func(batch [][]interface{}) error {
-		_, _, err := meta.selectKeysCapped(dbhelper.KeyCondition{Columns: sk.cols, Keys: batch}, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
-			q, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, c.Columns, c.Keys)
-			return nil, q, err
-		})
+	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, consolidatedKeysBatch, func(batch [][]interface{}) error {
+		_, err := deleteKeysIn(ctx, conn, schema, table, sk.cols, batch)
 		return err
 	}); err != nil {
 		return fmt.Errorf("delete of the staged keys of %s: %w (%s)", sk.table, err, q)
 	}
 	return nil
 }
-

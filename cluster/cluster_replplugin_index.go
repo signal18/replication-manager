@@ -39,6 +39,9 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
+	if idx.MergeInterval != nil && *idx.MergeInterval == 0 && IsConsolidatedIndexEngine(idx.TargetEngine) {
+		return fmt.Errorf("index %s: merge-interval 0 (each checkpoint applied) is refused on %s: a column store accumulates its changes in the staging and merges on an interval; leave it unset (%d s) or give 1 to 86400 seconds", idx.Name, idx.TargetEngine, ConsolidatedMergeIntervalDefault)
+	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
@@ -435,12 +438,36 @@ func (cluster *Cluster) indexMergeInterval(e config.ReplicationPluginIndex) int 
 		v = *e.MergeInterval
 	}
 	if v < 0 {
-		return 0
+		v = 0
+	}
+	// a column store never applies each checkpoint: it accumulates in the staging and merges
+	// every ConsolidatedMergeIntervalDefault seconds at least (the child's 0, live, is a row
+	// engine's default)
+	if v == 0 && IsConsolidatedIndexEngine(e.TargetEngine) {
+		return ConsolidatedMergeIntervalDefault
 	}
 	if v > 86400 {
 		return 86400
 	}
 	return v
+}
+
+// ConsolidatedMergeIntervalDefault: the merge interval, in seconds, of an index on a column store
+// (ColumnStore, DuckDB, S3) when none is set: its checkpoints accumulate in the staging, where the
+// changes of one key collapse into its last row, and merge once a minute. Applied each checkpoint,
+// a TPC-C payment rewrote a customer's ~300 order lines on the column store each time: the apply
+// fell behind the source (a test child, 2026-12-02).
+const ConsolidatedMergeIntervalDefault = 60
+
+// IsConsolidatedIndexEngine: an index engine that takes its changes in bulk only (ColumnStore,
+// DuckDB, S3): it merges from the staging on an interval, never per checkpoint. Row engines
+// (InnoDB, Aria, RocksDB, TidesDB) apply directly unless an interval is set.
+func IsConsolidatedIndexEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "columnstore", "duckdb", "s3":
+		return true
+	}
+	return false
 }
 
 // rewriteReplPluginConfigs applies change to each plugin TOML of paths that exists and writes it

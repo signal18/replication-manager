@@ -417,6 +417,38 @@ func (c *capture) tick() error {
 	return c.flushLocked()
 }
 
+// startInitStatus prints a status line every interval (1 s at least) until the returned stop is
+// called: the inits' progress (rows read against the estimate) while they run. A capture paused on
+// its transport's bound holds its lock: then the last line again (pausedStatus).
+func startInitStatus(c *capture, interval time.Duration) (stop func()) {
+	if interval < time.Second {
+		interval = time.Second
+	}
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if c.pausedMB.Load() > 0 {
+					c.pausedStatus()
+				} else {
+					c.status(wire.StateRunning, "")
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
 // status prints one wire.Status line.
 func (c *capture) status(state, errText string) {
 	c.mu.Lock()
@@ -832,7 +864,13 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 	<-started
 	if c.initSrc != nil {
 		// the inits not published yet, before the binlog: the delta follows them in the stream
-		if err := c.runInits(applyCtx, c.initSrc, ap.indexes, c.copyList()); err != nil {
+		// a status line per batch_timeout_ms during the inits too: they run before the binlog
+		// loop and its ticker, and the index list showed an index "waiting", its rows read
+		// unknown, for the hours of a large init
+		stop := startInitStatus(c, time.Duration(cfg.BatchTimeoutMs)*time.Millisecond)
+		err := c.runInits(applyCtx, c.initSrc, ap.indexes, c.copyList())
+		stop()
+		if err != nil {
 			fail(c, err)
 		}
 	}

@@ -974,6 +974,27 @@ join delete on the staging and the row inserts (10000 in all), then a merge of f
 source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
 own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
 
+**Accumulation of a column store.** An index on ColumnStore, DuckDB or S3 never applies each
+checkpoint: with no merge interval (or the child's 0) it merges every 60 s
+(`ConsolidatedMergeIntervalDefault`), and an explicit 0 is refused at its put. Its checkpoints go
+to the InnoDB staging, where the changes of one key collapse: the staged rows a checkpoint's source
+keys reach are deleted before its rows go in (one row per key), and the source keys tables are
+keyed (`INSERT IGNORE`). The merge then deletes once per source table and loads once. A TPC-C
+payment rewrites the ~300 order lines of its customer: applied per checkpoint, ColumnStore fell
+behind the source and DuckDB applied 1000 transactions a minute. Row engines (InnoDB, Aria,
+RocksDB) apply directly unless an interval is set. The delete on the destination depends on its
+engine: a row engine joins the keys table; ColumnStore joins a copy of the keys in its own engine;
+DuckDB, whose joins and `IN (SELECT ...)` delete row by row (minutes for 50000 keys), takes IN lists
+of 5000 explicit keys (0.4 s each, under `in_predicate_conversion_threshold`). `RUN_IN_DUCKDB` would
+run a native `DELETE ... USING` inside DuckDB, but it needs `duckdb_allow_run_in_duckdb`, a
+configurator decision left off.
+
+**Row engine inits and bulk parts.** An init into a row engine publishes parts of 100000 rows
+(64 MB); a part of 5000 rows or more goes in with one `LOAD DATA LOCAL` when the target allows
+it, the multi-row INSERTs when it refuses (`local_infile` off: 1148, 3948, 4166, remembered for
+the process). The capture prints its status line during the inits too, so the index list shows the
+rows read of an init while it runs.
+
 **Removing an index** (`DeleteReplicationPluginIndex`): its process stopped, its files removed (TOML,
 State, applied, merged, checkpoints), its position row on the child's master deleted and its CDC
 work tables there dropped (`stage_rows`, `stage_keys`, `replace`, `delete`, `applied`, `_skeys_*`,

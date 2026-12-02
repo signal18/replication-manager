@@ -32,10 +32,10 @@ type applier struct {
 	// initDeleted: the init tables (InitKey) whose first part this process applied with its key
 	// delete; the next parts go without (applyInitPart)
 	initDeleted map[string]bool
-	dest Destination
-	cfg  wire.Config
-	path string    // the plugin's TOML
-	tr   Transport // the checkpoints: what the apply reads of the capture, and nothing else
+	dest        Destination
+	cfg         wire.Config
+	path        string    // the plugin's TOML
+	tr          Transport // the checkpoints: what the apply reads of the capture, and nothing else
 	// a new initial load from the start (no restore done, no checkpoint): the position a
 	// Positioner destination committed belongs to the feed's previous life (a rebuild) and is
 	// set back to zero, never taken (its checkpoints 1..N would be skipped as applied)
@@ -643,4 +643,3 @@ func (a *applier) prunePaused(done *wire.Applied) bool {
 	}
 	return pruned
 }
-

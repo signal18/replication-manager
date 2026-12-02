@@ -40,6 +40,10 @@ const (
 	// 2026-12-02). Still bounded in memory (T18), the transport's bound pausing the stream.
 	consolidatedInitPartRows  = 500000
 	consolidatedInitPartBytes = 128 << 20
+	// rowInitPartRows, rowInitPartBytes: the parts of an init into a row engine (InnoDB, Aria),
+	// each one LOAD DATA LOCAL where the target allows it (bulkLoadMinRows)
+	rowInitPartRows  = 100000
+	rowInitPartBytes = 64 << 20
 )
 
 // initPartLimits are the rows and bytes of one init part into engine.
@@ -47,7 +51,7 @@ func initPartLimits(engine string) (rows int64, bytes int) {
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return consolidatedInitPartRows, consolidatedInitPartBytes
 	}
-	return initPartRows, initPartBytes
+	return rowInitPartRows, rowInitPartBytes
 }
 
 // rowSource is where an init's rows come from.

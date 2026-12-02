@@ -132,3 +132,23 @@ func TestMergeSourceKeysColumnstore(t *testing.T) {
 		}
 	}
 }
+
+// A column store deletes its staged keys by IN lists of consolidatedKeysBatch keys (DuckDB deletes
+// row by row through a join, an IN list in one pass), each halved when the engine refuses its
+// length; never one statement per key.
+func TestDeleteKeysInBatches(t *testing.T) {
+	conn, mock := setBasedConn(t)
+	keys := make([][]interface{}, consolidatedKeysBatch+1)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i)}
+	}
+	in := regexp.QuoteMeta("DELETE FROM `dwh`.`sales` WHERE (`dwh`.`sales`.`i_id`) IN ((?)")
+	mock.ExpectExec(in).WillReturnResult(sqlmock.NewResult(0, consolidatedKeysBatch))
+	mock.ExpectExec(in).WillReturnResult(sqlmock.NewResult(0, 1))
+	if q, err := deleteKeysIn(context.Background(), conn, "dwh", "sales", []string{"i_id"}, keys); err != nil {
+		t.Fatalf("%v (%s)", err, q)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

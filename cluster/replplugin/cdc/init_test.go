@@ -347,7 +347,7 @@ func TestRunInitStream(t *testing.T) {
 	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
 		t.Fatal("column store part bounds")
 	}
-	if r, b := initPartLimits("InnoDB"); r != initPartRows || b != initPartBytes {
+	if r, b := initPartLimits("InnoDB"); r != rowInitPartRows || b != rowInitPartBytes {
 		t.Fatal("row engine part bounds")
 	}
 }
@@ -962,7 +962,6 @@ func TestPrunePaused(t *testing.T) {
 		t.Fatal("nothing more to prune")
 	}
 }
-
 
 // An index's id: its definition, and its generation when it has one (added again after a removal:
 // a new id, its init runs again); no generation keeps the ids of before.

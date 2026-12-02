@@ -176,7 +176,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               )}
               <FormControl>
                 <FormLabel>Merge interval</FormLabel>
-                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder="the child's" />
+                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
                 <FormHelperText>Seconds between two merges of this index's InnoDB staging into its table, up to 86400. 0: every checkpoint applied directly (live). Empty: the child's Merge Interval. A column store (DuckDB, S3) deletes by scanning: merging it hourly (3600) costs far less, while the other indexes stay live.</FormHelperText>
               </FormControl>
             </Flex>

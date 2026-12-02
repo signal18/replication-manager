@@ -142,12 +142,35 @@ func ApplyDeleteThenLoad(ctx context.Context, conn *sqlx.Conn, schema, table str
 	return "", nil
 }
 
-// applySourceKeyDeletes deletes the rows of schema.table that the changed source keys of an
-// index's micro checkpoint reach (t.SourceKeys), one source table at a time: on a row engine in one
-// statement, a join with a keyed temporary table of the keys (DeleteRowsByKeyJoin, its key the
-// source table's columns, which the destination indexes); on a column store (no join with another
-// engine's table) by explicit keys, applyKeysBatch at a time. The rows re-queried after the change
-// are loaded after it (the caller).
+// consolidatedKeysBatch: the keys of one IN-list delete on a column store, under ColumnStore's
+// columnstore_max_allowed_in_values (6000 by default) and the in_predicate_conversion_threshold
+// past which MariaDB turns an IN list into a join (DuckDB then deleted row by row for minutes)
+const consolidatedKeysBatch = 5000
+
+// ApplySourceKeys deletes from schema.table the rows that the changed source keys of an index's
+// micro checkpoint reach (t.SourceKeys) and returns t without them, its rows to load next: the
+// set-based apply of a destination that is a SourceKeyApplier (the MariaDB destination, the
+// DuckDB plugin). The engine of the table decides how: a row engine in one statement per source
+// table, a join with a keyed temporary table of its keys (DeleteRowsByKeyJoin; the destination
+// indexes the source table's columns); a column store (ColumnStore, DuckDB: no join with another
+// engine's table, a join of its own deleting row by row) by IN lists of consolidatedKeysBatch
+// keys, halved when the engine refuses one (error 1178).
+func ApplySourceKeys(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte) (wire.TableFiles, string, error) {
+	if len(t.SourceKeys) == 0 {
+		return t, "", nil
+	}
+	engine, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, table)
+	if err != nil {
+		return t, q, fmt.Errorf("the engine of %s.%s: %w", schema, table, err)
+	}
+	if q, err := applySourceKeyDeletes(ctx, conn, schema, table, t, files, EngineApplyOf(engine) == ApplyConsolidated); err != nil {
+		return t, q, err
+	}
+	t.SourceKeys = nil
+	return t, "", nil
+}
+
+// applySourceKeyDeletes is ApplySourceKeys' delete, the engine known.
 func applySourceKeyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, consolidated bool) (string, error) {
 	for _, sk := range t.SourceKeys {
 		keys := decodeKeys(files[sk.Keys])
@@ -160,17 +183,22 @@ func applySourceKeyDeletes(ctx context.Context, conn *sqlx.Conn, schema, table s
 			}
 			continue
 		}
-		for start := 0; start < len(keys); start += applyKeysBatch {
-			end := start + applyKeysBatch
-			if end > len(keys) {
-				end = len(keys)
-			}
-			if q, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, sk.Columns, keys[start:end]); err != nil {
-				return q, fmt.Errorf("delete in %s.%s by the keys of %s: %w", schema, table, sk.Table, err)
-			}
+		if q, err := deleteKeysIn(ctx, conn, schema, table, sk.Columns, keys); err != nil {
+			return q, fmt.Errorf("delete in %s.%s by the keys of %s: %w", schema, table, sk.Table, err)
 		}
 	}
 	return "", nil
+}
+
+// deleteKeysIn deletes the rows of schema.table whose cols hold one of keys, by IN lists of
+// consolidatedKeysBatch keys, each halved when the engine refuses its length (error 1178).
+func deleteKeysIn(ctx context.Context, conn *sqlx.Conn, schema, table string, cols []string, keys [][]interface{}) (string, error) {
+	meta := &indexMeta{lookupCap: consolidatedKeysBatch}
+	_, q, err := meta.selectKeysCapped(dbhelper.KeyCondition{Columns: cols, Keys: keys}, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
+		q, err := dbhelper.DeleteRowsByKeyIn(ctx, conn, schema, table, c.Columns, c.Keys)
+		return nil, q, err
+	})
+	return q, err
 }
 
 // insertRowsBatch, insertArgsMax, insertBytesMax: the rows of one INSERT of
