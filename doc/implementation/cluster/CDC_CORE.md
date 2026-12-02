@@ -788,6 +788,14 @@ reseed like a database.
   the engine choice).
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
   decided, so enterprise by default.
+- **Redis and Memcached destinations: a Redis cluster, a cluster of memcache** (decided 02/12,
+  future work, not coded). The target of the link is a repman cluster of Redis/Valkey servers or of
+  Memcached masters, each a product-monitored MASTER with its own monitor (MONITOR_PLUGIN.md,
+  "Future work: a Redis cluster, a cluster of memcache"). One link from the parent spreads the keys
+  across the cluster's masters by **consistent hashing, a parameter of the link** (hash function,
+  ring and virtual nodes, members = the cluster's masters); each master shows, as its replication
+  rows, the link rows of the keys it receives. A Memcached "cluster" is several masters, never a
+  replica; Redis replicas belong to the Redis cluster's own topology, never to an app.
 
 ### Sphinx and Manticore: an app fed by the CDC
 
