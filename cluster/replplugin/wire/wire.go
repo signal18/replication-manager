@@ -505,9 +505,9 @@ type PluginManifest struct {
 	SingleServer bool `json:"singleServer,omitempty"`
 	// Edition: "public" or "enterprise", the build of a plugin that has both (one name, the
 	// enterprise edition built with the enterprise build tag and signed); "" a plugin of one
-	// build. Modes: the index modes the edition applies ("table", "index"); empty: every mode
-	Edition string   `json:"edition,omitempty"`
-	Modes   []string `json:"modes,omitempty"`
+	// build. The edition alone says what it applies: the public one table mode, the enterprise
+	// one table and index mode (no list of modes)
+	Edition string `json:"edition,omitempty"`
 	// The replication manifest (REPLICATION_INTERFACE.md "The manifest"), in the same file and
 	// read by replication-manager into its own type: "type" ("cdc"), "source" and "target"
 	// (the engines), "topologies" ([{name, transport, consistency}]), "actions" (beyond status,

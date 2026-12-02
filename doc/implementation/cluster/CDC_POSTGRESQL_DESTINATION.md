@@ -20,8 +20,8 @@ One plugin name, `repl-mariadb-postgresql-cdc`, two editions of the same destina
 | **enterprise** | plugin-signer `source/repl-mariadb-postgresql-cdc` (`release/4.0.1`), built with the Go build tag `enterprise` and signed (`scripts/build-sign-enterprise.sh`), binary `repl-mariadb-postgresql-cdc` | table mode, and the **index mode**: the same `pgdest.PostgreSQL` with the set-based apply by source key added |
 
 - An instance ships one edition or the other. Its manifest says which: `edition` (`public` or
-  `enterprise`) and `modes` (`["table","index"]` for the enterprise edition), new fields of
-  `wire.PluginManifest`. The public build ships no manifest file: repman knows it by name (an edition
+  `enterprise`), a new field of `wire.PluginManifest`; the edition alone says what it applies
+  (public: table mode; enterprise: table and index mode), there is no list of modes. The public build ships no manifest file: repman knows it by name (an edition
   without a manifest is the public one). replication-manager looks for the binary named after the
   plugin first, then the build name (`replplugin-postgres`).
 - The public edition refuses an index of a query with the reason naming the enterprise edition
@@ -32,7 +32,7 @@ One plugin name, `repl-mariadb-postgresql-cdc`, two editions of the same destina
   connection of the core, `pgdest.PostgreSQL` (COPY of rows and keys, `DELETE ... USING`, the position).
 - **Private**: the index mode's apply (`cdc.SourceKeyApplier` on PostgreSQL), in the enterprise
   edition's source; it reuses the public helpers (`pgdest.PostgresDeleteKeys`, `pgdest.PostgresCopyRows`).
-- No apply provider and no `modes` on the apply provider: the edition is the plugin's own build.
+- No apply provider and no `modes` field: the edition is the plugin's own build.
 
 ## 2. The PostgreSQL target is a regular server: a PostgreSQL child cluster
 
@@ -232,8 +232,7 @@ Set by repman's PostgreSQL configurator (moduleset `postgres.svc.mrm.db`, rulese
   the existing one), each covered on both branches in its test. The core never sends MariaDB SQL to
   PostgreSQL; the engine-only paths are taken through the destination's interfaces (`EngineChecker`
   answers "transactional" for PostgreSQL).
-- `cdcDef` of `repl-mariadb-postgresql-cdc` (alias `postgres`), `wire.PluginManifest.Edition` and
-  `Modes`, the PostgreSQL CDC child kind.
+- `cdcDef` of `repl-mariadb-postgresql-cdc` (alias `postgres`), `wire.PluginManifest.Edition`, the PostgreSQL CDC child kind.
 
 ## 8. GUI, API, states
 
@@ -285,7 +284,15 @@ index mode); the `analytic` tag removed (PostgreSQL's defaults back).
   then COPYs the rows straight into the destination: the core always deletes a row's key before it
   loads the row (a replayed checkpoint gives the same table), so no `ON CONFLICT` is needed; a
   duplicate key stops the apply with its error rather than hiding a bug.
+- A failover database service (active-passive on a DRBD pool) is started by repman right after its
+  provision (`openSVCStartOrRecoverV3`, as an app's): OpenSVC's provision leaves it stopped and its
+  orchestrator does not start it while the instance holding the volume is in warn (the peer still
+  syncing), so the first PostgreSQL child stopped at "provision" on the bench.
 - **Not built yet**: the accumulation into PostgreSQL (a merge interval on a PostgreSQL destination
   stops the apply with that reason, WARN0243: its staging is MariaDB SQL today); the primary key
   built after the init (the init loads into the keyed table); `max_parallel_maintenance_workers`
   therefore unused.
+- **The document id** (`replication_manager_doc_id`, the core's 64-bit hash of the index's key, a
+  core feature in progress for every denormalized index): on PostgreSQL a `NUMERIC(20,0)` column
+  (an unsigned 64-bit value), carried by this destination as soon as the core writes it; the type
+  mapping already maps `BIGINT UNSIGNED` to `numeric(20,0)`.
