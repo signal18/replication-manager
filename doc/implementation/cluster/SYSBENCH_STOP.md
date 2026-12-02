@@ -32,3 +32,11 @@ while a command runs applies to the next command: sysbench takes `--time` once, 
 This is the chosen behaviour, rather than restarting a run on a change; the stop action is how
 an operator ends a run early. The value given with a request (`?time=`) is stored in the
 setting first, so a request and a later setting change follow the same rule.
+
+## Steps: prepare only, run only
+
+`actions/sysbench?steps=` (the GUI's Steps dropdown): `all` (the default) drops the tables, loads
+them and runs the test; `prepare` drops and loads only (a TPC-C of hundreds of warehouses takes
+hours: loaded once); `run` runs the test on the tables there, nothing dropped or loaded, so what
+depends on them (the CDC indexes of a child) is kept (`RunSysbenchSteps`, `SysbenchSteps`). The
+thread scale (`threads=0`) prepares and runs: `steps=all` only, any other refused (400).

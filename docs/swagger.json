@@ -4316,6 +4316,12 @@
                         "description": "Number of tables (sysbench-tables)",
                         "name": "tables",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "all (default: prepare then run), prepare (load the tables only), run (the test on the tables there, nothing dropped or loaded)",
+                        "name": "steps",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -30203,7 +30209,7 @@
                     "type": "string"
                 },
                 "state": {
-                    "description": "State: init (its first fill running), applying (filled, the binlog applied), waiting (the\nfeed holds it, its init not started), stopped (the feed is not running: Error says why)",
+                    "description": "State: init (its first fill running), applying (filled, the binlog applied), failing (filled,\nits apply failing and retried: Error says why, WARN0243 on the target server), waiting (the\nfeed holds it, its init not started), stopped (the feed is not running: Error says why)",
                     "type": "string"
                 },
                 "tables": {

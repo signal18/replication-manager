@@ -1257,7 +1257,8 @@ definitions:
         type: string
       state:
         description: |-
-          State: init (its first fill running), applying (filled, the binlog applied), waiting (the
+          State: init (its first fill running), applying (filled, the binlog applied), failing (filled,
+          its apply failing and retried: Error says why, WARN0243 on the target server), waiting (the
           feed holds it, its init not started), stopped (the feed is not running: Error says why)
         type: string
       tables:
@@ -9556,6 +9557,11 @@ paths:
       - description: Number of tables (sysbench-tables)
         in: query
         name: tables
+        type: string
+      - description: 'all (default: prepare then run), prepare (load the tables only),
+          run (the test on the tables there, nothing dropped or loaded)'
+        in: query
+        name: steps
         type: string
       produces:
       - application/json

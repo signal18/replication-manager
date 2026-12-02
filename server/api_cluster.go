@@ -8081,6 +8081,7 @@ func (repman *ReplicationManager) handlerMuxClusterOptimize(w http.ResponseWrite
 // @Param time query string false "Duration in seconds (sysbench-time)"
 // @Param threads query string false "Number of threads, 0 = scale from 1 to 2×cores (sysbench-threads)"
 // @Param tables query string false "Number of tables (sysbench-tables)"
+// @Param steps query string false "all (default: prepare then run), prepare (load the tables only), run (the test on the tables there, nothing dropped or loaded)"
 // @Success 200 {string} string "Successfully triggered sysbench"
 // @Failure 400 {string} string "Unknown test or invalid number: nothing is changed or started"
 // @Failure 403 {string} string "No valid ACL"
@@ -8102,6 +8103,15 @@ func (repman *ReplicationManager) handlerMuxClusterSysbench(w http.ResponseWrite
 			return
 		}
 		q := r.URL.Query()
+		prepare, run, err := cluster.SysbenchSteps(q.Get("steps"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if q.Get("threads") == "0" && !(prepare && run) {
+			http.Error(w, "threads=0 (the scale from 1 to 2×cores) prepares and runs: steps all only", http.StatusBadRequest)
+			return
+		}
 		if err := mycluster.SetSysbenchRunParams(q.Get("test"), q.Get("time"), q.Get("threads"), q.Get("tables")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -8110,7 +8120,7 @@ func (repman *ReplicationManager) handlerMuxClusterSysbench(w http.ResponseWrite
 			// threads=0 means scale from 1 to 2×cores
 			go mycluster.RunSysbenchScaleThreads()
 		} else {
-			go mycluster.RunSysbench()
+			go mycluster.RunSysbenchSteps(prepare, run)
 		}
 	}
 }

@@ -507,15 +507,42 @@ func (cluster *Cluster) RunBench() error {
 }
 
 func (cluster *Cluster) RunSysbench() (err error) {
+	return cluster.RunSysbenchSteps(true, true)
+}
+
+// RunSysbenchSteps runs the benchmark's steps: prepare (its tables dropped then loaded again) and
+// run (the test on the tables there). A prepare only loads a large data set once (a TPC-C of
+// hundreds of warehouses takes hours); a run only measures writes on it later without loading it
+// again, so whatever depends on the loaded tables (a CDC index of a child) is kept.
+func (cluster *Cluster) RunSysbenchSteps(prepare, run bool) (err error) {
 	cluster.sysbenchRun.begin()
 	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
-	if err := cluster.CleanupBench(); err != nil {
-		return err
+	if prepare {
+		if err := cluster.CleanupBench(); err != nil {
+			return err
+		}
+		if err := cluster.PrepareBench(); err != nil {
+			return err
+		}
 	}
-	if err := cluster.PrepareBench(); err != nil {
-		return err
+	if run {
+		return cluster.RunBench()
 	}
-	return cluster.RunBench()
+	return nil
+}
+
+// SysbenchSteps reads the steps of a benchmark request: "" or "all" prepare and run, "prepare" the
+// prepare only, "run" the run only on the tables there.
+func SysbenchSteps(steps string) (prepare, run bool, err error) {
+	switch steps {
+	case "", "all":
+		return true, true, nil
+	case "prepare":
+		return true, false, nil
+	case "run":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("unknown sysbench steps %q: all, prepare or run", steps)
 }
 
 // RunSysbenchScaleThreads runs the configured test doubling threads from 1 up to 2×cores.
