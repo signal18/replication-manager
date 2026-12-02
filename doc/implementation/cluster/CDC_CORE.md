@@ -916,7 +916,9 @@ through the stream ("The stream and its transport"):
    (`Create`), an existing table of the same columns is emptied instead (`Truncater`). The target no
    longer needs the source's tables to make it;
 2. the query runs on the source in one `START TRANSACTION WITH CONSISTENT SNAPSHOT`, its rows
-   published in parts of 10000.
+   published in parts of 10000 (16 MB at most); into a column store (ColumnStore, DuckDB) in parts
+   of 500000 rows (128 MB at most, `initPartLimits`): each part is one bulk load, whose fixed cost
+   made an init of 10000-row parts load 3000 rows/s.
 
 **Capture: the micro_checkpoint_pack.** For the source tables of the indexes, the capture keeps
 the primary keys touched, nothing else, per source table: the keys to replace and the keys to

@@ -339,8 +339,16 @@ func TestRunInitStream(t *testing.T) {
 	if _, err := runInit(context.Background(), j, func(string) error { return nil }, func(m wire.Manifest, _ map[string][]byte) error { got = append(got, m); return nil }); err != nil || len(got) != 2 || !got[1].Init.Last || len(got[1].Tables) != 0 {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if !(&initPart{n: initPartRows}).full() || !(&initPart{rows: make([]byte, initPartBytes)}).full() || (&initPart{n: 1}).full() {
+	if !(&initPart{n: initPartRows}).full(0, 0) || !(&initPart{rows: make([]byte, initPartBytes)}).full(0, 0) || (&initPart{n: 1}).full(0, 0) {
 		t.Fatal("part bounds")
+	}
+	// a column store's parts are one bulk load each: far larger, still bounded
+	r, b := initPartLimits("Columnstore")
+	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
+		t.Fatal("column store part bounds")
+	}
+	if r, b := initPartLimits("InnoDB"); r != initPartRows || b != initPartBytes {
+		t.Fatal("row engine part bounds")
 	}
 }
 
