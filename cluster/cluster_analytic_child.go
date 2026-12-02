@@ -171,7 +171,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Enabled:            false, // not started before its tables are made
 		Mode:               "csv",
 		ServerID:           columnstorePluginServerID(cluster.Name + "/" + plugin),
-		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
+		// the source's user is the parent's, like its password (replPluginSourcePass): a
+		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
+		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
 		Target:             cluster.replPluginTargetEndpoint(target),
 		Rules:              rules,
 		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
