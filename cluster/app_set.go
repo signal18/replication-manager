@@ -408,8 +408,12 @@ func (app *App) SetSetting(key, value string) error {
 		// product monitor plugin (redis, memcached..., monitor_app.go).
 		mode := strings.ToLower(strings.TrimSpace(value))
 		_, product := appProductMonitorByName(mode)
-		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && !product {
-			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
+		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && mode != AppMonitorModeRDBMS && !product {
+			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert, rdbms or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
+		}
+		if mode == AppMonitorModeRDBMS && app.ClusterGroup != nil && app.ClusterGroup.engineServerOfApp(app) == nil {
+			// rdbms: the app's monitor is its database server; an app that is not one has none
+			return fmt.Errorf("app-monitor-mode rdbms: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", app.Name)
 		}
 		app.AppConfig.AppMonitorMode = mode
 	case "app-monitor-path":

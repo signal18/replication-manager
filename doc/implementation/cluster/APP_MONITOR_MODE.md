@@ -178,3 +178,26 @@ of their own domain. The cluster switch `monitor-app-product` (default true) bri
 probe for every such app. A product that replicates (redis) gives the app the Replicator
 capability: the app is listed with the database servers by its role (Master, Slave, SlaveErr),
 its link as a replication row. Design and code: `MONITOR_PLUGIN.md`, "Apps behind the Monitor interface".
+
+## rdbms: the app's monitor is its database server (4.0.1)
+
+One object, one monitor (DEPLOY_VS_MONITOR_MODEL.md, step 1 of the one-App model): an engine app
+(a PostgreSQL member rendered from the `postgres/postgres` template, a PostgreSQL CDC child's server)
+registers itself as a server of the cluster (`registerEngineAppAsServer`), and that server is
+checked by `monitor_rdbms` on the servers' tick. Its app therefore delegates its check:
+
+- **Value**: `app-monitor-mode = rdbms`, set at the engine app's registration when no probe mode
+  was chosen (empty or `port`); an engine app with no mode set is taken as `rdbms` too, so the
+  members deployed before 4.0.1 delegate without a change. Refused on an app that is not a server
+  of the cluster. An explicit `port`, `ping` or `http` keeps the app's own check (the operator's
+  choice).
+- **No app check** (`App.Refresh` → `refreshFromServer`): no port probe, no route check, no app
+  fail or warn count, no "app state changed" ALERT. The app's state is its `ServerMonitor`'s
+  (`Master`, `Failed`, `Maintenance`...), committed silently: the server raises the one ALERT.
+- **Kept**: the generated-password adoption (`adoptEngineAppCredential`), the address other apps
+  read (`GetAppsSubstitutionJSon`), the PostgreSQL cap once the server runs, the app's deployment
+  states (service definition APPERR012, template drift, live resize, gateway), and its actions
+  (start, stop, restart act on the server's service).
+- Tests: `cluster/app_monitor_rdbms_test.go` (server down: the app state is the server's, no app
+  check, no app alert, a deployment state kept; port keeps the app's check; rdbms refused on a
+  non-server; registration sets rdbms).
