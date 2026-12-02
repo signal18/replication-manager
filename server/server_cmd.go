@@ -40,6 +40,11 @@ var (
 	WithArbitration string = "OFF"
 	// FullVersion is the semantic version number + git commit hash
 	FullVersion string
+	// ReleaseLine is the release line this source belongs to (4.0 on release/4.0.1, its
+	// develop successor): the back office delivers the plugin set of this line, whatever the
+	// version string says (a build before the line's first tag describes itself as the previous
+	// line's v3.1.52-N). Set here per branch; make overrides it from PLUGIN_RELEASE_LINE.
+	ReleaseLine string = "4.0"
 	// Build is the build date of replication-manager
 	Build  string
 	GoOS   string = "linux"

@@ -365,6 +365,7 @@ type Cluster struct {
 	cfgGroupDisplay             string               `json:"-"`
 	RepMgrVersion               string               `json:"-"`
 	RepMgrFullVersion           string               `json:"-"`
+	RepMgrReleaseLine           string               `json:"-"`
 	RepMgrRestartTime           int64                `json:"-"`
 	RepMgrHostname              string               `json:"-"`
 	exitMsg                     string               `json:"-"`
@@ -2194,6 +2195,9 @@ type ClusterState struct {
 	// RepmgrVersion above stays the base tag for backward compat; the BO reads this
 	// to distinguish a nightly (has a -N-g<hash> suffix) from a release.
 	RepmgrFullVersion string `json:"repmgrFullVersion"`
+	// RepmgrReleaseLine is the release line of this build (e.g. 4.0, server.ReleaseLine): the
+	// BO picks the plugin set of this line first, before reading it from the version string.
+	RepmgrReleaseLine string `json:"repmgrReleaseLine"`
 	// RepmgrRestartTime is when THIS repman process started (Unix seconds) — repman's
 	// own restart time, distinct from the database-side SLA/uptime.
 	RepmgrRestartTime int64  `json:"repmgrRestartTime"`
@@ -2267,6 +2271,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.IsAllDbUp = cluster.IsAllDbUp
 	clsave.RepmgrVersion = cluster.RepMgrVersion
 	clsave.RepmgrFullVersion = cluster.RepMgrFullVersion
+	clsave.RepmgrReleaseLine = cluster.RepMgrReleaseLine
 	clsave.RepmgrRestartTime = cluster.RepMgrRestartTime
 	clsave.RepmgrArch = cluster.Conf.GoArch
 	clsave.RepmgrOS = cluster.Conf.GoOS

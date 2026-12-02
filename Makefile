@@ -21,7 +21,7 @@ WITH_REACT = ON
 # at run time (replication-manager-osc -> osc defaults, -pro -> pro defaults, -emb -> pro
 # defaults + embedded layout, -basedir -> tarball layout; the program name is the symlink's).
 # No -X server.With... linker flag exists any more.
-SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD)
+SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) $(if $(PLUGIN_RELEASE_LINE),-X github.com/signal18/replication-manager/server.ReleaseLine=$(PLUGIN_RELEASE_LINE))
 
 .PHONY: all bin server non-cgo tar react osc osc-bin osc-basedir \
         tst tst-basedir pro pro-bin pro-basedir cli arb emb \
