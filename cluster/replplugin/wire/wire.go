@@ -87,12 +87,24 @@ type Config struct {
 	Enabled bool   `toml:"enabled" json:"enabled"`
 	Mode    string `toml:"mode" json:"mode"` // columnstore: "sql"
 	// ServerID: the plugin's binlog client id on the source, unique among its replicas
-	ServerID       uint32   `toml:"server_id" json:"serverId"`
-	Source         Endpoint `toml:"source" json:"source"`
-	Target         Endpoint `toml:"target" json:"target"`
-	Rules          []Rule   `toml:"rule" json:"rules"`
-	BatchSize      int      `toml:"batch_size" json:"batchSize"`
-	BatchTimeoutMs int      `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
+	ServerID uint32   `toml:"server_id" json:"serverId"`
+	Source   Endpoint `toml:"source" json:"source"`
+	Target   Endpoint `toml:"target" json:"target"`
+	// TargetMembers: every server of a key-value destination spread over several (a cluster of
+	// memcache: Target and the other masters), the keys placed by consistent hashing over them
+	// (TargetHash); empty, Target alone
+	TargetMembers []Endpoint `toml:"target_members,omitempty" json:"targetMembers,omitempty"`
+	// TargetTTL: the seconds a key written into a key-value destination (Valkey, Memcached) lives;
+	// 0, it never expires
+	TargetTTL int `toml:"target_ttl,omitzero" json:"targetTtl,omitempty"`
+	// TargetHash: how the keys of a key-value destination are placed over TargetMembers:
+	// "ketama" (the default: the MD5 ring of libmemcached's ketama); TargetVnodes, the points of
+	// each member on the ring (0: 160)
+	TargetHash     string `toml:"target_hash,omitempty" json:"targetHash,omitempty"`
+	TargetVnodes   int    `toml:"target_vnodes,omitzero" json:"targetVnodes,omitempty"`
+	Rules          []Rule `toml:"rule" json:"rules"`
+	BatchSize      int    `toml:"batch_size" json:"batchSize"`
+	BatchTimeoutMs int    `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
 	// StartGTID: where the plugin starts when it has no State yet (a ColumnStore child:
 	// the GTID of its seed)
 	StartGTID string `toml:"start_gtid" json:"startGtid"`

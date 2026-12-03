@@ -133,6 +133,25 @@ func (a *applier) setErr(err error) {
 	a.err = err.Error()
 }
 
+// openTarget opens the target: a SQL target's pool, or, for a StoreTarget, its own client
+// (OpenStore) and a nil pool: the core then runs none of its SQL on the target.
+func (a *applier) openTarget() (*sqlx.DB, error) {
+	if st, ok := a.dest.(StoreTarget); ok {
+		if a.cfg.MergeIntervalMs > 0 {
+			return nil, fmt.Errorf("a merge interval on the %s destination: it has no staging (its target is not SQL), set the merge interval to 0", a.dest.Name())
+		}
+		return nil, st.OpenStore(a.cfg, os.Getenv(wire.EnvTargetPassword))
+	}
+	return TargetDB(a.cfg)
+}
+
+// closeConn closes a target connection, none for a store target (StoreTarget).
+func closeConn(c *sqlx.Conn) {
+	if c != nil {
+		c.Close()
+	}
+}
+
 // TargetDB opens the plugin's target with the password of its environment.
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
 	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword))
@@ -167,8 +186,15 @@ func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
 	return db, nil
 }
 
-// session opens a connection to the target with the destination's session set.
+// session opens a connection to the target with the destination's session set; nil, and no
+// error, for a store target (StoreTarget: db is nil), whose hooks take a nil connection.
 func (a *applier) session(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) {
+	if db == nil {
+		if _, ok := a.dest.(StoreTarget); ok {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("no connection to the target")
+	}
 	conn, err := db.Connx(ctx)
 	if err != nil {
 		return nil, err
@@ -199,12 +225,14 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(fmt.Errorf("panic in the apply: %v", p))
 		}
 	}()
-	db, err := TargetDB(a.cfg)
+	db, err := a.openTarget()
 	if err != nil {
 		a.setErr(err)
 		return
 	}
-	defer db.Close()
+	if db != nil {
+		defer db.Close()
+	}
 	appliedPath, mergedPath := wire.AppliedPath(a.path), wire.MergedPath(a.path)
 	done, err := readApplied(appliedPath)
 	if err != nil {
@@ -335,7 +363,7 @@ func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
 	if err != nil {
 		return false
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	for _, idx := range a.cfg.Indexes {
 		if e := idx.TargetEngineName(); e != "" && !strings.EqualFold(e, "InnoDB") {
 			if tx, why := ck.CheckEngine(ctx, conn, e); why == "" && !tx {
@@ -414,7 +442,7 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	if len(m.Packs) > 0 {
 		// the unpack: the micro checkpoints of each index whose init is done join the
 		// checkpoint's tables (an index not initialized yet: its init holds these keys)
@@ -502,7 +530,7 @@ func (a *applier) resetPosition(ctx context.Context, db *sqlx.DB, p Positioner) 
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{}); err != nil {
 		return fmt.Errorf("the position in the destination, set back for a new initial load: %w", err)
 	}
@@ -515,7 +543,7 @@ func (a *applier) position(ctx context.Context, db *sqlx.DB, p Positioner) (wire
 	if err != nil {
 		return wire.Applied{}, err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	pos, err := p.Position(ctx, conn, a.plugin())
 	if err != nil {
 		return pos, fmt.Errorf("the position in the destination: %w", err)
@@ -589,7 +617,7 @@ func (a *applier) merge(ctx context.Context, db *sqlx.DB) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	reader, err := db.Connx(ctx)
 	if err != nil {
 		return err
@@ -712,7 +740,7 @@ func (a *applier) checkDocIDCounts(ctx context.Context, db *sqlx.DB) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	for _, idx := range check {
 		a.checkDocIDCount(ctx, conn, idx, idx.Schema, idx.Table)
 	}

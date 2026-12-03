@@ -38,6 +38,19 @@ type Destination interface {
 	Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error)
 }
 
+// StoreTarget is a destination whose target is not reached over SQL: a key-value store (Valkey,
+// Memcached, kv.go). The core opens no SQL connection to it (applier.openTarget): OpenStore
+// connects the destination's own client from the plugin's configuration (cfg.Target, its
+// members and settings) and the target password of its environment, then every hook gets a
+// nil *sqlx.Conn, and none of the core's SQL runs on the target (no table check, no
+// partitioning, no staging, no ANALYZE, no position in the destination: the position is the
+// reader's applied record, as for Manticore). Such a destination makes its table itself
+// (TableMaker), deletes by source key (SourceKeyDeleter), checks its document ids
+// (DocIDChecker, CollisionReporter), and takes a merge interval of 0 only.
+type StoreTarget interface {
+	OpenStore(cfg wire.Config, password string) error
+}
+
 // TargetRefuser is a destination that needs something of the target server itself (S3: the S3
 // engine loaded, its backend set): RefuseTarget says why the target cannot hold it, "" when it
 // can. The core asks it before making or loading any table: at -create every table gets the

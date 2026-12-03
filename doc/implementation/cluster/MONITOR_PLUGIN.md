@@ -493,8 +493,9 @@ app's no-route probe, so the app keeps a single state.
   methods of `Replicator`; `App.CanReplicate()` is true when a product plugin checks the app, and
   callers ask `ReplicatorOf(m)` (the type assertion, then `CanReplicate` when the kind has it).
   `ReplicationLinks()` holds the CDC / replication-plugin links from a parent cluster into the
-  app, shown as its replication rows like a database master's links from its parent: **none
-  today** (the Redis and Memcached CDC destinations are future work, below), so an empty list.
+  app, shown as its replication rows like a database master's links from its parent: the feeds whose
+  target (or member, a cluster of memcache) is the app's endpoint (`cdcFeedsOfApp`: the Manticore,
+  Valkey and Memcached destinations, CDC_CORE.md).
   A product's own replication (a Redis `role:slave`, `master_link_status`, its offsets) is
   product information in the Monitor panel (and APPERR015 when such a link is down), never a
   replication row: an app never replicates another app. No `Failover`: an app is never elected.

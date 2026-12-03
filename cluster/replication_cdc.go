@@ -64,6 +64,8 @@ const (
 	ReplicationPluginPostgreSQLMariaDBCDC  = "repl-postgresql-mariadb-cdc"
 	ReplicationPluginMariaDBPostgreSQLCDC  = "repl-mariadb-postgresql-cdc"
 	ReplicationPluginMariaDBManticoreCDC   = "repl-mariadb-manticore-cdc"
+	ReplicationPluginMariaDBValkeyCDC      = "repl-mariadb-valkey-cdc"
+	ReplicationPluginMariaDBMemcachedCDC   = "repl-mariadb-memcached-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -120,6 +122,10 @@ var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBPostgreSQLCDC, "postgres", "PostgreSQL CDC", "postgresql", []string{"MariaDB"}, []string{"PostgreSQL"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	// an index written into a Manticore app of the child (target-app), its real-time table
 	cdcDef(ReplicationPluginMariaDBManticoreCDC, "manticore", "Manticore", "manticore", []string{"MariaDB"}, []string{"Manticore"}, CDCTopologyDenormalize),
+	// an index written as keys into a Valkey/Redis app, or a Memcached app or several (target-app),
+	// one key per row (CDC_CORE.md "Valkey and Memcached destinations")
+	cdcDef(ReplicationPluginMariaDBValkeyCDC, "valkey", "Valkey", "valkey", []string{"MariaDB"}, []string{"Valkey"}, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBMemcachedCDC, "memcached", "Memcached", "memcached", []string{"MariaDB"}, []string{"Memcached"}, CDCTopologyDenormalize),
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.
@@ -138,7 +144,7 @@ type KnownChildDestination struct{ Name, Short, Label string }
 func KnownChildDestinations() []KnownChildDestination {
 	var out []KnownChildDestination
 	for _, d := range cdcPlugins {
-		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || d.short == "manticore" {
+		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || config.IsAppIndexEngine(d.short) {
 			continue
 		}
 		out = append(out, KnownChildDestination{Name: d.name, Short: d.short, Label: d.manifest.Label})

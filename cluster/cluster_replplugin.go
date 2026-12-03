@@ -365,6 +365,18 @@ func (cluster *Cluster) replPluginSourcePass(c wire.Config) string {
 	return cluster.GetDbPass()
 }
 
+// replPluginTargetPass is the password of a plugin's target: an app's product password (its
+// VALKEY_PASSWORD secret...) when the target is an app of the cluster (an index's target-app),
+// else the cluster's database password.
+func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && a.AppConfig != nil && strings.EqualFold(a.productHost(), c.Target.Host) && atoiPort(a.GetPort()) == c.Target.Port {
+			return a.appProductPassword()
+		}
+	}
+	return cluster.GetDbPass()
+}
+
 // verifiedReplPlugin is the plugin's binary, its signature checked like the log plugins'
 // (when the key is there, a valid signature).
 func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
@@ -391,7 +403,7 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		wire.EnvWireVersion + "=" + strconv.Itoa(wire.WireVersion),
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
-		wire.EnvTargetPassword + "=" + cluster.GetDbPass(),
+		wire.EnvTargetPassword + "=" + cluster.replPluginTargetPass(c),
 	}
 	if cluster.Conf.EnterprisePluginsPlan() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")

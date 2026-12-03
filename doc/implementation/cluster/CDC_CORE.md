@@ -797,14 +797,63 @@ reseed like a database.
   the engine choice).
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
   decided, so enterprise by default.
-- **Redis and Memcached destinations: a Redis cluster, a cluster of memcache** (decided 02/12,
-  future work, not coded). The target of the link is a repman cluster of Redis/Valkey servers or of
-  Memcached masters, each a product-monitored MASTER with its own monitor (MONITOR_PLUGIN.md,
-  "Future work: a Redis cluster, a cluster of memcache"). One link from the parent spreads the keys
-  across the cluster's masters by **consistent hashing, a parameter of the link** (hash function,
-  ring and virtual nodes, members = the cluster's masters); each master shows, as its replication
-  rows, the link rows of the keys it receives. A Memcached "cluster" is several masters, never a
-  replica; Redis replicas belong to the Redis cluster's own topology, never to an app.
+- **Redis and Memcached destinations**: coded 03/12, below. A Redis cluster (its own topology,
+  replicas included) stays future work; a cluster of memcache is several Memcached apps of the
+  cluster, each a MASTER, the keys spread over them by consistent hashing, a parameter of the link.
+
+### Valkey and Memcached destinations (coded 03/12)
+
+Two plugins on the CDC core, one implementation (`cluster/replplugin/cdc/kv.go`, the `KeyValue`
+destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/valkey`, the store
+`valkey.go` over RESP, `utils/resp`, shared with the Valkey product monitor, T2) and
+`repl-mariadb-memcached-cdc` (`plugins/memcached`, `memcached.go`, the text protocol). Public and free.
+
+- **Set up**: an index of the child with `target-engine = "valkey"` (or `redis`) or `"memcached"`,
+  and `target-app` the app (several Memcached apps separated by commas: a cluster of memcache). Index
+  mode only, a document id required (`doc-id`), no partitioning, merge interval 0 (no staging). Per
+  index: `target-ttl` (seconds each key lives, 0 = no expiry, the default), and for Memcached
+  `target-hash` (`ketama`, the only one) and `target-vnodes` (points per app, 0 = 160). Written into
+  the plugin TOML as `target`, `target_members`, `target_ttl`, `target_hash`, `target_vnodes`
+  (zero values not written: the TOML of every other index is unchanged).
+- **The keys**: `<slave_table>:<document id>` holds the row as a JSON object (numbers for the integer
+  and decimal columns, `null` for NULL, strings otherwise; the document id is the key, not a field).
+  A deleted row deletes its key.
+- **The core without SQL on the target** (`cdc.StoreTarget`): the core opens no SQL connection; the
+  destination opens its own client (`OpenStore`, the target password of the plugin's environment),
+  every hook gets a nil connection, and the core skips its SQL on the target (table checks,
+  partitions, staging, ANALYZE, positions). The position is the reader's `applied.json`.
+- **Deletes by source key, with a reverse index in the store**: a micro checkpoint carries the changed
+  source keys and the rows re-queried (`SourceKeyDeleter`, as Manticore). A source table whose key is
+  the index key gives the document id directly. A joined table's key reaches documents the store
+  cannot query, so the destination keeps, per joined table and key,
+  `<slave_table>:_sk:<md5(source table, key)>` = the set of the document ids it reaches (a Valkey set;
+  on Memcached a value of ids changed by gets/cas). A member is checked against its document before
+  the delete (a stale member is removed, never followed); a deleted document leaves every set it was
+  in. The index's description (columns, key, source tables) is `<slave_table>:_schema`, written at
+  the init, read back at a restart.
+- **Collisions**: each row's id is read before its write; an id held by another key is WARN0376, the
+  key already there kept (as on Manticore).
+- **Init**: the core's streamed SELECT into SET batches. Valkey clears `<slave_table>:*` first (SCAN +
+  UNLINK). Memcached cannot list its keys: the keys of a former init stay until their TTL, or are
+  overwritten.
+- **Memcached, no persistence assumed**: an evicted document comes back at its next change; an evicted
+  reverse set misses the delete of the documents it held, which stay until their TTL: a TTL is the
+  advice on Memcached. The ring is libmemcached's ketama (`target_vnodes` points per app, four per
+  MD5 of `<addr>-<i>`): an app added or removed moves only the keys of its arcs; a key written before
+  may then stay on its former app until its TTL.
+- **Valkey**: `SET key value [EX ttl]`, `UNLINK`, `SADD`/`SREM`/`SSCAN` (+ `EXPIRE ttl` on a set), `MGET`,
+  pipelined by batches of 1000; `AUTH` with the app's `VALKEY_PASSWORD` (also `REDIS_PASSWORD`,
+  `REQUIREPASS`), given in the plugin's environment by replication-manager
+  (`replPluginTargetPass`), never logged.
+- **Bounds (F4, T18)**: one value read at most 64 MiB, one source key reaching at most 1,000,000
+  documents (an error naming the key, never a silent cut), batches of 1000 keys, one connection per
+  server with a 60 s deadline per call.
+- **Shown as the app's rows**: `App.ReplicationLinks` (monitor_app_replication.go) holds the CDC feeds
+  whose target or member is the app's endpoint, so the servers table shows each index as a SLAVE-Idx
+  row under the app's MASTER row (`linkRowsOf`), its logo the engine's.
+- **Tests**: `kv_test.go` (an in-memory store: inserts, a joined key's change, a driving key's delete, a
+  stale member, a collision, the refusals, an integer key, the ring's balance and its stability when
+  an app leaves). Live: dev3-cache (valkey1, memcached1) and RapidSpace dm-dwh (valkey1, memcache1).
 
 ### Sphinx and Manticore: an app fed by the CDC
 

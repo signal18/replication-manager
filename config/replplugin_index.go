@@ -73,6 +73,30 @@ type ReplicationPluginIndex struct {
 	// (target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,
 	// the child's master
 	TargetApp string `mapstructure:"target-app" toml:"target-app" json:"targetApp,omitempty"`
+	// TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
+	// default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
+	TargetTTL int `mapstructure:"target-ttl" toml:"target-ttl" json:"targetTtl,omitempty"`
+	// TargetHash: target-engine memcached over several apps (target-app a list), the consistent
+	// hashing that places each key on one of them: "ketama" (the default, the only one);
+	// TargetVnodes, the points of each app on the ring (0: 160)
+	TargetHash   string `mapstructure:"target-hash" toml:"target-hash" json:"targetHash,omitempty"`
+	TargetVnodes int    `mapstructure:"target-vnodes" toml:"target-vnodes" json:"targetVnodes,omitempty"`
+}
+
+// IsAppIndexEngine: an index of this target engine is written into an app of the cluster
+// (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached.
+func IsAppIndexEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "manticore", "valkey", "redis", "memcached":
+		return true
+	}
+	return false
+}
+
+// IndexTargetApps are the apps of an index's target-app: one name, or several separated by
+// commas or spaces (a cluster of memcache).
+func IndexTargetApps(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 }
 
 // TableMode: the index copies tables as they are.
@@ -99,16 +123,32 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if idx.MergeIntervalMax != nil && (*idx.MergeIntervalMax < 0 || *idx.MergeIntervalMax > 86400) {
 		return fmt.Errorf("index %s: merge-interval-max %d: 0 (the child's) to 86400 seconds", idx.Name, *idx.MergeIntervalMax)
 	}
-	if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), "manticore") {
-		if strings.TrimSpace(idx.TargetApp) == "" {
-			return fmt.Errorf("index %s: a Manticore index names its Manticore app (target-app)", idx.Name)
+	if engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine)); IsAppIndexEngine(engine) {
+		apps := IndexTargetApps(idx.TargetApp)
+		if len(apps) == 0 {
+			return fmt.Errorf("index %s: a %s index names its %s app (target-app)", idx.Name, engine, engine)
+		}
+		if len(apps) > 1 && engine != "memcached" {
+			return fmt.Errorf("index %s: a %s index is written into one app (target-app %s): several apps are a cluster of memcache, target-engine memcached", idx.Name, engine, idx.TargetApp)
 		}
 		if idx.DocID != nil && !*idx.DocID {
-			return fmt.Errorf("index %s: a Manticore index needs its document id (doc-id): it is Manticore's document id", idx.Name)
+			return fmt.Errorf("index %s: a %s index needs its document id (doc-id): it is the key of each row", idx.Name, engine)
 		}
 		if strings.TrimSpace(idx.PartitionColumn) != "" {
-			return fmt.Errorf("index %s: a Manticore table is not partitioned", idx.Name)
+			return fmt.Errorf("index %s: a %s index is not partitioned", idx.Name, engine)
 		}
+		if strings.EqualFold(idx.Mode, "table") {
+			return fmt.Errorf("index %s: a %s index is an index of a query, not a table copy", idx.Name, engine)
+		}
+	}
+	if idx.TargetTTL < 0 {
+		return fmt.Errorf("index %s: target-ttl %d: seconds, 0 for no expiry", idx.Name, idx.TargetTTL)
+	}
+	if h := strings.ToLower(strings.TrimSpace(idx.TargetHash)); h != "" && h != "ketama" {
+		return fmt.Errorf("index %s: target-hash %q: ketama is the consistent hashing of a cluster of memcache", idx.Name, idx.TargetHash)
+	}
+	if idx.TargetVnodes < 0 || idx.TargetVnodes > 4096 {
+		return fmt.Errorf("index %s: target-vnodes %d: 0 (160) to 4096 points per app", idx.Name, idx.TargetVnodes)
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":
@@ -298,6 +338,15 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 		if e.TargetApp != "" {
 			part["target-app"] = e.TargetApp
+		}
+		if e.TargetTTL != 0 {
+			part["target-ttl"] = int64(e.TargetTTL)
+		}
+		if e.TargetHash != "" {
+			part["target-hash"] = e.TargetHash
+		}
+		if e.TargetVnodes != 0 {
+			part["target-vnodes"] = int64(e.TargetVnodes)
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)

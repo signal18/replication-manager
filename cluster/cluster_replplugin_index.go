@@ -274,8 +274,13 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 	if engine == "s3" {
 		return ReplicationPluginMariaDBS3CDC
 	}
-	if engine == "manticore" {
+	switch engine {
+	case "manticore":
 		return ReplicationPluginMariaDBManticoreCDC
+	case "valkey", "redis":
+		return ReplicationPluginMariaDBValkeyCDC
+	case "memcached":
+		return ReplicationPluginMariaDBMemcachedCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
@@ -442,14 +447,30 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
 		cfg.Enabled = true
 		if e.TargetApp != "" {
-			// written into an app (Manticore): its endpoint, no InnoDB staging there (no merge)
-			app := cluster.GetAppFromName(e.TargetApp)
-			if app == nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, e.TargetApp, cluster.Name)
+			// written into an app (Manticore, Valkey, Memcached): its endpoint, no InnoDB staging
+			// there (no merge); several apps (a cluster of memcache): the first is the target,
+			// all of them the members the keys are spread over
+			var members []wire.Endpoint
+			missing := ""
+			for _, name := range config.IndexTargetApps(e.TargetApp) {
+				app := cluster.GetAppFromName(name)
+				if app == nil {
+					missing = name
+					break
+				}
+				port, _ := strconv.Atoi(app.GetPort())
+				members = append(members, wire.Endpoint{Host: app.productHost(), Port: port})
+			}
+			if missing != "" || len(members) == 0 {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, missing, cluster.Name)
 				continue
 			}
-			port, _ := strconv.Atoi(app.GetPort())
-			cfg.Target = wire.Endpoint{Host: app.productHost(), Port: port}
+			cfg.Target = members[0]
+			cfg.TargetMembers = nil
+			if len(members) > 1 {
+				cfg.TargetMembers = members
+			}
+			cfg.TargetTTL, cfg.TargetHash, cfg.TargetVnodes = e.TargetTTL, e.TargetHash, e.TargetVnodes
 			cfg.MergeIntervalMs, cfg.MergeIntervalMaxMs = 0, 0
 		}
 		if sp := wire.StatePath(path); !fileExists(sp) {

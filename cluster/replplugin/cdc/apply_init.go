@@ -103,7 +103,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	if why := a.refuseEngine(idx); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
@@ -312,7 +312,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 				err = fmt.Errorf("%w (%s)", err, q)
 			}
 		}
-		conn.Close()
+		closeConn(conn)
 		if err != nil {
 			return fmt.Errorf("index %s: %w", idx.Name, err)
 		}
@@ -320,11 +320,11 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		if withDeletes {
 			// a table still empty holds none of the part's keys: no delete (on a column store
 			// the first part's 500000 keys were 2500 DELETEs of 200 keys on an empty table)
-			if c, err := a.session(ctx, db); err == nil {
+			if c, err := a.session(ctx, db); err == nil && c != nil {
 				if has, _, err := dbhelper.TableHasRows(ctx, c, t.Schema, t.Table); err == nil && !has {
 					withDeletes = false
 				}
-				c.Close()
+				closeConn(c)
 			}
 		}
 		groups, skipped := splitByPartition(files[t.Inserts], files[t.Deletes], pt, time.Now().UTC())
@@ -337,7 +337,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 				if err != nil {
 					return err
 				}
-				defer c.Close()
+				defer closeConn(c)
 				tf := wire.TableFiles{Schema: t.Schema, Table: t.Table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
 				if !withDeletes {
 					tf.Deletes, tf.DeleteRows = "", 0
@@ -359,16 +359,18 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		// the wrong index (dev4-dwh 30/11: an Aria key delete scanning a warehouse). Measured once
 		// filled; an engine without ANALYZE answers an error, ignored: the init is done either way.
 		if len(m.Tables) > 0 || in.Part > 0 {
-			flavor := "MariaDB"
-			if dbhelper.IsPostgresConn(db) {
-				flavor = "PostgreSQL"
+			if db != nil { // a store target (StoreTarget) has no SQL statistics
+				flavor := "MariaDB"
+				if dbhelper.IsPostgresConn(db) {
+					flavor = "PostgreSQL"
+				}
+				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+in.Table, false, false, "", "")
 			}
-			dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+in.Table, false, false, "", "")
 			if !idx.DocIDOn() {
 				// no document id: nothing to count
 			} else if c, err := a.session(ctx, db); err == nil {
 				err = a.checkDocIDCount(ctx, c, idx, in.Schema, in.Table)
-				c.Close()
+				closeConn(c)
 				if err != nil {
 					return fmt.Errorf("index %s: %w", idx.Name, err)
 				}
@@ -395,7 +397,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 				return err
 			}
 			err = p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: gtid})
-			conn.Close()
+			closeConn(conn)
 			if err != nil {
 				return fmt.Errorf("index %s: the position at the end of the init, in the destination: %w", idx.Name, err)
 			}
@@ -550,7 +552,7 @@ func (a *applier) applyDDL(ctx context.Context, db *sqlx.DB, e wire.DDLElement, 
 		conn, err := a.session(ctx, db)
 		if err == nil {
 			err = mapper.MapDDL(ctx, conn, e, schema, table)
-			conn.Close()
+			closeConn(conn)
 		}
 		if err != nil {
 			pause(id, name, schema, table, err)
@@ -686,7 +688,7 @@ func (a *applier) maintainPartitions(ctx context.Context, db *sqlx.DB, done *wir
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	var errs []string
 	for _, d := range dests {
 		pt, err := a.partitioned(ctx, conn, d.idx, d.schema, d.table)
@@ -722,7 +724,7 @@ func (a *applier) maintainDestination(ctx context.Context, db *sqlx.DB, done *wi
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	now := time.Now().UTC()
 	w := PartitionWork{Now: now,
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
