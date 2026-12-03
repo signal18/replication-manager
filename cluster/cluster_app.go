@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1586,16 +1585,6 @@ func (cluster *Cluster) GetAppHATopology(appcnf *config.AppConfig) string {
 	return haTopology
 }
 
-// appRefreshTickWait: how long the tick waits for the app refresh after its database
-// and proxy work (#2209): one check timeout and a second of margin. Each app runs in its
-// own goroutine, so a batch whose checks all honour the timeout ends within it.
-func appRefreshTickWait(timeoutSeconds int) time.Duration {
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 5
-	}
-	return time.Duration(timeoutSeconds+1) * time.Second
-}
-
 // appRefreshStaleThreshold picks the staleness/stuck threshold for
 // APPERR007: the largest of three lower bounds.
 //
@@ -1663,105 +1652,83 @@ func appRefreshStaleness(inProgress bool, lastStart, lastEnd, now time.Time, thr
 	return stale, stuck
 }
 
-// maybeRefreshAppsAsync runs one app-refresh batch, unless a previous batch
-// is still in flight (single-flight, guarded by cluster.appRefreshInProgress).
-// The tick launches it next to the database and proxy work and waits for it
-// at the end, at most appRefreshTickWait (#2209): topology discovery and
-// failover detection never wait on it, and an app whose refresh outlives the
-// wait keeps this guard closed until it returns instead of piling up batches.
-// Each app is refreshed in its own goroutine, so the batch opens one check per
-// configured app at once: bounded by the app list, never by the checks' speed.
-// Per-app results are aggregated locally and published to
-// cluster.publishedAppErrStates in a single atomic Store once the whole batch
-// completes, so EmitAppErrors() never observes a half-old/half-new mix of app
-// error state.
-func (cluster *Cluster) maybeRefreshAppsAsync() {
-	if !cluster.appRefreshInProgress.CompareAndSwap(false, true) {
-		cluster.Lock()
-		cluster.AppRefreshSkippedCount++
-		cluster.Unlock()
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlDbg,
-			"Skipping app refresh: previous batch still in progress")
-		return
-	}
-	defer cluster.appRefreshInProgress.Store(false)
-
-	start := time.Now()
-
-	// Snapshot cluster.Apps under cluster.Lock(): it's reassigned wholesale
-	// under this lock elsewhere (newAppList, cluster_del.go), so iterating
-	// the live slice without it races on the slice header itself -- same
-	// class of bug already found and fixed in GetAppsSubstitutionJSon
-	// (cluster/app_get.go). appCount is taken from this same snapshot so
-	// AppRefreshLastAppCount reflects the batch actually processed, not a
-	// possibly-since-changed cluster.Apps read again after the fact.
-	//
-	// AppRefreshSkippedCount is reset here, at batch start, not at batch
-	// end: resetting at the end races against the deferred
-	// appRefreshInProgress.Store(false) above, which only runs after this
-	// whole function returns -- a tick landing in that gap would fail the
-	// CompareAndSwap and increment a counter that was just zeroed,
-	// appearing as stray leftover contention from a batch that actually
-	// just succeeded cleanly. Resetting at start has no such window: it
-	// happens strictly after this goroutine wins the CompareAndSwap above,
-	// so every rejection counted from here on is unambiguously "since this
-	// batch started."
-	cluster.Lock()
-	cluster.AppRefreshLastStart = start
-	cluster.AppRefreshSkippedCount = 0
-	apps := make([]*App, len(cluster.Apps))
-	copy(apps, cluster.Apps)
-	cluster.Unlock()
-
-	var workerWg sync.WaitGroup
-
-	// Keyed by state.BuildStateKey(errKey, ServerUrl), not the bare error
-	// key: multiple apps can raise the same error code (e.g. APPERR002), and
-	// a bare key would let one app's entry overwrite another's here before
-	// the batch is ever published.
-	var aggMu sync.Mutex
-	aggregated := make(map[string]state.State)
-
-	// One goroutine per app (#2209): every check is bounded by its own timeout, so a
-	// hanging app costs that timeout and delays no other app (a pool of N workers let two
-	// hanging apps hold back every other check of the batch).
-	for _, app := range apps {
-		if app == nil {
-			continue
+// startAppChecks starts the apps' due checks (monitor_subscription.go): one goroutine per app,
+// each bounded by its deadline, never waited for by the tick. An app whose check still runs is
+// skipped (counted) and, past its deadline, counted as a failed check (App.CheckLate). Each check
+// publishes the app's findings when it ends (publishAppCheck).
+func (cluster *Cluster) startAppChecks() {
+	subs := cluster.subscriptionsSnapshot(subscriptionHasPrefix(subscriptionAppPrefix))
+	skipped := 0
+	for _, s := range subs {
+		if s.running.Load() {
+			skipped++
 		}
-		workerWg.Add(1)
-		go func(app *App) {
-			defer workerWg.Done()
-			app.Refresh()
-			app.Lock()
-			for key, st := range app.ErrState {
-				if st.ErrKey == "" {
-					st.ErrKey = key
-				}
-				aggMu.Lock()
-				aggregated[state.BuildStateKey(key, st.ServerUrl)] = st
-				aggMu.Unlock()
-			}
-			app.Unlock()
-		}(app)
 	}
-
-	workerWg.Wait()
-
-	cluster.publishedAppErrStates.Store(&aggregated)
-	atomic.AddUint64(&cluster.appRefreshEpoch, 1)
-
+	cluster.startDueSubscriptions(subs, time.Now(), cluster.publishAppCheck)
+	oldest, lastEnd, longest, _ := subscriptionsFreshness(subs)
 	cluster.Lock()
-	cluster.AppRefreshLastEnd = time.Now()
-	cluster.AppRefreshLastDurationMs = cluster.AppRefreshLastEnd.Sub(start).Milliseconds()
+	cluster.AppRefreshLastStart = oldest
+	cluster.AppRefreshLastEnd = lastEnd
+	cluster.AppRefreshLastDurationMs = longest.Milliseconds()
 	cluster.AppRefreshLastSuccess = true
 	cluster.AppRefreshLastError = ""
-	cluster.AppRefreshLastAppCount = len(apps)
+	cluster.AppRefreshLastAppCount = len(subs)
+	cluster.AppRefreshSkippedCount = skipped
 	cluster.Unlock()
 }
 
-// EmitAppErrors feeds the cluster-wide state machine from the last
-// completed app-refresh batch (see maybeRefreshAppsAsync). It deliberately
+// publishAppCheck publishes an app's findings once its check has ended: its entry is replaced,
+// then the aggregate EmitAppErrors reads is rebuilt and stored at once, so a reader never sees a
+// half-written app. Keyed by state.BuildStateKey(errKey, ServerUrl): two apps can raise the same
+// code.
+func (cluster *Cluster) publishAppCheck(s *monitorSubscription) {
+	app, ok := s.config().Monitor.(*App)
+	if !ok || app == nil {
+		return
+	}
+	states := make(map[string]state.State)
+	app.Lock()
+	for key, st := range app.ErrState {
+		if st.ErrKey == "" {
+			st.ErrKey = key
+		}
+		states[state.BuildStateKey(key, st.ServerUrl)] = st
+	}
+	app.Unlock()
+	cluster.appErrStatesMu.Lock()
+	if cluster.appErrStatesByApp == nil {
+		cluster.appErrStatesByApp = make(map[string]map[string]state.State)
+	}
+	cluster.appErrStatesByApp[app.GetId()] = states
+	cluster.publishAppErrStatesLocked()
+	cluster.appErrStatesMu.Unlock()
+	atomic.AddUint64(&cluster.appRefreshEpoch, 1)
+}
+
+// dropAppErrStates removes an unsubscribed app's findings from the aggregate.
+func (cluster *Cluster) dropAppErrStates(appID string) {
+	cluster.appErrStatesMu.Lock()
+	defer cluster.appErrStatesMu.Unlock()
+	if _, ok := cluster.appErrStatesByApp[appID]; !ok {
+		return
+	}
+	delete(cluster.appErrStatesByApp, appID)
+	cluster.publishAppErrStatesLocked()
+}
+
+// publishAppErrStatesLocked rebuilds the aggregate; appErrStatesMu held.
+func (cluster *Cluster) publishAppErrStatesLocked() {
+	aggregated := make(map[string]state.State)
+	for _, states := range cluster.appErrStatesByApp {
+		for k, st := range states {
+			aggregated[k] = st
+		}
+	}
+	cluster.publishedAppErrStates.Store(&aggregated)
+}
+
+// EmitAppErrors feeds the cluster-wide state machine from the apps'
+// published findings (see publishAppCheck). It deliberately
 // does not read cluster.Apps live: since app refresh runs asynchronously
 // and can be mid-batch on any given tick, reading live per-app state here
 // would risk mixing already-refreshed apps with stale ones into a single

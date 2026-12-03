@@ -84,6 +84,9 @@ type App struct {
 	DbProvisionError       string    `json:"dbProvisionError"`       // last app database auto-create refusal (#1870), "" once one goes through
 	ServiceDefinitionError string    `json:"serviceDefinitionError"` // last refused rendering of the service definition (APPERR012), "" once one renders
 	RefreshInProgress      bool      `json:"refreshInProgress"`
+	// stateApplyMu serializes the application of an observation to the state (Refresh's, and
+	// CheckLate's when the check outlives its deadline).
+	stateApplyMu sync.Mutex
 	// Route-scoped debounce counters are the single source of truth.
 	AppErrConsecutiveMap map[string]int         `json:"-"`
 	ErrState             map[string]state.State `json:"-"`
@@ -396,6 +399,10 @@ func (app *App) Refresh() error {
 	}
 	refreshErr = err
 
+	// the state is applied under stateApplyMu: CheckLate (a check over its deadline, counted as a
+	// failed one by the scheduler) applies its observation the same way, never interleaved
+	app.stateApplyMu.Lock()
+	defer app.stateApplyMu.Unlock()
 	switch appState {
 	case stateMaintenance:
 		app.SetState(stateMaintenance)
@@ -408,15 +415,7 @@ func (app *App) Refresh() error {
 		app.SetWarnCount(0)
 		app.ApplyOpenSVCPGCapIfPending()
 	case stateFailed:
-		if app.GetFailCount() >= cluster.Conf.MaxFail {
-			app.SetState(stateFailed)
-		} else {
-			app.SetState(stateSuspect)
-			app.SetFailCount(app.GetFailCount() + 1)
-		}
-		// Same reasoning as stateMaintenance: a warning streak interrupted by
-		// a Failed observation is not consecutive.
-		app.SetWarnCount(0)
+		app.applyFailedObservation()
 	case stateAppWarning:
 		// Debounce like stateFailed above: a single transient check failure
 		// should not flip State (and fire the ALERT log) on its own. Reuses
@@ -451,13 +450,33 @@ func (app *App) Refresh() error {
 	// the cycle that actually commits a new State -- e.g. a still-debouncing
 	// AppWarning cycle above never calls SetState, so State==PrevState and no
 	// alert fires below the threshold.
+	app.commitStateTransitionAlert()
+	return nil
+}
+
+// applyFailedObservation: one failed check, debounced -- Suspect and one more failure until
+// MaxFail, then Failed. A warning streak interrupted by a failed observation is not
+// consecutive. Called with stateApplyMu held.
+func (app *App) applyFailedObservation() {
+	if app.GetFailCount() >= app.ClusterGroup.Conf.MaxFail {
+		app.SetState(stateFailed)
+	} else {
+		app.SetState(stateSuspect)
+		app.SetFailCount(app.GetFailCount() + 1)
+	}
+	app.SetWarnCount(0)
+}
+
+// commitStateTransitionAlert advances PrevState and logs the transition: the one place an app's
+// state change raises its alert (T5). Called with stateApplyMu held.
+func (app *App) commitStateTransitionAlert() {
+	cluster := app.ClusterGroup
 	if oldState, newState, changed := app.CommitStateTransition(); changed {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "app %s state changed from %s to %s", app.Name, oldState, newState)
 		if lvl := appTransitionAlertLevel(newState); lvl != "" {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, lvl, "app %s state changed from %s to %s", app.Name, oldState, newState)
 		}
 	}
-	return nil
 }
 
 // appTransitionAlertLevel returns the LogModulePrintf level for a committed

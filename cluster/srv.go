@@ -49,6 +49,7 @@ import (
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
 	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
+	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
@@ -855,6 +856,10 @@ func (cluster *Cluster) IsActiveStagingServer(server *ServerMonitor) bool {
 func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	cluster := server.ClusterGroup
 	defer wg.Done()
+	// the phase CheckLate reads when this check outlives its deadline: only the connect (bounded
+	// by db-servers-connect-timeout) counts a failure, a late collection never does
+	server.monitorPhase.Store(serverPhaseConnect)
+	defer server.monitorPhase.Store(serverPhaseIdle)
 
 	if cluster.vmaster != nil {
 		if cluster.vmaster.ServerID == server.ServerID {
@@ -871,11 +876,16 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		conn, connPort, err = server.getNewDBConnPort()
 		server.MonitorPort = connPort
 	case "agent":
+		// bounded like a connect: the agent check is the ping of this check type
+		agentClient := &http.Client{Timeout: time.Duration(cluster.Conf.Timeout) * time.Second}
 		var resp *http.Response
-		resp, err = http.Get("http://" + server.Host + ":10001/check/")
-		if resp.StatusCode != 200 {
-			// if 404, consider server down or agent killed. Don't initiate anything
-			err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+		resp, err = agentClient.Get("http://" + server.Host + ":10001/check/")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				// if 404, consider server down or agent killed. Don't initiate anything
+				err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+			}
 		}
 	}
 
@@ -991,7 +1001,8 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		return
 	}
 
-	// From here we have a new connection
+	// From here we have a new connection: what follows is the collection
+	server.monitorPhase.Store(serverPhaseCollect)
 
 	// Down-to-up transition: server.State here still reflects the previous
 	// tick (nothing below has mutated it yet), so IsDown() correctly means

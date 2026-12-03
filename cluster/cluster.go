@@ -561,34 +561,29 @@ type Cluster struct {
 	appSectionMu      sync.Mutex        `json:"-"`
 	appFilesMigrating map[string]string `json:"-"`
 	appFileConflicts  map[string]string `json:"-"`
-	// App refresh is decoupled from the tick's critical path (see
-	// maybeRefreshAppsAsync in cluster_app.go): appRefreshInProgress is a
-	// single-flight guard so a slow batch is never overlapped by the next
-	// tick's launch attempt, appRefreshEpoch mirrors appListEpoch as a
-	// monotonic counter bumped once per completed batch, and
-	// publishedAppErrStates is the whole-batch aggregate that
-	// EmitAppErrors() reads -- it is only ever replaced wholesale after a
-	// batch fully completes, so readers never observe a half-old/half-new
-	// mix of app error state.
-	appRefreshInProgress  atomic.Bool                            `json:"-"`
+	// The cluster monitor's subscriptions (monitor_subscription.go): the tick is the only
+	// scheduler of the servers', proxies' and apps' checks.
+	subscriptions   monitorSubscriptions       `json:"-"`
+	proxyCheckers   map[string]*proxyChecker   `json:"-"`
+	proxyCheckersMu sync.Mutex                 `json:"-"`
+	// The apps' findings, by app, each replaced when that app's check ends (publishAppCheck),
+	// and their aggregate, replaced wholesale, that EmitAppErrors reads: never a half-written
+	// app. appRefreshEpoch is bumped once per published check.
+	appErrStatesMu        sync.Mutex                             `json:"-"`
+	appErrStatesByApp     map[string]map[string]state.State      `json:"-"`
 	appRefreshEpoch       uint64                                 `json:"-"`
 	publishedAppErrStates atomic.Pointer[map[string]state.State] `json:"-"`
 
+	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
+	// latest end, the longest last duration, the number of apps.
 	AppRefreshLastStart      time.Time `json:"appRefreshLastStart" groups:"web"`
 	AppRefreshLastEnd        time.Time `json:"appRefreshLastEnd" groups:"web"`
 	AppRefreshLastSuccess    bool      `json:"appRefreshLastSuccess" groups:"web"`
 	AppRefreshLastDurationMs int64     `json:"appRefreshLastDurationMs" groups:"web"`
 	AppRefreshLastError      string    `json:"appRefreshLastError" groups:"web"`
 	AppRefreshLastAppCount   int       `json:"appRefreshLastAppCount" groups:"web"`
-	// AppRefreshSkippedCount counts single-flight rejections (a previous
-	// batch still running when the tick tries to launch the next one)
-	// since the current/most recent batch started -- a rising count means
-	// the app fleet has outgrown current refresh capacity
-	// (AppRefreshConcurrency/Conf.Timeout), a visibility signal that's
-	// otherwise only a DBG log line. Reset to 0 when a new batch starts
-	// (not when one finishes -- see maybeRefreshAppsAsync for why), so it
-	// stays visible for inspection after a batch completes until the next
-	// one begins.
+	// AppRefreshSkippedCount: the apps whose check was still running at this tick (skipped,
+	// single-flight per app).
 	AppRefreshSkippedCount int `json:"appRefreshSkippedCount" groups:"web"`
 	// credChain is the cluster's credential store chain (#2075): CredentialChain
 	credChain               *credstore.Chain `json:"-"`
@@ -1465,14 +1460,10 @@ func (cluster *Cluster) tickBody() {
 				goRun(cluster.ArbitratorHandler)
 				wg.Add(1)
 				go cluster.refreshProxies(wg)
-				// App refresh is not part of this waited group: topology
-				// discovery and failover detection never wait on it. The tick
-				// waits for it after its own work, at most appRefreshTickWait.
-				appsDone := make(chan struct{})
-				cluster.trackTickGoroutine(func() {
-					defer close(appsDone)
-					cluster.maybeRefreshAppsAsync()
-				})
+				// The apps' checks are not waited for: topology discovery and failover
+				// detection never wait on an app. Each is bounded by its deadline
+				// (monitor_subscription.go) and publishes its findings when it ends.
+				cluster.startAppChecks()
 				if heartbeats%10 == 0 {
 					goRun(cluster.MonitorTableSchemaDiff)
 					cluster.trackTickGoroutine(cluster.ScrapeComputeSensors) // APU sensor: om3 per-service cgroup metrics of the apps + proxies (cluster_compute_sensor.go); HTTP to the agents, never waited by the tick
@@ -1546,15 +1537,6 @@ func (cluster *Cluster) tickBody() {
 				}
 				cluster.CheckReseedReadiness() // WARN0222/0223/0224 gate the rolling reprov across a major
 				wg.Wait()
-				// the apps' checks ran meanwhile, one goroutine per app, each bounded by
-				// its timeout: wait for them so this tick emits fresh app states, never
-				// longer than appRefreshTickWait (#2209)
-				appsWait := time.NewTimer(appRefreshTickWait(cluster.Conf.Timeout))
-				select {
-				case <-appsDone:
-				case <-appsWait.C:
-				}
-				appsWait.Stop()
 
 				// PreserveState for non-running ticks (fast, no I/O)
 				if heartbeats%10 != 0 {
@@ -1590,15 +1572,9 @@ func (cluster *Cluster) tickBody() {
 				if !cluster.CanConnectVault {
 					cluster.SetState("ERR00089", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00089"], cluster.errorConnectVault), ErrFrom: "OPENSVC"})
 				}
-				// App refresh now runs off the tick's critical path (see
-				// maybeRefreshAppsAsync); warn only if it's genuinely stale or
-				// stuck, not merely because it's async. No warning before the
-				// first batch has ever run. appCount is read under the same
-				// lock as the freshness fields: cluster.Apps is reassigned
-				// wholesale under cluster.Lock() elsewhere (newAppList,
-				// cluster_del.go), so reading its length unlocked would race
-				// on the slice header itself, same as the bug already fixed
-				// in maybeRefreshAppsAsync's fan-out loop.
+				// APPERR007: an app's check stuck in flight well past its deadline (each
+				// app's own check counts its failure, CheckLate; this is the pipeline view).
+				// Stale has no meaning any more: an app is checked on its interval.
 				cluster.Lock()
 				appCount := len(cluster.Apps)
 				lastStart := cluster.AppRefreshLastStart
@@ -1607,9 +1583,8 @@ func (cluster *Cluster) tickBody() {
 				cluster.Unlock()
 				if appCount > 0 {
 					threshold := appRefreshStaleThreshold(cluster.Conf.MonitoringTicker, appCount, appCount, cluster.Conf.Timeout, lastDurationMs)
-					inProgress := cluster.appRefreshInProgress.Load()
-					stale, stuck := appRefreshStaleness(inProgress, lastStart, lastEnd, time.Now(), threshold)
-					if stale || stuck {
+					_, stuck := appRefreshStaleness(!lastStart.IsZero(), lastStart, lastEnd, time.Now(), threshold)
+					if stuck {
 						cluster.SetState("APPERR007", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["APPERR007"], cluster.Name, threshold, lastEnd.Format(time.RFC3339)), ErrFrom: "APP"})
 					}
 				}

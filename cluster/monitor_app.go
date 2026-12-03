@@ -311,6 +311,70 @@ func (app *App) Check(wg *sync.WaitGroup) {
 	app.Refresh()
 }
 
+// CheckLate: the app's check is still running after its deadline (the cluster tick's scheduler,
+// monitor_subscription.go): counted as a failed check, debounced like one, and alerted from the
+// same place. An rdbms-mode app has no check of its own: nothing to count.
+func (app *App) CheckLate(running time.Duration) {
+	cluster := app.ClusterGroup
+	if cluster == nil || cluster.Conf == nil || cluster.appMonitorServer(app) != nil {
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlDbg,
+		"app %s: its check is still running after %s, counted as a failed check", app.Name, running.Round(time.Second))
+	// never wait here (called from the tick): a check applying its own observation holds the
+	// lock, maybe across an orchestrator call; its observation stands for this tick
+	if !app.stateApplyMu.TryLock() {
+		return
+	}
+	defer app.stateApplyMu.Unlock()
+	if app.GetState() == stateMaintenance {
+		return
+	}
+	app.applyFailedObservation()
+	app.commitStateTransitionAlert()
+}
+
+// CheckPending: a failure of the app is still being confirmed or still stands (a failed check,
+// a fail count, a debounce below its threshold): the app is due at every tick, as runCheck runs
+// such a check at every tick, so a failure is confirmed and a recovery seen in a few ticks.
+func (app *App) CheckPending() bool {
+	threshold := appErrFailureThreshold
+	if app.ClusterGroup != nil && app.ClusterGroup.Conf != nil {
+		threshold = appErrorDebounceThreshold(app.ClusterGroup.Conf)
+	}
+	app.Lock()
+	defer app.Unlock()
+	if app.FailCount > 0 || app.WarnCount > 0 {
+		return true
+	}
+	for _, r := range app.CheckResults {
+		if r.err != nil {
+			return true
+		}
+	}
+	for _, n := range app.AppErrConsecutiveMap {
+		if n > 0 && n < threshold {
+			return true
+		}
+	}
+	return false
+}
+
+// subscriptionInterval: the interval of the app's subscription, the shortest of its checks'
+// (app-monitor-interval, a route's monitor.interval); runCheck keeps each check on its own.
+func (app *App) subscriptionInterval() time.Duration {
+	cnf := app.GetAppConfig()
+	iv := appCheckInterval(cnf)
+	if cnf != nil && cnf.Deployment != nil {
+		for _, r := range cnf.Deployment.Routes {
+			if riv := routeCheckInterval(cnf, r); riv < iv {
+				iv = riv
+			}
+		}
+	}
+	return iv
+}
+
 // GetVersion: the product's version, nil when unknown.
 func (app *App) GetVersion() *version.Version {
 	st := app.GetProductStatus()
