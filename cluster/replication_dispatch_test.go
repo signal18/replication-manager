@@ -370,10 +370,13 @@ func TestReplicationJSONKeepsTheRowKeys(t *testing.T) {
 			t.Errorf("%s: %s, want %q", k, e[k], v)
 		}
 	}
-	// the plugin, its type, label and icon (the GUI's, from the manifest), the four ends; the
-	// transport only when not direct
-	if len(e) != len(rowKeys)+8 {
-		t.Errorf("%d keys, want the row's %d and 8", len(e), len(rowKeys))
+	// the plugin, its type, label and icon (the GUI's, from the manifest), the four ends, the link's
+	// state (replicationLinkState: IO running, SQL stopped is SlaveErr); the transport only when not direct
+	if len(e) != len(rowKeys)+9 {
+		t.Errorf("%d keys, want the row's %d and 9", len(e), len(rowKeys))
+	}
+	if string(e["state"]) != `"SlaveErr"` {
+		t.Errorf("state: %s, want \"SlaveErr\"", e["state"])
 	}
 
 	// the API clients and the gRPC double marshal decode it back
