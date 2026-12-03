@@ -178,6 +178,31 @@ of one cluster), and the liveness channel. The liveness question (websocket or h
 answered by this same connection: the per-tick read of the remote API is the heartbeat; a
 websocket would only lower the delay, so it is not needed first.
 
+## The row of a monitored object (decided 03/12)
+
+The servers table and the cards show one row per monitored object and one per replication link, each
+described by the back end in one shape, `MonitorRow`; the GUI renders it with no per-kind branch.
+- **Where it is built:** each kind describes itself once, `Row(c *Cluster) MonitorRow` on the `Monitor` interface, as seen from cluster c (a child's master is a Slave in its parent's table)
+  (`ServerMonitor`, `CDCLink`, `App`, from their existing fields); each link describes itself once,
+  `Row()` on `Replication` (its own row, its state by `replicationLinkState`). `cluster.MonitorRows()`
+  orders them: the master, the links into it, the links out of it (a child's master, a CDC link), its
+  replicas, then the apps, each followed by the links into it. Served at
+  `GET /api/clusters/{clusterName}/topology/rows` (Swagger, the read ACL rule of `topology/servers`).
+- **Fields:** `id`, `name`, `kind`; `product` and `flavor` (the logo: mariadb, mysql, postgresql,
+  redis/valkey, memcached, manticore; a link: its destination engine, duckdb, columnstore, s3); `role`
+  (Master, Slave, Relay, StandAlone, as the server states name them) and `roleSuffix` (VMaster, Idx
+  for an index link, Cdc for a CDC link into an app or another instance, ""); `state` (running, late,
+  error, failed, suspect, maintenance); `parentId` (the row it hangs from: a link's target, a child
+  master's or CDC link's source master; "" at the top); `source` (cluster and server it replicates
+  from); `io`, `sql`, `delay`, `position` (its link's, or the server's first channel); `actions`
+  (ids, each one existing endpoint with its ACL rule: stop-slave, start-slave, cdc-link start/stop/
+  reset-stream, open-instance, status...).
+- **Rendered by:** one icon map (product/flavor to logo, the Simple Icons already in the dashboard;
+  none for a product without an official mark there); the badge = role, suffix, its colour from
+  `state` through the existing badge colour function (ServerStatus), which also colours the └→ of a
+  row with a `parentId`, in the signal slot after the logo; the menu from `actions`. The cards read
+  the same rows. The row is a view: each object keeps its one state and its own JSON.
+
 ## The other families, later steps
 
 - **monitor_proxy**: today's `DatabaseProxy` family (MaxScale, ProxySQL, HAProxy, the Spider shard
