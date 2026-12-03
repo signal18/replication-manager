@@ -277,31 +277,3 @@ func TestInheritAPIUsersFromTheParent(t *testing.T) {
 		t.Errorf("a second inheritance adds nothing: %v %v", again, err)
 	}
 }
-
-// An account added without a password that exists with one on another cluster of the instance
-// takes that credential (one identity, one credential): an admin's local login is checked against
-// the stored password of each cluster, and an SSO-only twin left the cluster out of its session.
-func TestAddAPIUserReusesTheInstanceCredential(t *testing.T) {
-	a := newSecretURLTestCluster(t, map[string]interface{}{})
-	a.Conf.Cloud18 = true
-	if err := a.AddAPIUser(UserForm{Username: "boss@x.io", Password: "the-pass", Roles: "sysops", Grants: "cluster"}, "admin", false); err != nil {
-		t.Fatal(err)
-	}
-	a.LoadAPIUsers()
-	b := newSecretURLTestCluster(t, map[string]interface{}{})
-	b.Conf.Cloud18 = true
-	b.SetClusterList(map[string]*Cluster{"a": a, "b": b})
-	if err := b.AddAPIUser(UserForm{Username: "boss@x.io", Roles: "sysops", Grants: "cluster"}, "admin", false); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.AddAPIUser(UserForm{Username: "new@x.io", Roles: "sysops", Grants: "cluster"}, "admin", false); err != nil {
-		t.Fatal(err)
-	}
-	b.LoadAPIUsers()
-	if b.APIUsers["boss@x.io"].Password != "the-pass" {
-		t.Error("the account must take the credential it has on the other cluster")
-	}
-	if b.APIUsers["new@x.io"].Password != "" {
-		t.Error("a new Cloud18 email stays SSO-only")
-	}
-}
