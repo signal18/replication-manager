@@ -50,12 +50,13 @@ func s3PathStyleSupported(v *version.Version) bool {
 	return v.GreaterEqualReleaseList(s3PathStyleMariaDB...) || v.GreaterEqual("11.4")
 }
 
-// s3EngineVersion is the version the S3 engine lines are written for: the monitored version, or,
+// configVersion is the version a server's rendered configuration is written for (the S3 engine
+// lines, the optimizer_switch flags its release refuses): the monitored version, or,
 // while the server has never answered (a first provision, a start after a replication-manager
 // restart with the server down: the config is rendered before the server runs), the version of
 // the MariaDB image it is deployed from (mariadb:12.3.4, a tag without a version such as latest
 // meaning a current MariaDB). nil when neither says.
-func (server *ServerMonitor) s3EngineVersion() *version.Version {
+func (server *ServerMonitor) configVersion() *version.Version {
 	if v := server.DBVersion; v != nil && v.Major > 0 {
 		return v
 	}

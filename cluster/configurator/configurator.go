@@ -1421,6 +1421,10 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 			}
 			configurator.Logger.Infof("Config %s: root password removed from %s (#1960)", fpath, strings.Join(stripped, ", "))
 		}
+		var refused []string
+		if content, refused = FilterOptimizerSwitch(content, dbVersionOf(TemplateEnv)); len(refused) > 0 {
+			configurator.Logger.Infof("Config %s: optimizer_switch flags %s left out, %s refuses them", fpath, strings.Join(refused, ", "), TemplateEnv[DBVersionEnv])
+		}
 
 		outFile, err := os.Create(fpath)
 		if err != nil {

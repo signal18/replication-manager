@@ -131,9 +131,12 @@ func (server *ServerMonitor) GetEnv() map[string]string {
 	}
 	// the S3 engine backend (prov-db-s3-provider): engine_s3.cnf on the node holds its keys,
 	// the only place MariaDB reads them; never logged, never in a JSON
-	for k, v := range server.ClusterGroup.S3EngineBackend().env(server.s3EngineVersion()) {
+	for k, v := range server.ClusterGroup.S3EngineBackend().env(server.configVersion()) {
 		env[k] = v
 	}
+	// the release the files are rendered for: the optimizer_switch flags it refuses are left out
+	// (configurator.FilterOptimizerSwitch)
+	env[configurator.DBVersionEnv] = configurator.DBVersionEnvValue(server.configVersion())
 	return env
 }
 
