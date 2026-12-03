@@ -552,3 +552,42 @@ job_pid="" LAUNCHER_PID=77
 		t.Fatalf("%v %q", err, out)
 	}
 }
+
+// ColumnStore's core count on cgroup v2: the container's own cgroup has an empty cpuset.cpus,
+// which ColumnStore counts as one core (2 PrimProc threads on a 16-core server). The entrypoint
+// sets PrimitiveServers/NumCores to the CPU quota then, and only then: a filled cpuset, no
+// CGroup, or a NumCores already set are left alone.
+func TestColumnstoreEntrypointNumCores(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	script := `eval "$(sed -n '/^log()/p;/^configure_cores()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+store="$DIR/xml"; : >"$store"
+mcsGetConfig() { grep "^$1/$2=" "$store" | cut -d= -f2; }
+mcsSetConfig() { grep -v "^$1/$2=" "$store" >"$store.n"; echo "$1/$2=$3" >>"$store.n"; mv "$store.n" "$store"; }
+gosu() { shift; local c; c="$(basename "$1")"; shift; "$c" "$@"; }
+export CS_CGROUP_ROOT="$DIR/cg"; mkdir -p "$DIR/cg"
+: >"$DIR/cg/cgroup.controllers"; : >"$DIR/cg/cpuset.cpus"; echo "1600000 100000" >"$DIR/cg/cpu.max"
+configure_cores >/dev/null; echo "no group: $(cat "$store")"
+mcsSetConfig SystemConfig CGroup .
+configure_cores | sed 's/^.*columnstore-entrypoint: //'
+echo "quota: $(grep NumCores "$store")"
+configure_cores | sed 's/^.*columnstore-entrypoint: //'
+grep -v NumCores "$store" >"$store.n"; mv "$store.n" "$store"; echo "0-7" >"$DIR/cg/cpuset.cpus"
+configure_cores; echo "cpuset: $(grep -c NumCores "$store")"`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "DIR="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	got := string(out)
+	for _, want := range []string{
+		"no group: \n",
+		"Columnstore.xml PrimitiveServers/NumCores = 16 (cgroup v2 cpuset.cpus empty: ColumnStore would count 1 core): mcsSetConfig PrimitiveServers NumCores 16",
+		"quota: PrimitiveServers/NumCores=16",
+		"Columnstore.xml PrimitiveServers/NumCores kept (set already)",
+		"cpuset: 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s (%v)", want, got, err)
+		}
+	}
+}

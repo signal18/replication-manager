@@ -202,6 +202,45 @@ configure_memory() {
 	fi
 }
 
+# ColumnStore counts its cores in the cgroup SystemConfig/CGroup names (configure_memory sets
+# "."): /sys/fs/cgroup/<CGroup>/cpuset.cpus on cgroup v2. A container's own cgroup leaves that
+# file empty (only cpuset.cpus.effective is filled), which ColumnStore counts as ONE core:
+# PrimProc then sizes its thread pool to 2 * 1 threads (log: "FairThreadPool started 2
+# thread/-s") and a 16-core server scanned with 2 (a test child, 03/12: every ColumnStore query
+# at about 2 cores whatever the other thread settings). PrimitiveServers/NumCores overrides the
+# count (primproc.cpp): set to the container's CPU quota (cpu.max), or to the cores it may run
+# on (cpuset.cpus.effective) without a quota. Only when ColumnStore would miscount, only when
+# NumCores is not set already (a value set by hand is the client's, F1), logged as the command
+# that reproduces it (F11).
+configure_cores() {
+	local cg="${CS_CGROUP_ROOT:-/sys/fs/cgroup}"
+	[ -r $cg/cgroup.controllers ] || return 0 # cgroup v1: cpuset.cpus is filled
+	local group cpus
+	group="$(mcsGetConfig SystemConfig CGroup 2>/dev/null || true)"
+	if [ -z "$group" ] || [ "$group" = "just_no_group_use_local" ]; then
+		return 0 # no group: ColumnStore counts the cores of /proc
+	fi
+	cpus="$(cat "$cg/$group/cpuset.cpus" 2>/dev/null || true)"
+	[ -z "$cpus" ] || return 0 # a cpuset set: ColumnStore counts it right
+	if [ -n "$(mcsGetConfig PrimitiveServers NumCores 2>/dev/null || true)" ]; then
+		log "Columnstore.xml PrimitiveServers/NumCores kept (set already)"
+		return 0
+	fi
+	local n="" quota period
+	read -r quota period _ <"$cg/cpu.max" 2>/dev/null || true
+	if [[ "${quota:-}" =~ ^[0-9]+$ && "${period:-}" =~ ^[0-9]+$ && "$period" -gt 0 ]]; then
+		n=$(((quota + period - 1) / period))
+	else
+		n="$(nproc 2>/dev/null || true)"
+	fi
+	[[ "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]] || { log "PrimitiveServers/NumCores not set: no CPU quota nor core count"; return 0; }
+	if gosu mysql /usr/bin/mcsSetConfig PrimitiveServers NumCores "$n"; then
+		log "Columnstore.xml PrimitiveServers/NumCores = $n (cgroup v2 cpuset.cpus empty: ColumnStore would count 1 core): mcsSetConfig PrimitiveServers NumCores $n"
+	else
+		log "could not set PrimitiveServers/NumCores"
+	fi
+}
+
 # The Columnstore.xml settings replication-manager's configurator renders (the enginemcs
 # ruleset of the moduleset, file /etc/mysql/columnstore/Columnstore.settings): one
 # "<Section> <Key> <Value>" per line, today the memory of the columnstore share of
@@ -585,6 +624,7 @@ case "${1:-}" in
 		prepare_volume
 		configure_cmapi
 		configure_memory
+		configure_cores
 		apply_settings
 		bound_logs
 		log "starting the node $(hostname -f 2>/dev/null || hostname)"
