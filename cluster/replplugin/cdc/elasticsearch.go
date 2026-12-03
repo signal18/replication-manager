@@ -275,7 +275,10 @@ func (e *esStore) setScript(ctx context.Context, sets map[string][]string, scrip
 	var nd []byte
 	for k, members := range sets {
 		i, id := e.locate(k)
-		nd = append(nd, esAction("update", i, id)...)
+		// parallel init workers add to one set at once: Elasticsearch retries the script on a
+		// version conflict
+		a, _ := json.Marshal(map[string]map[string]interface{}{"update": {"_index": i, "_id": id, "retry_on_conflict": 20}})
+		nd = append(nd, append(a, '\n')...)
 		body := map[string]interface{}{"script": map[string]interface{}{"lang": "painless", "source": script, "params": map[string]interface{}{"m": members}}}
 		if upsert {
 			body["upsert"] = map[string]interface{}{"m": members}

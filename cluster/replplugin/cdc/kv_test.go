@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -17,6 +18,7 @@ import (
 
 // memStore is a kvStore in memory, for the tests.
 type memStore struct {
+	mu   sync.Mutex
 	kv   map[string][]byte
 	sets map[string]map[string]bool
 	ttl  map[string]int
@@ -27,6 +29,8 @@ func newMemStore() *memStore {
 }
 
 func (m *memStore) Get(_ context.Context, keys []string) (map[string][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := map[string][]byte{}
 	for _, k := range keys {
 		if v, ok := m.kv[k]; ok {
@@ -36,18 +40,24 @@ func (m *memStore) Get(_ context.Context, keys []string) (map[string][]byte, err
 	return out, nil
 }
 func (m *memStore) Set(_ context.Context, items map[string][]byte, ttl int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for k, v := range items {
 		m.kv[k], m.ttl[k] = v, ttl
 	}
 	return nil
 }
 func (m *memStore) Delete(_ context.Context, keys []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, k := range keys {
 		delete(m.kv, k)
 	}
 	return nil
 }
 func (m *memStore) SetAdd(_ context.Context, sets map[string][]string, _ int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for k, ms := range sets {
 		if m.sets[k] == nil {
 			m.sets[k] = map[string]bool{}
@@ -59,6 +69,8 @@ func (m *memStore) SetAdd(_ context.Context, sets map[string][]string, _ int) er
 	return nil
 }
 func (m *memStore) SetRemove(_ context.Context, sets map[string][]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for k, ms := range sets {
 		for _, x := range ms {
 			delete(m.sets[k], x)
@@ -70,6 +82,8 @@ func (m *memStore) SetRemove(_ context.Context, sets map[string][]string) error 
 	return nil
 }
 func (m *memStore) SetMembers(_ context.Context, key string, _ int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []string
 	for x := range m.sets[key] {
 		out = append(out, x)
@@ -78,6 +92,8 @@ func (m *memStore) SetMembers(_ context.Context, key string, _ int) ([]string, e
 	return out, nil
 }
 func (m *memStore) Clear(_ context.Context, prefix string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for k := range m.kv {
 		if strings.HasPrefix(k, prefix) {
 			delete(m.kv, k)
@@ -303,5 +319,54 @@ func TestKeyValueStoreRestartDetected(t *testing.T) {
 	}
 	if _, ok := st.kv[kvDocKey(2, 1)]; ok {
 		t.Fatal("a document written into a store that lost the index")
+	}
+}
+
+// an init part applied by several workers (InitRowsSplitter) writes every document once and joins
+// every reverse set, as one worker does
+func TestKeyValueParallelInit(t *testing.T) {
+	k, st, _ := kvTestIndex(t)
+	ctx := context.Background()
+	var rows []string
+	for o := 1; o <= 400; o++ {
+		for n := 1; n <= 5; n++ {
+			rows = append(rows, kvRow(o, n, 10+(o+n)%7, fmt.Sprintf("item %d", (o+n)%7), "1.00"))
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for w := 0; w < 4; w++ {
+		part := strings.Join(rows[w*500:(w+1)*500], "")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := k.Apply(ctx, nil, "", "sales", wire.TableFiles{Inserts: "i", KeyColumns: []string{"ol_o_id", "ol_number"}}, map[string][]byte{"i": []byte(part)}, "", nil)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs, members := 0, 0
+	for key := range st.kv {
+		if !strings.Contains(key, ":_") {
+			docs++
+		}
+	}
+	for key, set := range st.sets {
+		if strings.Contains(key, ":_sk:") {
+			members += len(set)
+		}
+	}
+	// 2000 documents; each in its item's set
+	if docs != 2000 || members != 2000 {
+		t.Fatalf("documents %d, set members %d", docs, members)
+	}
+	if !(&KeyValue{}).SplitsInitRows() {
+		t.Fatal("the key-value destination splits its init rows")
 	}
 }

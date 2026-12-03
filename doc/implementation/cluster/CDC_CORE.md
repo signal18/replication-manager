@@ -989,6 +989,14 @@ rest is one code path:
   delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
   checkpoint that touches the document.
 
+**Parallel init of the key-value destinations** (04/12): the key-value destination (Valkey,
+Memcached, Elasticsearch, the SQL key-value shape) is an `InitRowsSplitter`, like Manticore: an init part
+is applied by `replication-plugin-threads` workers, its documents distinct and the reverse sets taking
+concurrent adds (SADD, cas retries, `retry_on_conflict`, INSERT IGNORE). A stream's mirror is written in
+one transaction and is not split. The checkpoints after the init keep one apply at a time; per-key
+parallel workers for them, and several Kafka producers or RabbitMQ channels per checkpoint, are the next
+step (each worker its own transaction and position, the checkpoint's position the lowest of them).
+
 ### Elasticsearch destination (coded 04/12)
 
 `repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)

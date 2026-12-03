@@ -153,6 +153,12 @@ func (k *KeyValue) SetCheckpoint(c checkpointInfo)      { k.ck = c }
 func (*KeyValue) Refuse(TableDesc) string               { return "" }
 func (*KeyValue) Session() []string                     { return nil }
 func (*KeyValue) DeletesBySourceKey() bool              { return true }
+
+// SplitsInitRows is InitRowsSplitter: an init's documents are distinct, each written by id, and the
+// reverse sets they join take concurrent adds (Valkey SADD, Memcached cas retries, Elasticsearch
+// retry_on_conflict, SQL INSERT IGNORE): an init part is applied by replication-plugin-threads
+// workers. A stream's mirror is written in one transaction: the Stream destination does not split.
+func (*KeyValue) SplitsInitRows() bool { return true }
 func (k *KeyValue) SetCollisionReport(f func([]string)) { k.report = f }
 func (*KeyValue) Create(context.Context, *sqlx.Conn, TableDesc) error {
 	return nil
