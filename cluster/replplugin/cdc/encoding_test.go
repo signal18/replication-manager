@@ -7,7 +7,6 @@ package cdc
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -150,26 +149,5 @@ func TestRefuseStoreEngine(t *testing.T) {
 		if (wire.RefuseStoreEngine(e) == "") != ok {
 			t.Fatalf("%s", e)
 		}
-	}
-}
-
-// Valkey columns: a document is a hash, NULL no field, read back as the JSON codec's object
-func TestValkeyHashFields(t *testing.T) {
-	rc, _ := NewRowCodec("columns", "row", "t", NewCodecColumns([]string{"id", "v", "n", "p"}, []string{"int", "text", "text", "decimal(4,2)"}))
-	b, _ := rc.Encode(RowEvent{Op: EventUpsert, Values: [][]byte{[]byte("7"), []byte("a \"b\""), nil, []byte("2.50")}})
-	f, err := hashFields(b)
-	if err != nil || fmt.Sprint(f) != `[id 7 p 2.50 v a "b"]` {
-		t.Fatalf("%v %v", f, err)
-	}
-	reply := make([]interface{}, len(f))
-	for i, x := range f {
-		reply[i] = x
-	}
-	d, err := rc.Decode(hashJSON(reply))
-	if err != nil || *d["v"] != `a "b"` || *d["p"] != "2.50" || d["n"] != nil {
-		t.Fatalf("%v %v", d, err)
-	}
-	if !valkeyDocKey("t:42") || valkeyDocKey("t:_schema") || valkeyDocKey("t:_sk:abc") {
-		t.Fatal("doc keys")
 	}
 }

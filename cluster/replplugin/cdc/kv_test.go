@@ -248,7 +248,7 @@ func TestKeyValueRefusals(t *testing.T) {
 			t.Fatalf("%s: accepted", name)
 		}
 	}
-	if k := NewValkey(); k.RefuseEngine("InnoDB") == "" || k.RefuseEngine("redis") != "" || k.RefuseEngine("") != "" {
+	if k := NewKeyValue("valkey", nil); k.RefuseEngine("InnoDB") == "" || k.RefuseEngine("redis") != "" || k.RefuseEngine("") != "" {
 		t.Fatal("valkey engine refusals")
 	}
 	if k := NewMemcached(); k.RefuseEngine("valkey") == "" || k.RefuseEngine("memcached") != "" {

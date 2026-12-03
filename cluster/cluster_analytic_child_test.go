@@ -223,7 +223,7 @@ func TestKafkaDestinationIsEnterprise(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC, ReplicationPluginMariaDBDuckDBCDC, ReplicationPluginMariaDBS3CDC} {
+	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC, ReplicationPluginMariaDBDuckDBCDC, ReplicationPluginMariaDBS3CDC, "valkey", ReplicationPluginMariaDBValkeyCDC} {
 		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
 			t.Fatalf("%s without its binary: %v", name, err)
 		}
