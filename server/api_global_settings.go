@@ -64,7 +64,7 @@ const adminRequiredHeader = "X-Repman-Admin-Required"
 // and goes to the security log.
 func (repman *ReplicationManager) isGlobalSettingsAdmin(w http.ResponseWriter, r *http.Request, setting string) bool {
 	claims, err := repman.GetJWTClaims(r)
-	if err == nil && claims["User"] == "admin" && claims["AuthType"] == "Local" {
+	if err == nil && repman.isInstanceAdminSession(claims) {
 		return true
 	}
 	repman.logSecurityEvent("global_setting_denied", claims["User"], r.RemoteAddr, "Global setting "+setting+" refused: only the local admin account changes global settings")

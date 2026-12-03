@@ -174,3 +174,42 @@ func TestLoginPathFollowsStoredPassword(t *testing.T) {
 		}
 	}
 }
+
+// A session stays refused on a cluster where its password is not the account's (the per-cluster
+// ACL), and a cluster section's own `admin` account is never the instance's admin on the
+// instance-wide gates: only the admin entry of the instance's list is.
+func TestClusterAdminIsNotInstanceAdmin(t *testing.T) {
+	repman, c1, c2 := newLoginTestManager(t)
+	for _, cl := range []*cluster.Cluster{c1, c2} {
+		pw := "admin-pw"
+		if cl == c2 {
+			pw = "tenant-admin-pw" // a cluster section's own admin password
+		}
+		u := cluster.APIUser{User: "admin", Password: pw, Roles: map[string]bool{}}
+		cl.SetUserGrants(&u, "db cluster proxy grant token global")
+		cl.APIUsers["admin"] = u
+	}
+	tenant, code := testLogin(t, repman, "admin", "tenant-admin-pw")
+	if code != http.StatusOK {
+		t.Fatalf("the cluster's admin logs in on its cluster: %d", code)
+	}
+	if ok, _ := repman.IsValidClusterACL(bearerRequest(tenant, "/api/clusters/c2"), c2); !ok {
+		t.Fatal("the cluster's admin passes on its cluster")
+	}
+	if ok, _ := repman.IsValidClusterACL(bearerRequest(tenant, "/api/clusters/c1"), c1); ok {
+		t.Fatal("a password that is not the account's on c1 stays refused there")
+	}
+	claims, err := repman.GetJWTClaims(bearerRequest(tenant, "/api/clusters/settings"))
+	if err != nil || repman.isInstanceAdminSession(claims) {
+		t.Fatalf("a cluster section's admin is not the instance's admin: %v %v", claims["User"], err)
+	}
+	w := httptest.NewRecorder()
+	if repman.isGlobalSettingsAdmin(w, bearerRequest(tenant, "/api/clusters/settings/actions/set/x/y"), "x") {
+		t.Fatal("a cluster section's admin never changes a global setting")
+	}
+	instance, _ := testLogin(t, repman, "admin", "admin-pw")
+	claims, err = repman.GetJWTClaims(bearerRequest(instance, "/api/clusters/settings"))
+	if err != nil || !repman.isInstanceAdminSession(claims) {
+		t.Fatalf("the instance's admin is the instance's admin: %v", err)
+	}
+}

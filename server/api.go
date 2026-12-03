@@ -12,6 +12,7 @@ import (
 	"crypto/md5"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -166,7 +167,7 @@ func (repman *ReplicationManager) issueJWTFor(userInfo interface{}, gitlabToken 
 // least one cluster, identifying it as an administrative account that should
 // authenticate via local credentials only (no SSO path).
 func (repman *ReplicationManager) isAdminUser(username string) bool {
-	for _, cl := range repman.Clusters {
+	for _, cl := range repman.clustersSnapshot() {
 		if u, ok := cl.GetAPIUsers()[username]; ok {
 			if u.Grants[config.GrantGlobalAdminShow] {
 				return true
@@ -187,12 +188,29 @@ func (repman *ReplicationManager) isAPIUser(username string) bool {
 	if username == "" || (repman.Conf.Cloud18GitUser != "" && username == repman.Conf.Cloud18GitUser) {
 		return false
 	}
-	for _, cl := range repman.Clusters {
+	for _, cl := range repman.clustersSnapshot() {
 		if cl.IsLocalOnlyAccount(username) {
 			return true
 		}
 	}
 	return false
+}
+
+// isInstanceAdminSession reports whether a session's claims (GetJWTClaims, ParseWebSocketJWT)
+// are the instance's own admin: a local login as `admin` whose password is the admin entry of
+// the instance's list (api-credentials). A cluster section's own `admin` account with another
+// password logs in on its clusters, never as the instance's admin on the instance-wide gates
+// (host terminal, global settings, git import). Never an API token.
+func (repman *ReplicationManager) isInstanceAdminSession(claims map[string]string) bool {
+	if claims == nil || claims["User"] != "admin" || claims["AuthType"] != "Local" {
+		return false
+	}
+	want, ok := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), "admin")
+	if !ok || want == "" {
+		return false
+	}
+	got := repman.Conf.GetDecryptedPassword("api-credentials", claims["Password"])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 func (repman *ReplicationManager) SharedirHandler(folder string) http.Handler {
@@ -950,7 +968,7 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 		if repman.Conf.Cloud18GitUser != "" && user.Username == repman.Conf.Cloud18GitUser {
 			return nil, false
 		}
-		for _, cl := range repman.Clusters {
+		for _, cl := range repman.clustersSnapshot() {
 			if cl.IsValidACL(user.Username, user.Password, r.URL.Path, cluster.AuthMethodSubmittedPassword) {
 				ui := struct {
 					Name     string
@@ -1191,6 +1209,12 @@ func (repman *ReplicationManager) autologinHandler(w http.ResponseWriter, r *htt
 
 	// Resolve plaintext password from cluster APIUsers (already decrypted there).
 	// The JWT must carry the encrypted password so IsValidClusterACL can authenticate it.
+	// the instance's Cloud18 identity signs in with Cloud18 only: never a session without login
+	if repman.Conf.Cloud18GitUser != "" && username == repman.Conf.Cloud18GitUser {
+		repman.logSecurityEvent("api_autologin_denied", username, r.RemoteAddr, "session without login refused: the configured user is the instance's Cloud18 identity")
+		http.Error(w, "The configured user signs in with Cloud18 only", http.StatusForbidden)
+		return
+	}
 	password := repman.resolveUserPassword(username)
 
 	userInfo := struct {
@@ -1267,6 +1291,12 @@ func (repman *ReplicationManager) dashboardTokenHandler(w http.ResponseWriter, r
 
 	// Resolve plaintext password from cluster APIUsers (already decrypted there).
 	// The JWT must carry the encrypted password so IsValidClusterACL can authenticate it.
+	// the instance's Cloud18 identity signs in with Cloud18 only: never a session without login
+	if repman.Conf.Cloud18GitUser != "" && username == repman.Conf.Cloud18GitUser {
+		repman.logSecurityEvent("api_autologin_denied", username, r.RemoteAddr, "session without login refused: the configured user is the instance's Cloud18 identity")
+		http.Error(w, "The configured user signs in with Cloud18 only", http.StatusForbidden)
+		return
+	}
 	password := repman.resolveUserPassword(username)
 
 	userInfo := struct {
@@ -2634,7 +2664,7 @@ func (repman *ReplicationManager) handlerTerminal(w http.ResponseWriter, r *http
 
 	if vars["clusterName"] == "" {
 		// the shell on the repman host: the local admin account only
-		if uinfomap["User"] != "admin" || uinfomap["AuthType"] != "Local" {
+		if !repman.isInstanceAdminSession(uinfomap) {
 			session.SafeWriteMessage(websocket.TextMessage, []byte("No valid ACL\n"))
 			return
 		}

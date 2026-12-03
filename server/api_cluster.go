@@ -12418,7 +12418,7 @@ func (repman *ReplicationManager) handlerMuxFetchDynamicClustersFromGit(w http.R
 	}
 
 	claims, err := repman.GetJWTClaims(r)
-	if err != nil || claims["User"] != "admin" {
+	if err != nil || !repman.isInstanceAdminSession(claims) {
 		http.Error(w, `{"error":"administrator access required"}`, http.StatusForbidden)
 		return
 	}
