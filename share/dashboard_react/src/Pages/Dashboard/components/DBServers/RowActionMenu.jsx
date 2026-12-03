@@ -28,7 +28,8 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
   const g = user?.grants || {}
   const e = row.external || {}
   const link = row.link || ''
-  const linkLabel = (row.name || '').split(' from ')[0]
+  // the link as its confirmations name it: its index or channel (the row's name is its source's)
+  const linkLabel = link.replace(/^cdc:(index-|feed-|publish-)?/, '') || 'default'
   const index = link.startsWith('cdc:index-') ? link.slice('cdc:index-'.length) : ''
   const siblings = listOf(row.siblings)
   const others = siblings.length > 1 ? ` This acts on every link of ${e.server || row.name} from its parent (${siblings.join(', ')}).` : ''

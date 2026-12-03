@@ -7,9 +7,13 @@ import { getColorFromServerStatus } from '../../../../utility/common'
 // The cells a row of the servers table shows in the table and in its card, from the row alone
 // (MonitorRow): its badge (role, suffix, state) and its logo with the signal's slot.
 
+// rowSuffix: the suffix a badge shows: a server's (-VMaster); none on a link row, whose name already
+// says what carries it (mariadb-cdc/InnoDB): its badge is the plain SLAVE, SLAVE_LATE, SLAVE_ERROR
+export const rowSuffix = (row) => (row?.kind === 'replication' ? '' : row?.roleSuffix || '')
+
 export const rowBadge = (row) => (
   <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
-    <ServerStatus state={stateWordOf(row.role, row.state)} suffix={row.roleSuffix} isBlinking={true} />
+    <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
   </span>
 )
 
@@ -44,22 +48,25 @@ const cardColors = { SlaveErr: 'orange', SlaveLate: 'orange', Suspect: 'orange',
 export const rowCardColor = (row) => cardColors[stateWordOf(row?.role, row?.state)] || ''
 
 
-// rowName: a link row's name, "<link> (<engine>)": the link's name, then what it writes into in
-// parentheses, in its product's own spelling (ColumnStore, InnoDB, DuckDB: an index's target-engine is
-// read in any case from the cluster's configuration). A back end older than the link rows' engine
-// (no row.engine: "<index> from <host>:<port>") is read the same way; the source stays in the title
-// and the details. Any other row: its name as the back end gives it.
+// rowName: a link row's name, "<source host> (<plugin>)": the host it reads from without its port,
+// then what carries it, its plugin's short name (repl-mariadb- dropped) followed by the engine it
+// writes into when that name does not say it (mariadb-cdc/InnoDB), "replication" for a native
+// channel; the link (its index) stays in the title and the details. The back end names it so
+// (monitor_row.go linkKind); an older back end's name ("<index> (<engine>)", "<index> from
+// <host>:<port>") is read into the same form from the row's details. Any other row: its name.
 const engineOfProduct = { mariadb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', postgresql: 'PostgreSQL', memcached: 'Memcached', valkey: 'Valkey', redis: 'Redis', manticore: 'Manticore', mysql: 'MySQL' }
-const engineNames = { ...engineOfProduct, innodb: 'InnoDB', aria: 'Aria', myisam: 'MyISAM', rocksdb: 'RocksDB', replication: 'replication' }
+const engineNames = { innodb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', aria: 'Aria', myisam: 'MyISAM', rocksdb: 'RocksDB' }
+const pluginOfProduct = { mariadb: 'mariadb-cdc', columnstore: 'mariadb-cdc', duckdb: 'mariadb-cdc', s3: 's3-cdc', postgresql: 'postgresql-cdc', memcached: 'memcached-cdc', valkey: 'valkey-cdc', redis: 'valkey-cdc', manticore: 'manticore-cdc' }
 export const rowName = (row) => {
   if (row?.kind !== 'replication') return row?.name || ''
-  if (row.engine) {
-    const name = String(row.name || '')
-    const label = name.endsWith(`(${row.engine})`) ? name.slice(0, -`(${row.engine})`.length).trim() : name.split(' from ')[0]
-    return `${label} (${engineNames[String(row.engine).toLowerCase()] || row.engine})`
-  }
-  const label = String(row.name || '').split(' from ')[0]
+  const name = String(row.name || '')
+  const d = row.details || {}
+  const from = String(d.from || (name.includes(' from ') ? name.split(' from ')[1] : ''))
+  const host = from.replace(/\s*\(.*\)$/, '').replace(/:\d+$/, '')
+  if (!host || name.startsWith(`${host} (`)) return name
   const native = row.link !== undefined && !String(row.link).startsWith('cdc:')
-  const engine = native ? 'replication' : engineOfProduct[row.flavor] || engineOfProduct[row.product] || 'replication'
-  return `${label} (${engine})`
+  const product = row.flavor || row.product
+  const short = native ? 'replication' : String(d.plugin || '').replace(/^repl-mariadb-/, '') || pluginOfProduct[product] || 'replication'
+  const engine = engineNames[String(row.engine || '').toLowerCase()] || row.engine || engineOfProduct[product] || ''
+  return `${host} (${short === 'mariadb-cdc' && engine ? `${short}/${engine}` : short})`
 }

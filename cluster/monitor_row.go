@@ -477,15 +477,20 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	if from == "" {
 		from = strings.Trim(ss.MasterHost.String+":"+ss.MasterPort.String, ":")
 	}
-	// its name: the link (its index, its channel) and, in parentheses at its end, what it writes
-	// into (linkEngine); where it comes from is in its title and its details, never a host or a port
-	// in the cell, as no other row shows one
+	// its name: the host it reads from, without its port as the server rows show theirs, then in
+	// parentheses what carries it (linkKind: the plugin, "replication" for a native channel); the
+	// link itself (its index, its channel) is in its title and its details
 	engine := cluster.linkEngine(target, r, name)
-	title := label + " (" + engine + ")"
-	if from != "" {
-		title += " from " + from
+	kind := linkKind(r, engine)
+	host := linkSourceHost(r, ss)
+	if host == "" {
+		host = label
 	}
-	row := MonitorRow{Id: target.Id + ":" + name, Name: label + " (" + engine + ")", Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
+	title := label + " (" + kind + ")"
+	if from != "" {
+		title = label + " from " + from + " (" + kind + ")"
+	}
+	row := MonitorRow{Id: target.Id + ":" + name, Name: host + " (" + kind + ")", Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
 		ParentId: target.Id, Source: source, Link: name, Product: target.Product, Flavor: target.Flavor, FailCount: "0/0",
 		PositionKind: target.PositionKind, Siblings: siblings, Actions: []string{}}
 	st := cluster.replicationLinkState(ss)
@@ -541,6 +546,40 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	return row
 }
 
+// linkSourceHost is the host a link reads from, without its port: its source server's, else the
+// address its channel reports.
+func linkSourceHost(r Replication, ss dbhelper.SlaveStatus) string {
+	if e := r.SourceServer(); e.Server != nil && e.Server.Host != "" {
+		return e.Server.Host
+	} else if e.Host != "" {
+		return e.Host
+	}
+	return ss.MasterHost.String
+}
+
+// linkKind is what carries a link, as its row's name says it: "replication" for a native channel,
+// else its plugin's short name (repl-mariadb- dropped: mariadb-cdc, s3-cdc, memcached-cdc,
+// postgresql-cdc...), followed by the engine it writes into when the plugin's name does not say it
+// (mariadb-cdc/InnoDB, mariadb-cdc/ColumnStore).
+func linkKind(r Replication, engine string) string {
+	if KindOf(r) == ReplicationKindNative {
+		return "replication"
+	}
+	short := strings.TrimPrefix(r.Plugin().Name, "repl-mariadb-")
+	if short == "" {
+		return engine
+	}
+	if short == "mariadb-cdc" && engine != "" {
+		return short + "/" + engine
+	}
+	return short
+}
+
+// engineNames: an index's target-engine in its product's own spelling, whatever its case in the
+// configuration
+var engineNames = map[string]string{"innodb": "InnoDB", "columnstore": "ColumnStore", "duckdb": "DuckDB", "s3": "S3",
+	"aria": "Aria", "myisam": "MyISAM", "rocksdb": "RocksDB"}
+
 // productNames: the names of the products a row's logo stands for, as a link row's engine says them
 var productNames = map[string]string{"mariadb": "MariaDB", "mysql": "MySQL", "postgresql": "PostgreSQL", "redis": "Redis",
 	"valkey": "Valkey", "memcached": "Memcached", "manticore": "Manticore"}
@@ -564,6 +603,9 @@ func (cluster *Cluster) linkEngine(target MonitorRow, r Replication, name string
 		index := strings.TrimPrefix(name, cdcLinkPrefix+replPluginIndexDestPrefix)
 		for _, e := range cluster.Conf.ReplicationPluginIndexList() {
 			if e.Name == index && strings.TrimSpace(e.TargetEngine) != "" {
+				if n, ok := engineNames[strings.ToLower(strings.TrimSpace(e.TargetEngine))]; ok {
+					return n
+				}
 				return e.TargetEngine
 			}
 		}
