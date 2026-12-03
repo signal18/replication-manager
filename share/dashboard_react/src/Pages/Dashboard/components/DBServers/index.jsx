@@ -335,7 +335,9 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
     // the apps whose monitor plugin replicates (a Valkey and its replicas, monitor_app): the same
     // rows, their role and replication from the back end
-    const apps = selectedCluster?.monitoredApps || []
+    // an app is a master in its own right: under it, the replications running into it from a parent
+    // (its CDC links, App.ReplicationLinks), one replica row each, as under the database master
+    const apps = (selectedCluster?.monitoredApps || []).flatMap((a) => [a, ...parentLinkRows(a, selectedCluster?.name)])
     // the linked rows hang from the master: right under it, before the master's own replicas
     const linked = [...children, ...cdc]
     const at = own.findIndex((s) => s.id === clusterMasterId)
