@@ -7,6 +7,13 @@ function getStatus(state) {
       return { stateValue: 'SLAVE_ERROR', colorScheme: 'orange' }
     case 'SlaveLate':
       return { stateValue: 'SLAVE_LATE', colorScheme: 'yellow' }
+    // a CDC index link of a child (cluster/replication.go replicationLinkState)
+    case 'SlaveIdx':
+      return { stateValue: 'SLAVE_IDX', colorScheme: 'gray' }
+    case 'SlaveIdxErr':
+      return { stateValue: 'SLAVE_IDX_ERROR', colorScheme: 'orange' }
+    case 'SlaveIdxLate':
+      return { stateValue: 'SLAVE_IDX_LATE', colorScheme: 'yellow' }
     case 'RelayErr':
       return { stateValue: 'RELAY_ERROR', colorScheme: 'orange' }
     case 'RelayLate':

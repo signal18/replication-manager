@@ -30,6 +30,7 @@ import ServerName from '../../../../../components/ServerName'
 import ChildMark from '../ChildMark'
 import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
+import LinkDetails from '../LinkDetails'
 import MonitorPanel from '../../../../ClusterApp/components/Overview/MonitorPanel'
 import CDCIndexes from '../CDCIndexes'
 import Filters, { filterRows } from '../Filters'
@@ -88,6 +89,10 @@ function DBServerGrid({
           let gridColor = ''
           switch (rowData.state) {
             case 'SlaveErr':
+            case 'SlaveIdxErr':
+              gridColor = 'orange'
+              break
+            case 'SlaveIdxLate':
               gridColor = 'orange'
               break
             case 'SlaveLate':
@@ -156,11 +161,10 @@ function DBServerGrid({
                   <Link to={`/clusters/${clusterName}/apps/${rowData?.appId}`}>
                   <HStack>
                     <DBFlavourIcon dbFlavor={rowData.dbVersion?.flavor} isBlocking={gridColor.length > 0} from='gridView' />
-                    <ChildMark row={rowData} />
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                   </Link>
-                ) : rowData.kind === 'monitor_cdc' ? (
+                ) : rowData.kind === 'monitor_cdc' || rowData.kind === 'replication_link' ? (
                   <>
                   <HStack>
                     <DBFlavourIcon
@@ -209,7 +213,7 @@ function DBServerGrid({
                   {...(gridColor.length > 0 ? { colorScheme: gridColor } : {})}
                 />
 
-                {rowData.kind === 'monitor_app' ? null : rowData.isExternal ? (
+                {rowData.kind === 'monitor_app' || rowData.kind === 'replication_link' ? null : rowData.isExternal ? (
                   <ExternalReplicaMenu e={rowData.external} linkId={rowData.kind === 'monitor_cdc' ? rowData.id : ''} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
                 ) : (
                 <ServerMenu
@@ -243,11 +247,7 @@ function DBServerGrid({
                   </Box>
                 )}
                 <Flex gap='1' wrap='wrap' p='2'>
-                  {/* a link row (a child cluster's master, an app fed by this cluster) reads as a replica of
-                      this master: its link's state; its role in its own cluster in the title */}
-                  <span title={rowData.isLinkRow ? `replica of this cluster master; in its own cluster: ${rowData.ownState}` : undefined}>
-                    <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
-                  </span>
+                  <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
                   {rowData.hasConfigDiff && (
                     <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
                       <Link to={`/clusters/${clusterName}/${rowData?.id}`} state={{ openTab: 'Variables' }}>
@@ -268,6 +268,17 @@ function DBServerGrid({
                     panelClassName={styles.accordionPanel}
                     heading={'Monitor'}
                     body={<MonitorPanel monitor={rowData.monitor} />}
+                  />
+                )}
+                {/* a replication running into this cluster from its parent: its ends, position, errors */}
+                {rowData.kind === 'replication_link' && (
+                  <AccordionComponent
+                    headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
+                    panelClassName={styles.accordionPanel}
+                    isOpen={isReplicationStatusOpen}
+                    onToggle={onReplicationStatusToggle}
+                    heading={'Link'}
+                    body={<LinkDetails row={rowData} gridColor={gridColor} />}
                   />
                 )}
                 {/* a CDC link (monitor_cdc): its CDC info section, beside its replication view */}
