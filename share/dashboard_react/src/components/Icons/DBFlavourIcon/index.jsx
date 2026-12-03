@@ -13,8 +13,9 @@ import { useTheme } from '../../../ThemeProvider'
 // whatever its engine (InnoDB, ColumnStore, DuckDB, S3 are MariaDB engines here).
 // Every mark takes one style: a monochrome mark, solid, in productMarkColor (the theme's colour of
 // the ⋮ menu buttons, --secondary-color: blue-500 #3182CE in the light theme), white where the seal
-// always was white (dark theme, a card's header, a blocking state), at the seal's size (its glyph
-// 32 px in a 32 px box). An icon (react-icons) is filled with it; an image (ProductMarks) is used as
+// always was white (dark theme, a card's header, a blocking state), in the seal's 32 px box. An image
+// mark is drawn at 24 px (Memcached's full-square M at 22 px), centred, so it weighs what the seal's
+// glyph weighs (32 x 21 px, with air around it). An icon (react-icons) is filled with it; an image (ProductMarks) is used as
 // a mask over it, so its shape only is kept, never its brand colours.
 export const productMarkColor = 'var(--secondary-color)'
 
@@ -28,7 +29,7 @@ const productMarks = {
   postgresql: { icon: SiPostgresql, name: 'PostgreSQL' },
   redis: { icon: SiRedis, name: 'Redis' },
   valkey: { image: valkeyMark, name: 'Valkey' },
-  memcached: { image: memcachedMark, name: 'Memcached' },
+  memcached: { image: memcachedMark, name: 'Memcached', size: 22 },
   manticore: { image: manticoreMark, name: 'Manticore Search' }
 }
 
@@ -41,7 +42,9 @@ function DBFlavourIcon({ dbFlavor, product, isBlocking, from }) {
   if (!mark) return null
   const white = isBlocking || from === 'gridView' || theme === 'dark'
   if (mark.image) {
-    const mask = { maskImage: `url("${mark.image}")`, WebkitMaskImage: `url("${mark.image}")`, maskSize: 'contain', WebkitMaskSize: 'contain', maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat', maskPosition: 'center', WebkitMaskPosition: 'center' }
+    // the mark drawn smaller than its 32 px box (mask-size), the box and the row unchanged
+    const size = mark.size || 24
+    const mask = { maskImage: `url("${mark.image}")`, WebkitMaskImage: `url("${mark.image}")`, maskSize: `${size}px ${size}px`, WebkitMaskSize: `${size}px ${size}px`, maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat', maskPosition: 'center', WebkitMaskPosition: 'center' }
     return (
       <Tooltip label={mark.name}>
         <Box as='span' role='img' aria-label={mark.name} display='inline-flex' width='32px' height='32px' flexShrink={0}>
