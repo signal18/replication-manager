@@ -167,10 +167,10 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		}
 	}
 	cfg := wire.Config{
-		Plugin:             plugin,
-		Enabled:            false, // not started before its tables are made
-		Mode:               "csv",
-		ServerID:           columnstorePluginServerID(cluster.Name + "/" + plugin),
+		Plugin:   plugin,
+		Enabled:  false, // not started before its tables are made
+		Mode:     "csv",
+		ServerID: columnstorePluginServerID(cluster.Name + "/" + plugin),
 		// the source's user is the parent's, like its password (replPluginSourcePass): a
 		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
 		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
@@ -187,6 +187,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
 		Indexes:            nil, // each index its own process (writeReplPluginIndexes)
 		Threads:            cluster.Conf.ReplicationPluginThreads,
+		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
@@ -405,6 +406,16 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 		return nil
 	}
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
+}
+
+// SetReplicationPluginRebuildThreads sets replication-plugin-rebuild-threads (the partitions a
+// destination rebuilds at once: the S3 archive) and writes it into the child's plugin TOMLs.
+func (cluster *Cluster) SetReplicationPluginRebuildThreads(n int) error {
+	cluster.Conf.ReplicationPluginRebuildThreads = n
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RebuildThreads = n })
 }
 
 // replPluginMergeIntervalMax: a merge interval of one day at most (the staging grows on the

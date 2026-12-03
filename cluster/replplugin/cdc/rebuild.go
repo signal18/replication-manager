@@ -64,7 +64,8 @@ type Rebuilder struct {
 	// ddlMu: one engine DDL at a time across the partition jobs (the pack, the exchange, a drop of
 	// a work table that may be packed): MariaDB 12.3's S3 engine crashed the server (SIGSEGV in
 	// ha_s3::discover_check_version, EXCHANGE PARTITION of one partition while another work table
-	// was being moved to S3, a test child 03/12). The copies and the deltas still run in parallel.
+	// was being moved to S3, a test child 03/12; again with a copy out of a partition of the S3
+	// table, engineDDL). The deltas applied to the work tables still run in parallel.
 	ddlMu sync.Mutex
 }
 
@@ -438,10 +439,16 @@ func rebuildSession(ctx context.Context, w PartitionWork, schema string) (*sqlx.
 }
 
 // engineDDL: a rebuild statement that changes a table's engine, exchanges a partition or drops a
-// table (a work table may be packed): run one at a time (Rebuilder.ddlMu).
+// table (a work table may be packed), or reads a partition of the destination (its copy into the
+// work table, "... FROM <t> PARTITION (<p>)": it opens the packed destination): run one at a time
+// (Rebuilder.ddlMu). MariaDB 12.3's S3 engine crashed the server again when a copy opened the S3
+// table while another job exchanged one of its partitions (SIGSEGV in
+// ha_s3::discover_check_version, the INSERT ... SELECT of p225 during the EXCHANGE of p100, a test
+// child 03/12): one statement at a time that opens the S3 table.
 func engineDDL(q string) bool {
 	u := strings.ToUpper(q)
-	return strings.Contains(u, " ENGINE=") || strings.Contains(u, " EXCHANGE PARTITION ") || strings.HasPrefix(u, "DROP TABLE")
+	return strings.Contains(u, " ENGINE=") || strings.Contains(u, " EXCHANGE PARTITION ") || strings.HasPrefix(u, "DROP TABLE") ||
+		strings.Contains(u, " PARTITION (")
 }
 
 // exec runs a rebuild statement on conn, an engine DDL under ddlMu.

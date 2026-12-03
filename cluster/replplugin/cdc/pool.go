@@ -23,6 +23,15 @@ const (
 	maxThreads     = 64
 )
 
+// rebuildThreadsOf is the workers of a destination's partition rebuilds (wire.Config.RebuildThreads):
+// 0 is one, capped like the others.
+func rebuildThreadsOf(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return min(n, maxThreads)
+}
+
 // threadsOf is the workers of n threads: 0 the default, capped.
 func threadsOf(n int) int {
 	if n <= 0 {

@@ -5478,6 +5478,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-rebuild-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 1 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 1 to 64 partitions at once", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
+			return err
+		}
 	case "replication-plugin-subscriber-timeout", "replication-plugin-stall-timeout":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {

@@ -179,6 +179,11 @@ type Config struct {
 	SourceOptions map[string]string `toml:"source_options" json:"sourceOptions,omitempty"`
 	// Threads: the workers that apply an init's rows, one partition each at a time; 0: 2
 	Threads int `toml:"threads" json:"threads,omitempty"`
+	// RebuildThreads: the partitions a destination rebuilds at once (PartitionMaintainer: the S3
+	// archive), its own setting (replication-plugin-rebuild-threads), never Threads: raising the
+	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
+	// S3 engine does not survive; 0: one
+	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
 	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
 	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
 	// checkpoint's manifest is mapped as it is read (MapManifestSchemas). A DDL's statement text is

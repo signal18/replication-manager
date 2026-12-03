@@ -850,7 +850,7 @@ func (a *applier) maintainDestination(ctx context.Context, db *sqlx.DB, done *wi
 	w := PartitionWork{Now: now,
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
 		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
-			return runPartitions(ctx, a.cfg.Threads, deadline, jobs)
+			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), deadline, jobs)
 		}}
 	add := func(idx wire.Index, schema, table string) error {
 		pt, err := a.partitioned(ctx, conn, idx, schema, table)

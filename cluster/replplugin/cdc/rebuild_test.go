@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"strings"
 	"testing"
 	"time"
@@ -85,11 +86,25 @@ func TestEngineDDL(t *testing.T) {
 		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3":                                        true,
 		"ALTER TABLE `dwh`.`t` EXCHANGE PARTITION p0 WITH TABLE `dwh`.`t_w_p0`":       true,
 		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                         true,
-		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t` PARTITION (p0) AS t": false,
+		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t` PARTITION (p0) AS t": true,
+		"INSERT INTO `dwh`.`t_w_p0` SELECT * FROM `replication_manager_schema`.`d`":   false,
 		"ALTER TABLE `dwh`.`t_w_p0` DROP COLUMN `_cdc_seq`":                           false,
 	} {
 		if engineDDL(q) != want {
 			t.Fatalf("%s: %v", q, !want)
 		}
+	}
+}
+
+// The S3 archive rebuilds one partition at a time unless its own setting says otherwise: the
+// init's workers (Threads) never set it (16 init workers for Manticore made several S3 rebuilds
+// run at once on the same child, and MariaDB 12.3's S3 engine crashed).
+func TestRebuildThreadsAreTheirOwn(t *testing.T) {
+	if rebuildThreadsOf(0) != 1 || rebuildThreadsOf(3) != 3 || rebuildThreadsOf(1000) != maxThreads {
+		t.Fatalf("rebuild threads: %d %d %d", rebuildThreadsOf(0), rebuildThreadsOf(3), rebuildThreadsOf(1000))
+	}
+	cfg := wire.Config{Threads: 16}
+	if rebuildThreadsOf(cfg.RebuildThreads) != 1 {
+		t.Fatal("16 init workers must not rebuild 16 S3 partitions at once")
 	}
 }

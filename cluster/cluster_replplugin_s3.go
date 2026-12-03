@@ -394,6 +394,7 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 		ServerID:       columnstorePluginServerID(cluster.Name + "/publish/" + index),
 		BatchTimeoutMs: cluster.replPluginCheckpointMs(),
 		Threads:        cluster.Conf.ReplicationPluginThreads,
+		RebuildThreads: cluster.Conf.ReplicationPluginRebuildThreads,
 		Indexes:        idx,
 	}, keys, true
 }
@@ -434,6 +435,7 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
 		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
 		Threads:            cluster.Conf.ReplicationPluginThreads,
+		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
 	}, keys, true
 }
 
