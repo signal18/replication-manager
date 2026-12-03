@@ -61,11 +61,15 @@ const createGuardedAsyncThunk = (typePrefix, payloadCreator, options = {}) => {
 const buildClusterStateSignature = (items) =>
   Array.isArray(items) ? items.map((item) => `${item?.state}-${item?.isVirtualMaster}`).join(',') : ''
 
+// an answer that is not a list (an error's text: the API helper hands non-2xx bodies over as data)
+// is never stored where a list is read
 const buildProxyStagingList = (proxies) =>
-  proxies
-    ?.filter((proxy) => proxy.isStaging)
-    ?.map((proxy) => proxy.name)
-    ?.join(',') || ''
+  Array.isArray(proxies)
+    ? proxies
+        .filter((proxy) => proxy?.isStaging)
+        .map((proxy) => proxy.name)
+        .join(',')
+    : ''
 
 const fulfilledHandlers = {
   'cluster/getClusterData': (state, action) => {
@@ -3320,14 +3324,14 @@ export const clusterSlice = createSlice({
         }
 
         if (typePrefix === 'cluster/getClusterRows') {
-          if (action.payload?.data && action.meta.arg?.clusterName == state.clusterData?.name) {
+          if (Array.isArray(action.payload?.data) && action.meta.arg?.clusterName == state.clusterData?.name) {
             state.clusterRows = action.payload.data
           }
           return
         }
 
         if (typePrefix === 'cluster/getClusterServers') {
-          if (action.payload?.data && action.meta.arg?.clusterName == state.clusterData?.name) {
+          if (Array.isArray(action.payload?.data) && action.meta.arg?.clusterName == state.clusterData?.name) {
             state.clusterServers = action.payload.data
             state.clusterStates = buildClusterStateSignature(action.payload?.data)
           }
@@ -3342,7 +3346,7 @@ export const clusterSlice = createSlice({
         }
 
         if (typePrefix === 'cluster/getClusterProxies') {
-          state.clusterProxies = action.payload?.data
+          state.clusterProxies = Array.isArray(action.payload?.data) ? action.payload.data : state.clusterProxies
           state.clusterProxiesStaging = buildProxyStagingList(action.payload?.data)
           return
         }

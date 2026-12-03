@@ -94,7 +94,7 @@ function CDCIndexes({ clusterName, onOpenSettings, gridColor = '' }) {
     const read = async () => {
       try {
         const { data } = await clusterService.getReplicationPluginIndexList(clusterName)
-        if (alive) setStatus(data?.status || [])
+        if (alive) setStatus(Array.isArray(data?.status) ? data.status : [])
       } catch (e) {
         if (alive) setStatus([])
       }

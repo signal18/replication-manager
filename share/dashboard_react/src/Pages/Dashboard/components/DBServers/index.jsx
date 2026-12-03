@@ -14,6 +14,7 @@ import Filters, { filterRows } from './Filters'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import ServerName from '../../../../components/ServerName'
 import { rowBadge, rowLogo } from './RowCells'
+import { listOf } from './utils'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
@@ -34,9 +35,10 @@ const positionText = (row) => (row.positionKind === 'gtid' ? (row.position || ''
 
 function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
-  const rows = useSelector((state) => state.cluster.clusterRows)
-  const clusterServers = useSelector((state) => state.cluster.clusterServers)
-  const clusterApps = useSelector((state) => state.cluster.clusterApps)
+  // lists from the API only (listOf): an answer that is not a list renders nothing, never a crash
+  const rows = listOf(useSelector((state) => state.cluster.clusterRows))
+  const clusterServers = listOf(useSelector((state) => state.cluster.clusterServers))
+  const clusterApps = listOf(useSelector((state) => state.cluster.clusterApps))
   const clusterMasterId = useSelector((state) => state.cluster.clusterMaster?.id)
   const conf = selectedCluster?.config
   const clusterName = selectedCluster?.name
@@ -46,12 +48,12 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const [compareServer, setCompareServer] = useState(null)
 
   // the objects a row shows, for their own menu and details
-  const serverOf = useCallback((row) => ((row?.actions || []).includes('server') ? (clusterServers || []).find((s) => s.id === row.objectId) : null), [clusterServers])
-  const appOf = useCallback((row) => ((row?.actions || []).includes('app') ? (clusterApps || []).find((a) => a.id === row.objectId) : null), [clusterApps])
+  const serverOf = useCallback((row) => (listOf(row?.actions).includes('server') ? clusterServers.find((s) => s.id === row.objectId) : null), [clusterServers])
+  const appOf = useCallback((row) => (listOf(row?.actions).includes('app') ? clusterApps.find((a) => a.id === row.objectId) : null), [clusterApps])
 
   // an analytic child: its indexes show on its master (CDCIndexes)
   const isIndexChild = !!conf?.replicationPluginDestination
-  const positionKind = (rows || []).find((r) => r.positionKind)?.positionKind || 'gtid'
+  const positionKind = rows.find((r) => r?.positionKind)?.positionKind || 'gtid'
   const hasMariadbGtid = positionKind === 'gtid'
   const hasMysqlGtid = positionKind === 'mysql-gtid'
 
@@ -241,7 +243,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   // server's filters and, on an analytic child's master, its indexes
   const renderDetails = (row) => {
     const server = serverOf(row)
-    const master = (clusterServers || []).find((s) => s.id === clusterMasterId)
+    const master = clusterServers.find((s) => s?.id === clusterMasterId)
     const filters = !!server && filterRows(server, master, conf).length > 0
     const indexes = isIndexChild && !!server && row.objectId === clusterMasterId
     if (!row.details && !row.cdcInfo && !row.monitor && !filters && !indexes) return null
@@ -256,7 +258,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     )
   }
 
-  return rows?.length > 0 ? (
+  return rows.length > 0 ? (
     <>
       {viewType === 'table' ? (
         <DataTable data={rows} columns={columns} renderDetails={renderDetails} />

@@ -1,12 +1,13 @@
 import ServerMenu from './ServerMenu'
 import AppMenu from '../Apps/AppMenu'
 import RowActionMenu from './RowActionMenu'
+import { listOf } from './utils'
 
 // The ⋮ of a row (MONITOR_PLUGIN.md, the row of a monitored object), from its actions: a server's
 // own menu (server), an app's (app), else the row's actions (RowActionMenu). server, app: the
 // objects the row shows, found by its objectId.
 function RowMenu({ row, server, app, clusterName, clusterMasterId, user, isDesktop, conf, from = 'tableView', openCompareModal, colorScheme }) {
-  const actions = row?.actions || []
+  const actions = listOf(row?.actions)
   if (actions.includes('server') && server) {
     return (
       <ServerMenu

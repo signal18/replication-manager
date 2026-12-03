@@ -4,8 +4,10 @@ import { gtidstring } from '../../../../utility/common'
 
 // a server's replications are one list: its native channels, then the CDC feeds writing into it
 // (kind 'cdc'); the channel columns read the channels, the feed block the feeds
-export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
-export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
+// a list from the API, or none: an answer that is not a list (an error's text) is read as empty
+export const listOf = (x) => (Array.isArray(x) ? x : [])
+export const channelsOf = (rowData) => listOf(rowData?.replications).filter((r) => r?.kind !== 'cdc')
+export const feedsOf = (rowData) => listOf(rowData?.replications).filter((r) => r?.kind === 'cdc')
 // linksOf: every replication of a server, its native channels then its plugin feeds, one block
 // each in the grid (a replication is a replication)
 export const linksOf = (rowData) => [...channelsOf(rowData), ...feedsOf(rowData)]
@@ -79,13 +81,14 @@ export const getSlaveGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
 }
 
 export const getDelay = (rowData) => {
-  return linksOf(rowData).length > 0 && linksOf(rowData)[0].secondsBehindMaster.Int64
+  return linksOf(rowData).length > 0 && linksOf(rowData)[0]?.secondsBehindMaster?.Int64
 }
 
 export const getFailCount = (rowData) => {
-  return `${rowData.failCount}/${rowData.failSuspectHeartbeat}`
+  return `${rowData?.failCount}/${rowData?.failSuspectHeartbeat}`
 }
 
 export const getVersion = (rowData) => {
-  return `${rowData.dbVersion.flavor} ${rowData.dbVersion.major} ${rowData.dbVersion.minor} ${rowData.dbVersion.release}`
+  const v = rowData?.dbVersion
+  return v ? `${v.flavor} ${v.major} ${v.minor} ${v.release}` : ''
 }

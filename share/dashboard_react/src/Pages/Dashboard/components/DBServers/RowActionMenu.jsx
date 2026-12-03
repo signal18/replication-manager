@@ -7,6 +7,7 @@ import CommonModal from '../../../../components/Modals/CommonModal'
 import { startSlave, stopSlave } from '../../../../redux/clusterSlice'
 import { switchSetting } from '../../../../redux/settingsSlice'
 import { clusterService } from '../../../../services/clusterService'
+import { listOf } from './utils'
 
 // The menu of a row that is not a server or an app (MONITOR_PLUGIN.md, the row of a monitored
 // object): its entries are the row's `actions`, as the back end lists them, each one existing
@@ -29,7 +30,8 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
   const link = row.link || ''
   const linkLabel = (row.name || '').split(' from ')[0]
   const index = link.startsWith('cdc:index-') ? link.slice('cdc:index-'.length) : ''
-  const others = (row.siblings || []).length > 1 ? ` This acts on every link of ${e.server || row.name} from its parent (${row.siblings.join(', ')}).` : ''
+  const siblings = listOf(row.siblings)
+  const others = siblings.length > 1 ? ` This acts on every link of ${e.server || row.name} from its parent (${siblings.join(', ')}).` : ''
 
   const call = (run) => async () => {
     try {
@@ -56,7 +58,7 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
     'publish-switch': { name: publishEnabled ? 'Stop Publish' : 'Start Publish', grant: 'cluster-settings', title: publishEnabled ? 'Stop the S3 publish? Its position and the bucket are kept.' : 'Start the S3 publish?', run: () => dispatch(switchSetting({ clusterName, setting: 'replication-plugin-publish-enabled' })) }
   }
 
-  const options = (row.actions || [])
+  const options = listOf(row.actions)
     .map((a) => {
       if (a === 'open-instance' && e.link) return { name: `Open on ${e.link.replace(/^https?:\/\//, '')}`, onClick: () => window.open(e.link, '_blank', 'noopener') }
       if (a === 'status') return { name: 'Show Status', onClick: () => setStatus(JSON.stringify(row, null, 2)) }
