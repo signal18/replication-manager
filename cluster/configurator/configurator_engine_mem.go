@@ -83,20 +83,22 @@ func (configurator *Configurator) sharedMemMB(share string) int64 {
 	return chunkMemMB(usable, int64(pcts[share]))
 }
 
-// ColumnStore's share is its two memories, in ColumnStore's own ratio for a server that is
-// both UM and PM (its documentation: block cache 50%, UM 25% of a dedicated host): two thirds
-// the block cache of PrimProc (DBBC/NumBlocksPct, an absolute with a unit since MCOL-1847),
-// one third the joins and aggregations of ExeMgr (HashJoin/TotalUmMemory), which is also each
-// session's ceiling before a disk join (columnstore_um_mem_limit, in MB).
+// ColumnStore's share is its two memories: one third the block cache of PrimProc
+// (DBBC/NumBlocksPct, an absolute with a unit since MCOL-1847), two thirds the joins and
+// aggregations (HashJoin/TotalUmMemory), which is also each session's ceiling before a disk join
+// (columnstore_um_mem_limit, in MB). ColumnStore's own ratio for a dedicated host (block cache
+// 50%, UM 25%) left a 4.3 GB aggregation ceiling on a 16-DBU server: a GROUP BY of 21M customers
+// on a 212M-row index failed (MCS-2003) while the block cache was not the limit (a test child
+// 03/12): the aggregations get the larger part.
 
-// GetConfigColumnstoreCacheSize is the ColumnStore block cache in MB (DBBC/NumBlocksPct),
+// GetConfigColumnstoreCacheSize is the ColumnStore block cache in MB (DBBC/NumBlocksPct, a third of its share),
 // 0 when ColumnStore is not loaded (mcs tag) or has no share: ColumnStore's own then applies.
 func (configurator *Configurator) GetConfigColumnstoreCacheSize() string {
 	mb := configurator.sharedMemMB("columnstore")
 	if mb == 0 {
 		return "0"
 	}
-	return strconv.FormatInt(roundDownMB(mb*2/3), 10)
+	return strconv.FormatInt(roundDownMB(mb/3), 10)
 }
 
 // GetConfigColumnstoreUMMemory is ColumnStore's join and aggregation memory in MB
@@ -106,7 +108,7 @@ func (configurator *Configurator) GetConfigColumnstoreUMMemory() string {
 	if mb == 0 {
 		return "0"
 	}
-	return strconv.FormatInt(roundDownMB(mb/3), 10)
+	return strconv.FormatInt(roundDownMB(mb*2/3), 10)
 }
 
 // GetConfigDuckDBMemoryLimit is DuckDB's memory limit in MB (duckdb_memory_limit of the
@@ -202,5 +204,49 @@ func writeColumnstoreEntrypoint(dir string, logger *logrus.Logger) {
 	}
 	if err != nil && logger != nil {
 		logger.Errorf("Failed to write the ColumnStore entrypoint: %s", err)
+	}
+}
+
+// columnstoreThreadsName is the file of ColumnStore's thread settings beside its entrypoint in
+// the service's init directory: "<Section> <Key> <Value>" lines the entrypoint sets into
+// Columnstore.xml (mcsSetConfig) at each start, before Columnstore.settings (the moduleset's,
+// which may override them).
+const columnstoreThreadsName = "columnstore_threads.settings"
+
+// ColumnstoreThreadSettings are ColumnStore's thread settings for the server's allotted cores
+// (prov-db-cpu-cores, at least 1), none when prov-db-columnstore-threads is off. ColumnStore
+// sizes its block cache threads, its aggregation threads and buckets from the cores it sees:
+// the host's in a container (128 on a test child's 16-core slot), so a 16-core server ran a
+// 128-core plan and its cube queries used about 2 cores (a test child 03/12).
+func (configurator *Configurator) ColumnstoreThreadSettings() []string {
+	if !configurator.ClusterConfig.ProvDbColumnstoreThreads {
+		return nil
+	}
+	n := 1
+	if cores, err := strconv.ParseFloat(strings.TrimSpace(configurator.ClusterConfig.ProvCores), 64); err == nil && cores >= 1 {
+		n = int(cores)
+	}
+	return []string{
+		"DBBC NumThreads " + strconv.Itoa(n),
+		"RowAggregation RowAggrThreads " + strconv.Itoa(n),
+		"RowAggregation RowAggrBuckets " + strconv.Itoa(4*n),
+	}
+}
+
+// writeColumnstoreThreads writes the thread settings into dir beside the entrypoint, or removes
+// the file when there are none (the switch off: ColumnStore's own sizing at the next start).
+func (configurator *Configurator) writeColumnstoreThreads(dir string) {
+	path := filepath.Join(dir, columnstoreThreadsName)
+	lines := configurator.ColumnstoreThreadSettings()
+	var err error
+	if len(lines) == 0 {
+		if err = os.Remove(path); os.IsNotExist(err) {
+			err = nil
+		}
+	} else if err = os.MkdirAll(dir, 0775); err == nil {
+		err = os.WriteFile(path, []byte("# ColumnStore threads for prov-db-cpu-cores (prov-db-columnstore-threads)\n"+strings.Join(lines, "\n")+"\n"), 0644)
+	}
+	if err != nil && configurator.Logger != nil {
+		configurator.Logger.Errorf("Failed to write the ColumnStore thread settings: %s", err)
 	}
 }

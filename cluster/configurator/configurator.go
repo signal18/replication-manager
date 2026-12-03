@@ -1100,6 +1100,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 	// extension: the official entrypoint runs *.sh files of that directory at the first start.
 	if configurator.HaveDBTag("mcs") {
 		writeColumnstoreEntrypoint(filepath.Join(Datadir, "init", "init"), configurator.Logger)
+		configurator.writeColumnstoreThreads(filepath.Join(Datadir, "init", "init"))
 	}
 
 	// Ensure preserved file-path variables have their referenced files in the tarball.

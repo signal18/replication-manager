@@ -212,9 +212,19 @@ configure_memory() {
 # start, before the processes read it. A value 0 keeps ColumnStore's own; no file (a server
 # without the mcs tag, or an older replication-manager), nothing changes.
 CS_SETTINGS=/etc/mysql/columnstore/Columnstore.settings
+CS_THREADS=/docker-entrypoint-initdb.d/columnstore_threads.settings
 apply_settings() {
+	local section key value file
+	# the thread settings for the server's cores (replication-manager, prov-db-columnstore-threads),
+	# then the moduleset's settings, which may override them
+	for file in "$CS_THREADS" "$CS_SETTINGS"; do
+		[ -r "$file" ] && apply_settings_file "$file"
+	done
+	return 0
+}
+
+apply_settings_file() {
 	local section key value
-	[ -r "$CS_SETTINGS" ] || return 0
 	while read -r section key value _; do
 		case "$section" in
 			'' | '#'*) continue ;;
@@ -232,7 +242,7 @@ apply_settings() {
 		else
 			log "could not set Columnstore.xml $section/$key"
 		fi
-	done <"$CS_SETTINGS"
+	done <"$1"
 }
 
 # CMAPI reverse-resolves every node name (gethostbyaddr: the primary detection, the
