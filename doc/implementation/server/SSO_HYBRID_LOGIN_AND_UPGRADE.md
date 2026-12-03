@@ -1,41 +1,49 @@
 # SSO Hybrid Login and Upgrade Contract (Server)
 
-This document describes the agreed login and SSO async-upgrade behavior for non-admin users, including the upgrade endpoint contract, security constraints, and impact areas in the codebase.
+This document describes the login paths (API users by local password, Cloud18 users by SSO) and the SSO async-upgrade behavior, including the upgrade endpoint contract, security constraints, and impact areas in the codebase.
 
 ---
 
 ## Login Flow by Role
 
-### Admin Users
+The login path follows the auth model of
+[API_CREDENTIAL_AUTH_MODEL.md](../security/API_CREDENTIAL_AUTH_MODEL.md): it is chosen by whether
+repman stores a password for the account, never by its grants or roles.
 
-Admin login uses **local auth only**. The login handler validates credentials against `cluster.APIUsers`. It does **not** wait for, initiate, or fall back to SSO.
+### API Users (a stored password)
+
+An account with a password stored in repman (`cluster.IsLocalOnlyAccount`: a non-empty
+password on a cluster where it is loaded, from `api-credentials` or `api-credentials-external`)
+is a local account, `admin` included. The login handler (`isAPIUser`) validates the password
+against `cluster.APIUsers` and does **not** wait for, initiate, or fall back to SSO. A wrong
+password is a 401. Holding `global-admin-show` or any other grant plays no part.
 
 ### The `system` Service Account
 
 `system` is the compute sensor's account: its password is the key derived from repman's secret key (`GetSystemAPIKey`), and it is never a GitLab user. It uses **local auth only**, like an admin: no async SSO upgrade on success and no SSO fallback on failure (401) (#2147).
 
-### Non-Admin Users
+### Cloud18 Users (no stored password)
 
-Non-admin login supports both local and SSO in a single request:
+Every other account is a Cloud18 (SSO) user: no password stored in repman, validated by Cloud18
+only, whatever grant or role it holds. The registering user (`Cloud18GitUser`) is the model's one
+exception to "a password means local": it is always a Cloud18 user, even when a list still names
+it with a password (that password is dropped at load, and `isAPIUser` excludes the name).
 
-1. **Local auth (synchronous, tried first).**
-   Credentials are validated against `cluster.APIUsers`. If valid, a JWT is issued immediately with the local user's claims.
+The handler goes straight to the synchronous SSO login (the Cloud18 account, then GitLab's
+password grant while it is on). Local auth cannot succeed for these accounts: a passwordless
+account never authenticates by a local password (`cluster.IsValidACL`).
 
-2. **SSO auth (asynchronous, started only on local success).**
-   After the local login succeeds and the JWT is sent, the server independently attempts SSO authentication using the same login identity/credentials for that request. No client polling is required to trigger this; it is a fire-and-forget async step initiated server-side.
+**Retry rule:** retry SSO only for transient failures (network timeout, connection reset, HTTP
+`5xx`, HTTP `429`). Do **not** retry when credentials are invalid (for example OAuth
+`invalid_grant`, HTTP `401`, or a provider message indicating a wrong username/password).
 
-   **Retry rule:** retry SSO only for transient failures (network timeout, connection reset, HTTP `5xx`, HTTP `429`).
-   Do **not** retry when credentials are invalid (for example OAuth `invalid_grant`, HTTP `401`, or provider message indicating wrong username/password).
+### Async SSO Upgrade (legacy path)
 
-   **Mismatch alert rule:** emit Cloud18 + email notification **only** when local auth succeeds and SSO fails with a credential mismatch for the same login attempt (example: wrong password for an existing SSO identity).
-   Do **not** notify for users who are simply not registered in SSO.
-
-3. **SSO fallback (synchronous, when local auth fails).**
-   If local auth fails, the handler must still allow SSO as a synchronous fallback path. The user is not blocked from logging in via SSO if local credentials are wrong or the user does not exist locally.
-
-   **Retry rule:** same policy as async path — transient failures may retry with short backoff; invalid credentials must fail fast (no retry).
-
-> This means non-admin login never returns 401 purely because local auth failed, as long as SSO can succeed.
+The handler still holds the older hybrid branch (local auth first, then an async SSO upgrade of
+the local session). Since the login path follows the stored password, no account reaches its
+local-success arm: an account with a password takes the API-user path above, and an account
+without one never passes local auth. The upgrade endpoint and its contract below stay for the
+sessions and clients that use them.
 
 ### Login Response Contract (Non-Admin)
 
@@ -385,10 +393,9 @@ When the async upgrade succeeds, the frontend receives a new JWT containing SSO 
 ### `server/api.go` — `loginHandler` (lines ~671–860)
 
 Changes required:
-- Detect admin vs. non-admin user at the start of the handler.
-- **Admin path:** skip SSO entirely; issue JWT after local auth only.
-- **Non-admin path (local success):** issue local JWT immediately, then spawn a goroutine that performs async SSO and writes the result to an upgrade job in memory.
-- **Non-admin path (local fail):** attempt synchronous SSO; if SSO succeeds, issue SSO JWT; if SSO also fails, return 401.
+- Detect an API user (a stored password, `isAPIUser` over `cluster.IsLocalOnlyAccount`) vs. a Cloud18 user at the start of the handler. Grants and roles are not read.
+- **API-user path:** skip SSO entirely; issue JWT after local auth only.
+- **Cloud18-user path:** synchronous SSO; if SSO succeeds, issue SSO JWT; if it fails, return 401. The registering user (`Cloud18GitUser`) always takes this path.
 - Register `GET /api/login/upgrade` route.
 
 ### JWT Claim Extraction and Issuance
@@ -502,10 +509,9 @@ While server-side retries are in progress, endpoint should continue to return `2
 
 | Scenario | Behavior |
 |---|---|
-| Admin login | Local auth only; no SSO, no async upgrade |
-| Non-admin, local success | Issue local JWT immediately; start async SSO upgrade in background |
-| Non-admin, local fail, SSO pass | Issue SSO JWT via synchronous fallback |
-| Non-admin, local fail, SSO fail | Return 401 |
+| API user (a stored password, admin or not) | Local auth only; no SSO, no async upgrade; a wrong password is 401 |
+| Cloud18 user (no stored password, any grant), registering user included | SSO only: issue SSO JWT on success, 401 on failure |
+| Legacy hybrid arm (local success then async upgrade) | Not reached by `/api/login` (see "Async SSO Upgrade (legacy path)") |
 | SSO transient failure | Retry (bounded backoff), then fail if budget exhausted |
 | SSO credential mismatch | No retry; fail immediately |
 | Local success + SSO credential mismatch | Emit Cloud18 alert + security log event + notification email to affected user |

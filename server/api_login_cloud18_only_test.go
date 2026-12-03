@@ -15,10 +15,10 @@ import (
 )
 
 // #2262: on an instance registered to Cloud18 that offers Sign in with Cloud18 (mcp-server-auth
-// auto), /api/login takes the admin account (the admin zone) and refuses the other local accounts
-// with the 401 of a wrong password (never an oracle of it); mcp-server-auth = any (the recovery in
-// config.toml) lets them in again, and so does a repman without Sign in with Cloud18 (on-premise,
-// registered or not: its local accounts and their ACL stay).
+// auto), /api/login takes the API users, the accounts with a stored password (the admin zone),
+// whatever their grants (API_CREDENTIAL_AUTH_MODEL.md), and `system`; a wrong password is one 401
+// for every account (never an oracle of it, nor of which accounts are API users). mcp-server-auth
+// = any and a repman without Sign in with Cloud18 keep the same local accounts.
 func TestLoginCloud18OnlyRefusesLocalAccounts(t *testing.T) {
 	_, issuer := newRegisterFakes(t)
 	repman := ssoRepman(t, issuer)
@@ -48,14 +48,14 @@ func TestLoginCloud18OnlyRefusesLocalAccounts(t *testing.T) {
 	if code := login("system", "system-pw"); code != http.StatusOK {
 		t.Fatalf("system keeps its local password, got %d", code)
 	}
-	if code := login("bob", "bob-pw"); code != http.StatusUnauthorized {
-		t.Fatalf("a local account other than an admin account must be refused 401, got %d", code)
+	if code := login("bob", "bob-pw"); code != http.StatusOK {
+		t.Fatalf("an API user without global grants signs in with its password too, got %d", code)
 	}
 	if code := login("bob", "wrong"); code != http.StatusUnauthorized {
 		t.Fatalf("a wrong password: the same 401 (no oracle of the local password), got %d", code)
 	}
-	// one answer for every refusal: an admin account's wrong password says the same as a refused
-	// local account (no oracle of which accounts are admin accounts)
+	// one answer for every refusal: the admin's wrong password says the same as another API
+	// user's (no oracle of which accounts are admin accounts)
 	body := func(user, pw string) string {
 		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"`+user+`","password":"`+pw+`"}`))
 		w := httptest.NewRecorder()
@@ -63,7 +63,7 @@ func TestLoginCloud18OnlyRefusesLocalAccounts(t *testing.T) {
 		repman.UserAuthTry.Delete(user)
 		return w.Body.String()
 	}
-	if a, b := body("admin", "wrong"), body("bob", "bob-pw"); a != b {
+	if a, b := body("admin", "wrong"), body("bob", "wrong"); a != b {
 		t.Fatalf("refusals differ: admin %q, bob %q", a, b)
 	}
 	if code := login("system", "wrong"); code != http.StatusUnauthorized {

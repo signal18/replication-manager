@@ -112,3 +112,65 @@ func TestLoginRefusesLocalPasswordOfCloud18Identity(t *testing.T) {
 		t.Fatalf("a local password under the Cloud18 identity must be refused 401, got %d", code)
 	}
 }
+
+// The login path is chosen by one fact: whether repman stores a password for the account.
+// An API user (a stored password, admin or not, whatever its grants) is checked against that
+// password and never sent to Cloud18. A Cloud18 user (no stored password) is validated by
+// Cloud18 only, even holding every grant. The registering user is a Cloud18 user.
+func TestLoginPathFollowsStoredPassword(t *testing.T) {
+	f, issuer := newRegisterFakes(t)
+	repman := loginRepman(t, issuer)
+	repman.Conf.Cloud18GitUser = "owner@acme.example"
+	f.mu.Lock()
+	f.accounts["owner@acme.example"] = "owner-cloud18"
+	f.accounts["c18@acme.example"] = "c18-cloud18"
+	f.mu.Unlock()
+	cl := newLoginTestCluster("c1")
+	add := func(name, password, grants string) {
+		u := cluster.APIUser{User: name, Password: password, Roles: map[string]bool{}}
+		cl.SetUserGrants(&u, grants)
+		cl.APIUsers[name] = u
+	}
+	add("admin", "admin-pw", "db cluster proxy grant token global")
+	add("bob", "bob-pw", "db-show-variables")
+	// a Cloud18 user holding every grant, global-admin-show included: no stored password
+	add("c18@acme.example", "", "db cluster proxy grant token global")
+	// the registering user, still named with a password in a list
+	add("owner@acme.example", "", "db cluster proxy grant token global")
+	repman.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"api-credentials": {Value: "admin:admin-pw,owner@acme.example:stale-pw"}})
+	repman.Clusters = map[string]*cluster.Cluster{cl.Name: cl}
+	repman.ClusterList = []string{cl.Name}
+	repman.clustersReady.Store(true)
+
+	realmPosts := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.authPosts
+	}
+	cases := []struct {
+		name, user, password string
+		apiUser              bool
+		code                 int
+	}{
+		{"admin API user", "admin", "admin-pw", true, http.StatusOK},
+		{"admin API user, wrong password", "admin", "wrong", true, http.StatusUnauthorized},
+		{"another API user", "bob", "bob-pw", true, http.StatusOK},
+		{"another API user, wrong password", "bob", "wrong", true, http.StatusUnauthorized},
+		{"Cloud18 user holding every grant", "c18@acme.example", "c18-cloud18", false, http.StatusOK},
+		{"registering user", "owner@acme.example", "owner-cloud18", false, http.StatusOK},
+		{"registering user, stale list password", "owner@acme.example", "stale-pw", false, http.StatusUnauthorized},
+	}
+	for _, c := range cases {
+		if got := repman.isAPIUser(c.user); got != c.apiUser {
+			t.Fatalf("%s: isAPIUser = %v, want %v", c.name, got, c.apiUser)
+		}
+		before := realmPosts()
+		_, code := testLogin(t, repman, c.user, c.password)
+		if code != c.code {
+			t.Fatalf("%s: login %d, want %d", c.name, code, c.code)
+		}
+		if asked := realmPosts() != before; asked == c.apiUser {
+			t.Fatalf("%s: Cloud18 asked = %v (an API user never goes to Cloud18, a Cloud18 user always does)", c.name, asked)
+		}
+	}
+}
