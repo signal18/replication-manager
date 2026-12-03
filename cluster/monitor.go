@@ -52,6 +52,8 @@ type Monitor interface {
 	GetAgent() string
 	// ProvisionSections: its service sections for the orchestrator
 	ProvisionSections() map[string]map[string]string
+	// Row: its row in the servers table of cluster c (monitor_row.go), as seen from c
+	Row(c *Cluster) MonitorRow
 }
 
 // The roles of a monitored object.

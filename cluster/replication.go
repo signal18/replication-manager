@@ -584,6 +584,7 @@ const (
 	linkOpStopApplyEvents = "apply of events stopped"
 	linkOpResetPositions  = "positions reset"
 	linkOpChangeSource    = "repointed"
+	linkOpReload          = "reloaded from its source (its table emptied and filled again)"
 )
 
 // The reasons callers give (the action that changed the link), as WARN0352 shows them.

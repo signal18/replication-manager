@@ -1,0 +1,152 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
+)
+
+// The badge words survive the split into role and state: the GUI joins them back into the words
+// the badges show today (Master, Slave, SlaveLate, SlaveErr...); an index link's words are a
+// Slave's, its suffix apart.
+func TestRowRoleStateSplitsTheBadgeWords(t *testing.T) {
+	for st, want := range map[string][2]string{
+		stateMaster:       {stateMaster, RowStateRunning},
+		stateSlave:        {stateSlave, RowStateRunning},
+		stateSlaveLate:    {stateSlave, RowStateLate},
+		stateSlaveErr:     {stateSlave, RowStateError},
+		stateSlaveIdx:     {stateSlave, RowStateRunning},
+		stateSlaveIdxLate: {stateSlave, RowStateLate},
+		stateSlaveIdxErr:  {stateSlave, RowStateError},
+		stateRelayErr:     {stateRelay, RowStateError},
+		stateFailed:       {"", RowStateFailed},
+		stateSuspect:      {"", RowStateSuspect},
+		stateMaintenance:  {"", RowStateMaintenance},
+		stateUnconn:       {stateUnconn, RowStateRunning},
+	} {
+		if r, s := rowRoleState(st); r != want[0] || s != want[1] {
+			t.Errorf("%s: %q %q, want %q %q", st, r, s, want[0], want[1])
+		}
+	}
+}
+
+func cdcIndexLink(name string, io, sqlRunning string) Replication {
+	row := channel(name, "db1.parent", io, sqlRunning)
+	row.Kind = string(ReplicationKindCDC)
+	row.GtidSlavePos = sql.NullString{String: "0-1-42", Valid: true}
+	row.SecondsBehindMaster = sql.NullInt64{Int64: 3, Valid: true}
+	return &cdcReplication{replicationBase: replicationBase{manifest: defaultCDCManifest("repl-mariadb-mariadb-cdc"), name: name, row: row}}
+}
+
+// A CDC index link into a child's master is a replica row under it: SLAVE-Idx, its state the
+// link's, its logo its index's engine, its position the GTID applied, its actions the link's and
+// the index reload.
+func TestReplicationRowOfAnIndexLink(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true,
+		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}}}
+	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
+	row := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), []string{"sales_duck"})
+	if row.Kind != MonitorKindReplication || row.ParentId != "db1" || row.ObjectId != "db1" || row.Link != "cdc:index-sales_duck" {
+		t.Fatalf("row %+v", row)
+	}
+	if row.Role != stateSlave || row.RoleSuffix != RowSuffixIdx || row.State != RowStateRunning {
+		t.Errorf("badge %s-%s %s, want Slave-Idx running", row.Role, row.RoleSuffix, row.State)
+	}
+	if row.Product != "duckdb" || row.Position != "0-1-42" || row.IO != "Yes" || row.SQL != "Yes" || row.Delay == nil || *row.Delay != 3 {
+		t.Errorf("columns %+v", row)
+	}
+	has := map[string]bool{}
+	for _, a := range row.Actions {
+		has[a] = true
+	}
+	for _, a := range []string{RowActionLinkStop, RowActionLinkStart, RowActionIndexReload, RowActionStatus} {
+		if !has[a] {
+			t.Errorf("action %s missing: %v", a, row.Actions)
+		}
+	}
+	stopped := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "No", "No"), nil)
+	if stopped.State != RowStateError || stopped.RoleSuffix != RowSuffixIdx {
+		t.Errorf("a stopped index: %s %s", stopped.State, stopped.RoleSuffix)
+	}
+}
+
+// A child cluster's master in its parent's table is a Slave of the parent's master (anything
+// parent to child is a Slave), its own role kept apart, the worst of its links' states.
+func TestChildRowIsASlaveOfTheParent(t *testing.T) {
+	parent := &Cluster{Name: "parent", Conf: &config.Config{}}
+	pm := &ServerMonitor{Id: "pm", Host: "db1.parent", Port: "3306", URL: "db1.parent:3306", ClusterGroup: parent, State: stateMaster}
+	parent.Servers, parent.master = serverList{pm}, pm
+	child := &Cluster{Name: "child", Conf: &config.Config{}}
+	cm := &ServerMonitor{Id: "cm", Host: "db1.child", Port: "3306", URL: "db1.child:3306", ClusterGroup: child, State: stateMaster, IsVirtualMaster: true}
+	parent.ExternalReplicas = []ExternalReplica{{Name: "a", ServerID: "cm", State: stateSlave}, {Name: "b", ServerID: "cm", State: stateSlaveLate}}
+	row := cm.Row(parent)
+	if row.Role != stateSlave || row.State != RowStateLate || row.OwnRole != stateMaster || row.RoleSuffix != "" || row.ParentId != "pm" {
+		t.Errorf("child row %+v", row)
+	}
+	if len(row.Siblings) != 2 || row.Actions[0] != RowActionChildStop {
+		t.Errorf("siblings %v actions %v", row.Siblings, row.Actions)
+	}
+	cm.State = stateFailed
+	if row := cm.Row(parent); row.State != RowStateFailed {
+		t.Errorf("a failed child master: %s", row.State)
+	}
+	own := pm.Row(parent)
+	if own.Role != stateMaster || own.ParentId != "" || own.Actions[0] != RowActionServer {
+		t.Errorf("own master %+v", own)
+	}
+}
+
+// An action on one link names it: an unknown link or action is refused, nothing runs.
+func TestReplicationLinkActionNamesOneLink(t *testing.T) {
+	_, sv := reseedLinkFixture()
+	sv.Replications = sv.replicationsOfRows(channel("belair", "db2.belair", "Yes", "Yes"))
+	if _, err := sv.ReplicationLinkAction("other", LinkActionStop); !errors.Is(err, ErrNoSuchLink) {
+		t.Errorf("unknown link: %v", err)
+	}
+	if _, err := sv.ReplicationLinkAction("belair", "drop"); !errors.Is(err, ErrReplicationNotSupported) {
+		t.Errorf("unknown action: %v", err)
+	}
+}
+
+// A reload names an index of the cluster.
+func TestReloadReplicationPluginIndexNamesAnIndex(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{}}
+	if err := c.ReloadReplicationPluginIndex("nope"); err == nil {
+		t.Error("an unknown index reloaded")
+	}
+}
+
+// The new endpoints have their ACL rule: one link's actions the replication grant, an index reload
+// the cluster replication grant, an app reload the app configuration grant.
+func TestMonitorRowActionsACL(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		rules []ACLRule
+		grant string
+	}{
+		{"/api/clusters/c/servers/db1/replication-link-actions/cdc:index-a/stop", databaseACLRules, config.GrantDBReplication},
+		{"/api/clusters/c/servers/db1/replication-link-actions/default/start", databaseACLRules, config.GrantDBReplication},
+		{"/api/clusters/c/replication-plugin-index-actions/reload/a", clusterACLRules, config.GrantClusterReplication},
+		{"/api/clusters/c/apps/a/actions/reload", appACLRules, config.GrantAppConfig},
+	} {
+		c := &Cluster{Name: "c", Conf: &config.Config{}, APIUsers: map[string]APIUser{
+			"u":    {User: "u", Grants: map[string]bool{tc.grant: true}},
+			"none": {User: "none", Grants: map[string]bool{}},
+		}}
+		if !c.matchACLRules("u", tc.url, tc.rules) {
+			t.Errorf("%s refused with %s", tc.url, tc.grant)
+		}
+		if c.matchACLRules("none", tc.url, tc.rules) {
+			t.Errorf("%s passed without a grant", tc.url)
+		}
+	}
+}
+
+var _ = dbhelper.SlaveStatus{}

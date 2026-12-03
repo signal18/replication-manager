@@ -358,6 +358,9 @@ func (u *unsupportedOrchestrator) AbortAppService(*App) error {
 func (u *unsupportedOrchestrator) ClearAppInstanceState(*App, string) error {
 	return notSupported("ClearAppInstanceState", u.orch)
 }
+func (u *unsupportedOrchestrator) ReloadAppService(*App) error {
+	return notSupported("ReloadAppService", u.orch)
+}
 func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
 	return nil, notSupported("AppInstanceNodes", u.orch)
 }

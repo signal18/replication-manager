@@ -5239,6 +5239,98 @@
                 }
             }
         },
+        "/api/clusters/{clusterName}/apps/{appName}/actions/reload": {
+            "post": {
+                "description": "Runs the app's reload command (its template's APP_RELOAD_COMMAND), on each of its instances, through its orchestrator: the step a live resize ends with (OpenSVC: its service's task#reload). An app whose template has no reload command, or whose service has no reload task yet (update-opensvc-template adds it), answers 400; an orchestrator without one answers 501.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "App"
+                ],
+                "summary": "Reload an app's configuration",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Reload done",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No reload command, or no reload task in its service yet",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster or app not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "The reload failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "501": {
+                        "description": "Its orchestrator has no reload",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/apps/{appName}/actions/restart": {
             "post": {
                 "description": "Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.",
@@ -10975,6 +11067,68 @@
                     },
                     "400": {
                         "description": "Invalid index",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The list is set by a config file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-index-actions/reload/{indexName}": {
+            "post": {
+                "description": "The index keeps its definition and its link (T27); its process is held, its position, checkpoints and CDC work tables purged, and its next init empties its table and fills it again from its source. WARN0352 on the master says the index is reloading until its link runs again.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Reload one index of the denormalize mode from its source",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Index Name",
+                        "name": "indexName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Index reload requested",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Unknown index, or an index with no process yet",
                         "schema": {
                             "type": "string"
                         }
@@ -19264,6 +19418,91 @@
                 }
             }
         },
+        "/api/clusters/{clusterName}/servers/{serverName}/replication-link-actions/{linkName}/{action}": {
+            "post": {
+                "description": "Acts on the link named linkName of the server (its name there: a native channel, \"default\" for the unnamed one; a CDC link cdc:\u003cfeed\u003e, e.g. cdc:index-sales), never on its other links, through its plugin (law T27: the link is kept). stop: STOP SLAVE '\u003cchannel\u003e' (a CDC link: its process disabled); start: START SLAVE '\u003cchannel\u003e' (enabled); skip-event: stop, skip the next event of its apply, start; reset-positions: stop, then RESET SLAVE '\u003cchannel\u003e' without ALL, left stopped. A stop or a reset opens WARN0352 naming the server, the channel, what was done and by whom until the link runs again; a failure answers an error and opens WARN0373. Answers the statements run.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DatabaseReplication"
+                ],
+                "summary": "Stop, start, skip an event or reset the positions of one replication link",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Server Name",
+                        "name": "serverName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Link name on the server (default: the unnamed channel)",
+                        "name": "linkName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "stop",
+                            "start",
+                            "skip-event",
+                            "reset-positions"
+                        ],
+                        "type": "string",
+                        "description": "Action",
+                        "name": "action",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "the statements run",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No such link, or an action its plugin does not support",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Cluster Not Found, Server Not Found, or the action failed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/servers/{serverName}/schemas": {
             "get": {
                 "description": "Retrieves the schemas of a specified server within a cluster.",
@@ -25218,6 +25457,58 @@
                 }
             }
         },
+        "/api/clusters/{clusterName}/topology/rows": {
+            "get": {
+                "description": "One row per monitored object (its servers, its children's masters, its CDC links, its product-monitored apps) and one per replication link into them from a parent, in the table's order, each in the one shape the GUI renders (cluster.MonitorRow): its logo (product, flavor), its badge (role, suffix, state), the row it hangs from, its replication columns, the actions of its menu. Read only, as topology/servers.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTopology"
+                ],
+                "summary": "Rows of the servers table of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.MonitorRow"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "this API token is not scoped to the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/topology/servers": {
             "get": {
                 "description": "This endpoint retrieves the servers for the specified cluster.",
@@ -30378,24 +30669,19 @@
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -30596,6 +30882,120 @@
                 }
             }
         },
+        "cluster.CDCInfo": {
+            "type": "object",
+            "properties": {
+                "appliedSeq": {
+                    "type": "integer"
+                },
+                "checkpointBytes": {
+                    "type": "integer"
+                },
+                "destSchema": {
+                    "type": "string"
+                },
+                "index": {
+                    "type": "string"
+                },
+                "lagCheckpoints": {
+                    "type": "integer"
+                },
+                "lagSeconds": {
+                    "type": "integer"
+                },
+                "lastCheckpoint": {
+                    "description": "RFC 3339: the status time (publish) or the subscriber's last-seen time",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "the stream in the bucket, s3://bucket/prefix",
+                    "type": "string"
+                },
+                "pendingReset": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "publishedBytes": {
+                    "type": "integer"
+                },
+                "publishedSeq": {
+                    "type": "integer"
+                },
+                "runsAs": {
+                    "type": "string"
+                },
+                "startedBy": {
+                    "type": "string"
+                },
+                "targetEngine": {
+                    "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/cluster.ReplicationStreamUsage"
+                }
+            }
+        },
+        "cluster.CDCRemote": {
+            "type": "object",
+            "properties": {
+                "cluster": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "errors": {
+                    "description": "Errors, Warnings: the remote cluster's open states (their texts, at most cdcRemoteMaxAlerts)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reachable": {
+                    "type": "boolean"
+                },
+                "readAt": {
+                    "type": "string"
+                },
+                "reader": {
+                    "description": "Reader: the apply side of the link, its feed as the remote cluster reports it",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.ReplicationStreamStatus"
+                        }
+                    ]
+                },
+                "servers": {
+                    "description": "Servers: the remote cluster's servers and their states",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.CDCRemoteServer"
+                    }
+                },
+                "url": {
+                    "type": "string"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "cluster.CDCRemoteServer": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.CatalogueRebuild": {
             "type": "object",
             "properties": {
@@ -30683,8 +31083,7 @@
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -31109,6 +31508,91 @@
                 }
             }
         },
+        "cluster.ExternalReplica": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "applyRunning": {
+                    "type": "boolean"
+                },
+                "cluster": {
+                    "description": "its cluster",
+                    "type": "string"
+                },
+                "copyRunning": {
+                    "type": "boolean"
+                },
+                "destination": {
+                    "description": "Destination: where an S3 publish no one subscribed to yet writes (s3://bucket/prefix)",
+                    "type": "string"
+                },
+                "flavor": {
+                    "description": "its engine (utils/version flavor), for its icon",
+                    "type": "string"
+                },
+                "gtid": {
+                    "type": "string"
+                },
+                "lagCheckpoints": {
+                    "description": "LagCheckpoints, LastSeen, Account: a remote child (an S3 subscriber): the checkpoints it\nhas not applied yet, when its subscriber object was written, the account it runs as",
+                    "type": "integer"
+                },
+                "lagSeconds": {
+                    "type": "integer"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastSeen": {
+                    "type": "string"
+                },
+                "link": {
+                    "description": "the remote replication-manager's public address",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "the link: its channel or feed name",
+                    "type": "string"
+                },
+                "plugin": {
+                    "type": "string"
+                },
+                "pluginIcon": {
+                    "type": "string"
+                },
+                "pluginLabel": {
+                    "type": "string"
+                },
+                "pluginType": {
+                    "type": "string"
+                },
+                "remote": {
+                    "description": "Remote: a cluster of another replication-manager (an S3 subscriber): no action from here",
+                    "type": "boolean"
+                },
+                "server": {
+                    "description": "the replica server's name as repman names servers (host:port); \"\" for an S3 publish no one subscribed to yet",
+                    "type": "string"
+                },
+                "serverId": {
+                    "description": "ServerID: the server's id in its cluster, for a server of this instance: the GUI's actions\non it use its cluster's own routes and rights (stop-slave, start-slave)",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "Slave, SlaveLate, SlaveErr, Suspect: the words of this cluster's replicas",
+                    "type": "string"
+                },
+                "transport": {
+                    "type": "string"
+                },
+                "uri": {
+                    "description": "its replication-manager's URI (this instance's for a local child)",
+                    "type": "string"
+                }
+            }
+        },
         "cluster.GraphiteFilterList": {
             "type": "object",
             "properties": {
@@ -31221,6 +31705,153 @@
                 },
                 "memBytes": {
                     "type": "number"
+                }
+            }
+        },
+        "cluster.MonitorRow": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "cdcInfo": {
+                    "$ref": "#/definitions/cluster.CDCInfo"
+                },
+                "cluster": {
+                    "type": "string"
+                },
+                "configDiff": {
+                    "type": "boolean"
+                },
+                "delay": {
+                    "type": "integer"
+                },
+                "details": {
+                    "description": "the details of the expanded row and the card: a link's, a CDC link's, an app's product monitor",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.RowLinkDetails"
+                        }
+                    ]
+                },
+                "eventScheduler": {
+                    "type": "boolean"
+                },
+                "external": {
+                    "description": "External: a link between this cluster and another as the cluster lists it (externalReplicas),\nwhat the actions on a child's master and a CDC link act on",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.ExternalReplica"
+                        }
+                    ]
+                },
+                "failCount": {
+                    "description": "the server columns",
+                    "type": "string"
+                },
+                "flavor": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "ignored": {
+                    "type": "boolean"
+                },
+                "ignoredRO": {
+                    "type": "boolean"
+                },
+                "io": {
+                    "description": "IO, SQL, Delay, Position, PositionKind, UsingGtid: the replication columns, its link's or the\nserver's first channel's",
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "link": {
+                    "description": "Link: a link row's channel (its name on its target)",
+                    "type": "string"
+                },
+                "maintenance": {
+                    "type": "boolean"
+                },
+                "monitor": {
+                    "$ref": "#/definitions/cluster.AppProductStatus"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "objectId": {
+                    "description": "ObjectId, Cluster: the monitored object the row shows (a link: its target's) and its cluster",
+                    "type": "string"
+                },
+                "ownRole": {
+                    "type": "string"
+                },
+                "parentId": {
+                    "description": "ParentId: the row it hangs from (a link's target, a child master's or CDC link's source master)",
+                    "type": "string"
+                },
+                "position": {
+                    "type": "string"
+                },
+                "positionKind": {
+                    "type": "string"
+                },
+                "preferred": {
+                    "type": "boolean"
+                },
+                "product": {
+                    "description": "Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;\na link: its destination engine)",
+                    "type": "string"
+                },
+                "readOnly": {
+                    "type": "boolean"
+                },
+                "remote": {
+                    "$ref": "#/definitions/cluster.CDCRemote"
+                },
+                "role": {
+                    "description": "Role, RoleSuffix, State: the badge (rowRoleState); OwnRole: its role in its own cluster when\nthe row shows it from another (a child's master in its parent's table)",
+                    "type": "string"
+                },
+                "roleSuffix": {
+                    "type": "string"
+                },
+                "semiSyncMaster": {
+                    "type": "boolean"
+                },
+                "semiSyncSlave": {
+                    "type": "boolean"
+                },
+                "siblings": {
+                    "description": "Siblings: every link of the row's target from its parent (the stop of a child's master acts\non all of them)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "signal": {
+                    "description": "Signal: the replication signal after the logo (a link between two clusters); SignalStopped:\nwhy it is stopped, \"\" running",
+                    "type": "boolean"
+                },
+                "signalStopped": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "sql": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "usingGtid": {
+                    "type": "string"
                 }
             }
         },
@@ -31775,6 +32406,35 @@
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "cluster.RowLinkDetails": {
+            "type": "object",
+            "properties": {
+                "applied": {
+                    "type": "string"
+                },
+                "engine": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "into": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "plugin": {
+                    "type": "string"
+                },
+                "read": {
+                    "type": "string"
                 }
             }
         },
@@ -36977,8 +37637,7 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -37013,8 +37672,7 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",

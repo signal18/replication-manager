@@ -138,9 +138,50 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 // index's destination, "" when unknown (a TOML left by an older removal): then no work table is
 // dropped, its name being unknown.
 func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) error {
+	return cluster.purgeReplPluginIndexFiles(path, name, schema, table, false)
+}
+
+// ReloadReplicationPluginIndex reloads one index from its source (the API's
+// replication-plugin-index-actions/reload, an index link's "Reload index"): what a removal purges
+// (purgeReplPluginIndex: its process held, its state, applied and merged files and checkpoints, its
+// position on the master, its CDC work tables) with its definition and its TOML kept, so its
+// process starts again with no position and runs its init, which empties its table and fills it
+// again from its source. The link is kept (T27); the master's WARN0352 says the index is reloading
+// until its link runs again.
+func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
+	if cluster.ReplicationPluginIndexesPinned() {
+		return ErrReplPluginIndexesPinned
+	}
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.Name != name {
+			continue
+		}
+		path := cluster.analyticIndexPath(name)
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("index %s has no process yet (%s): nothing to reload", name, path)
+		}
+		if err := cluster.purgeReplPluginIndexFiles(path, name, e.SlaveSchema, e.SlaveTable, true); err != nil {
+			return err
+		}
+		if m := cluster.GetMaster(); m != nil {
+			m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, LinkByOperator)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, its next init empties %s.%s and fills it again", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+		return nil
+	}
+	return fmt.Errorf("no index %s", name)
+}
+
+// purgeReplPluginIndexFiles purges an index's process files, position and work tables (see
+// purgeReplPluginIndex); keepTOML keeps its TOML (a reload: the index stays, its process restarts).
+func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table string, keepTOML bool) error {
 	release := cluster.holdReplPluginAt(path)
 	defer release()
-	for _, f := range []string{path, wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)} {
+	files := []string{wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)}
+	if !keepTOML {
+		files = append(files, path)
+	}
+	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return err
 		}

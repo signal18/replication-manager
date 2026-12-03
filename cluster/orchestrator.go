@@ -173,6 +173,9 @@ type AppOrchestrator interface {
 	// one instance at a time (OpenSVC v3). ErrOrchestratorNotSupported: the app is acted on
 	// as a whole service.
 	AppInstanceNodes(app *App) ([]string, error)
+	// ReloadAppService makes the running app reload its configuration (its template's
+	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
+	ReloadAppService(app *App) error
 }
 
 // SecretOrchestrator is the shared secret the services of a cluster read.

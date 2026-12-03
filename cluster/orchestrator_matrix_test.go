@@ -86,6 +86,7 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"AbortAppService":             openSVCOnly(),
 	"ClearAppInstanceState":       openSVCOnly(),
 	"AppInstanceNodes":            openSVCOnly(),
+	"ReloadAppService":            openSVCOnly(),
 	// SecretOrchestrator
 	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),

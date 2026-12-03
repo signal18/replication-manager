@@ -264,6 +264,11 @@ func (o *openSVCOrchestrator) ClearAppInstanceState(app *App, node string) error
 	return openSVCNotSupported(o.cluster.OpenSVCClearAppInstanceState(app, node))
 }
 
+// ReloadAppService runs the app's task#reload on each node (reloadAppTask).
+func (o *openSVCOrchestrator) ReloadAppService(app *App) error {
+	return o.cluster.reloadAppTask(app)
+}
+
 // AppInstanceNodes reads the instances of the app service from the v3 daemon state; the v2
 // collector API acts on the service as a whole.
 func (o *openSVCOrchestrator) AppInstanceNodes(app *App) ([]string, error) {

@@ -39,7 +39,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
-	"cluster/app_resize_dynamic.go":      7, // develop at the 2026-11-23 merge (app live resize, #2417)
+	"cluster/app_resize_dynamic.go":      8, // develop at the 2026-11-23 merge (app live resize, #2417); +1 reloadAppTask, the resize's reload split out for ReloadAppService
 	"cluster/cluster_resize_k8s.go":      10,
 	"cluster/prov_image.go":              1,
 	"cluster/prov_k8s.go":                2,

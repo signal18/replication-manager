@@ -61,6 +61,8 @@ var databaseACLRules = []ACLRule{
 	{"actions/skip-replication-event", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-master", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-slave-all", nil, []string{config.GrantDBReplication}},
+	// one link of a server (srv_link_action.go): stop, start, skip-event, reset-positions
+	{"/replication-link-actions/", nil, []string{config.GrantDBReplication}},
 
 	// Backup actions
 	{"/actions/backup-logical", nil, []string{config.GrantDBBackup}},
@@ -188,6 +190,8 @@ var appACLRules = []ACLRule{
 	{"/actions/abort", nil, []string{config.GrantAppStop}},
 	{"/actions/clear", nil, []string{config.GrantAppStart}},
 	{"/actions/restart", []string{config.GrantAppStop, config.GrantAppStart}, nil},
+	// the app reloads its configuration (its template's reload command): its configuration's grant
+	{"/actions/reload", nil, []string{config.GrantAppConfig}},
 	{"/settings/actions/", nil, []string{config.GrantAppConfig}},
 	{"/git/", nil, []string{config.GrantAppGit}},
 
@@ -250,6 +254,7 @@ var clusterACLRules = []ACLRule{
 	{"/replication-plugin-stream", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/put", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/remove/", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-index-actions/reload/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/reinit/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/drop-source-objects/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/reset-stream/", nil, []string{config.GrantClusterReplication}},
