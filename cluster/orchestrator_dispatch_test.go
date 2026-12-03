@@ -34,9 +34,9 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       18,
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   32,
-	"cluster/orchestrator_proxmox.go":   1, // step 3b: its Type()
-	"cluster/orchestrator_registry.go":  8, // step 3b: the proxmox case, serviceOrchestratorType
+	"cluster/orchestrator_opensvc.go":   34, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter)
+	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
+	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
 	"cluster/app_resize_dynamic.go":      7, // develop at the 2026-11-23 merge (app live resize, #2417)
@@ -74,7 +74,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_get.go":               6,
 	"cluster/cluster_has.go":               1,
 	"cluster/cluster_resize_dynamic.go":    14,
-	"cluster/cluster_roll.go":              2,
+	"cluster/cluster_roll.go":              1, // the action workflow took the other one, as a trait (UpgradesByScript)
 	"cluster/cluster_roll_plan.go":         5,
 	"cluster/cluster_sec_galera_sst.go":    1,
 	"cluster/cluster_sec_job_login.go":     2,

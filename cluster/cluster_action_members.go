@@ -67,14 +67,14 @@ func (m *serverActionMember) OwnerCluster() string {
 func (m *serverActionMember) ServiceKey() string { return m.s.ServiceName }
 
 func (m *serverActionMember) onPremiseUpgrade(a DeployAction) bool {
-	return a.Kind == ActionUpgrade && m.c.GetOrchestrator() == config.ConstOrchestratorOnPremise
+	return a.Kind == ActionUpgrade && m.c.Orchestrator().Traits().UpgradesByScript
 }
 
 // ActsBeforeStop: the image pin of an upgrade is pushed before the stop everywhere but on
 // Kubernetes, where a patch of a live Deployment would race the controller (cluster_roll.go,
 // rollingUpgradeStopUpdateStart).
 func (m *serverActionMember) ActsBeforeStop(a DeployAction) bool {
-	return a.Kind == ActionUpgrade && !m.onPremiseUpgrade(a) && m.c.GetOrchestrator() != config.ConstOrchestratorKubernetes
+	return a.Kind == ActionUpgrade && !m.onPremiseUpgrade(a) && !m.c.Orchestrator().Traits().DefinitionReplaces
 }
 
 func (m *serverActionMember) warnf(format string, args ...interface{}) {
@@ -241,7 +241,7 @@ func (m *serverActionMember) Restore(a DeployAction, failedStep string) string {
 // pass's patch is the upgrade itself (fatal), the "clean" pass's a cleanup (warned); elsewhere
 // it stays best effort.
 func (cluster *Cluster) rollingUpgradeUpdateConfig(server *ServerMonitor, forcePull bool, phase string) error {
-	isKubernetes := cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes
+	isKubernetes := cluster.Orchestrator().Traits().DefinitionReplaces
 	cfgErr := cluster.UpdateDatabaseServiceConfig(server, forcePull)
 	if cfgErr == nil {
 		return nil
@@ -265,17 +265,8 @@ func (cluster *Cluster) checkCanReprovision(server *ServerMonitor) error {
 	if err := cluster.Orchestrator().Check(); err != nil {
 		return fmt.Errorf("the orchestrator does not answer: %w", err)
 	}
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		var err error
-		svc := cluster.OpenSVCConnect()
-		if svc.IsV3() {
-			_, err = server.GenerateDBTemplateV3()
-		} else {
-			_, err = server.GenerateDBTemplateV2()
-		}
-		if err != nil {
-			return fmt.Errorf("the service definition does not render: %w", err)
-		}
+	if err := cluster.Orchestrator().RenderDatabaseServiceDefinition(server); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+		return fmt.Errorf("the service definition does not render: %w", err)
 	}
 	return nil
 }
@@ -469,16 +460,12 @@ func (cluster *Cluster) AppActionMembers(app *App, node string) []ActionMember {
 	if !AppRestartAllNodes(node) {
 		return []ActionMember{&appActionMember{c: cluster, app: app, node: node}}
 	}
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		if svc := cluster.OpenSVCConnect(); svc.IsV3() {
-			if nodes, err := svc.GetServiceNodeFromStateV3(app.GetServiceName()); err == nil && len(nodes) > 1 {
-				out := make([]ActionMember, 0, len(nodes))
-				for _, n := range nodes {
-					out = append(out, &appActionMember{c: cluster, app: app, node: n})
-				}
-				return out
-			}
+	if nodes, err := cluster.Orchestrator().AppInstanceNodes(app); err == nil && len(nodes) > 1 {
+		out := make([]ActionMember, 0, len(nodes))
+		for _, n := range nodes {
+			out = append(out, &appActionMember{c: cluster, app: app, node: n})
 		}
+		return out
 	}
 	return []ActionMember{&appActionMember{c: cluster, app: app}}
 }
@@ -513,8 +500,7 @@ func (m *appActionMember) markDue() {
 // instanceUp reads the orchestrator's instance state of one node (OpenSVC v3): an instance
 // stop or start is not seen by the app's check while other instances answer.
 func (m *appActionMember) instanceUp() bool {
-	svc := m.c.OpenSVCConnect()
-	nodes, err := svc.GetServiceNodeFromStateV3(m.app.GetServiceName())
+	nodes, err := m.c.Orchestrator().AppInstanceNodes(m.app)
 	if err != nil {
 		return false
 	}
@@ -527,11 +513,11 @@ func (m *appActionMember) instanceUp() bool {
 }
 
 func (m *appActionMember) instanceLevel() bool {
-	if m.node == "" || m.c.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+	if m.node == "" {
 		return false
 	}
-	svc := m.c.OpenSVCConnect()
-	return svc.IsV3()
+	_, err := m.c.Orchestrator().AppInstanceNodes(m.app)
+	return !errors.Is(err, ErrOrchestratorNotSupported)
 }
 
 func (m *appActionMember) Stop(a DeployAction) error {

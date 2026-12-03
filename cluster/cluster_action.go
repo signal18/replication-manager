@@ -397,7 +397,7 @@ func rollingPolicyFor(cluster *Cluster, a DeployAction) rollingPolicy {
 	case ActionReprovision:
 		return rollingPolicy{}
 	case ActionUpgrade:
-		if cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise {
+		if cluster.Orchestrator().Traits().UpgradesByScript {
 			return rollingPolicy{waitBinlogBackup: true, oldMasterDownErr: true}
 		}
 		return rollingPolicy{passes: []string{"pull", "clean"}, oldMasterDownErr: true}
