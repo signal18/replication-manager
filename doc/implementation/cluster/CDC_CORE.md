@@ -1194,8 +1194,11 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   mode the source table's columns. `CREATE TABLE <index> (...)` over SphinxQL when it is missing, a
   check of its columns when it exists (a mismatch refuses the index with the reason). The type map:
   integers to `integer` / `bigint` (unsigned 32 bits when the source is unsigned and fits, else
-  signed 64), `DECIMAL` / `FLOAT` / `DOUBLE` to `float` (Manticore has no decimal: a SUM differs from
-  MariaDB's in the last digits, said in the plan), `DATE` / `DATETIME` / `TIMESTAMP` to `timestamp`,
+  signed 64), `FLOAT` / `DOUBLE` to `float`, `DECIMAL(p,s)` to an exact `bigint` of value x 10^s
+  (03/12: Manticore has no decimal and its float is 32 bits, so a SUM of amounts was wrong in the
+  cents; the plugin learns each column's scale from the source's description, `ColumnScaler`, and
+  writes the scaled integer from the value's text, never through a float: a query divides by
+  10^s, `SUM(ol_amount)` is in cents), `DATE` / `DATETIME` / `TIMESTAMP` to `timestamp`,
   `CHAR` / `VARCHAR` / `TEXT` to `string attribute indexed` (a full-text field and a string attribute
   of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
   refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),

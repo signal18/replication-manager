@@ -179,6 +179,17 @@ type field struct {
 	length                          uint32
 }
 
+// decimalScales are the DECIMAL columns of fields and their scale (MySQL type 246, NEWDECIMAL).
+func decimalScales(fs []field) map[string]int {
+	out := map[string]int{}
+	for _, f := range fs {
+		if f.typ == gmysql.MYSQL_TYPE_NEWDECIMAL || f.typ == gmysql.MYSQL_TYPE_DECIMAL {
+			out[f.name] = int(f.decimals)
+		}
+	}
+	return out
+}
+
 func fieldsOf(fs []*gmysql.Field) []field {
 	out := make([]field, len(fs))
 	for i, f := range fs {

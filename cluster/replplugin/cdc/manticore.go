@@ -37,6 +37,25 @@ type Manticore struct {
 	// fresh: the tables this process made (or emptied) for an init and not finished yet: their
 	// batches are written without the id lookup, the init's end checks the count (InitFinished)
 	fresh map[string]bool
+	// scales: the decimal columns of each table and their scale, written as integers of
+	// value * 10^scale (Manticore has no exact decimal: its float is 32 bits)
+	scales map[string]map[string]int
+}
+
+// SetColumnScales is ColumnScaler: the scale of each decimal column of table, from the source's
+// description at the plugin's start (MakeTable also sets them from the index's columns).
+func (m *Manticore) SetColumnScales(table string, scales map[string]int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.scales == nil {
+		m.scales = map[string]map[string]int{}
+	}
+	t := map[string]int{}
+	for c, sc := range scales {
+		t[strings.ToLower(c)] = sc
+	}
+	m.scales[strings.ToLower(table)] = t
+	delete(m.cols, strings.ToLower(table))
 }
 
 // Configure is Configurable: the app's memory sizes the RT table's rt_mem_limit.
@@ -143,7 +162,11 @@ func (m *Manticore) SetColumnOrder(table string, columns []string) {
 	delete(m.cols, strings.ToLower(table))
 }
 
-type manticoreColumn struct{ name, typ string }
+type manticoreColumn struct {
+	name, typ string
+	// scale: a decimal column written as an integer of value * 10^scale (0: not a decimal)
+	scale int
+}
 
 func (*Manticore) Name() string            { return "manticore" }
 func (*Manticore) Refuse(TableDesc) string { return "" }
@@ -192,7 +215,11 @@ func manticoreType(mariadb string) string {
 		return "bigint"
 	case "bigint", "year":
 		return "bigint"
-	case "decimal", "numeric", "float", "double", "real":
+	case "decimal", "numeric":
+		// exact: an integer of value * 10^scale (manticoreScale); Manticore's float is 32 bits,
+		// a SUM of amounts in it is wrong past a few cents
+		return "bigint"
+	case "float", "double", "real":
 		return "float"
 	case "date", "datetime", "timestamp":
 		return "timestamp"
@@ -252,6 +279,13 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 		return err
 	}
 	ddl = withRTMemLimit(ddl, manticoreRTMemLimitMB(m.memMB))
+	scales := map[string]int{}
+	for _, c := range e.Columns {
+		if sc, ok := manticoreScale(c.Type); ok {
+			scales[c.Name] = sc
+		}
+	}
+	m.SetColumnScales(e.Table, scales)
 	m.forget(e.Table)
 	// made or emptied for an init: its batches go without the id lookup until InitFinished
 	m.setFresh(e.Table, true)
@@ -332,6 +366,9 @@ func (m *Manticore) describe(ctx context.Context, conn *sqlx.Conn, table string)
 	if m.cols == nil {
 		m.cols = map[string][]manticoreColumn{}
 	}
+	for i := range cols {
+		cols[i].scale = m.scales[k][strings.ToLower(cols[i].name)]
+	}
 	m.cols[k] = cols
 	m.mu.Unlock()
 	return cols, nil
@@ -356,6 +393,59 @@ func orderColumns(cols []manticoreColumn, names []string) []manticoreColumn {
 		return false
 	})
 	return out
+}
+
+// manticoreScale is the scale of a MariaDB DECIMAL or NUMERIC type (decimal(6,2): 2; decimal(10)
+// or decimal: 0), false for another type.
+func manticoreScale(mariadb string) (int, bool) {
+	t := strings.ToLower(strings.TrimSpace(mariadb))
+	if !strings.HasPrefix(t, "decimal") && !strings.HasPrefix(t, "numeric") {
+		return 0, false
+	}
+	if i, j := strings.Index(t, ","), strings.Index(t, ")"); i > 0 && j > i {
+		if n, err := strconv.Atoi(strings.TrimSpace(t[i+1 : j])); err == nil && n >= 0 {
+			return n, true
+		}
+	}
+	return 0, true
+}
+
+// manticoreScaled is a decimal value as the integer value * 10^scale, exact (text, no float):
+// "12.3" at scale 2 is 1230, "-0.05" is -5; NULL is 0 (Manticore has no NULL). Digits past the
+// scale are cut (the source's DECIMAL never has more).
+func manticoreScaled(v []byte, scale int) string {
+	if v == nil {
+		return "0"
+	}
+	s := strings.TrimSpace(string(v))
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimLeft(s, "+-")
+	ip, fp, _ := strings.Cut(s, ".")
+	if len(fp) > scale {
+		fp = fp[:scale]
+	}
+	fp += strings.Repeat("0", scale-len(fp))
+	d := strings.TrimLeft(ip+fp, "0")
+	if d == "" {
+		return "0"
+	}
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return "0"
+		}
+	}
+	if neg {
+		return "-" + d
+	}
+	return d
+}
+
+// manticoreColLiteral is v as a literal of column c: a decimal column's value scaled.
+func manticoreColLiteral(v []byte, c manticoreColumn) string {
+	if c.scale > 0 {
+		return manticoreScaled(v, c.scale)
+	}
+	return manticoreLiteral(v, c.typ)
 }
 
 // manticoreLiteral is v (as the source sent it, nil for NULL) as a literal of a column of typ:
@@ -404,9 +494,9 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 	if err != nil {
 		return "DESC " + table, err
 	}
-	typeOf := map[string]string{}
+	typeOf := map[string]manticoreColumn{}
 	for _, c := range cols {
-		typeOf[strings.ToLower(c.name)] = c.typ
+		typeOf[strings.ToLower(c.name)] = c
 	}
 	empty := false
 	if t.Deletes != "" || len(t.SourceKeys) > 0 {
@@ -522,7 +612,7 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		}
 		lits := []string{strconv.FormatUint(ids[i], 10)}
 		for j, c := range cols {
-			lits = append(lits, manticoreLiteral(f[j], c.typ))
+			lits = append(lits, manticoreColLiteral(f[j], c))
 		}
 		vals = append(vals, "("+strings.Join(lits, ",")+")")
 	}
@@ -540,7 +630,7 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 func (m *Manticore) keyText(f [][]byte, cols []manticoreColumn, keyPos []int) string {
 	parts := make([]string, len(keyPos))
 	for i, p := range keyPos {
-		l := manticoreLiteral(f[p], cols[p].typ)
+		l := manticoreColLiteral(f[p], cols[p])
 		if strings.HasPrefix(l, "'") {
 			l = string(f[p])
 		}
@@ -559,11 +649,11 @@ func keyNames(cols []manticoreColumn, keyPos []int) []string {
 
 // deleteWhere deletes the rows whose columns cols hold one of the keys of a TSV file: the keys
 // grouped by all their columns but the last, one DELETE per group with an IN on the last.
-func (m *Manticore) deleteWhere(ctx context.Context, conn *sqlx.Conn, table string, cols []string, keys []byte, typeOf map[string]string) (string, error) {
+func (m *Manticore) deleteWhere(ctx context.Context, conn *sqlx.Conn, table string, cols []string, keys []byte, typeOf map[string]manticoreColumn) (string, error) {
 	if len(cols) == 0 || len(keys) == 0 {
 		return "", nil
 	}
-	lit := func(v []byte, col string) string { return manticoreLiteral(v, typeOf[strings.ToLower(col)]) }
+	lit := func(v []byte, col string) string { return manticoreColLiteral(v, typeOf[strings.ToLower(col)]) }
 	groups := map[string][]string{}
 	var order []string
 	forEachTSV(keys, func(f [][]byte) {

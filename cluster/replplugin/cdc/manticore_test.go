@@ -19,7 +19,7 @@ func TestManticoreDDL(t *testing.T) {
 		{Name: "ol_w_id", Type: "int(11)"}, {Name: "ol_amount", Type: "decimal(6,2)"}, {Name: "o_entry_d", Type: "datetime"},
 		{Name: "c_last", Type: "varchar(16)"}, {Name: "i_id", Type: "int(10) unsigned"}, docIDColumn()}}
 	ddl, err := manticoreDDL(e)
-	want := "CREATE TABLE sales (ol_w_id bigint, ol_amount float, o_entry_d timestamp, c_last string attribute indexed, i_id int) engine='columnar'"
+	want := "CREATE TABLE sales (ol_w_id bigint, ol_amount bigint, o_entry_d timestamp, c_last string attribute indexed, i_id int) engine='columnar'"
 	if err != nil || ddl != want {
 		t.Fatalf("%v\n%s\n%s", err, ddl, want)
 	}
@@ -64,7 +64,7 @@ func TestManticoreLiteral(t *testing.T) {
 
 // Manticore's DESC lists the full-text fields first: the columns are put back in the rows' order.
 func TestManticoreColumnOrder(t *testing.T) {
-	desc := []manticoreColumn{{"c_last", "string"}, {"i_name", "string"}, {"ol_w_id", "bigint"}, {"o_entry_d", "timestamp"}}
+	desc := []manticoreColumn{{name: "c_last", typ: "string"}, {name: "i_name", typ: "string"}, {name: "ol_w_id", typ: "bigint"}, {name: "o_entry_d", typ: "timestamp"}}
 	got := orderColumns(desc, []string{"ol_w_id", "o_entry_d", "c_last", "i_name"})
 	want := []string{"ol_w_id", "o_entry_d", "c_last", "i_name"}
 	for i, c := range got {

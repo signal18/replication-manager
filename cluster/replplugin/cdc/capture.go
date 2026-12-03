@@ -769,6 +769,11 @@ func MainSource(dest Destination, src Source) {
 				o.SetColumnOrder(m.idx.Table, m.columns)
 			}
 		}
+		if sc, ok := dest.(ColumnScaler); ok {
+			for _, m := range ap.indexes {
+				sc.SetColumnScales(m.idx.Table, decimalScales(m.fields))
+			}
+		}
 		if ap.copies, err = copyDests(cfg); err != nil {
 			fail(c, err)
 		}

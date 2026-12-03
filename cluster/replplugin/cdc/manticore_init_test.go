@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -112,5 +113,42 @@ func TestManticoreMakeTableHoldsMerges(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A DECIMAL is written exact, as an integer of value * 10^scale (Manticore's float is 32 bits):
+// to the cent, whatever the sign or the digits given.
+func TestManticoreDecimalExact(t *testing.T) {
+	for in, want := range map[string]string{"12.34": "1234", "12.3": "1230", "-0.05": "-5", "0.00": "0", "7": "700", "9999.99": "999999", "": "0"} {
+		if got := manticoreScaled([]byte(in), 2); got != want {
+			t.Errorf("%q: %s, want %s", in, got, want)
+		}
+	}
+	if got := manticoreScaled(nil, 2); got != "0" {
+		t.Errorf("NULL: %s", got)
+	}
+	if sc, ok := manticoreScale("decimal(6,2)"); !ok || sc != 2 {
+		t.Errorf("decimal(6,2): %d %v", sc, ok)
+	}
+	if _, ok := manticoreScale("double"); ok {
+		t.Error("a double is not a decimal")
+	}
+	if manticoreType("decimal(6,2)") != "bigint" || manticoreType("double") != "float" {
+		t.Error("types")
+	}
+	c := manticoreColumn{name: "ol_amount", typ: "bigint", scale: 2}
+	if got := manticoreColLiteral([]byte("4.07"), c); got != "407" {
+		t.Errorf("column literal %s", got)
+	}
+	// 1,000,000 amounts of 0.01: the scaled sum is exact, the 32-bit float one is not
+	var f float32
+	var n int64
+	for i := 0; i < 1000000; i++ {
+		f += 0.01
+		v, _ := strconv.ParseInt(manticoreScaled([]byte("0.01"), 2), 10, 64)
+		n += v
+	}
+	if n != 1000000 || float64(f) == 10000 {
+		t.Fatalf("scaled sum %d (want 1000000), float sum %f", n, f)
 	}
 }

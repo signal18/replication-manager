@@ -236,6 +236,13 @@ type ColumnOrderer interface {
 	SetColumnOrder(table string, columns []string)
 }
 
+// ColumnScaler is a destination told, at the plugin's start, the scale of each DECIMAL column of
+// an index (the source's description): Manticore writes them as exact integers of value *
+// 10^scale.
+type ColumnScaler interface {
+	SetColumnScales(table string, scales map[string]int)
+}
+
 // CollisionReporter is a destination that finds document id collisions itself, before it writes
 // (Manticore: a REPLACE of another key would overwrite the document): the core gives it the
 // function that records them for the status (WARN0376).
