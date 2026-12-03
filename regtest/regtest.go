@@ -121,6 +121,9 @@ var tests = []string{
 	// testCDCFeedPostgres is not in this list either: it needs a PostgreSQL source cluster
 	// (REPMAN_REGTEST_CDC_SOURCE_CLUSTER) and the capture plugin. Run it by name on the MariaDB
 	// cluster: /api/clusters/<cluster>/tests/actions/run/testCDCFeedPostgres
+	// testAnalyticChildPostgres is not in this list either: it provisions a PostgreSQL child (one
+	// server, active-passive) fed by repl-mariadb-postgresql-cdc. Run it by name on the MariaDB
+	// cluster: /api/clusters/<cluster>/tests/actions/run/testAnalyticChildPostgres
 	// testProxySQLPostgresRouting is not in this list either: it needs a
 	// PostgreSQL cluster behind a ProxySQL and switches the master over twice.
 	// Run it by name: /api/clusters/<cluster>/tests/actions/run/testProxySQLPostgresRouting

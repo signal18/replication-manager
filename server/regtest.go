@@ -546,6 +546,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testCDCFeedPostgres" {
 			res = regtest.TestCDCFeedPostgres(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testAnalyticChildPostgres" {
+			res = regtest.TestAnalyticChildPostgres(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testProxySQLPostgresRouting" {
 			res = regtest.TestProxySQLPostgresRouting(cl, test.ConfigFile, &test)
 		}

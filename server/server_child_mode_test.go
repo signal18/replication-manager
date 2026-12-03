@@ -74,7 +74,7 @@ func TestChildTypesListed(t *testing.T) {
 		got[c.Value] = c
 		values = append(values, c.Label)
 	}
-	if strings.Join(values, ",") != "Native,MariaDB CDC,ColumnStore native" {
+	if strings.Join(values, ",") != "Native,MariaDB CDC,PostgreSQL CDC,ColumnStore native" {
 		t.Fatalf("kinds %v", values)
 	}
 	for value, want := range map[string]struct {
@@ -84,6 +84,8 @@ func TestChildTypesListed(t *testing.T) {
 		cluster.ReplicationPluginMariaDBNative:      {true, ""},
 		cluster.ReplicationPluginMariaDBMariaDBCDC:  {true, ""},
 		cluster.ReplicationPluginColumnStoreNative: {false, "plugin not installed on this instance"},
+		// the PostgreSQL child: its plugin (either edition) not delivered on this instance
+		cluster.ReplicationPluginMariaDBPostgreSQLCDC: {false, "plugin not installed on this instance"},
 	} {
 		c, ok := got[value]
 		if !ok || c.Enabled != want.enabled || c.Reason != want.reason || c.Label == "" || c.Help == "" {
@@ -91,7 +93,7 @@ func TestChildTypesListed(t *testing.T) {
 		}
 	}
 	for v := range got {
-		if v != cluster.ReplicationPluginMariaDBNative && v != cluster.ReplicationPluginMariaDBMariaDBCDC && v != cluster.ReplicationPluginColumnStoreNative {
+		if v != cluster.ReplicationPluginMariaDBNative && v != cluster.ReplicationPluginMariaDBMariaDBCDC && v != cluster.ReplicationPluginColumnStoreNative && v != cluster.ReplicationPluginMariaDBPostgreSQLCDC {
 			t.Errorf("kind %q is not a replication plugin of a child", v)
 		}
 	}

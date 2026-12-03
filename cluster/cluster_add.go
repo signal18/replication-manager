@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -727,4 +728,48 @@ func (cluster *Cluster) AddShardingQueryRules(schema string, table string) error
 		}
 	}
 	return nil
+}
+
+// InheritAPIUsers gives the cluster the API accounts of from (a child cluster those of its
+// parent): every account from has and the cluster has not, with the same roles and grants and the
+// same credential (a password-less, SSO-only account stays one), never the instance's own
+// accounts (admin, system), which every cluster already has. The owners of a parent see and run
+// its children; without it a child created by the API (as admin) was invisible to them in the GUI.
+// It returns the accounts added.
+func (cluster *Cluster) InheritAPIUsers(from *Cluster) ([]string, error) {
+	if from == nil {
+		return nil, nil
+	}
+	have := cluster.GetAPIUsers()
+	var added []string
+	for name, u := range from.GetAPIUsers() {
+		if name == "admin" || name == "system" {
+			continue
+		}
+		if _, ok := have[name]; ok {
+			continue
+		}
+		form := UserForm{Username: name, Password: u.Password, Roles: enabledKeys(u.Roles), Grants: enabledKeys(u.Grants)}
+		if err := cluster.addUser(form, "admin", false, false); err != nil {
+			return added, fmt.Errorf("account %s of %s: %w", name, from.Name, err)
+		}
+		added = append(added, name)
+	}
+	if len(added) > 0 {
+		cluster.LoadAPIUsers()
+		cluster.SaveAcls()
+	}
+	return added, nil
+}
+
+// enabledKeys is the set keys of m, sorted, space separated (the form of a grant or role list).
+func enabledKeys(m map[string]bool) string {
+	var out []string
+	for k, v := range m {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
 }

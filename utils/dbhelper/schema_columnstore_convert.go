@@ -154,6 +154,9 @@ func GetTableForeignKeyNames(db *sqlx.DB, myver *version.Version, schema, table 
 // DropTableConn drops schema.table on a pinned connection (its session settings apply:
 // FOREIGN_KEY_CHECKS=0 during a restore).
 func DropTableConn(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return pgSimpleTableStatement(ctx, conn, "DROP TABLE", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err

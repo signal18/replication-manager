@@ -18,6 +18,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The apply: every applyEvery, the checkpoints after the last applied one, in order, to the
@@ -144,6 +145,9 @@ func SourceDB(cfg wire.Config) (*sqlx.DB, error) {
 }
 
 func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
+	if e.Kind == wire.EndpointKindPostgreSQL {
+		return postgresDB(e, password)
+	}
 	mc := mysql.NewConfig()
 	mc.User = e.User
 	mc.Passwd = password
@@ -216,6 +220,11 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 	}
 	a.staged = a.cfg.MergeIntervalMs > 0 || a.nonTransactionalIndex(ctx, db)
+	if a.staged && dbhelper.IsPostgresConn(db) {
+		// the staging is MariaDB SQL (InnoDB tables): a PostgreSQL target applies directly
+		a.setErr(fmt.Errorf("a merge interval on a PostgreSQL destination: its accumulation is not built yet, set the merge interval to 0"))
+		return
+	}
 	if p, ok := a.positioner(); ok && a.fresh {
 		if err := a.resetPosition(ctx, db, p); err != nil {
 			a.setErr(err)

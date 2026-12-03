@@ -38,6 +38,12 @@ const (
 	// childColumnstoreImage: a ColumnStore child's database image by default (#2012):
 	// MariaDB with ColumnStore and CMAPI (docker/columnstore)
 	childColumnstoreImage = "signal18/mariadb-columnstore:11.8"
+	// childPostgresImage: a PostgreSQL child's database image by default
+	// (repl-mariadb-postgresql-cdc, CDC_POSTGRESQL_DESTINATION.md)
+	childPostgresImage = "postgres:17"
+	// childPostgresTemplate: the app template of a PostgreSQL child's server, the
+	// infrastructure's active-passive PostgreSQL (one instance that moves with its DRBD volume)
+	childPostgresTemplate = "postgres/postgres"
 	childMasterWait       = 5 * time.Minute
 	childNodesWait        = 2 * time.Minute // the new cluster loads its orchestrator node list on its own tick
 	stagingDBCount        = 3               // the built-in refresh detaches the first of 2 replicas
@@ -372,6 +378,7 @@ var childColumnStores = map[string]bool{"columnstore": true, "duckdb": true}
 var childTypeHelp = map[string]string{
 	"native":      "Replicates live from the parent's master with the native replication, to test a migration (another release) under its real writes. 2 databases; with Staging, a copy detached for the dev team.",
 	"cdc":         "Fed by CDC from the parent's binlog, in table mode (copies of chosen tables) or index mode (named denormalized indexes), every stream in this one child; each index in the MariaDB engine of its choice (InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3). At least 4 DBU, 1 database.",
+	"postgres":    "Fed by CDC from the parent's binlog into one PostgreSQL server, active-passive on a failover volume: tables copied as they are, or (enterprise edition) named indexes into RANGE-partitioned tables for PostgreSQL's parallel query. At least 4 DBU, 1 database.",
 	"columnstore": "Native replication into ColumnStore servers (their own image): the parent's tables converted to ColumnStore at the seed. At least 2 DBU per server, 1 database.",
 }
 
@@ -398,6 +405,8 @@ func childTypesOf(parent *cluster.Cluster) []ChildType {
 	t := check(ChildType{Value: cdc, Label: cluster.ReplicationPluginLabel(cdc), Help: childTypeHelp["cdc"], CDC: true}, cdc)
 	t.Engines = childEngines(parent)
 	out = append(out, t)
+	pg := cluster.ReplicationPluginMariaDBPostgreSQLCDC
+	out = append(out, check(ChildType{Value: pg, Label: cluster.ReplicationPluginLabel(pg), Help: childTypeHelp["postgres"], CDC: true, Topology: config.TopoActivePassive}, pg))
 	cs := cluster.ReplicationPluginColumnStoreNative
 	out = append(out, check(ChildType{Value: cs, Label: cluster.ReplicationPluginLabel(cs), Help: childTypeHelp["columnstore"], Topology: config.TopoColumnstore}, "columnstore"))
 	return out
@@ -408,7 +417,11 @@ func childTypesOf(parent *cluster.Cluster) []ChildType {
 // destination (the keys of replication-plugin-index), the name all reserved, a destination of its
 // own installed and granted.
 func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) error {
-	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if isPostgresChild(plan.Destination) && mode != "index" {
+		return fmt.Errorf("a PostgreSQL child is fed by its indexes (mode index): its tables copied by indexes of mode table (tables, slaveSchema), its denormalized tables by indexes of a query (the enterprise edition)")
+	}
+	switch mode {
 	case "", "table":
 		plan.Mode = "table"
 		if plan.Tables == "" {
@@ -430,7 +443,13 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 		}
 		seen := map[string]bool{}
 		for _, idx := range req.Indexes {
+			// a PostgreSQL child copies its tables through indexes of mode table (no restore of
+			// the parent's backup into PostgreSQL); a MariaDB child's indexes are queries
+			keepTable := isPostgresChild(plan.Destination) && strings.EqualFold(strings.TrimSpace(idx.Mode), "table")
 			idx.Name, idx.Mode = strings.TrimSpace(idx.Name), ""
+			if keepTable {
+				idx.Mode = "table"
+			}
 			idx.SQL = strings.TrimRight(strings.TrimSpace(idx.SQL), ";")
 			if err := config.ValidateReplicationPluginIndex(idx); err != nil {
 				return err
@@ -457,6 +476,13 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 // notes.
 func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.ReplicationPluginIndex) error {
 	engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine))
+	if isPostgresChild(plan.Destination) {
+		// one engine: PostgreSQL's own tables, RANGE-partitioned when the index says so
+		if engine != "" && engine != "postgresql" {
+			return fmt.Errorf("index %s: target engine %s: a PostgreSQL child has no storage engine to choose", idx.Name, idx.TargetEngine)
+		}
+		return nil
+	}
 	if !childIndexEngines[engine] {
 		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB or S3", idx.Name, idx.TargetEngine)
 	}
@@ -529,9 +555,17 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 	}
 	columnstore := plan.Topology == config.TopoColumnstore
 	plan.Destination, plan.Tables = strings.TrimSpace(req.Destination), strings.TrimSpace(req.Tables)
+	postgres := isPostgresChild(plan.Destination)
 	var manifest wire.PluginManifest
+	if postgres {
+		// one PostgreSQL server, active-passive on the failover volume: its own topology
+		if mode.staging || (plan.Topology != "" && plan.Topology != config.TopoActivePassive) {
+			return plan, fmt.Errorf("a PostgreSQL child is one server of the active-passive topology")
+		}
+		plan.Topology = config.TopoActivePassive
+	}
 	if plan.Destination != "" {
-		if mode.staging || plan.Topology != "" {
+		if mode.staging || (plan.Topology != "" && !postgres) {
 			return plan, fmt.Errorf("an analytic child is a child cluster of the default topology")
 		}
 		if err := childModeOf(parent, &plan, req); err != nil {
@@ -545,8 +579,12 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		if manifest, err = parent.ReplicationPluginManifest(plan.Destination); err != nil {
 			return plan, err
 		}
+		// the index mode into PostgreSQL is the enterprise edition's (one plugin, two editions)
+		if postgres && plan.Mode == "index" && manifest.Edition != "enterprise" && slices.ContainsFunc(plan.Indexes, func(i config.ReplicationPluginIndex) bool { return !i.TableMode() }) {
+			return plan, fmt.Errorf("the index mode into PostgreSQL needs the enterprise edition of %s: this instance has its public edition (table mode)", cluster.ReplicationPluginMariaDBPostgreSQLCDC)
+		}
 		// a destination written out of the binlog: a replica of the child would not follow it
-		if manifest.SingleServer && req.DBCount > 1 {
+		if (manifest.SingleServer || postgres) && req.DBCount > 1 {
 			return plan, fmt.Errorf("a child of the destination %s has 1 database: its replicas would not receive the copies", plan.Destination)
 		}
 	}
@@ -554,7 +592,7 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 	if plan.DBCount == 0 {
 		// ColumnStore: equal servers, each a UM and a PM holding a dbroot (#2021)
 		plan.DBCount = mode.dbCount
-		if manifest.SingleServer {
+		if manifest.SingleServer || postgres {
 			plan.DBCount = 1
 		}
 	}
@@ -570,7 +608,9 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 		if columnstore {
 			plan.DBImage = childColumnstoreImage
 		}
-		if manifest.Image != "" {
+		if postgres {
+			plan.DBImage = childPostgresImage
+		} else if manifest.Image != "" {
 			img, err := childDestinationImage(manifest, parent)
 			if err != nil {
 				return plan, err
@@ -581,7 +621,11 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 	if plan.S3Provider, err = childS3Provider(parent, req.S3Provider, mode, plan.Destination, manifest); err != nil {
 		return plan, err
 	}
-	plan.Notes = append(plan.Notes, "configurator tags: the parent's ("+parent.Conf.ProvTags+")")
+	if postgres {
+		plan.Notes = append(plan.Notes, "one PostgreSQL server ("+plan.DBImage+"), active-passive: OpenSVC moves it with its data volume (prov-db-volume-data-failover) when its node is lost; the CDC link keeps its position in PostgreSQL and resumes there", "configurator tag: analytic (PostgreSQL's parallel query settings)")
+	} else {
+		plan.Notes = append(plan.Notes, "configurator tags: the parent's ("+parent.Conf.ProvTags+")")
+	}
 	if tags := childEngineTags(parent.Conf, plan.DBImage, plan.Indexes); len(tags) > 0 {
 		plan.Notes = append(plan.Notes, "configurator tags added for the indexes' engines: "+strings.Join(tags, ", "))
 	}
@@ -608,6 +652,9 @@ func (repman *ReplicationManager) PlanChildCluster(parent *cluster.Cluster, req 
 	plan.DBUPerNode = dbu
 	plan.Notes = append(plan.Notes, notes...)
 	plan.Proxy = childProxyType(parent)
+	if postgres {
+		plan.Proxy = "" // the parent's proxy routes MariaDB; the PostgreSQL child is read directly
+	}
 	// Its own GTID domain: the child master replicates from the parent and takes its own
 	// writes (staging doc, prov-db-domain). The domain of its name, the rule of every
 	// cluster, never one derived from the parent's: two children of a parent kept apart, a
@@ -745,6 +792,13 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	}
 
 	step("configuration")
+	// the parent's owners own the child: its accounts with their roles and grants (a child
+	// created as admin was invisible in the GUI to the parent's own users)
+	if added, err := cl.InheritAPIUsers(parent); err != nil {
+		return cl, fail(err)
+	} else if len(added) > 0 {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Child cluster %s: accounts of %s inherited: %s", cl.Name, parent.Name, strings.Join(added, ", "))
+	}
 	if parent.Conf.ProvOrchestratorCluster != cl.Conf.ProvOrchestratorCluster {
 		if err := cl.SetProvOrchestratorCluster(parent.Conf.ProvOrchestratorCluster); err != nil {
 			return cl, fail(err)
@@ -771,7 +825,13 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	// needs its server configuration (preprod: belair's noforcepk, its tables without a
 	// primary key refused by the child's default innodb tag); a topology adds its own on
 	// top (columnstore: mcs, below)
-	cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
+	postgres := isPostgresChild(plan.Destination)
+	if postgres {
+		// PostgreSQL's own configuration, with the parallel query settings of an analytic server
+		cl.AddDBTagConfig("analytic")
+	} else {
+		cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
+	}
 	// and its own: the tag of each index's engine (the child's engines are its own, not the parent's)
 	for _, tag := range childEngineTags(parent.Conf, plan.DBImage, plan.Indexes) {
 		if !cl.Configurator.HaveDBTag(tag) {
@@ -802,16 +862,20 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 			}
 		}
 	}
-	if err := repman.SetClusterSetting(cl, "prov-db-domain", plan.Domain); err != nil {
-		return cl, fail(err)
-	}
-	if err := repman.SetClusterSetting(cl, "replication-source-name", plan.OwnSourceName); err != nil {
-		return cl, fail(err)
-	}
-	// the parent's backup tool: the logical backup started after the seed, and later
-	// refreshes, use the parent's (dev3: the default mysqldump failed, the parent runs mydumper)
-	if err := repman.SetClusterSetting(cl, "backup-logical-type", plan.BackupLogicalType); err != nil {
-		return cl, fail(err)
+	// a MariaDB child's GTID domain, channel name and backup tool (a PostgreSQL child has none of
+	// them: no channel from the parent, its own backups)
+	if !postgres {
+		if err := repman.SetClusterSetting(cl, "prov-db-domain", plan.Domain); err != nil {
+			return cl, fail(err)
+		}
+		if err := repman.SetClusterSetting(cl, "replication-source-name", plan.OwnSourceName); err != nil {
+			return cl, fail(err)
+		}
+		// the parent's backup tool: the logical backup started after the seed, and later
+		// refreshes, use the parent's (dev3: the default mysqldump failed, the parent runs mydumper)
+		if err := repman.SetClusterSetting(cl, "backup-logical-type", plan.BackupLogicalType); err != nil {
+			return cl, fail(err)
+		}
 	}
 	// the parent's clients, saved as the child's settings; the setting reads the client versions
 	// again, they decide the options (--ssl-mode of a MySQL 8 client, not --ssl)
@@ -844,6 +908,20 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 
 	step("servers")
 	for i := 1; i <= plan.DBCount; i++ {
+		if postgres {
+			// A PostgreSQL server is an engine app rendered from the infrastructure's postgres
+			// template (the Cloud18 PostgreSQL members' path): its service mounts PostgreSQL's
+			// data on the template's failover volume and registers itself as the server
+			// host:5432/postgres. The database template would render a MariaDB service with
+			// PostgreSQL's image (data under /var/lib/mysql, off the volume, MYSQL_* env):
+			// RapidSpace 02/12, the first dm-dwh-pg never provisioned.
+			if err := cl.AddSeededApp(fmt.Sprintf("db%d", i), "5432", "", childPostgresTemplate, false); err != nil {
+				return cl, fail(err)
+			}
+			// the plan's DBU, never the template's app size
+			cl.SizeEngineAppsFromDBPlan()
+			continue
+		}
 		if err := cl.AddSeededServer(fmt.Sprintf("db%d:3306", i)); err != nil {
 			return cl, fail(err)
 		}
@@ -1056,4 +1134,10 @@ func destinationImageFor(m wire.PluginManifest, parent string, v *version.Versio
 		return "", fmt.Errorf("the destination %s exists for %s, and %s's master runs %s %s", m.Name, m.Flavor, parent, v.Flavor, v.ToString())
 	}
 	return strings.ReplaceAll(m.Image, "{version}", v.ToString()), nil
+}
+
+// isPostgresChild: a child fed by repl-mariadb-postgresql-cdc (any of its names), a PostgreSQL
+// server of the active-passive topology.
+func isPostgresChild(destination string) bool {
+	return destination != "" && cluster.CanonicalReplicationPluginName(destination) == cluster.ReplicationPluginMariaDBPostgreSQLCDC
 }

@@ -78,3 +78,19 @@ func TestIsFailoverPool(t *testing.T) {
 		t.Fatal("the name decides for an unknown pool")
 	}
 }
+
+// A server planned in DBU before its engine app exists (a PostgreSQL child) keeps the plan: the
+// engine app takes the database resource, an application app keeps its own.
+func TestSizeEngineAppsFromDBPlan(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{ProvMem: "65536", ProvCores: "16", ProvDisk: "320"}}
+	pg := &config.AppConfig{AppHost: "db1", ProvAppConfigurator: "postgres", ProvAppMem: "1024", ProvAppCpuCores: "1", ProvAppDisk: "10"}
+	web := &config.AppConfig{AppHost: "web1", ProvAppMem: "512"}
+	cl.Apps = []*App{{Name: "db1", AppConfig: pg}, {Name: "web1", AppConfig: web}}
+	cl.SizeEngineAppsFromDBPlan()
+	if pg.ProvAppMem != "65536" || pg.ProvAppCpuCores != "16" || pg.ProvAppDisk != "320" {
+		t.Fatalf("engine app sized %s MB / %s cores / %s GB, want the plan's 65536/16/320", pg.ProvAppMem, pg.ProvAppCpuCores, pg.ProvAppDisk)
+	}
+	if web.ProvAppMem != "512" {
+		t.Fatalf("an application app keeps its own size, got %s", web.ProvAppMem)
+	}
+}

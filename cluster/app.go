@@ -376,6 +376,11 @@ func (app *App) Refresh() error {
 		app.SetRefreshInProgress(false)
 	}()
 
+	if server := cluster.appMonitorServer(app); server != nil {
+		// its monitor is the database server (app-monitor-mode rdbms): one object checked once
+		refreshErr = app.refreshFromServer(server)
+		return nil
+	}
 	app.CheckPrimaryRoute()
 	// a database engine app that is the cluster's database brings it its credential (no-op
 	// once done, app_random_password.go)

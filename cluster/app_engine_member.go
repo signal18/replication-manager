@@ -107,3 +107,68 @@ func (cluster *Cluster) engineMemberVolumePool(appcnf *config.AppConfig) string 
 	}
 	return strings.TrimSpace(cluster.Conf.ProvVolumeData)
 }
+
+// SizeEngineAppsFromDBPlan gives every engine app of the cluster the database plan's resource
+// (prov-db-memory, prov-db-cpu-cores, prov-db-disk-size, which AlignDBResourceToPlan set from the
+// plan's DBU): a server planned in DBU before its app exists (a PostgreSQL child) keeps that plan,
+// where initDBSizingFromEngineApp would otherwise size the database from the template's app plan
+// at the first provision.
+func (cluster *Cluster) SizeEngineAppsFromDBPlan() {
+	for _, a := range cluster.appsSnapshot() {
+		if a == nil || !isDatabaseEngineApp(a.AppConfig) {
+			continue
+		}
+		if cluster.Conf.ProvMem != "" {
+			a.AppConfig.ProvAppMem = cluster.Conf.ProvMem
+		}
+		if cluster.Conf.ProvCores != "" {
+			a.AppConfig.ProvAppCpuCores = cluster.Conf.ProvCores
+		}
+		if cluster.Conf.ProvDisk != "" {
+			a.AppConfig.ProvAppDisk = cluster.Conf.ProvDisk
+		}
+	}
+}
+
+// AppMonitorModeRDBMS: the app-monitor-mode of an app whose monitor is a database server of the
+// cluster (monitor_rdbms): the app runs no check of its own, its state is its server's
+// (DEPLOY_VS_MONITOR_MODEL.md, step 1). A PostgreSQL engine app gets it at registration, and an
+// engine app with no mode set is taken as rdbms.
+const AppMonitorModeRDBMS = "rdbms"
+
+// appMonitorServer is the ServerMonitor an app delegates its check to: its engine server when
+// its app-monitor-mode is rdbms, or unset on an engine app; nil for any other app (it checks
+// itself, or through its product plugin).
+func (cluster *Cluster) appMonitorServer(app *App) *ServerMonitor {
+	if app == nil || app.AppConfig == nil {
+		return nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(app.AppConfig.AppMonitorMode))
+	if mode != AppMonitorModeRDBMS && mode != "" {
+		return nil
+	}
+	return cluster.engineServerOfApp(app)
+}
+
+// refreshFromServer is the refresh of an app whose monitor is its server: no app check (no port
+// probe, no fail count, no app alert, the server is checked once on the servers' tick and alerts
+// there); the app's state and row are the server's. What is not a check stays: the credential
+// adoption, the address other apps read, the deployment's PostgreSQL cap once the server runs.
+func (app *App) refreshFromServer(server *ServerMonitor) error {
+	cluster := app.ClusterGroup
+	cluster.adoptEngineAppCredential(app)
+	sub, err := cluster.GetAppsSubstitutionJSon(app)
+	if err == nil {
+		app.AppClusterSubstitute = sub
+	}
+	st := server.GetState()
+	app.SetState(st)
+	app.SetFailCount(0)
+	app.SetWarnCount(0)
+	if !server.IsDown() && st != stateMaintenance {
+		app.ApplyOpenSVCPGCapIfPending()
+	}
+	// advance the app's previous state silently: the server logs its own transition (ALERT)
+	app.CommitStateTransition()
+	return err
+}

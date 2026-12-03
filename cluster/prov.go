@@ -102,7 +102,10 @@ func (cluster *Cluster) Bootstrap() error {
 		}
 	}
 
-	if cluster.Conf.Test {
+	// the test bootstrap writes the MariaDB bench table on the master just discovered: a
+	// PostgreSQL cluster has none (its server becomes master a tick after the provision, and
+	// "no master" stopped a PostgreSQL child of a test instance at provision)
+	if cluster.Conf.Test && !cluster.isPostgresCluster() {
 		//cluster.initProxies()
 		err = cluster.WaitProxyEqualMaster()
 		if err != nil {
