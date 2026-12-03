@@ -238,20 +238,10 @@ func CDCKVMetaSet(ctx context.Context, conn *sqlx.Conn, schema, table string, it
 	return "", nil
 }
 
-// CDCKVSetAdd adds members to the reverse sets of schema.table (an existing pair kept).
+// CDCKVSetAdd adds members to the reverse sets of schema.table (an existing pair kept), one
+// INSERT per cdcKVPairsBatch pairs.
 func CDCKVSetAdd(ctx context.Context, conn *sqlx.Conn, schema, table string, sets map[string][]uint64) (string, error) {
 	pg := IsPostgresConn(conn)
-	var args []interface{}
-	n := 0
-	for set, members := range sets {
-		for _, m := range members {
-			args = append(args, set, strconv.FormatUint(m, 10))
-			n++
-		}
-	}
-	if n == 0 {
-		return "", nil
-	}
 	tuple := "(?,?)"
 	if pg {
 		tuple = "(?,CAST(? AS NUMERIC))"
@@ -260,26 +250,65 @@ func CDCKVSetAdd(ctx context.Context, conn *sqlx.Conn, schema, table string, set
 	if pg {
 		verb, tail = "INSERT INTO ", " ON CONFLICT DO NOTHING"
 	}
-	q := conn.Rebind(verb + cdcStoreTable(pg, schema, table+"_rm_sets") + " (" + cdcStoreIdent(pg, "set_key") + ", " + cdcStoreIdent(pg, "member") + ") VALUES " + strings.TrimSuffix(strings.Repeat(tuple+",", n), ",") + tail)
-	_, err := conn.ExecContext(ctx, q, args...)
-	return q, err
-}
-
-// CDCKVSetRemove removes members from the reverse sets of schema.table.
-func CDCKVSetRemove(ctx context.Context, conn *sqlx.Conn, schema, table string, sets map[string][]uint64) (string, error) {
-	pg := IsPostgresConn(conn)
-	for set, members := range sets {
-		if len(members) == 0 {
-			continue
+	head := verb + cdcStoreTable(pg, schema, table+"_rm_sets") + " (" + cdcStoreIdent(pg, "set_key") + ", " + cdcStoreIdent(pg, "member") + ") VALUES "
+	var args []interface{}
+	flush := func() (string, error) {
+		if len(args) == 0 {
+			return "", nil
 		}
-		args, marks := uintArgs(pg, members)
-		q := conn.Rebind("DELETE FROM " + cdcStoreTable(pg, schema, table+"_rm_sets") + " WHERE " + cdcStoreIdent(pg, "set_key") + " = ? AND " + cdcStoreIdent(pg, "member") + " IN (" + marks + ")")
-		if _, err := conn.ExecContext(ctx, q, append([]interface{}{set}, args...)...); err != nil {
-			return q, err
+		q := conn.Rebind(head + strings.TrimSuffix(strings.Repeat(tuple+",", len(args)/2), ",") + tail)
+		_, err := conn.ExecContext(ctx, q, args...)
+		args = args[:0]
+		return q, err
+	}
+	for set, members := range sets {
+		for _, m := range members {
+			args = append(args, set, strconv.FormatUint(m, 10))
+			if len(args) >= 2*cdcKVPairsBatch {
+				if q, err := flush(); err != nil {
+					return q, err
+				}
+			}
 		}
 	}
-	return "", nil
+	return flush()
 }
+
+// CDCKVSetRemove removes members from the reverse sets of schema.table: one DELETE of (set,
+// member) pairs per cdcKVPairsBatch (a statement per set made a category of 50000 documents
+// 100000 statements on a stream's mirror).
+func CDCKVSetRemove(ctx context.Context, conn *sqlx.Conn, schema, table string, sets map[string][]uint64) (string, error) {
+	pg := IsPostgresConn(conn)
+	tuple := "(?,?)"
+	if pg {
+		tuple = "(?,CAST(? AS NUMERIC))"
+	}
+	head := "DELETE FROM " + cdcStoreTable(pg, schema, table+"_rm_sets") + " WHERE (" + cdcStoreIdent(pg, "set_key") + ", " + cdcStoreIdent(pg, "member") + ") IN ("
+	var args []interface{}
+	flush := func() (string, error) {
+		if len(args) == 0 {
+			return "", nil
+		}
+		q := conn.Rebind(head + strings.TrimSuffix(strings.Repeat(tuple+",", len(args)/2), ",") + ")")
+		_, err := conn.ExecContext(ctx, q, args...)
+		args = args[:0]
+		return q, err
+	}
+	for set, members := range sets {
+		for _, m := range members {
+			args = append(args, set, strconv.FormatUint(m, 10))
+			if len(args) >= 2*cdcKVPairsBatch {
+				if q, err := flush(); err != nil {
+					return q, err
+				}
+			}
+		}
+	}
+	return flush()
+}
+
+// cdcKVPairsBatch: the (set, member) pairs of one statement.
+const cdcKVPairsBatch = 1000
 
 // CDCKVSetMembers lists a reverse set of schema.table, an error past max members.
 func CDCKVSetMembers(ctx context.Context, conn *sqlx.Conn, schema, table, set string, max int) ([]uint64, string, error) {
