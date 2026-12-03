@@ -88,7 +88,10 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     () => [
       columnHelper.accessor(
         (row) =>
-          row.kind === 'monitor_app' || row.kind === 'replication_link' ? null : selectedCluster?.name && row.isExternal ? (
+          // a link row (a replication into this cluster): the replication menu of its server's links
+          row.kind === 'replication_link' ? (
+            <ExternalReplicaMenu e={row.external} siblings={row.siblings} clusterName={selectedCluster?.name} user={user} from='tableView' />
+          ) : row.kind === 'monitor_app' ? null : selectedCluster?.name && row.isExternal ? (
             <ExternalReplicaMenu e={row.external} linkId={row.kind === 'monitor_cdc' ? row.id : ''} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
           ) : selectedCluster?.name ? (
             <ServerMenu

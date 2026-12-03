@@ -172,10 +172,11 @@ export const linkPosition = (r) =>
   val(r?.gtidSlavePos) || [val(r?.relayMasterLogFile), val(r?.execMasterLogPos)].filter(Boolean).join(':')
 
 // parentLinkRows: the rows of server's links from a parent cluster
-export const parentLinkRows = (server, clusterName) =>
-  linksOf(server)
-    .filter((r) => isParentLink(r, clusterName))
-    .map((r) => {
+export const parentLinkRows = (server, clusterName) => {
+  const links = linksOf(server).filter((r) => isParentLink(r, clusterName))
+  // every link's name: the menu's stop and start act on all of the server's links from its parent
+  const siblings = links.map((r) => val(r.connectionName).replace(/^cdc:(index-|feed-|publish-)?/, '') || 'default')
+  return links.map((r) => {
       const name = linkDisplayName(r)
       const stopped = val(r.slaveIoRunning) !== 'Yes' || val(r.slaveSqlRunning) !== 'Yes'
       return {
@@ -198,9 +199,24 @@ export const parentLinkRows = (server, clusterName) =>
         failSuspectHeartbeat: server.failSuspectHeartbeat,
         readOnly: '',
         prefered: false,
-        ignored: false
+        ignored: false,
+        // its menu (ExternalReplicaMenu): the server it replicates into, of this cluster; an app has
+        // no replication action (no serverId: its status only)
+        external: {
+          name: siblings[links.indexOf(r)],
+          server: server.url,
+          cluster: clusterName,
+          ...(server.kind === 'monitor_app' ? {} : { serverId: server.id }),
+          plugin: r.plugin,
+          pluginLabel: r.pluginLabel,
+          transport: r.transport,
+          state: r.state,
+          gtid: linkPosition(r)
+        },
+        siblings
       }
     })
+}
 
 // childLinkRow: a child cluster's master as the parent's table shows it: a replica of the parent's
 // master (anything parent to child is a Slave). Its status is the worst of its links' states as the
