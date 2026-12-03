@@ -254,3 +254,28 @@ func TestReloadReplicationPluginIndexKeepsAStartableState(t *testing.T) {
 		t.Fatalf("the TOML must stay: %v", err)
 	}
 }
+
+// A CDC link its operator stopped (enabled = false) is a stopped replica, as a native channel
+// stopped by hand: SLAVE with its threads No, the reason on its red arrow; an apply or capture
+// error stays SLAVE_ERROR.
+func TestOperatorStoppedCDCLinkIsNotAnError(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
+	link := cdcIndexLink("cdc:index-sales_inno", "No", "No")
+	ss := mutableRow(link)
+	ss.SlaveSQLRunningState = sql.NullString{String: cdcStoppedByOperatorPrefix + " at 2026-12-03T21:00:00Z", Valid: true}
+	row := c.replicationRow(master, link, nil)
+	if row.Role != stateSlave || row.State != RowStateRunning || row.RoleSuffix != RowSuffixIdx {
+		t.Errorf("stopped by its operator: %s-%s %s, want Slave-Idx, not an error", row.Role, row.RoleSuffix, row.State)
+	}
+	if row.IO != "No" || row.SQL != "No" || row.SignalStopped != "stopped by operator at 2026-12-03T21:00:00Z" {
+		t.Errorf("threads %s/%s reason %q", row.IO, row.SQL, row.SignalStopped)
+	}
+	ss.LastSQLError = sql.NullString{String: "apply failed", Valid: true}
+	if failed := c.replicationRow(master, link, nil); failed.State != RowStateError || failed.SignalStopped != "" {
+		t.Errorf("an apply error: %s %q, want SLAVE_ERROR", failed.State, failed.SignalStopped)
+	}
+	if got := linkStoppedByOperator(dbhelper.SlaveStatus{SlaveSQLRunningState: sql.NullString{String: "not started", Valid: true}}); got != "" {
+		t.Errorf("a link not started is not stopped by its operator: %q", got)
+	}
+}

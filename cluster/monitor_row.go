@@ -210,6 +210,15 @@ func setRowLink(row *MonitorRow, r Replication) {
 	}
 }
 
+// linkStoppedByOperator is the reason of a link stopped by its operator ("stopped by operator at
+// <time>"), "" otherwise.
+func linkStoppedByOperator(ss dbhelper.SlaveStatus) string {
+	if ss.LastIOError.String == "" && ss.LastSQLError.String == "" && strings.HasPrefix(ss.SlaveSQLRunningState.String, cdcStoppedByOperatorPrefix) {
+		return ss.SlaveSQLRunningState.String
+	}
+	return ""
+}
+
 // linkPosition is the position a link applied: its GTID, else its file:position.
 func linkPosition(ss dbhelper.SlaveStatus) string {
 	if ss.GtidSlavePos.String != "" {
@@ -504,7 +513,17 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 			st = stateSlaveErr
 		}
 	}
+	stopped := linkStoppedByOperator(ss)
+	if stopped != "" {
+		// a link its operator stopped is a stopped replica, as a native channel stopped by hand:
+		// SLAVE with its threads No and the reason, the red arrow; SLAVE_ERROR is for an error
+		st = stateSlave
+		if isIndexLink(name) {
+			st = stateSlaveIdx
+		}
+	}
 	row.Role, row.State = rowRoleState(st)
+	row.SignalStopped = stopped
 	// its logo is the product of the object it writes into (where the data lands: an index into a
 	// MariaDB table is MariaDB's, whatever its engine), the target's
 	if isIndexLink(name) {

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -476,9 +477,34 @@ func (app *App) commitStateTransitionAlert() {
 	if oldState, newState, changed := app.CommitStateTransition(); changed {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "app %s state changed from %s to %s", app.Name, oldState, newState)
 		if lvl := appTransitionAlertLevel(newState); lvl != "" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, lvl, "app %s state changed from %s to %s", app.Name, oldState, newState)
+			reason := ""
+			if newState != stateAppRunning {
+				if why := app.stateReason(); why != "" {
+					reason = ": " + why
+				}
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, lvl, "app %s state changed from %s to %s%s", app.Name, oldState, newState, reason)
 		}
 	}
+}
+
+// stateReason: the texts of the app's open states, sorted, bounded: why its state is what it is,
+// for the alert of its transition ("" when it has none: a check that outlived its tick).
+func (app *App) stateReason() string {
+	app.Lock()
+	descs := make([]string, 0, len(app.ErrState))
+	for _, st := range app.ErrState {
+		if st.ErrDesc != "" {
+			descs = append(descs, st.ErrDesc)
+		}
+	}
+	app.Unlock()
+	sort.Strings(descs)
+	why := strings.Join(descs, "; ")
+	if len(why) > 1000 {
+		why = why[:1000] + "..."
+	}
+	return why
 }
 
 // appTransitionAlertLevel returns the LogModulePrintf level for a committed

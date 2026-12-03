@@ -221,6 +221,24 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   refills its table, WARN0352 while it reloads), and an app's `POST .../apps/{app}/actions/reload`
   (app-config: its template's APP_RELOAD_COMMAND through the orchestrator's `ReloadAppService`,
   OpenSVC's task#reload, the step a live resize ends with; disabled in the menu without one).
+- **A link stopped by its operator (03/12):** a CDC link whose stop action switched it off
+  (`enabled = false`) reports `Slave_SQL_Running_State` "stopped by operator at <time>" (the TOML's
+  last write) and no error; its row is a stopped replica, as a native channel stopped by hand:
+  SLAVE (or SLAVE-Idx) with IO/SQL No, `signalStopped` carrying the reason, its └→ red with the
+  reason as its title. SLAVE_ERROR stays for a real capture or apply error (a last error set).
+- **An app's state comes from this tick's probe (03/12):** an app without a route fails only on
+  its own probe's failure, confirmed by its debounce (APPERR013 for a product check, APPERR003 a
+  port, APPERR009 a ping, APPERR001/002 an http check). Its other open states never fail it: a
+  certificate to renew, a refused live resize or service definition, a database provision refused, a
+  gateway conflict make it a warning; the config facts (template drift APPERR019, file conflict
+  APPERR020) leave its state alone. Before, any of them failed the app and, recorded once (at a
+  restart) and kept until their own action went through, held it Failed while its product answered.
+  A busy app: a product check that fails (or a check that outlives its tick, `CheckLate`) within
+  `appProductGraceChecks` (5) check intervals of the product's last answer (`monitor.lastOk`) is
+  APPERR022, a warning with the probe's error, never a failed observation; past it the failure
+  counts as before. A failed check carries `lastOk` over. Every open state of an app is served in
+  its API view (`states`: key, type, desc) and listed in its page (States, above Monitor); the
+  alert of a state change carries their texts.
 
 ## The other families, later steps
 

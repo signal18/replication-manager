@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -38,7 +39,13 @@ const (
 	ErrAppProductNoMaxMemory = "APPERR017" // no memory limit: the cache can grow to the node's memory
 	ErrAppProductConnections = "APPERR018" // connections refused or at their limit
 	ErrAppProductHealth      = "APPERR021" // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
+	ErrAppCheckSlow          = "APPERR022" // the check timed out or outlived its tick while the product answered within appProductGraceChecks: busy, not down (a warning)
 )
+
+// appProductGraceChecks: a check that fails within this many check intervals of the product's last
+// answer is a slow check of a busy app (APPERR022, a warning), never its failure. Past it, the
+// failure counts as before (APPERR013, Suspect then Failed).
+const appProductGraceChecks = 5
 
 // The domains of a finding (T3).
 const (
@@ -106,6 +113,8 @@ type AppProductStatus struct {
 	Findings  []AppProductFinding `json:"findings,omitempty"`
 	Error     string              `json:"error,omitempty"`
 	CheckedAt time.Time           `json:"checkedAt"`
+	// LastOK: the last check that read the product, carried over by a failed one
+	LastOK time.Time `json:"lastOk,omitempty"`
 }
 
 // AppProductMonitor is a product monitor plugin. Check connects to the target, reads what the
@@ -229,18 +238,23 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	password := app.appProductPassword()
-	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, User: app.appProductUser(), Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
+	prev := app.GetProductStatus()
+	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, User: app.appProductUser(), Password: password, Timeout: timeout, Prev: prev}
 	st, err := m.Check(ctx, t)
 	now := time.Now()
 	if err != nil {
 		msg := maskSecret(err.Error(), password)
-		app.setProductStatus(&AppProductStatus{Kind: MonitorKindApp, Product: m.Product(), Error: msg, CheckedAt: now})
+		failed := &AppProductStatus{Kind: MonitorKindApp, Product: m.Product(), Error: msg, CheckedAt: now}
+		if prev != nil {
+			failed.LastOK = prev.LastOK
+		}
+		app.setProductStatus(failed)
 		return fmt.Errorf("%s", msg)
 	}
 	if st == nil {
 		st = &AppProductStatus{}
 	}
-	st.Kind, st.Product, st.CheckedAt = MonitorKindApp, m.Product(), now
+	st.Kind, st.Product, st.CheckedAt, st.LastOK = MonitorKindApp, m.Product(), now, now
 	if len(st.Links) > maxAppProductLinks {
 		st.Links = append([]AppProductLink(nil), st.Links[:maxAppProductLinks]...)
 	}
@@ -372,8 +386,37 @@ func (app *App) CheckLate(running time.Duration) {
 	if app.GetState() == stateMaintenance {
 		return
 	}
+	why := fmt.Sprintf("its check is still running after %s", running.Round(time.Second))
+	if ago, busy := app.productAnsweredRecently(time.Now()); busy {
+		// a busy app (its product answered a few checks ago): a slow check, not a failure
+		app.RecordAppError(ErrAppCheckSlow, app.checkSlowState(ago, why))
+		return
+	}
+	if _, product := app.appProductMonitorFor(); product {
+		// the failure says why (its state, its alert); the check's own result replaces it
+		app.RecordAppError(ErrAppProductCheck, state.State{ErrType: "WARN", ErrKey: ErrAppProductCheck, ErrDesc: app.noRouteProbeErrDesc(ErrAppProductCheck, errors.New(why)), ServerUrl: app.Host})
+	}
 	app.applyFailedObservation()
 	app.commitStateTransitionAlert()
+}
+
+// productAnsweredRecently: how long ago the product monitor last read the product, and whether
+// that is within appProductGraceChecks check intervals of now (the app is busy, not down).
+func (app *App) productAnsweredRecently(now time.Time) (time.Duration, bool) {
+	if _, product := app.appProductMonitorFor(); !product {
+		return 0, false
+	}
+	st := app.GetProductStatus()
+	if st == nil || st.LastOK.IsZero() {
+		return 0, false
+	}
+	ago := now.Sub(st.LastOK)
+	return ago, ago <= time.Duration(appProductGraceChecks)*appCheckInterval(app.AppConfig)
+}
+
+// checkSlowState: the warning of a slow check of a busy app (APPERR022), with why it failed.
+func (app *App) checkSlowState(ago time.Duration, why string) state.State {
+	return state.State{ErrType: "WARN", ErrKey: ErrAppCheckSlow, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppCheckSlow], app.GetId(), ago.Round(time.Second), why), ServerUrl: app.Host}
 }
 
 // CheckPending: a failure of the app is still being confirmed or still stands (a failed check,

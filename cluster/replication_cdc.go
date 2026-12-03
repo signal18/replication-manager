@@ -619,6 +619,18 @@ func yesNo(b bool) sql.NullString {
 	return cdcNull("No")
 }
 
+// cdcStoppedByOperatorPrefix starts the state of a link stopped by its stop action (enabled =
+// false in its TOML): replicationRow shows it as a stopped replica, never as an error.
+const cdcStoppedByOperatorPrefix = "stopped by operator"
+
+// cdcStoppedByOperator is that state with the stop's time, the TOML's last write.
+func cdcStoppedByOperator(path string) string {
+	if fi, err := os.Stat(path); err == nil {
+		return cdcStoppedByOperatorPrefix + " at " + fi.ModTime().UTC().Format(time.RFC3339)
+	}
+	return cdcStoppedByOperatorPrefix
+}
+
 // cdcRow is the feed as a status row, from the supervisor's last status line.
 func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	ss := dbhelper.SlaveStatus{
@@ -634,8 +646,10 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	st, stop, running := f.cluster.replPluginRuntime(f.path)
 	switch {
 	case !f.cfg.Enabled:
+		// stopped on purpose (the link's stop action: enabled = false), not an error: the row is
+		// a stopped replica, its reason the stop and its time
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
-		ss.SlaveSQLRunningState = cdcNull("disabled")
+		ss.SlaveSQLRunningState = cdcNull(cdcStoppedByOperator(f.path))
 	case stop != nil:
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
 		ss.LastIOError = cdcNull(stop.Reason)

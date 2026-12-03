@@ -15,7 +15,7 @@ import MonitorPanel from "./MonitorPanel";
 import TemplateConfig from "./TemplateConfig";
 import PropTypes from "prop-types";
 
-const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor, templateDrift }) => {
+const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor, templateDrift, states }) => {
     const dispatch = useDispatch();
     const deployment = useSelector((state) => state.cluster?.app?.deployment);
     const substitution = useSelector((state) => state.cluster?.app?.substitution);
@@ -155,6 +155,20 @@ const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, use
             <HStack alignContent={"space-between"} w={"100%"}><Heading mb={4}>Deployment Details</Heading></HStack>
             <Flex direction="column" className={styles.sectionWrapper}>
                 <VStack spacing={3} align="stretch">
+                    {states?.length > 0 && (
+                        <AccordionComponent
+                            heading={`States (${states.length})`}
+                            body={
+                                <VStack align="stretch" spacing={1}>
+                                    {states.map((st) => (
+                                        <Text key={st.key} fontSize="sm" color={st.type === 'ERROR' ? 'red.500' : 'orange.500'}>
+                                            {st.key}: {st.desc}
+                                        </Text>
+                                    ))}
+                                </VStack>
+                            }
+                        />
+                    )}
                     {monitor && (
                         <AccordionComponent
                             heading={'Monitor'}
@@ -218,6 +232,7 @@ Overview.propTypes = {
     routeStatus: PropTypes.array,
     monitor: PropTypes.object,
     templateDrift: PropTypes.string,
+    states: PropTypes.arrayOf(PropTypes.shape({ key: PropTypes.string, type: PropTypes.string, desc: PropTypes.string })),
 };
 
 export default Overview;

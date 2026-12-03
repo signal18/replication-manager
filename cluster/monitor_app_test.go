@@ -347,3 +347,90 @@ func TestProductAppsAreMasters(t *testing.T) {
 		t.Fatalf("json: %v %s", err, b)
 	}
 }
+
+// A busy app (a load) whose product check times out while the product answered a few checks ago
+// is a warning with the probe's error (APPERR022), never Failed; past the grace, or never read, its
+// failure counts as before (APPERR013, Failed).
+func TestBusyProductAppIsNotFailedByASlowCheck(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{Timeout: 1, MonitorAppProduct: true, AppErrorDebounceThreshold: 1}}
+	app := &App{Id: "ap1", Name: "search", Host: "127.0.0.1", Port: "1", ClusterGroup: cl, Mutex: &sync.Mutex{},
+		AppErrConsecutiveMap: map[string]int{}, ErrState: map[string]state.State{},
+		AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: "1", AppMonitorMode: "memcached", Deployment: &config.Deployment{}}}
+	app.setProductStatus(&AppProductStatus{Product: "memcached", CheckedAt: time.Now(), LastOK: time.Now().Add(-2 * time.Second)})
+	if got := app.GetMonitoringStatus(); got != stateAppWarning {
+		t.Fatalf("a busy app: want %s, got %s", stateAppWarning, got)
+	}
+	slow, ok := app.ErrState[ErrAppCheckSlow]
+	if !ok || slow.ErrType != "WARN" || !strings.Contains(slow.ErrDesc, "memcached check of 127.0.0.1:1 failed") {
+		t.Fatalf("APPERR022 with the probe's error not recorded: %v", app.ErrState)
+	}
+	if _, failed := app.ErrState[ErrAppProductCheck]; failed {
+		t.Fatalf("a slow check of a busy app is not APPERR013: %v", app.ErrState)
+	}
+	// the failed check carried the last answer over: still busy at the next tick
+	if st := app.GetProductStatus(); st.Error == "" || st.LastOK.IsZero() {
+		t.Fatalf("the failed check must keep LastOK: %+v", st)
+	}
+	// the product last answered past the grace: down, Failed with the probe's error
+	app.setProductStatus(&AppProductStatus{Product: "memcached", LastOK: time.Now().Add(-time.Duration(appProductGraceChecks+1) * appCheckInterval(app.AppConfig))})
+	if got := app.GetMonitoringStatus(); got != stateFailed {
+		t.Fatalf("past the grace: want %s, got %s", stateFailed, got)
+	}
+	if _, ok := app.ErrState[ErrAppCheckSlow]; ok {
+		t.Fatalf("APPERR022 must close once the app fails: %v", app.ErrState)
+	}
+	if why := app.stateReason(); !strings.Contains(why, "memcached check of 127.0.0.1:1 failed") {
+		t.Fatalf("the alert's reason: %q", why)
+	}
+}
+
+// A check that outlives its tick on a busy app is a slow check (APPERR022), not a failed
+// observation; on an app whose product has not answered it counts, with its reason recorded.
+func TestCheckLateOnABusyApp(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{Timeout: 1, MonitorAppProduct: true, MaxFail: 3}}
+	app := &App{Id: "ap1", Name: "search", Host: "127.0.0.1", ClusterGroup: cl, Mutex: &sync.Mutex{}, State: stateAppRunning,
+		ErrState: map[string]state.State{}, AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: "1", AppMonitorMode: "memcached"}}
+	app.setProductStatus(&AppProductStatus{Product: "memcached", LastOK: time.Now()})
+	app.CheckLate(40 * time.Second)
+	if app.GetFailCount() != 0 || app.GetState() != stateAppRunning {
+		t.Fatalf("busy: fail count %d state %s", app.GetFailCount(), app.GetState())
+	}
+	if st, ok := app.ErrState[ErrAppCheckSlow]; !ok || !strings.Contains(st.ErrDesc, "still running after 40s") {
+		t.Fatalf("APPERR022: %v", app.ErrState)
+	}
+	app.setProductStatus(&AppProductStatus{Product: "memcached", Error: "i/o timeout"})
+	app.CheckLate(40 * time.Second)
+	if app.GetFailCount() != 1 || app.GetState() != stateSuspect {
+		t.Fatalf("never answered: fail count %d state %s", app.GetFailCount(), app.GetState())
+	}
+	if st, ok := app.ErrState[ErrAppProductCheck]; !ok || !strings.Contains(st.ErrDesc, "still running after 40s") {
+		t.Fatalf("APPERR013 with the reason: %v", app.ErrState)
+	}
+}
+
+func TestNoRouteAppState(t *testing.T) {
+	for _, c := range []struct {
+		keys []string
+		ha   bool
+		want string
+	}{
+		{nil, false, stateAppRunning},
+		{nil, true, stateAppWarning},
+		{[]string{ErrAppCertificate}, false, stateAppWarning},
+		{[]string{ErrAppCheckSlow}, false, stateAppWarning},
+		{[]string{ErrAppCheckSlow, ErrAppCertificate}, false, stateAppWarning},
+		{[]string{ErrAppCheckSlow, ErrAppLiveResize}, false, stateAppWarning},
+		{[]string{ErrAppTemplateDrift, ErrAppConfigFileConflict}, false, stateAppRunning},
+		{[]string{ErrAppServiceDefinition, ErrAppGatewayConflict, ErrAppDbProvision}, false, stateAppWarning},
+		{[]string{ErrAppTCPConnectFailed, ErrAppTemplateDrift}, false, stateFailed},
+		{[]string{ErrAppProductCheck}, true, stateFailed},
+	} {
+		m := map[string]state.State{}
+		for _, k := range c.keys {
+			m[k] = state.State{ErrKey: k}
+		}
+		if got := noRouteAppState(m, c.ha); got != c.want {
+			t.Errorf("%v ha=%v: %s, want %s", c.keys, c.ha, got, c.want)
+		}
+	}
+}
