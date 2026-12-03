@@ -36,7 +36,10 @@ type RabbitMQ = rabbitPublisher
 type rabbitPublisher struct {
 	mu       sync.Mutex
 	conn     *amqp.Connection
-	ch       *amqp.Channel
+	ch       *amqp.Channel   // channel 0
+	chs      []*amqp.Channel // one per worker (chs[0] = ch), each in transaction mode
+	workers  int
+	progress []StreamPosition // what each worker committed last (Position, Publish)
 	addr     string
 	user     string
 	password string
@@ -108,6 +111,7 @@ func (r *rabbitPublisher) Open(cfg wire.Config, password string) error {
 		first = cfg.Indexes[0].Table
 	}
 	r.posQueue = rabbitName("repman-cdc."+cfg.SourceCluster+"."+r.exchange+"."+first) + ".position"
+	r.workers = max(cfg.Threads, 1)
 	return r.connectLocked()
 }
 
@@ -135,17 +139,29 @@ func (r *rabbitPublisher) connectLocked() error {
 		r.closeLocked()
 		return err
 	}
-	ch, err := conn.Channel()
-	if err != nil {
-		r.closeLocked()
-		return err
+	r.chs = nil
+	for i := 0; i < max(r.workers, 1); i++ {
+		ch, err := conn.Channel()
+		if err != nil {
+			r.closeLocked()
+			return err
+		}
+		if err := ch.Tx(); err != nil {
+			r.closeLocked()
+			return fmt.Errorf("the transaction mode of the channel: %w", err)
+		}
+		r.chs = append(r.chs, ch)
 	}
-	if err := ch.Tx(); err != nil {
-		r.closeLocked()
-		return fmt.Errorf("the transaction mode of the channel: %w", err)
-	}
-	r.ch = ch
+	r.ch = r.chs[0]
 	return nil
+}
+
+// posQueueOf is worker i's position queue (worker 0's the one of a single channel before).
+func (r *rabbitPublisher) posQueueOf(i int) string {
+	if i == 0 {
+		return r.posQueue
+	}
+	return r.posQueue + "." + strconv.Itoa(i)
 }
 
 // declareLocked: the exchange (a durable topic exchange when missing; an existing one kept as it
@@ -164,8 +180,10 @@ func (r *rabbitPublisher) declareLocked() error {
 		}
 	}
 	defer ch.Close()
-	if _, err := ch.QueueDeclare(r.posQueue, true, false, false, false, amqp.Table{"x-max-length": int32(1)}); err != nil {
-		return fmt.Errorf("declare the position queue %s: %w", r.posQueue, err)
+	for i := 0; i < max(r.workers, 1); i++ {
+		if _, err := ch.QueueDeclare(r.posQueueOf(i), true, false, false, false, amqp.Table{"x-max-length": int32(1)}); err != nil {
+			return fmt.Errorf("declare the position queue %s: %w", r.posQueueOf(i), err)
+		}
 	}
 	return nil
 }
@@ -174,7 +192,7 @@ func (r *rabbitPublisher) closeLocked() {
 	if r.conn != nil {
 		r.conn.Close()
 	}
-	r.conn, r.ch = nil, nil
+	r.conn, r.ch, r.chs = nil, nil, nil
 }
 
 // ensureLocked connects again after a lost connection.
@@ -219,12 +237,11 @@ func (r *rabbitPublisher) Publish(ctx context.Context, pos StreamPosition, next 
 	if err := r.ensureLocked(); err != nil {
 		return err
 	}
-	committed := false
-	defer func() {
-		if !committed && r.ch != nil {
-			r.timed("tx.rollback", r.ch.TxRollback)
-		}
-	}()
+	if len(r.progress) != len(r.chs) {
+		r.progress = make([]StreamPosition, len(r.chs))
+	}
+	// the messages of each worker: a key always on the same channel, its order kept
+	slices := make([][]StreamMessage, len(r.chs))
 	for {
 		msgs, err := next()
 		if err != nil {
@@ -234,49 +251,101 @@ func (r *rabbitPublisher) Publish(ctx context.Context, pos StreamPosition, next 
 			break
 		}
 		for _, m := range msgs {
-			rc, err := m.Index.Codec()
-			if err != nil {
-				return err
-			}
-			key := m.Index.Table()
-			if r.byID {
-				key = strconv.FormatUint(m.ID, 10)
-			}
-			op := EventUpsert
-			if m.Delete {
-				op = EventDelete
-			}
-			h := amqp.Table{"rm-op": op, "rm-id": strconv.FormatUint(m.ID, 10), "rm-table": m.Index.Table(), "rm-format": rc.Format(), "rm-payload": rc.Payload()}
-			if fp := rc.Fingerprint(); fp != 0 {
-				h["rm-schema"] = fmt.Sprintf("%016x", fp)
-			}
-			if err := r.ch.PublishWithContext(ctx, r.exchange, key, false, false, amqp.Publishing{DeliveryMode: amqp.Persistent,
-				ContentType: contentType(rc.Format()), MessageId: strconv.FormatUint(m.ID, 10), Headers: h, Body: m.Value}); err != nil {
-				return err
-			}
+			w := StreamWorkerOf(m.ID, len(r.chs))
+			slices[w] = append(slices[w], m)
 		}
 	}
 	v, err := json.Marshal(pos)
 	if err != nil {
 		return err
 	}
-	if err := r.ch.PublishWithContext(ctx, "", r.posQueue, true, false, amqp.Publishing{DeliveryMode: amqp.Persistent, ContentType: "application/json", Body: v}); err != nil {
+	errs := make([]error, len(r.chs))
+	var wg sync.WaitGroup
+	for i := range r.chs {
+		if !r.progress[i].Before(pos) && r.progress[i].Applied.Seq != 0 {
+			continue // this worker committed this publish before (a replay after another worker failed)
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if errs[i] = r.publishOn(ctx, r.chs[i], slices[i], r.posQueueOf(i), v); errs[i] == nil {
+				r.progress[i] = pos
+			}
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// publishOn publishes msgs and the position v on ch, one AMQP transaction.
+func (r *rabbitPublisher) publishOn(ctx context.Context, ch *amqp.Channel, msgs []StreamMessage, posQueue string, v []byte) error {
+	committed := false
+	defer func() {
+		if !committed {
+			r.timed("tx.rollback", ch.TxRollback)
+		}
+	}()
+	for _, m := range msgs {
+		rc, err := m.Index.Codec()
+		if err != nil {
+			return err
+		}
+		key := m.Index.Table()
+		if r.byID {
+			key = strconv.FormatUint(m.ID, 10)
+		}
+		op := EventUpsert
+		if m.Delete {
+			op = EventDelete
+		}
+		h := amqp.Table{"rm-op": op, "rm-id": strconv.FormatUint(m.ID, 10), "rm-table": m.Index.Table(), "rm-format": rc.Format(), "rm-payload": rc.Payload()}
+		if fp := rc.Fingerprint(); fp != 0 {
+			h["rm-schema"] = fmt.Sprintf("%016x", fp)
+		}
+		if err := ch.PublishWithContext(ctx, r.exchange, key, false, false, amqp.Publishing{DeliveryMode: amqp.Persistent,
+			ContentType: contentType(rc.Format()), MessageId: strconv.FormatUint(m.ID, 10), Headers: h, Body: m.Value}); err != nil {
+			return err
+		}
+	}
+	if err := ch.PublishWithContext(ctx, "", posQueue, true, false, amqp.Publishing{DeliveryMode: amqp.Persistent, ContentType: "application/json", Body: v}); err != nil {
 		return fmt.Errorf("the position message: %w", err)
 	}
-	if err := r.timed("tx.commit", r.ch.TxCommit); err != nil {
+	if err := r.timed("tx.commit", ch.TxCommit); err != nil {
 		return err
 	}
 	committed = true
 	return nil
 }
 
-// Position is StreamPublisher: the position queue's message, read and given back (requeued).
+// Position is StreamPublisher: each worker's position message, read and given back (requeued); the
+// stream's position is the lowest of them (a worker without one: none).
 func (r *rabbitPublisher) Position(context.Context) (StreamPosition, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.ensureLocked(); err != nil {
 		return StreamPosition{}, err
 	}
+	r.progress = make([]StreamPosition, len(r.chs))
+	var low StreamPosition
+	for i := range r.chs {
+		p, err := r.positionOf(r.posQueueOf(i))
+		if err != nil {
+			return StreamPosition{}, err
+		}
+		r.progress[i] = p
+		if i == 0 || p.Before(low) {
+			low = p
+		}
+	}
+	return low, nil
+}
+
+func (r *rabbitPublisher) positionOf(queue string) (StreamPosition, error) {
 	ch, err := r.conn.Channel()
 	if err != nil {
 		return StreamPosition{}, err
@@ -286,7 +355,7 @@ func (r *rabbitPublisher) Position(context.Context) (StreamPosition, error) {
 	var ok bool
 	if err := r.timed("the position", func() error {
 		var e error
-		msg, ok, e = ch.Get(r.posQueue, false)
+		msg, ok, e = ch.Get(queue, false)
 		return e
 	}); err != nil {
 		return StreamPosition{}, err

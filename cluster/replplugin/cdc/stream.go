@@ -93,6 +93,36 @@ type StreamPosition struct {
 	After   int64  `json:"after,omitempty"`
 }
 
+// Before says whether p is a position published before q: an earlier checkpoint, or the same one
+// published less far (a partial publish before a later partial one, any partial before the whole).
+// A publisher writing a checkpoint with several transactions in parallel (one per worker) keeps one
+// position per worker: its position is the lowest, and a worker whose own position is not Before a
+// publish's has that publish already and skips it.
+func (p StreamPosition) Before(q StreamPosition) bool {
+	if p.Applied.Seq != q.Applied.Seq {
+		return p.Applied.Seq < q.Applied.Seq
+	}
+	if p.Partial != q.Partial {
+		return p.Partial
+	}
+	if !p.Partial {
+		return false
+	}
+	if p.Table != q.Table {
+		return p.Table < q.Table
+	}
+	return p.After < q.After
+}
+
+// StreamWorkerOf is the worker of n (at least 1) that publishes the messages of key: the same
+// worker for a key at every checkpoint, so a key's messages keep their order.
+func StreamWorkerOf(key uint64, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	return int(key % uint64(n))
+}
+
 // StreamMessage is one message: a document written (Value its encoded row or event) or deleted
 // (Delete; Value the delete event with the event payload, else nil).
 type StreamMessage struct {
