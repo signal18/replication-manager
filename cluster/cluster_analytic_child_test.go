@@ -213,3 +213,24 @@ func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
 		t.Fatalf("on a granting plan: %v", err)
 	}
 }
+
+// The Kafka destination is an enterprise plugin (the signer's source/repl-mariadb-kafka-cdc): a
+// build without its binary refuses it with the tier, and an index into a Kafka app is refused at
+// its put with that reason; the free destinations are not gated.
+func TestKafkaDestinationIsEnterprise(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Conf.WorkingDir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC} {
+		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
+			t.Fatalf("%s without its binary: %v", name, err)
+		}
+	}
+	for _, name := range []string{ReplicationPluginMariaDBRabbitMQCDC, ReplicationPluginMariaDBElasticsearchCDC, ReplicationPluginMariaDBMemcachedCDC, ReplicationPluginMariaDBManticoreCDC} {
+		if err := cl.replPluginAllowed(name); err != nil && strings.Contains(err.Error(), "enterprise") {
+			t.Fatalf("%s is free: %v", name, err)
+		}
+	}
+}
