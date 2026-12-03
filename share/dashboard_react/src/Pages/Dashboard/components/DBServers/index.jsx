@@ -40,7 +40,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
   // own view, the row's details (its CDC info section), its actions being in its menu
-  // a replication running into this cluster (a link row): └→ alone in the first column (ChildMark)
+  // a replication running into this cluster (a link row): └→ in the Db column's signal slot (ChildMark)
 
   const serverName = (info) => {
     const row = info.row.original
@@ -88,10 +88,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     () => [
       columnHelper.accessor(
         (row) =>
-          // a link row has no menu: its └→ mark stands alone in this first column, where the ⋮ is
-          row.kind === 'replication_link' ? (
-            <span style={{ display: 'flex', justifyContent: 'center' }}><ChildMark row={row} /></span>
-          ) : row.kind === 'monitor_app' ? null : selectedCluster?.name && row.isExternal ? (
+          row.kind === 'monitor_app' || row.kind === 'replication_link' ? null : selectedCluster?.name && row.isExternal ? (
             <ExternalReplicaMenu e={row.external} linkId={row.kind === 'monitor_cdc' ? row.id : ''} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
           ) : selectedCluster?.name ? (
             <ServerMenu
@@ -122,9 +119,11 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           // the same width on every row, link or not
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
+            {/* the signal's slot: the signal, or on a link row (a replication into this cluster) its
+                └→, fitted to the signal's slot (16 px wide, 14 px high) */}
             <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
                 <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
-              ) : null}</span>
+              ) : row.isLinkRow ? <ChildMark row={row} size={10} /> : null}</span>
           </span>
         ),
         {
