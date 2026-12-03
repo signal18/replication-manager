@@ -298,7 +298,10 @@ interface's base, the family's own work its plugin.
    (`cdc:index-<index>`), an S3 feed. Its status is the replication's own `state`, set by the back end
    in the replication's JSON (`replicationLinkState`, `cluster/replication.go`, the monitor's rule for
    replicas): Slave, SlaveLate, SlaveErr for a channel; SlaveIdx, SlaveIdxLate, SlaveIdxErr for an
-   index link (named as Relay, RelayLate, RelayErr). Its IO/SQL threads are the link's copy and apply,
+   index link (named as Relay, RelayLate, RelayErr). The badge is a base state and a suffix, as
+   MASTER-VMaster: an index link reads SLAVE-Idx (SLAVE_LATE-Idx, SLAVE_ERROR-Idx; `ServerStatus`
+   maps the SlaveIdx constants), a CDC link to another instance or into an app SLAVE-Cdc
+   (`statusSuffix`), a native channel SLAVE. Its IO/SQL threads are the link's copy and apply,
    its Delay the link's, its GTID (or File:Pos) column the position it applied. Its name opens its
    details (plugin, ends, applied and read positions, error); no menu (the actions are the master's).
    No column added. On the parent's side, its children's masters stay right under its master (└→),

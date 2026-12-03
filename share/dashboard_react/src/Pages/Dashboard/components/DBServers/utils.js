@@ -181,6 +181,8 @@ export const parentLinkRows = (server, clusterName) =>
       return {
         kind: 'replication_link',
         isLinkRow: true,
+        // a link into an app (monitor_app): a CDC destination, -Cdc on its badge
+        appLink: server.kind === 'monitor_app',
         id: `${server.id}:${val(r.connectionName)}`,
         serverId: server.id,
         name,
@@ -211,3 +213,9 @@ export const childLinkRow = (server, externals) => {
   const state = states.sort((a, b) => (childStateRank[a] ?? 6) - (childStateRank[b] ?? 6))[0]
   return state ? { ...server, ownState: server.state, state, isVirtualMaster: false } : server
 }
+
+// statusSuffix: the badge suffix of a row (ServerStatus), in the form of -VMaster: -CDC for a CDC
+// link to another instance (monitor_cdc) or into an app (a link row under a monitor_app); an index
+// link's -Idx comes with its state (SlaveIdx)
+export const statusSuffix = (row) =>
+  row?.kind === 'monitor_cdc' || (row?.kind === 'replication_link' && row?.appLink) ? '-Cdc' : ''

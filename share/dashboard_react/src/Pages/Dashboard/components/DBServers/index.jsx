@@ -10,7 +10,7 @@ import ChildMark from './ChildMark'
 import LinkDetails from './LinkDetails'
 import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { parentLinkRows, childLinkRow, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
+import { parentLinkRows, childLinkRow, statusSuffix, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CDCIndexes from './CDCIndexes'
@@ -187,7 +187,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
       // a child's master (childLinkRow): its role in its own cluster in the title
       columnHelper.accessor((row) => (
         <span title={row?.ownState ? `replica of this cluster master; in its own cluster: ${row.ownState}` : undefined}>
-          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />
+          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} suffix={statusSuffix(row)} isBlinking={true} />
         </span>
       ), {
         cell: (info) => info.getValue(),

@@ -8,6 +8,7 @@ import TableType3 from '../../../../../components/TableType3'
 import CustomIcon from '../../../../../components/Icons/CustomIcon'
 import TableType2 from '../../../../../components/TableType2'
 import {
+  statusSuffix,
   channelsOf,
   linksOf,
   isLinkMarked,
@@ -248,7 +249,7 @@ function DBServerGrid({
                 )}
                 <Flex gap='1' wrap='wrap' p='2'>
                   <span title={rowData.ownState ? `replica of this cluster master; in its own cluster: ${rowData.ownState}` : undefined}>
-                    <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
+                    <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} suffix={statusSuffix(rowData)} isBlinking={true} />
                   </span>
                   {rowData.hasConfigDiff && (
                     <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
