@@ -124,7 +124,8 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           </span>
         ),
         {
-          cell: (info) => serverLink(info),
+          // the └→ mark is in the Server cell only
+          cell: (info) => serverName(info),
           header: 'Db',
           // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
           maxWidth: '64px',
@@ -328,7 +329,13 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     // a child's master is also among this cluster's servers (added from the child, ignored, so a
     // failover here repoints its link: AddChildServers): shown once, by its child row
     const childUrls = new Set((selectedCluster?.childServers || []).map((s) => s.url))
-    const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
+    // this cluster's servers only: the store keeps the servers of the cluster shown before until this
+    // cluster's arrive (a child's, whose master is one of the links here): until then, no table,
+    // never the links without their master
+    const ids = selectedCluster?.dbServers
+    const mine = (clusterServers || []).filter((s) => !Array.isArray(ids) || ids.includes(s.id))
+    if (Array.isArray(ids) && ids.length > 0 && mine.length === 0) return []
+    const own = mine.filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
     // the apps a product monitor plugin checks (monitor_app): masters in their own right, after the
     // servers; one fed by a link from this cluster's master is a replica of it, with the other links
     const allApps = selectedCluster?.monitoredApps || []
@@ -339,7 +346,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     const at = own.findIndex((s) => s.id === clusterMasterId)
     if (at < 0) return [...own, ...linked, ...apps]
     return [...own.slice(0, at + 1), ...linked, ...own.slice(at + 1), ...apps]
-  }, [clusterServers, selectedCluster?.name, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
+  }, [clusterServers, selectedCluster?.name, selectedCluster?.dbServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
 
   return tableData.length > 0 ? (
     <>

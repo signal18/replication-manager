@@ -63,6 +63,10 @@ const buildProxyStagingList = (proxies) =>
 
 const fulfilledHandlers = {
   'cluster/getClusterData': (state, action) => {
+    // another cluster: its servers are not the previous cluster's (setCluster)
+    if (state.clusterData?.name && state.clusterData.name !== action.payload.data?.name) {
+      state.clusterServers = null
+    }
     state.clusterData = action.payload.data
   },
   'cluster/getClusterAlerts': (state, action) => {
@@ -3180,6 +3184,12 @@ export const clusterSlice = createSlice({
       }
     },
     setCluster: (state, action) => {
+      // another cluster: the servers shown are the previous cluster's until this one's arrive; dropped,
+      // so that no view mixes them with this cluster's data (the servers table showed a child's links
+      // without this cluster's master)
+      if (state.clusterData?.name !== action.payload.data?.name) {
+        state.clusterServers = null
+      }
       state.clusterData = action.payload.data
     },
     // setClusterView is toggled by Home at the SAME two transitions that flip
