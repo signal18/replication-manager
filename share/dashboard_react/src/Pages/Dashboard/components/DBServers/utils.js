@@ -199,3 +199,15 @@ export const parentLinkRows = (server, clusterName) =>
         ignored: false
       }
     })
+
+// childLinkRow: a child cluster's master as the parent's table shows it: a replica of the parent's
+// master (anything parent to child is a Slave). Its status is the worst of its links' states as the
+// back end words them for this cluster's replicas (externalReplicas: Slave, SlaveLate, SlaveErr), its
+// own Failed / Suspect / Maintenance first; its role in its own cluster (ownState) for the title.
+const childStateRank = { Failed: 0, Suspect: 1, Maintenance: 2, SlaveErr: 3, SlaveLate: 4, Slave: 5 }
+export const childLinkRow = (server, externals) => {
+  const states = (externals || []).filter((e) => e?.serverId && e.serverId === server.id).map((e) => e.state)
+  if (['Failed', 'Suspect', 'Maintenance'].includes(server.state)) states.push(server.state)
+  const state = states.sort((a, b) => (childStateRank[a] ?? 6) - (childStateRank[b] ?? 6))[0]
+  return state ? { ...server, ownState: server.state, state, isVirtualMaster: false } : server
+}

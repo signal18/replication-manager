@@ -10,7 +10,7 @@ import ChildMark from './ChildMark'
 import LinkDetails from './LinkDetails'
 import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { parentLinkRows, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
+import { parentLinkRows, childLinkRow, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CDCIndexes from './CDCIndexes'
@@ -41,7 +41,13 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
   // own view, the row's details (its CDC info section), its actions being in its menu
   // a row that replicates from this cluster's master through a link: └→ before its name (ChildMark)
-  const serverLink = (info) => <><ChildMark row={info.row.original} />{serverName(info)}</>
+  // the mark and the name on one line: the name's box is a block, a flex row keeps them side by side
+  const serverLink = (info) => (
+    <span style={{ display: 'inline-flex', alignItems: 'baseline', maxWidth: '100%' }}>
+      <ChildMark row={info.row.original} />
+      {serverName(info)}
+    </span>
+  )
 
   const serverName = (info) => {
     const row = info.row.original
@@ -184,7 +190,12 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         maxWidth: '40px',
         width: '40px'
       }),
-      columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
+      // a child's master (childLinkRow): its role in its own cluster in the title
+      columnHelper.accessor((row) => (
+        <span title={row?.ownState ? `replica of this cluster master; in its own cluster: ${row.ownState}` : undefined}>
+          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />
+        </span>
+      ), {
         cell: (info) => info.getValue(),
         header: 'Status',
         width: '80px',
@@ -320,7 +331,9 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   // instances (monitor_cdc), each with the link the menu acts on
   const tableData = useMemo(() => {
     const links = selectedCluster?.externalReplicas || []
-    const children = (selectedCluster?.childServers || []).map((s) => ({ ...s, isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
+    // a child's master is a replica of this cluster's master here: its status is its link's
+    // (childLinkRow), its own role in its title
+    const children = (selectedCluster?.childServers || []).map((s) => ({ ...childLinkRow(s, links), isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
     const cdc = (selectedCluster?.cdcLinks || []).map((l) => ({ ...l, isExternal: true, external: l.link }))
     // a child's master is also among this cluster's servers (added from the child, ignored, so a
     // failover here repoints its link: AddChildServers): shown once, by its child row
