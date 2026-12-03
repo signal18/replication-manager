@@ -6,9 +6,18 @@ TMP_DIR=%%ENV:SVC_CONF_ENV_JOBS_DATADIR%%
 
 trap 'sigterm_handler' SIGTERM
 
+# sigterm_handler stops the job in flight and exits. This script is PID 1 of the jobs container:
+# it never signals PID 1 from its own handler (the handler then ran again inside itself until
+# bash overflowed its stack: a bash segfault at every stop of the jobs container), and a second
+# TERM while stopping is ignored.
 function sigterm_handler() {
-    kill -TERM 1
-    sleep 1
+    trap '' SIGTERM
+    if [ -n "${job_pid:-}" ]; then
+        kill -TERM "$job_pid" 2>/dev/null
+    fi
+    if [ "${LAUNCHER_PID:-$$}" != 1 ]; then
+        kill -TERM 1 2>/dev/null
+    fi
     exit 0
 }
 
@@ -44,7 +53,11 @@ cleanup_run_dirs "$TMP_DIR"
 
 while true
 do 
-    /bin/bash /docker-entrypoint-initdb.d/dbjobs_new
+    # in the background: a TERM is handled at once, not after the job
+    /bin/bash /docker-entrypoint-initdb.d/dbjobs_new &
+    job_pid=$!
+    wait "$job_pid"
+    job_pid=""
     # give change to trap docker sigterm
     for _ in {1..120}; do sleep 0.5 ; done
 done

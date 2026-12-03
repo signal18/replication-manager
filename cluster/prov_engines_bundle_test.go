@@ -534,3 +534,21 @@ echo "left: $(sort "$store" | tr '\n' ' ') mark=$( [ -e "$DIR/mark" ] && echo ye
 		}
 	}
 }
+
+// The jobs launcher's TERM handler, as PID 1 of the jobs container: it stops the job in flight
+// and exits, never signals PID 1 (itself: the handler re-entered until bash overflowed its stack).
+func TestDbjobsLauncherSigtermHandler(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	script := `eval "$(sed -n '/^function sigterm_handler()/,/^}/p' ../share/scripts/dbjobs_launcher_with_sigterm.sh)"
+kill() { echo "kill $*"; }
+job_pid=4242 LAUNCHER_PID=1
+( sigterm_handler ); echo "exit=$?"
+job_pid="" LAUNCHER_PID=77
+( sigterm_handler ); echo "exit=$?"`
+	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "kill -TERM 4242\nexit=0\nkill -TERM 1\nexit=0" {
+		t.Fatalf("%v %q", err, out)
+	}
+}
