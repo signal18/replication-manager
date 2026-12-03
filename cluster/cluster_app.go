@@ -1252,10 +1252,13 @@ func (cluster *Cluster) registerEngineAppAsServer(appcnf *config.AppConfig) {
 	cluster.SetProvDbAgents(strings.Join(cleaned, ","))
 }
 
+// GetAppByHostPort finds an app by the host as declared (its name) or as monitored (the
+// name qualified with the orchestrator's domain), and its port: a drop by the host as typed
+// found nothing and dropped nothing.
 func (cluster *Cluster) GetAppByHostPort(host, port string) (*App, int) {
 	// Check if the app exists in the cluster
 	for i, app := range cluster.Apps {
-		if app.GetHost() == host && app.GetPort() == port {
+		if (app.GetHost() == host || app.GetName() == host) && app.GetPort() == port {
 			return app, i // Return the existing app and its index
 		}
 	}

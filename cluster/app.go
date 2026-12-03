@@ -244,7 +244,9 @@ func NewApp(placement int, cluster *Cluster, appHost string) *App {
 	appCnf := cluster.GetAppConfig(app.Name, app.Port)
 	app.SetPlacement(placement, appCnf.ProvAppAgents, conf.SlapOSAppPartitions)
 	app.AppConfig = appCnf
-	if conf.ProvNetCNI {
+	// the orchestrator's DNS name of the app's service, never for an address: an app
+	// declared by IP is reached at that IP (10.60.63.246.dev3.svc.cloud18 resolved nowhere)
+	if conf.ProvNetCNI && !misc.IsIPLiteral(app.Host) {
 		app.Host = app.Host + "." + cluster.Name + ".svc." + conf.ProvOrchestratorCluster
 	}
 
