@@ -40,6 +40,10 @@ func (cluster *Cluster) replFeedPath() string {
 	return filepath.Join(cluster.replPluginDir(), feedTOMLName)
 }
 
+// ReplicationFeedPath is the TOML of the cluster's CDC feed (the regression tests stop its
+// process by it).
+func (cluster *Cluster) ReplicationFeedPath() string { return cluster.replFeedPath() }
+
 // FeedObjectName is the publication and the slot of the feed on the source, from the cluster's
 // name (lower case letters, digits and _: never an identifier that needs quoting)
 func FeedObjectName(cluster string) string {

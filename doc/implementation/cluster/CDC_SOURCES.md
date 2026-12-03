@@ -31,8 +31,18 @@ apply and its position, the staging, the status. The source:
   never dropped). The apply is not running yet, so no checkpoint of an earlier attempt can land
   after a table is emptied; the checkpoints of an unfinished load are removed first.
 - `Run`: the initial load (`Sink.Load`, `Sink.FinishLoad` at the position the stream starts
-  from), then the changes (`Insert`, `Update`, `Delete`, `Commit` at each transaction's end with
-  the source's position). A period closes only at a commit. The source acknowledges its log only
+  from), then the changes (`Insert`, `Update`, `Delete`, `Truncate`, `Commit` at each
+  transaction's end with the source's position and commit time: the period's first commit time
+  is where the link's delay counts from).
+- `Truncate`: the source emptied a table. The rows buffered for it in the open period are void;
+  the checkpoint's table carries `Truncate` (`wire.TableFiles`), and the apply empties the
+  destination table in the checkpoint's transaction (a `DELETE`, never `TRUNCATE TABLE`, which
+  would commit it) before the deletes and inserts that followed. Applied twice, the same table.
+  A staged destination refuses it (the feed stops with the reason: rebuild).
+- `SourceEpoch` / `SetSourceEpoch`: the source's lineage at the position (PostgreSQL:
+  `<system identifier>/<timeline>`), kept in the State. A source whose positions restart on a new
+  line after a failover checks, at its resume on another epoch, that the position is not past
+  the fork. A period closes only at a commit. The source acknowledges its log only
   up to `Sink.Applied()` (what the destination committed), or up to its position when
   `Sink.Idle()` (nothing captured waits).
 - `Dropper` (optional): the plugin run with `-drop` removes what the source created on the
@@ -40,7 +50,7 @@ apply and its position, the staging, the status. The source:
 
 The position is the source's own: `State.GTID` holds a PostgreSQL LSN for that source. The wire
 gains generic fields only: `Config.SourceKind`, `Config.SourceOptions`, `Endpoint.Database`;
-`State.NeedsInit`, `Reason`, `Owned`; `Status.SourceKind`, `SourceRetainedMB`,
+`State.NeedsInit`, `Reason`, `Owned`, `SourceEpoch`; `TableFiles.Truncate`; `Status.Truncates`; `Status.SourceKind`, `SourceRetainedMB`,
 `SourceRetainedMaxMB`, `SourceWarning`, `InitialLoad`, `InitialLoadTables`, `SourceStatements`;
 the state `needs_init`. The InnoDB destination moved into the core (`cdc.InnoDB`) so a capture
 plugin reuses it.
@@ -83,6 +93,16 @@ plugin reuses it.
 - The feed appears through the generic replication interface as a link of kind cdc (lag,
   position read and applied, last error, from its status line); its rejoin is the resume from
   its slot, or a new initial load when the slot is gone.
+- Dashboard: the feed is a link into the destination's master from another cluster, so its row
+  (`replicationRow`, MONITOR_PLUGIN.md "The row of a monitored object") is a plain SLAVE row under
+  the master, named `<source master host> (postgresql-feed)` (`linkKind`: a plugin
+  `repl-<engine>-mariadb-cdc` whose engine is not MariaDB is `<engine>-feed`), its IO and SQL the
+  plugin's capture and apply, its delay the apply's (now minus the commit time of the oldest
+  transaction not applied; 0 when nothing waits), its position the LSN applied (the details: the
+  LSN read).
+- Source failover: the TOML follows the source cluster's master (`replFeedConfig`), so after a
+  failover of the PostgreSQL cluster the supervisor restarts the plugin on the new primary. What
+  happens to the slot is the plugin's, below.
 
 ## PostgreSQL to MariaDB (enterprise plugin)
 
@@ -102,12 +122,32 @@ guarantees:
   silent conversion (LOAD DATA LOCAL would only warn).
 - **DDL**: pgoutput carries none. A relation whose columns changed stops the feed (schema drift)
   with the state; it resumes once the destination has the same columns, or after a new initial
-  load. A `TRUNCATE` needs a new initial load.
+  load.
+- **TRUNCATE**: streamed (every table a `TRUNCATE ... CASCADE` empties that the feed carries),
+  in its transaction: the destination table emptied, then the rows written after it. A
+  publication the feed did not create that does not publish truncate is a warning (WARN0360):
+  the destination would keep its rows.
+- **Source failover** (the PostgreSQL cluster's primary replaced by a standby):
+  - PostgreSQL 17: the slot is created with `FAILOVER` (`CREATE_REPLICATION_SLOT ... LOGICAL
+    pgoutput (SNAPSHOT 'export', FAILOVER true)`). A standby that synchronizes slots
+    (`sync_replication_slots = on`, `hot_standby_feedback = on`, `primary_slot_name`, a `dbname`
+    in `primary_conninfo`: the client's configuration, never changed by the feed) holds a copy;
+    after its promotion the feed resumes from the slot, no new initial load.
+  - Before 17, or a standby that did not synchronize the slot: the slot is not on the new primary,
+    the feed stops with ERR00140 (a new initial load), the reason naming the failover (timeline A
+    to B), the new primary and why the slot is missing. Warned beforehand (WARN0360).
+  - The fork: the State keeps the timeline of the position (`SourceEpoch`). Resumed on another
+    timeline, the plugin reads `TIMELINE_HISTORY` and refuses (ERR00140) a position past the point
+    where its timeline ended: those changes were the old primary's alone (an asynchronous standby
+    promoted) and are on the destination. `synchronized_standby_slots` on the primary (17) makes
+    the walsender wait for the standbys before it sends a change, so the feed never gets ahead of
+    them; unset, it is a warning. Another system identifier (another cluster) is refused too.
 - **Safety**:
   - creating the publication and the slot is an explicit opt-in, off by default, each statement
     logged as it ran; without it the feed says which statement to run;
-  - the slot's retained WAL is a state; above the bound the feed drops its own slot, stops with
-    ERR00140 and needs a new initial load; `max_slot_wal_keep_size` unset is a warning;
+  - the slot's retained WAL is a state (CINF0040); from 80% of the bound a warning (WARN0360);
+    above the bound the feed drops its own slot, stops with ERR00140 and needs a new initial
+    load; `max_slot_wal_keep_size` unset is a warning;
   - the client's other slots and publications are never changed: a publication the feed did not
     create must already carry the tables, a slot of the same name the feed did not create is
     refused;
@@ -151,5 +191,10 @@ The purpose is a **migration** with a way back, not multi-master.
 
 - Unit: the sink (`cdc/source_test.go`: load then changes, closing at commit only, tables not
   carried); `dbhelper.CreateTableFromColumnsSQL`; the plugin's type table and conversions.
-- Real (T13): PostgreSQL 16 to MariaDB 11.4, initial load, inserts, updates, deletes, a stop with
-  writes and the catch-up, the slot's retained WAL state.
+- Unit: the truncate in the sink and its checkpoint (`TestSinkTruncate`), the source epoch; the
+  plugin's fork check (`TestForkCheck`), failover slot command and warnings; the feed's row
+  (`TestReplicationRowOfAPostgreSQLFeed`).
+- Real (T13): `regtest/test_cdc_feed_postgres.go` (`testCDCFeedPostgres`, run by name with
+  `REPMAN_REGTEST_CDC_SOURCE_CLUSTER`): initial load of varied types, inserts, updates (one of the
+  key), deletes, a TRUNCATE inside a transaction, three SIGKILL of the plugin while the source
+  writes, a stop with writes and the catch-up, the slot's retained WAL state, a rebuild.
