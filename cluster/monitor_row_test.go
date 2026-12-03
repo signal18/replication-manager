@@ -7,6 +7,7 @@ package cluster
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -53,9 +54,17 @@ func TestReplicationRowOfAnIndexLink(t *testing.T) {
 		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}}}
 	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
 	row := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), []string{"sales_duck"})
-	if row.Name != "sales_duck (DuckDB)" || row.Engine != "DuckDB" {
-		t.Errorf("name %q engine %q, want \"sales_duck (DuckDB)\"", row.Name, row.Engine)
+	if row.Name != "db1.parent (mariadb-cdc/DuckDB)" || row.Engine != "DuckDB" {
+		t.Errorf("name %q engine %q, want \"db1.parent (mariadb-cdc/DuckDB)\"", row.Name, row.Engine)
 	}
+	if !strings.HasPrefix(row.Title, "sales_duck") {
+		t.Errorf("title %q: the index goes in the title", row.Title)
+	}
+	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "columnstore"}}
+	if mcs := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), nil); mcs.Name != "db1.parent (mariadb-cdc/ColumnStore)" {
+		t.Errorf("name %q, want the engine in its own spelling", mcs.Name)
+	}
+	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}
 	if row.Kind != MonitorKindReplication || row.ParentId != "db1" || row.ObjectId != "db1" || row.Link != "cdc:index-sales_duck" {
 		t.Fatalf("row %+v", row)
 	}
