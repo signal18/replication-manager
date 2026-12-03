@@ -176,6 +176,25 @@ func (repman *ReplicationManager) isAdminUser(username string) bool {
 	return false
 }
 
+// isAPIUser reports whether username is an API user, a local account: a password stored in
+// repman on a cluster where it is loaded (cluster.IsLocalOnlyAccount, the auth model of
+// doc/implementation/security/API_CREDENTIAL_AUTH_MODEL.md). It signs in with that password
+// only, never through Cloud18. Every other account is a Cloud18 (SSO) user, validated by
+// Cloud18 only. Grants and roles play no part. The registering user (cloud18-gitlab-user) is
+// the model's one exception: an SSO account, never local, even if a list names it with a
+// password.
+func (repman *ReplicationManager) isAPIUser(username string) bool {
+	if username == "" || (repman.Conf.Cloud18GitUser != "" && username == repman.Conf.Cloud18GitUser) {
+		return false
+	}
+	for _, cl := range repman.Clusters {
+		if cl.IsLocalOnlyAccount(username) {
+			return true
+		}
+	}
+	return false
+}
+
 func (repman *ReplicationManager) SharedirHandler(folder string) http.Handler {
 	sub, err := fs.Sub(share.EmbededDbModuleFS, folder)
 	if err != nil {
@@ -910,14 +929,14 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 	resetAuthTry := func() {
 		repman.UserAuthTry.Store(user.Username, authTry{User: user.Username, Try: 0, Time: time.Now()})
 	}
-	// Cloud18 logins only (Cloud18LoginRequired, #2262): a local account other than the admin
-	// accounts and `system` is refused, whatever its password; the person signs in with Cloud18.
-	// Every refusal there is one answer, admin accounts included: never an oracle of the local
-	// password or of which accounts are admin accounts.
+	// Cloud18 logins only (Cloud18LoginRequired, #2262): the login page goes to Cloud18; API
+	// users (a password stored in repman) and `system` sign in with their password through the
+	// admin zone. Every refusal there is one answer: never an oracle of the local password or of
+	// which accounts are API users.
 	cloud18Only := repman.Conf.Cloud18LoginRequired()
 	invalid := "Error logging in: Invalid credentials"
 	if cloud18Only {
-		invalid += ". This replication-manager takes Cloud18 logins only: sign in with Cloud18 (local accounts other than admin accounts sign in through the admin zone only)"
+		invalid += ". This replication-manager takes Cloud18 logins only: sign in with Cloud18 (accounts with a local password sign in through the admin zone only)"
 	}
 	authFail := func() {
 		repman.logSecurityEvent("api_auth_failure", user.Username, r.RemoteAddr, "API authentication failure: invalid credentials")
@@ -991,13 +1010,11 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 
 	// ── Cloud18 ───────────────────────────────────────────────────────────────
 
-	// Admin users always authenticate via local credentials only; no SSO. EXCEPTION:
-	// the registering SSO user (Cloud18GitUser) is granted global-admin-show (it's the
-	// owner), but its credential is a GitLab/SSO password, NOT a local one — so forcing
-	// it down the local-only path makes it fail local auth and 401, breaking SSO login
-	// for the registering user (and every peer connection that uses it). Let it fall
-	// through to the SSO path below.
-	if repman.isAdminUser(user.Username) && user.Username != repman.Conf.Cloud18GitUser {
+	// An API user (a password stored in repman, admin included) authenticates with that
+	// password only, never through Cloud18. Every other account is a Cloud18 user and goes
+	// to the Cloud18 path below, whatever grant or role it holds: the login never reads
+	// grants or roles. The registering user (Cloud18GitUser) is a Cloud18 user (isAPIUser).
+	if repman.isAPIUser(user.Username) {
 		userInfo, ok := tryLocalAuth()
 		if !ok {
 			authFail()
