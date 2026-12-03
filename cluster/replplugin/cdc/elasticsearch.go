@@ -352,7 +352,7 @@ func (e *esStore) Clear(ctx context.Context, prefix string) (bool, error) {
 			return false, err
 		}
 	}
-	settings := `{"settings":{"index":{"auto_expand_replicas":"0-1"}}}`
+	settings := fmt.Sprintf(`{"settings":{"index":{"auto_expand_replicas":"0-1","number_of_shards":%d}}}`, e.shards(ctx))
 	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table)), "application/json", []byte(settings)); err != nil {
 		return false, err
 	}
@@ -642,4 +642,37 @@ func (e *esStore) Count(ctx context.Context, table string) (int64, error) {
 		return 0, fmt.Errorf("_count: %w", err)
 	}
 	return c.Count, nil
+}
+
+// esMaxShards bounds the primary shards of an index.
+const esMaxShards = 32
+
+// shards is the primary shards of a documents' index: the processors of the busiest data node
+// (its allocated_processors, the app's cores), between 1 and esMaxShards. An aggregation runs one
+// thread per shard (a composite aggregation never splits within one): with one shard the 212M-row
+// bench's cubes used under 2 of the app's 16 cores. 1 when the nodes cannot be read.
+func (e *esStore) shards(ctx context.Context) int {
+	_, b, err := e.do(ctx, http.MethodGet, "/_nodes/data:true/os?filter_path=nodes.*.os.allocated_processors", "", nil)
+	if err != nil {
+		return 1
+	}
+	return esShardsOf(b)
+}
+
+func esShardsOf(b []byte) int {
+	var r struct {
+		Nodes map[string]struct {
+			OS struct {
+				Allocated int `json:"allocated_processors"`
+			} `json:"os"`
+		} `json:"nodes"`
+	}
+	if json.Unmarshal(b, &r) != nil {
+		return 1
+	}
+	n := 1
+	for _, v := range r.Nodes {
+		n = max(n, v.OS.Allocated)
+	}
+	return min(n, esMaxShards)
 }

@@ -1024,6 +1024,9 @@ checks, init and restart as Valkey (T2), only the store differs.
   rewriting it). An index written before keeps its sets in its meta index, no longer read nor written.
 - **The destination's records** in `<index>-rm-meta` (mapped `dynamic: false`, so nothing of it is
   indexed): `_schema` (the description, as `{"v": ...}`).
+- **Shards**: the documents' index gets one primary shard per processor of the busiest data node
+  (`allocated_processors`, the app's cores; 1 to 32): an aggregation runs one thread per shard, a
+  composite aggregation never splits within one (one shard used under 2 of 16 cores on the bench).
 - **Init** (`kvIniter`, like Manticore's, 04/12): both indices dropped and made again, the fields typed,
   `refresh_interval -1` and no replica during the load; the rows written without the `_mget` id lookup
   nor any delete (the index this process made holds none of the keys), one writer per init slice (the

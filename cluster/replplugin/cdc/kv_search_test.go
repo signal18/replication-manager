@@ -212,3 +212,11 @@ func TestElasticsearchFieldTypes(t *testing.T) {
 		t.Fatalf("query %s", q)
 	}
 }
+
+func TestElasticsearchShards(t *testing.T) {
+	for body, want := range map[string]int{`{"nodes":{"a":{"os":{"allocated_processors":16}}}}`: 16, `{"nodes":{"a":{"os":{"allocated_processors":64}}}}`: esMaxShards, `{}`: 1, `x`: 1} {
+		if got := esShardsOf([]byte(body)); got != want {
+			t.Fatalf("%s: %d shards, want %d", body, got, want)
+		}
+	}
+}
