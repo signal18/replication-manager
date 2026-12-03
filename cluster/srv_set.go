@@ -150,9 +150,16 @@ func (server *ServerMonitor) SetSemiSyncLeader() (string, error) {
 	return logs, nil
 }
 
+// errNoServerConn is returned by the read-only switches of a server without a connection (an
+// unconnected or failed server): the caller logs it, the monitor never dereferences a nil pool.
+var errNoServerConn = errors.New("no connection to the server")
+
 func (server *ServerMonitor) SetReadOnly() (string, error) {
 	cluster := server.ClusterGroup
 	logs := ""
+	if server.Conn == nil {
+		return logs, errNoServerConn
+	}
 	if server.IsPostgreSQLHost() {
 		// PostgreSQL's read_only is default_transaction_read_only, set live for every
 		// session (a standby in recovery is read-only by nature and needs nothing)
@@ -252,6 +259,9 @@ func (server *ServerMonitor) SetReadWrite() error {
 	if cluster.Conf.Arbitration && cluster.IsFailedArbitrator {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel ReadWrite on %s caused by arbitration failed ", server.URL)
 		return errors.New("Arbitration is Failed")
+	}
+	if server.Conn == nil {
+		return errNoServerConn
 	}
 	if server.IsPostgreSQLHost() {
 		if !server.IsReadOnly() {
