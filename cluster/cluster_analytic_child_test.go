@@ -223,12 +223,12 @@ func TestKafkaDestinationIsEnterprise(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC} {
+	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC, ReplicationPluginMariaDBDuckDBCDC, ReplicationPluginMariaDBS3CDC} {
 		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
 			t.Fatalf("%s without its binary: %v", name, err)
 		}
 	}
-	for _, name := range []string{ReplicationPluginMariaDBRabbitMQCDC, ReplicationPluginMariaDBElasticsearchCDC, ReplicationPluginMariaDBMemcachedCDC, ReplicationPluginMariaDBManticoreCDC} {
+	for _, name := range []string{ReplicationPluginMariaDBRabbitMQCDC, ReplicationPluginMariaDBElasticsearchCDC, ReplicationPluginMariaDBMemcachedCDC, ReplicationPluginMariaDBManticoreCDC, ReplicationPluginMariaDBMariaDBCDC, ReplicationPluginMariaDBColumnStoreCDC} {
 		if err := cl.replPluginAllowed(name); err != nil && strings.Contains(err.Error(), "enterprise") {
 			t.Fatalf("%s is free: %v", name, err)
 		}

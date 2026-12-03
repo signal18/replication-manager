@@ -113,11 +113,12 @@ var cdcPlugins = []cdcPluginDef{
 	// the enterprise DuckDB plugin: a destination of its own in table mode (a DuckDB child), and the
 	// apply of the DuckDB engine of the MariaDB destination's indexes, declared here for its
 	// binaries delivered before their manifest said so
-	withApplyProvider(cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-		ReplicationPluginMariaDBMariaDBCDC, "duckdb"),
+	enterpriseOnly(withApplyProvider(cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+		ReplicationPluginMariaDBMariaDBCDC, "duckdb")),
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	// the S3 destination: an enterprise plugin of the signer's source (its manifest says so too)
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize)),
 	// the PostgreSQL capture (CDC_SOURCES.md): an enterprise plugin, built only from the private
 	// plugin set; known here so that a build without it refuses the feed with its tier
 	enterpriseOnly(cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration)),
