@@ -373,6 +373,9 @@ type replicationJSON struct {
 	SourceServer  string `json:"sourceServer"`
 	TargetCluster string `json:"targetCluster"`
 	TargetServer  string `json:"targetServer"`
+	// State: the link's state in the words of the replicas (replicationLinkState): Slave, SlaveLate,
+	// SlaveErr; SlaveIdx, SlaveIdxLate, SlaveIdxErr for an index link of a CDC child
+	State string `json:"state,omitempty"`
 }
 
 // replicationEnds are the ends' names of an object decoded from JSON, which has no live server
@@ -441,9 +444,31 @@ func (r *replicationBase) MarshalJSON() ([]byte, error) {
 		j.TargetServer = r.target.URL
 		if r.target.ClusterGroup != nil {
 			j.TargetCluster = r.target.ClusterGroup.Name
+			j.State = r.target.ClusterGroup.replicationLinkState(r.row)
 		}
 	}
 	return json.Marshal(j)
+}
+
+// replicationLinkState is the state of a replication row in the words of the cluster's replicas,
+// by the monitor's rule (externalReplicaState: a thread stopped or a last error is SlaveErr, a lag
+// over failover-max-slave-delay SlaveLate); an index link of a CDC child (cdc:index-<index>) is an
+// index, not a server: SlaveIdx, SlaveIdxErr, SlaveIdxLate, as Relay, RelayErr, RelayLate.
+func (cluster *Cluster) replicationLinkState(row dbhelper.SlaveStatus) string {
+	if cluster == nil || cluster.Conf == nil {
+		return ""
+	}
+	st := cluster.externalReplicaState(row)
+	if !strings.HasPrefix(row.ConnectionName.String, cdcLinkPrefix+replPluginIndexDestPrefix) {
+		return st
+	}
+	switch st {
+	case stateSlaveErr:
+		return stateSlaveIdxErr
+	case stateSlaveLate:
+		return stateSlaveIdxLate
+	}
+	return stateSlaveIdx
 }
 
 // mutableRow is the stored row of a replication built here, for the monitor's own adjustments

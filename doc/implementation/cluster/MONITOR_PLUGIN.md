@@ -292,17 +292,16 @@ interface's base, the family's own work its plugin.
    `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
    `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
    same table component).
-   **Slave rows (03/12):** in the parent's servers table and cards, each link of the master is a
-   slave row of it, right under it (└→), like a regular replica. The object keeps its one state; the
-   GUI's row is a view of it as a replica of this master (`asLinkRow`, `DBServers/utils.js`): status =
-   the worst of its links' states in `externalReplicas` (Slave, SlaveLate, SlaveErr, the back end's
-   words for this cluster's replicas), the server's own Failed / Suspect / Maintenance first; its
-   replication rows = its links whose `sourceCluster` is this cluster only, the worst first (stopped,
-   then delay, then furthest behind in the same GTID domain), so the IO/SQL, Delay and Use GTID
-   columns read it; GTID column = that link's `gtidSlavePos`. Its role in its own cluster (Master)
-   is in the status's title and the expanded row, which lists each of its links. An app with a link
-   from this master becomes such a row too; an app without one stays a master after the servers. A
-   CDC link (monitor_cdc) is a replica row in the back end already. No column added. The external
+   **Link rows on the child (03/12):** in a child cluster's servers table and cards, right under its
+   master, one replica row per replication running into it from a parent (`parentLinkRows`,
+   `DBServers/utils.js`): a native channel from the parent's master, each CDC index link
+   (`cdc:index-<index>`), an S3 feed. Its status is the replication's own `state`, set by the back end
+   in the replication's JSON (`replicationLinkState`, `cluster/replication.go`, the monitor's rule for
+   replicas): Slave, SlaveLate, SlaveErr for a channel; SlaveIdx, SlaveIdxLate, SlaveIdxErr for an
+   index link (named as Relay, RelayLate, RelayErr). Its IO/SQL threads are the link's copy and apply,
+   its Delay the link's, its GTID (or File:Pos) column the position it applied. Its name opens its
+   details (plugin, ends, applied and read positions, error); no menu (the actions are the master's).
+   No column added. The parent's side is unchanged: it lists its children's masters (└→). The external
    replica of an index link (`cdc:index-<index>`) is named by its index (it read `all`).
    **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
    repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
