@@ -142,6 +142,10 @@ guarantees:
     promoted) and are on the destination. `synchronized_standby_slots` on the primary (17) makes
     the walsender wait for the standbys before it sends a change, so the feed never gets ahead of
     them; unset, it is a warning. Another system identifier (another cluster) is refused too.
+  - A slot of the same name left on the old primary, now a standby (the feed's slot from before a
+    switchover), blocks the synchronization of the new primary's slot to it (PostgreSQL keeps a
+    local slot over a synced one): it must be dropped on that standby for the next failover to
+    keep the feed (dev3 03/12). The feed never connects to the standbys, so it does not drop it.
 - **Safety**:
   - creating the publication and the slot is an explicit opt-in, off by default, each statement
     logged as it ran; without it the feed says which statement to run;
@@ -187,6 +191,28 @@ The purpose is a **migration** with a way back, not multi-master.
    status; the owned-objects list for the slot a reverse feed would create; the needs-init state
    for a side that lost its position.
 
+## The enterprise boundary
+
+The PostgreSQL capture is enterprise: its code (pgoutput, the publication and slot, the type
+mapping) is only in the private plugin set (`source/replplugin-postgresql` of the signer
+repository), built with `PLUGIN_ENTERPRISE=ON`, signed, its manifest `tier: enterprise`, and the
+binary refuses to run without `REPMAN_REPLPLUGIN_ENTERPRISE_PLAN=1`. replication-manager keeps the
+generic part: the capture source contract and the core (`cdc.MainSource`, `Sink`), the settings,
+the supervisor, the states, the row. It knows the plugin's name as enterprise
+(`enterpriseOnly` in `cdcPlugins`): without its binary (a public build) the feed is refused with
+ERR00132 "is an enterprise plugin, not installed on this replication-manager...", and with its
+binary on a plan that does not grant it, "needs an enterprise plan".
+
+## What a destination would change on load
+
+A capture source converts every value to the destination's type, so a LOAD DATA LOCAL warning on
+its rows (a value the column refused, truncated or turned into its zero: LOCAL turns errors into
+warnings) is never applied: the checkpoint is rolled back and the feed stops with the warning
+(`dbhelper.SessionWarnings` after each table's load, capture sources only). Found on dev3 03/12:
+MariaDB's UUID type refuses the UUID versions RFC 4122 does not define (PostgreSQL accepts any
+128-bit value), and 1197 of 5000 md5-made uuids were stored as `00000000-...`; the plugin maps
+uuid to CHAR(36) since.
+
 ## Tests
 
 - Unit: the sink (`cdc/source_test.go`: load then changes, closing at commit only, tables not
@@ -194,6 +220,14 @@ The purpose is a **migration** with a way back, not multi-master.
 - Unit: the truncate in the sink and its checkpoint (`TestSinkTruncate`), the source epoch; the
   plugin's fork check (`TestForkCheck`), failover slot command and warnings; the feed's row
   (`TestReplicationRowOfAPostgreSQLFeed`).
+- dev3 03/12 (PostgreSQL 17.11 stream pair to MariaDB 11.4 pair, tables of 5,000 rows of every
+  mapped type and 500,000 to 970,000 narrow rows): initial load equal (row-by-row checksum),
+  inserts, updates (key changes too), deletes, a TRUNCATE in a transaction; SIGKILL of the plugin
+  during the load's capture (twice), the load's apply (three times) and the stream (three times),
+  a repman restart during a 7-minute write load: equal each time; the slot's WAL at 82% of the
+  bound (warning), over it (slot dropped, ERR00140, rebuild); a switchover without slot sync
+  (ERR00140 naming the failover), and with a synchronized failover slot (resumed, no new initial
+  load, equal).
 - Real (T13): `regtest/test_cdc_feed_postgres.go` (`testCDCFeedPostgres`, run by name with
   `REPMAN_REGTEST_CDC_SOURCE_CLUSTER`): initial load of varied types, inserts, updates (one of the
   key), deletes, a TRUNCATE inside a transaction, three SIGKILL of the plugin while the source
