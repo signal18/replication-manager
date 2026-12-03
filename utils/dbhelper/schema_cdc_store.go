@@ -516,3 +516,16 @@ func CDCOutboxClear(ctx context.Context, conn *sqlx.Conn, schema, table string) 
 	pg := IsPostgresConn(conn)
 	return cdcStoreExec(ctx, conn, "DELETE FROM "+cdcStoreTable(pg, schema, table+"_rm_outbox"))
 }
+
+// CDCOutboxDelete removes the messages of documents ids from the outbox of table (a document
+// written back to the value it had before the checkpoint: no message).
+func CDCOutboxDelete(ctx context.Context, conn *sqlx.Conn, schema, table string, ids []uint64) (string, error) {
+	if len(ids) == 0 {
+		return "", nil
+	}
+	pg := IsPostgresConn(conn)
+	args, marks := uintArgs(pg, ids)
+	q := conn.Rebind("DELETE FROM " + cdcStoreTable(pg, schema, table+"_rm_outbox") + " WHERE " + cdcStoreIdent(pg, CDCStoreDocID) + " IN (" + marks + ")")
+	_, err := conn.ExecContext(ctx, q, args...)
+	return q, err
+}

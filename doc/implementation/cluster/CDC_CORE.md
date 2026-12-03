@@ -977,6 +977,12 @@ rest is one code path:
   one transaction of the stream (`Publish`); then emptied. At start (`Committed`) a mirror ahead of the
   stream publishes its outbox again: a kill -9 at any moment loses nothing and writes nothing twice.
 - **Collisions** are checked against the mirror (WARN0376), as on Valkey.
+- **One message per value**: the apply re-queries the joined rows from the source, which may already
+  hold a later checkpoint's value; a document written back, within a checkpoint, to the value the
+  mirror held before it makes no message (`sqlStore.orig`). So a later value is published once, early,
+  never again with its own checkpoint, and a document deleted and written back unchanged makes no
+  delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
+  checkpoint that touches the document.
 
 ### Elasticsearch destination (coded 04/12)
 

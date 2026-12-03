@@ -5,6 +5,7 @@
 package cdc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -105,6 +106,11 @@ type sqlStore struct {
 	// capture: the outbox of a stream (nil: no outbox); n the order of its messages
 	capture func(table string, id uint64, del bool, value []byte) ([]byte, error)
 	n       int64
+	// orig: per table, the value each document had when the checkpoint began (nil: absent), read
+	// before its first change: a document written back to it makes no message (the apply re-queries
+	// the joined rows from the source, which may already hold a later checkpoint's value: that value
+	// is published once, never again with its own checkpoint)
+	orig map[string]map[uint64][]byte
 }
 
 func newSQLStore(db *sqlx.DB, cfg wire.Config, suffix string, jsonVal bool) *sqlStore {
@@ -142,7 +148,7 @@ func (s *sqlStore) begin(ctx context.Context) error {
 		c.Close()
 		return err
 	}
-	s.tx, s.n = c, 0
+	s.tx, s.n, s.orig = c, 0, map[string]map[uint64][]byte{}
 	return nil
 }
 
@@ -263,14 +269,29 @@ func (s *sqlStore) Set(ctx context.Context, items map[string][]byte, _ int) erro
 		if err != nil {
 			return err
 		}
+		if s.capture != nil {
+			if err := s.remember(ctx, c, schema, table, sortedIDs(items)); err != nil {
+				return err
+			}
+		}
 		if q, err := dbhelper.CDCKVUpsert(ctx, c, schema, table+s.suffix, items); err != nil {
 			return fmt.Errorf("%w (%.300s)", err, q)
 		}
 		if s.capture != nil {
 			msgs := make([]dbhelper.CDCOutboxMsg, 0, len(items))
+			var same []uint64
 			for _, id := range sortedIDs(items) {
+				if o, ok := s.orig[table][id]; ok && o != nil && bytes.Equal(o, items[id]) {
+					same = append(same, id) // back to its value before the checkpoint: no message
+					continue
+				}
 				s.n++
 				msgs = append(msgs, dbhelper.CDCOutboxMsg{ID: id, N: s.n, Op: EventUpsert, Value: items[id]})
+			}
+			if len(same) > 0 {
+				if q, err := dbhelper.CDCOutboxDelete(ctx, c, schema, table+s.suffix, same); err != nil {
+					return fmt.Errorf("the outbox of %s: %w (%s)", table, err, q)
+				}
 			}
 			if err := s.outbox(ctx, c, table, schema, msgs); err != nil {
 				return err
@@ -314,6 +335,11 @@ func (s *sqlStore) Delete(ctx context.Context, keys []string) error {
 		if err != nil {
 			return err
 		}
+		if s.capture != nil {
+			if err := s.remember(ctx, c, schema, table, ids); err != nil {
+				return err
+			}
+		}
 		if q, err := dbhelper.CDCKVDelete(ctx, c, schema, table+s.suffix, ids); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
@@ -331,6 +357,33 @@ func (s *sqlStore) Delete(ctx context.Context, keys []string) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// remember records the values ids hold before their first change of the checkpoint.
+func (s *sqlStore) remember(ctx context.Context, c *sqlx.Conn, schema, table string, ids []uint64) error {
+	if s.orig == nil {
+		s.orig = map[string]map[uint64][]byte{}
+	}
+	if s.orig[table] == nil {
+		s.orig[table] = map[uint64][]byte{}
+	}
+	var unseen []uint64
+	for _, id := range ids {
+		if _, ok := s.orig[table][id]; !ok {
+			unseen = append(unseen, id)
+		}
+	}
+	if len(unseen) == 0 {
+		return nil
+	}
+	got, q, err := dbhelper.CDCKVGet(ctx, c, schema, table+s.suffix, unseen)
+	if err != nil {
+		return fmt.Errorf("%w (%.300s)", err, q)
+	}
+	for _, id := range unseen {
+		s.orig[table][id] = got[id] // nil when absent
 	}
 	return nil
 }
