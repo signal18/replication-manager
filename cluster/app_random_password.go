@@ -162,6 +162,10 @@ func (cluster *Cluster) adoptEngineAppCredential(app *App) bool {
 	}
 	cluster.Conf.User = credential
 	cluster.SetClusterMonitorCredentialsFromConfig()
+	// the servers already registered (the engine app's own server, registered just before)
+	// take it now: they were made with the credential of the moment (a PostgreSQL child: its
+	// parent's MariaDB user, refused by PostgreSQL at every tick)
+	cluster.ApplyMonitorCredential()
 	cluster.SetReplicationCredential(credential)
 	cluster.Save()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "The cluster database credential is now the one generated for the database app %s (user %s)", app.Name, user)

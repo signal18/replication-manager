@@ -1163,6 +1163,10 @@ func (cluster *Cluster) registerEngineAppAsServer(appcnf *config.AppConfig) {
 		return // no configurator, or one of an application runtime (php): an app, not a server
 	}
 	engine := strings.TrimSpace(appcnf.ProvAppConfigurator)
+	if m := strings.ToLower(strings.TrimSpace(appcnf.AppMonitorMode)); m == "" || m == "port" {
+		// a server of the cluster: its monitor is monitor_rdbms, the app runs no check of its own
+		appcnf.AppMonitorMode = AppMonitorModeRDBMS
+	}
 	host := appcnf.AppHost + ":" + appcnf.AppPort
 	if engine == "postgres" {
 		host += "/postgres"

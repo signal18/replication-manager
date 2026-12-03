@@ -182,7 +182,7 @@ func TestCDCPosition(t *testing.T) {
 }
 
 // A fresh seed drops the CDC's own tables only: the prefix matched literally (cdc\_%), the other
-// tables of the schema kept; PostgreSQL refused.
+// tables of the schema kept; on PostgreSQL the same in its catalog.
 func TestDropTablesWithPrefix(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -197,8 +197,11 @@ func TestDropTablesWithPrefix(t *testing.T) {
 	if err != nil || len(done) != 2 {
 		t.Fatalf("%v %v", done, err)
 	}
-	if _, err := DropTablesWithPrefix(context.Background(), x, postgres17, "replication_manager_schema", "cdc_"); !errors.Is(err, ErrNoStorageEngine) {
-		t.Fatal("PostgreSQL must be refused")
+	// PostgreSQL (a CDC destination): its catalog, its quoting
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE $2")).WithArgs("replication_manager_schema", `cdc\_%`).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("cdc_position"))
+	mock.ExpectExec(regexp.QuoteMeta(`DROP TABLE IF EXISTS "replication_manager_schema"."cdc_position"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	if done, err := DropTablesWithPrefix(context.Background(), x, postgres17, "replication_manager_schema", "cdc_"); err != nil || len(done) != 1 {
+		t.Fatalf("PostgreSQL: %v %v", done, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

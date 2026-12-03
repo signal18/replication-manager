@@ -352,11 +352,7 @@ func partitionTable(ctx context.Context, conn *sqlx.Conn, p *partitioning, schem
 	if err != nil {
 		return "", err
 	}
-	clause, err := dbhelper.RangePartitionClause(p.column, unix, parts)
-	if err != nil {
-		return "", err
-	}
-	return dbhelper.PartitionTable(ctx, conn, schema, table, clause)
+	return dbhelper.PartitionTableByRange(ctx, conn, schema, table, p.column, unix, parts)
 }
 
 // partitionKind: the column's type decides the partitioning (RANGE COLUMNS on a DATE, DATETIME

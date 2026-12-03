@@ -107,6 +107,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if why := a.refuseEngine(idx); why != "" {
 		return fmt.Errorf("index %s: %s", idx.Name, why)
 	}
+	if r, ok := a.dest.(ModeRefuser); ok {
+		if why := r.RefuseMode(e.Mode); why != "" {
+			return fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+	}
 	if tm, ok := a.dest.(TableMaker); ok {
 		// a target that is not MariaDB (Manticore): the destination makes or empties its table
 		if err := tm.MakeTable(ctx, conn, e); err != nil {
@@ -267,6 +272,13 @@ type EngineChecker interface {
 	CheckEngine(ctx context.Context, conn *sqlx.Conn, engine string) (transactional bool, why string)
 }
 
+// ModeRefuser is a destination that says which mode of an index it applies (wire.IndexModeTable,
+// wire.IndexModeIndex; "" it does): an edition of a plugin built without the index mode (the
+// public edition of repl-mariadb-postgresql-cdc) refuses an index of that mode with the reason.
+type ModeRefuser interface {
+	RefuseMode(mode string) string
+}
+
 // EngineRefuser is a destination that says which target_engine of an index it takes ("" it
 // does).
 type EngineRefuser interface {
@@ -347,7 +359,11 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		// the wrong index (dev4-dwh 30/11: an Aria key delete scanning a warehouse). Measured once
 		// filled; an engine without ANALYZE answers an error, ignored: the init is done either way.
 		if len(m.Tables) > 0 || in.Part > 0 {
-			dbhelper.AnalyzeTable(db, &version.Version{Flavor: "MariaDB"}, in.Schema+"."+in.Table, false, false, "", "")
+			flavor := "MariaDB"
+			if dbhelper.IsPostgresConn(db) {
+				flavor = "PostgreSQL"
+			}
+			dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+in.Table, false, false, "", "")
 			if !idx.DocIDOn() {
 				// no document id: nothing to count
 			} else if c, err := a.session(ctx, db); err == nil {
@@ -364,6 +380,25 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		done.Inits[wire.InitKey(in.Index, in.Schema, in.Table)] = in.GTID
 		if !idx.TableMode() && !slices.Contains(done.Indexes, in.Index) {
 			done.Indexes = append(done.Indexes, in.Index)
+		}
+		// the init's end is a position like a checkpoint's: recorded in the destination once its
+		// rows are committed (each partition's part commits on its own, so after them, before
+		// <name>.applied.json), so a restart or a failover of the destination before the first
+		// checkpoint resumes from the snapshot's position, never from an empty one
+		if p, ok := a.positioner(); ok {
+			gtid := m.GTID
+			if gtid == "" {
+				gtid = in.GTID
+			}
+			conn, err := a.session(ctx, db)
+			if err != nil {
+				return err
+			}
+			err = p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: gtid})
+			conn.Close()
+			if err != nil {
+				return fmt.Errorf("index %s: the position at the end of the init, in the destination: %w", idx.Name, err)
+			}
 		}
 	}
 	return nil

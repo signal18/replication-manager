@@ -92,7 +92,7 @@ func (cluster *Cluster) replFeedConfig() (wire.Config, bool) {
 		SourceKind:     sourceKind,
 		SourceCluster:  name,
 		Source:         wire.Endpoint{Host: sm.Host, Port: atoiPort(sm.Port), User: src.GetDbUser(), Database: strings.TrimSpace(cluster.Conf.ReplicationPluginFeedDatabase)},
-		Target:         wire.Endpoint{Host: tm.Host, Port: atoiPort(tm.Port), User: cluster.GetDbUser()},
+		Target:         cluster.replPluginTargetEndpoint(tm),
 		Rules:          analyticRules(cluster.Conf.ReplicationPluginFeedTables),
 		BatchTimeoutMs: cluster.replPluginCheckpointMs(),
 		SourceOptions: map[string]string{

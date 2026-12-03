@@ -103,6 +103,9 @@ type TableDesc struct {
 // ReadTableDesc describes schema.table on db (a MariaDB server).
 func ReadTableDesc(db *sqlx.DB, schema, table string) (TableDesc, error) {
 	d := TableDesc{Schema: schema, Table: table}
+	if dbhelper.IsPostgresConn(db) {
+		return readPostgresTableDesc(db, d)
+	}
 	var err error
 	if d.Options, _, err = dbhelper.GetTableOptions(db, nil, schema, table); err != nil {
 		return d, err

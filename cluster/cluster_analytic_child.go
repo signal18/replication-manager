@@ -171,8 +171,10 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Enabled:            false, // not started before its tables are made
 		Mode:               "csv",
 		ServerID:           columnstorePluginServerID(cluster.Name + "/" + plugin),
-		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
-		Target:             wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()},
+		// the source's user is the parent's, like its password (replPluginSourcePass): a
+		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
+		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
+		Target:             cluster.replPluginTargetEndpoint(target),
 		Rules:              rules,
 		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
 		StartGTID:          gtid,
@@ -435,4 +437,16 @@ func (cluster *Cluster) SetReplicationPluginIntervals(checkpoint, merge, mergeMa
 		return err
 	}
 	return cluster.writeReplPluginIndexes()
+}
+
+// replPluginTargetEndpoint is the endpoint of a CDC destination server of this cluster: its
+// address and the cluster's database user; a PostgreSQL server (host:port/database) with its
+// kind and database, so the plugin opens it with the PostgreSQL driver
+// (repl-mariadb-postgresql-cdc).
+func (cluster *Cluster) replPluginTargetEndpoint(target *ServerMonitor) wire.Endpoint {
+	e := wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()}
+	if target.IsPostgreSQLHost() {
+		e.Kind, e.Database = wire.EndpointKindPostgreSQL, target.PostgressDB
+	}
+	return e
 }
