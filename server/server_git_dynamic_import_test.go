@@ -452,7 +452,7 @@ func makeAdminJWTForGitImport(t *testing.T) string {
 	claims["jti"] = "1"
 	claims["CustomUserInfo"] = map[string]interface{}{
 		"Name":     "admin",
-		"Password": "encrypted",
+		"Password": testInstanceAdminPassword,
 		"Role":     "Admin",
 	}
 
@@ -474,11 +474,16 @@ func makeAdminJWTForGitImport(t *testing.T) string {
 // passes the gate. The eligible case checks the status code (500, from
 // FetchDynamicClustersFromGit) rather than its error text, so this test
 // doesn't couple to internals covered by TestFetchDynamicClustersFromGit_*.
+// instanceAdminSecrets is an instance's list holding the admin entry of the test sessions.
+func instanceAdminSecrets() *config.SecretMap {
+	return config.NewSecrets(map[string]config.Secret{"api-credentials": {Value: "admin:" + testInstanceAdminPassword}})
+}
+
 func TestHandlerMuxFetchDynamicClustersFromGit_EligibilityGate(t *testing.T) {
 	token := makeAdminJWTForGitImport(t)
 
 	t.Run("ineligible plan is rejected with 403", func(t *testing.T) {
-		repman := &ReplicationManager{Conf: &config.Config{}}
+		repman := &ReplicationManager{Conf: &config.Config{Secrets: instanceAdminSecrets()}}
 		req := httptest.NewRequest(http.MethodPost, "/api/clusters/actions/fetch-dynamic-from-git", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
@@ -494,6 +499,7 @@ func TestHandlerMuxFetchDynamicClustersFromGit_EligibilityGate(t *testing.T) {
 
 	t.Run("eligible plan passes the gate", func(t *testing.T) {
 		repman := &ReplicationManager{Conf: &config.Config{
+			Secrets:                 instanceAdminSecrets(),
 			Cloud18GitUser:          "user@example.com",
 			Cloud18SubscriptionPlan: "support",
 		}}
