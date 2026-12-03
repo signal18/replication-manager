@@ -214,8 +214,8 @@ function DBServerGrid({
                   {...(gridColor.length > 0 ? { colorScheme: gridColor } : {})}
                 />
 
-                {rowData.kind === 'monitor_app' || rowData.kind === 'replication_link' ? null : rowData.isExternal ? (
-                  <ExternalReplicaMenu e={rowData.external} linkId={rowData.kind === 'monitor_cdc' ? rowData.id : ''} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
+                {rowData.kind === 'monitor_app' ? null : rowData.isExternal || rowData.kind === 'replication_link' ? (
+                  <ExternalReplicaMenu e={rowData.external} siblings={rowData.siblings || []} linkId={rowData.kind === 'monitor_cdc' ? rowData.id : ''} clusterName={clusterName} publishEnabled={publishEnabled} user={user} />
                 ) : (
                 <ServerMenu
                   from='gridView'

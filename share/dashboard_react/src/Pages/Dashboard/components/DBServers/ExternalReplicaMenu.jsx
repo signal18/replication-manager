@@ -17,7 +17,10 @@ import { clusterService } from '../../../../services/clusterService'
 //     stop or reset its reader there, sent to that replication-manager as the user's own Cloud18
 //     identity: its ACL decides (api_cdc_link.go);
 //   - every one: its status.
-function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, linkId = '', from = 'gridView' }) {
+// siblings: on a link row of a child (a replication into this cluster, parentLinkRows), the names of
+// every link of that server from its parent: stop-slave and start-slave act on all of them (no
+// endpoint acts on one link alone), and the confirmation says so.
+function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, linkId = '', siblings = [], from = 'gridView' }) {
   const dispatch = useDispatch()
   const [confirm, setConfirm] = useState(null)
   const [status, setStatus] = useState(null)
@@ -39,11 +42,13 @@ function ExternalReplicaMenu({ e, clusterName, publishEnabled, user, linkId = ''
     setStatus(JSON.stringify(body, null, 2))
   }
 
+  const all = siblings.length > 1 ? ` This stops every link of ${e.server} from its parent (${siblings.join(', ')}): no action stops one link alone.` : ''
+  const allStart = siblings.length > 1 ? ` This starts every link of ${e.server} from its parent (${siblings.join(', ')}).` : ''
   const options = [
     ...(localChild
       ? [
-          { name: 'Stop Replication', isDisabled: g['db-replication'] == false, onClick: () => setConfirm({ title: `Stop the replication of ${e.server} (${e.cluster}) from this cluster? The link is kept, stopped.`, run: () => dispatch(stopSlave({ clusterName: e.cluster, serverId: e.serverId })) }) },
-          { name: 'Start Replication', isDisabled: g['db-replication'] == false, onClick: () => setConfirm({ title: `Start the replication of ${e.server} (${e.cluster}) from this cluster?`, run: () => dispatch(startSlave({ clusterName: e.cluster, serverId: e.serverId })) }) }
+          { name: 'Stop Replication', isDisabled: g['db-replication'] == false, onClick: () => setConfirm({ title: `Stop the replication of ${e.server} (${e.cluster}) from this cluster? The link is kept, stopped.${all}`, run: () => dispatch(stopSlave({ clusterName: e.cluster, serverId: e.serverId })) }) },
+          { name: 'Start Replication', isDisabled: g['db-replication'] == false, onClick: () => setConfirm({ title: `Start the replication of ${e.server} (${e.cluster}) from this cluster?${allStart}`, run: () => dispatch(startSlave({ clusterName: e.cluster, serverId: e.serverId })) }) }
         ]
       : []),
     ...(ownPublish
