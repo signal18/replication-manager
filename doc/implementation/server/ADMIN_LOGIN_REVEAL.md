@@ -44,8 +44,7 @@ mail, an API answer or a log.
 ## The value
 
 `instanceAdminLogin` reads the admin's password **when the link is opened**, from the instance's list
-(`api-credentials`, `DecryptedAPIUserList`, through the credential chain): the list the admin zone
-takes (`isInstanceCredential`). It is shown only when a cluster's loaded users hold the same
+(`api-credentials`, `DecryptedAPIUserList`, through the credential chain). It is shown only when a cluster's loaded users hold the same
 password (what `cluster.IsValidACL` compares at the login): a list just changed and not loaded yet
 answers 409 (try again), never a value that would not log in. A rotation between the request and
 the open shows the new password. **A reveal never rotates anything.**

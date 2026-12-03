@@ -227,14 +227,14 @@ func TestAdminLoginRevealOpen(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || len(res.Items) != 2 || res.Items[0].Value != "admin" || res.Items[1].Value != newPass {
 		t.Fatalf("open: %s", w.Body.String())
 	}
-	// the value is the one that logs in: a cluster accepts it, the admin zone takes it
+	// the value is the one that logs in: a cluster accepts it, the instance's list holds it
 	for _, cl := range repman.clustersSnapshot() {
 		if !cl.IsValidACLQuiet("admin", res.Items[1].Value, "/api/login", "submitted-password") {
 			t.Fatalf("%s does not accept the value shown", cl.Name)
 		}
 	}
-	if !repman.isInstanceCredential("admin", res.Items[1].Value) {
-		t.Fatal("the admin zone does not take the value shown")
+	if p, ok := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), "admin"); !ok || p != res.Items[1].Value {
+		t.Fatal("the instance's list does not hold the value shown")
 	}
 	if repman.Conf.DecryptedAPIUserList() != listBefore {
 		t.Fatal("the open changed the list: a reveal never rotates")
