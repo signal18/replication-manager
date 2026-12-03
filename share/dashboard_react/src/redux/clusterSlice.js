@@ -32,13 +32,19 @@ const shouldTrackThunk = (action) => {
   return typePrefix.startsWith('cluster/') || typePrefix.startsWith('auth/cluster')
 }
 
+const pendingThunkMaxMs = 60000
+
 const createGuardedAsyncThunk = (typePrefix, payloadCreator, options = {}) => {
   const { condition, ...restOptions } = options
   return createAsyncThunk(typePrefix, payloadCreator, {
     ...restOptions,
     condition: (arg, api) => {
       const pendingKey = getPendingKey(typePrefix, arg)
-      if (get(api.getState(), ['cluster', 'pendingThunks', pendingKey])) {
+      // one request of a kind at a time, but a request pending for more than pendingThunkMaxMs
+      // (sent while replication-manager restarted, and never answered: fetch has no deadline) no
+      // longer holds the next ones back: the page refreshed nothing again before a reload
+      const since = get(api.getState(), ['cluster', 'pendingThunks', pendingKey])
+      if (since && Date.now() - since < pendingThunkMaxMs) {
         return false
       }
       if (condition) {
@@ -63,6 +69,10 @@ const buildProxyStagingList = (proxies) =>
 
 const fulfilledHandlers = {
   'cluster/getClusterData': (state, action) => {
+    // another cluster: its servers are not the previous cluster's (setCluster)
+    if (state.clusterData?.name && state.clusterData.name !== action.payload.data?.name) {
+      state.clusterServers = null
+    }
     state.clusterData = action.payload.data
   },
   'cluster/getClusterAlerts': (state, action) => {
@@ -3192,6 +3202,12 @@ export const clusterSlice = createSlice({
       }
     },
     setCluster: (state, action) => {
+      // another cluster: the servers shown are the previous cluster's until this one's arrive; dropped,
+      // so that no view mixes them with this cluster's data (the servers table showed a child's links
+      // without this cluster's master)
+      if (state.clusterData?.name !== action.payload.data?.name) {
+        state.clusterServers = null
+      }
       state.clusterData = action.payload.data
     },
     // setClusterView is toggled by Home at the SAME two transitions that flip
@@ -3229,7 +3245,7 @@ export const clusterSlice = createSlice({
       (state, action) => {
         const typePrefix = getThunkTypePrefix(action.type)
         const pendingKey = getPendingKey(typePrefix, action.meta?.arg)
-        state.pendingThunks[pendingKey] = true
+        state.pendingThunks[pendingKey] = Date.now() // its start: the guard lets a stale one go (pendingThunkMaxMs)
       }
     )
 

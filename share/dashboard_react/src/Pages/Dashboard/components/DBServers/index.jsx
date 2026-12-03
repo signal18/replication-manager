@@ -10,7 +10,7 @@ import ChildMark from './ChildMark'
 import LinkDetails from './LinkDetails'
 import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { asLinkRow, linksFrom, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
+import { parentLinkRows, childLinkRow, statusSuffix, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CDCIndexes from './CDCIndexes'
@@ -40,14 +40,15 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
   // own view, the row's details (its CDC info section), its actions being in its menu
-  // a row that replicates from this cluster's master through a link: └→ before its name (ChildMark)
-  const serverLink = (info) => <><ChildMark row={info.row.original} />{serverName(info)}</>
+  // a replication running into this cluster (a link row): └→ alone in the first column (ChildMark)
 
   const serverName = (info) => {
     const row = info.row.original
-    if (row?.kind === 'monitor_cdc') {
+    // a replication running into this cluster from its parent (parentLinkRows): not a server, its
+    // name opens its details
+    if (row?.kind === 'monitor_cdc' || row?.kind === 'replication_link') {
       return (
-        <span role='button' style={{ cursor: 'pointer' }} title='CDC link: show its CDC info' onClick={info.row.getToggleExpandedHandler()}>
+        <span role='button' style={{ cursor: 'pointer' }} title={row.kind === 'monitor_cdc' ? 'CDC link: show its CDC info' : 'replication link: show its details'} onClick={info.row.getToggleExpandedHandler()}>
           {info.getValue()}
         </span>
       )
@@ -87,7 +88,10 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     () => [
       columnHelper.accessor(
         (row) =>
-          row.kind === 'monitor_app' ? null : selectedCluster?.name && row.isExternal ? (
+          // a link row has no menu: its └→ mark stands alone in this first column, where the ⋮ is
+          row.kind === 'replication_link' ? (
+            <span style={{ display: 'flex', justifyContent: 'center' }}><ChildMark row={row} /></span>
+          ) : row.kind === 'monitor_app' ? null : selectedCluster?.name && row.isExternal ? (
             <ExternalReplicaMenu e={row.external} linkId={row.kind === 'monitor_cdc' ? row.id : ''} clusterName={selectedCluster?.name} publishEnabled={!!selectedCluster?.config?.replicationPluginPublishEnabled} user={user} from='tableView' />
           ) : selectedCluster?.name ? (
             <ServerMenu
@@ -124,7 +128,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           </span>
         ),
         {
-          cell: (info) => serverLink(info),
+          cell: (info) => serverName(info),
           header: 'Db',
           // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
           maxWidth: '64px',
@@ -140,7 +144,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           </span>
         ),
         {
-          cell: (info) => serverLink(info),
+          cell: (info) => serverName(info),
           header: 'Server',
           // Server and GTID share the free width
           width: '50%',
@@ -181,10 +185,10 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         maxWidth: '40px',
         width: '40px'
       }),
-      // a link row reads as a replica of this master: its link's state; its role in its own cluster in the title
+      // a child's master (childLinkRow): its role in its own cluster in the title
       columnHelper.accessor((row) => (
-        <span title={row?.isLinkRow ? `replica of this cluster master; in its own cluster: ${row.ownState}` : undefined}>
-          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />
+        <span title={row?.ownState ? `replica of this cluster master; in its own cluster: ${row.ownState}` : undefined}>
+          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} suffix={statusSuffix(row)} isBlinking={true} />
         </span>
       ), {
         cell: (info) => info.getValue(),
@@ -319,44 +323,45 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // the monitored objects of the master's links to other clusters (MONITOR_PLUGIN.md): the masters of
   // its child clusters of this instance (their real servers, monitor_rdbms) and its CDC links to other
-  // instances (monitor_cdc), each with the link the menu acts on. Each is a replica of this master
-  // here, a slave row like the others (asLinkRow): its link's state, threads, delay and position
+  // instances (monitor_cdc), each with the link the menu acts on
   const tableData = useMemo(() => {
     const links = selectedCluster?.externalReplicas || []
-    const children = (selectedCluster?.childServers || []).map((s) => ({ ...asLinkRow(s, selectedCluster?.name, links), isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
+    // a child's master is a replica of this cluster's master here: its status is its link's
+    // (childLinkRow), its own role in its title
+    const children = (selectedCluster?.childServers || []).map((s) => ({ ...childLinkRow(s, links), isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
     const cdc = (selectedCluster?.cdcLinks || []).map((l) => ({ ...l, isExternal: true, external: l.link }))
     // a child's master is also among this cluster's servers (added from the child, ignored, so a
     // failover here repoints its link: AddChildServers): shown once, by its child row
     const childUrls = new Set((selectedCluster?.childServers || []).map((s) => s.url))
     const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
-    // the apps a product monitor plugin checks (monitor_app): masters in their own right, after the
-    // servers; one fed by a link from this cluster's master is a replica of it, with the other links
-    const allApps = selectedCluster?.monitoredApps || []
-    const fedApps = allApps.filter((a) => linksFrom(a, selectedCluster?.name).length > 0).map((a) => asLinkRow(a, selectedCluster?.name, links))
-    const apps = allApps.filter((a) => linksFrom(a, selectedCluster?.name).length === 0)
+    // the apps whose monitor plugin replicates (a Valkey and its replicas, monitor_app): the same
+    // rows, their role and replication from the back end
+    // an app is a master in its own right: under it, the replications running into it from a parent
+    // (its CDC links, App.ReplicationLinks), one replica row each, as under the database master
+    const apps = (selectedCluster?.monitoredApps || []).flatMap((a) => [a, ...parentLinkRows(a, selectedCluster?.name)])
     // the linked rows hang from the master: right under it, before the master's own replicas
-    const linked = [...children, ...cdc, ...fedApps]
+    const linked = [...children, ...cdc]
     const at = own.findIndex((s) => s.id === clusterMasterId)
     if (at < 0) return [...own, ...linked, ...apps]
-    return [...own.slice(0, at + 1), ...linked, ...own.slice(at + 1), ...apps]
-  }, [clusterServers, selectedCluster?.name, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
+    // the replications running into this cluster's master from its parent, one replica row each,
+    // right under it (a CDC child: one per index link)
+    const fromParent = parentLinkRows(own[at], selectedCluster?.name)
+    return [...own.slice(0, at + 1), ...fromParent, ...linked, ...own.slice(at + 1), ...apps]
+  }, [selectedCluster?.name, clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
 
   return tableData.length > 0 ? (
     <>
       {viewType === 'table' ? (
         <DataTable data={tableData} columns={columns} renderDetails={(row) => {
             if (row?.cdcInfo) return <CDCInfo info={row.cdcInfo} remote={row.remote} />
-            if (row?.kind === 'monitor_app' && !row?.isLinkRow) return row.monitor ? <MonitorPanel monitor={row.monitor} /> : null
+            if (row?.kind === 'replication_link') return <LinkDetails row={row} />
+            if (row?.kind === 'monitor_app') return row.monitor ? <MonitorPanel monitor={row.monitor} /> : null
             const master = (clusterServers || []).find((s) => s.id === clusterMasterId)
             const indexes = isIndexChild && row?.id === clusterMasterId
             const filters = filterRows(row, master, selectedCluster?.config).length > 0
-            // a link row: each of its links from this master (the row shows the worst)
-            const linkRows = !!row?.isLinkRow && linksOf(row).length > 0
-            if (!indexes && !filters && !linkRows) return null
+            if (!indexes && !filters) return null
             return (
               <>
-                {linkRows && <LinkDetails row={row} />}
-                {linkRows && row?.kind === 'monitor_app' && row.monitor && <MonitorPanel monitor={row.monitor} />}
                 {filters && <Filters row={row} master={master} conf={selectedCluster?.config} />}
                 {indexes && <CDCIndexes clusterName={selectedCluster?.name} onOpenSettings={onOpenAnalyticSettings} />}
               </>

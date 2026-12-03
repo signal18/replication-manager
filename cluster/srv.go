@@ -226,28 +226,28 @@ type ServerMonitor struct {
 	heartbeatEnforceFailed       bool
 	heartbeatEnforceFailedPeriod float64
 
-	ReplicationHealth        string                      `json:"replicationHealth"`
-	EventStatus              []dbhelper.Event            `json:"eventStatus"`
-	FullProcessList          []dbhelper.Processlist      `json:"-"`
-	Variables                *config.StringsMap          `json:"-"`
-	GraphiteHost             published[string]           `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
-	PrevVariables            *config.StringsMap          `json:"-"`
-	SensitiveVariables       *config.StringsMap          `json:"-"`
-	VariablesMap             *config.VariablesMap        `json:"-"`
-	EngineInnoDB             *config.StringsMap          `json:"engineInnodb"`
-	ErrorLog                 s18log.HttpLog              `json:"-"`
-	SqlErrorLog              s18log.HttpLog              `json:"-"`
-	AuditLog                 s18log.HttpLog              `json:"-"`
-	SlowLog                  s18log.SlowLog              `json:"-"`
-	Status                   *config.StringsMap          `json:"-"`
-	PrevStatus               *config.StringsMap          `json:"-"`
-	PFSQueries               *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries
-	PFSInstruments           *config.StringsMap          `json:"pfsInstruments"`
-	SlowPFSQueries           *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries from slow
-	DictTables               *dbhelper.TablesMap         `json:"-"`
+	ReplicationHealth  string                  `json:"replicationHealth"`
+	EventStatus        []dbhelper.Event        `json:"eventStatus"`
+	FullProcessList    []dbhelper.Processlist  `json:"-"`
+	Variables          *config.StringsMap      `json:"-"`
+	GraphiteHost       published[string]       `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
+	PrevVariables      *config.StringsMap      `json:"-"`
+	SensitiveVariables *config.StringsMap      `json:"-"`
+	VariablesMap       *config.VariablesMap    `json:"-"`
+	EngineInnoDB       *config.StringsMap      `json:"engineInnodb"`
+	ErrorLog           s18log.HttpLog          `json:"-"`
+	SqlErrorLog        s18log.HttpLog          `json:"-"`
+	AuditLog           s18log.HttpLog          `json:"-"`
+	SlowLog            s18log.SlowLog          `json:"-"`
+	Status             *config.StringsMap      `json:"-"`
+	PrevStatus         *config.StringsMap      `json:"-"`
+	PFSQueries         *dbhelper.PFSQueriesMap `json:"-"` //PFS queries
+	PFSInstruments     *config.StringsMap      `json:"pfsInstruments"`
+	SlowPFSQueries     *dbhelper.PFSQueriesMap `json:"-"` //PFS queries from slow
+	DictTables         *dbhelper.TablesMap     `json:"-"`
 	// ColumnstoreDown: why ColumnStore serves no query at its last probe (checkColumnstoreEngine),
 	// "" when it answers or is not there: ERR00142 while set
-	ColumnstoreDown string `json:"columnstoreDown,omitempty"`
+	ColumnstoreDown          string                      `json:"columnstoreDown,omitempty"`
 	Tables                   []dbhelper.Table            `json:"-"`
 	Disks                    []dbhelper.Disk             `json:"-"`
 	Plugins                  *dbhelper.PluginsMap        `json:"-"`
@@ -433,21 +433,26 @@ type SlaveVariables struct {
 type serverList []*ServerMonitor
 
 const (
-	stateFailed       string = "Failed"
-	stateMaster       string = "Master"
-	stateSlave        string = "Slave"
-	stateSlaveErr     string = "SlaveErr"
-	stateSlaveLate    string = "SlaveLate"
-	stateMaintenance  string = "Maintenance"
-	stateUnconn       string = "StandAlone"
-	stateErrorAuth    string = "ErrorAuth"
-	stateSuspect      string = "Suspect"
-	stateShard        string = "Shard"
-	stateProv         string = "Provision"
-	stateMasterAlone  string = "MasterAlone"
-	stateRelay        string = "Relay"
-	stateRelayErr     string = "RelayErr"
-	stateRelayLate    string = "RelayLate"
+	stateFailed      string = "Failed"
+	stateMaster      string = "Master"
+	stateSlave       string = "Slave"
+	stateSlaveErr    string = "SlaveErr"
+	stateSlaveLate   string = "SlaveLate"
+	stateMaintenance string = "Maintenance"
+	stateUnconn      string = "StandAlone"
+	stateErrorAuth   string = "ErrorAuth"
+	stateSuspect     string = "Suspect"
+	stateShard       string = "Shard"
+	stateProv        string = "Provision"
+	stateMasterAlone string = "MasterAlone"
+	stateRelay       string = "Relay"
+	stateRelayErr    string = "RelayErr"
+	stateRelayLate   string = "RelayLate"
+	// an index link of a CDC child (cdc:index-<index>) in its child's servers table: a replica row
+	// of its own, an index, not a server (replicationLinkState)
+	stateSlaveIdx     string = "SlaveIdx"
+	stateSlaveIdxErr  string = "SlaveIdxErr"
+	stateSlaveIdxLate string = "SlaveIdxLate"
 	stateWsrep        string = "Wsrep"
 	stateWsrepDonor   string = "WsrepDonor"
 	stateWsrepLate    string = "WsrepUnsync"
