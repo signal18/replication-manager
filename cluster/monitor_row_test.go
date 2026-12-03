@@ -7,9 +7,12 @@ package cluster
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
@@ -219,5 +222,35 @@ func TestReplicationRowOfAPostgreSQLFeed(t *testing.T) {
 		if got := feedSourceEngine(plugin); got != want {
 			t.Errorf("feedSourceEngine(%s) %q, want %q", plugin, got, want)
 		}
+	}
+}
+
+// A reload leaves the State an index's process starts with: with none, the process read itself
+// as waiting for a seed's restore on its stdin and the index sat "waiting" with 0 rows.
+func TestReloadReplicationPluginIndexKeepsAStartableState(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(),
+		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", TargetEngine: "InnoDB"}}}}
+	path := c.analyticIndexPath("sales")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("enabled = true\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteState(wire.StatePath(path), wire.State{GTID: "0-1-100", Seq: 42, RestoreDone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReloadReplicationPluginIndex("sales"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := wire.ReadState(wire.StatePath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.RestoreDone || st.GTID != "" || st.Seq != 0 {
+		t.Fatalf("state after a reload: %+v (want no position, restore done)", st)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the TOML must stay: %v", err)
 	}
 }

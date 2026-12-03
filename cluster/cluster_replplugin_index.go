@@ -195,6 +195,15 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 	if err := os.RemoveAll(wire.CheckpointDir(path)); err != nil {
 		return err
 	}
+	if keepTOML {
+		// a reload: the process starts again with no position, so with the State an index's
+		// process starts with (written with its TOML, writeReplPluginIndexes): no State
+		// read as one waiting for a seed's restore on its stdin, and the index sat "waiting"
+		// with 0 rows forever (a Manticore and a Memcached index, 03/12)
+		if err := wire.WriteState(wire.StatePath(path), wire.State{RestoreDone: true}); err != nil {
+			return err
+		}
+	}
 	m := cluster.GetMaster()
 	if m == nil || m.Conn == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s of %s removed: no master, its position and work tables stay on the target until the next seed", name, cluster.Name)

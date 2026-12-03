@@ -79,7 +79,6 @@ func TestReplicationPluginIndexStatusFailing(t *testing.T) {
 	}
 }
 
-
 // A column-store index never applies each checkpoint: with no interval (or the child's 0) it
 // merges every ConsolidatedMergeIntervalDefault seconds, an explicit 0 is refused; a row engine
 // keeps applying live, or at the interval it is given.
