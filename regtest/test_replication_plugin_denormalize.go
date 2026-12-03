@@ -83,49 +83,16 @@ func (regtest *RegTest) TestAnalyticChildDenormalize(cl *cluster.Cluster, conf s
 		tlsLogf(cl, "Skipping %s: no API in this run", name)
 		return true
 	}
-	dest := strings.TrimSpace(os.Getenv("REPMAN_REGTEST_ANALYTIC_DESTINATION"))
-	if dest == "" {
-		dest = "innodb"
-	}
-	if err := tlsExecOneConn(master, tpccSchemaStatements()...); err != nil {
-		return fail("TPC-C schema: %s", err)
-	}
-	defer tlsExecOneConn(cl.GetMaster(), "DROP DATABASE IF EXISTS "+tpccSchema)
-	// the seed must hold the schema: a fresh logical backup
-	if err := master.JobBackupLogical(context.Background()); err != nil {
-		return fail("logical backup of %s: %s", cl.Name, err)
-	}
-
-	// the child, seeded from the parent as any child, its tables copied by the plugin
-	extra := map[string]any{"destination": dest, "tables": tpccSchema + ".*", "dbCount": 1, "name": fmt.Sprintf("%s-dn%d", cl.Name, time.Now().Unix()%100000)}
-	run, skipped, ok := createCheckedChildWith(cl, "child", config.GrantClusterReplication, map[string]int{"Master": 1}, extra)
-	if run.created {
-		defer stagingDelete(cl, run.tok, run.name)
-	}
+	tc, cleanup, skipped, err := tpccAnalyticChild(cl, "dn")
+	defer cleanup()
 	if skipped {
 		return true
 	}
-	if !ok {
-		return fail("the child cluster could not be created")
-	}
-	var child *cluster.Cluster
-	if err := tlsWait(time.Minute, func() (err error) { child, err = cl.GetClusterFromName(run.name); return err }); err != nil || child.GetMaster() == nil {
-		return fail("child %s not reachable: %v", run.name, err)
-	}
-	defer tlsExecOneConn(child.GetMaster(), "DROP DATABASE IF EXISTS "+tpccDenormSchema)
-	base := "/api/clusters/" + run.name
-	if err := tlsWait(5*time.Minute, func() error {
-		if st, ok := child.ReplicationPluginStatuses()[dest]; ok && st.State == "running" {
-			return nil
-		}
-		return fmt.Errorf("plugin %s of %s not running: %v", dest, run.name, child.ReplicationPluginStatuses())
-	}); err != nil {
-		return fail("%s", err)
-	}
-	tok, err := APIToken(child, config.GrantClusterSettings)
 	if err != nil {
 		return fail("%s", err)
 	}
+	child, dest, base, tok := tc.child, tc.dest, tc.base, tc.tok
+	run := tc.run
 	if mi, _ := strconv.Atoi(os.Getenv("REPMAN_REGTEST_MERGE_INTERVAL")); mi > 0 {
 		if code, _, resp, err := APIRequest(tok, http.MethodGet, base+"/settings/actions/set/replication-plugin-merge-interval/"+strconv.Itoa(mi)); err != nil || code != 200 {
 			return fail("replication-plugin-merge-interval: HTTP %d %v %s", code, err, resp)
@@ -140,18 +107,8 @@ func (regtest *RegTest) TestAnalyticChildDenormalize(cl *cluster.Cluster, conf s
 		index.PartitionColumn, index.PartitionPeriod = "o_entry_d", p
 		tlsLogf(cl, "%s: the denormalized table partitioned by %s of o_entry_d", name, p)
 	}
-	body, _ := json.Marshal(index)
-	if code, _, resp, err := APIRequestBody(tok, http.MethodPost, base+"/replication-plugin-index-actions/put", body); err != nil || code != 200 {
-		return fail("index: HTTP %d %v %s", code, err, resp)
-	}
-	if err := tlsWait(10*time.Minute, func() error {
-		st, ok := child.ReplicationPluginStatuses()[dest]
-		if ok && st.State == "running" && slices.Contains(st.IndexesReady, tpccIndexName) {
-			return nil
-		}
-		return fmt.Errorf("index %s not ready: %+v", tpccIndexName, st)
-	}); err != nil {
-		return fail("init: %s", err)
+	if err := tc.putIndex(index); err != nil {
+		return fail("%s", err)
 	}
 	if err := tpccSameDenormalized(cl, child, dest); err != nil {
 		return fail("after the init: %s", err)
@@ -208,6 +165,89 @@ func (regtest *RegTest) TestAnalyticChildDenormalize(cl *cluster.Cluster, conf s
 	}
 	tlsLogf(cl, "PASS %s: %s keeps %s.%s equal to the denormalizing query on %s after the init, a change on each joined table, a deleted item inserted again and a load", name, run.name, tpccDenormSchema, tpccDenormTable, cl.Name)
 	return true
+}
+
+// tpccChild is an analytic child of the TPC-C schema (tpccAnalyticChild).
+type tpccChild struct {
+	run   childRun
+	child *cluster.Cluster
+	// dest: its destination plugin; base: its API path; tok: a token with the settings grant
+	dest, base, tok string
+}
+
+// tpccAnalyticChild loads the TPC-C schema on the parent, takes the logical backup a child is
+// seeded from, creates an analytic child of it (REPMAN_REGTEST_ANALYTIC_DESTINATION, innodb when
+// unset) and waits for its plugin: testAnalyticChildDenormalize, testAnalyticChildIndexFollowsMaster.
+// cleanup deletes the child and drops the schemas, whatever happened.
+func tpccAnalyticChild(cl *cluster.Cluster, suffix string) (tc *tpccChild, cleanup func(), skipped bool, err error) {
+	var undo []func()
+	cleanup = func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+	}
+	tc = &tpccChild{dest: strings.TrimSpace(os.Getenv("REPMAN_REGTEST_ANALYTIC_DESTINATION"))}
+	if tc.dest == "" {
+		tc.dest = "innodb"
+	}
+	master := cl.GetMaster()
+	if err := tlsExecOneConn(master, tpccSchemaStatements()...); err != nil {
+		return nil, cleanup, false, fmt.Errorf("TPC-C schema: %w", err)
+	}
+	undo = append(undo, func() { tlsExecOneConn(cl.GetMaster(), "DROP DATABASE IF EXISTS "+tpccSchema) })
+	// the seed must hold the schema: a fresh logical backup
+	if err := master.JobBackupLogical(context.Background()); err != nil {
+		return nil, cleanup, false, fmt.Errorf("logical backup of %s: %w", cl.Name, err)
+	}
+	// the child, seeded from the parent as any child, its tables copied by the plugin
+	extra := map[string]any{"destination": tc.dest, "tables": tpccSchema + ".*", "dbCount": 1, "name": fmt.Sprintf("%s-%s%d", cl.Name, suffix, time.Now().Unix()%100000)}
+	run, skipped, ok := createCheckedChildWith(cl, "child", config.GrantClusterReplication, map[string]int{"Master": 1}, extra)
+	tc.run = run
+	if run.created {
+		undo = append(undo, func() { stagingDelete(cl, run.tok, run.name) })
+	}
+	if skipped {
+		return nil, cleanup, true, nil
+	}
+	if !ok {
+		return nil, cleanup, false, fmt.Errorf("the child cluster could not be created")
+	}
+	if err := tlsWait(time.Minute, func() (err error) { tc.child, err = cl.GetClusterFromName(run.name); return err }); err != nil || tc.child.GetMaster() == nil {
+		return nil, cleanup, false, fmt.Errorf("child %s not reachable: %v", run.name, err)
+	}
+	child := tc.child
+	undo = append(undo, func() { tlsExecOneConn(child.GetMaster(), "DROP DATABASE IF EXISTS "+tpccDenormSchema) })
+	tc.base = "/api/clusters/" + run.name
+	if err := tlsWait(5*time.Minute, func() error {
+		if st, ok := child.ReplicationPluginStatuses()[tc.dest]; ok && st.State == "running" {
+			return nil
+		}
+		return fmt.Errorf("plugin %s of %s not running: %v", tc.dest, run.name, child.ReplicationPluginStatuses())
+	}); err != nil {
+		return nil, cleanup, false, err
+	}
+	if tc.tok, err = APIToken(child, config.GrantClusterSettings); err != nil {
+		return nil, cleanup, false, err
+	}
+	return tc, cleanup, false, nil
+}
+
+// putIndex puts index through the API and waits for its init: its plugin running with the index ready.
+func (tc *tpccChild) putIndex(index config.ReplicationPluginIndex) error {
+	body, _ := json.Marshal(index)
+	if code, _, resp, err := APIRequestBody(tc.tok, http.MethodPost, tc.base+"/replication-plugin-index-actions/put", body); err != nil || code != 200 {
+		return fmt.Errorf("index %s: HTTP %d %v %s", index.Name, code, err, resp)
+	}
+	if err := tlsWait(10*time.Minute, func() error {
+		st, ok := tc.child.ReplicationPluginStatuses()[tc.dest]
+		if ok && st.State == "running" && slices.Contains(st.IndexesReady, index.Name) {
+			return nil
+		}
+		return fmt.Errorf("index %s not ready: %+v", index.Name, st)
+	}); err != nil {
+		return fmt.Errorf("init of %s: %w", index.Name, err)
+	}
+	return nil
 }
 
 // tpccSchemaStatements create the four TPC-C tables (TPC-C's primary keys, a subset of its

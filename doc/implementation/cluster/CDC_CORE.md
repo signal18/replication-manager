@@ -1240,7 +1240,19 @@ Setting `replication-plugin-source` (`cluster/cluster_repl_source.go`):
 
 - `master` (the default): the parent's current master. After a failover or a switchover the
   TOML is rewritten to the new master, and the plugin restarts from its State GTID there (a
-  MariaDB cluster's GTIDs are the same on every server of its replication).
+  MariaDB cluster's GTIDs are the same on every server of its replication). Each index TOML is
+  followed on its own; the child's own TOML, off in index mode, is not, so an index put keeps the
+  source an index TOML already has (`writeReplPluginIndexes`) and only a new index starts from the
+  child's TOML, followed before its first start. Proven on dev3 (2026-12-03, MariaDB 11.8, six
+  indexes: Elasticsearch, Kafka json/msgpack/avro, RabbitMQ, InnoDB, a write load of 19k
+  transactions through ProxySQL): a switchover moved every link within 2 s, a failover (kill -9 of
+  the master) within 8 s of the election, each from its State GTID with no new initial load; the
+  destinations equal the source afterwards (count, row digest, ES aggregates, Kafka last value per
+  key), no acknowledged write lost, no message out of order. A stream re-reads the joined
+  documents from the source at apply time, so a document changed again before its checkpoint is
+  applied is published with its later value, then once more with its own checkpoint: about one
+  repeated message per checkpoint period under a constant load, never an older value after a
+  newer one.
 - `host:port`: a dedicated replica of the parent. When it is lost (down, removed), the plugin is
   paused with **ERR00131** and never moved to another server: the operator points the setting
   elsewhere.

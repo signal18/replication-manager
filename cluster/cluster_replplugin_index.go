@@ -462,8 +462,17 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// stopped when the indexes are written again (another index added, a restart): T27, a
 		// rewrite re-enabled a stopped DuckDB index whose apply crashed its server (dm-dwh 03/12)
 		var old wire.Config
-		if _, err := toml.DecodeFile(path, &old); err == nil && !old.Enabled && len(old.Indexes) > 0 {
+		_, oldErr := toml.DecodeFile(path, &old)
+		if oldErr == nil && !old.Enabled && len(old.Indexes) > 0 {
 			cfg.Enabled = false
+		}
+		// the source an index reads is the one followReplPluginSource keeps (the source cluster's
+		// master after a switchover or a failover); the child's own TOML, off in index mode, is
+		// never followed and still names the master of the seed. Taken from it, every index TOML
+		// went back to the old master at the next index put, and every index plugin restarted
+		// twice (back to the old master, then followed again)
+		if oldErr == nil && old.SourceCluster == cfg.SourceCluster && old.Source.Host != "" {
+			cfg.Source.Host, cfg.Source.Port = old.Source.Host, old.Source.Port
 		}
 		// the CDC core's settings, the same for every destination (the plugin checks them against
 		// its line of the capability table, wire.DestinationFormats)

@@ -223,6 +223,7 @@ var tests = []string{
 	"testAnalyticChildCDC",
 	"testAnalyticChildDenormalize",
 	"testAnalyticChildTableMode",
+	"testAnalyticChildIndexFollowsMaster",
 	"testProvisionReplicationUser",
 }
 
@@ -404,6 +405,7 @@ var testTargets = map[string][]TestTarget{
 	"testAnalyticChildCDC":                                                     anyCluster,
 	"testAnalyticChildDenormalize":                                             anyCluster,
 	"testAnalyticChildTableMode":                                               anyCluster,
+	"testAnalyticChildIndexFollowsMaster":                                      anyCluster,
 
 	// #2227: a real rotation on MariaDB and MySQL, the versioned file on. Its variant with a vault
 	// entry, testCredentialVersionsRotationVault, is run by name on a cluster whose config enables

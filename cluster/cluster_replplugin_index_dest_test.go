@@ -121,6 +121,61 @@ func TestAnalyticIndexDestinations(t *testing.T) {
 	}
 }
 
+// An index follows its source cluster's master (followReplPluginSource rewrites its TOML after a
+// switchover); an index put afterwards leaves that source and that TOML as they are: the child's own
+// TOML, off in index mode, still names the old master, and copying it moved every index back to
+// the old master and restarted every index plugin.
+func TestAnalyticIndexKeepsFollowedSource(t *testing.T) {
+	cl := &Cluster{Name: "search", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC}}
+	main := cl.analyticPluginPath()
+	if err := writeReplPluginConfig(main, wire.Config{Plugin: ReplicationPluginMariaDBMariaDBCDC, Enabled: false, SourceCluster: "tpcc",
+		Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306}, Target: wire.Endpoint{Host: "db1.search", Port: 3306}}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string) {
+		t.Helper()
+		if err := cl.Conf.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: name, SQL: "SELECT id FROM app." + name, SlaveSchema: "app", SlaveTable: name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cl.writeReplPluginIndexes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) wire.Config {
+		t.Helper()
+		var c wire.Config
+		if _, err := toml.DecodeFile(path, &c); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return c
+	}
+	put("products")
+	path := cl.analyticIndexPath("products")
+	// the switchover: the supervisor moves the index to the new master
+	moved := read(path)
+	moved.Source.Host, moved.Source.Port = "db2.tpcc", 3307
+	if err := writeReplPluginConfig(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	put("categories")
+	if c := read(path); c.Source.Host != "db2.tpcc" || c.Source.Port != 3307 {
+		t.Fatalf("an index put moved the index back to the old master: %+v", c.Source)
+	}
+	after, _ := os.ReadFile(path)
+	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(old) || string(after) != string(before) {
+		t.Fatalf("an index put rewrote another index's TOML (its plugin restarts): %v %v", err, info.ModTime())
+	}
+	// a new index starts from the child's TOML; the supervisor follows it before it ever runs
+	if c := read(cl.analyticIndexPath("categories")); c.Source.Host != "db1.tpcc" {
+		t.Fatalf("a new index's source: %+v", c.Source)
+	}
+}
+
 // The whole-table feed of an index-mode child, off by design, is no link: only its indexes are.
 func TestIndexModeChildHidesItsWholeTableFeed(t *testing.T) {
 	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC}}
