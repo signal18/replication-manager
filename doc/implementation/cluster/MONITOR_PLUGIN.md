@@ -81,6 +81,7 @@ type Monitor interface {
 	GetServiceName() string      // placement: its orchestrator service, its agent
 	GetAgent() string
 	ProvisionSections() map[string]map[string]string // its service sections for the orchestrator
+	Row(c *Cluster) MonitorRow   // its row in cluster c's servers table (monitor_row.go)
 }
 
 // The capabilities, each asked by a type assertion.
@@ -202,6 +203,20 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   `state` through the existing badge colour function (ServerStatus), which also colours the └→ of a
   row with a `parentId`, in the signal slot after the logo; the menu from `actions`. The cards read
   the same rows. The row is a view: each object keeps its one state and its own JSON.
+- **Coded (03/12):** `cluster/monitor_row.go` (`MonitorRow`, `Row` of `ServerMonitor`, `CDCLink`,
+  `App`, `replicationRow`, `MonitorRows`), `server/api_monitor_row.go`; GUI `DBServers/index.jsx`
+  (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
+  (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
+  `components/Icons/DBFlavourIcon` (official marks; Valkey and Memcached from their projects in
+  `ProductMarks.jsx`, ColumnStore MariaDB's, none for Manticore: no official SVG). The actions a link
+  row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
+  replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
+  by its name through its plugin's verbs; a stop or a reset records WARN0352, a failure WARN0373),
+  `POST .../replication-plugin-index-actions/reload/{index}` (cluster-replication: the index's
+  position, checkpoints and work tables purged, its definition kept, its next init empties and
+  refills its table, WARN0352 while it reloads), and an app's `POST .../apps/{app}/actions/reload`
+  (app-config: its template's APP_RELOAD_COMMAND through the orchestrator's `ReloadAppService`,
+  OpenSVC's task#reload, the step a live resize ends with; disabled in the menu without one).
 
 ## The other families, later steps
 
@@ -417,23 +432,13 @@ The app-side tests are in `cluster/cluster_app_refresh_test.go`.
    `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
    `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
    same table component).
-   **Link rows on the child (03/12):** in a child cluster's servers table and cards, right under its
-   master, one replica row per replication running into it from a parent (`parentLinkRows`,
-   `DBServers/utils.js`): a native channel from the parent's master, each CDC index link
-   (`cdc:index-<index>`), an S3 feed. Its status is the replication's own `state`, set by the back end
-   in the replication's JSON (`replicationLinkState`, `cluster/replication.go`, the monitor's rule for
-   replicas): Slave, SlaveLate, SlaveErr for a channel; SlaveIdx, SlaveIdxLate, SlaveIdxErr for an
-   index link (named as Relay, RelayLate, RelayErr). The badge is a base state and a suffix, as
-   MASTER-VMaster: an index link reads SLAVE-Idx (SLAVE_LATE-Idx, SLAVE_ERROR-Idx; `ServerStatus`
-   maps the SlaveIdx constants), a CDC link to another instance or into an app SLAVE-Cdc
-   (`statusSuffix`), a native channel SLAVE. Its IO/SQL threads are the link's copy and apply,
-   its Delay the link's, its GTID (or File:Pos) column the position it applied. Its name opens its
-   details (plugin, ends, applied and read positions, error); no menu (the actions are the master's).
-   No column added. On the parent's side, its children's masters stay right under its master (└→),
-   read as replicas of it: anything parent to child is a Slave (`childLinkRow`): status = the worst
-   of the child master's links in `externalReplicas` (Slave, SlaveLate, SlaveErr), its own Failed /
-   Suspect / Maintenance first, its role in its own cluster in the status's title. The external
-   replica of an index link (`cdc:index-<index>`) is named by its index (it read `all`).
+   **Link rows (03/12):** a child's master shows, right under it, one replica row per replication
+   running into it from a parent (a native channel: SLAVE; a CDC index link: SLAVE-Idx), and the
+   parent's table shows its children's masters under its master as SLAVE rows: built by the back end
+   as rows of the servers table, see "The row of a monitored object". Each replication's JSON
+   carries its state (`replicationLinkState`): Slave, SlaveLate, SlaveErr; SlaveIdx, SlaveIdxLate,
+   SlaveIdxErr for an index link (named as Relay, RelayLate, RelayErr). The external replica of an
+   index link (`cdc:index-<index>`) is named by its index (it read `all`).
    **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
    repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
    subscriber object): the remote cluster's servers and states (`topology/servers`), its open states
