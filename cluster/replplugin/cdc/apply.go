@@ -123,6 +123,18 @@ func (a *applier) fill(st *wire.Status) {
 	}
 }
 
+// progressed records a checkpoint applied. It also clears the error of an earlier round: a round
+// applies every checkpoint waiting before it sets its own outcome, and a backlog takes minutes
+// (an S3 index applied one checkpoint per 80 s after its target's restart). Until then, the
+// last failure (the target's "connection refused" while it was down) stayed the link's error,
+// its SQL thread shown stopped while it applied.
+func (a *applier) progressed(done wire.Applied) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.done = done
+	a.err = ""
+}
+
 func (a *applier) setErr(err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -318,9 +330,7 @@ func (a *applier) runOnce(ctx context.Context) {
 				break
 			}
 			a.tr.Ack(seq)
-			a.mu.Lock()
-			a.done = done
-			a.mu.Unlock()
+			a.progressed(done)
 		}
 		if failed == nil && a.staged {
 			if err := a.mergeWhenDue(ctx, db, done); err != nil {

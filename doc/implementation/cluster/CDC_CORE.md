@@ -51,7 +51,10 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
     keeps its rows.
 - **Apply** (wire 2): the plugin applies its checkpoints itself, in order: to the destination, or
   to the staging (below). The last one applied is in `<name>.applied.json`, and its file is then
-  removed. A failure is retried; its text is in the status (WARN0243).
+  removed. A failure is retried; its text is in the status (WARN0243). The first checkpoint
+  applied after a failure clears it, without waiting for the end of the round: a round applies
+  the whole backlog first, and a link catching up after its target's restart showed the old
+  error (SQL thread stopped) for as long as the backlog took.
 - **Position**: the State (`<name>.state.json`, the GTID and the last checkpoint written) and the
   applied file. A restart reads again from the State's GTID, and a checkpoint applied again is
   harmless.
