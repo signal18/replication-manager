@@ -52,6 +52,10 @@ type KeyValue struct {
 	// format, payload: the index's target_format and target_payload, resolved (OpenStore)
 	format, payload string
 	ck              checkpointInfo
+	// workers: the documents of a checkpoint's apply spread over this many workers by document id
+	// (replication-plugin-threads; a key always on the same worker, its order kept); 1 for a
+	// stream's mirror, written in one transaction
+	workers int
 
 	mu      sync.Mutex
 	schemas map[string]*kvSchema
@@ -186,6 +190,9 @@ func (k *KeyValue) OpenStore(cfg wire.Config, password string) error {
 		return err
 	}
 	k.store, k.ttl, k.format, k.payload = s, cfg.TargetTTL, f, p
+	if k.workers == 0 {
+		k.workers = max(cfg.Threads, 1)
+	}
 	return nil
 }
 
@@ -574,13 +581,31 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 	if ferr != nil {
 		return "", ferr
 	}
-	if err := k.deleteDocs(ctx, s, del, checks); err != nil {
-		return "", err
+	// the deletes, then the writes, each phase spread over the workers by document id
+	n := max(k.workers, 1)
+	if n == 1 {
+		if err := k.deleteDocs(ctx, s, del, checks); err != nil {
+			return "", err
+		}
+	} else {
+		dels, chks := make([]map[uint64]bool, n), make([]map[uint64][]kvCheck, n)
+		for i := range dels {
+			dels[i], chks[i] = map[uint64]bool{}, map[uint64][]kvCheck{}
+		}
+		for id := range del {
+			dels[StreamWorkerOf(id, n)][id] = true
+		}
+		for id, c := range checks {
+			chks[StreamWorkerOf(id, n)][id] = c
+		}
+		if err := k.parallel(n, func(i int) error { return k.deleteDocs(ctx, s, dels[i], chks[i]) }); err != nil {
+			return "", err
+		}
 	}
 	if t.Inserts == "" {
 		return "", nil
 	}
-	var batch [][][]byte
+	parts := make([][][][]byte, n)
 	forEachTSV(files[t.Inserts], func(f [][]byte) {
 		if ferr != nil {
 			return
@@ -589,16 +614,48 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 			ferr = fmt.Errorf("a row of %d values for the %d columns and the id of %s", len(f), len(s.Columns), table)
 			return
 		}
-		batch = append(batch, f)
-		if len(batch) >= kvBatch {
-			ferr = k.writeRows(ctx, s, batch)
-			batch = nil
+		w := 0
+		if n > 1 {
+			id, err := strconv.ParseUint(string(f[len(f)-1]), 10, 64)
+			if err != nil {
+				ferr = fmt.Errorf("document id %q: %w", f[len(f)-1], err)
+				return
+			}
+			w = StreamWorkerOf(id, n)
 		}
+		parts[w] = append(parts[w], f)
 	})
 	if ferr != nil {
 		return "", ferr
 	}
-	return "", k.writeRows(ctx, s, batch)
+	return "", k.parallel(n, func(i int) error {
+		for start := 0; start < len(parts[i]); start += kvBatch {
+			if err := k.writeRows(ctx, s, parts[i][start:min(start+kvBatch, len(parts[i]))]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// parallel runs f for each worker, the first error returned.
+func (k *KeyValue) parallel(n int, f func(i int) error) error {
+	if n <= 1 {
+		return f(0)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); errs[i] = f(i) }(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deleteDocs deletes the documents of del and those of checks that still hold their source key,

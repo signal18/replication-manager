@@ -370,3 +370,47 @@ func TestKeyValueParallelInit(t *testing.T) {
 		t.Fatal("the key-value destination splits its init rows")
 	}
 }
+
+// a checkpoint applied by several workers (by document id) leaves the store as one worker does
+func TestKeyValueParallelApply(t *testing.T) {
+	ctx := context.Background()
+	state := func(workers int) map[string]string {
+		k, st, _ := kvTestIndex(t)
+		k.workers = workers
+		var rows strings.Builder
+		for o := 1; o <= 300; o++ {
+			rows.WriteString(kvRow(o, 1, 10+o%5, fmt.Sprintf("item %d", o%5), "1.00"))
+		}
+		if _, err := k.Apply(ctx, nil, "", "sales", wire.TableFiles{Inserts: "i", KeyColumns: []string{"ol_o_id", "ol_number"}}, map[string][]byte{"i": []byte(rows.String())}, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		// item 12 renamed (its lines re-queried), order 7 deleted
+		var upd strings.Builder
+		for o := 1; o <= 300; o++ {
+			if 10+o%5 == 12 && o != 7 {
+				upd.WriteString(kvRow(o, 1, 12, "renamed", "1.00"))
+			}
+		}
+		if _, err := k.Apply(ctx, nil, "", "sales", wire.TableFiles{Inserts: "i", Deletes: "d", KeyColumns: []string{"ol_o_id", "ol_number"},
+			SourceKeys: []wire.SourceKeyFile{{Table: "tpcc.item", Columns: []string{"i_id"}, Keys: "k"}}}, map[string][]byte{"i": []byte(upd.String()), "d": []byte("7\t1\n"), "k": []byte("12\n")}, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for key, v := range st.kv {
+			out[key] = string(v)
+		}
+		for key, set := range st.sets {
+			out[key] = fmt.Sprint(len(set))
+		}
+		return out
+	}
+	one, four := state(1), state(4)
+	if len(one) != len(four) {
+		t.Fatalf("%d keys with one worker, %d with four", len(one), len(four))
+	}
+	for key, v := range one {
+		if four[key] != v {
+			t.Fatalf("%s: %q with one worker, %q with four", key, v, four[key])
+		}
+	}
+}

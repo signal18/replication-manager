@@ -226,6 +226,7 @@ func (s *Stream) OpenStore(cfg wire.Config, password string) error {
 	s.mirror.capture = s.deleteValue
 	s.kv = newKeyValue(s.pub.Name(), func(wire.Config, string) (kvStore, error) { return s.mirror, nil })
 	s.kv.ck, s.kv.report = s.ck, s.report
+	s.kv.workers = 1 // the mirror is written in one transaction
 	if err := s.kv.OpenStore(cfg, ""); err != nil {
 		return err
 	}
