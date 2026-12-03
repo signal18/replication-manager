@@ -7,13 +7,6 @@ function getStatus(state) {
       return { stateValue: 'SLAVE_ERROR', colorScheme: 'orange' }
     case 'SlaveLate':
       return { stateValue: 'SLAVE_LATE', colorScheme: 'yellow' }
-    // a CDC index link of a child (cluster/replication.go replicationLinkState)
-    case 'SlaveIdx':
-      return { stateValue: 'SLAVE_IDX', colorScheme: 'gray' }
-    case 'SlaveIdxErr':
-      return { stateValue: 'SLAVE_IDX_ERROR', colorScheme: 'orange' }
-    case 'SlaveIdxLate':
-      return { stateValue: 'SLAVE_IDX_LATE', colorScheme: 'yellow' }
     case 'RelayErr':
       return { stateValue: 'RELAY_ERROR', colorScheme: 'orange' }
     case 'RelayLate':
@@ -39,9 +32,16 @@ function getStatus(state) {
   }
 }
 
-function ServerStatus({ state, isVirtualMaster, isBlinking = false }) {
-  const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
-  const isVirtual = isVirtualMaster ? '-VMaster' : ''
+// The badge is a base state and a suffix, as MASTER-VMaster: a CDC index link of a child
+// (cluster/replication.go replicationLinkState: SlaveIdx, SlaveIdxLate, SlaveIdxErr) reads as the slave
+// state it is (SLAVE, SLAVE_LATE, SLAVE_ERROR) with -Idx; the one place that maps those constants.
+const stateSuffixes = { SlaveIdx: ['Slave', '-Idx'], SlaveIdxLate: ['SlaveLate', '-Idx'], SlaveIdxErr: ['SlaveErr', '-Idx'] }
+
+// suffix: a caller's suffix in the same form (-Cdc for a CDC link to an app or another instance)
+function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
+  const [base, stateSuffix] = stateSuffixes[state] || [state, '']
+  const { stateValue, colorScheme } = base ? getStatus(base) : { stateValue: '', colorScheme: 'gray' }
+  const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${stateSuffix}${suffix}`
 
   return (
     <TagPill
