@@ -178,6 +178,9 @@ func PostgresEnsurePublication(db *sqlx.DB, name string) (string, error) {
 // read-write first. Not a multi-statement string: that would be an implicit transaction
 // block, which CREATE/DROP/REFRESH SUBSCRIPTION and ALTER SYSTEM refuse.
 func PostgresExecReadWrite(db *sqlx.DB, stmts ...string) error {
+	if db == nil {
+		return errors.New("no connection to the server")
+	}
 	conn, err := db.Connx(context.Background())
 	if err != nil {
 		return err
