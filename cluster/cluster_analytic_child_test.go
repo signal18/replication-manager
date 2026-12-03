@@ -182,3 +182,34 @@ func TestAnalyticIndexModeSeedsNoChannel(t *testing.T) {
 		t.Fatalf("no channel, no ignore line: %q", got)
 	}
 }
+
+// The PostgreSQL feed is an enterprise plugin, built only from the private plugin set: a build
+// without its binary refuses it with the tier, and its binary, even with a manifest that says no
+// tier, runs only on a granting plan.
+func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Conf.WorkingDir = t.TempDir()
+	dir := filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"postgresql", ReplicationPluginPostgreSQLMariaDBCDC} {
+		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
+			t.Fatalf("%s without its binary: %v", name, err)
+		}
+	}
+	bin := filepath.Join(dir, wire.BinaryPrefix+"postgresql")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.replPluginAllowed("postgresql"); err == nil || !strings.Contains(err.Error(), "needs an enterprise plan") {
+		t.Fatalf("the binary without the plan: %v", err)
+	}
+	if m := cl.cdcManifestOf("postgresql"); m.Tier != config.ConstArchiveTierEnterprise {
+		t.Fatalf("its manifest's tier %q", m.Tier)
+	}
+	cl.Conf.Cloud18GitUser, cl.Conf.Cloud18SubscriptionPlan = "someone", "developer"
+	if err := cl.replPluginAllowed("postgresql"); err != nil {
+		t.Fatalf("on a granting plan: %v", err)
+	}
+}

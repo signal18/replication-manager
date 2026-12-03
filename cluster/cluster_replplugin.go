@@ -509,11 +509,16 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 // replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
 // enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
+	known := defaultCDCManifest(plugin).Tier == config.ConstArchiveTierEnterprise
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
+		if known {
+			// a public build: the enterprise plugin set is not installed
+			return fmt.Errorf("plugin %s is an enterprise plugin, not installed on this replication-manager: it ships with the enterprise plugin set and needs an enterprise plan (partner, support or developer) (%v)", plugin, err)
+		}
 		return err
 	}
-	if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
+	if (known || m.Tier == config.ConstArchiveTierEnterprise) && !cluster.Conf.EnterprisePluginsPlan() {
 		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
 	}
 	return nil

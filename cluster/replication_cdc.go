@@ -118,7 +118,9 @@ var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
+	// the PostgreSQL capture (CDC_SOURCES.md): an enterprise plugin, built only from the private
+	// plugin set; known here so that a build without it refuses the feed with its tier
+	enterpriseOnly(cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration)),
 	// a PostgreSQL child of a MariaDB parent (CDC_POSTGRESQL_DESTINATION.md): one plugin, two
 	// editions, the public one copying tables (its binary replplugin-postgres), the enterprise one
 	// adding the index mode (its manifest: edition enterprise)
@@ -136,6 +138,13 @@ var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize),
 	// an index published to a RabbitMQ app's exchange (CDC_CORE.md "RabbitMQ destination")
 	cdcDef(ReplicationPluginMariaDBRabbitMQCDC, "rabbitmq", "RabbitMQ", "rabbitmq", []string{"MariaDB"}, []string{"RabbitMQ"}, CDCTopologyDenormalize),
+}
+
+// enterpriseOnly marks a known plugin of the enterprise tier, whatever its binary's manifest says
+// or when no binary is installed (a public build): replPluginAllowed refuses it without the plan.
+func enterpriseOnly(d cdcPluginDef) cdcPluginDef {
+	d.manifest.Tier = config.ConstArchiveTierEnterprise
+	return d
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.
@@ -302,7 +311,9 @@ func (cluster *Cluster) cdcManifestOf(plugin string) ReplicationManifest {
 	if p := bm.ApplyProvider; p != nil && strings.TrimSpace(p.Plugin) != "" && len(p.Engines) > 0 {
 		m.ApplyProvider = &ReplicationApplyProvider{Plugin: CanonicalReplicationPluginName(p.Plugin), Engines: append([]string(nil), p.Engines...)}
 	}
-	m.Tier = wm.Tier // the tier the supervisor enforces (replPluginAllowed)
+	if m.Tier != config.ConstArchiveTierEnterprise {
+		m.Tier = wm.Tier // the tier the supervisor enforces (replPluginAllowed); a known enterprise plugin stays one
+	}
 	for _, a := range bm.Actions {
 		for _, b := range cdcBinaryActions {
 			if a == b && !m.Can(a) {
@@ -629,6 +640,11 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	case !running || st == nil:
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
 		ss.SlaveSQLRunningState = cdcNull("not started")
+		if why, needs, _ := replFeedNeedsInit(f.path); needs {
+			// a capture source waiting for a new initial load (ERR00140): the row says why
+			ss.LastIOError = cdcNull(why)
+			ss.SlaveSQLRunningState = cdcNull("waiting for a new initial load")
+		}
 	default:
 		capturing := st.State == wire.StateRunning || st.State == wire.StateStarting
 		ss.SlaveIORunning = yesNo(capturing)
