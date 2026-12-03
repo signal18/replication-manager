@@ -7,9 +7,10 @@ import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CDCInfo from './CDCInfo'
 import ChildMark from './ChildMark'
+import LinkDetails from './LinkDetails'
 import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
-import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
+import { asLinkRow, linksFrom, channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import ExternalReplicaMenu from './ExternalReplicaMenu'
 import CDCIndexes from './CDCIndexes'
@@ -180,7 +181,12 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         maxWidth: '40px',
         width: '40px'
       }),
-      columnHelper.accessor((row) => <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />, {
+      // a link row reads as a replica of this master: its link's state; its role in its own cluster in the title
+      columnHelper.accessor((row) => (
+        <span title={row?.isLinkRow ? `replica of this cluster master; in its own cluster: ${row.ownState}` : undefined}>
+          <ServerStatus state={row?.state} isVirtualMaster={row?.isVirtualMaster} isBlinking={true} />
+        </span>
+      ), {
         cell: (info) => info.getValue(),
         header: 'Status',
         width: '80px',
@@ -313,37 +319,44 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // the monitored objects of the master's links to other clusters (MONITOR_PLUGIN.md): the masters of
   // its child clusters of this instance (their real servers, monitor_rdbms) and its CDC links to other
-  // instances (monitor_cdc), each with the link the menu acts on
+  // instances (monitor_cdc), each with the link the menu acts on. Each is a replica of this master
+  // here, a slave row like the others (asLinkRow): its link's state, threads, delay and position
   const tableData = useMemo(() => {
     const links = selectedCluster?.externalReplicas || []
-    const children = (selectedCluster?.childServers || []).map((s) => ({ ...s, isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
+    const children = (selectedCluster?.childServers || []).map((s) => ({ ...asLinkRow(s, selectedCluster?.name, links), isExternal: true, external: links.find((e) => e.serverId === s.id) || { cluster: '', server: s.url } }))
     const cdc = (selectedCluster?.cdcLinks || []).map((l) => ({ ...l, isExternal: true, external: l.link }))
     // a child's master is also among this cluster's servers (added from the child, ignored, so a
     // failover here repoints its link: AddChildServers): shown once, by its child row
     const childUrls = new Set((selectedCluster?.childServers || []).map((s) => s.url))
     const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
-    // the apps whose monitor plugin replicates (a Valkey and its replicas, monitor_app): the same
-    // rows, their role and replication from the back end
-    const apps = selectedCluster?.monitoredApps || []
+    // the apps a product monitor plugin checks (monitor_app): masters in their own right, after the
+    // servers; one fed by a link from this cluster's master is a replica of it, with the other links
+    const allApps = selectedCluster?.monitoredApps || []
+    const fedApps = allApps.filter((a) => linksFrom(a, selectedCluster?.name).length > 0).map((a) => asLinkRow(a, selectedCluster?.name, links))
+    const apps = allApps.filter((a) => linksFrom(a, selectedCluster?.name).length === 0)
     // the linked rows hang from the master: right under it, before the master's own replicas
-    const linked = [...children, ...cdc]
+    const linked = [...children, ...cdc, ...fedApps]
     const at = own.findIndex((s) => s.id === clusterMasterId)
     if (at < 0) return [...own, ...linked, ...apps]
     return [...own.slice(0, at + 1), ...linked, ...own.slice(at + 1), ...apps]
-  }, [clusterServers, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
+  }, [clusterServers, selectedCluster?.name, selectedCluster?.childServers, selectedCluster?.cdcLinks, selectedCluster?.externalReplicas, selectedCluster?.monitoredApps, clusterMasterId])
 
   return tableData.length > 0 ? (
     <>
       {viewType === 'table' ? (
         <DataTable data={tableData} columns={columns} renderDetails={(row) => {
             if (row?.cdcInfo) return <CDCInfo info={row.cdcInfo} remote={row.remote} />
-            if (row?.kind === 'monitor_app') return row.monitor ? <MonitorPanel monitor={row.monitor} /> : null
+            if (row?.kind === 'monitor_app' && !row?.isLinkRow) return row.monitor ? <MonitorPanel monitor={row.monitor} /> : null
             const master = (clusterServers || []).find((s) => s.id === clusterMasterId)
             const indexes = isIndexChild && row?.id === clusterMasterId
             const filters = filterRows(row, master, selectedCluster?.config).length > 0
-            if (!indexes && !filters) return null
+            // a link row: each of its links from this master (the row shows the worst)
+            const linkRows = !!row?.isLinkRow && linksOf(row).length > 0
+            if (!indexes && !filters && !linkRows) return null
             return (
               <>
+                {linkRows && <LinkDetails row={row} />}
+                {linkRows && row?.kind === 'monitor_app' && row.monitor && <MonitorPanel monitor={row.monitor} />}
                 {filters && <Filters row={row} master={master} conf={selectedCluster?.config} />}
                 {indexes && <CDCIndexes clusterName={selectedCluster?.name} onOpenSettings={onOpenAnalyticSettings} />}
               </>

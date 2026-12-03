@@ -414,7 +414,7 @@ func TestLinkChannelNames(t *testing.T) {
 	if got := linkChannel(channel("parent", "db1.parent", "Yes", "Yes")); got != "parent" {
 		t.Fatalf("a named native channel: %q", got)
 	}
-	for name, want := range map[string]string{"cdc:feed": "all", "cdc:feed-orders": "orders", "cdc:publish": "all", "cdc:publish-orders": "orders", "cdc:innodb": "all"} {
+	for name, want := range map[string]string{"cdc:feed": "all", "cdc:feed-orders": "orders", "cdc:publish": "all", "cdc:publish-orders": "orders", "cdc:innodb": "all", "cdc:index-sales_duck": "sales_duck"} {
 		row := channel(name, "x", "Yes", "Yes")
 		row.Kind = string(ReplicationKindCDC)
 		if got := linkChannel(row); got != want {

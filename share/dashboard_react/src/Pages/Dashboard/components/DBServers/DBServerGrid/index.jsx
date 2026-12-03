@@ -156,6 +156,7 @@ function DBServerGrid({
                   <Link to={`/clusters/${clusterName}/apps/${rowData?.appId}`}>
                   <HStack>
                     <DBFlavourIcon dbFlavor={rowData.dbVersion?.flavor} isBlocking={gridColor.length > 0} from='gridView' />
+                    <ChildMark row={rowData} />
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                   </Link>
@@ -242,7 +243,11 @@ function DBServerGrid({
                   </Box>
                 )}
                 <Flex gap='1' wrap='wrap' p='2'>
-                  <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
+                  {/* a link row (a child cluster's master, an app fed by this cluster) reads as a replica of
+                      this master: its link's state; its role in its own cluster in the title */}
+                  <span title={rowData.isLinkRow ? `replica of this cluster master; in its own cluster: ${rowData.ownState}` : undefined}>
+                    <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
+                  </span>
                   {rowData.hasConfigDiff && (
                     <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
                       <Link to={`/clusters/${clusterName}/${rowData?.id}`} state={{ openTab: 'Variables' }}>

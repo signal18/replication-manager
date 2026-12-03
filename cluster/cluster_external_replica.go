@@ -208,13 +208,14 @@ func (cluster *Cluster) cdcInfoOf(s ReplicationStreamStatus, e ExternalReplica) 
 // linkChannel is the channel name a link between two clusters shows (the external replica's name
 // and row, WARN0368): a native channel its own name as it is ("" for the default one); a CDC link the
 // index stream it carries, all (the default stream) or the index's name (feed-<index>,
-// publish-<index>). The servers' own replication rows keep their real channel name (the actions
-// use it).
+// publish-<index>, and index-<index> for an index of a child of this instance: without it, every
+// index of a child read "all"). The servers' own replication rows keep their real channel name
+// (the actions use it).
 func linkChannel(row dbhelper.SlaveStatus) string {
 	name := row.ConnectionName.String
 	if row.Kind == string(ReplicationKindCDC) || strings.HasPrefix(name, cdcLinkPrefix) {
 		link := strings.TrimPrefix(name, cdcLinkPrefix)
-		for _, side := range []string{"feed-", "publish-"} {
+		for _, side := range []string{"feed-", "publish-", replPluginIndexDestPrefix} {
 			if strings.HasPrefix(link, side) {
 				return strings.TrimPrefix(link, side)
 			}
