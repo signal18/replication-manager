@@ -370,8 +370,10 @@ plugin-sigs: plugin-keys
 PLUGIN_ENTERPRISE         ?= OFF
 PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
 PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
-# The signer branch the enterprise source comes from: this checkout's release line (release/X)
-# when the signer has that branch, else main (share/scripts/signer_source_branch.sh). A release
+# The signer branch the enterprise source comes from: the release line (release/X) this checkout
+# contains, by ancestry (a detached HEAD or a local merge on top of it included), when the signer
+# has that branch, else main (share/scripts/signer_source_branch.sh; plugins-enterprise prints the
+# branch and why). A release
 # line builds against the plugin source of its own cdc API; develop, 3.1 and the nightly keep
 # main. The clone itself stays on main (its keys, plugin-push); the branch's source/ is extracted
 # apart, under build/plugins-enterprise-src.*.
@@ -391,6 +393,11 @@ plugins-enterprise:
 	elif [ ! -d "$(PLUGIN_ENTERPRISE_SRC_DIR)" ]; then \
 		echo "ERROR: the signer repo clone has no source/ directory -- enterprise plugins skipped"; \
 	else \
+		if [ "$(origin PLUGIN_SIGNER_SOURCE_BRANCH)" = "file" ]; then \
+			echo "Signer source branch $$(sh share/scripts/signer_source_branch.sh --why)"; \
+		else \
+			echo "Signer source branch $(PLUGIN_SIGNER_SOURCE_BRANCH): set by PLUGIN_SIGNER_SOURCE_BRANCH ($(origin PLUGIN_SIGNER_SOURCE_BRANCH))"; \
+		fi; \
 		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR) $(PLUGIN_ENTERPRISE_MODDIR); \
 		src="$(PLUGIN_ENTERPRISE_SRC_DIR)"; \
 		if [ "$(PLUGIN_SIGNER_SOURCE_BRANCH)" != "main" ]; then \
