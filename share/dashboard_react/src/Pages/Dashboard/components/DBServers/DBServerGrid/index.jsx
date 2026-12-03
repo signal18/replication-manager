@@ -25,7 +25,7 @@ import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
 import LinkDetails from '../LinkDetails'
 import RowMenu from '../RowMenu'
-import { rowBadge, rowLogo } from '../RowCells'
+import { rowBadge, rowLogo, rowName } from '../RowCells'
 import MonitorPanel from '../../../../ClusterApp/components/Overview/MonitorPanel'
 import CDCIndexes from '../CDCIndexes'
 import Filters, { filterRows } from '../Filters'
@@ -136,13 +136,13 @@ function DBServerGrid({
                   <Link to={server ? `/clusters/${clusterName}/${row.objectId}` : `/clusters/${clusterName}/apps/${row.objectId}`}>
                     <HStack>
                       {rowLogo(row, 'gridView')}
-                      <ServerName as='h4' name={row.title} isBlocking={gridColor.length > 0} />
+                      <ServerName as='h4' name={server ? row.title : rowName(row)} isBlocking={gridColor.length > 0} />
                     </HStack>
                   </Link>
                 ) : (
                   <HStack>
                     {rowLogo(row, 'gridView')}
-                    <ServerName as='h4' name={row.title} isBlocking={gridColor.length > 0} />
+                    <ServerName as='h4' name={server ? row.title : rowName(row)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 )}
                 <Spacer />
