@@ -336,7 +336,7 @@ func (l *ReplicationList) UnmarshalJSON(b []byte) error {
 		base := replicationBase{
 			name:      j.ConnectionName.String,
 			row:       j.SlaveStatus,
-			ends:      replicationEnds{SourceCluster: j.SourceCluster, SourceServer: j.SourceServer, TargetCluster: j.TargetCluster, TargetServer: j.TargetServer},
+			ends:      replicationEnds{SourceCluster: j.SourceCluster, SourceServer: j.SourceServer, TargetCluster: j.TargetCluster, TargetServer: j.TargetServer, State: j.State},
 			transport: j.Transport, engine: j.Engine, applyPlugin: j.ApplyPlugin,
 		}
 		switch {
@@ -382,6 +382,8 @@ type replicationJSON struct {
 // or cluster: kept so that a decode then an encode loses nothing.
 type replicationEnds struct {
 	SourceCluster, SourceServer, TargetCluster, TargetServer string
+	// State: the link's state as read (replicationLinkState), kept by a decode then an encode
+	State string
 }
 
 // replicationBase is what every Replication holds, and answers ErrReplicationNotSupported to
@@ -434,6 +436,7 @@ func (r *replicationBase) MarshalJSON() ([]byte, error) {
 		j.PluginLabel = r.manifest.Name
 	}
 	j.SourceCluster, j.SourceServer, j.TargetCluster, j.TargetServer = r.ends.SourceCluster, r.ends.SourceServer, r.ends.TargetCluster, r.ends.TargetServer
+	j.State = r.ends.State
 	if r.sourceCluster != nil {
 		j.SourceCluster = r.sourceCluster.Name
 	}
