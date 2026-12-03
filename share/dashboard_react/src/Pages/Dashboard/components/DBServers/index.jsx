@@ -123,10 +123,10 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
             {/* the signal's slot: the signal, or on a link row (a replication into this cluster) its
-                └→, fitted to the signal's slot (16 px wide, 14 px high) */}
+                arrow icon at the signal's size (ChildMark) */}
             <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
                 <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
-              ) : row.isLinkRow ? <ChildMark row={row} size={10} /> : null}</span>
+              ) : row.isLinkRow ? <ChildMark row={row} size={14} /> : null}</span>
           </span>
         ),
         {
