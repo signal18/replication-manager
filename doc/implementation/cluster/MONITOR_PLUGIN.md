@@ -209,8 +209,8 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
   (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
   `components/Icons/DBFlavourIcon` (official marks: the icon sets' for MariaDB, MySQL, PostgreSQL,
-  Redis; in colour from their projects in `ProductMarks.jsx` for Valkey and Manticore (SVG) and
-  Memcached (its official badge, no SVG published), at the size of the MariaDB seal). A badge with a
+  Redis; in colour in `ProductMarks.jsx`: Valkey and Manticore from their projects (SVG),
+  Memcached (selfh.st's icon, CC BY 4.0), at the size of the MariaDB seal). A badge with a
   suffix and a long state (SLAVE_ERROR-Idx) is set smaller, on two lines if it must. The actions a link
   row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
   replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
