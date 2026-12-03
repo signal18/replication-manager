@@ -36,6 +36,11 @@ var ErrNoSuchLink = errors.New("no such replication link on this server")
 //     starts it.
 func (server *ServerMonitor) ReplicationLinkAction(link, action string) (string, error) {
 	r := server.Replications.Named(link)
+	if r == nil && server.ClusterGroup != nil {
+		// a CDC link into an app (Manticore, Valkey, Memcached...) is no server's: the dashboard
+		// shows it on the app's row (cdcFeedsOfApp), and its Stop / Start act on its feed here
+		r = server.ClusterGroup.appFeedLink(server, link)
+	}
 	if r == nil {
 		return "", fmt.Errorf("%w: '%s' on %s", ErrNoSuchLink, link, server.URL)
 	}

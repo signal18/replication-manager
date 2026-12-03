@@ -92,6 +92,11 @@ func (repman *ReplicationManager) handlerMuxServerReplicationLinkAction(w http.R
 		return
 	}
 	node := mycluster.GetServerFromName(vars["serverName"])
+	if node == nil && mycluster.GetAppFromName(vars["serverName"]) != nil {
+		// a link shown on an app's row (a CDC feed into the app): acted on through the cluster's
+		// master, which records the change
+		node = mycluster.GetMaster()
+	}
 	if node == nil {
 		http.Error(w, "Server Not Found", http.StatusInternalServerError)
 		return

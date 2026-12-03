@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -141,4 +142,28 @@ func (cluster *Cluster) refreshMonitoredApps() {
 		}
 	}
 	cluster.MonitoredApps = rows
+}
+
+// appFeedLink is the CDC feed named link (cdc:<feed>) whose target is none of the cluster's
+// servers (an app, the dashboard's app row: cdcFeedsOfApp), as a link of server, the cluster's
+// server the action was asked on (its link-change record, WARN0352, says the link was stopped):
+// nil for another name, or a feed into a server (that one is on its server's own list).
+func (cluster *Cluster) appFeedLink(server *ServerMonitor, link string) Replication {
+	if cluster == nil || server == nil || !strings.HasPrefix(link, cdcLinkPrefix) {
+		return nil
+	}
+	paths, cfgs := cluster.cdcFeedConfigs()
+	for _, p := range paths {
+		if cdcLinkPrefix+strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)) != link {
+			continue
+		}
+		c := cfgs[p]
+		for _, sv := range cluster.Servers {
+			if sv != nil && strings.EqualFold(sv.Host, c.Target.Host) && atoiPort(sv.Port) == c.Target.Port {
+				return nil
+			}
+		}
+		return cluster.cdcFeedReplication(server, p, c)
+	}
+	return nil
 }

@@ -167,3 +167,39 @@ func TestReadReplPluginApplied(t *testing.T) {
 		t.Fatalf("%+v %v", a, err)
 	}
 }
+
+// A CDC link into an app (an index written into Manticore, Valkey...) is on no server's list: a
+// stop or start asked on the cluster's server finds it by name (the dashboard's ⋮ Stop / Start
+// Link on the app's row), and acts on its feed; a feed into a server stays its server's.
+func TestCDCAppLinkActionFindsTheFeed(t *testing.T) {
+	c, sv, _ := cdcFixture(t)
+	c.Servers = serverList{sv}
+	app := filepath.Join(c.replPluginDir(), "index-sales_mt.toml")
+	cfg := wire.Config{Plugin: "manticore", Enabled: true,
+		Source: wire.Endpoint{Host: "db1.parent", Port: 3306, User: "repman"},
+		Target: wire.Endpoint{Host: "manticore1.child", Port: 9306}}
+	if err := writeReplPluginConfig(app, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sv.ReplicationLinkAction("cdc:index-sales_mt", LinkActionStop); err != nil {
+		t.Fatalf("stop of a link into an app: %v", err)
+	}
+	var got wire.Config
+	if _, err := toml.DecodeFile(app, &got); err != nil || got.Enabled {
+		t.Fatalf("the stop disables its feed: %v %+v", err, got)
+	}
+	if l := sv.linkChangeList(); len(l) != 1 || l[0].channel != "cdc:index-sales_mt" {
+		t.Fatalf("the stop is recorded on the server it was asked on: %+v", l)
+	}
+	if _, err := sv.ReplicationLinkAction("cdc:index-sales_mt", LinkActionStart); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := toml.DecodeFile(app, &got); err != nil || !got.Enabled {
+		t.Fatalf("the start enables its feed: %v %+v", err, got)
+	}
+	// a feed into another server of the cluster is not found through this one
+	c.Servers = append(c.Servers, &ServerMonitor{Host: "db2.child", Port: "3306", ClusterGroup: c})
+	if _, err := sv.ReplicationLinkAction("cdc:other", LinkActionStop); !errors.Is(err, ErrNoSuchLink) {
+		t.Fatalf("a feed into db2 asked on db1: %v", err)
+	}
+}
