@@ -1600,7 +1600,7 @@ func (cluster *Cluster) tickBody() {
 			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 		}
 
-		// AddChildServers can't be done before TopologyDiscover but need a refresh aquiring more fresh gtid vs current cluster so election win but server is ignored see electFailoverCandidate
+		// AddChildServers can't be done before TopologyDiscover. The child servers it adds are ignored here: they take no part in this cluster's election (electFailoverCandidate)
 		err := cluster.AddChildServers()
 
 		if err != nil {
@@ -1963,6 +1963,9 @@ func (cluster *Cluster) Stop() {
 		cluster.releaseBackupSlots()
 
 		phase("replicationPlugins", cluster.StopReplicationPlugins)
+		// the goroutines each server and proxy monitor runs (log tailers and watchers, tunnel,
+		// internal proxy): a deleted cluster left them running forever (T18)
+		phase("monitors", cluster.releaseMonitors)
 		phase("scheduler", func() {
 			if cluster.scheduler != nil {
 				cluster.scheduler.Stop()

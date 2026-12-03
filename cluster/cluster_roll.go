@@ -331,13 +331,21 @@ func (cluster *Cluster) rollingWorkflow(a DeployAction) actionWorkflow {
 }
 
 // serverActionMembers are the cluster's servers as action members (nil ones left out; the
-// rolling host drops the ignored replicas).
+// rolling host drops the ignored replicas). A server another cluster owns (a child's server
+// the parent monitors, AddChildServers) is not a member: that cluster's own actions act on
+// it. It is left out silently, one debug line: it is how the topology is wired, not an
+// anomaly, and an ERR00144 for it never cleared (it never acts, so never succeeds).
 func (cluster *Cluster) serverActionMembers() []ActionMember {
 	var out []ActionMember
 	for _, s := range cluster.Servers {
-		if s != nil {
-			out = append(out, cluster.ServerActionMember(s))
+		if s == nil {
+			continue
 		}
+		if s.SourceClusterName != "" && s.SourceClusterName != cluster.Name {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModMaintenance, config.LvlDbg, "Actions of %s leave out %s: it belongs to cluster %s", cluster.Name, s.URL, s.SourceClusterName)
+			continue
+		}
+		out = append(out, cluster.ServerActionMember(s))
 	}
 	return out
 }

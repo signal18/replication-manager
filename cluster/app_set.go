@@ -25,8 +25,10 @@ import (
 
 func (app *App) SetID() {
 	cluster := app.ClusterGroup
+	// name and port, as a proxy's id (prx_set.go): two apps on one host, on two ports,
+	// are two apps and had one id
 	app.Id = "ap" + strconv.FormatUint(
-		crc64.Checksum([]byte(cluster.Name+app.Name), cluster.crcTable),
+		crc64.Checksum([]byte(cluster.Name+app.Name+":"+app.Port), cluster.crcTable),
 		10)
 }
 

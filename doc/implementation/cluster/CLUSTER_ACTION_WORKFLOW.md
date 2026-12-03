@@ -102,13 +102,23 @@ Entry points, their guards unchanged:
 
 ## 3. The guard: only the cluster's own members
 
-Before any workflow runs, `RunAction` (`actionRunner.guard`) refuses and skips, with
-**ERR00144** naming the member and the reason, and goes on with the others:
+**Another cluster's servers are not members.** The member list of a cluster's actions
+(`cluster_roll.go`, `serverActionMembers`) leaves out, silently, every server whose owning
+cluster is another one (`SourceClusterName`: a child's server the parent monitors,
+`AddChildServers`). That cluster's own actions act on it. One debug line in the maintenance log,
+no state: it is how the topology is wired, not an anomaly. The guard does the same for any other
+member list (one debug line, no state).
 
-- a server owned by another cluster (its `SourceClusterName` is not the cluster's: a child's or
-  a parent's server monitored here);
+Before 2026-12-03 these servers were refused with ERR00144 at every rolling action of the
+parent, and the state never cleared: it cleared only when an action on that member succeeded,
+and a refused member never acts.
+
+Before any workflow runs, `RunAction` (`actionRunner.guard`) refuses and skips, with
+**ERR00144** naming the member and the reason, and goes on with the others. ERR00144 is kept for
+real anomalies only:
+
 - a server whose service is not one of the cluster's (`<cluster>/...`);
-- a server whose service another member already acts on.
+- a server whose service another member already acts on (a duplicate service).
 
 The rolling workflow also skips, with ERR00144, a member it was about to act on as a replica
 while it is the current master.
@@ -193,8 +203,12 @@ and `prov-db-cleanup-script` still pass the database user and password on the co
   <what Restore left>". It stays until an action on that member succeeds.
 - Both are raised by `checkActionStates` from the action registry (`cluster_action.go`, one per
   cluster, bounded: one entry per running action and per failed member).
-- **ERR00144** (error, per member): the guard refused and skipped it, with the reason; cleared
-  when an action on that member succeeds.
+- **ERR00144** (error, per member): the guard refused and skipped it, with the reason (a
+  service not the cluster's, a duplicate service, a "replica" that is the current master). Each
+  run judges its members again: the refusals of earlier runs are dropped when an action starts
+  (`resetRefused`), so the state says what the latest run refused, and an action on that member
+  that succeeds clears it too. Another cluster's server is never refused (section 3).
+- The registry of a cluster is dropped when the cluster stops or is deleted (`releaseMonitors`).
 
 ## 7. The waits: on state, never a ping
 

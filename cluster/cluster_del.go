@@ -17,7 +17,7 @@ import (
 
 func (cluster *Cluster) RemoveServerFromIndex(index int) {
 	if index >= 0 && index < len(cluster.Servers) && cluster.Servers[index] != nil {
-		cluster.Servers[index].CloseBinlogEventSyncer()
+		cluster.Servers[index].Release()
 	}
 	newServers := make([]*ServerMonitor, 0)
 	newServers = append(newServers, cluster.Servers[:index]...)
@@ -56,6 +56,7 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		cluster.Servers = newServers
 		cluster.Unlock()
 		cluster.StateMachine.RemoveFailoverState()
+		dropped.Release() // its tailers, watchers and binlog stream leave with it
 		// Same as RemoveServerFromIndex: the removed server's canonical DB
 		// log paths no longer belong to any current server, so close any
 		// writers cached for them.
@@ -173,6 +174,7 @@ func (cluster *Cluster) RemoveProxyMonitor(prx string, host string, port string)
 		}
 		cluster.Unlock()
 		cluster.StateMachine.RemoveFailoverState()
+		releaseProxyMonitor(dropped)
 		cluster.RunDropMonitorScript(cluster.monitorHookProxy(prx, host, port, dropped))
 	} else {
 		return fmt.Errorf("Proxy host with address %s:%s not found in cluster", host, port)

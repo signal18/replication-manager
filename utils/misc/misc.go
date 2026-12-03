@@ -55,6 +55,14 @@ func SplitHostPortDB(s string) (string, string, string) {
 }
 
 /* Returns two host and port items from a pair, e.g. host:port */
+// IsIPLiteral reports whether host is an IPv4 or IPv6 address rather than a name, with or
+// without the brackets of the host:port form ("[fd00::1]"). An address is never qualified
+// with a DNS domain: "10.0.0.1.cluster.svc.domain" resolves nowhere.
+func IsIPLiteral(host string) bool {
+	h := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
+	return h != "" && net.ParseIP(h) != nil
+}
+
 func SplitHostPortApp(s string) (string, string) {
 
 	if strings.Count(s, ":") >= 2 {

@@ -190,7 +190,8 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   replicas, then the apps, each followed by the links into it. Served at
   `GET /api/clusters/{clusterName}/topology/rows` (Swagger, the read ACL rule of `topology/servers`).
 - **Fields:** `id`, `name`, `kind`; `product` and `flavor` (the logo: mariadb, mysql, postgresql,
-  redis/valkey, memcached, manticore; a link: its destination engine, duckdb, columnstore, s3); `role`
+  redis/valkey, memcached, manticore; a link: the product it writes into, its target's: an index into
+  a MariaDB table is MariaDB's, whatever its engine (InnoDB, ColumnStore, DuckDB, S3)); `role`
   (Master, Slave, Relay, StandAlone, as the server states name them) and `roleSuffix` (VMaster, Idx
   for an index link, Cdc for a CDC link into an app or another instance, ""); `state` (running, late,
   error, failed, suspect, maintenance); `parentId` (the row it hangs from: a link's target, a child
@@ -207,8 +208,10 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   `App`, `replicationRow`, `MonitorRows`), `server/api_monitor_row.go`; GUI `DBServers/index.jsx`
   (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
   (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
-  `components/Icons/DBFlavourIcon` (official marks; Valkey and Memcached from their projects in
-  `ProductMarks.jsx`, ColumnStore MariaDB's, none for Manticore: no official SVG). The actions a link
+  `components/Icons/DBFlavourIcon` (official marks: the icon sets' for MariaDB, MySQL, PostgreSQL,
+  Redis; in colour from their projects in `ProductMarks.jsx` for Valkey and Manticore (SVG) and
+  Memcached (its official badge, no SVG published), at the size of the MariaDB seal). A badge with a
+  suffix and a long state (SLAVE_ERROR-Idx) is set smaller, on two lines if it must. The actions a link
   row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
   replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
   by its name through its plugin's verbs; a stop or a reset records WARN0352, a failure WARN0373),

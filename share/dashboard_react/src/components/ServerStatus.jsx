@@ -57,6 +57,7 @@ function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false 
     <TagPill
       colorScheme={colorScheme}
       text={`${stateValue}${isVirtual}`}
+      compact={!!isVirtual && stateValue.includes('_')}
       isBlinking={isBlinking && (colorScheme === 'red' || colorScheme === 'orange' || colorScheme === 'yellow')}
     />
   )

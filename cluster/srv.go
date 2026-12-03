@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -363,6 +364,9 @@ type ServerMonitor struct {
 	snapshotsRunning            atomic.Int32
 	binlogCopyRunning           atomic.Int32
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
+	logTailersMu                sync.Mutex                         // guards the four log tailers while they are swapped or stopped
+	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
+	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
@@ -590,11 +594,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 
 	server.InitLogTailers()
 
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
-
 	// Prevent child cluster as prefered
 	if server.SourceClusterName == cluster.Name {
 		server.SetIgnored(cluster.IsInIgnoredHosts(server))
@@ -642,10 +641,13 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	return server, err
 }
 
+// InitLogTailers (re)starts the four fetched-DB-log tailers, their watchers and
+// fresh ring buffers. Tailers already running are stopped first, so a second call
+// (ForgetInstance re-arms them on emptied files) never leaves the old ones behind.
 func (server *ServerMonitor) InitLogTailers() {
 	cluster := server.ClusterGroup
 
-	server.startLogTailers()
+	server.StopLogTailers()
 	server.ErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorErrorLogLength)
 	server.SlowLog = s18log.NewSlowLog(cluster.Conf.MonitorLongQueryLogLength)
 	server.SqlErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorSqlErrorLogLength)
@@ -657,6 +659,7 @@ func (server *ServerMonitor) InitLogTailers() {
 		sz = cluster.Conf.MonitorBinlogEventLogLength
 	}
 	server.BinlogEventLog = s18log.NewBinlogEventLog(sz)
+	server.startLogTailers()
 }
 
 // startLogTailers opens tail.Tail instances for the four fetched DB log
@@ -665,6 +668,11 @@ func (server *ServerMonitor) InitLogTailers() {
 // location change).
 func (server *ServerMonitor) startLogTailers() {
 	cluster := server.ClusterGroup
+	if server.released.Load() {
+		return // the monitor left its cluster: nothing may follow its files any more
+	}
+	server.logTailersMu.Lock()
+	defer server.logTailersMu.Unlock()
 
 	var err error
 	server.ErrorLogTailer, err = server.NewLogTailer("error")
@@ -683,6 +691,20 @@ func (server *ServerMonitor) startLogTailers() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cannot open sql error log tailer for %s: %s", server.URL, err)
 	}
+	// each watcher reads the tailer it is given until that tailer stops (its Lines
+	// channel closes): stopping the tailer is what ends the watcher
+	if server.ErrorLogTailer != nil {
+		go server.errorLogWatch(server.ErrorLogTailer)
+	}
+	if server.SlowLogTailer != nil {
+		go server.slowLogWatch(server.SlowLogTailer)
+	}
+	if server.AuditLogTailer != nil {
+		go server.auditLogWatch(server.AuditLogTailer)
+	}
+	if server.SqlErrorLogTailer != nil {
+		go server.sqlErrorLogWatch(server.SqlErrorLogTailer)
+	}
 }
 
 // RestartLogTailers stops the currently running fetched-DB-log tailers and
@@ -695,20 +717,8 @@ func (server *ServerMonitor) startLogTailers() {
 // not a switch to a different path, so without this the tailers would keep
 // reading the stale legacy/backup-backed file until repman restarts.
 func (server *ServerMonitor) RestartLogTailers() {
-	for _, t := range []*tail.Tail{server.ErrorLogTailer, server.SlowLogTailer, server.AuditLogTailer, server.SqlErrorLogTailer} {
-		if t == nil {
-			continue
-		}
-		t.Stop()
-		t.Cleanup()
-	}
-
+	server.StopLogTailers()
 	server.startLogTailers()
-
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
 }
 
 // NewLogTailer opens a tailer on the canonical path for one fetched DB log
