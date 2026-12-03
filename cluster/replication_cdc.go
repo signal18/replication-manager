@@ -655,6 +655,14 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 		ss.LastSQLError = cdcNull(st.ApplyError)
 		ss.SlaveSQLRunningState = cdcNull(st.Description)
 	}
+	if len(f.cfg.Indexes) > 0 && ss.LastIOError.String == "" && ss.LastSQLError.String == "" {
+		// an index feed waits on its child's master (its position and work tables): the row's
+		// state says so while it is down
+		if why := f.cluster.childMasterDownReason(); why != "" {
+			ss.LastIOError = cdcNull(why)
+			ss.SlaveSQLRunningState = cdcNull("waiting for the child master")
+		}
+	}
 	if st != nil {
 		ss.SecondsBehindMaster = sql.NullInt64{Int64: st.LagSeconds, Valid: running && stop == nil}
 		ss.GtidIOPos = cdcNull(st.GTID)

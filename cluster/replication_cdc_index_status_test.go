@@ -103,3 +103,22 @@ func TestConsolidatedIndexMergeInterval(t *testing.T) {
 		t.Fatalf("a column store with merge-interval 0 must be refused: %v", err)
 	}
 }
+
+// An index waiting on its child's master says so: its position and work tables live on that
+// master, so a reload or a start waits while it is down (a reload sat "waiting" with no reason
+// while the child's master restarted, 03/12).
+func TestIndexStatusSaysChildMasterDown(t *testing.T) {
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC,
+		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_mt", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales_mt", TargetEngine: "InnoDB"}}}}
+	if got := cl.ReplicationPluginIndexStatus(); !strings.Contains(got[0].Error, "child master of dwh unknown") {
+		t.Fatalf("no master: %q", got[0].Error)
+	}
+	cl.master = &ServerMonitor{URL: "db1.dwh:3306", State: stateFailed}
+	if got := cl.ReplicationPluginIndexStatus(); !strings.Contains(got[0].Error, "child master db1.dwh:3306 is down") {
+		t.Fatalf("master down: %q", got[0].Error)
+	}
+	cl.master.State = stateMaster
+	if got := cl.ReplicationPluginIndexStatus(); got[0].Error != "" {
+		t.Fatalf("master up: %q", got[0].Error)
+	}
+}

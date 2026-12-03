@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"fmt"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
@@ -96,9 +97,28 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
 			}
 		}
+		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {
+			// an index waits on its child's master (its position and work tables live there):
+			// the status says so, never a bare "waiting"
+			s.Error = cluster.childMasterDownReason()
+		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// childMasterDownReason says why a CDC index or feed of this (child) cluster cannot start or go on
+// when its master is missing or down: its position and its CDC work tables live on that master;
+// "" when the master is up.
+func (cluster *Cluster) childMasterDownReason() string {
+	m := cluster.GetMaster()
+	if m == nil {
+		return fmt.Sprintf("child master of %s unknown: the index's position and work tables live on it; it starts once the cluster has a master", cluster.Name)
+	}
+	if m.IsDown() {
+		return fmt.Sprintf("child master %s is down (%s): the index's position and work tables live on it; it starts once the master is back", m.URL, m.State)
+	}
+	return ""
 }
 
 // cdcSourceUserIs names which repman user the feed's source user is: the monitoring user
