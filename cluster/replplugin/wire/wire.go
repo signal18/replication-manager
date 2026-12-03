@@ -528,7 +528,8 @@ type Status struct {
 	Inserts    int64  `json:"inserts"`    // rows, since the plugin started
 	Updates    int64  `json:"updates"`
 	Deletes    int64  `json:"deletes"`
-	Skipped    int64  `json:"skipped"` // rows of tables no rule selects
+	Truncates  int64  `json:"truncates,omitempty"` // tables emptied by a capture source's TRUNCATE
+	Skipped    int64  `json:"skipped"`             // rows of tables no rule selects
 	// Packed: rows of an index's source tables, recorded in a micro_checkpoint_pack
 	Packed int64 `json:"packed,omitempty"`
 	// IndexesReady: the indexes whose init is done
@@ -691,6 +692,10 @@ type State struct {
 	PublishedBytes      int64    `json:"publishedBytes,omitempty"`
 	Reason              string   `json:"reason,omitempty"`
 	Owned               []string `json:"owned,omitempty"`
+	// SourceEpoch: the source's lineage at GTID, for a capture source whose positions restart on
+	// a new line after a failover (PostgreSQL: the timeline); a resume on another epoch checks
+	// that the position is not past the fork before it streams
+	SourceEpoch string `json:"sourceEpoch,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
 	// publishes again only the others
 	Inits map[string]string `json:"inits,omitempty"`
@@ -985,6 +990,10 @@ type TableFiles struct {
 	DeleteRows int64    `json:"deleteRows"`
 	Inserts    string   `json:"inserts,omitempty"`
 	InsertRows int64    `json:"insertRows"`
+	// Truncate: the source emptied the table during the period (a capture source's TRUNCATE):
+	// the destination table is emptied first, in the checkpoint's transaction, then the deletes
+	// and inserts that followed it are applied (a checkpoint applied twice gives the same table)
+	Truncate bool `json:"truncate,omitempty"`
 	// SourceKeys: an index's micro checkpoint for a destination that deletes by source key
 	// (cdc.SourceKeyDeleter): per source table, the keys that changed, for the rows they reach to
 	// be deleted when older than Seq; no Deletes then, Inserts the rows re-queried after the change

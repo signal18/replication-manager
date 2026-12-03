@@ -107,6 +107,65 @@ func TestSinkClosesAtCommitOnly(t *testing.T) {
 	}
 }
 
+// A TRUNCATE in a period: what was buffered before it is void, the checkpoint says to empty
+// the table first, then holds the rows written after it; a truncate alone still makes a
+// checkpoint (an empty table to apply). The period's first commit time is the delay's origin.
+func TestSinkTruncate(t *testing.T) {
+	s, path := testSink(t)
+	s.c.state.RestoreDone = true
+	tab := s.Table("public", "t", []string{"id", "v"}, []int{0})
+	s.Insert(tab, []interface{}{"1", "a"})
+	s.Delete(tab, []interface{}{"9", nil})
+	first := time.Unix(1700000000, 0)
+	if err := s.Commit("0/20", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Truncate(tab); err != nil {
+		t.Fatal(err)
+	}
+	s.Insert(tab, []interface{}{"2", "b"})
+	s.c.flushDue = true
+	if err := s.Commit("0/30", first.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	m, files := readOne(t, path, 1)
+	if m.GTID != "0/30" || len(m.Tables) != 1 {
+		t.Fatalf("checkpoint %+v", m)
+	}
+	tf := m.Tables[0]
+	if !tf.Truncate || tf.InsertRows != 1 || tf.DeleteRows != 1 || string(files[tf.Inserts]) != "2\tb\n" {
+		t.Fatalf("truncate checkpoint %+v %q", tf, files[tf.Inserts])
+	}
+	if s.c.st.Truncates != 1 {
+		t.Fatalf("truncates %d", s.c.st.Truncates)
+	}
+
+	// a truncate alone
+	if err := s.Truncate(tab); err != nil {
+		t.Fatal(err)
+	}
+	s.c.flushDue = true
+	if err := s.Commit("0/40", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = readOne(t, path, 2)
+	if len(m.Tables) != 1 || !m.Tables[0].Truncate || m.Tables[0].InsertRows != 0 || m.Tables[0].DeleteRows != 0 {
+		t.Fatalf("truncate alone %+v", m)
+	}
+}
+
+// The source epoch is kept in the State, written once per change.
+func TestSinkSourceEpoch(t *testing.T) {
+	s, path := testSink(t)
+	if err := s.SetSourceEpoch("3"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := wire.ReadState(wire.StatePath(path))
+	if err != nil || st.SourceEpoch != "3" || s.SourceEpoch() != "3" {
+		t.Fatalf("state %+v %v", st, err)
+	}
+}
+
 func TestCreateTableFromColumnsSQL(t *testing.T) {
 	q, err := dbhelper.CreateTableFromColumnsSQL("app", "orders", []dbhelper.ColumnDef{{Name: "id", Type: "BIGINT"}, {Name: "total", Type: "DECIMAL(12,2)", Nullable: true}}, []string{"id"})
 	if err != nil {

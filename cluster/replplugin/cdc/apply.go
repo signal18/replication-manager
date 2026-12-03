@@ -489,6 +489,17 @@ func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
 	return false
 }
 
+// emptyForTruncate empties schema.table for a source's TRUNCATE: every row deleted in the
+// checkpoint's transaction on a transactional destination, else the destination's own way
+// (Truncater) or every row deleted. The statement run is returned (F11).
+func emptyForTruncate(ctx context.Context, conn *sqlx.Conn, dest Destination, transactional bool, schema, table string) (string, error) {
+	if tr, ok := dest.(Truncater); ok && !transactional {
+		q, _ := dbhelper.QuoteMySQLTableIdentifier(schema + "." + table)
+		return "TRUNCATE TABLE " + q, tr.Truncate(ctx, conn, schema, table)
+	}
+	return dbhelper.DeleteAllRows(ctx, conn, schema, table)
+}
+
 // MissingCheckpointError: the reader's next checkpoint is gone while later ones are there (the
 // publisher's cap deleted it, or another reader applied it): the reader stops, it never jumps
 // over a checkpoint (CDC_S3_STREAM.md, the continuity check). Its text is the link's last error.
@@ -602,6 +613,13 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		return fmt.Sprintf("replplugin-%d-%d-%s.%s", os.Getpid(), m.Seq, t.Schema, t.Table)
 	}
 	if a.staged {
+		for _, t := range m.Tables {
+			if t.Truncate {
+				// the staging merges keys, it has no "empty the table first": never applied as
+				// if the source had not emptied it
+				return "", fmt.Errorf("checkpoint %d: a TRUNCATE of %s.%s on the source, which a staged destination cannot apply: rebuild the feed (a new initial load)", m.Seq, t.Schema, t.Table)
+			}
+		}
 		// the checkpoint and its position in one InnoDB transaction (the staging's)
 		p, _ := a.positioner()
 		return m.GTID, stage(ctx, conn, a.dest, m, files, name, func(c *sqlx.Conn) error {
@@ -615,6 +633,19 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		}
 	}
 	for _, t := range m.Tables {
+		if t.Truncate {
+			// the source's TRUNCATE: in the checkpoint's transaction on a transactional
+			// destination (a DELETE, never TRUNCATE TABLE, which would commit it)
+			if q, err := emptyForTruncate(ctx, conn, a.dest, transactional, t.Schema, t.Table); err != nil {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				return "", fmt.Errorf("the source's TRUNCATE of %s.%s: %w (%s)", t.Schema, t.Table, err, q)
+			}
+		}
+		if t.Truncate && t.DeleteRows == 0 && t.InsertRows == 0 && len(t.SourceKeys) == 0 {
+			continue // emptied, nothing written after it in the period
+		}
 		if q, err := a.dest.Apply(ctx, conn, t.Schema, t.Table, t, files, name(t), nil); err != nil {
 			if transactional {
 				conn.ExecContext(context.Background(), "ROLLBACK")
