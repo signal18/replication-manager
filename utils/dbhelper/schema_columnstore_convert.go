@@ -319,6 +319,36 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 	return query, err
 }
 
+// SessionWarnings are the warnings and notes of the last statement run on conn (MariaDB and MySQL:
+// SHOW WARNINGS, at most limit of them, "Level Code: Message"), so a LOAD DATA LOCAL that turned a
+// value into another (a value the column refuses becomes its zero, a warning only) is seen. The
+// statement run is returned (F11). PostgreSQL: none, an early return: its COPY and INSERT fail on a
+// value the column refuses, they never convert it with a warning.
+func SessionWarnings(ctx context.Context, conn *sqlx.Conn, limit int) ([]string, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", nil
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	query := fmt.Sprintf("SHOW WARNINGS LIMIT %d", limit)
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var level, message string
+		var code int64
+		if err := rows.Scan(&level, &code, &message); err != nil {
+			return out, query, err
+		}
+		out = append(out, fmt.Sprintf("%s %d: %s", level, code, message))
+	}
+	return out, query, rows.Err()
+}
+
 // deleteByKeyJoinMin: from this many keys, DeleteRowsByKeyJoin deletes through a join rather than an
 // OR list (whose planning estimates every range on every index: seconds on an Aria table with a
 // long key and secondary indexes, dev4-dwh 30/11).

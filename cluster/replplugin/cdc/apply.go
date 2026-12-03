@@ -652,6 +652,20 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 			}
 			return "", fmt.Errorf("%w (%s)", err, q)
 		}
+		if a.cfg.SourceKind != "" && t.InsertRows > 0 {
+			// a capture source converted every value to the destination's type: a warning of the
+			// load is a value the column changed (LOAD DATA LOCAL warns where an INSERT would
+			// fail), never applied silently
+			if w, q, err := dbhelper.SessionWarnings(ctx, conn, 3); err != nil || len(w) > 0 {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				if err != nil {
+					return "", fmt.Errorf("%w (%s)", err, q)
+				}
+				return "", fmt.Errorf("the rows of %s.%s were changed by the destination on load, never applied so: %s", t.Schema, t.Table, strings.Join(w, "; "))
+			}
+		}
 		if err := a.checkDocIDsWritten(ctx, conn, t, files); err != nil {
 			if transactional {
 				conn.ExecContext(context.Background(), "ROLLBACK")
