@@ -3804,6 +3804,9 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDbDockerEnginesBundle = !mycluster.Conf.ProvDbDockerEnginesBundle
 	case "prov-db-columnstore-threads":
 		mycluster.Conf.ProvDbColumnstoreThreads = !mycluster.Conf.ProvDbColumnstoreThreads
+		// the configurator renders the thread file from its own copy of the config: refreshed, or
+		// the switch would only take effect at the next replication-manager start
+		mycluster.Configurator.SetConfig(*mycluster.Conf)
 	case "prov-orchestrator-deployment-upgrade-on-start":
 		mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart = !mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart
 	case "prov-db-upgrade-major-reprov":
