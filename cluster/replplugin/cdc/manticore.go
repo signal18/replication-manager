@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,8 +29,21 @@ import (
 // and not written, the row already there kept (CDC_CORE.md, "Sphinx and Manticore").
 type Manticore struct {
 	mu     sync.Mutex
-	cols   map[string][]manticoreColumn // a table's columns, id excluded, in order (DESC)
+	cols   map[string][]manticoreColumn // a table's columns, id excluded, in the rows' order
+	order  map[string][]string          // the rows' column order of each table (ColumnOrderer)
 	report func([]string)
+}
+
+// SetColumnOrder is ColumnOrderer: Manticore's DESC lists the full-text fields first, the rows
+// come in the index's order; describe puts DESC's columns in this order.
+func (m *Manticore) SetColumnOrder(table string, columns []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.order == nil {
+		m.order = map[string][]string{}
+	}
+	m.order[strings.ToLower(table)] = append([]string(nil), columns...)
+	delete(m.cols, strings.ToLower(table))
 }
 
 type manticoreColumn struct{ name, typ string }
@@ -193,12 +207,36 @@ func (m *Manticore) describe(ctx context.Context, conn *sqlx.Conn, table string)
 		return nil, err
 	}
 	m.mu.Lock()
+	if order := m.order[k]; len(order) > 0 {
+		cols = orderColumns(cols, order)
+	}
 	if m.cols == nil {
 		m.cols = map[string][]manticoreColumn{}
 	}
 	m.cols[k] = cols
 	m.mu.Unlock()
 	return cols, nil
+}
+
+// orderColumns puts cols in the order of names (a column not named keeps its place after them).
+func orderColumns(cols []manticoreColumn, names []string) []manticoreColumn {
+	pos := map[string]int{}
+	for i, n := range names {
+		pos[strings.ToLower(n)] = i
+	}
+	out := append([]manticoreColumn(nil), cols...)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi, iok := pos[strings.ToLower(out[i].name)]
+		pj, jok := pos[strings.ToLower(out[j].name)]
+		switch {
+		case iok && jok:
+			return pi < pj
+		case iok:
+			return true
+		}
+		return false
+	})
+	return out
 }
 
 // manticoreLiteral is v (as the source sent it, nil for NULL) as a literal of a column of typ:

@@ -271,3 +271,41 @@ func readTOMLForTest(t *testing.T, path string) wire.Config {
 	}
 	return c
 }
+
+// A link stopped on purpose (enabled = false, its index kept) stays stopped when the indexes are
+// written again: another index added must not restart it (T27; dm-dwh 03/12, a stopped DuckDB
+// index re-enabled by the rewrite crashed its server again).
+func TestStoppedIndexLinkStaysStoppedOnRewrite(t *testing.T) {
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC}}
+	base := wire.Config{Plugin: ReplicationPluginMariaDBMariaDBCDC, Destination: ReplicationPluginMariaDBMariaDBCDC, Enabled: true, Mode: "csv",
+		SourceCluster: "tpcc", Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306, User: "root"}, Target: wire.Endpoint{Host: "db1.dwh", Port: 3306, User: "root"},
+		BatchTimeoutMs: 10000, MaxPendingMB: 1024, BatchMB: 64, Threads: 2, ServerID: 7}
+	if err := writeReplPluginConfig(cl.analyticPluginPath(), base); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string) {
+		if err := cl.Conf.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: name, SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: name, TargetEngine: "InnoDB"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cl.writeReplPluginIndexes(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("sales_a")
+	path := cl.analyticIndexPath("sales_a")
+	if err := rewriteReplPluginConfigs([]string{path}, func(c *wire.Config) { c.Enabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	put("sales_b")
+	var c wire.Config
+	if _, err := toml.DecodeFile(path, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Enabled || len(c.Indexes) != 1 {
+		t.Fatalf("the stopped index after a rewrite: enabled %v, %d indexes", c.Enabled, len(c.Indexes))
+	}
+	var b wire.Config
+	if _, err := toml.DecodeFile(cl.analyticIndexPath("sales_b"), &b); err != nil || !b.Enabled {
+		t.Fatalf("the new index: enabled %v %v", b.Enabled, err)
+	}
+}
