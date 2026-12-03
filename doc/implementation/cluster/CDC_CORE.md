@@ -1244,7 +1244,11 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   process restarted during the init cannot tell its rows and looks every batch up again. The RT
   table takes `rt_mem_limit` from the app's memory (`target_memory_mb` in the plugin's TOML, written
   by repman from the app's plan; 1/32 of it, 128 MB to 2 GB): the 128 MB default made dozens of
-  disk chunks that auto-optimize merged again and again.
+  disk chunks that auto-optimize merged again and again. Manticore's own speed on the same table (16 cores, 5M rows,
+  a Go client): REPLACE of 5,000 rows by 8 workers 168,000 rows/s, of 20,000 rows by 16 workers
+  210,000 (INSERT 148,000, the HTTP `/bulk` 155,000, a 2 GB RAM chunk no faster at that size): the
+  REPLACE batches go to 20,000 rows (32 MB) and the workers are the cluster's
+  `replication-plugin-threads` (16 for a 16-core app).
 
 #### The read path from MariaDB (SphinxSE)
 

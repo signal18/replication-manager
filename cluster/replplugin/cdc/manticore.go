@@ -434,8 +434,8 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 
 // manticoreBatchRows, manticoreBatchBytes: one REPLACE, under searchd's max_packet_size.
 const (
-	manticoreBatchRows  = 5000
-	manticoreBatchBytes = 16 << 20
+	manticoreBatchRows  = 20000
+	manticoreBatchBytes = 32 << 20
 )
 
 // replace writes rows (the columns of cols then the id) by id, after their ids are looked up: an
