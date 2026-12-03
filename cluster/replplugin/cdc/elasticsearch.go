@@ -76,9 +76,18 @@ type esStore struct {
 	hc                   *http.Client
 
 	mu sync.Mutex
-	// text: the fields of each index whose exact value is their .keyword subfield (a text field of
-	// dynamic mapping, an index made before Map), read from its mapping once
-	text map[string]map[string]bool
+	// fields: what the store knows of each documents' index's fields (set by Map, or read from
+	// its mapping once after a restart)
+	fields map[string]*esFields
+}
+
+// esFields: the fields of an index whose exact value is their .keyword subfield (text), the
+// DECIMAL columns stored as integers scaled by 10^scale, and the rows up to which a sum of them
+// stays exact (maxRows, 0 no bound).
+type esFields struct {
+	text    map[string]bool
+	scale   map[string]int
+	maxRows int64
 }
 
 // esWriteBatch: the documents of one _bulk (Elasticsearch's own guidance: 5-15 MB per bulk; a
@@ -209,6 +218,17 @@ func (e *esStore) Get(ctx context.Context, keys []string) (map[string][]byte, er
 			continue // an index not made yet answers an error per doc: absent
 		}
 		src := []byte(d.Source)
+		if ix, id := e.locate(keys[i]); id != "_schema" && !strings.HasSuffix(ix, "-rm-meta") {
+			f, err := e.fieldsOf(ctx, ix)
+			if err != nil {
+				return nil, err
+			}
+			if len(f.scale) > 0 {
+				if src, err = esScaleDoc(src, f.scale, true); err != nil {
+					return nil, fmt.Errorf("document %s: %w", keys[i], err)
+				}
+			}
+		}
 		if _, id := e.locate(keys[i]); id == "_schema" {
 			// the description is kept as {"v": <its JSON>}
 			var w struct {
@@ -273,6 +293,16 @@ func (e *esStore) Set(ctx context.Context, items map[string][]byte, _ int) error
 		nd = append(nd, esAction("index", i, id)...)
 		if id == "_schema" {
 			v = append(append([]byte(`{"v":`), v...), '}')
+		} else if !strings.HasSuffix(i, "-rm-meta") {
+			f, err := e.fieldsOf(ctx, i)
+			if err != nil {
+				return err
+			}
+			if len(f.scale) > 0 {
+				if v, err = esScaleDoc(v, f.scale, false); err != nil {
+					return fmt.Errorf("document %s: %w", id, err)
+				}
+			}
 		}
 		nd = append(nd, v...)
 		nd = append(nd, '\n')
@@ -368,105 +398,6 @@ func (e *esStore) Close() error {
 	return nil
 }
 
-// esFieldType is the mapping of a column of MariaDB type t, and whether its exact value is a
-// .keyword subfield (a text field).
-func esFieldType(t string) (map[string]interface{}, bool) {
-	l := strings.ToLower(strings.TrimSpace(t))
-	base := l
-	if i := strings.IndexAny(base, "( "); i >= 0 {
-		base = base[:i]
-	}
-	switch base {
-	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
-		if base == "bigint" && strings.Contains(l, "unsigned") {
-			return map[string]interface{}{"type": "unsigned_long"}, false
-		}
-		return map[string]interface{}{"type": "long"}, false
-	case "decimal", "numeric", "dec", "fixed", "float", "double", "real":
-		return map[string]interface{}{"type": "double"}, false
-	case "datetime", "timestamp":
-		// a zero date or one out of the format is kept in _source, not indexed
-		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd HH:mm:ss||yyyy-MM-dd HH:mm:ss.SSSSSS||yyyy-MM-dd HH:mm:ss.SSS||yyyy-MM-dd", "ignore_malformed": true}, false
-	case "date":
-		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd", "ignore_malformed": true}, false
-	case "char", "varchar", "enum", "set", "binary", "varbinary", "time", "year", "bit", "uuid", "inet4", "inet6":
-		return map[string]interface{}{"type": "keyword", "fields": map[string]interface{}{"text": map[string]string{"type": "text"}}}, false
-	}
-	// text, blob, json, geometry: full text, the exact value up to 8191 characters
-	return map[string]interface{}{"type": "text", "fields": map[string]interface{}{"keyword": map[string]interface{}{"type": "keyword", "ignore_above": 8191}}}, true
-}
-
-// Map is kvMapper: the documents' index typed from the columns (made by Clear just before, empty).
-func (e *esStore) Map(ctx context.Context, table string, cols, types []string) error {
-	props := map[string]interface{}{}
-	text := map[string]bool{}
-	for i, c := range cols {
-		t := ""
-		if i < len(types) {
-			t = types[i]
-		}
-		m, kw := esFieldType(t)
-		props[strings.ToLower(c)] = m
-		text[strings.ToLower(c)] = kw
-	}
-	body, _ := json.Marshal(map[string]interface{}{"properties": props})
-	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table))+"/_mapping", "application/json", body); err != nil {
-		return err
-	}
-	e.mu.Lock()
-	if e.text == nil {
-		e.text = map[string]map[string]bool{}
-	}
-	e.text[e.index(table)] = text
-	e.mu.Unlock()
-	return nil
-}
-
-// exactFields: the field holding the exact value of each column (col, or col.keyword for a text
-// field), from the index's mapping read once.
-func (e *esStore) exactFields(ctx context.Context, table string, cols []string) ([]string, error) {
-	idx := e.index(table)
-	e.mu.Lock()
-	text, ok := e.text[idx]
-	e.mu.Unlock()
-	if !ok {
-		_, b, err := e.do(ctx, http.MethodGet, "/"+url.PathEscape(idx)+"/_mapping", "", nil)
-		if err != nil {
-			return nil, err
-		}
-		var m map[string]struct {
-			Mappings struct {
-				Properties map[string]struct {
-					Type string `json:"type"`
-				} `json:"properties"`
-			} `json:"mappings"`
-		}
-		if err := json.Unmarshal(b, &m); err != nil {
-			return nil, fmt.Errorf("the mapping of %s: %w", idx, err)
-		}
-		text = map[string]bool{}
-		for _, v := range m {
-			for f, p := range v.Mappings.Properties {
-				text[f] = p.Type == "text"
-			}
-		}
-		e.mu.Lock()
-		if e.text == nil {
-			e.text = map[string]map[string]bool{}
-		}
-		e.text[idx] = text
-		e.mu.Unlock()
-	}
-	out := make([]string, len(cols))
-	for i, c := range cols {
-		out[i] = strings.ToLower(c)
-		if text[out[i]] {
-			out[i] += ".keyword"
-		}
-	}
-	return out, nil
-}
-
 // esReachQuery: the documents holding vals in fields (a NULL: no value).
 func esReachQuery(fields, vals []string) map[string]interface{} {
 	var filter, mustNot []interface{}
@@ -506,9 +437,36 @@ func (e *esStore) Reach(ctx context.Context, table string, cols []string, vals [
 		return out, nil
 	}
 	idx := e.index(table)
-	fields, err := e.exactFields(ctx, table, cols)
+	f, err := e.fieldsOf(ctx, idx)
 	if err != nil {
 		return nil, err
+	}
+	fields := make([]string, len(cols))
+	for i, c := range cols {
+		fields[i] = c
+		if f.text[c] {
+			fields[i] += ".keyword"
+		}
+	}
+	// a DECIMAL key is held scaled: its term too
+	for _, c := range cols {
+		if _, ok := f.scale[c]; ok {
+			scaled := make([][]string, len(vals))
+			for i, v := range vals {
+				scaled[i] = append([]string(nil), v...)
+				for j, cc := range cols {
+					if sc, ok := f.scale[cc]; ok && v[j] != kvNull {
+						t, err := esScaleNumber(v[j], sc, false)
+						if err != nil {
+							return nil, err
+						}
+						scaled[i][j] = t
+					}
+				}
+			}
+			vals = scaled
+			break
+		}
 	}
 	if _, _, err := e.do(ctx, http.MethodPost, "/"+url.PathEscape(idx)+"/_refresh", "", nil); err != nil {
 		return nil, err
@@ -615,13 +573,20 @@ func (e *esStore) InitStart(ctx context.Context, table string) error {
 	return err
 }
 
-func (e *esStore) InitEnd(ctx context.Context, table string) error {
+func (e *esStore) InitEnd(ctx context.Context, table string, rows int64) error {
+	f, err := e.fieldsOf(ctx, e.index(table))
+	if err != nil {
+		return err
+	}
+	if f.maxRows > 0 && rows > f.maxRows {
+		return fmt.Errorf("%d rows: a sum of a DECIMAL column of %s may pass 2^53 and lose its exactness past %d rows (its precision): not exact", rows, table, f.maxRows)
+	}
 	idx := "/" + url.PathEscape(e.index(table))
 	if _, _, err := e.do(ctx, http.MethodPut, idx+"/_settings", "application/json",
 		[]byte(`{"index":{"refresh_interval":null,"auto_expand_replicas":"0-1"}}`)); err != nil {
 		return err
 	}
-	_, _, err := e.do(ctx, http.MethodPost, idx+"/_refresh", "", nil)
+	_, _, err = e.do(ctx, http.MethodPost, idx+"/_refresh", "", nil)
 	return err
 }
 
@@ -675,4 +640,231 @@ func esShardsOf(b []byte) int {
 		n = max(n, v.OS.Allocated)
 	}
 	return min(n, esMaxShards)
+}
+
+// esExact is 2^53: every integer up to it is a double, so a sum of integers that stays under it,
+// as Elasticsearch's sum aggregation computes it (in double), is exact.
+const esExact = int64(1) << 53
+
+// esFieldType is the mapping of a column of MariaDB type t, whether its exact value is a .keyword
+// subfield (a text field), and for a DECIMAL(p,s) its scale and its largest scaled value
+// (10^p - 1): the value is stored as the integer value x 10^s in a long, so a sum of it is an
+// exact integer while under 2^53 (a double or a scaled_float would sum in binary fractions and
+// drift by cents over millions of rows). A DECIMAL whose one value cannot be exact (p > 15) is an
+// error: the index is refused rather than summed approximately.
+func esFieldType(t string) (map[string]interface{}, bool, int, int64, error) {
+	l := strings.ToLower(strings.TrimSpace(t))
+	base := l
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+		if base == "bigint" && strings.Contains(l, "unsigned") {
+			return map[string]interface{}{"type": "unsigned_long"}, false, 0, 0, nil
+		}
+		return map[string]interface{}{"type": "long"}, false, 0, 0, nil
+	case "decimal", "numeric", "dec", "fixed":
+		p, sc := 10, 0
+		if i := strings.IndexByte(l, '('); i >= 0 {
+			args := strings.SplitN(strings.TrimSuffix(strings.SplitN(l[i+1:], ")", 2)[0], " "), ",", 2)
+			if v, err := strconv.Atoi(strings.TrimSpace(args[0])); err == nil {
+				p = v
+			}
+			if len(args) == 2 {
+				if v, err := strconv.Atoi(strings.TrimSpace(args[1])); err == nil {
+					sc = v
+				}
+			}
+		}
+		if p > 15 {
+			return nil, false, 0, 0, fmt.Errorf("%s: Elasticsearch sums in double, exact for integers up to 2^53: a DECIMAL of more than 15 digits cannot be summed exactly", t)
+		}
+		maxv := int64(1)
+		for i := 0; i < p; i++ {
+			maxv *= 10
+		}
+		return map[string]interface{}{"type": "long"}, false, sc, maxv - 1, nil
+	case "float", "double", "real":
+		return map[string]interface{}{"type": "double"}, false, 0, 0, nil
+	case "datetime", "timestamp":
+		// a zero date or one out of the format is kept in _source, not indexed
+		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd HH:mm:ss||yyyy-MM-dd HH:mm:ss.SSSSSS||yyyy-MM-dd HH:mm:ss.SSS||yyyy-MM-dd", "ignore_malformed": true}, false, 0, 0, nil
+	case "date":
+		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd", "ignore_malformed": true}, false, 0, 0, nil
+	case "char", "varchar", "enum", "set", "binary", "varbinary", "time", "year", "bit", "uuid", "inet4", "inet6":
+		return map[string]interface{}{"type": "keyword", "fields": map[string]interface{}{"text": map[string]string{"type": "text"}}}, false, 0, 0, nil
+	}
+	// text, blob, json, geometry: full text, the exact value up to 8191 characters
+	return map[string]interface{}{"type": "text", "fields": map[string]interface{}{"keyword": map[string]interface{}{"type": "keyword", "ignore_above": 8191}}}, true, 0, 0, nil
+}
+
+// esMeta is the mapping's _meta the store writes: the scaled DECIMAL columns (so a reader knows
+// ol_amount 123456 is 1234.56) and the rows up to which their sums stay exact.
+type esMeta struct {
+	ScaledDecimals map[string]int `json:"scaled_decimals,omitempty"`
+	MaxExactRows   int64          `json:"max_exact_rows,omitempty"`
+}
+
+// Map is kvMapper: the documents' index typed from the columns (made by Clear just before, empty).
+func (e *esStore) Map(ctx context.Context, table string, cols, types []string) error {
+	props := map[string]interface{}{}
+	f := &esFields{text: map[string]bool{}, scale: map[string]int{}}
+	for i, c := range cols {
+		t := ""
+		if i < len(types) {
+			t = types[i]
+		}
+		m, kw, sc, maxv, err := esFieldType(t)
+		if err != nil {
+			return fmt.Errorf("column %s: %w", c, err)
+		}
+		props[c] = m
+		f.text[c] = kw
+		if maxv > 0 {
+			f.scale[c] = sc
+			if r := esExact / maxv; f.maxRows == 0 || r < f.maxRows {
+				f.maxRows = r
+			}
+		}
+	}
+	body := map[string]interface{}{"properties": props}
+	if len(f.scale) > 0 {
+		body["_meta"] = map[string]interface{}{"replication_manager": esMeta{ScaledDecimals: f.scale, MaxExactRows: f.maxRows}}
+	}
+	b, _ := json.Marshal(body)
+	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table))+"/_mapping", "application/json", b); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.fields == nil {
+		e.fields = map[string]*esFields{}
+	}
+	e.fields[e.index(table)] = f
+	e.mu.Unlock()
+	return nil
+}
+
+// fieldsOf is the fields of the documents' index idx: kept, or read from its mapping once.
+func (e *esStore) fieldsOf(ctx context.Context, idx string) (*esFields, error) {
+	e.mu.Lock()
+	f, ok := e.fields[idx]
+	e.mu.Unlock()
+	if ok {
+		return f, nil
+	}
+	_, b, err := e.do(ctx, http.MethodGet, "/"+url.PathEscape(idx)+"/_mapping", "", nil, http.StatusNotFound)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]struct {
+		Mappings struct {
+			Meta struct {
+				RM esMeta `json:"replication_manager"`
+			} `json:"_meta"`
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		} `json:"mappings"`
+	}
+	f = &esFields{text: map[string]bool{}, scale: map[string]int{}}
+	if json.Unmarshal(b, &m) == nil {
+		for _, v := range m {
+			for name, p := range v.Mappings.Properties {
+				f.text[name] = p.Type == "text"
+			}
+			for name, sc := range v.Mappings.Meta.RM.ScaledDecimals {
+				f.scale[name] = sc
+			}
+			f.maxRows = v.Mappings.Meta.RM.MaxExactRows
+		}
+	}
+	e.mu.Lock()
+	if e.fields == nil {
+		e.fields = map[string]*esFields{}
+	}
+	e.fields[idx] = f
+	e.mu.Unlock()
+	return f, nil
+}
+
+// esScaleNumber is the decimal text v as the integer v x 10^scale (unscale: the reverse), by
+// digits, never through a float. A value with more decimals than the scale is an error.
+func esScaleNumber(v string, scale int, unscale bool) (string, error) {
+	neg := strings.HasPrefix(v, "-")
+	d := strings.TrimPrefix(v, "-")
+	if d == "" {
+		return "", fmt.Errorf("decimal %q", v)
+	}
+	var out string
+	if !unscale {
+		ip, fp, _ := strings.Cut(d, ".")
+		if len(fp) > scale {
+			if strings.Trim(fp[scale:], "0") != "" {
+				return "", fmt.Errorf("decimal %q has more than %d decimals", v, scale)
+			}
+			fp = fp[:scale]
+		}
+		out = strings.TrimLeft(ip+fp+strings.Repeat("0", scale-len(fp)), "0")
+		if out == "" {
+			out = "0"
+		}
+	} else {
+		if strings.ContainsAny(d, ".eE") {
+			return "", fmt.Errorf("scaled decimal %q is not an integer", v)
+		}
+		if len(d) <= scale {
+			d = strings.Repeat("0", scale-len(d)+1) + d
+		}
+		out = d
+		if scale > 0 {
+			out = d[:len(d)-scale] + "." + d[len(d)-scale:]
+		}
+	}
+	for _, c := range strings.ReplaceAll(out, ".", "") {
+		if c < '0' || c > '9' {
+			return "", fmt.Errorf("decimal %q", v)
+		}
+	}
+	if neg && strings.Trim(out, "0.") != "" {
+		out = "-" + out
+	}
+	return out, nil
+}
+
+// esScaleDoc rewrites the scaled fields of a document's JSON (the CDC encoder's object, or its
+// event's "row"): each "<field>":<number> becomes the scaled integer (unscale: back), null stays.
+// A field name is matched only where a key starts (after { or ,): never inside a string value.
+func esScaleDoc(doc []byte, scale map[string]int, unscale bool) ([]byte, error) {
+	out := doc
+	for name, sc := range scale {
+		key := []byte(`"` + name + `":`)
+		for from := 0; ; {
+			i := bytes.Index(out[from:], key)
+			if i < 0 {
+				break
+			}
+			i += from
+			from = i + len(key)
+			if i == 0 || (out[i-1] != '{' && out[i-1] != ',') {
+				continue
+			}
+			j := from
+			for j < len(out) && out[j] != ',' && out[j] != '}' {
+				j++
+			}
+			val := string(out[from:j])
+			if val == "null" {
+				continue
+			}
+			t, err := esScaleNumber(val, sc, unscale)
+			if err != nil {
+				return nil, fmt.Errorf("field %s: %w", name, err)
+			}
+			rest := append([]byte(t), out[j:]...)
+			out = append(out[:from:from], rest...)
+			from += len(t)
+		}
+	}
+	return out, nil
 }

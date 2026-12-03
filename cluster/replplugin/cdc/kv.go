@@ -110,7 +110,11 @@ func (k *KeyValue) InitFinished(ctx context.Context, _ *sqlx.Conn, table string,
 	if !ok {
 		return nil
 	}
-	if err := in.InitEnd(ctx, table); err != nil {
+	r := rows
+	if !known {
+		r = -1
+	}
+	if err := in.InitEnd(ctx, table, r); err != nil {
 		return fmt.Errorf("the end of the init of %s: %w", table, err)
 	}
 	if !fresh || !known {
@@ -168,7 +172,8 @@ type kvSearcher interface {
 // refresh and replicas off for the load and back on after it.
 type kvIniter interface {
 	InitStart(ctx context.Context, table string) error
-	InitEnd(ctx context.Context, table string) error
+	// InitEnd: rows the init applied, -1 unknown (a process restarted during it)
+	InitEnd(ctx context.Context, table string, rows int64) error
 	Count(ctx context.Context, table string) (int64, error)
 }
 

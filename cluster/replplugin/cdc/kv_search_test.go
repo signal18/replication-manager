@@ -47,8 +47,8 @@ func (s *searchStore) Map(context.Context, string, []string, []string) error {
 	s.typed = true
 	return nil
 }
-func (s *searchStore) InitStart(context.Context, string) error { s.started = true; return nil }
-func (s *searchStore) InitEnd(context.Context, string) error   { s.ended = true; return nil }
+func (s *searchStore) InitStart(context.Context, string) error      { s.started = true; return nil }
+func (s *searchStore) InitEnd(context.Context, string, int64) error { s.ended = true; return nil }
 func (s *searchStore) Count(_ context.Context, table string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,12 +200,23 @@ func TestKeyValueSearcherApply(t *testing.T) {
 }
 
 func TestElasticsearchFieldTypes(t *testing.T) {
-	for typ, want := range map[string]string{"int(11)": "long", "tinyint(4)": "long", "bigint unsigned": "unsigned_long", "decimal(6,2)": "double",
-		"datetime": "date", "date": "date", "varchar(24)": "keyword", "char(2)": "keyword", "text": "text", "longblob": "text"} {
-		m, text := esFieldType(typ)
-		if m["type"] != want || text != (want == "text") {
-			t.Fatalf("%s: %v (text %v), want %s", typ, m, text, want)
+	for typ, want := range map[string]string{"int(11)": "long", "tinyint(4)": "long", "bigint unsigned": "unsigned_long", "decimal(6,2)": "long",
+		"double": "double", "datetime": "date", "date": "date", "varchar(24)": "keyword", "char(2)": "keyword", "text": "text", "longblob": "text"} {
+		m, text, _, _, err := esFieldType(typ)
+		if err != nil || m["type"] != want || text != (want == "text") {
+			t.Fatalf("%s: %v (text %v, %v), want %s", typ, m, text, err, want)
 		}
+	}
+	// DECIMAL(6,2): cents in a long, at most 999999 cents a value
+	if _, _, sc, maxv, _ := esFieldType("decimal(6,2)"); sc != 2 || maxv != 999999 {
+		t.Fatalf("decimal(6,2): scale %d, max %d", sc, maxv)
+	}
+	if _, _, sc, maxv, _ := esFieldType("decimal"); sc != 0 || maxv != 9999999999 {
+		t.Fatalf("decimal: scale %d, max %d", sc, maxv)
+	}
+	// more than 15 digits: one value is past 2^53, refused
+	if _, _, _, _, err := esFieldType("decimal(20,4)"); err == nil {
+		t.Fatal("decimal(20,4) accepted")
 	}
 	q, _ := json.Marshal(esReachQuery([]string{"i_id", "c_last"}, []string{"10", kvNull}))
 	if string(q) != `{"bool":{"filter":[{"term":{"i_id":"10"}}],"must_not":[{"exists":{"field":"c_last"}}]}}` {
@@ -218,5 +229,37 @@ func TestElasticsearchShards(t *testing.T) {
 		if got := esShardsOf([]byte(body)); got != want {
 			t.Fatalf("%s: %d shards, want %d", body, got, want)
 		}
+	}
+}
+
+// a DECIMAL is written as its integer x 10^scale, by digits, and read back as written
+func TestElasticsearchDecimalScaled(t *testing.T) {
+	for in, want := range map[string]string{"12.34": "1234", "0.00": "0", "-0.05": "-5", "9999.99": "999999", "7": "700", "7.5": "750", "-12.30": "-1230"} {
+		got, err := esScaleNumber(in, 2, false)
+		if err != nil || got != want {
+			t.Fatalf("scale %s: %s %v, want %s", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]string{"1234": "12.34", "0": "0.00", "-5": "-0.05", "5": "0.05", "999999": "9999.99"} {
+		got, err := esScaleNumber(in, 2, true)
+		if err != nil || got != want {
+			t.Fatalf("unscale %s: %s %v, want %s", in, got, err, want)
+		}
+	}
+	if _, err := esScaleNumber("1.234", 2, false); err == nil {
+		t.Fatal("a third decimal accepted")
+	}
+	doc := []byte(`{"ol_w_id":1,"note":"x\",\"ol_amount\":5","ol_amount":12.34,"i_price":null,"amount_x":1.5}`)
+	out, err := esScaleDoc(doc, map[string]int{"ol_amount": 2, "i_price": 2}, false)
+	if err != nil || string(out) != `{"ol_w_id":1,"note":"x\",\"ol_amount\":5","ol_amount":1234,"i_price":null,"amount_x":1.5}` {
+		t.Fatalf("scaled %s %v", out, err)
+	}
+	back, err := esScaleDoc(out, map[string]int{"ol_amount": 2, "i_price": 2}, true)
+	if err != nil || string(back) != string(doc) {
+		t.Fatalf("unscaled %s %v", back, err)
+	}
+	// the sum of 212M of the largest DECIMAL(6,2) stays exact: under 2^53
+	if 212000000*int64(999999) >= esExact || esExact/999999 < 212000000 {
+		t.Fatal("212M rows of DECIMAL(6,2) past 2^53")
 	}
 }

@@ -1011,11 +1011,19 @@ checks, init and restart as Valkey (T2), only the store differs.
   `delete`, 10,000 actions per call: `kvBatcher`), `_mget` to read (real time, no refresh needed). A
   deleted row is a document delete.
 - **The fields are typed** at the init from the columns' MariaDB types (`kvMapper`, an explicit
-  mapping): integers `long` (`bigint unsigned` `unsigned_long`), decimals and floats `double`, datetime,
+  mapping): integers `long` (`bigint unsigned` `unsigned_long`), DECIMAL(p,s) a `long` holding the
+  value x 10^s (cents for a DECIMAL(6,2), written and read back by digits, never through a float; the
+  scales in the mapping's `_meta.replication_manager.scaled_decimals`, so a reader divides), floats
+  `double`, datetime,
   timestamp and date `date` (`yyyy-MM-dd HH:mm:ss`, `ignore_malformed`: a zero date stays in `_source`),
   char/varchar/enum/set `keyword` with a `.text` full-text subfield, text/blob/json `text` with a
   `.keyword` subfield. Dynamic mapping guessed them from the first value: a datetime was a text field
   (no `date_histogram`), a decimal a 32-bit `float`.
+- **Exact money** (04/12): Elasticsearch's sum aggregation adds in double, exact for integers up to
+  2^53. A DECIMAL of more than 15 digits (one value past 2^53) refuses the index; otherwise the mapping
+  records `max_exact_rows` = 2^53 / (10^p - 1) (9,007,208,254 rows for a DECIMAL(6,2)), and an init of
+  more rows fails at its end (InitFinished) instead of giving sums that drift. A `double` or a
+  `scaled_float` was refused: their sums are binary fractions, off by cents over millions of rows.
 - **No reverse sets** (`kvSearcher`, 04/12): the documents a changed joined key reaches are found by a
   search on their fields, as Manticore's `DELETE ... WHERE` does: one `_refresh`, then one `_msearch` of
   `term` filters per 100 keys (`must_not exists` for a NULL), a key past 10,000 hits read whole through a
