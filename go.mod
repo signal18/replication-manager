@@ -105,6 +105,8 @@ require (
 	sigs.k8s.io/yaml v1.4.0
 )
 
+require github.com/rabbitmq/amqp091-go v1.16.0 // indirect
+
 require (
 	cel.dev/expr v0.25.2 // indirect
 	cloud.google.com/go v0.123.0 // indirect

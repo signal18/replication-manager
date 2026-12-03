@@ -30895,11 +30895,15 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "targetName": {
-                    "description": "TargetName: the Elasticsearch index or the Kafka topic the index is written into; \"\" the\nslave table (lowercased for Elasticsearch)",
+                    "description": "TargetName: the Elasticsearch index, the Kafka topic or the RabbitMQ exchange the index is\nwritten into; \"\" the slave table (lowercased for Elasticsearch; repman-cdc for RabbitMQ)",
                     "type": "string"
                 },
                 "targetPayload": {
                     "description": "TargetPayload: row (the default, also \"\"): each value the row itself; event: the change event\naround it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch",
+                    "type": "string"
+                },
+                "targetRoutingKey": {
+                    "description": "TargetRoutingKey: target-engine rabbitmq, the routing key of each message: table (the\ndefault, also \"\") the slave table, id the document id",
                     "type": "string"
                 },
                 "targetSchemaRegistry": {
@@ -33615,11 +33619,15 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "targetName": {
-                    "description": "TargetName: the Elasticsearch index or the Kafka topic the index is written into; \"\" the\nslave table (lowercased for Elasticsearch)",
+                    "description": "TargetName: the Elasticsearch index, the Kafka topic or the RabbitMQ exchange the index is\nwritten into; \"\" the slave table (lowercased for Elasticsearch; repman-cdc for RabbitMQ)",
                     "type": "string"
                 },
                 "targetPayload": {
                     "description": "TargetPayload: row (the default, also \"\"): each value the row itself; event: the change event\naround it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch",
+                    "type": "string"
+                },
+                "targetRoutingKey": {
+                    "description": "TargetRoutingKey: target-engine rabbitmq, the routing key of each message: table (the\ndefault, also \"\") the slave table, id the document id",
                     "type": "string"
                 },
                 "targetSchemaRegistry": {

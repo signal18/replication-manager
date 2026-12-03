@@ -258,3 +258,37 @@ func TestKafkaRefusesJoinedIndex(t *testing.T) {
 		t.Fatal(kafkaName("repman-cdc.my cluster/x"))
 	}
 }
+
+// the stream destinations (Kafka, RabbitMQ): a row deleted and written again in one checkpoint is
+// one message, a driving key's change gives its id, a joined index is refused by both
+func TestStreamChanges(t *testing.T) {
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "p",
+		Columns: []wire.Column{{Name: "id", Type: "int"}, {Name: "v", Type: "text"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}},
+		Key:     []string{"id"}, SourceKeys: []wire.SourceKeyColumns{{Table: "db.p", Columns: []string{"id"}}}}
+	s, err := streamSchemaOf("RabbitMQ", e, "json", "row")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"d": []byte("1\n2\n"), "k": []byte("3\n"), "i": []byte("2\tb\t2\n4\td\t4\n")}
+	dels, rows, err := streamChanges(s, "p", wire.TableFiles{Deletes: "d", Inserts: "i", KeyColumns: []string{"id"},
+		SourceKeys: []wire.SourceKeyFile{{Table: "db.p", Columns: []string{"id"}, Keys: "k"}}}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(dels) != "[1 3]" || len(rows) != 2 || rows[0].ID != 2 || string(rows[1].Values[1]) != "d" {
+		t.Fatalf("dels %v rows %v", dels, rows)
+	}
+	e.SourceKeys = append(e.SourceKeys, wire.SourceKeyColumns{Table: "db.c", Columns: []string{"c_id"}})
+	e.Columns = append([]wire.Column{{Name: "c_id", Type: "int"}}, e.Columns...)
+	if _, err := streamSchemaOf("RabbitMQ", e, "json", "row"); err == nil || !strings.Contains(err.Error(), "db.c is joined") {
+		t.Fatalf("%v", err)
+	}
+	for _, f := range []string{"json", "msgpack", "avro"} {
+		if _, err := wire.ResolveTargetFormat(wire.DestinationKindOf("rabbitmq"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := wire.ResolveTargetFormat(wire.DestinationKindOf("rabbitmq"), "columns"); err == nil {
+		t.Fatal("columns on RabbitMQ")
+	}
+}

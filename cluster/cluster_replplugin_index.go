@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -285,6 +284,8 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 		return ReplicationPluginMariaDBElasticsearchCDC
 	case "kafka":
 		return ReplicationPluginMariaDBKafkaCDC
+	case "rabbitmq":
+		return ReplicationPluginMariaDBRabbitMQCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
@@ -460,7 +461,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// the CDC core's settings, the same for every destination (the plugin checks them against
 		// its line of the capability table, wire.DestinationFormats)
 		cfg.TargetFormat, cfg.TargetPayload = e.TargetFormat, e.TargetPayload
-		cfg.TargetName, cfg.TargetSchemaRegistry = e.TargetName, e.TargetSchemaRegistry
+		cfg.TargetName, cfg.TargetSchemaRegistry, cfg.TargetRoutingKey = e.TargetName, e.TargetSchemaRegistry, e.TargetRoutingKey
 		if e.TargetApp != "" {
 			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka): its endpoint, no InnoDB staging
 			// there (no merge); several apps (a cluster of memcache): the first is the target,
@@ -473,8 +474,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 					missing = name
 					break
 				}
-				port, _ := strconv.Atoi(app.GetPort())
-				members = append(members, wire.Endpoint{Host: app.productHost(), Port: port})
+				members = append(members, app.cdcEndpoint(e.TargetEngine))
 			}
 			if missing != "" || len(members) == 0 {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, missing, cluster.Name)

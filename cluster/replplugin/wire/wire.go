@@ -113,8 +113,12 @@ type Config struct {
 	// (op, id, table, gtid, ts, row)
 	TargetPayload string `toml:"target_payload,omitempty" json:"targetPayload,omitempty"`
 	// TargetName: the object a destination writes an index into when it is not the slave table:
-	// the Elasticsearch index, the Kafka topic; "" the slave table (lowercased for Elasticsearch)
+	// the Elasticsearch index, the Kafka topic, the RabbitMQ exchange; "" the slave table
+	// (lowercased for Elasticsearch; the exchange repman-cdc for RabbitMQ)
 	TargetName string `toml:"target_name,omitempty" json:"targetName,omitempty"`
+	// TargetRoutingKey: RabbitMQ, the routing key of each message: TargetRoutingKeyTable (the
+	// default, also "") the slave table, TargetRoutingKeyID the document id
+	TargetRoutingKey string `toml:"target_routing_key,omitempty" json:"targetRoutingKey,omitempty"`
 	// TargetSchemaRegistry: Kafka with target_format avro, the URL of a Confluent schema registry:
 	// the schema registered there (subject <topic>-value), each value in Confluent's wire format;
 	// "" the schema published on <topic>-schema and each value an Avro single-object encoding
@@ -199,6 +203,13 @@ const (
 	DestinationKindKafka         = "kafka"
 	DestinationKindElasticsearch = "elasticsearch"
 	DestinationKindManticore     = "manticore"
+	DestinationKindRabbitMQ      = "rabbitmq"
+)
+
+// The values of Config.TargetRoutingKey (RabbitMQ): the routing key of each message.
+const (
+	TargetRoutingKeyTable = "table" // the slave table (the default, also "")
+	TargetRoutingKeyID    = "id"    // the document id
 )
 
 // DestinationFormats is the capability table of the CDC core, the one place that says which
@@ -216,6 +227,7 @@ var destinationFormats = map[string]DestinationFormats{
 	DestinationKindValkey:        {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Planned: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindMemcached:     {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindKafka:         {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindRabbitMQ:      {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindElasticsearch: {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindManticore:     {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow}},
 }
@@ -226,7 +238,7 @@ func DestinationKindOf(engine string) string {
 	switch e := strings.ToLower(strings.TrimSpace(engine)); e {
 	case "valkey", "redis":
 		return DestinationKindValkey
-	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore:
+	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore, DestinationKindRabbitMQ:
 		return e
 	}
 	return DestinationKindSQL

@@ -52,7 +52,8 @@ func (cluster *Cluster) cdcFeedsOfApp(app *App) ReplicationList {
 	host, port := app.productHost(), atoiPort(app.GetPort())
 	targets := func(c wire.Config) bool {
 		for _, e := range append([]wire.Endpoint{c.Target}, c.TargetMembers...) {
-			if e.Port == port && strings.EqualFold(e.Host, host) {
+			// the app's port, or the endpoint a CDC index writes into (RabbitMQ: AMQP, cdcEndpoint)
+			if (e.Port == port || e.Port == app.cdcEndpoint("rabbitmq").Port) && strings.EqualFold(e.Host, host) {
 				return true
 			}
 		}

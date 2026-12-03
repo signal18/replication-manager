@@ -32,11 +32,11 @@ const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 // the target engines written into an app of the cluster (target-app), not into the child's database
-const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka']
+const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq']
 // the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
 // its default first; the payloads it takes
-const FORMATS = { sql: ['columns'], valkey: ['json', 'msgpack', 'avro'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
-const EVENT_KINDS = ['valkey', 'memcached', 'kafka', 'elasticsearch']
+const FORMATS = { sql: ['columns'], valkey: ['json', 'msgpack', 'avro'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
+const EVENT_KINDS = ['valkey', 'memcached', 'kafka', 'rabbitmq', 'elasticsearch']
 const kindOf = (form) => {
   const e = engineOf(form)
   if (e === 'redis') return 'valkey'
@@ -91,7 +91,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       // the CDC core's settings: empty, the destination's default (columns or json, row)
       targetFormat: FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : undefined,
       targetPayload: EVENT_KINDS.includes(kindOf(form)) && form.targetPayload === 'event' ? 'event' : undefined,
-      targetName: ['elasticsearch', 'kafka'].includes(engineOf(form)) && form.targetName ? form.targetName : undefined,
+      targetName: ['elasticsearch', 'kafka', 'rabbitmq'].includes(engineOf(form)) && form.targetName ? form.targetName : undefined,
+      targetRoutingKey: engineOf(form) === 'rabbitmq' && form.targetRoutingKey === 'id' ? 'id' : undefined,
       targetSchemaRegistry: engineOf(form) === 'kafka' && form.targetFormat === 'avro' && form.targetSchemaRegistry ? form.targetSchemaRegistry : undefined
     })
     setSaving(false)
@@ -197,6 +198,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                     ? 'The Elasticsearch app of this cluster (template elasticsearch, its ELASTIC_PASSWORD secret) the index is written into: one document per row, _id the document id.'
                     : engineOf(form) === 'kafka'
                     ? 'The Kafka app of this cluster (template kafka) the index is written into: one message per row change, key the document id, a tombstone on a delete; a query over the driving table only.'
+                    : engineOf(form) === 'rabbitmq'
+                    ? 'The RabbitMQ app of this cluster (template rabbitmq) the index is published to: one persistent message per row change on the exchange, a delete with an empty body and the header rm-op delete; a query over the driving table only.'
                     : engineOf(form) === 'memcached'
                       ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
                       : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>
@@ -209,11 +212,20 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormHelperText>How long each key lives; empty or 0: it never expires. On Memcached, which may evict a key, a TTL bounds how long a row deleted while its reverse key was evicted can stay.</FormHelperText>
                 </FormControl>
               )}
-              {['elasticsearch', 'kafka'].includes(engineOf(form)) && (
+              {['elasticsearch', 'kafka', 'rabbitmq'].includes(engineOf(form)) && (
                 <FormControl>
-                  <FormLabel>{engineOf(form) === 'kafka' ? 'Topic' : 'Elasticsearch index'}</FormLabel>
-                  <Input value={form.targetName || ''} onChange={set('targetName')} placeholder={String(form.slaveTable || '').toLowerCase() || 'the slave table'} />
-                  <FormHelperText>Empty: the slave table (lowercased). Lowercase letters, digits, . _ -</FormHelperText>
+                  <FormLabel>{engineOf(form) === 'kafka' ? 'Topic' : engineOf(form) === 'rabbitmq' ? 'Exchange' : 'Elasticsearch index'}</FormLabel>
+                  <Input value={form.targetName || ''} onChange={set('targetName')} placeholder={engineOf(form) === 'rabbitmq' ? 'repman-cdc' : String(form.slaveTable || '').toLowerCase() || 'the slave table'} />
+                  <FormHelperText>{engineOf(form) === 'rabbitmq' ? 'Empty: repman-cdc (a durable topic exchange, declared when missing).' : 'Empty: the slave table (lowercased).'} Lowercase letters, digits, . _ -</FormHelperText>
+                </FormControl>
+              )}
+              {engineOf(form) === 'rabbitmq' && (
+                <FormControl>
+                  <FormLabel>Routing key</FormLabel>
+                  <Select value={form.targetRoutingKey === 'id' ? 'id' : 'table'} onChange={set('targetRoutingKey')}>
+                    <option value='table'>table (the slave table)</option>
+                    <option value='id'>id (the document id)</option>
+                  </Select>
                 </FormControl>
               )}
               {engineOf(form) === 'memcached' && (

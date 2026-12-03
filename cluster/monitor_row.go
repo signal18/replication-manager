@@ -605,7 +605,7 @@ var engineNames = map[string]string{"innodb": "InnoDB", "columnstore": "ColumnSt
 
 // productNames: the names of the products a row's logo stands for, as a link row's engine says them
 var productNames = map[string]string{"mariadb": "MariaDB", "mysql": "MySQL", "postgresql": "PostgreSQL", "redis": "Redis",
-	"valkey": "Valkey", "memcached": "Memcached", "manticore": "Manticore", "elasticsearch": "Elasticsearch", "kafka": "Kafka"}
+	"valkey": "Valkey", "memcached": "Memcached", "manticore": "Manticore", "elasticsearch": "Elasticsearch", "kafka": "Kafka", "rabbitmq": "RabbitMQ"}
 
 // linkEngine is what a link writes into, as its row's name says it: an index's engine on a database
 // (its target-engine, InnoDB by default; PostgreSQL on a PostgreSQL server), the product of an app it

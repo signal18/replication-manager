@@ -64,21 +64,21 @@ type Kafka struct {
 	ck       checkpointInfo
 	// indexes: the index tables written, by lowercased table, kept in the position record so a
 	// restart has them without the init
-	indexes map[string]*kafkaIndex
+	indexes map[string]*streamIndex
 	inTx    bool
 }
 
-type kafkaIndex struct {
+type streamIndex struct {
 	Schema   *kvSchema `json:"schema"`
 	Topic    string    `json:"topic"`
 	Registry int32     `json:"registry,omitempty"` // the schema's id in the registry, 0 none
 	rc       RowCodec
 }
 
-// kafkaPosition is the position record's value.
-type kafkaPosition struct {
-	Applied wire.Applied           `json:"applied"`
-	Indexes map[string]*kafkaIndex `json:"indexes,omitempty"`
+// streamPosition is the position record's value.
+type streamPosition struct {
+	Applied wire.Applied            `json:"applied"`
+	Indexes map[string]*streamIndex `json:"indexes,omitempty"`
 }
 
 // The bounds of the Kafka destination (F2, F4).
@@ -195,7 +195,7 @@ func (k *Kafka) OpenStore(cfg wire.Config, _ string) error {
 		return err
 	}
 	if k.indexes == nil {
-		k.indexes = map[string]*kafkaIndex{}
+		k.indexes = map[string]*streamIndex{}
 	}
 	return nil
 }
@@ -251,7 +251,7 @@ func (k *Kafka) CommitCheckpoint(ctx context.Context, done wire.Applied) error {
 	if !k.inTx {
 		return fmt.Errorf("no transaction open")
 	}
-	v, err := json.Marshal(kafkaPosition{Applied: done, Indexes: k.indexes})
+	v, err := json.Marshal(streamPosition{Applied: done, Indexes: k.indexes})
 	if err != nil {
 		return err
 	}
@@ -305,7 +305,7 @@ func (k *Kafka) Committed(ctx context.Context) (wire.Applied, error) {
 			return wire.Applied{}, err
 		}
 		if rec != nil {
-			var p kafkaPosition
+			var p streamPosition
 			if err := json.Unmarshal(rec.Value, &p); err != nil {
 				return wire.Applied{}, fmt.Errorf("the position record: %w", err)
 			}
@@ -399,19 +399,16 @@ func (k *Kafka) lastRecord(ctx context.Context, topic string, start, end int64) 
 // by its fingerprint), its description kept for the position record. The topic is never emptied:
 // its consumers own what they read; a new init writes every row again.
 func (k *Kafka) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaElement) error {
-	s, err := kvSchemaOf(e, k.format, k.payload)
+	s, err := streamSchemaOf("Kafka", e, k.format, k.payload)
 	if err != nil {
 		return err
-	}
-	if j := s.joined(); len(j) > 0 {
-		return fmt.Errorf("a Kafka index carries rows keyed by the index key: the source table %s is joined (its key %s is not the index's), and a topic cannot be looked up to find the rows its change reaches: write this index into Elasticsearch or Valkey, or index the driving table alone", j[0].Table, strings.Join(j[0].Columns, ","))
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.cl == nil {
 		return fmt.Errorf("the Kafka destination is not connected")
 	}
-	ix := &kafkaIndex{Schema: s, Topic: k.topicOf(e.Table)}
+	ix := &streamIndex{Schema: s, Topic: k.topicOf(e.Table)}
 	if err := k.ensureTopic(ctx, ix.Topic, -1, k.payload == wire.TargetPayloadRow); err != nil {
 		return err
 	}
@@ -445,7 +442,7 @@ func (k *Kafka) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaElemen
 }
 
 // codecOf is the encoder of an index, its registry id set.
-func (ix *kafkaIndex) codecOf() (RowCodec, error) {
+func (ix *streamIndex) codecOf() (RowCodec, error) {
 	if ix.rc != nil {
 		return ix.rc, nil
 	}
@@ -484,39 +481,9 @@ func (k *Kafka) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t wire
 	if err != nil {
 		return "", err
 	}
-	del := map[uint64]bool{}
-	var ferr error
-	if t.Deletes != "" {
-		forEachTSV(files[t.Deletes], func(f [][]byte) {
-			if ferr != nil {
-				return
-			}
-			id, err := s.idOf(t.KeyColumns, f)
-			if err != nil {
-				ferr = fmt.Errorf("a deleted key of %s: %w", table, err)
-				return
-			}
-			del[id] = true
-		})
-	}
-	for _, sk := range t.SourceKeys {
-		if !s.direct(sk.Columns) {
-			return "", fmt.Errorf("a changed key of the joined table %s: a Kafka index takes no joined table", sk.Table)
-		}
-		forEachTSV(files[sk.Keys], func(f [][]byte) {
-			if ferr != nil || len(f) != len(sk.Columns) {
-				return
-			}
-			id, err := s.idOf(sk.Columns, f)
-			if err != nil {
-				ferr = fmt.Errorf("a changed key of %s: %w", sk.Table, err)
-				return
-			}
-			del[id] = true
-		})
-	}
-	if ferr != nil {
-		return "", ferr
+	dels, rows, err := streamChanges(s, table, t, files)
+	if err != nil {
+		return "", err
 	}
 	var recs []*kgo.Record
 	flush := func() error {
@@ -535,33 +502,7 @@ func (k *Kafka) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t wire
 		}
 		return nil
 	}
-	var rows [][][]byte
-	written := map[uint64]bool{}
-	if t.Inserts != "" {
-		forEachTSV(files[t.Inserts], func(f [][]byte) {
-			if ferr != nil {
-				return
-			}
-			if len(f) != len(s.Columns)+1 {
-				ferr = fmt.Errorf("a row of %d values for the %d columns and the id of %s", len(f), len(s.Columns), table)
-				return
-			}
-			id, err := strconv.ParseUint(string(f[len(f)-1]), 10, 64)
-			if err != nil {
-				ferr = fmt.Errorf("document id %q: %w", f[len(f)-1], err)
-				return
-			}
-			written[id] = true
-			rows = append(rows, f)
-		})
-	}
-	if ferr != nil {
-		return "", ferr
-	}
-	for id := range del {
-		if written[id] {
-			continue
-		}
+	for _, id := range dels {
 		key := []byte(strconv.FormatUint(id, 10))
 		if rc.Payload() == wire.TargetPayloadEvent {
 			v, err := rc.Encode(RowEvent{Op: EventDelete, ID: id, Table: s.Table, GTID: ck.GTID, TS: ck.SourceTime})
@@ -576,13 +517,12 @@ func (k *Kafka) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t wire
 			return "", err
 		}
 	}
-	for _, f := range rows {
-		id, _ := strconv.ParseUint(string(f[len(f)-1]), 10, 64)
-		v, err := rc.Encode(RowEvent{Op: EventUpsert, ID: id, Table: s.Table, GTID: ck.GTID, TS: ck.SourceTime, Values: f[:len(s.Columns)]})
+	for _, r := range rows {
+		v, err := rc.Encode(RowEvent{Op: EventUpsert, ID: r.ID, Table: s.Table, GTID: ck.GTID, TS: ck.SourceTime, Values: r.Values})
 		if err != nil {
-			return "", fmt.Errorf("document %d: %w", id, err)
+			return "", fmt.Errorf("document %d: %w", r.ID, err)
 		}
-		if err := add(&kgo.Record{Key: []byte(strconv.FormatUint(id, 10)), Value: v, Headers: k.headers(rc)}); err != nil {
+		if err := add(&kgo.Record{Key: []byte(strconv.FormatUint(r.ID, 10)), Value: v, Headers: k.headers(rc)}); err != nil {
 			return "", err
 		}
 	}

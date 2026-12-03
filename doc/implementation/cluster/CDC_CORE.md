@@ -896,6 +896,7 @@ core** (`wire.DestinationFormats`, keyed by the destination's kind, `wire.Destin
 | Valkey (or Redis) | `json`, `msgpack`, `avro` | `row`, `event` |
 | Memcached | `json`, `msgpack`, `avro` | `row`, `event` |
 | Kafka | `json`, `msgpack`, `avro` | `row`, `event` |
+| RabbitMQ | `json`, `msgpack`, `avro` | `row`, `event` |
 | Elasticsearch | `columns` (the document's fields) | `row`, `event` |
 | Manticore | `columns` | `row` |
 
@@ -997,6 +998,36 @@ transactional producer, which exactly once needs; its compression library is the
 - **Connection**: the app's broker (`target`, its members as seed brokers), PLAINTEXT, no SASL (the
   template's listener is on the cluster network only). Bounds: a transaction times out after 10 min, an
   admin call after 60 s, 1000 messages per synchronous produce, 16 MiB per batch.
+
+### RabbitMQ destination (coded 04/12)
+
+`repl-mariadb-rabbitmq-cdc` (binary `plugins/rabbitmq`, `cluster/replplugin/cdc/rabbitmq.go`) on the
+official AMQP 0-9-1 client `github.com/rabbitmq/amqp091-go` v1.16.0 (new dependency: no AMQP client was in
+go.mod; pure Go, maintained by the RabbitMQ team, no dependency of its own). It shares with Kafka the
+stream code (`stream.go`, T2): the index's description, the refusal of a joined table, what one table of a
+checkpoint publishes.
+
+- **Set up**: an app from the `rabbitmq` template, then an index with `target-engine = "rabbitmq"`,
+  `target-app` the app, optionally `target-name` (the exchange, default `repman-cdc`, a durable topic
+  exchange declared when missing; an existing one is used as it is), `target-routing-key` (`table`, the
+  default: the slave table; `id`: the document id), `target-format`, `target-payload`.
+- **The endpoint**: the template's app port is the management API (15672, the monitor's); the CDC publishes
+  on AMQP 5672 (`App.cdcEndpoint`), as `RABBITMQ_DEFAULT_USER` with the app's `RABBITMQ_DEFAULT_PASS`
+  (never logged).
+- **The messages**: persistent, one per row change, the body the row encoded (format and payload above),
+  `content_type` the format's, `message_id` the document id, headers `rm-op` (`upsert` | `delete`), `rm-id`,
+  `rm-table`, `rm-format`, `rm-payload` and for Avro `rm-schema` (the fingerprint; the schema itself is
+  published once with the routing key `_schema.<slave table>`). A delete has an empty body and `rm-op =
+  delete` (with the event payload, the delete event as its body). A message the exchange routes to no
+  queue is dropped by the broker: bind the queues before the init.
+- **Exactly once** (`StoreTransactor`, as Kafka): the channel is in AMQP transaction mode; each checkpoint's
+  messages and a position message on the durable queue `<id>.position` (`x-max-length` 1, so it keeps the
+  last position only) are committed by one `tx.commit`. Its commit-ok comes once the persistent messages
+  are written, which is the guarantee publisher confirms give, for the whole checkpoint at once. AMQP does
+  not allow confirms and transactions on the same channel, and transactions are what makes a replay
+  impossible. A kill -9 before the commit: the broker drops the uncommitted messages with the connection;
+  the core resumes after the last committed position, read back from that queue (get, then requeue).
+- **Bounds**: 60 s per broker call (the connection closed when it is passed), heartbeats every 10 s.
 
 ### Sphinx and Manticore: an app fed by the CDC
 

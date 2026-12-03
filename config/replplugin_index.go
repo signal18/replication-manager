@@ -93,9 +93,12 @@ type ReplicationPluginIndex struct {
 	// TargetPayload: row (the default, also ""): each value the row itself; event: the change event
 	// around it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch
 	TargetPayload string `mapstructure:"target-payload" toml:"target-payload" json:"targetPayload,omitempty"`
-	// TargetName: the Elasticsearch index or the Kafka topic the index is written into; "" the
-	// slave table (lowercased for Elasticsearch)
+	// TargetName: the Elasticsearch index, the Kafka topic or the RabbitMQ exchange the index is
+	// written into; "" the slave table (lowercased for Elasticsearch; repman-cdc for RabbitMQ)
 	TargetName string `mapstructure:"target-name" toml:"target-name" json:"targetName,omitempty"`
+	// TargetRoutingKey: target-engine rabbitmq, the routing key of each message: table (the
+	// default, also "") the slave table, id the document id
+	TargetRoutingKey string `mapstructure:"target-routing-key" toml:"target-routing-key" json:"targetRoutingKey,omitempty"`
 	// TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema
 	// registry's URL: the schema registered there, each value in Confluent's wire format; "" the
 	// schema on <topic>-schema, each value an Avro single-object encoding
@@ -104,10 +107,10 @@ type ReplicationPluginIndex struct {
 
 // IsAppIndexEngine: an index of this target engine is written into an app of the cluster
 // (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached,
-// Elasticsearch, Kafka.
+// Elasticsearch, Kafka, RabbitMQ.
 func IsAppIndexEngine(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka":
+	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka", "rabbitmq":
 		return true
 	}
 	return false
@@ -177,8 +180,16 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if _, err := wire.ResolveTargetPayload(kind, idx.TargetPayload); err != nil {
 		return fmt.Errorf("index %s: %w", idx.Name, err)
 	}
-	if idx.TargetName != "" && kind != wire.DestinationKindElasticsearch && kind != wire.DestinationKindKafka {
-		return fmt.Errorf("index %s: target-name names an Elasticsearch index or a Kafka topic, not a %s table (slave-table names it)", idx.Name, kind)
+	if idx.TargetName != "" && kind != wire.DestinationKindElasticsearch && kind != wire.DestinationKindKafka && kind != wire.DestinationKindRabbitMQ {
+		return fmt.Errorf("index %s: target-name names an Elasticsearch index, a Kafka topic or a RabbitMQ exchange, not a %s table (slave-table names it)", idx.Name, kind)
+	}
+	if rk := strings.ToLower(strings.TrimSpace(idx.TargetRoutingKey)); rk != "" {
+		if kind != wire.DestinationKindRabbitMQ {
+			return fmt.Errorf("index %s: target-routing-key: RabbitMQ only", idx.Name)
+		}
+		if rk != wire.TargetRoutingKeyTable && rk != wire.TargetRoutingKeyID {
+			return fmt.Errorf("index %s: target-routing-key %q: table (the default) or id", idx.Name, idx.TargetRoutingKey)
+		}
 	}
 	if idx.TargetName != "" && !indexTargetName.MatchString(idx.TargetName) {
 		return fmt.Errorf("index %s: target-name %q: lowercase letters, digits, '.', '_' and '-', at most 200, not starting with '.', '_' or '-'", idx.Name, idx.TargetName)
@@ -395,7 +406,7 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		if e.TargetVnodes != 0 {
 			part["target-vnodes"] = int64(e.TargetVnodes)
 		}
-		for k, v := range map[string]string{"target-format": e.TargetFormat, "target-payload": e.TargetPayload, "target-name": e.TargetName, "target-schema-registry": e.TargetSchemaRegistry} {
+		for k, v := range map[string]string{"target-format": e.TargetFormat, "target-payload": e.TargetPayload, "target-name": e.TargetName, "target-schema-registry": e.TargetSchemaRegistry, "target-routing-key": e.TargetRoutingKey} {
 			if v != "" {
 				part[k] = v
 			}

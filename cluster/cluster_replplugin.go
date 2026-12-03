@@ -373,7 +373,9 @@ func (cluster *Cluster) replPluginSourcePass(c wire.Config) string {
 // CDC apply was refused at every retry after a restart).
 func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
 	for _, a := range cluster.GetAppsCopy() {
-		if a != nil && a.AppConfig != nil && cluster.engineServerOfApp(a) == nil && strings.EqualFold(a.productHost(), c.Target.Host) && atoiPort(a.GetPort()) == c.Target.Port {
+		if a != nil && a.AppConfig != nil && cluster.engineServerOfApp(a) == nil && strings.EqualFold(a.productHost(), c.Target.Host) &&
+			// the endpoint a CDC index writes into (cdcEndpoint: RabbitMQ's AMQP port is not the app's)
+			(atoiPort(a.GetPort()) == c.Target.Port || a.cdcEndpoint("rabbitmq").Port == c.Target.Port) {
 			return a.appProductPassword()
 		}
 	}

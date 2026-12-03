@@ -68,6 +68,7 @@ const (
 	ReplicationPluginMariaDBMemcachedCDC     = "repl-mariadb-memcached-cdc"
 	ReplicationPluginMariaDBElasticsearchCDC = "repl-mariadb-elasticsearch-cdc"
 	ReplicationPluginMariaDBKafkaCDC         = "repl-mariadb-kafka-cdc"
+	ReplicationPluginMariaDBRabbitMQCDC      = "repl-mariadb-rabbitmq-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -133,6 +134,8 @@ var cdcPlugins = []cdcPluginDef{
 	// destination", "Kafka destination")
 	cdcDef(ReplicationPluginMariaDBElasticsearchCDC, "elasticsearch", "Elasticsearch", "elasticsearch", []string{"MariaDB"}, []string{"Elasticsearch"}, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize),
+	// an index published to a RabbitMQ app's exchange (CDC_CORE.md "RabbitMQ destination")
+	cdcDef(ReplicationPluginMariaDBRabbitMQCDC, "rabbitmq", "RabbitMQ", "rabbitmq", []string{"MariaDB"}, []string{"RabbitMQ"}, CDCTopologyDenormalize),
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.

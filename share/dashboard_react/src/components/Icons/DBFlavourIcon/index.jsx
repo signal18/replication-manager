@@ -1,7 +1,7 @@
 import React from 'react'
 import { Box, Tooltip } from '@chakra-ui/react'
 import { GrMysql } from 'react-icons/gr'
-import { SiApachekafka, SiElasticsearch, SiMariadbfoundation, SiPostgresql, SiRedis } from 'react-icons/si'
+import { SiApachekafka, SiElasticsearch, SiMariadbfoundation, SiPostgresql, SiRabbitmq, SiRedis } from 'react-icons/si'
 import RMIconButton from '../../RMIconButton'
 import { manticoreMark, memcachedMark, valkeyMark } from '../ProductMarks'
 import styles from './styles.module.scss'
@@ -33,7 +33,8 @@ const productMarks = {
   manticore: { image: manticoreMark, name: 'Manticore Search' },
   // Simple Icons' marks (react-icons/si), filled at 24 px in the seal's box like the image marks
   elasticsearch: { icon: SiElasticsearch, name: 'Elasticsearch', size: 24 },
-  kafka: { icon: SiApachekafka, name: 'Apache Kafka', size: 24 }
+  kafka: { icon: SiApachekafka, name: 'Apache Kafka', size: 24 },
+  rabbitmq: { icon: SiRabbitmq, name: 'RabbitMQ', size: 24 }
 }
 
 export const productMark = (product, flavor) =>

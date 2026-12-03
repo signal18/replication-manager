@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/graphite"
 	"github.com/signal18/replication-manager/utils/state"
@@ -67,6 +68,7 @@ func appProductStateDomain(key string) string {
 type AppProductTarget struct {
 	Host     string
 	Port     string
+	User     string // the product's user when it has one (appProductUser), "" its default
 	Password string
 	Timeout  time.Duration
 	Prev     *AppProductStatus
@@ -162,7 +164,7 @@ func (app *App) appProductMonitorFor() (AppProductMonitor, bool) {
 }
 
 // appProductPasswordKeys: the app secret holding the product's password, first found wins.
-var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD", "ELASTIC_PASSWORD"}
+var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD", "ELASTIC_PASSWORD", "RABBITMQ_DEFAULT_PASS"}
 
 // appProductPassword reads the product's password from the app's secrets (decrypted), "" when the
 // app has none.
@@ -179,6 +181,45 @@ func (app *App) appProductPassword() string {
 	return ""
 }
 
+// appProductUserKeys: the app variable holding the product's user, first found wins.
+var appProductUserKeys = []string{"RABBITMQ_DEFAULT_USER"}
+
+// appProductUser is the product's user from the app's variables, "" when the app sets none.
+func (app *App) appProductUser() string {
+	if app.AppConfig == nil || app.AppConfig.Deployment == nil {
+		return ""
+	}
+	for _, k := range appProductUserKeys {
+		for _, v := range app.AppConfig.Deployment.Variables {
+			if v.Name == k && v.Type != config.VariableTypeSecret && v.Value != "" {
+				return v.Value
+			}
+		}
+	}
+	return ""
+}
+
+// rabbitMQManagementPort, rabbitMQAMQPPort: the ports of the rabbitmq template (its app-port is the
+// management API's, which the monitor reads; the CDC publishes on AMQP).
+const (
+	rabbitMQManagementPort = 15672
+	rabbitMQAMQPPort       = 5672
+)
+
+// cdcEndpoint is where a CDC index of target engine writes into the app: its product host and
+// port, and for RabbitMQ the AMQP port when the app's port is the management one, with its user.
+func (app *App) cdcEndpoint(engine string) wire.Endpoint {
+	port, _ := strconv.Atoi(app.GetPort())
+	e := wire.Endpoint{Host: app.productHost(), Port: port}
+	if strings.EqualFold(strings.TrimSpace(engine), "rabbitmq") {
+		if port == rabbitMQManagementPort {
+			e.Port = rabbitMQAMQPPort
+		}
+		e.User = app.appProductUser()
+	}
+	return e
+}
+
 // probeProduct runs the product check of the app and publishes its status. The returned error is
 // the app's failure (APPERR013), with the password masked in its text.
 func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
@@ -188,7 +229,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	password := app.appProductPassword()
-	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
+	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, User: app.appProductUser(), Password: password, Timeout: timeout, Prev: app.GetProductStatus()}
 	st, err := m.Check(ctx, t)
 	now := time.Now()
 	if err != nil {
