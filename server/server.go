@@ -204,7 +204,6 @@ type ReplicationManager struct {
 	UserAuthTry                 sync.Map                    `json:"-"`
 	apiTokens                   apiTokenStoreState          // user-issued API tokens store (api_token.go)
 	apiTokenSSOOwnerActive      func(owner string) bool     // whether an SSO token owner is still active upstream; nil = no way to know (api_token_owner.go)
-	clusterDeletedAt            sync.Map                    // cluster name -> deletion time, for the scoped sessions (api_session_scope.go), pruned past a session's lifetime
 	apiTokenOwnerRefusedLogged  sync.Map                    // token ids whose refusal was logged once (api_token_owner.go), bounded by the token store
 	ViperConfig                 *viper.Viper                `json:"-"`
 	tlog                        s18log.TermLog
