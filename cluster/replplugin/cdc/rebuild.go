@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -60,6 +61,11 @@ type Rebuilder struct {
 	archived map[string]time.Time // per destination table, its last rebuild round
 	counted  map[string]time.Time // per destination table, its deltas last counted
 	seqKeyed map[string]bool      // per destination table, its delta's order index checked
+	// ddlMu: one engine DDL at a time across the partition jobs (the pack, the exchange, a drop of
+	// a work table that may be packed): MariaDB 12.3's S3 engine crashed the server (SIGSEGV in
+	// ha_s3::discover_check_version, EXCHANGE PARTITION of one partition while another work table
+	// was being moved to S3, a test child 03/12). The copies and the deltas still run in parallel.
+	ddlMu sync.Mutex
 }
 
 // NewRebuilder is a Rebuilder with its bookkeeping.
@@ -331,8 +337,8 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 	}
 	defer conn.Close()
 	for _, q := range stmts {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			conn.ExecContext(context.Background(), stmts[0])
+		if _, err := d.exec(ctx, conn, q); err != nil {
+			d.exec(context.Background(), conn, stmts[0])
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 	}
@@ -405,9 +411,9 @@ func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedD
 	}
 	defer conn.Close()
 	for _, q := range stmts {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
+		if _, err := d.exec(ctx, conn, q); err != nil {
 			// the work table dropped, the partition's packed data and its delta kept
-			conn.ExecContext(context.Background(), stmts[0])
+			d.exec(context.Background(), conn, stmts[0])
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 	}
@@ -429,4 +435,20 @@ func rebuildSession(ctx context.Context, w PartitionWork, schema string) (*sqlx.
 		return nil, fmt.Errorf("%w (%s)", err, q)
 	}
 	return conn, nil
+}
+
+// engineDDL: a rebuild statement that changes a table's engine, exchanges a partition or drops a
+// table (a work table may be packed): run one at a time (Rebuilder.ddlMu).
+func engineDDL(q string) bool {
+	u := strings.ToUpper(q)
+	return strings.Contains(u, " ENGINE=") || strings.Contains(u, " EXCHANGE PARTITION ") || strings.HasPrefix(u, "DROP TABLE")
+}
+
+// exec runs a rebuild statement on conn, an engine DDL under ddlMu.
+func (d *Rebuilder) exec(ctx context.Context, conn *sqlx.Conn, q string) (sql.Result, error) {
+	if engineDDL(q) {
+		d.ddlMu.Lock()
+		defer d.ddlMu.Unlock()
+	}
+	return conn.ExecContext(ctx, q)
 }

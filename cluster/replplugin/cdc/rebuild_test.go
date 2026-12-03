@@ -77,3 +77,19 @@ func TestStagedApply(t *testing.T) {
 		t.Fatal("staging: a merge interval or a non-transactional index engine")
 	}
 }
+
+// The engine DDL of the partition rebuilds (pack, exchange, drop) is told apart from the copies
+// and deltas, which still run in parallel.
+func TestEngineDDL(t *testing.T) {
+	for q, want := range map[string]bool{
+		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3":                                        true,
+		"ALTER TABLE `dwh`.`t` EXCHANGE PARTITION p0 WITH TABLE `dwh`.`t_w_p0`":       true,
+		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                         true,
+		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t` PARTITION (p0) AS t": false,
+		"ALTER TABLE `dwh`.`t_w_p0` DROP COLUMN `_cdc_seq`":                           false,
+	} {
+		if engineDDL(q) != want {
+			t.Fatalf("%s: %v", q, !want)
+		}
+	}
+}
