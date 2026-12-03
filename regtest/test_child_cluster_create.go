@@ -237,8 +237,14 @@ func childHasNativeChannel(extra map[string]any) bool {
 
 // waitChildNativeChannel waits for the child's master to run the parent's
 // replication-source-name channel from the parent's master.
+// The channel starts once the seed is restored, as long as the parent's dump takes (a TPC-C parent of
+// 455 MB compressed took more than the 2 minutes waited before: the test failed and its cleanup
+// deleted the child in the middle of its restore): the creation's own time, a stop (WARN0239) ending it.
 func waitChildNativeChannel(cl *cluster.Cluster, tok, base, parentMaster string) error {
-	return tlsWait(2*time.Minute, func() error {
+	return stagingWait(stagingRegtestCreate, func() error {
+		if desc := stagingAlert(tok, base, "WARN0239"); desc != "" {
+			return stagingStop{desc}
+		}
 		var master struct {
 			Replications []map[string]any `json:"replications"`
 		}
