@@ -976,6 +976,11 @@ rest is one code path:
   committed in one transaction of the child's database; then the outbox is published with the position in
   one transaction of the stream (`Publish`); then emptied. At start (`Committed`) a mirror ahead of the
   stream publishes its outbox again: a kill -9 at any moment loses nothing and writes nothing twice.
+  A large checkpoint (an init part) is published in transactions of 10000 messages, each recording its
+  progress in the stream's position (`Partial`, the last message's table and order); a restart, or the
+  core applying the checkpoint again after a failed publish (`replay`: the mirror is not changed twice),
+  resumes after it. (RabbitMQ raised its memory alarm, publishers blocked, on one transaction of an
+  init part of 170000 messages.)
 - **Collisions** are checked against the mirror (WARN0376), as on Valkey.
 - **One message per value**: the apply re-queries the joined rows from the source, which may already
   hold a later checkpoint's value; a document written back, within a checkpoint, to the value the

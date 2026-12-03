@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 
@@ -84,6 +85,12 @@ func (ix *StreamIndex) Codec() (RowCodec, error) {
 type StreamPosition struct {
 	Applied wire.Applied            `json:"applied"`
 	Indexes map[string]*StreamIndex `json:"indexes,omitempty"`
+	// Partial: the checkpoint Applied is published up to the outbox message (Table, After) only (a
+	// large checkpoint goes in several transactions of the stream, streamPublishChunk messages each);
+	// its next publish resumes after it
+	Partial bool   `json:"partial,omitempty"`
+	Table   string `json:"table,omitempty"`
+	After   int64  `json:"after,omitempty"`
 }
 
 // StreamMessage is one message: a document written (Value its encoded row or event) or deleted
@@ -93,13 +100,19 @@ type StreamMessage struct {
 	ID     uint64
 	Delete bool
 	Value  []byte
+	n      int64 // its order in the outbox
 }
 
 // streamMirrorSuffix names the mirror's tables in the child's database.
 const streamMirrorSuffix = "_rm_mirror"
 
-// streamOutboxPage: the messages of one outbox read.
-const streamOutboxPage = 1000
+// streamOutboxPage: the messages of one outbox read; streamPublishChunk: the messages of one
+// transaction of the stream (a broker holds a transaction's messages in memory until its commit:
+// RabbitMQ raised its memory alarm on a 170000-message init part)
+const (
+	streamOutboxPage   = 1000
+	streamPublishChunk = 10000
+)
 
 // Stream is the destination of every stream publisher.
 type Stream struct {
@@ -112,6 +125,11 @@ type Stream struct {
 	posKey  string
 	schema  string
 	report  func([]string)
+	// mirrorSeq: the checkpoint the mirror committed last; a checkpoint at or before it is applied
+	// again by the core (its publish failed): the mirror is not changed again, its outbox is
+	// published from where the stream stopped (replay)
+	mirrorSeq int64
+	replay    bool
 }
 
 // NewStream is the stream destination of pub.
@@ -143,6 +161,7 @@ func (s *Stream) RefuseEngine(engine string) string {
 func (s *Stream) SetCheckpoint(c checkpointInfo) {
 	s.mu.Lock()
 	s.ck = c
+	s.replay = c.Seq > 0 && c.Seq <= s.mirrorSeq
 	s.mu.Unlock()
 	if s.kv != nil {
 		s.kv.SetCheckpoint(c)
@@ -218,6 +237,9 @@ func (s *Stream) deleteValue(table string, id uint64, _ bool, _ []byte) ([]byte,
 
 // MakeTable is TableMaker: the mirror made again (an init), the publisher's object prepared.
 func (s *Stream) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
+	if s.replay {
+		return nil
+	}
 	if err := s.kv.MakeTable(ctx, conn, e); err != nil {
 		return err
 	}
@@ -243,6 +265,9 @@ func (s *Stream) Apply(ctx context.Context, conn *sqlx.Conn, schema, table strin
 	if ix == nil {
 		return "", fmt.Errorf("the %s index of %s has no description (no init seen, no position): rebuild the index", s.pub.Name(), table)
 	}
+	if s.replay {
+		return "", nil // the mirror holds it already: its outbox is published at the commit
+	}
 	return s.kv.Apply(ctx, conn, schema, table, t, files, name, keys)
 }
 
@@ -256,6 +281,11 @@ func (s *Stream) AbortCheckpoint() { s.mirror.rollback() }
 // CommitCheckpoint is StoreTransactor: the mirror's position, its commit, the outbox published
 // with the position, the outbox emptied.
 func (s *Stream) CommitCheckpoint(ctx context.Context, done wire.Applied) error {
+	if s.replay {
+		// the mirror committed this checkpoint before: finish its publish
+		s.mirror.rollback()
+		return s.resume(ctx, StreamPosition{Applied: done, Indexes: s.indexes})
+	}
 	pos := StreamPosition{Applied: done, Indexes: s.indexes}
 	v, err := json.Marshal(pos)
 	if err != nil {
@@ -267,11 +297,16 @@ func (s *Stream) CommitCheckpoint(ctx context.Context, done wire.Applied) error 
 	if err := s.mirror.commit(ctx); err != nil {
 		return fmt.Errorf("the mirror's commit: %w", err)
 	}
-	return s.publishOutbox(ctx, pos)
+	s.mu.Lock()
+	s.mirrorSeq = done.Seq
+	s.mu.Unlock()
+	return s.publishOutbox(ctx, pos, "", 0)
 }
 
-// publishOutbox publishes the outbox with pos, then empties it.
-func (s *Stream) publishOutbox(ctx context.Context, pos StreamPosition) error {
+// publishOutbox publishes the outbox with pos, in transactions of streamPublishChunk messages (each
+// committing its progress, the last one the position itself), after the message (fromTable,
+// fromAfter) when a former publish stopped there; then empties it.
+func (s *Stream) publishOutbox(ctx context.Context, pos StreamPosition, fromTable string, fromAfter int64) error {
 	conn, err := s.mirror.db.Connx(ctx)
 	if err != nil {
 		return err
@@ -281,44 +316,81 @@ func (s *Stream) publishOutbox(ctx context.Context, pos StreamPosition) error {
 	for _, ix := range pos.Indexes {
 		tables = append(tables, ix)
 	}
-	i, after := 0, int64(0)
-	next := func() ([]StreamMessage, error) {
-		for i < len(tables) {
-			ix := tables[i]
-			schema, _, err := s.mirror.where(ix.Schema.Table)
-			if err != nil {
-				return nil, err
-			}
-			got, q, err := dbhelper.CDCOutboxRead(ctx, conn, schema, ix.Schema.Table+streamMirrorSuffix, after, streamOutboxPage)
-			if err != nil {
-				return nil, fmt.Errorf("the outbox of %s: %w (%s)", ix.Schema.Table, err, q)
-			}
-			if len(got) == 0 {
-				i, after = i+1, 0
-				continue
-			}
-			after = got[len(got)-1].N
-			out := make([]StreamMessage, len(got))
-			for j, m := range got {
-				out[j] = StreamMessage{Index: ix, ID: m.ID, Delete: m.Op == EventDelete, Value: m.Value}
-			}
-			return out, nil
+	sort.Slice(tables, func(i, j int) bool { return tables[i].Table() < tables[j].Table() })
+	var chunk []StreamMessage
+	flush := func(final bool) error {
+		p := pos
+		if !final {
+			last := chunk[len(chunk)-1]
+			p.Partial, p.Table, p.After = true, last.Index.Table(), last.n
 		}
-		return nil, nil
-	}
-	if err := s.pub.Publish(ctx, pos, next); err != nil {
-		return fmt.Errorf("publish: %w", err)
+		sent := false
+		next := func() ([]StreamMessage, error) {
+			if sent {
+				return nil, nil
+			}
+			sent = true
+			return chunk, nil
+		}
+		if err := s.pub.Publish(ctx, p, next); err != nil {
+			return fmt.Errorf("publish: %w", err)
+		}
+		chunk = nil
+		return nil
 	}
 	for _, ix := range tables {
-		schema, _, err := s.mirror.where(ix.Schema.Table)
+		after := int64(0)
+		if fromTable != "" {
+			if ix.Table() < fromTable {
+				continue
+			}
+			if ix.Table() == fromTable {
+				after = fromAfter
+			}
+		}
+		schema, _, err := s.mirror.where(ix.Table())
 		if err != nil {
 			return err
 		}
-		if q, err := dbhelper.CDCOutboxClear(ctx, conn, schema, ix.Schema.Table+streamMirrorSuffix); err != nil {
-			return fmt.Errorf("the outbox of %s: %w (%s)", ix.Schema.Table, err, q)
+		for {
+			got, q, err := dbhelper.CDCOutboxRead(ctx, conn, schema, ix.Table()+streamMirrorSuffix, after, streamOutboxPage)
+			if err != nil {
+				return fmt.Errorf("the outbox of %s: %w (%s)", ix.Table(), err, q)
+			}
+			if len(got) == 0 {
+				break
+			}
+			after = got[len(got)-1].N
+			for _, m := range got {
+				chunk = append(chunk, StreamMessage{Index: ix, ID: m.ID, Delete: m.Op == EventDelete, Value: m.Value, n: m.N})
+			}
+			if len(chunk) >= streamPublishChunk {
+				if err := flush(false); err != nil {
+					return err
+				}
+			}
 		}
 	}
-	return nil
+	if err := flush(true); err != nil {
+		return err
+	}
+	return s.clearOutbox(ctx, pos)
+}
+
+// resume publishes what the mirror committed at mp and the stream did not: from where a partial
+// publish of the same checkpoint stopped, or the whole outbox; nothing when the stream has it.
+func (s *Stream) resume(ctx context.Context, mp StreamPosition) error {
+	pp, err := s.pub.Position(ctx)
+	if err != nil {
+		return fmt.Errorf("the %s position: %w", s.pub.Name(), err)
+	}
+	switch {
+	case pp.Applied.Seq == mp.Applied.Seq && pp.Partial:
+		return s.publishOutbox(ctx, mp, pp.Table, pp.After)
+	case mp.Applied.Seq > pp.Applied.Seq:
+		return s.publishOutbox(ctx, mp, "", 0)
+	}
+	return s.clearOutbox(ctx, mp)
 }
 
 // Committed is StoreTransactor: the stream's position; a mirror committed past it (a kill between
@@ -344,7 +416,7 @@ func (s *Stream) Committed(ctx context.Context) (wire.Applied, error) {
 		}
 	}
 	use := pp
-	if mp.Applied.Seq > pp.Applied.Seq {
+	if mp.Applied.Seq >= pp.Applied.Seq {
 		use = mp
 	}
 	s.mu.Lock()
@@ -353,18 +425,16 @@ func (s *Stream) Committed(ctx context.Context) (wire.Applied, error) {
 			s.indexes[t] = ix
 		}
 	}
+	s.mirrorSeq = mp.Applied.Seq
 	s.mu.Unlock()
-	if len(use.Indexes) > 0 {
+	if len(mp.Indexes) > 0 {
 		// the stream publishes what the mirror committed and it did not (or empties an outbox it
 		// already published)
-		if mp.Applied.Seq > pp.Applied.Seq {
-			if err := s.publishOutbox(ctx, mp); err != nil {
-				return wire.Applied{}, err
-			}
-		} else if err := s.clearOutbox(ctx, use); err != nil {
+		if err := s.resume(ctx, mp); err != nil {
 			return wire.Applied{}, err
 		}
 	}
+	use.Partial, use.Table, use.After = false, "", 0
 	return use.Applied, nil
 }
 

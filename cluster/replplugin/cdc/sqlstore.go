@@ -652,6 +652,9 @@ func (c *changelogPublisher) Publish(ctx context.Context, pos StreamPosition, ne
 		var order []*StreamIndex
 		for _, m := range msgs {
 			n++
+			if m.n > 0 {
+				n = int(m.n) // its order in the outbox: the same across the transactions of one checkpoint
+			}
 			s := m.Index.Schema
 			op := EventUpsert
 			if m.Delete {
