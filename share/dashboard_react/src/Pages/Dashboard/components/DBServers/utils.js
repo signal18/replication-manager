@@ -214,7 +214,7 @@ export const childLinkRow = (server, externals) => {
   return state ? { ...server, ownState: server.state, state, isVirtualMaster: false } : server
 }
 
-// statusSuffix: the badge suffix of a row (ServerStatus), in the form of -VMaster: -CDC for a CDC
+// statusSuffix: the badge suffix of a row (ServerStatus), in the form of -VMaster: -Cdc for a CDC
 // link to another instance (monitor_cdc) or into an app (a link row under a monitor_app); an index
 // link's -Idx comes with its state (SlaveIdx)
 export const statusSuffix = (row) =>
