@@ -202,6 +202,8 @@ export const asLinkRow = (row, clusterName, externals) => {
     ownState: row.state,
     state,
     isSlave: true,
+    // a replica of this master: no -VMaster on its badge (its own cluster's virtual master, in the title)
+    isVirtualMaster: false,
     replications: links,
     slaveGtid: lead?.gtidSlavePos?.String ? gtidListOf(lead.gtidSlavePos.String) : row.slaveGtid
   }
