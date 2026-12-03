@@ -169,6 +169,11 @@ func (s *Stream) OpenStore(cfg wire.Config, password string) error {
 		return err
 	}
 	s.mirror = newSQLStore(db, cfg, streamMirrorSuffix, false)
+	for t, v := range s.mirror.tables {
+		// the mirror is the CDC's own: the child's default engine, never the index's target engine
+		// (kafka, rabbitmq), which names the product
+		s.mirror.tables[t] = [2]string{v[0], ""}
+	}
 	s.mirror.capture = s.deleteValue
 	s.kv = newKeyValue(s.pub.Name(), func(wire.Config, string) (kvStore, error) { return s.mirror, nil })
 	s.kv.ck, s.kv.report = s.ck, s.report
