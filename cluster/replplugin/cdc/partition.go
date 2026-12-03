@@ -323,6 +323,7 @@ type partitionedTable struct {
 	first, last   int64
 	reloaded      bool  // ensure read the partitions again once in this call
 	top           int64 // the highest id written (an id range), since the plugin started
+	written       bool  // top is known: a value was written since the plugin started
 	// listener: the destination told of the partitions added and dropped (its own tables of the
 	// same partitioning: S3's delta tables), nil none
 	listener PartitionListener
@@ -410,8 +411,8 @@ func openPartitioned(ctx context.Context, conn *sqlx.Conn, p *partitioning, sche
 // checkpoint with the value in its error (WARN0243), never writes it elsewhere; the operator
 // fixes the row or raises the period.
 func (pt *partitionedTable) ensure(ctx context.Context, conn *sqlx.Conn, now time.Time, upTo int64, ok bool) (string, error) {
-	if ok && upTo > pt.top {
-		pt.top = upTo
+	if ok && (upTo > pt.top || !pt.written) {
+		pt.top, pt.written = upTo, true
 	}
 	// an id range keeps its ahead partitions after the highest value written, never after the last
 	// partition made: from pt.last, each checkpoint added ahead more (910 partitions of 1M for
@@ -599,7 +600,13 @@ func (pt *partitionedTable) closed(now time.Time) func(name string) bool {
 			return false
 		}
 		if pt.p.integer() {
-			return pt.p.next(s) <= pt.p.start(pt.top)
+			// nothing written since the plugin started: the last partition's start (the rows
+			// already there, an init's 212M, are archived; only the last range is deferred)
+			top := pt.top
+			if !pt.written {
+				top = pt.last
+			}
+			return pt.p.next(s) <= pt.p.start(top)
 		}
 		return pt.p.next(s) <= dayOrdinal(now)
 	}
