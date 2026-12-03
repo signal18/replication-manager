@@ -60,6 +60,74 @@ type KeyValue struct {
 	mu      sync.Mutex
 	schemas map[string]*kvSchema
 	report  func([]string)
+	// fresh: the tables this process made (MakeTable) for an init into a kvIniter and not finished
+	// yet: their rows are written without the id lookup, InitFinished checks the count
+	fresh map[string]bool
+}
+
+func (k *KeyValue) isFresh(table string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.fresh[strings.ToLower(table)]
+}
+
+func (k *KeyValue) setFresh(table string, on bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.fresh == nil {
+		k.fresh = map[string]bool{}
+	}
+	if on {
+		k.fresh[strings.ToLower(table)] = true
+	} else {
+		delete(k.fresh, strings.ToLower(table))
+	}
+}
+
+// sets says whether the destination keeps reverse sets in its store (not in a kvSearcher).
+func (k *KeyValue) sets() bool {
+	_, ok := k.store.(kvSearcher)
+	return !ok
+}
+
+// writeBatch is the rows of one write call: the store's own (kvBatcher), else kvBatch.
+func (k *KeyValue) writeBatch() int {
+	if b, ok := k.store.(kvBatcher); ok && b.WriteBatch() > 0 {
+		return b.WriteBatch()
+	}
+	return kvBatch
+}
+
+// InitFinished is InitFinisher: the init's end told to a kvIniter (Elasticsearch's refresh and
+// replicas back), then, for an init written without the id lookup, one document per row it
+// applied; fewer is two keys under one id (a collision): reported (WARN0376) and an error, the
+// index fails with its state. Unknown rows (the process restarted during the init, its batches
+// since looked up one by one) leave the core's distinct-id check alone.
+func (k *KeyValue) InitFinished(ctx context.Context, _ *sqlx.Conn, table string, rows int64, known bool) error {
+	fresh := k.isFresh(table)
+	k.setFresh(table, false)
+	in, ok := k.store.(kvIniter)
+	if !ok {
+		return nil
+	}
+	if err := in.InitEnd(ctx, table); err != nil {
+		return fmt.Errorf("the end of the init of %s: %w", table, err)
+	}
+	if !fresh || !known {
+		return nil
+	}
+	n, err := in.Count(ctx, table)
+	if err != nil {
+		return fmt.Errorf("the documents of %s after its init: %w", table, err)
+	}
+	if n != rows {
+		msg := fmt.Sprintf("index table %s: its init applied %d rows and holds %d documents: %d rows share a document id with another key (a collision), written over", table, rows, n, rows-n)
+		if k.report != nil {
+			k.report([]string{msg})
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
 }
 
 // KVStore is the client of a key-value target (a public destination's: Elasticsearch, the key-value
@@ -82,6 +150,39 @@ type kvStore interface {
 	// (Memcached): the keys then stay until they expire or are overwritten
 	Clear(ctx context.Context, prefix string) (bool, error)
 	Close() error
+}
+
+// kvSearcher is a store that finds the documents a source key reaches by their columns
+// (Elasticsearch: a search on the key's fields), as Manticore's DELETE ... WHERE does: the
+// destination then keeps no reverse set in it (no set written at the init nor at any apply, no
+// painless update per document). Reach returns, for each of vals (the values of cols, kvNull for a
+// NULL), the ids of the documents holding them, more than max an error; the writes applied before
+// it are visible to it.
+type kvSearcher interface {
+	Reach(ctx context.Context, table string, cols []string, vals [][]string, max int) ([][]uint64, error)
+}
+
+// kvIniter is a store told an init's start and end, and that counts an index's documents: the
+// destination then writes an init into the index it made without looking each batch's ids up
+// (the count is checked at the end, InitFinished, as on Manticore). Elasticsearch turns its
+// refresh and replicas off for the load and back on after it.
+type kvIniter interface {
+	InitStart(ctx context.Context, table string) error
+	InitEnd(ctx context.Context, table string) error
+	Count(ctx context.Context, table string) (int64, error)
+}
+
+// kvMapper is a store that types the index's fields from the columns' MariaDB types before the
+// first document (Elasticsearch: an explicit mapping, so a datetime is a date and a decimal a
+// double rather than what dynamic mapping guesses from the first value).
+type kvMapper interface {
+	Map(ctx context.Context, table string, cols, types []string) error
+}
+
+// kvBatcher is a store with its own write batch (documents per call): Elasticsearch's _bulk is
+// efficient at 10,000 documents, a Valkey pipeline at the default kvBatch.
+type kvBatcher interface {
+	WriteBatch() int
 }
 
 // kvSchema is the index as the destination writes it, kept in the store under <table>:_schema.
@@ -419,9 +520,25 @@ func (k *KeyValue) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaEle
 	if _, err := k.store.Clear(ctx, e.Table+":"); err != nil {
 		return fmt.Errorf("clear %s:*: %w", e.Table, err)
 	}
+	if m, ok := k.store.(kvMapper); ok {
+		var cols, types []string
+		for _, c := range e.Columns[:len(e.Columns)-1] {
+			cols, types = append(cols, c.Name), append(types, c.Type)
+		}
+		if err := m.Map(ctx, e.Table, cols, types); err != nil {
+			return fmt.Errorf("the fields of %s: %w", e.Table, err)
+		}
+	}
 	b, _ := json.Marshal(s)
 	if err := k.store.Set(ctx, map[string][]byte{kvSchemaKey(e.Table): b}, 0); err != nil {
 		return fmt.Errorf("the schema of %s: %w", e.Table, err)
+	}
+	if in, ok := k.store.(kvIniter); ok {
+		// made for an init: its rows go without the id lookup until InitFinished
+		if err := in.InitStart(ctx, e.Table); err != nil {
+			return fmt.Errorf("the init of %s: %w", e.Table, err)
+		}
+		k.setFresh(e.Table, true)
 	}
 	k.mu.Lock()
 	if k.schemas == nil {
@@ -521,10 +638,13 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 	if err := k.storeStillHolds(ctx, table); err != nil {
 		return "", err
 	}
+	// an init into the index this process made (fresh): the index held none of its keys, no delete
+	// nor lookup; the core splits the init's rows over its threads already, one worker here
+	fresh := k.isFresh(table)
 	del := map[uint64]bool{}
 	checks := map[uint64][]kvCheck{}
 	var ferr error
-	if t.Deletes != "" {
+	if t.Deletes != "" && !fresh {
 		forEachTSV(files[t.Deletes], func(f [][]byte) {
 			if ferr != nil {
 				return
@@ -564,6 +684,19 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 			revs = append(revs, s.revKey(sk.Table, v))
 			vals = append(vals, v)
 		})
+		if sr, ok := k.store.(kvSearcher); ok && len(vals) > 0 {
+			// the documents found by their columns, no reverse set
+			reach, err := sr.Reach(ctx, table, sk.Columns, vals, kvMaxMembers)
+			if err != nil {
+				return "", fmt.Errorf("the documents a key of %s reaches: %w", sk.Table, err)
+			}
+			for i, ids := range reach {
+				for _, id := range ids {
+					checks[id] = append(checks[id], kvCheck{cols: sk.Columns, vals: vals[i]})
+				}
+			}
+			continue
+		}
 		for i, rev := range revs {
 			members, err := k.store.SetMembers(ctx, rev, kvMaxMembers)
 			if err != nil {
@@ -583,6 +716,9 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 	}
 	// the deletes, then the writes, each phase spread over the workers by document id
 	n := max(k.workers, 1)
+	if fresh {
+		n = 1
+	}
 	if n == 1 {
 		if err := k.deleteDocs(ctx, s, del, checks); err != nil {
 			return "", err
@@ -628,9 +764,10 @@ func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t w
 	if ferr != nil {
 		return "", ferr
 	}
+	batch := k.writeBatch()
 	return "", k.parallel(n, func(i int) error {
-		for start := 0; start < len(parts[i]); start += kvBatch {
-			if err := k.writeRows(ctx, s, parts[i][start:min(start+kvBatch, len(parts[i]))]); err != nil {
+		for start := 0; start < len(parts[i]); start += batch {
+			if err := k.writeRows(ctx, s, parts[i][start:min(start+batch, len(parts[i]))], fresh); err != nil {
 				return err
 			}
 		}
@@ -688,7 +825,9 @@ func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]b
 			b, ok := got[keys[i]]
 			if !ok {
 				for _, c := range checks[id] {
-					unlink[c.rev] = append(unlink[c.rev], m)
+					if c.rev != "" {
+						unlink[c.rev] = append(unlink[c.rev], m)
+					}
 				}
 				continue
 			}
@@ -700,7 +839,7 @@ func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]b
 			for _, c := range checks[id] {
 				if strings.Join(d.values(c.cols), "|") == strings.Join(c.vals, "|") {
 					remove = true
-				} else {
+				} else if c.rev != "" {
 					unlink[c.rev] = append(unlink[c.rev], m)
 				}
 			}
@@ -708,8 +847,10 @@ func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]b
 				continue
 			}
 			gone = append(gone, keys[i])
-			for _, rev := range s.memberships(d) {
-				unlink[rev] = append(unlink[rev], m)
+			if k.sets() {
+				for _, rev := range s.memberships(d) {
+					unlink[rev] = append(unlink[rev], m)
+				}
 			}
 		}
 		if len(gone) > 0 {
@@ -729,7 +870,9 @@ func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]b
 // writeRows writes rows by id after a look at the ids: one held by another key is a collision
 // (reported, its row not written); one held by the same key (its delete missed it: a reverse set
 // lost to an eviction) leaves its old memberships first.
-func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) error {
+// fresh: an init into the index this process made, written without the look (InitFinished checks
+// the count); a kvSearcher keeps no reverse set.
+func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte, fresh bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -742,10 +885,14 @@ func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) 
 		}
 		ids[i], keys[i] = id, s.docKey(id)
 	}
-	held, err := k.store.Get(ctx, keys)
-	if err != nil {
-		return err
+	held := map[string][]byte{}
+	if !fresh {
+		var err error
+		if held, err = k.store.Get(ctx, keys); err != nil {
+			return err
+		}
 	}
+	sets := k.sets()
 	items := map[string][]byte{}
 	join := map[string][]string{}
 	unlink := map[string][]string{}
@@ -761,8 +908,10 @@ func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) 
 					collisions = append(collisions, fmt.Sprintf("index table %s: document id %d is held by key (%s), the row of key (%s) is not written", s.Table, ids[i], got, written))
 					continue
 				}
-				for _, rev := range s.memberships(d) {
-					unlink[rev] = append(unlink[rev], m)
+				if sets {
+					for _, rev := range s.memberships(d) {
+						unlink[rev] = append(unlink[rev], m)
+					}
 				}
 			}
 		}
@@ -771,6 +920,9 @@ func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) 
 			return fmt.Errorf("document %s: %w", keys[i], err)
 		}
 		items[keys[i]] = v
+		if !sets {
+			continue
+		}
 		for _, src := range joined {
 			rev := s.revKey(src.Table, s.rowText(f, src.Columns))
 			join[rev] = append(join[rev], m)

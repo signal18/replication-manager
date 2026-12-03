@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -26,9 +27,16 @@ import (
 // T2: the same deletes by source key, collision checks and re-init) over an esStore:
 //   - the documents in the Elasticsearch index target_name ("" the slave table, lowercased),
 //     written by the _bulk API (index, delete), read by _mget (real time, no refresh needed);
-//   - the destination's own records (the index's description, the reverse sets of the joined keys)
-//     in <index>-rm-meta, mapped with dynamic false (none of its fields indexed), a set a document
-//     {"m": [ids]} changed by a painless script in a _bulk update.
+//   - the destination's own records (the index's description) in <index>-rm-meta, mapped with
+//     dynamic false (none of its fields indexed);
+//   - no reverse set of the joined keys: the documents a changed key reaches are found by a search
+//     on their fields (kvSearcher, Reach), as Manticore's DELETE ... WHERE does. An index written
+//     before kept its sets in the meta index; they are no longer read nor written;
+//   - the fields typed from the columns' MariaDB types at the init (kvMapper): integers long,
+//     decimals and floats double, datetime and date date, strings keyword (an exact match, a terms
+//     aggregation) with a .text full-text subfield;
+//   - an init written without the id lookup in 10,000-document _bulk calls, refresh off and no
+//     replica during the load, the count checked at its end (kvIniter, kvBatcher).
 //
 // HTTP on the app's port (9200), basic authentication as elastic with the target password (the
 // app's ELASTIC_PASSWORD secret, given by replication-manager in the plugin's environment, never
@@ -66,7 +74,22 @@ type esStore struct {
 	base, user, password string
 	name                 string // target_name, "" the table's
 	hc                   *http.Client
+
+	mu sync.Mutex
+	// text: the fields of each index whose exact value is their .keyword subfield (a text field of
+	// dynamic mapping, an index made before Map), read from its mapping once
+	text map[string]map[string]bool
 }
+
+// esWriteBatch: the documents of one _bulk (Elasticsearch's own guidance: 5-15 MB per bulk; a
+// 14-column row is about 250 bytes). esPage: the hits of one search page.
+const (
+	esWriteBatch = 10000
+	esPage       = 10000
+)
+
+// WriteBatch is kvBatcher.
+func (e *esStore) WriteBatch() int { return esWriteBatch }
 
 // index is the Elasticsearch index of a store key's table, meta its records' index.
 func (e *esStore) index(table string) string {
@@ -343,4 +366,280 @@ func (e *esStore) Clear(ctx context.Context, prefix string) (bool, error) {
 func (e *esStore) Close() error {
 	e.hc.CloseIdleConnections()
 	return nil
+}
+
+// esFieldType is the mapping of a column of MariaDB type t, and whether its exact value is a
+// .keyword subfield (a text field).
+func esFieldType(t string) (map[string]interface{}, bool) {
+	l := strings.ToLower(strings.TrimSpace(t))
+	base := l
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+		if base == "bigint" && strings.Contains(l, "unsigned") {
+			return map[string]interface{}{"type": "unsigned_long"}, false
+		}
+		return map[string]interface{}{"type": "long"}, false
+	case "decimal", "numeric", "dec", "fixed", "float", "double", "real":
+		return map[string]interface{}{"type": "double"}, false
+	case "datetime", "timestamp":
+		// a zero date or one out of the format is kept in _source, not indexed
+		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd HH:mm:ss||yyyy-MM-dd HH:mm:ss.SSSSSS||yyyy-MM-dd HH:mm:ss.SSS||yyyy-MM-dd", "ignore_malformed": true}, false
+	case "date":
+		return map[string]interface{}{"type": "date", "format": "yyyy-MM-dd", "ignore_malformed": true}, false
+	case "char", "varchar", "enum", "set", "binary", "varbinary", "time", "year", "bit", "uuid", "inet4", "inet6":
+		return map[string]interface{}{"type": "keyword", "fields": map[string]interface{}{"text": map[string]string{"type": "text"}}}, false
+	}
+	// text, blob, json, geometry: full text, the exact value up to 8191 characters
+	return map[string]interface{}{"type": "text", "fields": map[string]interface{}{"keyword": map[string]interface{}{"type": "keyword", "ignore_above": 8191}}}, true
+}
+
+// Map is kvMapper: the documents' index typed from the columns (made by Clear just before, empty).
+func (e *esStore) Map(ctx context.Context, table string, cols, types []string) error {
+	props := map[string]interface{}{}
+	text := map[string]bool{}
+	for i, c := range cols {
+		t := ""
+		if i < len(types) {
+			t = types[i]
+		}
+		m, kw := esFieldType(t)
+		props[strings.ToLower(c)] = m
+		text[strings.ToLower(c)] = kw
+	}
+	body, _ := json.Marshal(map[string]interface{}{"properties": props})
+	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table))+"/_mapping", "application/json", body); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.text == nil {
+		e.text = map[string]map[string]bool{}
+	}
+	e.text[e.index(table)] = text
+	e.mu.Unlock()
+	return nil
+}
+
+// exactFields: the field holding the exact value of each column (col, or col.keyword for a text
+// field), from the index's mapping read once.
+func (e *esStore) exactFields(ctx context.Context, table string, cols []string) ([]string, error) {
+	idx := e.index(table)
+	e.mu.Lock()
+	text, ok := e.text[idx]
+	e.mu.Unlock()
+	if !ok {
+		_, b, err := e.do(ctx, http.MethodGet, "/"+url.PathEscape(idx)+"/_mapping", "", nil)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]struct {
+			Mappings struct {
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+			} `json:"mappings"`
+		}
+		if err := json.Unmarshal(b, &m); err != nil {
+			return nil, fmt.Errorf("the mapping of %s: %w", idx, err)
+		}
+		text = map[string]bool{}
+		for _, v := range m {
+			for f, p := range v.Mappings.Properties {
+				text[f] = p.Type == "text"
+			}
+		}
+		e.mu.Lock()
+		if e.text == nil {
+			e.text = map[string]map[string]bool{}
+		}
+		e.text[idx] = text
+		e.mu.Unlock()
+	}
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = strings.ToLower(c)
+		if text[out[i]] {
+			out[i] += ".keyword"
+		}
+	}
+	return out, nil
+}
+
+// esReachQuery: the documents holding vals in fields (a NULL: no value).
+func esReachQuery(fields, vals []string) map[string]interface{} {
+	var filter, mustNot []interface{}
+	for i, f := range fields {
+		if vals[i] == kvNull {
+			mustNot = append(mustNot, map[string]interface{}{"exists": map[string]string{"field": f}})
+			continue
+		}
+		filter = append(filter, map[string]interface{}{"term": map[string]interface{}{f: vals[i]}})
+	}
+	b := map[string]interface{}{"filter": filter}
+	if len(mustNot) > 0 {
+		b["must_not"] = mustNot
+	}
+	return map[string]interface{}{"bool": b}
+}
+
+type esHits struct {
+	Hits struct {
+		Total struct {
+			Value    int64  `json:"value"`
+			Relation string `json:"relation"`
+		} `json:"total"`
+		Hits []struct {
+			ID   string        `json:"_id"`
+			Sort []interface{} `json:"sort"`
+		} `json:"hits"`
+	} `json:"hits"`
+	Error json.RawMessage `json:"error"`
+}
+
+// Reach is kvSearcher: one refresh (the writes of the apply before visible), one _msearch of the
+// keys, a key past one page read whole by a point in time.
+func (e *esStore) Reach(ctx context.Context, table string, cols []string, vals [][]string, max int) ([][]uint64, error) {
+	out := make([][]uint64, len(vals))
+	if len(vals) == 0 {
+		return out, nil
+	}
+	idx := e.index(table)
+	fields, err := e.exactFields(ctx, table, cols)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := e.do(ctx, http.MethodPost, "/"+url.PathEscape(idx)+"/_refresh", "", nil); err != nil {
+		return nil, err
+	}
+	head, _ := json.Marshal(map[string]string{"index": idx})
+	for start := 0; start < len(vals); start += 100 {
+		part := vals[start:min(start+100, len(vals))]
+		var nd []byte
+		for _, v := range part {
+			q, _ := json.Marshal(map[string]interface{}{"size": esPage, "_source": false, "track_total_hits": true, "query": esReachQuery(fields, v)})
+			nd = append(append(append(nd, head...), '\n'), append(q, '\n')...)
+		}
+		_, b, err := e.do(ctx, http.MethodPost, "/_msearch", "application/x-ndjson", nd)
+		if err != nil {
+			return nil, err
+		}
+		var resp struct {
+			Responses []esHits `json:"responses"`
+		}
+		if err := json.Unmarshal(b, &resp); err != nil {
+			return nil, fmt.Errorf("_msearch: %w", err)
+		}
+		if len(resp.Responses) != len(part) {
+			return nil, fmt.Errorf("_msearch: %d answers for %d keys", len(resp.Responses), len(part))
+		}
+		for i, r := range resp.Responses {
+			if len(r.Error) > 0 {
+				return nil, fmt.Errorf("_msearch: %s", esReason([]byte(`{"error":`+string(r.Error)+`}`)))
+			}
+			if r.Hits.Total.Value > int64(max) {
+				return nil, fmt.Errorf("a key reaches more than %d documents", max)
+			}
+			if int64(len(r.Hits.Hits)) < r.Hits.Total.Value {
+				ids, err := e.reachAll(ctx, idx, esReachQuery(fields, part[i]), max)
+				if err != nil {
+					return nil, err
+				}
+				out[start+i] = ids
+				continue
+			}
+			for _, h := range r.Hits.Hits {
+				if id, err := strconv.ParseUint(h.ID, 10, 64); err == nil {
+					out[start+i] = append(out[start+i], id)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// reachAll reads every document of query by pages of a point in time.
+func (e *esStore) reachAll(ctx context.Context, idx string, query map[string]interface{}, max int) ([]uint64, error) {
+	_, b, err := e.do(ctx, http.MethodPost, "/"+url.PathEscape(idx)+"/_pit?keep_alive=1m", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var pit struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(b, &pit); err != nil || pit.ID == "" {
+		return nil, fmt.Errorf("point in time of %s: %v", idx, err)
+	}
+	defer func() {
+		body, _ := json.Marshal(map[string]string{"id": pit.ID})
+		e.do(context.Background(), http.MethodDelete, "/_pit", "application/json", body, http.StatusNotFound)
+	}()
+	var ids []uint64
+	var after []interface{}
+	for {
+		req := map[string]interface{}{"size": esPage, "_source": false, "query": query, "pit": map[string]string{"id": pit.ID, "keep_alive": "1m"}, "sort": []interface{}{map[string]string{"_shard_doc": "asc"}}}
+		if after != nil {
+			req["search_after"] = after
+		}
+		body, _ := json.Marshal(req)
+		_, b, err := e.do(ctx, http.MethodPost, "/_search", "application/json", body)
+		if err != nil {
+			return nil, err
+		}
+		var r esHits
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, fmt.Errorf("_search: %w", err)
+		}
+		for _, h := range r.Hits.Hits {
+			if id, err := strconv.ParseUint(h.ID, 10, 64); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > max {
+			return nil, fmt.Errorf("a key reaches more than %d documents", max)
+		}
+		if len(r.Hits.Hits) < esPage {
+			return ids, nil
+		}
+		after = r.Hits.Hits[len(r.Hits.Hits)-1].Sort
+	}
+}
+
+// InitStart is kvIniter: no refresh and no replica while the init loads (Elasticsearch's own
+// guidance for a bulk load); InitEnd gives them back (refresh every second, replicas following the
+// nodes) and refreshes once.
+func (e *esStore) InitStart(ctx context.Context, table string) error {
+	_, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table))+"/_settings", "application/json",
+		[]byte(`{"index":{"refresh_interval":"-1","auto_expand_replicas":"false","number_of_replicas":0}}`))
+	return err
+}
+
+func (e *esStore) InitEnd(ctx context.Context, table string) error {
+	idx := "/" + url.PathEscape(e.index(table))
+	if _, _, err := e.do(ctx, http.MethodPut, idx+"/_settings", "application/json",
+		[]byte(`{"index":{"refresh_interval":null,"auto_expand_replicas":"0-1"}}`)); err != nil {
+		return err
+	}
+	_, _, err := e.do(ctx, http.MethodPost, idx+"/_refresh", "", nil)
+	return err
+}
+
+// Count is kvIniter: the documents of the index (refreshed).
+func (e *esStore) Count(ctx context.Context, table string) (int64, error) {
+	idx := "/" + url.PathEscape(e.index(table))
+	if _, _, err := e.do(ctx, http.MethodPost, idx+"/_refresh", "", nil); err != nil {
+		return 0, err
+	}
+	_, b, err := e.do(ctx, http.MethodGet, idx+"/_count", "", nil)
+	if err != nil {
+		return 0, err
+	}
+	var c struct {
+		Count int64 `json:"count"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return 0, fmt.Errorf("_count: %w", err)
+	}
+	return c.Count, nil
 }

@@ -1008,18 +1008,33 @@ checks, init and restart as Valkey (T2), only the store differs.
   slave table lowercased). Index mode, a document id, no partitioning, no TTL, no merge interval.
 - **The documents**: one per row, `_id` the index's document id, the row's columns its fields (format
   `columns`: the JSON codec's object; with `event`, the event object); the `_bulk` API (`index`,
-  `delete`, 1000 actions per call), `_mget` to read (real time, no refresh needed). A deleted row is a
-  document delete.
+  `delete`, 10,000 actions per call: `kvBatcher`), `_mget` to read (real time, no refresh needed). A
+  deleted row is a document delete.
+- **The fields are typed** at the init from the columns' MariaDB types (`kvMapper`, an explicit
+  mapping): integers `long` (`bigint unsigned` `unsigned_long`), decimals and floats `double`, datetime,
+  timestamp and date `date` (`yyyy-MM-dd HH:mm:ss`, `ignore_malformed`: a zero date stays in `_source`),
+  char/varchar/enum/set `keyword` with a `.text` full-text subfield, text/blob/json `text` with a
+  `.keyword` subfield. Dynamic mapping guessed them from the first value: a datetime was a text field
+  (no `date_histogram`), a decimal a 32-bit `float`.
+- **No reverse sets** (`kvSearcher`, 04/12): the documents a changed joined key reaches are found by a
+  search on their fields, as Manticore's `DELETE ... WHERE` does: one `_refresh`, then one `_msearch` of
+  `term` filters per 100 keys (`must_not exists` for a NULL), a key past 10,000 hits read whole through a
+  point in time sorted on `_shard_doc`. Before, every document added its id to one set per joined table
+  by a painless scripted update (an item's set grew to about 2,000 members at 212M rows, every add
+  rewriting it). An index written before keeps its sets in its meta index, no longer read nor written.
 - **The destination's records** in `<index>-rm-meta` (mapped `dynamic: false`, so nothing of it is
-  indexed): `_schema` (the description, as `{"v": ...}`) and the reverse sets `_sk:<md5>` as `{"m": [ids]}`
-  changed by a painless script in a `_bulk` update (add with an upsert; remove, the document deleted when
-  empty).
-- **Init**: both indices dropped and made again (`auto_expand_replicas` 0-1: green on one node, a replica
-  when a second node exists), then the core's SELECT in batches.
+  indexed): `_schema` (the description, as `{"v": ...}`).
+- **Init** (`kvIniter`, like Manticore's, 04/12): both indices dropped and made again, the fields typed,
+  `refresh_interval -1` and no replica during the load; the rows written without the `_mget` id lookup
+  nor any delete (the index this process made holds none of the keys), one writer per init slice (the
+  core already splits a part over `replication-plugin-threads`). At its end (`InitFinished`) the refresh
+  and `auto_expand_replicas 0-1` come back and the documents are counted: fewer than the rows applied is
+  a collision, reported (WARN0376) and an error. A process restarted during the init looks every batch
+  up again and checks nothing at its end.
 - **Auth**: basic, user `elastic`, the target password = the app's `ELASTIC_PASSWORD` secret (given by
   `replPluginTargetPass`, never logged). Plain HTTP on the cluster network (the template keeps TLS off on
   the HTTP layer).
-- **Bounds**: 60 s per call, 64 MiB read per answer, 1,000,000 members per reverse set.
+- **Bounds**: 60 s per call, 64 MiB read per answer, 1,000,000 documents per joined key.
 
 ### Kafka destination (coded 04/12, enterprise)
 
