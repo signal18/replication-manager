@@ -60,3 +60,20 @@ func TestRebuildSessionUsesSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type rebuildingDest struct{ InnoDB }
+
+func (rebuildingDest) MaintainPartitions(context.Context, PartitionWork) error { return nil }
+
+// A destination that accumulates in its own delta (S3) is never staged, whatever its merge
+// interval; another is staged with a merge interval or a non-transactional index engine.
+func TestStagedApply(t *testing.T) {
+	yes := func() bool { return true }
+	no := func() bool { return false }
+	if stagedApply(rebuildingDest{}, 60000, yes) {
+		t.Fatal("a rebuild-family destination must never go through the staging")
+	}
+	if !stagedApply(InnoDB{}, 60000, no) || !stagedApply(InnoDB{}, 0, yes) || stagedApply(InnoDB{}, 0, no) {
+		t.Fatal("staging: a merge interval or a non-transactional index engine")
+	}
+}

@@ -219,7 +219,7 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 	}
-	a.staged = a.cfg.MergeIntervalMs > 0 || a.nonTransactionalIndex(ctx, db)
+	a.staged = stagedApply(a.dest, a.cfg.MergeIntervalMs, func() bool { return a.nonTransactionalIndex(ctx, db) })
 	if a.staged && dbhelper.IsPostgresConn(db) {
 		// the staging is MariaDB SQL (InnoDB tables): a PostgreSQL target applies directly
 		a.setErr(fmt.Errorf("a merge interval on a PostgreSQL destination: its accumulation is not built yet, set the merge interval to 0"))
@@ -716,4 +716,17 @@ func (a *applier) checkDocIDCounts(ctx context.Context, db *sqlx.DB) {
 	for _, idx := range check {
 		a.checkDocIDCount(ctx, conn, idx, idx.Schema, idx.Table)
 	}
+}
+
+// stagedApply: the checkpoints go through the InnoDB staging, merged into the destination every
+// merge interval (or always for a non-transactional index engine), except for a destination that
+// accumulates in its own delta (a PartitionMaintainer, S3): its delta tables are its staging,
+// rebuilt into the destination by partition; a staging made LIKE its S3 table is refused (an S3
+// partitioned table cannot be copied: the CREATE left an orphan .par, error 29 on every
+// checkpoint after, a test child 03/12).
+func stagedApply(dest Destination, mergeIntervalMs int, nonTransactional func() bool) bool {
+	if _, rebuilds := dest.(PartitionMaintainer); rebuilds {
+		return false
+	}
+	return mergeIntervalMs > 0 || nonTransactional()
 }

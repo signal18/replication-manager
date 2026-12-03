@@ -59,6 +59,7 @@ type Rebuilder struct {
 	mu       sync.Mutex
 	archived map[string]time.Time // per destination table, its last rebuild round
 	counted  map[string]time.Time // per destination table, its deltas last counted
+	seqKeyed map[string]bool      // per destination table, its delta's order index checked
 }
 
 // NewRebuilder is a Rebuilder with its bookkeeping.
@@ -197,6 +198,23 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 // When due by rows only, the partitions whose rows to put reached archive-partition-rows.
 func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w PartitionWork, t PartitionedDest, srcs []dbhelper.SourceKey, all bool) error {
 	r, del, applied := deltaOf(t)
+	// a delta made before its order was indexed gets the index once per process (online): the
+	// MAX below reads it, a full scan of the delta otherwise
+	k := t.Schema + "." + t.Table
+	d.mu.Lock()
+	keyed := d.seqKeyed[k]
+	d.mu.Unlock()
+	if !keyed {
+		if q, err := dbhelper.EnsureDeltaSeqKey(ctx, conn, wire.CDCSchema, r); err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		d.mu.Lock()
+		if d.seqKeyed == nil {
+			d.seqKeyed = map[string]bool{}
+		}
+		d.seqKeyed[k] = true
+		d.mu.Unlock()
+	}
 	upTo, q, err := dbhelper.IndexDeltaMaxSeq(ctx, conn, wire.CDCSchema, r, del)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)

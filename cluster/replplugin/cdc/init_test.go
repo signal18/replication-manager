@@ -869,10 +869,16 @@ func TestPartitionListenerAndClosed(t *testing.T) {
 		t.Fatal("a day period is closed once it ended")
 	}
 	ip := &partitioning{column: "id", period: "1m", step: 1000000, ahead: 1}
-	ipt := &partitionedTable{p: ip, top: 2500000}
+	ipt := &partitionedTable{p: ip, top: 2500000, written: true}
 	ic := ipt.closed(time.Now())
 	if !ic("p00000000000000") || !ic("p00000001000000") || ic("p00000002000000") {
 		t.Fatal("an id range is closed below the step of the highest id")
+	}
+	// nothing written since the plugin started (an init's rows already in place): the ranges
+	// below the last partition are closed, not none (the archive of a 212M-row init never ran)
+	fresh := (&partitionedTable{p: &partitioning{column: "w", period: "25", step: 25}, last: 725}).closed(time.Now())
+	if !fresh("p00000000000000") || !fresh("p00000000000700") || fresh("p00000000000725") {
+		t.Fatal("an id range with nothing written since the start is closed below its last partition")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
