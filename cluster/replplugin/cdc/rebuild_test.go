@@ -5,9 +5,13 @@
 package cdc
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 )
 
 type packTo string
@@ -34,5 +38,25 @@ func TestRebuilderBasics(t *testing.T) {
 	rb.SetArchivedAt("a.ev", now)
 	if !rb.ArchivedAt("a.ev").Equal(now) {
 		t.Fatal("the last round")
+	}
+}
+
+// A rebuild session has the destination's schema as its default database: MariaDB 12.3 refuses
+// the delta's multi-table DELETE by alias without one (error 1046).
+func TestRebuildSessionUsesSchema(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectExec("USE `dwh`").WillReturnResult(sqlmock.NewResult(0, 0))
+	w := PartitionWork{Session: func(ctx context.Context) (*sqlx.Conn, error) { return sqlx.NewDb(db, "mysql").Connx(ctx) }}
+	conn, err := rebuildSession(context.Background(), w, "dwh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
