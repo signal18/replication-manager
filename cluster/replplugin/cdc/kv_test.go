@@ -219,7 +219,7 @@ func TestKeyValueCollision(t *testing.T) {
 func TestKeyValueRefusals(t *testing.T) {
 	base := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", Key: []string{"a"},
 		Columns: []wire.Column{{Name: "a", Type: "int"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}
-	if _, err := kvSchemaOf(base); err != nil {
+	if _, err := kvSchemaOf(base, "json", "row"); err != nil {
 		t.Fatal(err)
 	}
 	for name, e := range map[string]wire.SchemaElement{
@@ -228,7 +228,7 @@ func TestKeyValueRefusals(t *testing.T) {
 		"bad name":    {Mode: wire.IndexModeIndex, Table: "sa les", Key: []string{"a"}, Columns: base.Columns},
 		"partitioned": {Mode: wire.IndexModeIndex, Table: "sales", Key: []string{"a"}, Columns: base.Columns, PartitionColumn: "a"},
 	} {
-		if _, err := kvSchemaOf(e); err == nil {
+		if _, err := kvSchemaOf(e, "json", "row"); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
 	}
@@ -243,7 +243,7 @@ func TestKeyValueRefusals(t *testing.T) {
 // one integer key: the document id is the key's value
 func TestKeyValueIntegerKey(t *testing.T) {
 	s, err := kvSchemaOf(wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "t", Key: []string{"id"},
-		Columns: []wire.Column{{Name: "id", Type: "bigint(20)"}, {Name: "v", Type: "text"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}})
+		Columns: []wire.Column{{Name: "id", Type: "bigint(20)"}, {Name: "v", Type: "text"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}, "json", "row")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestKeyValueIntegerKey(t *testing.T) {
 	if err != nil || id != 42 {
 		t.Fatalf("id %d %v", id, err)
 	}
-	if got := string(s.encodeRow([][]byte{[]byte("42"), nil})); got != `{"id":42,"v":null}` {
+	if got, _ := s.encodeRow([][]byte{[]byte("42"), nil}, 42, checkpointInfo{}); string(got) != `{"id":42,"v":null}` {
 		t.Fatalf("row %s", got)
 	}
 }

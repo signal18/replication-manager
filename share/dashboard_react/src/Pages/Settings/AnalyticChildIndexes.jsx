@@ -32,7 +32,16 @@ const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 // the target engines written into an app of the cluster (target-app), not into the child's database
-const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached']
+const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka']
+// the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
+// its default first; the payloads it takes
+const FORMATS = { sql: ['columns'], valkey: ['json', 'msgpack', 'avro'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
+const EVENT_KINDS = ['valkey', 'memcached', 'kafka', 'elasticsearch']
+const kindOf = (form) => {
+  const e = engineOf(form)
+  if (e === 'redis') return 'valkey'
+  return FORMATS[e] ? e : 'sql'
+}
 const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
@@ -78,7 +87,12 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
       // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
       targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
-      targetVnodes: engineOf(form) === 'memcached' && String(form.targetVnodes ?? '') !== '' ? int(form.targetVnodes) : undefined
+      targetVnodes: engineOf(form) === 'memcached' && String(form.targetVnodes ?? '') !== '' ? int(form.targetVnodes) : undefined,
+      // the CDC core's settings: empty, the destination's default (columns or json, row)
+      targetFormat: FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : undefined,
+      targetPayload: EVENT_KINDS.includes(kindOf(form)) && form.targetPayload === 'event' ? 'event' : undefined,
+      targetName: ['elasticsearch', 'kafka'].includes(engineOf(form)) && form.targetName ? form.targetName : undefined,
+      targetSchemaRegistry: engineOf(form) === 'kafka' && form.targetFormat === 'avro' && form.targetSchemaRegistry ? form.targetSchemaRegistry : undefined
     })
     setSaving(false)
   }
@@ -179,6 +193,10 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder={engineOf(form) === 'memcached' ? 'memcached1, memcached2' : engineOf(form) + '1'} />
                   <FormHelperText>{engineOf(form) === 'manticore'
                     ? 'The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.'
+                    : engineOf(form) === 'elasticsearch'
+                    ? 'The Elasticsearch app of this cluster (template elasticsearch, its ELASTIC_PASSWORD secret) the index is written into: one document per row, _id the document id.'
+                    : engineOf(form) === 'kafka'
+                    ? 'The Kafka app of this cluster (template kafka) the index is written into: one message per row change, key the document id, a tombstone on a delete; a query over the driving table only.'
                     : engineOf(form) === 'memcached'
                       ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
                       : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>
@@ -189,6 +207,13 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormLabel>Key TTL (seconds)</FormLabel>
                   <Input value={form.targetTtl ?? ''} onChange={set('targetTtl')} placeholder='0 (no expiry)' />
                   <FormHelperText>How long each key lives; empty or 0: it never expires. On Memcached, which may evict a key, a TTL bounds how long a row deleted while its reverse key was evicted can stay.</FormHelperText>
+                </FormControl>
+              )}
+              {['elasticsearch', 'kafka'].includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>{engineOf(form) === 'kafka' ? 'Topic' : 'Elasticsearch index'}</FormLabel>
+                  <Input value={form.targetName || ''} onChange={set('targetName')} placeholder={String(form.slaveTable || '').toLowerCase() || 'the slave table'} />
+                  <FormHelperText>Empty: the slave table (lowercased). Lowercase letters, digits, . _ -</FormHelperText>
                 </FormControl>
               )}
               {engineOf(form) === 'memcached' && (
@@ -232,6 +257,32 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 </FormControl>
               )}
             </Flex>
+            {FORMATS[kindOf(form)].length > 1 || EVENT_KINDS.includes(kindOf(form)) ? (
+              <Flex gap='3'>
+                <FormControl>
+                  <FormLabel>Format</FormLabel>
+                  <Select value={FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : FORMATS[kindOf(form)][0]} onChange={set('targetFormat')} isDisabled={FORMATS[kindOf(form)].length < 2}>
+                    {FORMATS[kindOf(form)].map((f) => (<option key={f} value={f}>{f}</option>))}
+                  </Select>
+                  <FormHelperText>The shape of the stored value: {FORMATS[kindOf(form)].join(', ')} (the first is the default).</FormHelperText>
+                </FormControl>
+                <FormControl>
+                  <FormLabel>Payload</FormLabel>
+                  <Select value={form.targetPayload === 'event' ? 'event' : 'row'} onChange={set('targetPayload')} isDisabled={!EVENT_KINDS.includes(kindOf(form))}>
+                    <option value='row'>row</option>
+                    <option value='event'>event</option>
+                  </Select>
+                  <FormHelperText>row: the row itself (default). event: {'{op, id, table, gtid, ts, row}'}.</FormHelperText>
+                </FormControl>
+                {engineOf(form) === 'kafka' && form.targetFormat === 'avro' && (
+                  <FormControl>
+                    <FormLabel>Schema registry</FormLabel>
+                    <Input value={form.targetSchemaRegistry || ''} onChange={set('targetSchemaRegistry')} placeholder='http://registry:8081' />
+                    <FormHelperText>Empty: the schema on the topic &lt;topic&gt;-schema, each value an Avro single-object encoding.</FormHelperText>
+                  </FormControl>
+                )}
+              </Flex>
+            ) : null}
           </Stack>
         </ModalBody>
         <ModalFooter gap='2'>

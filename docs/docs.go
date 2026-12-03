@@ -30680,19 +30680,24 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -30881,8 +30886,24 @@ const docTemplate = `{
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
                     "type": "string"
                 },
+                "targetFormat": {
+                    "description": "TargetFormat: the shape of the stored row (CDC_CORE.md \"Payload and format\", one capability\ntable in the core, wire.DestinationFormats): columns (the default of a SQL engine,\nElasticsearch and Manticore: the row in columns or document fields), json (the default of\nValkey, Memcached and Kafka), msgpack or avro (their encoded value); \"\" the destination's default",
+                    "type": "string"
+                },
                 "targetHash": {
                     "description": "TargetHash: target-engine memcached over several apps (target-app a list), the consistent\nhashing that places each key on one of them: \"ketama\" (the default, the only one);\nTargetVnodes, the points of each app on the ring (0: 160)",
+                    "type": "string"
+                },
+                "targetName": {
+                    "description": "TargetName: the Elasticsearch index or the Kafka topic the index is written into; \"\" the\nslave table (lowercased for Elasticsearch)",
+                    "type": "string"
+                },
+                "targetPayload": {
+                    "description": "TargetPayload: row (the default, also \"\"): each value the row itself; event: the change event\naround it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch",
+                    "type": "string"
+                },
+                "targetSchemaRegistry": {
+                    "description": "TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema\nregistry's URL: the schema registered there, each value in Confluent's wire format; \"\" the\nschema on \u003ctopic\u003e-schema, each value an Avro single-object encoding",
                     "type": "string"
                 },
                 "targetTtl": {
@@ -31105,7 +31126,8 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -31759,6 +31781,9 @@ const docTemplate = `{
                         }
                     ]
                 },
+                "engine": {
+                    "type": "string"
+                },
                 "eventScheduler": {
                     "type": "boolean"
                 },
@@ -31794,7 +31819,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "link": {
-                    "description": "Link: a link row's channel (its name on its target)",
+                    "description": "Link: a link row's channel (its name on its target); Engine: what it writes into (its name's\nparentheses: InnoDB, ColumnStore, DuckDB, S3, PostgreSQL, Memcached..., replication)",
                     "type": "string"
                 },
                 "maintenance": {
@@ -31828,7 +31853,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "product": {
-                    "description": "Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;\na link: its destination engine)",
+                    "description": "Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;\na link: the product it writes into, its target's)",
                     "type": "string"
                 },
                 "readOnly": {
@@ -33072,6 +33097,10 @@ const docTemplate = `{
                 "appHostsIpv6": {
                     "type": "string"
                 },
+                "appIpv6ForwardPorts": {
+                    "description": "AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only\n(Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to\n127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set\nby the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a\nreprovision of the app (app_ipv6_forward.go).",
+                    "type": "string"
+                },
                 "appMonitorCertExpireDays": {
                     "description": "AppMonitorCertExpireDays: in app-monitor-mode https-cert, the certificate warns when it\nexpires within this many days (0: 14).",
                     "type": "integer"
@@ -33577,8 +33606,24 @@ const docTemplate = `{
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
                     "type": "string"
                 },
+                "targetFormat": {
+                    "description": "TargetFormat: the shape of the stored row (CDC_CORE.md \"Payload and format\", one capability\ntable in the core, wire.DestinationFormats): columns (the default of a SQL engine,\nElasticsearch and Manticore: the row in columns or document fields), json (the default of\nValkey, Memcached and Kafka), msgpack or avro (their encoded value); \"\" the destination's default",
+                    "type": "string"
+                },
                 "targetHash": {
                     "description": "TargetHash: target-engine memcached over several apps (target-app a list), the consistent\nhashing that places each key on one of them: \"ketama\" (the default, the only one);\nTargetVnodes, the points of each app on the ring (0: 160)",
+                    "type": "string"
+                },
+                "targetName": {
+                    "description": "TargetName: the Elasticsearch index or the Kafka topic the index is written into; \"\" the\nslave table (lowercased for Elasticsearch)",
+                    "type": "string"
+                },
+                "targetPayload": {
+                    "description": "TargetPayload: row (the default, also \"\"): each value the row itself; event: the change event\naround it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch",
+                    "type": "string"
+                },
+                "targetSchemaRegistry": {
+                    "description": "TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema\nregistry's URL: the schema registered there, each value in Confluent's wire format; \"\" the\nschema on \u003ctopic\u003e-schema, each value an Avro single-object encoding",
                     "type": "string"
                 },
                 "targetTtl": {
@@ -36314,6 +36359,10 @@ const docTemplate = `{
                 "provAppHaTopology": {
                     "type": "string"
                 },
+                "provAppIpv6Forward": {
+                    "description": "the IPv6 forward sidecar of the apps that set app-ipv6-forward-ports (an image that listens on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it",
+                    "type": "boolean"
+                },
                 "provAppMemory": {
                     "type": "string"
                 },
@@ -37678,7 +37727,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -37713,7 +37763,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",

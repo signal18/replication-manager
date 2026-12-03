@@ -6,10 +6,14 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
 // ReplicationPluginIndex is one index of an analytic child's denormalize mode (the CDC core,
@@ -81,13 +85,29 @@ type ReplicationPluginIndex struct {
 	// TargetVnodes, the points of each app on the ring (0: 160)
 	TargetHash   string `mapstructure:"target-hash" toml:"target-hash" json:"targetHash,omitempty"`
 	TargetVnodes int    `mapstructure:"target-vnodes" toml:"target-vnodes" json:"targetVnodes,omitempty"`
+	// TargetFormat: the shape of the stored row (CDC_CORE.md "Payload and format", one capability
+	// table in the core, wire.DestinationFormats): columns (the default of a SQL engine,
+	// Elasticsearch and Manticore: the row in columns or document fields), json (the default of
+	// Valkey, Memcached and Kafka), msgpack or avro (their encoded value); "" the destination's default
+	TargetFormat string `mapstructure:"target-format" toml:"target-format" json:"targetFormat,omitempty"`
+	// TargetPayload: row (the default, also ""): each value the row itself; event: the change event
+	// around it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch
+	TargetPayload string `mapstructure:"target-payload" toml:"target-payload" json:"targetPayload,omitempty"`
+	// TargetName: the Elasticsearch index or the Kafka topic the index is written into; "" the
+	// slave table (lowercased for Elasticsearch)
+	TargetName string `mapstructure:"target-name" toml:"target-name" json:"targetName,omitempty"`
+	// TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema
+	// registry's URL: the schema registered there, each value in Confluent's wire format; "" the
+	// schema on <topic>-schema, each value an Avro single-object encoding
+	TargetSchemaRegistry string `mapstructure:"target-schema-registry" toml:"target-schema-registry" json:"targetSchemaRegistry,omitempty"`
 }
 
 // IsAppIndexEngine: an index of this target engine is written into an app of the cluster
-// (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached.
+// (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached,
+// Elasticsearch, Kafka.
 func IsAppIndexEngine(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "manticore", "valkey", "redis", "memcached":
+	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka":
 		return true
 	}
 	return false
@@ -98,6 +118,9 @@ func IsAppIndexEngine(engine string) bool {
 func IndexTargetApps(v string) []string {
 	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 }
+
+// indexTargetName: a name valid both as an Elasticsearch index and as a Kafka topic.
+var indexTargetName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,199}$`)
 
 // TableMode: the index copies tables as they are.
 func (idx ReplicationPluginIndex) TableMode() bool { return strings.EqualFold(idx.Mode, "table") }
@@ -143,6 +166,30 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if idx.TargetTTL < 0 {
 		return fmt.Errorf("index %s: target-ttl %d: seconds, 0 for no expiry", idx.Name, idx.TargetTTL)
+	}
+	kind := wire.DestinationKindOf(idx.TargetEngine)
+	if idx.TargetTTL > 0 && kind != wire.DestinationKindValkey && kind != wire.DestinationKindMemcached {
+		return fmt.Errorf("index %s: target-ttl: a key's life on Valkey or Memcached only, not on a %s destination", idx.Name, kind)
+	}
+	if _, err := wire.ResolveTargetFormat(kind, idx.TargetFormat); err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if _, err := wire.ResolveTargetPayload(kind, idx.TargetPayload); err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if idx.TargetName != "" && kind != wire.DestinationKindElasticsearch && kind != wire.DestinationKindKafka {
+		return fmt.Errorf("index %s: target-name names an Elasticsearch index or a Kafka topic, not a %s table (slave-table names it)", idx.Name, kind)
+	}
+	if idx.TargetName != "" && !indexTargetName.MatchString(idx.TargetName) {
+		return fmt.Errorf("index %s: target-name %q: lowercase letters, digits, '.', '_' and '-', at most 200, not starting with '.', '_' or '-'", idx.Name, idx.TargetName)
+	}
+	if r := strings.TrimSpace(idx.TargetSchemaRegistry); r != "" {
+		if kind != wire.DestinationKindKafka || !strings.EqualFold(strings.TrimSpace(idx.TargetFormat), wire.TargetFormatAvro) {
+			return fmt.Errorf("index %s: target-schema-registry: Kafka with target-format avro only", idx.Name)
+		}
+		if u, err := url.Parse(r); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("index %s: target-schema-registry %q: an http(s) URL", idx.Name, r)
+		}
 	}
 	if h := strings.ToLower(strings.TrimSpace(idx.TargetHash)); h != "" && h != "ketama" {
 		return fmt.Errorf("index %s: target-hash %q: ketama is the consistent hashing of a cluster of memcache", idx.Name, idx.TargetHash)
@@ -347,6 +394,11 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 		if e.TargetVnodes != 0 {
 			part["target-vnodes"] = int64(e.TargetVnodes)
+		}
+		for k, v := range map[string]string{"target-format": e.TargetFormat, "target-payload": e.TargetPayload, "target-name": e.TargetName, "target-schema-registry": e.TargetSchemaRegistry} {
+			if v != "" {
+				part[k] = v
+			}
 		}
 		if len(e.Tables) > 0 {
 			part["tables"] = append([]string(nil), e.Tables...)

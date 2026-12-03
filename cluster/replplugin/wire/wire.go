@@ -100,11 +100,28 @@ type Config struct {
 	// TargetHash: how the keys of a key-value destination are placed over TargetMembers:
 	// "ketama" (the default: the MD5 ring of libmemcached's ketama); TargetVnodes, the points of
 	// each member on the ring (0: 160)
-	TargetHash     string `toml:"target_hash,omitempty" json:"targetHash,omitempty"`
-	TargetVnodes   int    `toml:"target_vnodes,omitzero" json:"targetVnodes,omitempty"`
-	Rules          []Rule `toml:"rule" json:"rules"`
-	BatchSize      int    `toml:"batch_size" json:"batchSize"`
-	BatchTimeoutMs int    `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
+	TargetHash   string `toml:"target_hash,omitempty" json:"targetHash,omitempty"`
+	TargetVnodes int    `toml:"target_vnodes,omitzero" json:"targetVnodes,omitempty"`
+	// TargetFormat: the shape of the stored row, for every destination (the capability table,
+	// DestinationFormats): TargetFormatColumns (the row in columns or document fields: SQL,
+	// Elasticsearch, Manticore), or a value encoded by the CDC core's one encoder (cdc/encoding.go):
+	// TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro (Valkey, Memcached, Kafka); "" the
+	// destination's default
+	TargetFormat string `toml:"target_format,omitempty" json:"targetFormat,omitempty"`
+	// TargetPayload: what each written value is, for every destination: TargetPayloadRow (the
+	// default, also ""), the row itself; TargetPayloadEvent, the change event around it
+	// (op, id, table, gtid, ts, row)
+	TargetPayload string `toml:"target_payload,omitempty" json:"targetPayload,omitempty"`
+	// TargetName: the object a destination writes an index into when it is not the slave table:
+	// the Elasticsearch index, the Kafka topic; "" the slave table (lowercased for Elasticsearch)
+	TargetName string `toml:"target_name,omitempty" json:"targetName,omitempty"`
+	// TargetSchemaRegistry: Kafka with target_format avro, the URL of a Confluent schema registry:
+	// the schema registered there (subject <topic>-value), each value in Confluent's wire format;
+	// "" the schema published on <topic>-schema and each value an Avro single-object encoding
+	TargetSchemaRegistry string `toml:"target_schema_registry,omitempty" json:"targetSchemaRegistry,omitempty"`
+	Rules                []Rule `toml:"rule" json:"rules"`
+	BatchSize            int    `toml:"batch_size" json:"batchSize"`
+	BatchTimeoutMs       int    `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
 	// StartGTID: where the plugin starts when it has no State yet (a ColumnStore child:
 	// the GTID of its seed)
 	StartGTID string `toml:"start_gtid" json:"startGtid"`
@@ -162,6 +179,102 @@ type Config struct {
 	// S3: where the stream lives with TransportS3; the keys come in the environment
 	// (EnvS3AccessKey...) and are renewed by InputS3Credentials frames, never in this file
 	S3 S3Stream `toml:"s3" json:"s3,omitempty"`
+}
+
+// The values of Config.TargetFormat (the shape of the stored row) and Config.TargetPayload.
+const (
+	TargetFormatColumns = "columns" // the row written into columns (fields of a document)
+	TargetFormatJSON    = "json"
+	TargetFormatMsgpack = "msgpack"
+	TargetFormatAvro    = "avro"
+	TargetPayloadRow    = "row"
+	TargetPayloadEvent  = "event"
+)
+
+// The kinds of destination of the capability table (DestinationKindOf).
+const (
+	DestinationKindSQL           = "sql" // InnoDB, Aria, ColumnStore, DuckDB, S3, PostgreSQL...
+	DestinationKindValkey        = "valkey"
+	DestinationKindMemcached     = "memcached"
+	DestinationKindKafka         = "kafka"
+	DestinationKindElasticsearch = "elasticsearch"
+	DestinationKindManticore     = "manticore"
+)
+
+// DestinationFormats is the capability table of the CDC core, the one place that says which
+// target_format a kind of destination writes (Allowed, the default first) and which target_payload
+// it takes. Planned: formats of the decided design not built yet, refused with that reason (a SQL
+// table of two columns, the document id and the encoded value; a Valkey hash per document).
+type DestinationFormats struct {
+	Allowed  []string
+	Planned  []string
+	Payloads []string
+}
+
+var destinationFormats = map[string]DestinationFormats{
+	DestinationKindSQL:           {Allowed: []string{TargetFormatColumns}, Planned: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow}},
+	DestinationKindValkey:        {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Planned: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindMemcached:     {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindKafka:         {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindElasticsearch: {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindManticore:     {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow}},
+}
+
+// DestinationKindOf is the kind of destination of an index's target engine ("" InnoDB): a product
+// of its own (valkey or redis, memcached, kafka, elasticsearch, manticore), else a SQL engine.
+func DestinationKindOf(engine string) string {
+	switch e := strings.ToLower(strings.TrimSpace(engine)); e {
+	case "valkey", "redis":
+		return DestinationKindValkey
+	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore:
+		return e
+	}
+	return DestinationKindSQL
+}
+
+// FormatsOf is the capability table's line of a kind of destination.
+func FormatsOf(kind string) DestinationFormats { return destinationFormats[kind] }
+
+// ResolveTargetFormat is the format a destination of kind writes for a target_format value: its
+// default for "", the value when the table allows it, else an error listing the allowed ones.
+func ResolveTargetFormat(kind, v string) (string, error) {
+	caps, ok := destinationFormats[kind]
+	if !ok {
+		return "", fmt.Errorf("target-format: unknown destination kind %q", kind)
+	}
+	f := strings.ToLower(strings.TrimSpace(v))
+	if f == "" {
+		return caps.Allowed[0], nil
+	}
+	for _, a := range caps.Allowed {
+		if f == a {
+			return f, nil
+		}
+	}
+	for _, p := range caps.Planned {
+		if f == p {
+			return "", fmt.Errorf("target-format %q on a %s destination is not built yet: %s", v, kind, strings.Join(caps.Allowed, ", "))
+		}
+	}
+	return "", fmt.Errorf("target-format %q on a %s destination: one of %s", v, kind, strings.Join(caps.Allowed, ", "))
+}
+
+// ResolveTargetPayload is the payload a destination of kind writes for a target_payload value
+// ("" row), or an error listing the ones it takes.
+func ResolveTargetPayload(kind, v string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(v))
+	if p == "" {
+		p = TargetPayloadRow
+	}
+	if p != TargetPayloadRow && p != TargetPayloadEvent {
+		return "", fmt.Errorf("target-payload %q: row (the default) or event", v)
+	}
+	for _, a := range destinationFormats[kind].Payloads {
+		if a == p {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("target-payload %q on a %s destination is not built yet: %s", v, kind, strings.Join(destinationFormats[kind].Payloads, ", "))
 }
 
 // S3Stream is a stream's place in a bucket. EnsureBucket: the bucket is made when missing (a

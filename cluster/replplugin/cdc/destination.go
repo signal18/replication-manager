@@ -51,6 +51,35 @@ type StoreTarget interface {
 	OpenStore(cfg wire.Config, password string) error
 }
 
+// checkpointInfo is the checkpoint a destination is applying: an event payload carries its GTID
+// and source time (encoding.go).
+type checkpointInfo struct {
+	Seq        int64
+	GTID       string
+	SourceTime int64
+}
+
+// CheckpointTeller is a destination told the checkpoint it applies, before its tables (the
+// destinations that write an event payload: KeyValue, Kafka, Elasticsearch).
+type CheckpointTeller interface {
+	SetCheckpoint(checkpointInfo)
+}
+
+// StoreTransactor is a store target that applies a checkpoint and its position in one transaction
+// of its own (Kafka: a producer transaction, its messages and the position record committed
+// together, read committed by consumers): the core begins it before the checkpoint, commits it
+// with the reader's position after (the whole wire.Applied, its inits and indexes included), and
+// at start takes Committed when it is past <name>.applied.json (a kill between the commit and that
+// file). So a checkpoint is written once, never twice, whatever the moment of a crash: a store that
+// cannot be read back (a log) has no other way to stay exactly once.
+type StoreTransactor interface {
+	BeginCheckpoint(ctx context.Context) error
+	CommitCheckpoint(ctx context.Context, done wire.Applied) error
+	AbortCheckpoint()
+	// Committed is the position of the last checkpoint committed, a zero Applied when none
+	Committed(ctx context.Context) (wire.Applied, error)
+}
+
 // TargetRefuser is a destination that needs something of the target server itself (S3: the S3
 // engine loaded, its backend set): RefuseTarget says why the target cannot hold it, "" when it
 // can. The core asks it before making or loading any table: at -create every table gets the

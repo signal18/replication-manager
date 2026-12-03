@@ -1183,14 +1183,19 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
+        format: float64
         type: number
       bau:
+        format: float64
         type: number
       bku:
+        format: float64
         type: number
       dbu:
+        format: float64
         type: number
       gwu:
+        format: float64
         type: number
       overPct:
         type: integer
@@ -1376,11 +1381,34 @@ definitions:
           TargetEngine: the destination table's engine, as the destination plugin takes them
           (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
         type: string
+      targetFormat:
+        description: |-
+          TargetFormat: the shape of the stored row (CDC_CORE.md "Payload and format", one capability
+          table in the core, wire.DestinationFormats): columns (the default of a SQL engine,
+          Elasticsearch and Manticore: the row in columns or document fields), json (the default of
+          Valkey, Memcached and Kafka), msgpack or avro (their encoded value); "" the destination's default
+        type: string
       targetHash:
         description: |-
           TargetHash: target-engine memcached over several apps (target-app a list), the consistent
           hashing that places each key on one of them: "ketama" (the default, the only one);
           TargetVnodes, the points of each app on the ring (0: 160)
+        type: string
+      targetName:
+        description: |-
+          TargetName: the Elasticsearch index or the Kafka topic the index is written into; "" the
+          slave table (lowercased for Elasticsearch)
+        type: string
+      targetPayload:
+        description: |-
+          TargetPayload: row (the default, also ""): each value the row itself; event: the change event
+          around it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch
+        type: string
+      targetSchemaRegistry:
+        description: |-
+          TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema
+          registry's URL: the schema registered there, each value in Confluent's wire format; "" the
+          schema on <topic>-schema, each value an Avro single-object encoding
         type: string
       targetTtl:
         description: |-
@@ -1536,6 +1564,7 @@ definitions:
       accrued:
         additionalProperties:
           items:
+            format: float64
             type: number
           type: array
         description: |-
@@ -2000,6 +2029,8 @@ definitions:
         - $ref: '#/definitions/cluster.RowLinkDetails'
         description: 'the details of the expanded row and the card: a link''s, a CDC
           link''s, an app''s product monitor'
+      engine:
+        type: string
       eventScheduler:
         type: boolean
       external:
@@ -2027,7 +2058,9 @@ definitions:
       kind:
         type: string
       link:
-        description: 'Link: a link row''s channel (its name on its target)'
+        description: |-
+          Link: a link row's channel (its name on its target); Engine: what it writes into (its name's
+          parentheses: InnoDB, ColumnStore, DuckDB, S3, PostgreSQL, Memcached..., replication)
         type: string
       maintenance:
         type: boolean
@@ -2057,7 +2090,7 @@ definitions:
       product:
         description: |-
           Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;
-          a link: its destination engine)
+          a link: the product it writes into, its target's)
         type: string
       readOnly:
         type: boolean
@@ -2929,6 +2962,14 @@ definitions:
         type: string
       appHostsIpv6:
         type: string
+      appIpv6ForwardPorts:
+        description: |-
+          AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
+          (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
+          127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set
+          by the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a
+          reprovision of the app (app_ipv6_forward.go).
+        type: string
       appMonitorCertExpireDays:
         description: |-
           AppMonitorCertExpireDays: in app-monitor-mode https-cert, the certificate warns when it
@@ -3354,11 +3395,34 @@ definitions:
           TargetEngine: the destination table's engine, as the destination plugin takes them
           (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
         type: string
+      targetFormat:
+        description: |-
+          TargetFormat: the shape of the stored row (CDC_CORE.md "Payload and format", one capability
+          table in the core, wire.DestinationFormats): columns (the default of a SQL engine,
+          Elasticsearch and Manticore: the row in columns or document fields), json (the default of
+          Valkey, Memcached and Kafka), msgpack or avro (their encoded value); "" the destination's default
+        type: string
       targetHash:
         description: |-
           TargetHash: target-engine memcached over several apps (target-app a list), the consistent
           hashing that places each key on one of them: "ketama" (the default, the only one);
           TargetVnodes, the points of each app on the ring (0: 160)
+        type: string
+      targetName:
+        description: |-
+          TargetName: the Elasticsearch index or the Kafka topic the index is written into; "" the
+          slave table (lowercased for Elasticsearch)
+        type: string
+      targetPayload:
+        description: |-
+          TargetPayload: row (the default, also ""): each value the row itself; event: the change event
+          around it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch
+        type: string
+      targetSchemaRegistry:
+        description: |-
+          TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema
+          registry's URL: the schema registered there, each value in Confluent's wire format; "" the
+          schema on <topic>-schema, each value an Avro single-object encoding
         type: string
       targetTtl:
         description: |-
@@ -5227,6 +5291,11 @@ definitions:
         type: boolean
       provAppHaTopology:
         type: string
+      provAppIpv6Forward:
+        description: 'the IPv6 forward sidecar of the apps that set app-ipv6-forward-ports
+          (an image that listens on IPv4 only, on an IPv6-only network); off: no app
+          of the cluster gets it'
+        type: boolean
       provAppMemory:
         type: string
       provAppSizingMode:
@@ -6175,6 +6244,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       extension:
         type: string
@@ -6198,6 +6268,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       fileIds:
         items:

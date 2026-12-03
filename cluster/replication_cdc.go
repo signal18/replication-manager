@@ -57,15 +57,17 @@ import (
 // and the TOMLs hold (replication-plugin-destination = "duckdb", plugin = "duckdb") stay valid,
 // as aliases: no key rewritten (T16), no TOML renamed.
 const (
-	ReplicationPluginMariaDBDuckDBCDC      = "repl-mariadb-duckdb-cdc"
-	ReplicationPluginMariaDBColumnStoreCDC = "repl-mariadb-columnstore-cdc"
-	ReplicationPluginMariaDBMariaDBCDC     = "repl-mariadb-mariadb-cdc"
-	ReplicationPluginMariaDBS3CDC          = "repl-mariadb-s3-cdc"
-	ReplicationPluginPostgreSQLMariaDBCDC  = "repl-postgresql-mariadb-cdc"
-	ReplicationPluginMariaDBPostgreSQLCDC  = "repl-mariadb-postgresql-cdc"
-	ReplicationPluginMariaDBManticoreCDC   = "repl-mariadb-manticore-cdc"
-	ReplicationPluginMariaDBValkeyCDC      = "repl-mariadb-valkey-cdc"
-	ReplicationPluginMariaDBMemcachedCDC   = "repl-mariadb-memcached-cdc"
+	ReplicationPluginMariaDBDuckDBCDC        = "repl-mariadb-duckdb-cdc"
+	ReplicationPluginMariaDBColumnStoreCDC   = "repl-mariadb-columnstore-cdc"
+	ReplicationPluginMariaDBMariaDBCDC       = "repl-mariadb-mariadb-cdc"
+	ReplicationPluginMariaDBS3CDC            = "repl-mariadb-s3-cdc"
+	ReplicationPluginPostgreSQLMariaDBCDC    = "repl-postgresql-mariadb-cdc"
+	ReplicationPluginMariaDBPostgreSQLCDC    = "repl-mariadb-postgresql-cdc"
+	ReplicationPluginMariaDBManticoreCDC     = "repl-mariadb-manticore-cdc"
+	ReplicationPluginMariaDBValkeyCDC        = "repl-mariadb-valkey-cdc"
+	ReplicationPluginMariaDBMemcachedCDC     = "repl-mariadb-memcached-cdc"
+	ReplicationPluginMariaDBElasticsearchCDC = "repl-mariadb-elasticsearch-cdc"
+	ReplicationPluginMariaDBKafkaCDC         = "repl-mariadb-kafka-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -126,6 +128,11 @@ var cdcPlugins = []cdcPluginDef{
 	// one key per row (CDC_CORE.md "Valkey and Memcached destinations")
 	cdcDef(ReplicationPluginMariaDBValkeyCDC, "valkey", "Valkey", "valkey", []string{"MariaDB"}, []string{"Valkey"}, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMemcachedCDC, "memcached", "Memcached", "memcached", []string{"MariaDB"}, []string{"Memcached"}, CDCTopologyDenormalize),
+	// an index written into an Elasticsearch app (one document per row, _bulk) or as messages on a
+	// Kafka app's topic (one transaction per checkpoint), target-app (CDC_CORE.md "Elasticsearch
+	// destination", "Kafka destination")
+	cdcDef(ReplicationPluginMariaDBElasticsearchCDC, "elasticsearch", "Elasticsearch", "elasticsearch", []string{"MariaDB"}, []string{"Elasticsearch"}, CDCTopologyDenormalize),
+	cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize),
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.

@@ -306,6 +306,33 @@ func (a *applier) runOnce(ctx context.Context) {
 		a.setErr(fmt.Errorf("a merge interval on a PostgreSQL destination: its accumulation is not built yet, set the merge interval to 0"))
 		return
 	}
+	tx, transacted := a.dest.(StoreTransactor)
+	if transacted && a.fresh {
+		// a new initial load: the position committed belongs to the feed's previous life
+		if err := tx.BeginCheckpoint(ctx); err != nil {
+			a.setErr(err)
+			return
+		}
+		if err := tx.CommitCheckpoint(ctx, wire.Applied{}); err != nil {
+			a.setErr(fmt.Errorf("the position in the destination, set back for a new initial load: %w", err))
+			return
+		}
+		a.fresh = false
+	} else if transacted {
+		pos, err := tx.Committed(ctx)
+		if err != nil {
+			a.setErr(fmt.Errorf("the position in the destination: %w", err))
+			return
+		}
+		if pos.Seq > done.Seq {
+			// committed with the messages, applied.json not written yet (a kill in between)
+			done = pos
+			if err := writeApplied(appliedPath, done); err != nil {
+				a.setErr(err)
+				return
+			}
+		}
+	}
 	if p, ok := a.positioner(); ok && a.fresh {
 		if err := a.resetPosition(ctx, db, p); err != nil {
 			a.setErr(err)
@@ -360,8 +387,20 @@ func (a *applier) runOnce(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			var before wire.Applied
+			if transacted {
+				before = copyApplied(done)
+				if err := tx.BeginCheckpoint(ctx); err != nil {
+					failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+					break
+				}
+			}
 			gtid, err := a.applyOne(ctx, db, seq, &done)
 			if err != nil {
+				if transacted {
+					tx.AbortCheckpoint()
+					done = before
+				}
 				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
 				break
 			}
@@ -374,6 +413,14 @@ func (a *applier) runOnce(ctx context.Context) {
 				done.SourceTime = a.lastSourceTime
 			}
 			a.mu.Unlock()
+			if transacted {
+				if err := tx.CommitCheckpoint(ctx, done); err != nil {
+					tx.AbortCheckpoint()
+					done = before
+					failed = fmt.Errorf("checkpoint %d: commit in the destination: %w", seq, err)
+					break
+				}
+			}
 			if err := writeApplied(appliedPath, done); err != nil {
 				failed = err
 				break
@@ -396,6 +443,15 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 		a.setErr(failed)
 	}
+}
+
+// copyApplied is a deep copy of a position (its maps and lists), what a transaction aborted
+// restores.
+func copyApplied(a wire.Applied) wire.Applied {
+	b, _ := json.Marshal(a)
+	var c wire.Applied
+	json.Unmarshal(b, &c)
+	return c
 }
 
 // positioner is where the reader's position commits with the rows: the destination's own
@@ -484,6 +540,13 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		a.mu.Lock()
 		a.lastSourceTime = m.SourceTime
 		a.mu.Unlock()
+	}
+	if ct, ok := a.dest.(CheckpointTeller); ok {
+		gtid := m.GTID
+		if gtid == "" && m.Init != nil {
+			gtid = m.Init.GTID
+		}
+		ct.SetCheckpoint(checkpointInfo{Seq: m.Seq, GTID: gtid, SourceTime: m.SourceTime})
 	}
 	switch {
 	case m.Schema != nil:

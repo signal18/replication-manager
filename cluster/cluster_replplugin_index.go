@@ -281,6 +281,10 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 		return ReplicationPluginMariaDBValkeyCDC
 	case "memcached":
 		return ReplicationPluginMariaDBMemcachedCDC
+	case "elasticsearch":
+		return ReplicationPluginMariaDBElasticsearchCDC
+	case "kafka":
+		return ReplicationPluginMariaDBKafkaCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
@@ -453,8 +457,12 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		if _, err := toml.DecodeFile(path, &old); err == nil && !old.Enabled && len(old.Indexes) > 0 {
 			cfg.Enabled = false
 		}
+		// the CDC core's settings, the same for every destination (the plugin checks them against
+		// its line of the capability table, wire.DestinationFormats)
+		cfg.TargetFormat, cfg.TargetPayload = e.TargetFormat, e.TargetPayload
+		cfg.TargetName, cfg.TargetSchemaRegistry = e.TargetName, e.TargetSchemaRegistry
 		if e.TargetApp != "" {
-			// written into an app (Manticore, Valkey, Memcached): its endpoint, no InnoDB staging
+			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka): its endpoint, no InnoDB staging
 			// there (no merge); several apps (a cluster of memcache): the first is the target,
 			// all of them the members the keys are spread over
 			var members []wire.Endpoint

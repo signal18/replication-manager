@@ -1,7 +1,7 @@
 import React from 'react'
 import { Box, Tooltip } from '@chakra-ui/react'
 import { GrMysql } from 'react-icons/gr'
-import { SiMariadbfoundation, SiPostgresql, SiRedis } from 'react-icons/si'
+import { SiApachekafka, SiElasticsearch, SiMariadbfoundation, SiPostgresql, SiRedis } from 'react-icons/si'
 import RMIconButton from '../../RMIconButton'
 import { manticoreMark, memcachedMark, valkeyMark } from '../ProductMarks'
 import styles from './styles.module.scss'
@@ -30,7 +30,10 @@ const productMarks = {
   redis: { icon: SiRedis, name: 'Redis' },
   valkey: { image: valkeyMark, name: 'Valkey' },
   memcached: { image: memcachedMark, name: 'Memcached', size: 22 },
-  manticore: { image: manticoreMark, name: 'Manticore Search' }
+  manticore: { image: manticoreMark, name: 'Manticore Search' },
+  // Simple Icons' marks (react-icons/si), filled at 24 px in the seal's box like the image marks
+  elasticsearch: { icon: SiElasticsearch, name: 'Elasticsearch', size: 24 },
+  kafka: { icon: SiApachekafka, name: 'Apache Kafka', size: 24 }
 }
 
 export const productMark = (product, flavor) =>
@@ -57,7 +60,7 @@ function DBFlavourIcon({ dbFlavor, product, isBlocking, from }) {
     <RMIconButton
       icon={mark.icon}
       className={`${styles.dbFlavor} ${white ? styles.whiteIcon : styles.primaryIcon}`}
-      style={{ '--product-mark-color': productMarkColor }}
+      style={{ '--product-mark-color': productMarkColor, ...(mark.size ? { '--product-mark-size': `${mark.size}px` } : {}) }}
       tooltip={mark.name}
     />
   )

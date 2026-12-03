@@ -5,7 +5,6 @@
 package cdc
 
 import (
-	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -50,6 +49,9 @@ type KeyValue struct {
 	open  func(cfg wire.Config, password string) (kvStore, error)
 	store kvStore
 	ttl   int
+	// format, payload: the index's target_format and target_payload, resolved (OpenStore)
+	format, payload string
+	ck              checkpointInfo
 
 	mu      sync.Mutex
 	schemas map[string]*kvSchema
@@ -79,11 +81,48 @@ type kvSchema struct {
 	Table   string   `json:"table"`
 	Columns []string `json:"columns"` // the row's columns, the document id excluded
 	Numeric []bool   `json:"numeric"` // written as a JSON number
+	// Types: the columns' MariaDB types (a schema written before 04/12 has none: its numeric
+	// columns are then decimals); Format, Payload: the value's target_format and target_payload
+	// ("" json and row, the values written before they existed); Avro: the Avro schema of the
+	// values (the encoder's, its canonical form) when the format is avro
+	Types   []string `json:"types,omitempty"`
+	Format  string   `json:"format,omitempty"`
+	Payload string   `json:"payload,omitempty"`
+	Avro    string   `json:"avro,omitempty"`
 	// Key: the index key's columns (the document id's), KeyInteger: one integer column, whose
 	// value is the document id
 	Key        []string                `json:"key"`
 	KeyInteger bool                    `json:"keyInteger"`
 	Sources    []wire.SourceKeyColumns `json:"sources"`
+
+	rc RowCodec // the encoder of the values (codecOf)
+}
+
+// codecColumns are the schema's columns as the encoder types them.
+func (s *kvSchema) codecColumns() []CodecColumn {
+	types := s.Types
+	if len(types) != len(s.Columns) {
+		types = make([]string, len(s.Columns))
+		for i := range types {
+			if i < len(s.Numeric) && s.Numeric[i] {
+				types[i] = "decimal"
+			}
+		}
+	}
+	return NewCodecColumns(s.Columns, types)
+}
+
+// codec is the encoder of the schema's values, made once.
+func (s *kvSchema) codec() (RowCodec, error) {
+	if s.rc != nil {
+		return s.rc, nil
+	}
+	rc, err := NewRowCodec(s.Format, s.Payload, s.Table, s.codecColumns())
+	if err != nil {
+		return nil, err
+	}
+	s.rc = rc
+	return rc, nil
 }
 
 // kvMaxMembers bounds the documents one source key may reach (one set read whole).
@@ -97,6 +136,7 @@ func newKeyValue(name string, open func(wire.Config, string) (kvStore, error)) *
 }
 
 func (k *KeyValue) Name() string                        { return k.name }
+func (k *KeyValue) SetCheckpoint(c checkpointInfo)      { k.ck = c }
 func (*KeyValue) Refuse(TableDesc) string               { return "" }
 func (*KeyValue) Session() []string                     { return nil }
 func (*KeyValue) DeletesBySourceKey() bool              { return true }
@@ -115,7 +155,18 @@ func (k *KeyValue) OpenStore(cfg wire.Config, password string) error {
 	if err != nil {
 		return err
 	}
-	k.store, k.ttl = s, cfg.TargetTTL
+	kind := wire.DestinationKindOf(k.name)
+	f, err := wire.ResolveTargetFormat(kind, cfg.TargetFormat)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	p, err := wire.ResolveTargetPayload(kind, cfg.TargetPayload)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	k.store, k.ttl, k.format, k.payload = s, cfg.TargetTTL, f, p
 	return nil
 }
 
@@ -155,7 +206,7 @@ func kvInteger(mariadb string) bool {
 }
 
 // kvSchemaOf is the schema of a -schema element, or why the store cannot hold it.
-func kvSchemaOf(e wire.SchemaElement) (*kvSchema, error) {
+func kvSchemaOf(e wire.SchemaElement, format, payload string) (*kvSchema, error) {
 	if !kvName.MatchString(e.Table) {
 		return nil, fmt.Errorf("table %q: the key prefix of a store is letters, digits and _", e.Table)
 	}
@@ -177,7 +228,21 @@ func kvSchemaOf(e wire.SchemaElement) (*kvSchema, error) {
 		s.Columns = append(s.Columns, c.Name)
 		s.Numeric = append(s.Numeric, kvNumeric(c.Type))
 		types[strings.ToLower(c.Name)] = c.Type
+		if format != "" && format != wire.TargetFormatJSON || payload == wire.TargetPayloadEvent {
+			s.Types = append(s.Types, c.Type)
+		}
 	}
+	if format != wire.TargetFormatJSON {
+		s.Format = format
+	}
+	if payload != wire.TargetPayloadRow {
+		s.Payload = payload
+	}
+	rc, err := s.codec()
+	if err != nil {
+		return nil, err
+	}
+	s.Avro = rc.SchemaText()
 	if len(s.Key) == 0 {
 		return nil, fmt.Errorf("the index has no key")
 	}
@@ -245,31 +310,17 @@ func (s *kvSchema) joined() []wire.SourceKeyColumns {
 // kvDoc is a document read back: its values as text (numbers as written), nil for null.
 type kvDoc map[string]*string
 
-func decodeDoc(b []byte) (kvDoc, error) {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var raw map[string]interface{}
-	if err := d.Decode(&raw); err != nil {
+// decodeDoc reads a document the schema's encoder wrote; an event of a delete is no document.
+func (s *kvSchema) decodeDoc(b []byte) (kvDoc, error) {
+	rc, err := s.codec()
+	if err != nil {
 		return nil, err
 	}
-	out := kvDoc{}
-	for k, v := range raw {
-		switch x := v.(type) {
-		case nil:
-			out[strings.ToLower(k)] = nil
-		case json.Number:
-			s := x.String()
-			out[strings.ToLower(k)] = &s
-		case string:
-			s := x
-			out[strings.ToLower(k)] = &s
-		default:
-			b, _ := json.Marshal(x)
-			s := string(b)
-			out[strings.ToLower(k)] = &s
-		}
+	d, err := rc.Decode(b)
+	if err == nil && d == nil {
+		err = fmt.Errorf("a delete event where a document was expected")
 	}
-	return out, nil
+	return d, err
 }
 
 func (d kvDoc) text(col string) string {
@@ -297,28 +348,14 @@ func (s *kvSchema) memberships(d kvDoc) []string {
 	return out
 }
 
-// encodeRow is the JSON of a row (the values of the schema's columns, in order).
-func (s *kvSchema) encodeRow(f [][]byte) []byte {
-	b := []byte{'{'}
-	for i, c := range s.Columns {
-		if i > 0 {
-			b = append(b, ',')
-		}
-		name, _ := json.Marshal(c)
-		b = append(b, name...)
-		b = append(b, ':')
-		v := f[i]
-		switch {
-		case v == nil:
-			b = append(b, "null"...)
-		case s.Numeric[i] && json.Valid(v) && v[0] != '"' && v[0] != '{' && v[0] != '[':
-			b = append(b, v...)
-		default:
-			q, _ := json.Marshal(string(v))
-			b = append(b, q...)
-		}
+// encodeRow is the value of a row (the values of the schema's columns, in order, its document id
+// id) through the schema's encoder: the row's JSON object by default.
+func (s *kvSchema) encodeRow(f [][]byte, id uint64, ck checkpointInfo) ([]byte, error) {
+	rc, err := s.codec()
+	if err != nil {
+		return nil, err
 	}
-	return append(b, '}')
+	return rc.Encode(RowEvent{Op: EventUpsert, ID: id, Table: s.Table, GTID: ck.GTID, TS: ck.SourceTime, Values: f[:len(s.Columns)]})
 }
 
 // rowText: a row's value of each of cols as the reverse key and the collision check read it.
@@ -338,7 +375,10 @@ func (s *kvSchema) rowText(f [][]byte, cols []string) []string {
 // MakeTable is TableMaker: the index's keys cleared (when the store can list them), its schema
 // written.
 func (k *KeyValue) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaElement) error {
-	s, err := kvSchemaOf(e)
+	if k.store == nil {
+		return fmt.Errorf("the %s store is not connected", k.name)
+	}
+	s, err := kvSchemaOf(e, k.format, k.payload)
 	if err != nil {
 		return err
 	}
@@ -384,6 +424,9 @@ func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) 
 	if err := json.Unmarshal(b, s); err != nil {
 		return nil, fmt.Errorf("%s: %w", kvSchemaKey(table), err)
 	}
+	if err := s.sameEncoding(k.format, k.payload); err != nil {
+		return nil, err
+	}
 	k.mu.Lock()
 	if k.schemas == nil {
 		k.schemas = map[string]*kvSchema{}
@@ -391,6 +434,22 @@ func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) 
 	k.schemas[strings.ToLower(table)] = s
 	k.mu.Unlock()
 	return s, nil
+}
+
+// sameEncoding: the values in the store were written in format and payload; a change of either
+// takes effect at the index's next init (rebuild), never half the keys in one and half in another.
+func (s *kvSchema) sameEncoding(format, payload string) error {
+	f, p := s.Format, s.Payload
+	if f == "" {
+		f = wire.TargetFormatJSON
+	}
+	if p == "" {
+		p = wire.TargetPayloadRow
+	}
+	if (format != "" && f != format) || (payload != "" && p != payload) {
+		return fmt.Errorf("%s: its values are %s/%s, the index now asks %s/%s: rebuild the index (a new init) to change its target-format or target-payload", kvSchemaKey(s.Table), f, p, format, payload)
+	}
+	return nil
 }
 
 // kvCheck: a document reached through a reverse set is deleted only when it still holds the
@@ -529,7 +588,7 @@ func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]b
 				}
 				continue
 			}
-			d, err := decodeDoc(b)
+			d, err := s.decodeDoc(b)
 			if err != nil {
 				return fmt.Errorf("document %s: %w", keys[i], err)
 			}
@@ -592,7 +651,7 @@ func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) 
 		m := strconv.FormatUint(ids[i], 10)
 		written := strings.Join(s.rowText(f, s.Key), "|")
 		if b, ok := held[keys[i]]; ok {
-			d, err := decodeDoc(b)
+			d, err := s.decodeDoc(b)
 			if err == nil {
 				if got := strings.Join(d.values(s.Key), "|"); got != written {
 					collisions = append(collisions, fmt.Sprintf("index table %s: document id %d is held by key (%s), the row of key (%s) is not written", s.Table, ids[i], got, written))
@@ -603,7 +662,11 @@ func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) 
 				}
 			}
 		}
-		items[keys[i]] = s.encodeRow(f)
+		v, err := s.encodeRow(f, ids[i], k.ck)
+		if err != nil {
+			return fmt.Errorf("document %s: %w", keys[i], err)
+		}
+		items[keys[i]] = v
 		for _, src := range joined {
 			rev := s.revKey(src.Table, s.rowText(f, src.Columns))
 			join[rev] = append(join[rev], m)
@@ -645,7 +708,7 @@ func (k *KeyValue) DocIDHolders(ctx context.Context, _ *sqlx.Conn, _ string, tab
 		}
 		for i, id := range part {
 			if b, ok := got[keys[i]]; ok {
-				if d, err := decodeDoc(b); err == nil {
+				if d, err := s.decodeDoc(b); err == nil {
 					out[id] = d.values(keyCols)
 				}
 			}

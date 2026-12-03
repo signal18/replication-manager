@@ -36,6 +36,7 @@ const (
 	ErrAppProductMemory      = "APPERR016" // memory near its limit while evicting (or refusing writes)
 	ErrAppProductNoMaxMemory = "APPERR017" // no memory limit: the cache can grow to the node's memory
 	ErrAppProductConnections = "APPERR018" // connections refused or at their limit
+	ErrAppProductHealth      = "APPERR021" // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
 )
 
 // The domains of a finding (T3).
@@ -46,7 +47,7 @@ const (
 )
 
 // appProductFindingKeys: every key a finding may open, reset when absent.
-var appProductFindingKeys = []string{ErrAppProductPersistence, ErrAppProductReplication, ErrAppProductMemory, ErrAppProductNoMaxMemory, ErrAppProductConnections}
+var appProductFindingKeys = []string{ErrAppProductPersistence, ErrAppProductReplication, ErrAppProductMemory, ErrAppProductNoMaxMemory, ErrAppProductConnections, ErrAppProductHealth}
 
 // appProductStateDomain: the state machine an app state goes to (EmitAppErrors). Every other app
 // state is the app's health, in the HA view.
@@ -161,7 +162,7 @@ func (app *App) appProductMonitorFor() (AppProductMonitor, bool) {
 }
 
 // appProductPasswordKeys: the app secret holding the product's password, first found wins.
-var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD"}
+var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD", "ELASTIC_PASSWORD"}
 
 // appProductPassword reads the product's password from the app's secrets (decrypted), "" when the
 // app has none.
@@ -271,7 +272,7 @@ func (app *App) recordProductFindings(st *AppProductStatus) bool {
 }
 
 // appProductMetricKeys: the values sent to the graphs, when present (a fixed list, F4).
-var appProductMetricKeys = []string{"used_memory", "maxmemory", "memory_pct", "evicted_keys", "hit_ratio", "connected_clients", "ops_per_sec", "curr_items", "replication_offset_lag"}
+var appProductMetricKeys = []string{"used_memory", "maxmemory", "memory_pct", "evicted_keys", "hit_ratio", "connected_clients", "ops_per_sec", "curr_items", "replication_offset_lag", "documents", "store_bytes", "end_offsets"}
 
 // sendProductMetrics queues the app's gauges on the cluster's bounded metrics queue (T18).
 func (app *App) sendProductMetrics(st *AppProductStatus) {
