@@ -137,7 +137,7 @@ func (cluster *Cluster) RenewAppAPIToken(app *App) (bool, error) {
 	newcnf := &config.AppConfig{}
 	setAppAPIToken(cluster.Conf, newcnf, id, token, expires)
 	swap(oldValue, id, newcnf.AppAPIToken, newcnf.AppAPITokenExpires)
-	if _, err := cluster.SaveApp(app, ""); err != nil {
+	if err := cluster.persistAppNow(app); err != nil {
 		swap(newcnf.AppAPIToken, oldID, oldValue, oldExpires)
 		if rerr := cluster.ServerGlobals.RevokeAppAPIToken(id); rerr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: the unsaved API token %s is not revoked: %s", app.Name, id, rerr)

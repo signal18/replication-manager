@@ -29,6 +29,8 @@ var ClusterError = map[string]string{
 	"APPERR016": "Application %s memory: %s",
 	"APPERR017": "Application %s memory limit: %s",
 	"APPERR018": "Application %s connections: %s",
+	"APPERR019": "Application %s configuration drifts from its template: %s -- preview the reset from the template and apply it from the app's configuration, the overrides are kept",
+	"APPERR020": "Application %s: apps/%s.toml is not read, the app's entry of the cluster's config is: %s -- remove or rename the file once checked",
 	"ERR00001":  "Monitor freeze while running critical section",
 	"ERR00002":  "Waiting for a user manual failover",
 	"ERR00004":  "Database %s access denied: %s",

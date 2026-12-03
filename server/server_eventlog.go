@@ -219,6 +219,17 @@ func (repman *ReplicationManager) applyPeerConfigEvent(ev cluster.ConfigChangeEv
 	}
 
 	// the credential store list diffs per entry: "secret-kv.<name>.<setting>" (#2227)
+	if name, ok := strings.CutPrefix(ev.Key, "apps."); ok && name != "" {
+		// an app's entry, whole (APP_CONFIG_SECTION.md)
+		if err := cl.ApplyPeerAppEntry(name, ev.Value, ev.Action == "unset"); err != nil {
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Event log: cannot apply %s on %s: %s", ev.Key, ev.Cluster, err)
+			cl.RecordEventProvenance(ev.Key, ev.Value, ev.Ts, ev.Author)
+			return false
+		}
+		cl.RecordEventProvenance(ev.Key, ev.Value, ev.Ts, ev.Author)
+		return true
+	}
+
 	if rest, ok := strings.CutPrefix(ev.Key, "secret-kv."); ok {
 		if i := strings.LastIndex(rest, "."); i > 0 {
 			if err := cl.Conf.SetSecretKvSetting(rest[:i], rest[i+1:], ev.Value, ev.Action == "unset"); err != nil {

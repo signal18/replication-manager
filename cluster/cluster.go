@@ -555,6 +555,12 @@ type Cluster struct {
 	appListEpoch                uint64                     `json:"-"`
 	// appListRebuildMu serializes newAppList() (held internally, see app.go).
 	appListRebuildMu sync.Mutex `json:"-"`
+	// appSectionMu guards the app files the section's load left (APP_CONFIG_SECTION.md):
+	// appFilesMigrating, apps/<app>.toml files the next save renames <app>.toml.migrated once
+	// their app is in the section; appFileConflicts, why a file is not read (APPERR020).
+	appSectionMu      sync.Mutex        `json:"-"`
+	appFilesMigrating map[string]string `json:"-"`
+	appFileConflicts  map[string]string `json:"-"`
 	// App refresh is decoupled from the tick's critical path (see
 	// maybeRefreshAppsAsync in cluster_app.go): appRefreshInProgress is a
 	// single-flight guard so a slow batch is never overlapped by the next
@@ -2227,9 +2233,7 @@ func (cluster *Cluster) ClearAppProvisioned(app *App) {
 	}
 	app.DelProvisionCookie()
 	app.SetUnprovisionCookie()
-	if _, err := cluster.SaveApp(app, ""); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr, "Failed to persist unprovision of %s: %s", app.Name, err)
-	}
+	cluster.Save() // the config save writes the app (T25)
 }
 
 type ClusterSLAState struct {
@@ -2369,6 +2373,10 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during save cluster config: %s", err)
 			return err
 		}
+		if cluster.appConfigInSection() {
+			// the apps are in the file just written: the files they came from become backups
+			cluster.retireMigratedAppFiles()
+		}
 
 		if changed {
 			has_changed = true
@@ -2420,9 +2428,12 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during Overwriting: %s", err)
 		}
 
-		changed, _ = cluster.SaveAppConfigs()
-		if changed {
-			has_changed = true
+		if !cluster.appConfigInSection() {
+			// app-config-in-section off: each app keeps its apps/<app>.toml file
+			changed, _ = cluster.SaveAppConfigs()
+			if changed {
+				has_changed = true
+			}
 		}
 	}
 
@@ -2565,6 +2576,16 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			return false, err
 		}
 		buf.WriteString(indexes)
+	}
+
+	// the apps, one entry each, unless they keep their own files (APP_CONFIG_SECTION.md)
+	if cluster.appConfigInSection() {
+		apps, err := cluster.AppsToml("saved-" + cluster.Name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the app list: %s", err)
+			return false, err
+		}
+		buf.WriteString(apps)
 	}
 
 	// the credential store entries, unless a config file pins them (#2227)
@@ -2958,6 +2979,9 @@ func (cluster *Cluster) ReloadConfig(conf config.Config) {
 	}
 
 	cluster.Lock()
+	// the app list is the loaded one and what changed it since (APP_CONFIG_SECTION.md): a reload
+	// decodes the saved entries again without their checks, and the running apps hold these
+	conf.Apps = cluster.Conf.Apps
 	*cluster.Conf = conf
 	cluster.Conf.MigrateArchives()
 	cluster.Conf.MigrateSecretKvs()

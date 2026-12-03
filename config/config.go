@@ -687,6 +687,7 @@ type Config struct {
 	ProvDBApplyDynamicConfig                 bool   `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
 	ProvDBDynamicResource                    bool   `mapstructure:"prov-db-dynamic-resource" toml:"prov-db-dynamic-resource" json:"provDbDynamicResource"`
 	ProvAppDynamicResource                   bool   `mapstructure:"prov-app-dynamic-resource" toml:"prov-app-dynamic-resource" json:"provAppDynamicResource"`                       // apps follow a memory/cores (APU) change live: cgroup, configurator, reload (app_resize_dynamic.go)
+	AppConfigInSection                       bool   `mapstructure:"app-config-in-section" toml:"app-config-in-section" json:"appConfigInSection"`                                   // the apps are saved as [[saved-<cluster>.apps]] in the cluster's config (APP_CONFIG_SECTION.md); off: one apps/<app>.toml per app, as before
 	ProvDBResourceAlign                      string `mapstructure:"prov-db-resource-align" toml:"prov-db-resource-align" json:"provDbResourceAlign"`                                // container memory cap alignment to the DBU tier: "plan" (default) / "up" / "off"
 	ProvDBDynamicResizePolicy                string `mapstructure:"prov-db-dynamic-resize-policy" toml:"prov-db-dynamic-resize-policy" json:"provDBDynamicResizePolicy"`            // WHEN a live memory resize applies: "scale-speed" (default) / "daily-time"
 	ProvDBDynamicResizeDailyTime             string `mapstructure:"prov-db-dynamic-resize-daily-time" toml:"prov-db-dynamic-resize-daily-time" json:"provDBDynamicResizeDailyTime"` // HH:MM daily window when policy = daily-time
@@ -1371,8 +1372,17 @@ type AppConfig struct {
 	// cluster.CanonicalizeAppContent. 0/missing means unflagged legacy (V1)
 	// content; AppConfigVersionV2 means content already matches the V1 -> V2
 	// migration baseline and does not need re-canonicalizing for shape alone.
-	AppConfigVersion int         `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
-	Deployment       *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
+	AppConfigVersion int `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
+	// ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the
+	// checksum of the template's content (sha256:<hex>, APP_CONFIG_SECTION.md). Recorded at a
+	// creation and at a reset from the template; an app saved before it records the template's
+	// version of the first drift check. The template's version moves on: APPERR019 (drift).
+	ProvAppTemplateVersion string `mapstructure:"prov-app-template-version" toml:"prov-app-template-version" json:"provAppTemplateVersion"`
+	// ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset
+	// from the template (the preserved variables of the database, for an app): a template-owned
+	// setting by its name (prov-app-memory), a deployment variable as variables.<NAME>.
+	ProvAppTemplateOverrides []string    `mapstructure:"prov-app-template-overrides" toml:"prov-app-template-overrides" json:"provAppTemplateOverrides"`
+	Deployment               *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
 }
 
 // IsMonitorOnly: see AppMonitorOnly (#2209).
