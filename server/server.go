@@ -3215,8 +3215,6 @@ func (repman *ReplicationManager) Run() error {
 	// the server credential stores' worker waited for the clusters (startServerKvWorker):
 	// what was queued meanwhile is written now, not at the next tick
 	repman.startServerKvWorker()
-	// tokens bound to a cluster gone from the configuration while repman was stopped
-	repman.revokeTokensOfVanishedClusters()
 
 	// Send initial email
 	repman.SendClustersInitMail()
