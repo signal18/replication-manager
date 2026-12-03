@@ -40,14 +40,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
   // own view, the row's details (its CDC info section), its actions being in its menu
-  // a row that replicates from this cluster's master through a link: └→ before its name (ChildMark)
-  // the mark and the name on one line: the name's box is a block, a flex row keeps them side by side
-  const serverLink = (info) => (
-    <span style={{ display: 'inline-flex', alignItems: 'baseline', maxWidth: '100%' }}>
-      <ChildMark row={info.row.original} />
-      {serverName(info)}
-    </span>
-  )
+  // a row that replicates from this cluster's master through a link: └→ in the Db column (ChildMark)
 
   const serverName = (info) => {
     const row = info.row.original
@@ -125,6 +118,8 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           // the engine logo, followed by our signal for a link from another cluster; the cell keeps
           // the same width on every row, link or not
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+            {/* a row hanging from the master through a link: └→ in this column, before its logo */}
+            <ChildMark row={row} />
             <DBFlavourIcon dbFlavor={row.dbVersion?.flavor} />
             <span style={{ display: 'inline-block', width: 16 }}>{isLinkMarked(row) ? (
                 <RepmanSignal height={14} stopped={isLinkStopped(row, clusterAlerts)} title={linkStoppedText(row, clusterAlerts) || 'replication'} />
@@ -132,7 +127,6 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           </span>
         ),
         {
-          // the └→ mark is in the Server cell only
           cell: (info) => serverName(info),
           header: 'Db',
           // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
@@ -149,7 +143,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           </span>
         ),
         {
-          cell: (info) => serverLink(info),
+          cell: (info) => serverName(info),
           header: 'Server',
           // Server and GTID share the free width
           width: '50%',
@@ -341,7 +335,9 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     const own = (clusterServers || []).filter((s) => !(s.sourceClusterName && s.sourceClusterName !== selectedCluster?.name && childUrls.has(s.url)))
     // the apps whose monitor plugin replicates (a Valkey and its replicas, monitor_app): the same
     // rows, their role and replication from the back end
-    const apps = selectedCluster?.monitoredApps || []
+    // an app is a master in its own right: under it, the replications running into it from a parent
+    // (its CDC links, App.ReplicationLinks), one replica row each, as under the database master
+    const apps = (selectedCluster?.monitoredApps || []).flatMap((a) => [a, ...parentLinkRows(a, selectedCluster?.name)])
     // the linked rows hang from the master: right under it, before the master's own replicas
     const linked = [...children, ...cdc]
     const at = own.findIndex((s) => s.id === clusterMasterId)
