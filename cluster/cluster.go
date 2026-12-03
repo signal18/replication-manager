@@ -1600,7 +1600,7 @@ func (cluster *Cluster) tickBody() {
 			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 		}
 
-		// AddChildServers can't be done before TopologyDiscover but need a refresh aquiring more fresh gtid vs current cluster so election win but server is ignored see electFailoverCandidate
+		// AddChildServers can't be done before TopologyDiscover. The child servers it adds are ignored here: they take no part in this cluster's election (electFailoverCandidate)
 		err := cluster.AddChildServers()
 
 		if err != nil {
