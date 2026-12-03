@@ -149,6 +149,10 @@ func TestWriteColumnstoreEntrypoint(t *testing.T) {
 func TestColumnstoreThreads(t *testing.T) {
 	c := &Configurator{}
 	c.ClusterConfig.ProvCores = "16"
+	// off by default: ColumnStore keeps its own sizing (capped, it ran slower on a test child)
+	if got := c.ColumnstoreThreadSettings(); got != nil {
+		t.Fatalf("switch off by default: %v", got)
+	}
 	c.ClusterConfig.ProvDbColumnstoreThreads = true
 	want := "DBBC NumThreads 16,RowAggregation RowAggrThreads 16,RowAggregation RowAggrBuckets 64"
 	if got := strings.Join(c.ColumnstoreThreadSettings(), ","); got != want {

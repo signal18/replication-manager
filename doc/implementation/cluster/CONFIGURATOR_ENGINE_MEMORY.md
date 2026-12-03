@@ -106,7 +106,7 @@ own dedicated-host ratio left a 4.3 GB aggregation ceiling on a 16-DBU server, a
 comment line of the collector's `db_cnf_columnstore_settings` still says 2/3 and 1/3: only the
 values come from replication-manager, the comment changes at the next ruleset edit (T21).
 
-**Threads (`prov-db-columnstore-threads`, on by default).** ColumnStore sizes `DBBC/NumThreads`,
+**Threads (`prov-db-columnstore-threads`, off by default).** ColumnStore sizes `DBBC/NumThreads`,
 `RowAggregation/RowAggrThreads` and `RowAggrBuckets` from the cores it sees, the host's in a
 container (128 on a 16-core slot of RapidSpace): its cube queries used about 2 of the server's 16
 cores. replication-manager writes `columnstore_threads.settings` beside the entrypoint in the
@@ -115,6 +115,11 @@ service's init directory (`/docker-entrypoint-initdb.d/`): those three keys for
 `Columnstore.settings` (which may override them). Off: the file is removed; values already
 written into Columnstore.xml stay until changed (Columnstore.xml lives on the ColumnStore volume).
 No moduleset change: the file is replication-manager's own, like the entrypoint.
+Measured on the 16-core test child (212M rows, links paused): with the threads capped at 16,
+ColumnStore still used 2.1 cores (3 busy PrimProc threads, no disk read in its cgroup) and its
+cubes ran ~50% slower than with its own 128-core sizing (warehouse x district 62 s against 40 s,
+rollup 250 s against 157 s). ColumnStore's scan is few-threaded whatever these settings; the merge
+index (staging and merge interval) is the answer. So the switch is off by default.
 
 Absolute values: `NumBlocksPct` takes a value with a unit since MCOL-1847 (`primproc.cpp`: a
 trailing letter makes it an absolute, `Config::fromText`), `TotalUmMemory` an absolute unless it
