@@ -46,7 +46,7 @@ func cdcIndexLink(name string, io, sqlRunning string) Replication {
 }
 
 // A CDC index link into a child's master is a replica row under it: SLAVE-Idx, its state the
-// link's, its logo its index's engine, its position the GTID applied, its actions the link's and
+// link's, its logo the product it writes into (MariaDB's, whatever the index's engine), its position the GTID applied, its actions the link's and
 // the index reload.
 func TestReplicationRowOfAnIndexLink(t *testing.T) {
 	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true,
@@ -59,7 +59,7 @@ func TestReplicationRowOfAnIndexLink(t *testing.T) {
 	if row.Role != stateSlave || row.RoleSuffix != RowSuffixIdx || row.State != RowStateRunning {
 		t.Errorf("badge %s-%s %s, want Slave-Idx running", row.Role, row.RoleSuffix, row.State)
 	}
-	if row.Product != "duckdb" || row.Position != "0-1-42" || row.IO != "Yes" || row.SQL != "Yes" || row.Delay == nil || *row.Delay != 3 {
+	if row.Product != "mariadb" || row.Position != "0-1-42" || row.IO != "Yes" || row.SQL != "Yes" || row.Delay == nil || *row.Delay != 3 {
 		t.Errorf("columns %+v", row)
 	}
 	has := map[string]bool{}

@@ -81,7 +81,7 @@ type MonitorRow struct {
 	ObjectId string `json:"objectId"`
 	Cluster  string `json:"cluster"`
 	// Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;
-	// a link: its destination engine)
+	// a link: the product it writes into, its target's)
 	Product string `json:"product"`
 	Flavor  string `json:"flavor"`
 	// Role, RoleSuffix, State: the badge (rowRoleState); OwnRole: its role in its own cluster when
@@ -460,8 +460,8 @@ func (app *App) Row(c *Cluster) MonitorRow {
 
 // replicationRow is the row of the link r into the object of the row target, under it: a replica
 // row, its state the link's (replicationLinkState), its suffix Idx for an index link, Cdc for a CDC
-// link into an app; its logo the engine it writes into (an index's target engine, else the
-// target's); its actions those of its plugin's manifest that an endpoint carries.
+// link into an app; its logo the product it writes into (the target's); its actions those of its
+// plugin's manifest that an endpoint carries.
 func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, siblings []string) MonitorRow {
 	ss := r.Row()
 	m := r.Plugin()
@@ -490,18 +490,10 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 		}
 	}
 	row.Role, row.State = rowRoleState(st)
+	// its logo is the product of the object it writes into (where the data lands: an index into a
+	// MariaDB table is MariaDB's, whatever its engine), the target's
 	if isIndexLink(name) {
 		row.RoleSuffix = RowSuffixIdx
-		index := strings.TrimPrefix(name, cdcLinkPrefix+replPluginIndexDestPrefix)
-		for _, e := range cluster.Conf.ReplicationPluginIndexList() {
-			if e.Name == index {
-				switch strings.ToLower(e.TargetEngine) {
-				case "", "innodb", "aria":
-				default:
-					row.Product, row.Flavor = rowProduct(e.TargetEngine), rowProduct(e.TargetEngine)
-				}
-			}
-		}
 	} else if target.Kind == MonitorKindApp && KindOf(r) == ReplicationKindCDC {
 		row.RoleSuffix = RowSuffixCdc
 	}
