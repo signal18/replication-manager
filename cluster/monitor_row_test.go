@@ -189,3 +189,35 @@ func TestLaggingCDCLinkIsLate(t *testing.T) {
 		t.Errorf("caught up: %s, %d transactions", caught.State, caught.Details.LagTransactions)
 	}
 }
+
+// A feed from PostgreSQL into the MariaDB master is a plain replica row under it, named by the
+// source host and "postgresql-feed", its delay and its position (an LSN) the feed's; an LSN
+// counts no transaction behind.
+func TestReplicationRowOfAPostgreSQLFeed(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb", PositionKind: RowPositionGTID}
+	row := channel("cdc:feed", "pg1.src.svc.cloud18", "Yes", "Yes")
+	row.Kind = string(ReplicationKindCDC)
+	row.GtidSlavePos = sql.NullString{String: "0/3A1B2C8", Valid: true}
+	row.GtidIOPos = sql.NullString{String: "0/3A1C000", Valid: true}
+	row.SecondsBehindMaster = sql.NullInt64{Int64: 4, Valid: true}
+	link := &cdcReplication{replicationBase: replicationBase{manifest: defaultCDCManifest(ReplicationPluginPostgreSQLMariaDBCDC), name: "cdc:feed", row: row}}
+	r := c.replicationRow(master, link, nil)
+	if r.Name != "pg1.src.svc.cloud18 (postgresql-feed)" {
+		t.Errorf("name %q, want \"pg1.src.svc.cloud18 (postgresql-feed)\"", r.Name)
+	}
+	if r.Role != stateSlave || r.RoleSuffix != "" || r.State != RowStateRunning || r.ParentId != "db1" {
+		t.Errorf("badge %s-%s %s under %q, want a plain Slave under db1", r.Role, r.RoleSuffix, r.State, r.ParentId)
+	}
+	if r.Position != "0/3A1B2C8" || r.Delay == nil || *r.Delay != 4 || r.IO != "Yes" || r.SQL != "Yes" {
+		t.Errorf("columns %+v", r)
+	}
+	if r.Details == nil || r.Details.LagTransactions != 0 || r.Details.Read != "0/3A1C000" {
+		t.Errorf("details %+v", r.Details)
+	}
+	for plugin, want := range map[string]string{"repl-postgresql-mariadb-cdc": "postgresql", "repl-mariadb-postgresql-cdc": "", "repl-mariadb-mariadb-cdc": "", "postgresql": ""} {
+		if got := feedSourceEngine(plugin); got != want {
+			t.Errorf("feedSourceEngine(%s) %q, want %q", plugin, got, want)
+		}
+	}
+}

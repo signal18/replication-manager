@@ -565,10 +565,14 @@ func linkSourceHost(r Replication, ss dbhelper.SlaveStatus) string {
 // linkKind is what carries a link, as its row's name says it: "replication" for a native channel,
 // else its plugin's short name (repl-mariadb- dropped: mariadb-cdc, s3-cdc, memcached-cdc,
 // postgresql-cdc...), followed by the engine it writes into when the plugin's name does not say it
-// (mariadb-cdc/InnoDB, mariadb-cdc/ColumnStore).
+// (mariadb-cdc/InnoDB, mariadb-cdc/ColumnStore). A feed from another engine (a capture source,
+// repl-<engine>-mariadb-cdc: CDC_SOURCES.md) is "<engine>-feed": postgresql-feed.
 func linkKind(r Replication, engine string) string {
 	if KindOf(r) == ReplicationKindNative {
 		return "replication"
+	}
+	if src := feedSourceEngine(r.Plugin().Name); src != "" {
+		return src + "-feed"
 	}
 	short := strings.TrimPrefix(r.Plugin().Name, "repl-mariadb-")
 	if short == "" {
@@ -578,6 +582,20 @@ func linkKind(r Replication, engine string) string {
 		return short + "/" + engine
 	}
 	return short
+}
+
+// feedSourceEngine is the source engine of a capture-source plugin (repl-<engine>-<target>-cdc
+// whose source is not MariaDB: postgresql for repl-postgresql-mariadb-cdc), "" for any other.
+func feedSourceEngine(plugin string) string {
+	rest, ok := strings.CutPrefix(plugin, "repl-")
+	if !ok || !strings.HasSuffix(rest, "-cdc") {
+		return ""
+	}
+	src, _, ok := strings.Cut(rest, "-")
+	if !ok || src == "mariadb" || src == "" {
+		return ""
+	}
+	return src
 }
 
 // engineNames: an index's target-engine in its product's own spelling, whatever its case in the
