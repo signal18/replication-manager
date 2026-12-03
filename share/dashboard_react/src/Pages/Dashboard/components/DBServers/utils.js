@@ -144,3 +144,65 @@ export const linkStoppedText = (row, alerts) => {
   const e = row.external
   return `Replication of ${e?.server || row.name} from this cluster stopped${e?.lastError ? `: ${e.lastError}` : ''}`
 }
+
+// A link row: a server or an app of another cluster that replicates from this cluster's master (a
+// child cluster's master, an app fed by a CDC link) is a slave of this master in this cluster's
+// table and cards, as a regular replica is. Its own role (the master of its cluster, an app) stays
+// on its own pages; here it reads as a replica:
+//   - its replications: only its links from this cluster, the worst first, so the replication
+//     columns (IO/SQL threads, delay, GTID) read the link that needs attention;
+//   - its state: the worst of its links' states as the back end words them for this cluster's
+//     replicas (externalReplicas: Slave, SlaveLate, SlaveErr), its own Failed / Suspect /
+//     Maintenance first (a link to a server that is down is not running);
+//   - its position: the GTID its link has applied (gtidSlavePos), in the GTID column.
+// A CDC link (monitor_cdc) is already a replica row in the back end: unchanged.
+const linkStateRank = { Failed: 0, Suspect: 1, Maintenance: 2, SlaveErr: 3, SlaveLate: 4, Slave: 5 }
+const rankOf = (state) => linkStateRank[state] ?? 6
+const linkIsStopped = (l) => l?.slaveIoRunning?.String !== 'Yes' || l?.slaveSqlRunning?.String !== 'Yes' || !!l?.lastIoError?.String || !!l?.lastSqlError?.String
+// an app's link has no external replica entry yet (no CDC destination into an app exists today):
+// its state by the replicas' rule on its threads, as externalReplicaState words it
+const linkRowState = (l) => (linkIsStopped(l) ? 'SlaveErr' : 'Slave')
+// the worst link first: a stopped one, then the greatest delay, then the one furthest behind in the
+// same GTID domain (a CDC apply reports its delay coarsely: its position says more)
+const behind = (a, b) => {
+  const ga = gtidListOf(a?.gtidSlavePos?.String)
+  const gb = gtidListOf(b?.gtidSlavePos?.String)
+  if (ga.length !== 1 || gb.length !== 1 || ga[0].domainId !== gb[0].domainId) return 0
+  return Number(ga[0].seqNo) - Number(gb[0].seqNo)
+}
+const worstLinkFirst = (a, b) =>
+  Number(linkIsStopped(b)) - Number(linkIsStopped(a)) ||
+  (b?.secondsBehindMaster?.Int64 || 0) - (a?.secondsBehindMaster?.Int64 || 0) ||
+  behind(a, b)
+
+// gtidListOf: a GTID position as MariaDB writes it (0-1-10,1-2-20) in the GTID list the API uses
+export const gtidListOf = (pos) =>
+  (pos || '')
+    .split(',')
+    .map((g) => g.trim().split('-'))
+    .filter((p) => p.length === 3)
+    .map(([domainId, serverId, seqNo]) => ({ domainId, serverId, seqNo }))
+
+// linksFrom: row's links whose source is the cluster clusterName
+export const linksFrom = (row, clusterName) => linksOf(row).filter((l) => l?.sourceCluster === clusterName)
+
+// asLinkRow: row as a slave of this cluster's master (see above); externals: the cluster's
+// externalReplicas. ownState keeps the row's role in its own cluster, for the status's title.
+export const asLinkRow = (row, clusterName, externals) => {
+  const mine = linksFrom(row, clusterName)
+  const links = [...(mine.length > 0 ? mine : linksOf(row))].sort(worstLinkFirst)
+  const states = (externals || []).filter((e) => e?.serverId && e.serverId === row.id).map((e) => e.state)
+  if (states.length === 0) states.push(...links.map(linkRowState))
+  if (['Failed', 'Suspect', 'Maintenance'].includes(row.state)) states.push(row.state)
+  const state = states.sort((a, b) => rankOf(a) - rankOf(b))[0] || row.state
+  const lead = linksOf({ replications: links })[0]
+  return {
+    ...row,
+    isLinkRow: true,
+    ownState: row.state,
+    state,
+    isSlave: true,
+    replications: links,
+    slaveGtid: lead?.gtidSlavePos?.String ? gtidListOf(lead.gtidSlavePos.String) : row.slaveGtid
+  }
+}
