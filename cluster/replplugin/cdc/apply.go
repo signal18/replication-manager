@@ -61,6 +61,10 @@ type applier struct {
 	last                  *merged
 	// lastSourceTime: the source time of the last checkpoint applied (its manifest's)
 	lastSourceTime int64
+	// firstTimes: the checkpoints this process's capture published and the apply did not yet
+	// apply, with the source time of their first transaction (published); bounded by the
+	// transport's pending bound, a key removed once applied (progressed)
+	firstTimes map[int64]int64
 	// staged: the checkpoints go through the InnoDB staging, their position committed there: a
 	// merge interval, or an index of a non-transactional engine (Aria), merged every round
 	staged bool
@@ -94,18 +98,15 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.PendingMB = a.tr.PendingBytes() >> 20
+	waiting := a.tr.Pending(a.done.Seq)
+	st.LagSeconds = a.lagSeconds(waiting, time.Now())
 	if a.cfg.Role == wire.RoleApply {
-		// the apply end of a stream: what was published and not applied yet, and the lag of
-		// the last applied (0 when nothing waits: an idle source is not late)
-		waiting := a.tr.Pending(a.done.Seq)
+		// the apply end of a stream: what was published and not applied yet
 		st.LagCheckpoints = int64(len(waiting))
 		if len(waiting) > 0 {
 			st.PublishedSeq = waiting[len(waiting)-1]
-			if a.lastSourceTime > 0 {
-				st.LagSeconds = time.Now().Unix() - a.lastSourceTime
-			}
 		} else {
-			st.PublishedSeq, st.LagSeconds = a.done.Seq, 0
+			st.PublishedSeq = a.done.Seq
 		}
 	}
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
@@ -123,6 +124,41 @@ func (a *applier) fill(st *wire.Status) {
 	}
 }
 
+// lagSeconds is the link's delay, as a native replica's Seconds_Behind_Master, for every
+// destination: 0 when no checkpoint waits (an idle source is not late), else now minus the
+// source time of the oldest transaction not applied: the first transaction of the oldest
+// checkpoint waiting when this process published it (firstTimes), else the last transaction
+// applied (after a restart, or at the apply end of a stream: the transactions waiting are
+// younger, so the delay is at most overstated by the source's idle time before them). 0 when
+// neither is known: the first checkpoint applied sets it. Called under a.mu.
+func (a *applier) lagSeconds(waiting []int64, now time.Time) int64 {
+	if len(waiting) == 0 {
+		return 0
+	}
+	since := a.firstTimes[waiting[0]]
+	if since == 0 {
+		since = a.lastSourceTime
+	}
+	if since <= 0 || now.Unix() < since {
+		return 0
+	}
+	return now.Unix() - since
+}
+
+// published records the source time of the first transaction of checkpoint seq, which the
+// capture of this process just published (lagSeconds); none for an unknown time.
+func (a *applier) published(seq, firstSourceTime int64) {
+	if firstSourceTime <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.firstTimes == nil {
+		a.firstTimes = map[int64]int64{}
+	}
+	a.firstTimes[seq] = firstSourceTime
+}
+
 // progressed records a checkpoint applied. It also clears the error of an earlier round: a round
 // applies every checkpoint waiting before it sets its own outcome, and a backlog takes minutes
 // (an S3 index applied one checkpoint per 80 s after its target's restart). Until then, the
@@ -133,6 +169,11 @@ func (a *applier) progressed(done wire.Applied) {
 	defer a.mu.Unlock()
 	a.done = done
 	a.err = ""
+	for seq := range a.firstTimes {
+		if seq <= done.Seq {
+			delete(a.firstTimes, seq)
+		}
+	}
 }
 
 func (a *applier) setErr(err error) {
@@ -286,6 +327,9 @@ func (a *applier) runOnce(ctx context.Context) {
 	}
 	a.mu.Lock()
 	a.done = done
+	if a.lastSourceTime == 0 {
+		a.lastSourceTime = done.SourceTime // the delay after a restart (lagSeconds)
+	}
 	a.mu.Unlock()
 	for {
 		select {
@@ -325,6 +369,11 @@ func (a *applier) runOnce(ctx context.Context) {
 			if gtid != "" {
 				done.GTID = gtid
 			}
+			a.mu.Lock()
+			if a.lastSourceTime > 0 {
+				done.SourceTime = a.lastSourceTime
+			}
+			a.mu.Unlock()
 			if err := writeApplied(appliedPath, done); err != nil {
 				failed = err
 				break

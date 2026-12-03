@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 )
 
 // The row of a monitored object (MONITOR_PLUGIN.md, "The row of a monitored object"): the servers
@@ -143,7 +144,10 @@ type RowLinkDetails struct {
 	Into    string `json:"into"`
 	Applied string `json:"applied"`
 	Read    string `json:"read"`
-	Error   string `json:"error,omitempty"`
+	// LagTransactions: the transactions read and not applied yet (read minus applied, domain by
+	// domain); its delay in seconds is the row's
+	LagTransactions int64  `json:"lagTransactions"`
+	Error           string `json:"error,omitempty"`
 }
 
 // rowRoleState splits a server state word into the row's role and state; rowStateWord joins them
@@ -518,7 +522,8 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	if ts := r.TargetServer(); ts != nil {
 		into = ts.URL
 	}
-	row.Details = &RowLinkDetails{Link: name, Plugin: m.Name, Engine: plugin, From: from, Into: into, Applied: row.Position, Read: ss.GtidIOPos.String}
+	row.Details = &RowLinkDetails{Link: name, Plugin: m.Name, Engine: plugin, From: from, Into: into, Applied: row.Position, Read: ss.GtidIOPos.String,
+		LagTransactions: gtid.TransactionsBehind(ss.GtidIOPos.String, ss.GtidSlavePos.String)}
 	if ss.LastIOError.String != "" {
 		row.Details.Error = ss.LastIOError.String
 	} else if ss.LastSQLError.String != "" {

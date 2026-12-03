@@ -32453,6 +32453,10 @@ const docTemplate = `{
                 "into": {
                     "type": "string"
                 },
+                "lagTransactions": {
+                    "description": "LagTransactions: the transactions read and not applied yet (read minus applied, domain by\ndomain); its delay in seconds is the row's",
+                    "type": "integer"
+                },
                 "link": {
                     "type": "string"
                 },

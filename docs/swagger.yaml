@@ -2486,6 +2486,11 @@ definitions:
         type: string
       into:
         type: string
+      lagTransactions:
+        description: |-
+          LagTransactions: the transactions read and not applied yet (read minus applied, domain by
+          domain); its delay in seconds is the row's
+        type: integer
       link:
         type: string
       plugin:

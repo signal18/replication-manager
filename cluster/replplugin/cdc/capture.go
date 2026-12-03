@@ -70,6 +70,7 @@ type capture struct {
 	flushDue bool          // the period ended inside a transaction
 	gtid     string
 	lastTS   uint32 // source time of the last captured transaction
+	firstTS  uint32 // source time of the period's first transaction (the link's delay)
 	st       wire.Status
 	keyErrs  map[string]bool
 	ap       *applier // what the apply did, in the status
@@ -96,6 +97,15 @@ type capture struct {
 	rowKeys map[string][]string
 	// inits: the inits of this run, their progress in the status line (set under mu)
 	inits []*initJob
+}
+
+// noteTS records the source time of a transaction captured: the last one's, and the period's
+// first one's (the delay of the checkpoint it goes into).
+func (c *capture) noteTS(ts uint32) {
+	c.lastTS = ts
+	if c.firstTS == 0 {
+		c.firstTS = ts
+	}
 }
 
 // copyList is the table-mode copies, in the config's order.
@@ -187,12 +197,12 @@ func (c *capture) OnRow(e *canal.RowsEvent) error {
 			return nil
 		}
 		c.inTx = true
-		c.lastTS = e.Header.Timestamp
+		c.noteTS(e.Header.Timestamp)
 		c.rows += len(e.Rows)
 		return c.addRowEvent(int64(e.Header.EventSize))
 	}
 	c.inTx = true
-	c.lastTS = e.Header.Timestamp
+	c.noteTS(e.Header.Timestamp)
 	b := c.buf(e.Table)
 	if b.keyErr != nil && e.Action != canal.InsertAction {
 		// updates and deletes cannot be applied: said once, rows counted as skipped
@@ -382,6 +392,7 @@ func (c *capture) flushLocked() error {
 		files[k] = v
 	}
 	if len(tables) == 0 && len(packs) == 0 {
+		c.firstTS = 0
 		if c.gtid != "" && c.gtid != c.state.GTID {
 			c.state.GTID = c.gtid
 			return wire.WriteState(c.statePath, c.state)
@@ -395,6 +406,10 @@ func (c *capture) flushLocked() error {
 	}
 	c.state.Seq, c.state.GTID = seq, c.gtid
 	c.state.CountCheckpoint(n)
+	if c.ap != nil {
+		c.ap.published(seq, int64(c.firstTS))
+	}
+	c.firstTS = 0
 	if err := wire.WriteState(c.statePath, c.state); err != nil {
 		return err
 	}
@@ -481,7 +496,9 @@ func (c *capture) statusLocked(state, errText string) {
 	} else if c.ap == nil {
 		c.st.PublishedSeq = c.state.Seq
 	}
-	if c.lastTS > 0 {
+	if c.ap == nil && c.lastTS > 0 {
+		// a capture-only end (its readers apply): the age of the last transaction captured;
+		// with an apply, the apply's delay (applier.lagSeconds, set by fill)
 		c.st.LagSeconds = time.Now().Unix() - int64(c.lastTS)
 	}
 	st := c.st

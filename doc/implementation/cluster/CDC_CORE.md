@@ -63,6 +63,14 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   - CINF0017 while the plugin runs;
   - WARN0242 while it is stopped (restart with backoff);
   - WARN0243 while an apply fails;
+  - the link's delay (`lagSeconds`, its row's Seconds_Behind_Master), for every destination: 0
+    when no checkpoint waits (an idle source is not late), else now minus the source time of the
+    oldest transaction not applied: the first transaction of the oldest checkpoint waiting, which
+    the capture notes when it publishes it, else the last one applied (`sourceTime` in
+    `<name>.applied.json`, after a restart). The row is SlaveLate past the cluster's
+    `failover-max-slave-delay`, as a native replica; its details carry `lagTransactions`, the
+    transactions read and not applied (read minus applied GTID, domain by domain). Before, the
+    delay was the capture's only: 0 while an index was 270,000 transactions behind;
   - CINF0030 for the merges;
   - **WARN0341** for a DDL on the source, which no checkpoint carries: the destination keeps the
     old structure. Measured: after an `ADD COLUMN` on the parent, the next `LOAD DATA` into the

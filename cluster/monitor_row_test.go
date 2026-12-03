@@ -162,3 +162,30 @@ func TestMonitorRowActionsACL(t *testing.T) {
 }
 
 var _ = dbhelper.SlaveStatus{}
+
+// A CDC link behind its source is late as a native replica is: its delay past the cluster's
+// failover max delay (SlaveLate, a late index link's badge), and its lag in transactions, read
+// minus applied, in its details.
+func TestLaggingCDCLinkIsLate(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
+	link := cdcIndexLink("cdc:index-sales_s3", "Yes", "Yes")
+	ss := mutableRow(link)
+	ss.SecondsBehindMaster = sql.NullInt64{Int64: 120, Valid: true}
+	ss.GtidIOPos = sql.NullString{String: "0-1-4000", Valid: true}
+	row := c.replicationRow(master, link, nil)
+	if row.State != RowStateLate || row.RoleSuffix != RowSuffixIdx {
+		t.Errorf("a link 120 s behind with a 30 s max delay: %s-%s %s, want late", row.Role, row.RoleSuffix, row.State)
+	}
+	if row.Delay == nil || *row.Delay != 120 {
+		t.Errorf("delay %v, want 120", row.Delay)
+	}
+	if row.Details == nil || row.Details.LagTransactions != 3958 {
+		t.Errorf("details %+v, want 3958 transactions behind", row.Details)
+	}
+	ss.SecondsBehindMaster = sql.NullInt64{Int64: 0, Valid: true}
+	ss.GtidIOPos = ss.GtidSlavePos
+	if caught := c.replicationRow(master, link, nil); caught.State != RowStateRunning || caught.Details.LagTransactions != 0 {
+		t.Errorf("caught up: %s, %d transactions", caught.State, caught.Details.LagTransactions)
+	}
+}

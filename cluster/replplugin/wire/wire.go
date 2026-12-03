@@ -677,6 +677,9 @@ type Applied struct {
 	// Paused: the indexes paused (their id), with the reason (a DDL the destination does not
 	// map): their parts are not applied until a rebuild
 	Paused map[string]string `json:"paused,omitempty"`
+	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
+	// manifest: the link's delay after a restart, before its next checkpoint is applied
+	SourceTime int64 `json:"sourceTime,omitempty"`
 }
 
 // InitProgress is the init of one destination table of an index: the index's name, the table,
