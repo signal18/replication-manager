@@ -77,6 +77,7 @@ const fulfilledHandlers = {
     if (state.clusterData?.name && state.clusterData.name !== action.payload.data?.name) {
       state.clusterServers = null
       state.clusterRows = null
+      state.clusterRowsError = null
     }
     state.clusterData = action.payload.data
   },
@@ -246,9 +247,14 @@ export const getClusterRows = createGuardedAsyncThunk(
     try {
       const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
       const { data, status } = await clusterService.getClusterRows(clusterName, baseURL)
+      // an answer that is not the list (a 404 of a replication-manager without the route, an
+      // error's text) is an error the table shows, falling back to the servers
+      if (!Array.isArray(data)) {
+        return { data: null, status, error: `${status}: ${String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 200)}` }
+      }
       return { data, status }
     } catch (error) {
-      return handleError(error, thunkAPI)
+      return { data: null, status: 0, error: String(error?.message || error).slice(0, 200) }
     }
   }
 )
@@ -3165,6 +3171,7 @@ const initialState = {
   clusterMaster: null,
   clusterServers: null,
   clusterRows: null,
+  clusterRowsError: null,
   clusterProxies: null,
   clusterProxiesStaging: null,
   clusterCertificates: null,
@@ -3241,6 +3248,7 @@ export const clusterSlice = createSlice({
       if (state.clusterData?.name !== action.payload.data?.name) {
         state.clusterServers = null
         state.clusterRows = null
+        state.clusterRowsError = null
       }
       state.clusterData = action.payload.data
     },
@@ -3324,8 +3332,14 @@ export const clusterSlice = createSlice({
         }
 
         if (typePrefix === 'cluster/getClusterRows') {
-          if (Array.isArray(action.payload?.data) && action.meta.arg?.clusterName == state.clusterData?.name) {
-            state.clusterRows = action.payload.data
+          if (action.meta.arg?.clusterName == state.clusterData?.name) {
+            if (Array.isArray(action.payload?.data)) {
+              state.clusterRows = action.payload.data
+              state.clusterRowsError = null
+            } else {
+              state.clusterRows = null
+              state.clusterRowsError = action.payload?.error || 'no answer'
+            }
           }
           return
         }

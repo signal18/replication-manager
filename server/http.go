@@ -445,6 +445,10 @@ func (repman *ReplicationManager) httpserver() {
 		))
 		repman.apiMeetProtectedHandler(router)
 		repman.apiClusterProtectedHandler(router)
+		// the rows of the servers table and their actions: on this router too, the one the
+		// dashboard and the gateway reach (registered on the HTTPS API router only, topology/rows
+		// answered 404 to the browser)
+		repman.apiMonitorRowHandlers(router)
 		repman.apiVolumeSnapshotProtectedHandler(router)
 		repman.apiDatabaseProtectedHandler(router)
 		repman.apiProxyProtectedHandler(router)

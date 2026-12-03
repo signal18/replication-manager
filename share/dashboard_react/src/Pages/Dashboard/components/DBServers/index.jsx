@@ -14,11 +14,11 @@ import Filters, { filterRows } from './Filters'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import ServerName from '../../../../components/ServerName'
 import { rowBadge, rowLogo } from './RowCells'
-import { listOf } from './utils'
+import { listOf, fallbackRows } from './utils'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
-import { Tooltip } from '@chakra-ui/react'
+import { Box, Tooltip } from '@chakra-ui/react'
 import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
@@ -36,9 +36,16 @@ const positionText = (row) => (row.positionKind === 'gtid' ? (row.position || ''
 function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
   // lists from the API only (listOf): an answer that is not a list renders nothing, never a crash
-  const rows = listOf(useSelector((state) => state.cluster.clusterRows))
+  const backendRows = useSelector((state) => state.cluster.clusterRows)
+  const rowsError = useSelector((state) => state.cluster.clusterRowsError)
   const clusterServers = listOf(useSelector((state) => state.cluster.clusterServers))
   const clusterApps = listOf(useSelector((state) => state.cluster.clusterApps))
+  // the back end's rows; unavailable (an error, a replication-manager without topology/rows), the
+  // servers and apps as rows (fallbackRows), the error said above the table: never an empty table
+  const rows = useMemo(
+    () => (Array.isArray(backendRows) ? backendRows : rowsError ? fallbackRows(clusterServers, clusterApps) : []),
+    [backendRows, rowsError, clusterServers, clusterApps]
+  )
   const clusterMasterId = useSelector((state) => state.cluster.clusterMaster?.id)
   const conf = selectedCluster?.config
   const clusterName = selectedCluster?.name
@@ -258,8 +265,13 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     )
   }
 
-  return rows.length > 0 ? (
+  return rows.length > 0 || rowsError ? (
     <>
+      {rowsError && (
+        <Box px='2' py='1' color='orange.500' fontSize='sm'>
+          The rows of this table could not be read ({rowsError}): its servers and apps only, without their replication links.
+        </Box>
+      )}
       {viewType === 'table' ? (
         <DataTable data={rows} columns={columns} renderDetails={renderDetails} />
       ) : (
