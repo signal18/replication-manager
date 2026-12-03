@@ -13,7 +13,7 @@ import CDCIndexes from './CDCIndexes'
 import Filters, { filterRows } from './Filters'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import ServerName from '../../../../components/ServerName'
-import { rowBadge, rowLogo } from './RowCells'
+import { rowBadge, rowLogo, rowName } from './RowCells'
 import { listOf, fallbackRows } from './utils'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
@@ -76,9 +76,9 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   }, [])
 
   // a row's name: its object's page (a server's, an app's), else its details
-  const rowName = (info) => {
+  const nameCell = (info) => {
     const row = info.row.original
-    const name = <span title={row.title}><ServerName name={row.name} /></span>
+    const name = <span title={row.title}><ServerName name={rowName(row)} /></span>
     if (serverOf(row)) return <Link to={`/clusters/${clusterName}/${row.objectId}`}>{name}</Link>
     if (appOf(row)) return <Link to={`/clusters/${clusterName}/apps/${row.objectId}`}>{name}</Link>
     return (
@@ -109,8 +109,8 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         minWidth: '64px',
         id: 'dbFlavor'
       }),
-      columnHelper.accessor((row) => row.name, {
-        cell: (info) => rowName(info),
+      columnHelper.accessor((row) => rowName(row), {
+        cell: (info) => nameCell(info),
         header: 'Server',
         // Server and GTID share the free width
         width: '50%',

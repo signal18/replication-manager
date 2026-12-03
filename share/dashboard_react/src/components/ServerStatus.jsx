@@ -53,10 +53,21 @@ function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false 
   const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
   const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${suffix ? `-${suffix}` : ''}`
 
+  // the state and its suffix each kept whole: a long badge breaks only before the suffix
+  // (SLAVE_ERROR / -Idx), never inside a word
+  const text = isVirtual ? (
+    <>
+      <span style={{ whiteSpace: 'nowrap' }}>{stateValue}</span>
+      <wbr />
+      <span style={{ whiteSpace: 'nowrap' }}>{isVirtual}</span>
+    </>
+  ) : (
+    stateValue
+  )
   return (
     <TagPill
       colorScheme={colorScheme}
-      text={`${stateValue}${isVirtual}`}
+      text={text}
       compact={!!isVirtual && stateValue.includes('_')}
       isBlinking={isBlinking && (colorScheme === 'red' || colorScheme === 'orange' || colorScheme === 'yellow')}
     />

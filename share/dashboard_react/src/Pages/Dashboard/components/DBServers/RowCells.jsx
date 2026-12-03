@@ -23,3 +23,15 @@ export const rowLogo = (row, from) => (
   </span>
 )
 
+
+// rowName: the row's name as the back end gives it. A back end older than the link rows' engine
+// (no row.engine: "<index> from <host>:<port>") is read the same way: the link's name and what it
+// writes into in parentheses, its product's; the source stays in the title and the details.
+const engineOfProduct = { mariadb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', postgresql: 'PostgreSQL', memcached: 'Memcached', valkey: 'Valkey', redis: 'Redis', manticore: 'Manticore', mysql: 'MySQL' }
+export const rowName = (row) => {
+  if (row?.kind !== 'replication' || row.engine) return row?.name || ''
+  const label = String(row.name || '').split(' from ')[0]
+  const native = row.link !== undefined && !String(row.link).startsWith('cdc:')
+  const engine = native ? 'replication' : engineOfProduct[row.flavor] || engineOfProduct[row.product] || 'replication'
+  return `${label} (${engine})`
+}

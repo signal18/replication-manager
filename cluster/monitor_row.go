@@ -93,8 +93,10 @@ type MonitorRow struct {
 	// ParentId: the row it hangs from (a link's target, a child master's or CDC link's source master)
 	ParentId string `json:"parentId,omitempty"`
 	Source   string `json:"source,omitempty"`
-	// Link: a link row's channel (its name on its target)
-	Link string `json:"link,omitempty"`
+	// Link: a link row's channel (its name on its target); Engine: what it writes into (its name's
+	// parentheses: InnoDB, ColumnStore, DuckDB, S3, PostgreSQL, Memcached..., replication)
+	Link   string `json:"link,omitempty"`
+	Engine string `json:"engine,omitempty"`
 	// IO, SQL, Delay, Position, PositionKind, UsingGtid: the replication columns, its link's or the
 	// server's first channel's
 	IO           string `json:"io"`
@@ -475,11 +477,15 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	if from == "" {
 		from = strings.Trim(ss.MasterHost.String+":"+ss.MasterPort.String, ":")
 	}
-	title := label
+	// its name: the link (its index, its channel) and, in parentheses at its end, what it writes
+	// into (linkEngine); where it comes from is in its title and its details, never a host or a port
+	// in the cell, as no other row shows one
+	engine := cluster.linkEngine(target, r, name)
+	title := label + " (" + engine + ")"
 	if from != "" {
-		title = label + " from " + from
+		title += " from " + from
 	}
-	row := MonitorRow{Id: target.Id + ":" + name, Name: title, Title: title, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
+	row := MonitorRow{Id: target.Id + ":" + name, Name: label + " (" + engine + ")", Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
 		ParentId: target.Id, Source: source, Link: name, Product: target.Product, Flavor: target.Flavor, FailCount: "0/0",
 		PositionKind: target.PositionKind, Siblings: siblings, Actions: []string{}}
 	st := cluster.replicationLinkState(ss)
@@ -499,15 +505,15 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	}
 	setRowLink(&row, r)
 	row.Position = linkPosition(ss)
-	engine := r.Plugin().Label
+	plugin := r.Plugin().Label
 	if t, ok := r.(interface{ transportName() string }); ok && t.transportName() != "" {
-		engine += ", " + t.transportName()
+		plugin += ", " + t.transportName()
 	}
 	into := ss.ConnectionName.String
 	if ts := r.TargetServer(); ts != nil {
 		into = ts.URL
 	}
-	row.Details = &RowLinkDetails{Link: name, Plugin: m.Name, Engine: engine, From: from, Into: into, Applied: row.Position, Read: ss.GtidIOPos.String}
+	row.Details = &RowLinkDetails{Link: name, Plugin: m.Name, Engine: plugin, From: from, Into: into, Applied: row.Position, Read: ss.GtidIOPos.String}
 	if ss.LastIOError.String != "" {
 		row.Details.Error = ss.LastIOError.String
 	} else if ss.LastSQLError.String != "" {
@@ -533,6 +539,40 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	}
 	row.Actions = append(row.Actions, RowActionStatus)
 	return row
+}
+
+// productNames: the names of the products a row's logo stands for, as a link row's engine says them
+var productNames = map[string]string{"mariadb": "MariaDB", "mysql": "MySQL", "postgresql": "PostgreSQL", "redis": "Redis",
+	"valkey": "Valkey", "memcached": "Memcached", "manticore": "Manticore"}
+
+// linkEngine is what a link writes into, as its row's name says it: an index's engine on a database
+// (its target-engine, InnoDB by default; PostgreSQL on a PostgreSQL server), the product of an app it
+// feeds, "replication" for a native channel.
+func (cluster *Cluster) linkEngine(target MonitorRow, r Replication, name string) string {
+	product := productNames[target.Flavor]
+	if product == "" {
+		product = productNames[target.Product]
+	}
+	switch {
+	case target.Kind == MonitorKindApp && product != "":
+		return product
+	case KindOf(r) == ReplicationKindNative:
+		return "replication"
+	case target.Product == "postgresql":
+		return "PostgreSQL"
+	case isIndexLink(name):
+		index := strings.TrimPrefix(name, cdcLinkPrefix+replPluginIndexDestPrefix)
+		for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+			if e.Name == index && strings.TrimSpace(e.TargetEngine) != "" {
+				return e.TargetEngine
+			}
+		}
+		return "InnoDB"
+	}
+	if product != "" {
+		return product
+	}
+	return "replication"
 }
 
 // linkRowsOf are the rows of the links into the object of row target from another cluster (a
