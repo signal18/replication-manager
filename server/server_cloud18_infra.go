@@ -699,7 +699,7 @@ func (repman *ReplicationManager) peerLoginAs(p *repmanmcp.Principal, infra stri
 		cloud18 = repman.cloud18TokenFor(p.Cloud18Token, p.Cloud18Login)
 	}
 	id := peerIdentityFor(p, func(v string) string { return repman.Conf.GetDecryptedPassword("peer-login", v) }, cloud18,
-		repman.mcpMayActAsInstance(p), repman.Conf.Cloud18GitUser,
+		p != nil && repman.isAdminUser(p.User), repman.Conf.Cloud18GitUser,
 		repman.instancePeerPassword())
 	if id.mode == "refused" {
 		return nil, "", errors.New(id.reason)
