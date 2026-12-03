@@ -112,8 +112,11 @@ container (128 on a 16-core slot of RapidSpace): its cube queries used about 2 o
 cores. replication-manager writes `columnstore_threads.settings` beside the entrypoint in the
 service's init directory (`/docker-entrypoint-initdb.d/`): those three keys for
 `prov-db-cpu-cores` (buckets 4 per core), set with `mcsSetConfig` at each start before
-`Columnstore.settings` (which may override them). Off: the file is removed; values already
-written into Columnstore.xml stay until changed (Columnstore.xml lives on the ColumnStore volume).
+`Columnstore.settings` (which may override them), and recorded on the ColumnStore volume
+(`/var/lib/columnstore/local/replication-manager.threads`). Off: the file is removed, and at the
+next start the entrypoint removes from Columnstore.xml each recorded key that still holds
+replication-manager's value (`mcsSetConfig -x`, logged as that command, F11); a key changed since
+is the client's and stays (F1).
 No moduleset change: the file is replication-manager's own, like the entrypoint.
 Measured on the 16-core test child (212M rows, links paused): with the threads capped at 16,
 ColumnStore still used 2.1 cores (3 busy PrimProc threads, no disk read in its cgroup) and its

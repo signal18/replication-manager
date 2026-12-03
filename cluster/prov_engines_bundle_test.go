@@ -496,3 +496,41 @@ echo "dml=$(proc_pids DMLProc) wes=$(proc_pids WriteEngineServer)"; proc_alive D
 		t.Fatalf("%v %q", err, out)
 	}
 }
+
+// ColumnStore's thread keys: the entrypoint records what replication-manager set from its thread
+// file; with the file gone (prov-db-columnstore-threads off) it removes only the keys that still
+// hold replication-manager's value, each logged with its command; a key the client changed stays.
+func TestColumnstoreEntrypointRepmanThreads(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	threads := filepath.Join(dir, "threads.settings")
+	os.WriteFile(threads, []byte("# test\nDBBC NumThreads 16\nRowAggregation RowAggrThreads 16\nRowAggregation RowAggrBuckets 64\n"), 0644)
+	script := `eval "$(sed -n '/^log()/p;/^apply_settings()/,/^}/p;/^apply_settings_file()/,/^}/p;/^record_repman_threads()/,/^}/p;/^remove_repman_threads()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+store="$DIR/xml"; : >"$store"
+mcsGetConfig() { grep "^$1/$2=" "$store" | cut -d= -f2; }
+mcsSetConfig() { if [ "$1" = -x ]; then grep -v "^$2/$3=" "$store" >"$store.n"; mv "$store.n" "$store"; else grep -v "^$1/$2=" "$store" >"$store.n"; echo "$1/$2=$3" >>"$store.n"; mv "$store.n" "$store"; fi; }
+gosu() { shift; local c; c="$(basename "$1")"; shift; "$c" "$@"; }
+CS_SETTINGS="$DIR/none" CS_THREADS="$DIR/threads.settings" CS_THREADS_MARK="$DIR/mark"
+apply_settings >/dev/null
+echo "set: $(sort "$store" | tr '\n' ' ')"
+mcsSetConfig RowAggregation RowAggrBuckets 128   # the client's own value since
+CS_THREADS="$DIR/gone"
+apply_settings | sed 's/^.*columnstore-entrypoint: //'
+echo "left: $(sort "$store" | tr '\n' ' ') mark=$( [ -e "$DIR/mark" ] && echo yes || echo no)"`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	got := string(out)
+	for _, want := range []string{
+		"set: DBBC/NumThreads=16 RowAggregation/RowAggrBuckets=64 RowAggregation/RowAggrThreads=16",
+		"Columnstore.xml DBBC/NumThreads removed (replication-manager's 16, prov-db-columnstore-threads off): mcsSetConfig -x DBBC NumThreads 16",
+		"Columnstore.xml RowAggregation/RowAggrBuckets kept: 128 is not the value replication-manager set (64)",
+		"left: RowAggregation/RowAggrBuckets=128  mark=no",
+	} {
+		if err != nil || !strings.Contains(got, want) {
+			t.Fatalf("%v: want %q in\n%s", err, want, got)
+		}
+	}
+}

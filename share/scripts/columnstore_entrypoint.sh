@@ -213,14 +213,54 @@ configure_memory() {
 # without the mcs tag, or an older replication-manager), nothing changes.
 CS_SETTINGS=/etc/mysql/columnstore/Columnstore.settings
 CS_THREADS=/docker-entrypoint-initdb.d/columnstore_threads.settings
+# what replication-manager set from it, on the ColumnStore volume (Columnstore.xml's lifetime)
+CS_THREADS_MARK="${CS_THREADS_MARK:-/var/lib/columnstore/local/replication-manager.threads}"
 apply_settings() {
-	local section key value file
-	# the thread settings for the server's cores (replication-manager, prov-db-columnstore-threads),
-	# then the moduleset's settings, which may override them
-	for file in "$CS_THREADS" "$CS_SETTINGS"; do
-		[ -r "$file" ] && apply_settings_file "$file"
-	done
+	# the thread settings for the server's cores (replication-manager, prov-db-columnstore-threads):
+	# set and recorded on the ColumnStore volume; the switch off, the keys replication-manager set
+	# are removed (only those still holding its value); then the moduleset's settings, which may
+	# override them
+	if [ -r "$CS_THREADS" ]; then
+		apply_settings_file "$CS_THREADS"
+		record_repman_threads
+	elif [ -r "$CS_THREADS_MARK" ]; then
+		remove_repman_threads
+	fi
+	[ -r "$CS_SETTINGS" ] && apply_settings_file "$CS_SETTINGS"
 	return 0
+}
+
+# record_repman_threads lists in $CS_THREADS_MARK the keys and values replication-manager set from
+# $CS_THREADS: what it may remove later, never more.
+record_repman_threads() {
+	local section key value
+	mkdir -p "$(dirname "$CS_THREADS_MARK")"
+	while read -r section key value _; do
+		case "$section" in '' | '#'*) continue ;; esac
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		echo "$section $key $value"
+	done <"$CS_THREADS" >"$CS_THREADS_MARK.tmp" && mv "$CS_THREADS_MARK.tmp" "$CS_THREADS_MARK"
+}
+
+# remove_repman_threads removes from Columnstore.xml each key of $CS_THREADS_MARK that still holds
+# replication-manager's value (a value changed since is the client's: kept, F1), each removal
+# logged as the command that reproduces it (F11); the record is then deleted.
+remove_repman_threads() {
+	local section key value cur
+	while read -r section key value _; do
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		cur="$(mcsGetConfig "$section" "$key" 2>/dev/null)"
+		if [ "$cur" != "$value" ]; then
+			log "Columnstore.xml $section/$key kept: $cur is not the value replication-manager set ($value)"
+			continue
+		fi
+		if gosu mysql /usr/bin/mcsSetConfig -x "$section" "$key" "$value"; then
+			log "Columnstore.xml $section/$key removed (replication-manager's $value, prov-db-columnstore-threads off): mcsSetConfig -x $section $key $value"
+		else
+			log "could not remove Columnstore.xml $section/$key"
+		fi
+	done <"$CS_THREADS_MARK"
+	rm -f "$CS_THREADS_MARK"
 }
 
 apply_settings_file() {
