@@ -244,14 +244,30 @@ func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table,
 	}
 	for _, c := range cur {
 		if c == SeqColumn {
-			return strings.Join(queries, "; "), nil
+			// a delta made before its order was indexed: the index added (online on InnoDB)
+			q, err := EnsureDeltaSeqKey(ctx, conn, deltaSchema, replace)
+			if err != nil {
+				return q, err
+			}
+			return strings.Join(append(queries, q), "; "), nil
 		}
 	}
-	q = "ALTER TABLE " + r + " ADD COLUMN `" + SeqColumn + "` BIGINT NOT NULL DEFAULT 0"
+	// the order column and its index in one ALTER; the primary key stays the destination's (the
+	// REPLACE of a row of the same key needs it, and it holds the partition columns)
+	q = "ALTER TABLE " + r + " ADD COLUMN `" + SeqColumn + "` BIGINT NOT NULL DEFAULT 0, ADD KEY `k_seq` (`" + SeqColumn + "`)"
 	if _, err := conn.ExecContext(ctx, q); err != nil {
 		return q, err
 	}
 	return strings.Join(append(queries, q), "; "), nil
+}
+
+// EnsureDeltaSeqKey adds the index k_seq on the order column of the rows-to-put delta table
+// schema.replace when no index starts with it (EnsureLeadingKey): a rebuild round reads
+// MAX(order) of the delta (IndexDeltaMaxSeq), a full scan without it (7 min on a 212M-row, 41 GB
+// delta, every round). InnoDB adds a secondary key online (in place, no lock): the apply keeps
+// writing the delta. MariaDB and MySQL only (PostgreSQL has no CDC delta table).
+func EnsureDeltaSeqKey(ctx context.Context, conn *sqlx.Conn, schema, replace string) (string, error) {
+	return EnsureLeadingKey(ctx, conn, schema, replace, "k_seq", []string{SeqColumn})
 }
 
 // InsertSourceKeys records the changed keys of the source table src (their values in the columns
