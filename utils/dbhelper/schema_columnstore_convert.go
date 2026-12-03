@@ -254,9 +254,19 @@ func AddChannelReplicateWildIgnoreTable(ctx context.Context, db *sqlx.DB, myver 
 	return merged, q1 + "; " + q2 + "; " + q3, err
 }
 
-// DeleteRowsByKey deletes, in one statement, the rows of schema.table whose key columns
-// hold one of keys (a NULL key part matched with IS NULL): the deletes of a replication
-// plugin's checkpoint (#2015).
+// DeleteRowsByKeyOrMax is the most keys one DELETE of DeleteRowsByKey names. Its WHERE is an OR
+// of one conjunction per key, a tree as deep as the keys: DuckDB's optimizer recurses on it
+// (ConstantOrNullSimplification), on the server's connection thread and its thread_stack (292 KB
+// by default): an OR of 1000 keys overflowed that stack and killed the server without even its
+// "got signal" trace (a test child 03/12, MariaDB 12.3.4 with ha_duckdb; 400 keys passed). The
+// bound is the statement's, whatever the caller's batch: more keys are more statements.
+const DeleteRowsByKeyOrMax = 100
+
+// DeleteRowsByKey deletes the rows of schema.table whose key columns hold one of keys (a NULL key
+// part matched with IS NULL): the deletes of a replication plugin's checkpoint (#2015). One
+// statement per DeleteRowsByKeyOrMax keys, on conn (in its transaction when one is open); the
+// query returned is the last one sent. MariaDB and MySQL only: a CDC destination is one of them
+// (PostgreSQL has no CDC destination).
 func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
 	if len(keys) == 0 || len(keyColumns) == 0 {
 		return "", nil
@@ -265,26 +275,32 @@ func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string,
 	if err != nil {
 		return "", err
 	}
-	var ors []string
-	var args []interface{}
-	for _, k := range keys {
-		if len(k) != len(keyColumns) {
-			return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
-		}
-		parts := make([]string, len(keyColumns))
-		for i, c := range keyColumns {
-			if k[i] == nil {
-				parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
-				continue
+	var query string
+	for start := 0; start < len(keys); start += DeleteRowsByKeyOrMax {
+		end := min(start+DeleteRowsByKeyOrMax, len(keys))
+		var ors []string
+		var args []interface{}
+		for _, k := range keys[start:end] {
+			if len(k) != len(keyColumns) {
+				return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
 			}
-			parts[i] = QuoteMySQLIdentifier(c) + " = ?"
-			args = append(args, k[i])
+			parts := make([]string, len(keyColumns))
+			for i, c := range keyColumns {
+				if k[i] == nil {
+					parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
+					continue
+				}
+				parts[i] = QuoteMySQLIdentifier(c) + " = ?"
+				args = append(args, k[i])
+			}
+			ors = append(ors, "("+strings.Join(parts, " AND ")+")")
 		}
-		ors = append(ors, "("+strings.Join(parts, " AND ")+")")
+		query = "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			return query, err
+		}
 	}
-	query := "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
-	_, err = conn.ExecContext(ctx, query, args...)
-	return query, err
+	return query, nil
 }
 
 // LoadDataLocal loads rows in LOAD DATA's default format (tab-separated, \N for NULL,

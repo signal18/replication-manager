@@ -46,6 +46,9 @@ export const DataTable = React.memo(function DataTable({
   // renderDetails(row.original): the details of a row shown under it when expanded (a click on the
   // row); a row it returns nothing for does not expand
   renderDetails,
+  // rowColor(row.original): the background of a row ('red', 'orange' or ''), for a table whose rows
+  // do not carry a server's state word in row.state (the servers table's rows)
+  rowColor,
 }) {
   const [sorting, setSorting] = useState(initialSorting)
   const [grouping, setGrouping] = useState(initialGrouping)
@@ -167,7 +170,7 @@ export const DataTable = React.memo(function DataTable({
                 const details = renderDetails && row.getIsExpanded() ? renderDetails(row.original) : null
                 return (
                   <Fragment key={index}>
-                    <DataRow row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />
+                    <DataRow row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} rowColorOf={rowColor} />
                     {details && (
                       <Tr>
                         <Td className={styles.tableColumn} colSpan={row.getVisibleCells().length}>
@@ -282,13 +285,13 @@ function GroupHeaderRow({ row, table, fixedColumnIndex = 0, cellValueAlign = 'le
 /**
  * @param {{ row: import('@tanstack/react-table').Row<any>, index: number, fixedColumnIndex?: number, cellValueAlign?: 'left' | 'center' | 'right' }} props
  */
-function DataRow({ row, index, table, fixedColumnIndex = 0, cellValueAlign = 'left' }) {
+function DataRow({ row, index, table, fixedColumnIndex = 0, cellValueAlign = 'left', rowColorOf }) {
   const expansionColumn = table?.getAllColumns().find(col => col.id === 'expansion');
   const meta = expansionColumn?.columnDef?.meta
   const renderExpansionFn = meta?.renderExpansion;
 
   //this logic is for db servers
-  let rowColor = row.original.state ? getColorFromServerStatus(row.original.state) : row.original.rowColor ? row.original.rowColor : ''
+  let rowColor = rowColorOf ? rowColorOf(row.original) : row.original.state ? getColorFromServerStatus(row.original.state) : row.original.rowColor ? row.original.rowColor : ''
 
   //This logic is for process list
   if (row.original.command?.toLowerCase() === 'query') {

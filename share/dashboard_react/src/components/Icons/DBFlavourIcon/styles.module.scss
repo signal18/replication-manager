@@ -11,7 +11,8 @@
   }
   &.primaryIcon {
     svg {
-      fill: var(--primary-color) !important;
+      // productMarkColor (index.jsx), the one colour of every product mark
+      fill: var(--product-mark-color) !important;
     }
   }
   &.hover {

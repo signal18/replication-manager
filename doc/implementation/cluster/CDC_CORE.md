@@ -466,6 +466,23 @@ grows on the child's disk until its merge (F3).
 - The keys are deleted by explicit key batches, never by `DELETE ... WHERE (k) IN (SELECT k FROM
   staging)`. On a columnar engine without indexes, that cross-engine statement crashed the whole
   MariaDB server (SIGSEGV in the engine's `delete_row`, the multi-table delete path).
+- **No statement deeper than the server's stack.** An OR list of explicit keys is, in DuckDB's
+  optimizer, a recursion as deep as its keys (`ConstantOrNullSimplification`), and it runs on the
+  MariaDB connection thread, whose stack is `thread_stack` (292 KB by default). A merge deleting
+  1000 keys by one OR list overflowed it: the server died by SIGSEGV with no "got signal" trace
+  in its error log (the stack overflow leaves the signal handler no stack), and died again each
+  time the merge was resumed (a test child, MariaDB 12.3.4 with ha_duckdb, 03/12). Reproduced
+  from a copy of its DuckDB file under gdb, the stack: `ha_duckdb::direct_delete_rows` ->
+  `duckdb::Planner::Optimize` -> 2000 frames of `ConstantOrNullSimplification::SimplifyExpression`.
+  An OR list of 400 keys passed, one of 1000 crashed; an IN list of tuples of 5000 keys passed.
+  So: the merge into a DuckDB table deletes its staged keys by IN lists of tuples
+  (`deleteStagedKeys`, a key with a NULL part by `IS NULL`); and `dbhelper.DeleteRowsByKey`
+  never sends more than `DeleteRowsByKeyOrMax` (100) keys in one statement, whatever its
+  caller's batch. The defect is the engine's (upstream `mariadb-plugin-duckdb`): it must not
+  recurse on the connection thread's stack unbounded; the CDC keeps its statements shallow
+  meanwhile. It was not caused by the plugin being killed: a merge run to its end crashes the
+  same way. The CDC is crash-safe by its positions (a merge is run again whole, see above), never
+  by a clean stop.
 - Why a staging: on a destination without indexes, each batch of keys deleted scans the table.
   Applying each checkpoint costs about the table's size times the change rate. Staging costs
   InnoDB lookups by primary key, and the merge scans the table once per 1000 keys. Measured on a

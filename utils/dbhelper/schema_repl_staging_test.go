@@ -7,7 +7,9 @@ package dbhelper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -304,5 +306,44 @@ func TestTableHasRows(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`sales` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	if has, _, err := TableHasRows(ctx, conn, "dwh", "sales"); err != nil || !has {
 		t.Fatalf("filled: %v %v", has, err)
+	}
+}
+
+// An OR list of keys is a tree as deep as its keys in DuckDB's optimizer: 1000 keys in one DELETE
+// overflowed the server's connection thread stack and killed MariaDB (12.3.4, ha_duckdb). Whatever
+// the caller's batch, one statement names DeleteRowsByKeyOrMax keys at most.
+func TestDeleteRowsByKeyBoundsItsOrList(t *testing.T) {
+	var ors []int
+	raw, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+		if !strings.HasPrefix(actual, "DELETE FROM `dwh`.`sales` WHERE ") {
+			return fmt.Errorf("unexpected %q", actual)
+		}
+		ors = append(ors, strings.Count(actual, " OR ")+1)
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := sqlx.NewDb(raw, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 2*DeleteRowsByKeyOrMax + 50
+	keys := make([][]interface{}, n)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i), int64(i % 7)}
+	}
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("DELETE").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	if q, err := DeleteRowsByKey(context.Background(), conn, "dwh", "sales", []string{"a", "b"}, keys); err != nil {
+		t.Fatalf("%v (%s)", err, q)
+	}
+	if len(ors) != 3 || ors[0] != DeleteRowsByKeyOrMax || ors[1] != DeleteRowsByKeyOrMax || ors[2] != 50 {
+		t.Fatalf("keys per statement %v, want %d, %d, 50", ors, DeleteRowsByKeyOrMax, DeleteRowsByKeyOrMax)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
