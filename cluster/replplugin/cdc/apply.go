@@ -684,6 +684,11 @@ func (a *applier) resetPosition(ctx context.Context, db *sqlx.DB, p Positioner) 
 		return err
 	}
 	defer closeConn(conn)
+	// read first: it makes the position table on a destination that never had one (a feed's
+	// first initial load into a new cluster), which SavePosition does not
+	if _, err := p.Position(ctx, conn, a.plugin()); err != nil {
+		return fmt.Errorf("the position in the destination: %w", err)
+	}
 	if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{}); err != nil {
 		return fmt.Errorf("the position in the destination, set back for a new initial load: %w", err)
 	}

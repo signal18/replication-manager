@@ -75,6 +75,12 @@ func (cluster *Cluster) AddChildServers() error {
 
 	mychilds := cluster.GetChildClusters()
 	for _, c := range mychilds {
+		if c.isPostgresCluster() != cluster.isPostgresCluster() {
+			// a child of another engine (a CDC feed from PostgreSQL into MariaDB): its servers
+			// are never members of this cluster's multi-source topology (a MariaDB server was
+			// monitored with the PostgreSQL driver in the source cluster, Suspect forever)
+			continue
+		}
 		for _, sv := range c.Servers {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "AddChildServers checking %s of %s ", sv.URL, c.Name)
 			if sv.IsSlaveOfReplicationSource(cluster.Conf.MasterConn) {
@@ -113,7 +119,12 @@ func (cluster *Cluster) AddChildServers() error {
 	for _, sv := range cluster.Servers {
 		if sv != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Inter cluster multi-source check drop unlinked server %s source cluster  %s vs this cluster %s  ", sv.URL, sv.GetSourceClusterName(), cluster.Name)
-			if sv.GetSourceClusterName() != cluster.Name && !sv.IsSlaveOfReplicationSource(cluster.Conf.MasterConn) {
+			src := sv.GetSourceClusterName()
+			crossEngine := false
+			if c, ok := mychilds[src]; ok && c.isPostgresCluster() != cluster.isPostgresCluster() {
+				crossEngine = true // added before cross-engine children were left out
+			}
+			if src != cluster.Name && (crossEngine || !sv.IsSlaveOfReplicationSource(cluster.Conf.MasterConn)) {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Inter cluster multi-source %s drop unlinked server %s  ", sv.URL, cluster.Conf.MasterConn)
 				cluster.RemoveServerFromIndex(cluster.GetServerIndice(sv))
 			}
@@ -1095,4 +1106,3 @@ func (cluster *Cluster) standbyDesignateMaster(local *ServerMonitor) {
 	cluster.master = local
 	cluster.master.SetMaster()
 }
-
