@@ -307,7 +307,7 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 	if err != nil {
 		return err
 	}
-	conn, err := w.Session(ctx)
+	conn, err := rebuildSession(ctx, w, t.Schema)
 	if err != nil {
 		return err
 	}
@@ -381,7 +381,7 @@ func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedD
 	if err != nil {
 		return err
 	}
-	conn, err := w.Session(ctx)
+	conn, err := rebuildSession(ctx, w, t.Schema)
 	if err != nil {
 		return err
 	}
@@ -394,4 +394,21 @@ func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedD
 		}
 	}
 	return nil
+}
+
+// rebuildSession is a session of w for a rebuild of a table of schema, with schema as its default
+// database: MariaDB 12.3 refuses a multi-table DELETE by alias ("DELETE w FROM db.t AS w JOIN
+// ...", the delta applied to the work table) with error 1046 "No database selected" in a session
+// without one, however qualified its tables are.
+func rebuildSession(ctx context.Context, w PartitionWork, schema string) (*sqlx.Conn, error) {
+	conn, err := w.Session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := "USE " + dbhelper.QuoteMySQLIdentifier(schema)
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	return conn, nil
 }
