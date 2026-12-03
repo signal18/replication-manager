@@ -247,7 +247,9 @@ function DBServerGrid({
                   </Box>
                 )}
                 <Flex gap='1' wrap='wrap' p='2'>
-                  <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
+                  <span title={rowData.ownState ? `replica of this cluster master; in its own cluster: ${rowData.ownState}` : undefined}>
+                    <ServerStatus state={rowData.state} isVirtualMaster={rowData.isVirtualMaster} isBlinking={true} />
+                  </span>
                   {rowData.hasConfigDiff && (
                     <Tooltip label="Config differences detected between deployed and generated configuration. Click to view Variables tab." placement="top">
                       <Link to={`/clusters/${clusterName}/${rowData?.id}`} state={{ openTab: 'Variables' }}>

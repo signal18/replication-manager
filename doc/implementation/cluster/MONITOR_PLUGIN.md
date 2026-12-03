@@ -301,7 +301,10 @@ interface's base, the family's own work its plugin.
    index link (named as Relay, RelayLate, RelayErr). Its IO/SQL threads are the link's copy and apply,
    its Delay the link's, its GTID (or File:Pos) column the position it applied. Its name opens its
    details (plugin, ends, applied and read positions, error); no menu (the actions are the master's).
-   No column added. The parent's side is unchanged: it lists its children's masters (└→). The external
+   No column added. On the parent's side, its children's masters stay right under its master (└→),
+   read as replicas of it: anything parent to child is a Slave (`childLinkRow`): status = the worst
+   of the child master's links in `externalReplicas` (Slave, SlaveLate, SlaveErr), its own Failed /
+   Suspect / Maintenance first, its role in its own cluster in the status's title. The external
    replica of an index link (`cdc:index-<index>`) is named by its index (it read `all`).
    **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
    repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
