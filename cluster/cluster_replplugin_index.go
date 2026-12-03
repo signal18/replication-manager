@@ -453,7 +453,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			var members []wire.Endpoint
 			missing := ""
 			for _, name := range config.IndexTargetApps(e.TargetApp) {
-				app := cluster.GetAppFromName(name)
+				app := cluster.indexTargetApp(name)
 				if app == nil {
 					missing = name
 					break
@@ -503,6 +503,20 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		}
 		if err := rewriteReplPluginConfigs([]string{path}, func(cfg *wire.Config) { cfg.Indexes, cfg.Enabled = nil, false }); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// indexTargetApp is the app an index's target-app names: by its name (memcache1, as the user
+// knows it) or its id (ap<n>); nil when the cluster has none.
+func (cluster *Cluster) indexTargetApp(name string) *App {
+	if a := cluster.GetAppFromName(name); a != nil {
+		return a
+	}
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && strings.EqualFold(a.Name, name) {
+			return a
 		}
 	}
 	return nil

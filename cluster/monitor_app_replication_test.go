@@ -46,3 +46,15 @@ func TestAppReplicationLinksAreTheFeedsIntoIt(t *testing.T) {
 		t.Fatal("an app without a cluster answers nil")
 	}
 }
+
+// An index's target-app names the app by its name or its id.
+func TestIndexTargetAppByNameOrId(t *testing.T) {
+	a := &App{Id: "ap42", Name: "memcache1", Mutex: &sync.Mutex{}, AppConfig: &config.AppConfig{}}
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{}, Apps: []*App{a}}
+	if cl.indexTargetApp("memcache1") != a || cl.indexTargetApp("ap42") != a || cl.indexTargetApp("MEMCACHE1") != a {
+		t.Fatal("the app is not found by its name or id")
+	}
+	if cl.indexTargetApp("valkey1") != nil {
+		t.Fatal("an unknown app found")
+	}
+}
