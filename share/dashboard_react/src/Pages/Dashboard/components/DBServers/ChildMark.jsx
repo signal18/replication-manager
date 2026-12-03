@@ -1,0 +1,11 @@
+// a row that replicates from this cluster's master through a link (a child cluster's master, a
+// CDC link): shown right under the master with └→, in the table and in the cards, no extra column
+function ChildMark({ row }) {
+  return row?.isExternal ? (
+    <span style={{ opacity: 0.6, marginRight: 4 }} title='replicates from this cluster master (child cluster or CDC link)'>
+      └→
+    </span>
+  ) : null
+}
+
+export default ChildMark

@@ -27,6 +27,7 @@ import {
 import TagPill from '../../../../../components/TagPill'
 import DBFlavourIcon from '../../../../../components/Icons/DBFlavourIcon'
 import ServerName from '../../../../../components/ServerName'
+import ChildMark from '../ChildMark'
 import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
 import MonitorPanel from '../../../../ClusterApp/components/Overview/MonitorPanel'
@@ -169,6 +170,7 @@ function DBServerGrid({
                     {isLinkMarked(rowData) && (
                       <RepmanSignal stopped={isLinkStopped(rowData, clusterAlerts)} title={linkStoppedText(rowData, clusterAlerts) || 'replication'} />
                     )}
+                    <ChildMark row={rowData} />
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 </>
@@ -183,6 +185,7 @@ function DBServerGrid({
                     {isLinkMarked(rowData) && (
                       <RepmanSignal stopped={isLinkStopped(rowData, clusterAlerts)} title={linkStoppedText(rowData, clusterAlerts) || 'replication'} />
                     )}
+                    <ChildMark row={rowData} />
                     <ServerName as='h4' name={getServerDisplayName(rowData)} isBlocking={gridColor.length > 0} />
                   </HStack>
                 </Link>

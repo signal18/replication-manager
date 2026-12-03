@@ -6,6 +6,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import ServerMenu from './ServerMenu'
 import DBServerGrid from '../DBServers/DBServerGrid'
 import CDCInfo from './CDCInfo'
+import ChildMark from './ChildMark'
 import MonitorPanel from '../../../ClusterApp/components/Overview/MonitorPanel'
 import CompareModal from '../../../../components/Modals/CompareModal'
 import { channelsOf, linksOf, isLinkMarked, isLinkStopped, linkStoppedText, getDelay, getFailCount, getServerDisplayName, getServerTableName, getServerGtid, getUsingGtid } from './utils'
@@ -38,16 +39,8 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // a server's name opens its page; a CDC link (monitor_cdc) is not a server: its name opens its
   // own view, the row's details (its CDC info section), its actions being in its menu
-  // a row that replicates from this cluster's master through a link (a child cluster's master, a
-  // CDC link): shown right under the master with └→, no extra column
-  const childMark = (row) =>
-    row?.isExternal ? (
-      <span style={{ opacity: 0.6, marginRight: 4 }} title='replicates from this cluster master (child cluster or CDC link)'>
-        └→
-      </span>
-    ) : null
-
-  const serverLink = (info) => <>{childMark(info.row.original)}{serverName(info)}</>
+  // a row that replicates from this cluster's master through a link: └→ before its name (ChildMark)
+  const serverLink = (info) => <><ChildMark row={info.row.original} />{serverName(info)}</>
 
   const serverName = (info) => {
     const row = info.row.original
