@@ -46,7 +46,7 @@ func (repman *ReplicationManager) requestCloud18Account(r *http.Request) replStr
 	case "SSO":
 		c.Cloud18 = true
 	case "Token":
-		if t, ok := repman.lookupVerifiedAPIToken(r); ok {
+		if t, ok := repman.parseAPITokenFromRequest(r); ok {
 			c.Cloud18 = t.OwnerAuthType == "SSO"
 		}
 	}
