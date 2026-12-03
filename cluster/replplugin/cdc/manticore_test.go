@@ -61,3 +61,15 @@ func TestManticoreLiteral(t *testing.T) {
 		t.Fatal("engines")
 	}
 }
+
+// Manticore's DESC lists the full-text fields first: the columns are put back in the rows' order.
+func TestManticoreColumnOrder(t *testing.T) {
+	desc := []manticoreColumn{{"c_last", "string"}, {"i_name", "string"}, {"ol_w_id", "bigint"}, {"o_entry_d", "timestamp"}}
+	got := orderColumns(desc, []string{"ol_w_id", "o_entry_d", "c_last", "i_name"})
+	want := []string{"ol_w_id", "o_entry_d", "c_last", "i_name"}
+	for i, c := range got {
+		if c.name != want[i] {
+			t.Fatalf("order %v, want %v", got, want)
+		}
+	}
+}

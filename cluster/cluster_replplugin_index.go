@@ -446,6 +446,13 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
 		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
 		cfg.Enabled = true
+		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
+		// stopped when the indexes are written again (another index added, a restart): T27, a
+		// rewrite re-enabled a stopped DuckDB index whose apply crashed its server (dm-dwh 03/12)
+		var old wire.Config
+		if _, err := toml.DecodeFile(path, &old); err == nil && !old.Enabled && len(old.Indexes) > 0 {
+			cfg.Enabled = false
+		}
 		if e.TargetApp != "" {
 			// written into an app (Manticore, Valkey, Memcached): its endpoint, no InnoDB staging
 			// there (no merge); several apps (a cluster of memcache): the first is the target,
@@ -453,7 +460,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			var members []wire.Endpoint
 			missing := ""
 			for _, name := range config.IndexTargetApps(e.TargetApp) {
-				app := cluster.GetAppFromName(name)
+				app := cluster.indexTargetApp(name)
 				if app == nil {
 					missing = name
 					break
@@ -503,6 +510,20 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		}
 		if err := rewriteReplPluginConfigs([]string{path}, func(cfg *wire.Config) { cfg.Indexes, cfg.Enabled = nil, false }); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// indexTargetApp is the app an index's target-app names: by its name (memcache1, as the user
+// knows it) or its id (ap<n>); nil when the cluster has none.
+func (cluster *Cluster) indexTargetApp(name string) *App {
+	if a := cluster.GetAppFromName(name); a != nil {
+		return a
+	}
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && strings.EqualFold(a.Name, name) {
+			return a
 		}
 	}
 	return nil

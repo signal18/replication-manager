@@ -3,6 +3,7 @@ package sphinx
 import (
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -18,13 +19,18 @@ type SphinxSQL struct {
 }
 
 func (sphinxql *SphinxSQL) Connect() error {
+	// Manticore answers the handshake with mysql_native_password (its default user has no
+	// password): a mysql.Config literal leaves AllowNativePasswords off, the connection was then
+	// refused ("this user requires mysql native password authentication"). An IPv6 host is
+	// bracketed by JoinHostPort.
 	SphinxConfig := mysql.Config{
-		User:        sphinxql.User,
-		Passwd:      sphinxql.Password,
-		Net:         "tcp",
-		Addr:        fmt.Sprintf("%s:%s", sphinxql.Host, sphinxql.Port),
-		Timeout:     time.Second * 5,
-		ReadTimeout: time.Second * 15,
+		User:                 sphinxql.User,
+		Passwd:               sphinxql.Password,
+		Net:                  "tcp",
+		Addr:                 net.JoinHostPort(sphinxql.Host, sphinxql.Port),
+		Timeout:              time.Second * 5,
+		ReadTimeout:          time.Second * 15,
+		AllowNativePasswords: true,
 	}
 
 	var err error

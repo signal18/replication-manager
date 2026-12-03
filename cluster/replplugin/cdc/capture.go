@@ -735,6 +735,11 @@ func MainSource(dest Destination, src Source) {
 		if ap.indexes, c.packTables, err = resolveIndexes(context.Background(), cfg, src); err != nil {
 			fail(c, err)
 		}
+		if o, ok := dest.(ColumnOrderer); ok {
+			for _, m := range ap.indexes {
+				o.SetColumnOrder(m.idx.Table, m.columns)
+			}
+		}
 		if ap.copies, err = copyDests(cfg); err != nil {
 			fail(c, err)
 		}

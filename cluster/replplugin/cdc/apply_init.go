@@ -112,6 +112,9 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			return fmt.Errorf("index %s: %s", idx.Name, why)
 		}
 	}
+	if o, ok := a.dest.(ColumnOrderer); ok && e.Mode != wire.IndexModeTable {
+		o.SetColumnOrder(e.Table, schemaColumnOrder(e))
+	}
 	if tm, ok := a.dest.(TableMaker); ok {
 		// a target that is not MariaDB (Manticore): the destination makes or empties its table
 		if err := tm.MakeTable(ctx, conn, e); err != nil {
@@ -196,6 +199,17 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	return a.schemaApplied(e, done)
 }
 
+// schemaColumnOrder: the columns of e's rows in order, its document id excluded.
+func schemaColumnOrder(e wire.SchemaElement) []string {
+	out := make([]string, 0, len(e.Columns))
+	for _, c := range e.Columns {
+		if c.Name != wire.DocIDColumn {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // schemaApplied: the table of e is made or emptied, its index starts its init again.
 func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error {
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
@@ -212,6 +226,13 @@ func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error 
 // partitioning, no engine conversion).
 type TableMaker interface {
 	MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error
+}
+
+// ColumnOrderer is a destination that does not keep the columns of a table in the order of the
+// index's rows (Manticore lists its full-text fields first): the core tells it, at start and at
+// each -schema element, the columns of each index's rows in order (the document id excluded).
+type ColumnOrderer interface {
+	SetColumnOrder(table string, columns []string)
 }
 
 // CollisionReporter is a destination that finds document id collisions itself, before it writes
