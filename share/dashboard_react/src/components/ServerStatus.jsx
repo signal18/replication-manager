@@ -37,6 +37,15 @@ function getStatus(state) {
 // state it is (SLAVE, SLAVE_LATE, SLAVE_ERROR) with -Idx; the one place that maps those constants.
 const stateSuffixes = { SlaveIdx: ['Slave', '-Idx'], SlaveIdxLate: ['SlaveLate', '-Idx'], SlaveIdxErr: ['SlaveErr', '-Idx'] }
 
+// statusColor: the colour of a row's state beside its badge (the └→ of a link row): the badges'
+// own colours, from the same state table: running (a slave state, late included: SLAVE, SLAVE_LATE,
+// their -Idx) in MASTER's blue, anything else (stopped, in error, failed, suspect) in FAILED's red.
+// The badge itself shows SLAVE in gray and SLAVE_ERROR in orange; the mark only says up or down.
+export function statusColor(state) {
+  const [base] = stateSuffixes[state] || [state, '']
+  return base === 'Slave' || base === 'SlaveLate' ? 'var(--chakra-colors-blue-500)' : 'var(--chakra-colors-red-500)'
+}
+
 // suffix: a caller's suffix in the same form (-Cdc for a CDC link to an app or another instance)
 function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
   const [base, stateSuffix] = stateSuffixes[state] || [state, '']
