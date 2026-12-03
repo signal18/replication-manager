@@ -604,6 +604,10 @@ CDC_CORE.md):
   messages ready and unacknowledged, publish and deliver rates), `/api/nodes` (running, memory and disk
   alarms, memory, file descriptors), `/api/queues` (sorted and paged by the server, the 32 largest kept).
   A node not running, or a memory or disk alarm (publishers blocked), is `APPERR021` ERROR.
+- **An app with routes** (rabbitmq: its management UI is a route) gets its product check too
+  (`app_chk.go`): the routes give the app's state, the plugin its values and findings, on the app's
+  interval; a failed product check is `APPERR013` WARN (debounced like the routes), never Failed.
+  Before, a product plugin ran only for an app without a route.
 - All three under the check's context deadline (F2); `documents`, `store_bytes`, `end_offsets` go to the
   graphs through the fixed metric key list.
 

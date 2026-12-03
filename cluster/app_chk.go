@@ -352,6 +352,30 @@ func (app *App) GetMonitoringStatus() string {
 		}
 	}
 
+	// An app with routes whose app-monitor-mode names a product (rabbitmq: its management UI is
+	// a route) gets its product check too, on the app's interval: its values and findings, never a
+	// second state machine. A failed product check warns (APPERR013, debounced like the routes'):
+	// the routes say whether the app answers, the plugin what the product reports.
+	if m, product := app.appProductMonitorFor(); product {
+		checkKeys["product"] = true
+		res := app.runCheck("product", "product="+m.Product(), appCheckInterval(app.AppConfig), now, func() appCheckResult {
+			return appCheckResult{err: app.probeProduct(m, time.Duration(cluster.Conf.Timeout)*time.Second), errKey: ErrAppProductCheck}
+		})
+		if res.err != nil {
+			debouncedRecordAppErr("product", []state.State{{ErrType: "WARN", ErrKey: ErrAppProductCheck, ErrDesc: app.noRouteProbeErrDesc(ErrAppProductCheck, res.err), ServerUrl: app.Host}}, res.err)
+			if primaryStatus == stateAppRunning {
+				primaryStatus = stateAppWarning
+			}
+		} else {
+			app.ResetAppErrConsecutiveCnt("product")
+		}
+		if app.recordProductFindings(app.GetProductStatus()) && primaryStatus == stateAppRunning {
+			primaryStatus = stateAppWarning
+		}
+	} else {
+		app.recordProductFindings(nil)
+		app.setProductStatus(nil)
+	}
 	for _, key := range appErrKeys {
 		if st, ok := errStates[key]; ok {
 			app.RecordAppError(key, st)
@@ -360,6 +384,7 @@ func (app *App) GetMonitoringStatus() string {
 		}
 	}
 	app.SetRouteStatuses(routeStatuses)
+
 	app.keepCheckResults(checkKeys)
 
 	return primaryStatus

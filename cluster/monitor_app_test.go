@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -250,8 +251,10 @@ func TestProbeProductStatesAndDomains(t *testing.T) {
 
 func TestSetAppMonitorModeProduct(t *testing.T) {
 	names := AppProductMonitorNames()
-	if !strings.Contains(strings.Join(names, ","), "memcached,redis") {
-		t.Fatalf("registry: %v", names)
+	for _, want := range []string{"elasticsearch", "kafka", "manticore", "memcached", "rabbitmq", "redis"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("registry: %v, %s missing", names, want)
+		}
 	}
 	if _, ok := appProductMonitorByName(" Redis "); !ok {
 		t.Fatalf("lookup must ignore case and spaces")
