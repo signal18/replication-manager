@@ -366,11 +366,14 @@ func (cluster *Cluster) replPluginSourcePass(c wire.Config) string {
 }
 
 // replPluginTargetPass is the password of a plugin's target: an app's product password (its
-// VALKEY_PASSWORD secret...) when the target is an app of the cluster (an index's target-app),
-// else the cluster's database password.
+// VALKEY_PASSWORD secret...) when the target is a product app of the cluster (an index's
+// target-app), else the cluster's database password. An engine app is a database server of the
+// cluster (a PostgreSQL child's server deployed from its template): its password is the
+// cluster's database credential, never its template's generated secret (with it, the PostgreSQL
+// CDC apply was refused at every retry after a restart).
 func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
 	for _, a := range cluster.GetAppsCopy() {
-		if a != nil && a.AppConfig != nil && strings.EqualFold(a.productHost(), c.Target.Host) && atoiPort(a.GetPort()) == c.Target.Port {
+		if a != nil && a.AppConfig != nil && cluster.engineServerOfApp(a) == nil && strings.EqualFold(a.productHost(), c.Target.Host) && atoiPort(a.GetPort()) == c.Target.Port {
 			return a.appProductPassword()
 		}
 	}

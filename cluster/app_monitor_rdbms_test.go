@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -100,5 +101,16 @@ func TestEngineAppRegisteredGetsRDBMS(t *testing.T) {
 	cl.registerEngineAppAsServer(php)
 	if php.AppMonitorMode != "" {
 		t.Fatalf("a php app is not a server: mode %q", php.AppMonitorMode)
+	}
+}
+
+// A CDC plugin writing into an engine app (a PostgreSQL child's server deployed from its
+// template) authenticates with the cluster's database credential, never as a product app.
+func TestReplPluginTargetPassOfAnEngineApp(t *testing.T) {
+	cl, app, _ := newRDBMSTestCluster(AppMonitorModeRDBMS)
+	cl.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"db-servers-credential": {Value: "postgres:pg-generated"}})
+	c := wire.Config{Target: wire.Endpoint{Host: app.productHost(), Port: atoiPort(app.GetPort())}}
+	if got := cl.replPluginTargetPass(c); got != "pg-generated" {
+		t.Fatalf("the target password of an engine app is the cluster's database password, got %q", got)
 	}
 }
