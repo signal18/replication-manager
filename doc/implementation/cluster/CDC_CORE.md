@@ -824,7 +824,8 @@ reseed like a database.
   The New Child Cluster offers native children only (MariaDB fed by replication, or by CDC with
   the engine choice).
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
-  decided, so enterprise by default.
+  decided, so enterprise by default. (The Elasticsearch and Kafka destinations of 04/12 are built in
+  this public repository like the others; moving them to the enterprise edition is a packaging step.)
 - **Redis and Memcached destinations**: coded 03/12, below. A Redis cluster (its own topology,
   replicas included) stays future work; a cluster of memcache is several Memcached apps of the
   cluster, each a MASTER, the keys spread over them by consistent hashing, a parameter of the link.
@@ -882,6 +883,120 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
 - **Tests**: `kv_test.go` (an in-memory store: inserts, a joined key's change, a driving key's delete, a
   stale member, a collision, the refusals, an integer key, the ring's balance and its stability when
   an app leaves). Live: dev3-cache (valkey1, memcached1) and RapidSpace dm-dwh (valkey1, memcache1).
+
+### Payload and format: the CDC core's one encoder (coded 04/12)
+
+The CDC does not differ between plugins: what each destination writes is decided by two settings of
+the index, carried in the plugin TOML (`wire.Config`) and checked against **one capability table in the
+core** (`wire.DestinationFormats`, keyed by the destination's kind, `wire.DestinationKindOf`):
+
+| Kind (target-engine) | target-format (default first) | target-payload |
+|---|---|---|
+| SQL: InnoDB, Aria, ColumnStore, DuckDB, S3, PostgreSQL | `columns` | `row` |
+| Valkey (or Redis) | `json`, `msgpack`, `avro` | `row`, `event` |
+| Memcached | `json`, `msgpack`, `avro` | `row`, `event` |
+| Kafka | `json`, `msgpack`, `avro` | `row`, `event` |
+| Elasticsearch | `columns` (the document's fields) | `row`, `event` |
+| Manticore | `columns` | `row` |
+
+An unsupported pair is refused when the index is stored (`config.ValidateReplicationPluginIndex`) and
+again by the plugin (`ResolveTargetFormat`, `ResolveTargetPayload`), with the allowed values. An empty
+value is the destination's default, so every index stored before has its value implicitly.
+**Decided, not built yet** (refused with "not built yet"): a SQL destination holding the index as
+key-value (a table of two columns, the document id as primary key and the value: JSON type for `json`,
+MariaDB `JSON` / PostgreSQL `jsonb`, a BLOB/bytea for the binary formats), a Valkey hash per document
+(`columns` on Valkey, HSET field = column), the `event` payload on a SQL destination (the same event
+fields into a changelog table). Protobuf was considered (dynamic messages from the columns with
+`google.golang.org/protobuf`'s `dynamicpb`, no code generation): left out of v0, the table names the
+three formats decided.
+
+- **The payload**: `row` (the default) is the row itself, its columns and values, no envelope (unlike
+  Debezium: no before/after, no op). `event` wraps it: `{op, id, table, gtid, ts, row}`, `op` `upsert` or
+  `delete` (the core applies an index by key: it does not tell an insert from an update), `id` the
+  document id as decimal text (a 64-bit unsigned number, past what a JSON reader's double holds), `gtid`
+  and `ts` the checkpoint's (`cdc.CheckpointTeller`), `row` null on a delete. A delete stays a delete:
+  a tombstone on Kafka (after the delete event with `event`), a document or key deleted elsewhere.
+- **The encoder** (`cluster/replplugin/cdc/encoding.go`, `RowCodec`): one interface, `Encode(RowEvent)` and
+  `Decode` (the key-value destination reads its documents back for the reverse sets and collisions),
+  built from the index's columns and their MariaDB types (`NewCodecColumns`): an integer column is an
+  integer, FLOAT/DOUBLE a double, DECIMAL and BIGINT UNSIGNED their exact digits as text in the typed
+  formats (a JSON number in `json`), everything else text, NULL null.
+  - `json`: the object of the columns in order, numbers for the numeric columns. Byte for byte the value
+    the Valkey and Memcached destinations wrote since 03/12.
+  - `msgpack`: a map of the columns in order (`vmihailenco/msgpack`, already in the module graph).
+  - `avro` (`avro.go`, no library: a flat record of nullable primitives): the schema is derived from the
+    columns, a record named after the table, one field per column (its name made an identifier:
+    characters other than letters, digits and `_` replaced, made unique), each a union of null and
+    `long` | `double` | `string`; the event payload a record `<table>_event`. The schema is written in
+    its parsing canonical form. Framing: Avro's **single-object encoding** (`C3 01`, the schema's
+    CRC-64-AVRO fingerprint little endian, the body) by default; with `target-schema-registry` (Kafka),
+    the schema is registered under the subject `<topic>-value` and each value is in **Confluent's wire
+    format** (`0`, the schema id big endian, the body).
+- **A change of format or payload on a live index** takes effect at its next init (a rebuild): the
+  key-value and Kafka destinations keep the format in the index's description and refuse a mismatch with
+  that reason, never half the values in one format and half in another.
+- **Where the schema is**: Valkey and Memcached in `<slave_table>:_schema` (its `format`, `payload`, `avro`
+  fields, omitted for json/row so the value written before is unchanged); Kafka on the registry, or on
+  the compacted topic `<topic>-schema` keyed by the fingerprint (hex), with the headers below.
+
+### Elasticsearch destination (coded 04/12)
+
+`repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)
+over an `esStore` (`cluster/replplugin/cdc/elasticsearch.go`): the same deletes by source key, collision
+checks, init and restart as Valkey (T2), only the store differs.
+
+- **Set up**: an app from the `elasticsearch` template, then an index with `target-engine =
+  "elasticsearch"`, `target-app` the app, optionally `target-name` (the Elasticsearch index; empty: the
+  slave table lowercased). Index mode, a document id, no partitioning, no TTL, no merge interval.
+- **The documents**: one per row, `_id` the index's document id, the row's columns its fields (format
+  `columns`: the JSON codec's object; with `event`, the event object); the `_bulk` API (`index`,
+  `delete`, 1000 actions per call), `_mget` to read (real time, no refresh needed). A deleted row is a
+  document delete.
+- **The destination's records** in `<index>-rm-meta` (mapped `dynamic: false`, so nothing of it is
+  indexed): `_schema` (the description, as `{"v": ...}`) and the reverse sets `_sk:<md5>` as `{"m": [ids]}`
+  changed by a painless script in a `_bulk` update (add with an upsert; remove, the document deleted when
+  empty).
+- **Init**: both indices dropped and made again (`auto_expand_replicas` 0-1: green on one node, a replica
+  when a second node exists), then the core's SELECT in batches.
+- **Auth**: basic, user `elastic`, the target password = the app's `ELASTIC_PASSWORD` secret (given by
+  `replPluginTargetPass`, never logged). Plain HTTP on the cluster network (the template keeps TLS off on
+  the HTTP layer).
+- **Bounds**: 60 s per call, 64 MiB read per answer, 1,000,000 members per reverse set.
+
+### Kafka destination (coded 04/12)
+
+`repl-mariadb-kafka-cdc` (binary `plugins/kafka`, `cluster/replplugin/cdc/kafka.go`), on franz-go
+(`github.com/twmb/franz-go`, new dependency: no Kafka client was in go.mod; pure Go, the only one with a
+transactional producer, which exactly once needs; its compression library is the module's).
+
+- **Set up**: an app from the `kafka` template, then an index with `target-engine = "kafka"`,
+  `target-app` the app, optionally `target-name` (the topic; empty: the slave table), `target-format`,
+  `target-payload`, `target-schema-registry`.
+- **The messages**: one per row change on the topic, key the document id as decimal text, value the row
+  encoded (format and payload above), headers `rm-format`, `rm-payload` and, for Avro without a registry,
+  `rm-schema` (the fingerprint in hex). A deleted row is a **tombstone** (a null value); with `event`, a
+  delete event first. A row deleted and written again in one checkpoint is one message. Partitioned by
+  the key (Kafka's murmur2): one document's messages stay in order. The topic is made at the init when
+  missing: compacted with the row payload (the latest row per key), deleted by retention with `event`;
+  it is never emptied (its consumers own what they read): a new init writes every row again.
+- **Exactly once** (`cdc.StoreTransactor`, a core hook any store target may implement): the plugin is a
+  transactional producer (idempotent underneath), transactional id `repman-cdc.<source cluster>.<topic>`;
+  each checkpoint is **one transaction**: its messages, then a record on `<transactional id>.position`
+  (compacted, one partition) holding the whole reader position (`wire.Applied`, its inits and indexes)
+  and the indexes' descriptions, then the commit. The core begins it before the checkpoint and commits
+  it with the position before `applied.json`; at start it takes the committed position when it is past
+  `applied.json` (a kill between the two). A kill -9 at any moment: the next process opens the same
+  transactional id, the broker fences and aborts the transaction in flight, the apply resumes after the
+  last committed checkpoint; a consumer reading committed records (`isolation.level=read_committed`)
+  sees each checkpoint once, whole. A new initial load commits a zero position first.
+- **No reverse index**: a topic cannot be read back by key, so the rows a joined table's change reaches
+  cannot be found: an index with a source table whose key is not the index key is **refused at its
+  init**, with that reason (index the driving table, or write the joined index into Elasticsearch or
+  Valkey). A collision of document ids (two keys, one 64-bit id, only with a multi-column or text key)
+  cannot be seen either.
+- **Connection**: the app's broker (`target`, its members as seed brokers), PLAINTEXT, no SASL (the
+  template's listener is on the cluster network only). Bounds: a transaction times out after 10 min, an
+  admin call after 60 s, 1000 messages per synchronous produce, 16 MiB per batch.
 
 ### Sphinx and Manticore: an app fed by the CDC
 

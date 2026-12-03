@@ -209,8 +209,9 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
   (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
   `components/Icons/DBFlavourIcon` (official marks: the icon sets' for MariaDB, MySQL, PostgreSQL,
-  Redis; in colour in `ProductMarks.jsx`: Valkey and Manticore from their projects (SVG),
-  Memcached (selfh.st's icon, CC BY 4.0), at the size of the MariaDB seal). A badge with a
+  Redis, and Simple Icons' Elasticsearch and Apache Kafka marks drawn at 24 px; in `ProductMarks.jsx`:
+  Valkey and Manticore from their projects (SVG), Memcached (selfh.st's icon, CC BY 4.0); every mark
+  monochrome in the theme colour, at the weight of the MariaDB seal). A badge with a
   suffix and a long state (SLAVE_ERROR-Idx) is set smaller, on two lines if it must. The actions a link
   row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
   replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
@@ -580,6 +581,26 @@ The text protocol `version` and `stats`: `curr_items`, `bytes` against `limit_ma
 `rejected_connections` / `listen_disabled_num`, uptime. Its own small client (gomemcache in go.mod
 does not expose `stats`).
 
+#### 4b. monitor_elasticsearch and monitor_kafka (coded 04/12)
+
+Two more product plugins, one file each, nothing added to the mechanism (`cluster/monitor_app_elasticsearch.go`,
+`cluster/monitor_app_kafka.go`), for the `elasticsearch` and `kafka` app templates (CDC destinations,
+CDC_CORE.md):
+- **elasticsearch**: HTTP on the app's port, basic authentication as `elastic` with the app's
+  `ELASTIC_PASSWORD` secret (added to `appProductPasswordKeys`, never logged): `GET /` (version, cluster
+  name), `_cluster/health` (the colour, nodes, active and unassigned shards), `_cat/indices` (per index
+  its documents, store bytes and health). Values: the totals over the visible indices (a hidden one,
+  starting with `.`, left out) and the 16 largest by documents (F4); each answer read up to 4 MiB.
+  The health colour is a state of the app, `APPERR021` (HA view): yellow a WARNING (replica shards
+  unassigned), red an ERROR (a primary unassigned).
+- **kafka**: the Kafka protocol with franz-go (pure Go, the client of the Kafka CDC destination, T2):
+  `Metadata` (brokers, controller, cluster id, every topic, each partition's leader and ISR),
+  `ListOffsets` latest of the user topics (the first 32 by name, F4) summed per topic, `ApiVersions`
+  for the release. A partition without a leader is `APPERR021` ERROR, one with fewer in-sync replicas
+  than replicas a WARNING. PLAINTEXT, as the template's listener on the cluster network.
+- Both under the check's context deadline (F2); `documents`, `store_bytes`, `end_offsets` go to the
+  graphs through the fixed metric key list.
+
 #### 5. States (T3), alerts (T5), bounds (F4/T18)
 
 Every state is **server level** (`ServerUrl` = the app host), new keys in `config.ClusterError`:
@@ -592,6 +613,7 @@ Every state is **server level** (`ServerUrl` = the app host), new keys in `confi
 | memory at 90% of maxmemory with evictions rising / memcached evicting | WARN | workload |
 | no maxmemory set (a cache that can grow to the node's memory) | WARN | config |
 | connections rejected | WARN | workload |
+| the product's health (Elasticsearch yellow / red, a Kafka partition under-replicated / offline), APPERR021 | WARN / ERROR | HA |
 
 Alerts come from the state machines' transitions (T5), debounced as the app's checks are. Stats are
 a fixed key list per product, replaced each check, never appended (F4); the graphs get the same

@@ -47,7 +47,7 @@ type kafkaTopicInfo struct {
 }
 
 func (kafkaProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
-	cl, err := kgo.NewClient(kgo.SeedBrokers(net.JoinHostPort(t.Host, t.Port)), kgo.DialTimeout(t.Timeout), kgo.MetadataMinAge(0))
+	cl, err := kgo.NewClient(kgo.SeedBrokers(net.JoinHostPort(t.Host, t.Port)), kgo.DialTimeout(t.Timeout))
 	if err != nil {
 		return nil, err
 	}
