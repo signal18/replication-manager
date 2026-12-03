@@ -237,3 +237,43 @@ func TestAddAPIUserSSOOnlyForCloud18Identities(t *testing.T) {
 		}
 	}
 }
+
+// A child cluster inherits its parent's accounts (InheritAPIUsers): the same roles and grants and
+// the same credential, an SSO-only account staying SSO-only; the instance's own accounts and the
+// ones the child already has are left as they are.
+func TestInheritAPIUsersFromTheParent(t *testing.T) {
+	parent := newSecretURLTestCluster(t, map[string]interface{}{})
+	parent.Conf.Cloud18 = true
+	if err := parent.AddAPIUser(UserForm{Username: "owner@x.io", Roles: "sysops dbops", Grants: "cluster show db-show-status"}, "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.AddAPIUser(UserForm{Username: "localops", Password: "local-pass", Roles: "dbops", Grants: "cluster"}, "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	parent.LoadAPIUsers()
+
+	child := newSecretURLTestCluster(t, map[string]interface{}{})
+	child.Conf.Cloud18 = true
+	added, err := child.InheritAPIUsers(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 2 {
+		t.Fatalf("inherited %v, want the parent's two accounts", added)
+	}
+	for _, name := range []string{"owner@x.io", "localops"} {
+		p, c := parent.APIUsers[name], child.APIUsers[name]
+		if enabledKeys(c.Grants) != enabledKeys(p.Grants) || enabledKeys(c.Roles) != enabledKeys(p.Roles) {
+			t.Errorf("%s: child grants %q roles %q, parent %q %q", name, enabledKeys(c.Grants), enabledKeys(c.Roles), enabledKeys(p.Grants), enabledKeys(p.Roles))
+		}
+		if c.Password != p.Password {
+			t.Errorf("%s: the credential is not the parent's", name)
+		}
+	}
+	if child.APIUsers["owner@x.io"].Password != "" {
+		t.Error("an SSO-only account must stay SSO-only")
+	}
+	if again, err := child.InheritAPIUsers(parent); err != nil || len(again) != 0 {
+		t.Errorf("a second inheritance adds nothing: %v %v", again, err)
+	}
+}

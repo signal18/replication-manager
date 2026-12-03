@@ -792,6 +792,13 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	}
 
 	step("configuration")
+	// the parent's owners own the child: its accounts with their roles and grants (a child
+	// created as admin was invisible in the GUI to the parent's own users)
+	if added, err := cl.InheritAPIUsers(parent); err != nil {
+		return cl, fail(err)
+	} else if len(added) > 0 {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Child cluster %s: accounts of %s inherited: %s", cl.Name, parent.Name, strings.Join(added, ", "))
+	}
 	if parent.Conf.ProvOrchestratorCluster != cl.Conf.ProvOrchestratorCluster {
 		if err := cl.SetProvOrchestratorCluster(parent.Conf.ProvOrchestratorCluster); err != nil {
 			return cl, fail(err)
