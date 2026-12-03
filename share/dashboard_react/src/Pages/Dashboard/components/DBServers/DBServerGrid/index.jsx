@@ -7,6 +7,7 @@ import TableType3 from '../../../../../components/TableType3'
 import CustomIcon from '../../../../../components/Icons/CustomIcon'
 import TableType2 from '../../../../../components/TableType2'
 import {
+  listOf,
   linksOf,
   getCurrentGtid,
   getCurrentGtidHeader,
@@ -57,7 +58,7 @@ function DBServerGrid({
   const isDesktop = useSelector((state) => state.common.isDesktop)
   // an analytic (CDC) child: its mode, the tables it copies or its named indexes, on its master's card
   const clusterConfig = useSelector((state) => state.cluster.clusterData?.config)
-  const cdcIndexes = (clusterConfig?.replicationPluginIndexes || []).map((x) => x.name)
+  const cdcIndexes = listOf(clusterConfig?.replicationPluginIndexes).map((x) => x?.name)
   const cdcMode = clusterConfig?.replicationPluginDestination
     ? cdcIndexes.length > 0
       ? `CDC ${clusterConfig.replicationPluginDestination}, index mode: ${cdcIndexes.join(', ')}`
@@ -73,13 +74,12 @@ function DBServerGrid({
 
   return (
     <SimpleGrid columns={{ base: 1, sm: 1, md: 2, lg: 3 }} spacing={2} spacingY={6} spacingX={6} marginTop='4px'>
-      {rows?.length > 0 &&
-        rows.map((row) => {
+      {listOf(rows).map((row) => {
           const server = serverOf(row)
           const app = appOf(row)
           // the server sections read the server object; another row has none
           const rowData = server || {}
-          const replicationTags = rowData.replicationTags?.length > 0 ? rowData.replicationTags.split(' ') : []
+          const replicationTags = typeof rowData.replicationTags === 'string' && rowData.replicationTags.length > 0 ? rowData.replicationTags.split(' ') : []
           const gridColor = { error: 'orange', late: 'orange', suspect: 'orange', failed: 'red' }[row.state] || ''
           const serverInfoData = [
             {

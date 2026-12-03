@@ -50,7 +50,7 @@ export const cdcRemoteRows = (remote) => {
   }
   return [
     { key: 'Remote replication-manager', value: `${remote.url} / ${remote.cluster} (${remote.readAt})` },
-    { key: 'Remote servers', value: (remote.servers || []).map((s) => `${s.name} ${s.state}`).join(', ') || '-' },
+    { key: 'Remote servers', value: (Array.isArray(remote.servers) ? remote.servers : []).map((s) => `${s.name} ${s.state}`).join(', ') || '-' },
     ...(remote.reader ? [{ key: 'Remote reader', value: `${remote.reader.enabled ? 'on' : 'off'}, ${remote.reader.state || ''}` }] : []),
     ...(remote.errors?.length ? [{ key: `Remote errors (${remote.errors.length})`, value: <AlertLines lines={remote.errors} /> }] : []),
     ...(remote.warnings?.length ? [{ key: `Remote warnings (${remote.warnings.length})`, value: <AlertLines lines={remote.warnings} /> }] : [])
