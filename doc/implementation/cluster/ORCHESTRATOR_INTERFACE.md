@@ -107,6 +107,7 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 | drop app: gateway routes, DNS | `cluster/cluster_del.go:228` | yes | **no** | Kubernetes apps keep their routes |
 | layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | by name |
 | compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | by name |
+| IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | Kubernetes: a sidecar of the pod, when it provisions apps | - |
 
 ### 1.5 Cluster level and bootstrap
 

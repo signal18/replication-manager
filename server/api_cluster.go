@@ -3694,6 +3694,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerRotatePasswords()
 	case "monitor-app-product":
 		mycluster.SwitchMonitorAppProduct()
+	case "prov-app-ipv6-forward":
+		mycluster.SwitchProvAppIPv6Forward()
 	case "graphite-metrics":
 		mycluster.SwitchGraphiteMetrics()
 	case "graphite-embedded":
@@ -6381,6 +6383,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		}
 	case "monitor-app-product":
 		mycluster.Conf.MonitorAppProduct = applyIsActive(mycluster.Conf.MonitorAppProduct, isactive)
+	case "prov-app-ipv6-forward":
+		mycluster.Conf.ProvAppIPv6Forward = applyIsActive(mycluster.Conf.ProvAppIPv6Forward, isactive)
 	case "graphite-metrics":
 		mycluster.Conf.GraphiteMetrics = applyIsActive(mycluster.Conf.GraphiteMetrics, isactive)
 	case "graphite-embedded":
