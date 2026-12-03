@@ -5252,7 +5252,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/actions/restart": {
             "post": {
-                "description": "Restart the app service for a given cluster and app",
+                "description": "Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5289,7 +5289,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "App Service Restarted",
+                        "description": "App Service restart started",
                         "schema": {
                             "type": "string"
                         }
@@ -5311,7 +5311,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/actions/restart/{node}": {
             "post": {
-                "description": "Restart the app service for a given cluster and app",
+                "description": "Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5347,14 +5347,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Node Name (optional). OpenSVC v3: without it, ALL or *, every instance restarts, one at a time by the orchestrator; with it, that instance only. OpenSVC v2: without it, the default node.",
+                        "description": "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node.",
                         "name": "node",
                         "in": "path"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "App Service Restarted",
+                        "description": "App Service restart started",
                         "schema": {
                             "type": "string"
                         }
@@ -6359,7 +6359,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template": {
             "post": {
-                "description": "Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then the refresh of the OpenSVC service definition and of its config and secret maps; nothing is restarted. Preview it first with reset-from-template/preview.",
+                "description": "Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then, in the background, the cluster action apply-config over the app's instances: each stopped, its service definition and its config and secret maps pushed, started and waited back, one after the other (ERR00143 names an instance where it stopped). Preview it first with reset-from-template/preview.",
                 "produces": [
                     "application/json"
                 ],
@@ -10381,6 +10381,65 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Cluster Not Found\" \"Server Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/proxies/{proxyName}/actions/restart": {
+            "post": {
+                "description": "Restarts the proxy through the cluster action workflow, in the background: stopped and waited down in its monitor state, its service definition refreshed where the orchestrator has one (the client's prov-proxy-action-script replaces that step when set), started and waited up. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it. Needs the proxy start and stop grants.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Proxies"
+                ],
+                "summary": "Restart Proxy Service",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Proxy Name",
+                        "name": "proxyName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Proxy restart started",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster Not Found\" \"Proxy Not Found",
                         "schema": {
                             "type": "string"
                         }
@@ -35538,6 +35597,9 @@ const docTemplate = `{
                 "printDelayStatInterval": {
                     "type": "integer"
                 },
+                "provAppActionScript": {
+                    "type": "string"
+                },
                 "provAppAgents": {
                     "type": "string"
                 },
@@ -35611,6 +35673,9 @@ const docTemplate = `{
                 },
                 "provDBForceWriteConfig": {
                     "type": "boolean"
+                },
+                "provDbActionScript": {
+                    "type": "string"
                 },
                 "provDbAgents": {
                     "type": "string"
@@ -35917,6 +35982,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provPlanIncreaseScript": {
+                    "type": "string"
+                },
+                "provProxyActionScript": {
                     "type": "string"
                 },
                 "provProxyAgents": {

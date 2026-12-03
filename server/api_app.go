@@ -786,15 +786,15 @@ func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *ht
 }
 
 // @Summary Restart App Service
-// @Description Restart the app service for a given cluster and app
+// @Description Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.
 // @Tags Apps
 // @Accept json
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Param appName path string true "App Name"
-// @Param node path string false "Node Name (optional). OpenSVC v3: without it, ALL or *, every instance restarts, one at a time by the orchestrator; with it, that instance only. OpenSVC v2: without it, the default node."
-// @Success 200 {string} string "App Service Restarted"
+// @Param node path string false "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node."
+// @Success 200 {string} string "App Service restart started"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/restart [post]
@@ -813,14 +813,6 @@ func (repman *ReplicationManager) handlerMuxAppRestart(w http.ResponseWriter, r 
 	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
 		w.WriteHeader(http.StatusForbidden)
 		if err := json.NewEncoder(w).Encode(map[string]string{"error": "No valid ACL"}); err != nil {
-			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", err)
-		}
-		return
-	}
-
-	if mycluster.GetOrchestrator() != "opensvc" {
-		w.WriteHeader(http.StatusNotImplemented)
-		if err := json.NewEncoder(w).Encode(map[string]string{"error": "Restart is only supported for OpenSVC orchestrator"}); err != nil {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", err)
 		}
 		return
@@ -858,17 +850,31 @@ func (repman *ReplicationManager) handlerMuxAppRestart(w http.ResponseWriter, r 
 		return
 	}
 
-	if err := mycluster.OpenSVCRestartAppService(app, nodeParam, ridParam); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		if encErr := json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to restart app service: %s", err)}); encErr != nil {
-			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
+	if ridParam != "" {
+		// a resource restart (OpenSVC container#N) is the orchestrator's own, not a workflow
+		if mycluster.GetOrchestrator() != "opensvc" {
+			w.WriteHeader(http.StatusNotImplemented)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "A resource (rid) restart is only supported for OpenSVC orchestrator"})
+			return
 		}
-		return
+		if err := mycluster.OpenSVCRestartAppService(app, nodeParam, ridParam); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			if encErr := json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to restart app service: %s", err)}); encErr != nil {
+				mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
+			}
+			return
+		}
+	} else {
+		// the cluster action workflow: each instance stopped, its definition refreshed,
+		// started and waited back in its monitor state, one after the other; in the
+		// background, its steps in the maintenance log, CINF0043 / ERR00143 for its states
+		members := mycluster.AppActionMembers(app, nodeParam)
+		go mycluster.RunAction(cluster.DeployAction{Kind: cluster.ActionRestart}, members)
 	}
 
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(map[string]interface{}{
-		"message": "App service restarted successfully",
+		"message": "App service restart started",
 		"app":     app.GetName(),
 		"node":    nodeParam,
 		"all":     cluster.AppRestartAllNodes(nodeParam),
@@ -3709,7 +3715,7 @@ func (repman *ReplicationManager) handlerMuxAppResetFromTemplate(w http.Response
 }
 
 // @Summary Apply the App's Template
-// @Description Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then the refresh of the OpenSVC service definition and of its config and secret maps; nothing is restarted. Preview it first with reset-from-template/preview.
+// @Description Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then, in the background, the cluster action apply-config over the app's instances: each stopped, its service definition and its config and secret maps pushed, started and waited back, one after the other (ERR00143 names an instance where it stopped). Preview it first with reset-from-template/preview.
 // @Tags Apps
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -3737,7 +3743,13 @@ func (repman *ReplicationManager) handlerMuxAppApplyTemplate(w http.ResponseWrit
 		http.Error(w, "App Not Found", http.StatusNotFound)
 		return
 	}
-	done, err := mycluster.ApplyAppTemplate(node)
+	// the reset and the config save now; the apply itself (stop, push, start, instance after
+	// instance) in the background, its steps in the maintenance log, its states CINF0043 / ERR00143
+	done, err := mycluster.PrepareAppTemplateApply(node)
+	if err == nil {
+		go mycluster.RunAction(cluster.DeployAction{Kind: cluster.ActionApplyConfig}, mycluster.AppActionMembers(node, ""))
+		done = append(done, "apply started: each instance stopped, its definition and config maps pushed, started, one after the other")
+	}
 	out := map[string]interface{}{"done": done}
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {

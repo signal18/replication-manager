@@ -2155,3 +2155,23 @@ func (cluster *Cluster) GetSchedule(myname string) *cron.Entry {
 
 	return nil
 }
+
+// ownsServer: the server belongs to this cluster. A child's or staging cluster's server that
+// this cluster monitors because it replicates from it (AddChildServers) has its own cluster as
+// SourceClusterName; a server with no source cluster known is this cluster's own.
+func (cluster *Cluster) ownsServer(s *ServerMonitor) bool {
+	return s != nil && (s.SourceClusterName == "" || s.SourceClusterName == cluster.Name)
+}
+
+// ownServers are the servers this cluster owns: the ones a service or link action of this
+// cluster may act on (provision, unprovision, bootstrap, resize). The others are only monitored
+// here (and repointed by a failover, which handles them on purpose).
+func (cluster *Cluster) ownServers() []*ServerMonitor {
+	own := make([]*ServerMonitor, 0, len(cluster.Servers))
+	for _, s := range cluster.Servers {
+		if cluster.ownsServer(s) {
+			own = append(own, s)
+		}
+	}
+	return own
+}
