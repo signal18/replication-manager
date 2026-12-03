@@ -111,5 +111,7 @@ func (cluster *Cluster) releaseMonitors() {
 	for _, pr := range proxies {
 		releaseProxyMonitor(pr)
 	}
+	// the cluster's action registry (running actions, failed and refused members) goes too
+	actionRegistries.Delete(cluster)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Released %d server and %d proxy monitors of %s", len(servers), len(proxies), cluster.Name)
 }

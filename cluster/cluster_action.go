@@ -192,11 +192,13 @@ type actionOwned interface {
 	ServiceKey() string
 }
 
-// guard keeps the members the cluster running the action owns. It refuses, with ERR00144, and
-// skips: a member owned by another cluster (a child's or a parent's server monitored here), a
-// member whose service is another cluster's, and a member whose service another member already
-// acts on. Found on dev3: the child cluster's db1, monitored by its parent (AddChildServers),
-// carried the parent's service name of the parent's master (dev3/svc/db1).
+// guard keeps the members the cluster running the action owns. A member owned by another
+// cluster (a child's or a parent's server monitored here) is skipped silently, one debug line:
+// the member lists leave those out already (serverActionMembers), it is the topology, not an
+// anomaly. It refuses, with ERR00144, and skips the real anomalies: a member whose service is
+// another cluster's, and a member whose service another member already acts on. Found on
+// dev3: the child cluster's db1, monitored by its parent (AddChildServers), carried the
+// parent's service name of the parent's master (dev3/svc/db1).
 func (r *actionRunner) guard(owner string, members []ActionMember) []ActionMember {
 	kept := make([]ActionMember, 0, len(members))
 	services := map[string]string{}
@@ -210,7 +212,7 @@ func (r *actionRunner) guard(owner string, members []ActionMember) []ActionMembe
 			continue
 		}
 		if oc := o.OwnerCluster(); oc != "" && oc != owner {
-			r.refuse(m.ActionName(), "it belongs to cluster "+oc+", not to "+owner)
+			r.logf(config.LvlDbg, "Action %s: %s left out, it belongs to cluster %s", r.action, m.ActionName(), oc)
 			continue
 		}
 		if svc := o.ServiceKey(); svc != "" {
@@ -422,6 +424,9 @@ func (cluster *Cluster) runActionWith(w actionWorkflow, a DeployAction, members 
 		succeeded: reg.clear,
 		refused:   func(member, reason string) { reg.refuse(a, member, reason) },
 	}
+	// the guard judges the members again: what an earlier run refused is that run's, and a
+	// member no longer listed (a child's server, now left out) must not keep its ERR00144
+	reg.resetRefused()
 	members = r.guard(cluster.Name, members)
 	names := make([]string, 0, len(members))
 	for _, m := range members {
@@ -544,6 +549,14 @@ func (reg *actionRegistry) fail(a DeployAction, member, step string, err error, 
 func (reg *actionRegistry) refuse(a DeployAction, member, reason string) {
 	reg.mu.Lock()
 	reg.refused[member] = actionFailure{Action: a.String(), Member: member, Err: reason}
+	reg.mu.Unlock()
+}
+
+// resetRefused forgets the members the guard refused in earlier runs: each run's guard
+// decides again, so ERR00144 says what the latest run refused.
+func (reg *actionRegistry) resetRefused() {
+	reg.mu.Lock()
+	reg.refused = map[string]actionFailure{}
 	reg.mu.Unlock()
 }
 

@@ -304,8 +304,9 @@ func (m *ownedMember) ServiceKey() string   { return m.service }
 
 // The shape found on dev3: the parent "dev3" monitors its child's db1 (AddChildServers), whose
 // service name was computed with the parent's name: dev3/svc/db1, the parent master's service.
-// The guard refuses it (owned by dev3-child, same service as the master), plus a server whose
-// service is another cluster's; the others go on, and each refusal is an ERR00144 naming it.
+// The guard leaves it out silently (owned by dev3-child: the topology, no ERR00144), and
+// refuses the real anomalies, a server whose service is another cluster's and a duplicate
+// service; the others go on, and each refusal is an ERR00144 naming it.
 func TestGuardRefusesAChildServerCarryingTheParentMastersService(t *testing.T) {
 	var trace []string
 	r, _ := testRunner(&trace, DeployAction{Kind: ActionReprovision})
@@ -323,9 +324,8 @@ func TestGuardRefusesAChildServerCarryingTheParentMastersService(t *testing.T) {
 	if len(kept) != 2 || kept[0] != ActionMember(master) || kept[1] != ActionMember(replica) {
 		t.Fatalf("kept %v", kept)
 	}
-	if len(refused) != 3 || !strings.HasPrefix(refused[0], "db1.dev3-child: it belongs to cluster dev3-child") ||
-		!strings.HasPrefix(refused[1], "db9.other: its service other/svc/db9") ||
-		!strings.HasPrefix(refused[2], "db2bis.dev3: its service dev3/svc/db2 is the one of db2.dev3") {
+	if len(refused) != 2 || !strings.HasPrefix(refused[0], "db9.other: its service other/svc/db9") ||
+		!strings.HasPrefix(refused[1], "db2bis.dev3: its service dev3/svc/db2 is the one of db2.dev3") {
 		t.Errorf("refusals %v", refused)
 	}
 	// even if such a member reached the rolling loop as a replica while it is the master
@@ -341,5 +341,37 @@ func TestGuardRefusesAChildServerCarryingTheParentMastersService(t *testing.T) {
 	}
 	if !strings.Contains(got, "db2.dev3:stop") || len(refused) != 1 {
 		t.Errorf("the other replica must go on and the refusal be recorded: %s %v", got, refused)
+	}
+}
+
+// A parent's action list leaves its child's servers out (no ERR00144), and a refusal of an
+// earlier run does not outlive the next run: ERR00144 cleared at the next action (it never
+// did: a refused member never acts, so never succeeds).
+func TestParentActionsLeaveChildServersOutAndRefusalsClear(t *testing.T) {
+	c := &Cluster{Name: "dev3", Conf: &config.Config{}}
+	own1 := &ServerMonitor{URL: "db1.dev3:3306", SourceClusterName: "dev3", ServiceName: "dev3/svc/db1", ClusterGroup: c}
+	own2 := &ServerMonitor{URL: "db2.dev3:3306", SourceClusterName: "", ServiceName: "dev3/svc/db2", ClusterGroup: c}
+	child := &ServerMonitor{URL: "db1.dev3-child:3306", SourceClusterName: "dev3-child", ServiceName: "dev3-child/svc/db1", ClusterGroup: c}
+	c.Servers = serverList{own1, child, own2}
+	members := c.serverActionMembers()
+	if len(members) != 2 || members[0].ActionName() != own1.URL || members[1].ActionName() != own2.URL {
+		names := []string{}
+		for _, m := range members {
+			names = append(names, m.ActionName())
+		}
+		t.Fatalf("members %v: the cluster's own servers only", names)
+	}
+
+	reg := c.actionRegistry()
+	t.Cleanup(func() { actionRegistries.Delete(c) })
+	reg.refuse(DeployAction{Kind: ActionRestart}, child.URL, "it belongs to cluster dev3-child, not to dev3")
+	reg.resetRefused()
+	if len(reg.refused) != 0 {
+		t.Fatalf("a refusal of an earlier run survived the next run: %v", reg.refused)
+	}
+	// the delete path drops the registry
+	c.releaseMonitors()
+	if _, ok := actionRegistries.Load(c); ok {
+		t.Fatal("a stopped cluster kept its action registry")
 	}
 }
