@@ -292,12 +292,12 @@ func TestServerRebuildReleasesBinlogLeases(t *testing.T) {
 		}
 		old = append(old, &ServerMonitor{binlogEventServerID: id, binlogEventRelease: rel})
 	}
-	c.closeServersBinlogStreams(old)
+	c.releaseServerMonitors(old)
 	if n := len(p.Leases()); n != 0 {
 		t.Fatalf("rebuild must release every lease, %d left", n)
 	}
 	// a nil entry in the list is tolerated (RemoveServerFromIndex guards the same way)
-	c.closeServersBinlogStreams([]*ServerMonitor{nil, old[0]})
+	c.releaseServerMonitors([]*ServerMonitor{nil, old[0]})
 }
 
 func TestBinlogScanArmedFollowsTheWindow(t *testing.T) {

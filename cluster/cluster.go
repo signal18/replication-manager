@@ -1963,6 +1963,9 @@ func (cluster *Cluster) Stop() {
 		cluster.releaseBackupSlots()
 
 		phase("replicationPlugins", cluster.StopReplicationPlugins)
+		// the goroutines each server and proxy monitor runs (log tailers and watchers, tunnel,
+		// internal proxy): a deleted cluster left them running forever (T18)
+		phase("monitors", cluster.releaseMonitors)
 		phase("scheduler", func() {
 			if cluster.scheduler != nil {
 				cluster.scheduler.Stop()
