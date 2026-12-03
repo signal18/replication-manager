@@ -96,7 +96,7 @@ func (regtest *RegTest) TestAnalyticChildIndexFollowsMaster(cl *cluster.Cluster,
 	if !bytes.Equal(before, after) || info == nil || info2 == nil || !info.ModTime().Equal(info2.ModTime()) {
 		return fail("an index put after the switchover wrote %s again (its plugin restarted): source %s", path, tc.indexSource(tpccIndexName))
 	}
-	if code, _, resp, err := APIRequest(tc.tok, http.MethodGet, tc.base+"/replication-plugin-index-actions/remove/"+tpccItemsIndex); err != nil || code != 200 {
+	if code, _, resp, err := APIRequest(tc.tok, http.MethodPost, tc.base+"/replication-plugin-index-actions/remove/"+tpccItemsIndex); err != nil || code != 200 {
 		return fail("index %s removed: HTTP %d %v %s", tpccItemsIndex, code, err, resp)
 	}
 	tlsLogf(cl, "%s: an index put after the switchover left %s untouched, the new index on %s", name, tpccIndexName, cl.GetMaster().URL)
