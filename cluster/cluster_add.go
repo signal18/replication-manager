@@ -433,16 +433,6 @@ func (cluster *Cluster) AddUser(userform UserForm, delegator string, reloadACL b
 // Anything else gets AddUser's password: the given one, or a random one users/send-credentials
 // sends.
 func (cluster *Cluster) AddAPIUser(userform UserForm, delegator string, reloadACL bool) error {
-	if userform.Password == "" {
-		// the account already exists on another cluster of this instance: one identity, one
-		// credential. An admin's login is checked against its stored password on each cluster
-		// (local login, session scoped to the clusters it matched): an account added SSO-only
-		// beside a password one was left out of its owner's session, the cluster invisible.
-		if pass := cluster.instanceAccountPassword(userform.Username); pass != "" {
-			userform.Password = pass
-			return cluster.AddUser(userform, delegator, reloadACL)
-		}
-	}
 	if cluster.isSSOOnlyAdd(userform) {
 		return cluster.AddSSOOnlyUser(userform, delegator, reloadACL)
 	}
@@ -782,18 +772,4 @@ func enabledKeys(m map[string]bool) string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, " ")
-}
-
-// instanceAccountPassword is the password the account has on another cluster of this
-// instance, "" when it has none there (SSO-only, or a new account).
-func (cluster *Cluster) instanceAccountPassword(user string) string {
-	for _, cl := range cluster.clusterList {
-		if cl == nil || cl == cluster {
-			continue
-		}
-		if u, ok := cl.GetAPIUsers()[user]; ok && u.Password != "" {
-			return u.Password
-		}
-	}
-	return ""
 }

@@ -13,6 +13,7 @@ import {
   getClusterMaster,
   getClusterProxies,
   getClusterServers,
+  getClusterRows,
   getJobs,
   getQueryRules,
   getShardSchema,
@@ -277,6 +278,7 @@ function Home() {
         dispatch(getClusterAlerts({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterMaster({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterServers({ clusterName: selectedClusterNameRef.current }))
+        dispatch(getClusterRows({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterProxies({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterApps({ clusterName: selectedClusterNameRef.current }))
         if (intervalTickerRef.current % 10 === 0) { // every 10 ticks, call the monitor data to update global level options

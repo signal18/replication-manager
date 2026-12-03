@@ -146,6 +146,17 @@ func (o *openSVCOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) (
 	return o.cluster.GetDatabaseServiceConfig(server), nil
 }
 
+// RenderDatabaseServiceDefinition renders the database template of the API version in use.
+func (o *openSVCOrchestrator) RenderDatabaseServiceDefinition(server *ServerMonitor) error {
+	var err error
+	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
+		_, err = server.GenerateDBTemplateV3()
+	} else {
+		_, err = server.GenerateDBTemplateV2()
+	}
+	return err
+}
+
 func (o *openSVCOrchestrator) DatabaseServiceImage(server *ServerMonitor) (string, error) {
 	img := o.cluster.openSVCCurrentDatabaseImage(server)
 	if img == "" {
@@ -251,6 +262,21 @@ func (o *openSVCOrchestrator) AbortAppService(app *App) error {
 
 func (o *openSVCOrchestrator) ClearAppInstanceState(app *App, node string) error {
 	return openSVCNotSupported(o.cluster.OpenSVCClearAppInstanceState(app, node))
+}
+
+// ReloadAppService runs the app's task#reload on each node (reloadAppTask).
+func (o *openSVCOrchestrator) ReloadAppService(app *App) error {
+	return o.cluster.reloadAppTask(app)
+}
+
+// AppInstanceNodes reads the instances of the app service from the v3 daemon state; the v2
+// collector API acts on the service as a whole.
+func (o *openSVCOrchestrator) AppInstanceNodes(app *App) ([]string, error) {
+	svc := o.cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return nil, notSupported("AppInstanceNodes", o)
+	}
+	return svc.GetServiceNodeFromStateV3(app.GetServiceName())
 }
 
 func (o *openSVCOrchestrator) SecretStore() orchestratorStore { return o.cluster.openSVCStore() }

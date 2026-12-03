@@ -1229,6 +1229,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.ProvOrchestratorDeploymentUpgradeOnStart, "prov-orchestrator-deployment-upgrade-on-start", true, "On each node (re)start during a rolling restart/upgrade, re-render and push the full deployment (service config: image, resources/cgroup cap, run_args, env) to the orchestrator BEFORE start, so the recreated container/pod comes up on the current config instead of the last-provisioned one. Covers the resource cap; also lets an unpinned image tag roll forward on restart (intended). On by default; set false to keep rolling restart deployment-neutral.")
 	flags.BoolVar(&conf.ProvDBApplyDynamicConfig, "prov-db-apply-dynamic-config", false, "Dynamic database config change")
 	flags.BoolVar(&conf.ProvAppDynamicResource, "prov-app-dynamic-resource", false, "Apply an app resize (prov-app-memory/cpu-cores/units) live instead of a reprovision: the container cgroup moves on the orchestrator (OpenSVC v3 pg update, cap on the slice when prov-db-docker-run-args-limit is off), the app configurator re-renders and the app's reload task runs; off by default")
+	flags.BoolVar(&conf.AppConfigInSection, "app-config-in-section", true, "Save each app as a [[saved-<cluster>.apps]] entry of the cluster's config, through the config save (the config repo, the event log replayed by the peers); an apps/<app>.toml file is migrated into it at the start and kept as <app>.toml.migrated. Off: one apps/<app>.toml file per app, as before")
 	flags.BoolVar(&conf.ProvDBDynamicResource, "prov-db-dynamic-resource", false, "Apply system-resource resizes (prov-db-memory/cpu/io) live via SET GLOBAL instead of a restart, for the dynamically-settable variables (buffer pool, max_session_mem_used, io capacity, ...); off by default")
 	flags.StringVar(&conf.ProvDBResourceAlign, "prov-db-resource-align", "plan", "Align the DB container memory CAP (cgroup --memory) to the DBU tier, ABOVE the MySQL config memory (prov-db-memory drives my.cnf) so mariadbd has headroom and is not OOM-killed. 'plan' (default): cap from prov-service-plan-dbu; 'up': cap from the max-axis DBU (coherence/debug); 'off': cap = prov-db-memory (legacy). prov-db-memory itself is never changed.")
 	flags.StringVar(&conf.ProvDBDynamicResizePolicy, "prov-db-dynamic-resize-policy", "scale-speed", "WHEN a live memory resize (prov-db-dynamic-resource) is applied: 'scale-speed' (default) applies as saturation dictates, throttled by the prov-db-scale-*-speed timeframe; 'daily-time' defers the live memory resize to the fixed daily clock time prov-db-dynamic-resize-daily-time, so any InnoDB buffer-pool-resize stall is contained to an off-peak hour. CPU/IO tuning is unaffected (no stall).")
@@ -1335,6 +1336,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvProxyStartScript, "prov-proxy-start-script", "", "Proxy start script")
 	flags.StringVar(&conf.ProvDbStopScript, "prov-db-stop-script", "", "Database stop script")
 	flags.StringVar(&conf.ProvProxyStopScript, "prov-proxy-stop-script", "", "Proxy stop script")
+	flags.StringVar(&conf.ProvDbActionScript, "prov-db-action-script", "", "Client script that replaces the action step (restart, upgrade, reprovision, apply-config) of a database in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvProxyActionScript, "prov-proxy-action-script", "", "Client script that replaces the action step of a proxy in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvAppActionScript, "prov-app-action-script", "", "Client script that replaces the action step of an app in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.BoolVar(&conf.ProvDbStartFetchConfig, "prov-db-start-fetch-config", true, "Fetch configuration from configurator on DB start")
 	flags.BoolVar(&conf.ProvProxyStartFetchConfig, "prov-proxy-start-fetch-config", true, "Fetch configuration from configurator on Proxy start")
 	flags.BoolVar(&conf.ProvProxySingleFailover, "prov-proxy-single-failover", true, "A cluster's only proxy is placed for failover on its agent then the other proxy and database agents, restarted on another node when its node is lost (#2289)")
@@ -5318,7 +5322,20 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 }
 
 func (repman *ReplicationManager) GetAppTemplates() error {
-	return repman.GetAppTemplatesForCluster("")
+	err := repman.GetAppTemplatesForCluster("")
+	repman.CheckAllAppTemplateDrift()
+	return err
+}
+
+// CheckAllAppTemplateDrift checks every cluster's apps against their templates (APPERR019,
+// APP_CONFIG_SECTION.md): on the template refresh and after a template is changed from the API,
+// never per tick (T17).
+func (repman *ReplicationManager) CheckAllAppTemplateDrift() {
+	for _, name := range repman.ClusterList {
+		if cl := repman.getClusterByName(name); cl != nil {
+			cl.CheckAppTemplateDrift()
+		}
+	}
 }
 
 func (repman *ReplicationManager) GetAppTemplatesForCluster(clusterName string) error {

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -121,36 +122,40 @@ func (cluster *Cluster) AddChildServers() error {
 	// End  child clusters  same multi source server discorvery
 }
 
+// pingServers checks the database servers through their subscriptions (monitor_subscription.go),
+// ignored servers first so that their replication position gets oldest, one goroutine per server,
+// each waited for at most its deadline. A server still checking past it is not waited for and
+// counts no failure (ServerMonitor.CheckLate): only a failed connect does.
+func (cluster *Cluster) pingServers() {
+	subs := cluster.subscriptionsSnapshot(subscriptionHasPrefix(subscriptionServerPrefix))
+	var ignored, others []*monitorSubscription
+	for _, s := range subs {
+		if srv, ok := s.config().Monitor.(*ServerMonitor); ok && srv.IsIgnored() {
+			ignored = append(ignored, s)
+		} else {
+			others = append(others, s)
+		}
+	}
+	waitSubscriptionRuns(cluster.startDueSubscriptions(ignored, time.Now(), nil))
+	waitSubscriptionRuns(cluster.startDueSubscriptions(others, time.Now(), nil))
+}
+
 // Start of topology detection
 // Create a connection to each host and build list of slaves.
 func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	defer cluster.LogPanicToFile("cluster")
-
-	cluster.Lock()
-	defer cluster.Unlock()
-
 	defer wcg.Done()
-	//monitor ignored server fist so that their replication position get oldest
-	wg := new(sync.WaitGroup)
+	// the members subscribe (servers, proxies, apps), a cluster without database servers (apps
+	// only) included; then the servers are checked through their subscriptions without the
+	// cluster lock: no lock is held across a ping
+	cluster.syncMonitorSubscriptions()
 	if cluster.Conf.Hosts == "" {
 		return errors.New("Can not discover empty cluster")
 	}
-	for _, server := range cluster.Servers {
-		if server.IsIgnored() {
-			wg.Add(1)
-			go server.Ping(wg)
-		}
-	}
-	wg.Wait()
+	cluster.pingServers()
 
-	wg = new(sync.WaitGroup)
-	for _, server := range cluster.Servers {
-		if !server.IsIgnored() {
-			wg.Add(1)
-			go server.Ping(wg)
-		}
-	}
-	wg.Wait()
+	cluster.Lock()
+	defer cluster.Unlock()
 
 	//	cluster.pingServerList()
 	if cluster.StateMachine.IsInFailover() {

@@ -52,12 +52,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 
 	// Unprovision if already in OpenSVC
 	var idsrv string
-	mysrv, err := svc.GetServiceFromName(cluster.Name + "/svc/" + s.Name)
+	mysrv, err := svc.GetServiceFromName(s.ServiceName)
 	if err == nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", cluster.Name+"/svc/"+s.Name, mysrv.Svc_id)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", s.ServiceName, mysrv.Svc_id)
 		idsrv = mysrv.Svc_id
 	} else {
-		idsrv, err = svc.CreateService(cluster.Name+"/svc/"+s.Name, "MariaDB")
+		idsrv, err = svc.CreateService(s.ServiceName, "MariaDB")
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC service %s", err)
 			return err
@@ -79,12 +79,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 	}
 
 	// create template && bootstrap
-	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, cluster.Name+"/svc/"+s.Name, agent.Node_name)
+	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.ServiceName, agent.Node_name)
 	if err != nil {
 		return err
 	}
-	idtemplate, _ := svc.CreateTemplate(cluster.Name+"/svc/"+s.Name, string(res))
-	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, cluster.Name+"/svc/"+s.Name)
+	idtemplate, _ := svc.CreateTemplate(s.ServiceName, string(res))
+	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, s.ServiceName)
 	err = cluster.OpenSVCWaitDequeue(svc, idaction)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
@@ -349,7 +349,7 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseServiceConfig(s *ServerMonitor, for
 func (cluster *Cluster) OpenSVCStopDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -470,7 +470,7 @@ func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collecto
 func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -646,21 +646,21 @@ func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor)
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		node, err := cluster.OpenSVCFoundDatabaseAgent(server)
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", cluster.Name+"/svc/"+server.Name, err)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", server.ServiceName, err)
 			opErr = errors.Join(opErr, err)
 		} else {
 			for _, service := range node.Svc {
-				if cluster.Name+"/svc/"+server.Name == service.Svc_name {
+				if server.ServiceName == service.Svc_name {
 					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 						continue
 					}
 
 					err = cluster.OpenSVCWaitDequeue(svc, idaction)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 					}
 				}

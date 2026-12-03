@@ -4,7 +4,10 @@
 
 package config
 
-import "reflect"
+import (
+	"reflect"
+	"strings"
+)
 
 // A secret is declared on its field by the tag secret:"true": the cluster's and the server's
 // settings (Config), an app's own settings (AppConfig). The lists, the API masks and the copies
@@ -72,4 +75,25 @@ func (cfg *AppConfig) SecretValues() map[string]string {
 		}
 	})
 	return out
+}
+
+// EncryptClearSecrets encrypts, in place, the app's secret settings held in clear (a value that
+// is not a ciphertext, hash_...): encrypt returns its argument when it cannot encrypt (no key). It
+// reports whether a value changed. An app's config reaches the config repo only encrypted (F9).
+func (cfg *AppConfig) EncryptClearSecrets(encrypt func(string) string) bool {
+	if cfg == nil {
+		return false
+	}
+	changed := false
+	secretFields(cfg, func(_ string, field reflect.Value) {
+		v := field.String()
+		if v == "" || strings.HasPrefix(v, "hash_") || !field.CanSet() {
+			return
+		}
+		if enc := encrypt(v); enc != v {
+			field.SetString(enc)
+			changed = true
+		}
+	})
+	return changed
 }

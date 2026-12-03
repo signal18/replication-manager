@@ -5,8 +5,11 @@
 package cluster
 
 import (
+	"fmt"
 	"sync"
+	"time"
 
+	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -49,6 +52,8 @@ type Monitor interface {
 	GetAgent() string
 	// ProvisionSections: its service sections for the orchestrator
 	ProvisionSections() map[string]map[string]string
+	// Row: its row in the servers table of cluster c (monitor_row.go), as seen from c
+	Row(c *Cluster) MonitorRow
 }
 
 // The roles of a monitored object.
@@ -126,6 +131,29 @@ func (server *ServerMonitor) GetAgent() string { return server.Agent }
 
 // Check is the per-tick check of monitor_rdbms: its Ping (the connection, then the Refresh).
 func (server *ServerMonitor) Check(wg *sync.WaitGroup) { server.Ping(wg) }
+
+// The phases of a server's check, for CheckLate.
+const (
+	serverPhaseIdle int32 = iota
+	serverPhaseConnect
+	serverPhaseCollect
+)
+
+// CheckLate: the server's check is still running after its deadline. It is not waited for and
+// counts no failure: a failure is a connect that fails (bounded by db-servers-connect-timeout, it
+// counts itself), never a slow collection, which on a busy master would otherwise end in a false
+// failover. WARN0377 (HA view, this server) says so, set at every tick while the check runs.
+func (server *ServerMonitor) CheckLate(running time.Duration) {
+	cluster := server.ClusterGroup
+	if cluster == nil {
+		return
+	}
+	phase := "connecting"
+	if server.monitorPhase.Load() == serverPhaseCollect {
+		phase = "collecting"
+	}
+	cluster.SetState("WARN0377", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0377"], server.URL, phase, running.Round(time.Second)), ErrFrom: "MON", ServerUrl: server.URL})
+}
 
 // Role: the master is the primary, a replica (or a synced Galera node) a replica, any other a
 // standalone; read from the server's own predicates, nothing decided here.

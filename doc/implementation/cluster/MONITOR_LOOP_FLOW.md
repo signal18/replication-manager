@@ -54,8 +54,8 @@ Cluster Monitor Loop (every tick, per cluster)
     │   │                   ├── "winner" → SetActiveStatus("A")            │
     │   │                   └── "loser"  → SetActiveStatus("S")            │
     │   │                        └── LostArbitration()                     │
-    │   ├── refreshProxies()                                               │
-    │   ├── refreshApps()                                                  │
+    │   ├── refreshProxies()  (subscriptions, parallel, deadline)          │
+    │   ├── startAppChecks()  (subscriptions, not waited)                  │
     │   ├── MonitorTableSchemaDiff()         (every 10)                    │
     │   ├── ResticFetchRepo()                (every 30)                    │
     │   ├── MonitorVariablesDiff()           (every 30)                    │

@@ -255,7 +255,7 @@ func (cluster *Cluster) ProvisionAppDatabase(app *App) error {
 		// Ours from this point: a later failure (user, grant) must not turn the
 		// schema we just created into a "foreign" one that refuses the retry.
 		cnf.AppDbOwned = true
-		cluster.SaveAppConfigs()
+		cluster.Save() // the config save writes the app (T25)
 	}
 	hosts := cluster.appDbUserHosts()
 	for _, h := range hosts {
@@ -291,7 +291,7 @@ func (cluster *Cluster) ProvisionAppDatabase(app *App) error {
 		}
 	}
 	cnf.AppDbOwned = true
-	cluster.SaveAppConfigs()
+	cluster.Save() // the config save writes the app (T25)
 	app.setDbProvisionError("")
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App %s: database %s and user %s ready on %s (%d hosts)", app.GetId(), schema, user, master.URL, len(hosts))
 	return nil

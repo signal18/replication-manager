@@ -81,6 +81,7 @@ type Monitor interface {
 	GetServiceName() string      // placement: its orchestrator service, its agent
 	GetAgent() string
 	ProvisionSections() map[string]map[string]string // its service sections for the orchestrator
+	Row(c *Cluster) MonitorRow   // its row in cluster c's servers table (monitor_row.go)
 }
 
 // The capabilities, each asked by a type assertion.
@@ -178,6 +179,45 @@ of one cluster), and the liveness channel. The liveness question (websocket or h
 answered by this same connection: the per-tick read of the remote API is the heartbeat; a
 websocket would only lower the delay, so it is not needed first.
 
+## The row of a monitored object (decided 03/12)
+
+The servers table and the cards show one row per monitored object and one per replication link, each
+described by the back end in one shape, `MonitorRow`; the GUI renders it with no per-kind branch.
+- **Where it is built:** each kind describes itself once, `Row(c *Cluster) MonitorRow` on the `Monitor` interface, as seen from cluster c (a child's master is a Slave in its parent's table)
+  (`ServerMonitor`, `CDCLink`, `App`, from their existing fields); each link describes itself once,
+  `Row()` on `Replication` (its own row, its state by `replicationLinkState`). `cluster.MonitorRows()`
+  orders them: the master, the links into it, the links out of it (a child's master, a CDC link), its
+  replicas, then the apps, each followed by the links into it. Served at
+  `GET /api/clusters/{clusterName}/topology/rows` (Swagger, the read ACL rule of `topology/servers`).
+- **Fields:** `id`, `name`, `kind`; `product` and `flavor` (the logo: mariadb, mysql, postgresql,
+  redis/valkey, memcached, manticore; a link: its destination engine, duckdb, columnstore, s3); `role`
+  (Master, Slave, Relay, StandAlone, as the server states name them) and `roleSuffix` (VMaster, Idx
+  for an index link, Cdc for a CDC link into an app or another instance, ""); `state` (running, late,
+  error, failed, suspect, maintenance); `parentId` (the row it hangs from: a link's target, a child
+  master's or CDC link's source master; "" at the top); `source` (cluster and server it replicates
+  from); `io`, `sql`, `delay`, `position` (its link's, or the server's first channel); `actions`
+  (ids, each one existing endpoint with its ACL rule: stop-slave, start-slave, cdc-link start/stop/
+  reset-stream, open-instance, status...).
+- **Rendered by:** one icon map (product/flavor to logo, the Simple Icons already in the dashboard;
+  none for a product without an official mark there); the badge = role, suffix, its colour from
+  `state` through the existing badge colour function (ServerStatus), which also colours the └→ of a
+  row with a `parentId`, in the signal slot after the logo; the menu from `actions`. The cards read
+  the same rows. The row is a view: each object keeps its one state and its own JSON.
+- **Coded (03/12):** `cluster/monitor_row.go` (`MonitorRow`, `Row` of `ServerMonitor`, `CDCLink`,
+  `App`, `replicationRow`, `MonitorRows`), `server/api_monitor_row.go`; GUI `DBServers/index.jsx`
+  (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
+  (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
+  `components/Icons/DBFlavourIcon` (official marks; Valkey and Memcached from their projects in
+  `ProductMarks.jsx`, ColumnStore MariaDB's, none for Manticore: no official SVG). The actions a link
+  row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
+  replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
+  by its name through its plugin's verbs; a stop or a reset records WARN0352, a failure WARN0373),
+  `POST .../replication-plugin-index-actions/reload/{index}` (cluster-replication: the index's
+  position, checkpoints and work tables purged, its definition kept, its next init empties and
+  refills its table, WARN0352 while it reloads), and an app's `POST .../apps/{app}/actions/reload`
+  (app-config: its template's APP_RELOAD_COMMAND through the orchestrator's `ReloadAppService`,
+  OpenSVC's task#reload, the step a live resize ends with; disabled in the menu without one).
+
 ## The other families, later steps
 
 - **monitor_proxy**: today's `DatabaseProxy` family (MaxScale, ProxySQL, HAProxy, the Spider shard
@@ -214,6 +254,106 @@ websocket would only lower the delay, so it is not needed first.
 Each family keeps its own copy of the same state, failure and maintenance bookkeeping, its own
 provisioning section builder and its own check loop: one implementation per concern is the
 interface's base, the family's own work its plugin.
+
+## One scheduler: the cluster tick (as built)
+
+*DEPLOY_VS_MONITOR_MODEL.md section 4.7 and step 7a, as built in `cluster/monitor_subscription.go`.*
+
+There used to be two monitoring loops: the cluster tick pinged the servers under `cluster.Lock()`
+and refreshed the proxies one after the other, and an app batch (`maybeRefreshAppsAsync`) ran
+next to it, single-flight, waited for at most `timeout` + 1 s. Now there is one: **every member
+subscribes to its cluster's monitor, and the tick is the only scheduler.**
+
+**The subscription.**
+
+```go
+type Checker interface { GetId() string; Check(wg *sync.WaitGroup) } // the part of Monitor the tick runs
+
+type MonitorSubscription struct {
+	Member   string        // server/<id>, proxy/<id>, app/<id>
+	Monitor  Checker       // the object monitor; a proxy through its proxyChecker
+	Interval time.Duration // 0 = every tick (servers, proxies); an app: its shortest check interval
+	Deadline time.Duration // 0 = monitorSubscriptionDeadline(timeout) = db-servers-connect-timeout + 1 s
+	Source   string        // an rdbms-mode app: server/<id>, whose result it takes; no ping of its own
+}
+func (cluster *Cluster) Subscribe(s MonitorSubscription) error
+func (cluster *Cluster) Unsubscribe(member string)
+func (cluster *Cluster) MarkDue(member string) bool // checked at the next tick whatever its interval, once
+func ServerMember(*ServerMonitor) string; func ProxyMember(DatabaseProxy) string; func AppMember(*App) string
+```
+
+`MarkDue` is for an action waiting on the state of what it just stopped or started: one tick,
+not the app's 60 s interval. Idempotent, the mark used by the next check that starts (never a
+second check in flight); an rdbms-mode app follows its server, so the server is the one marked.
+
+The registry has its own mutex, never the cluster's. `syncMonitorSubscriptions` (first thing in
+`TopologyDiscover`) keeps it in step with `cluster.Servers`, `cluster.Proxies` and `cluster.Apps`.
+Those lists are the truth (F5): a member created or loaded is subscribed at the next tick, a
+member dropped is unsubscribed and its app findings leave the aggregate, and an app's interval and
+rdbms source are refreshed.
+
+**The tick.**
+
+| Phase | Where | What | Waited? |
+|---|---|---|---|
+| servers | `TopologyDiscover` → `pingServers` | the ignored servers, then the others, one goroutine each, **without the cluster lock**; the lock is taken after, for the topology | each at most its deadline |
+| proxies | phase 2, `refreshProxies` | one goroutine per proxy (they were sequential), `proxyChecker.Check` = `Refresh` + `applyProxyRefresh` + `FetchStats` | each at most its deadline |
+| apps | phase 2, `startAppChecks` | the due apps, one goroutine each; each publishes its findings when it ends (`publishAppCheck`) | **no** |
+| failover | end of the tick, `CheckFailed` | unchanged, never behind an app | |
+
+**Due rule** (`subscriptionDue`):
+- a member is due when it has never run, when its interval is 0, when a failure is pending
+  (`CheckPending`: an app with a failed check, a fail count, or a debounce below its threshold; it
+  is then checked at every tick, as before), or when its interval has elapsed (`appCheckSlack`);
+- a `Source` member is due once its source has ended a check since its own last run.
+
+Inside an app, `runCheck` still keeps each check on its own interval.
+
+**Deadline** (F2, T18):
+- A check runs in its own goroutine. A watcher closes `settled` at its end or at its deadline,
+  whichever comes first, and the phase waits on `settled` only.
+- A member still running is skipped at the next tick (single-flight, counted). A caller that finds
+  it within its deadline (a provisioning's `TopologyDiscover` next to the tick's) waits for it like
+  one of its own.
+- Past its deadline, the member's `CheckLate` is called once per tick for as long as the check runs:
+  - **an app**: a failed check (`applyFailedObservation`, Suspect then Failed at MaxFail, the
+    transition alerted from `commitStateTransitionAlert`, the one place);
+  - **a proxy**: a failed refresh (`applyProxyRefresh`, the same path as a failed `Refresh`);
+  - **a database server**: **no failure counted.** Only a failed connect counts. The connect is
+    bounded by `db-servers-connect-timeout` (`connectBounded`, and the `agent` check type's HTTP
+    client), so it counts itself. A slow collection on a busy master would otherwise end in a false
+    failover. WARN0377 (HA view, the server) says the check is still `connecting` or `collecting`
+    (`ServerMonitor.monitorPhase`), set at every tick while it runs.
+- The observation of a member is applied under its own mutex (`App.stateApplyMu`,
+  `proxyChecker.applyMu`), so a late check and `CheckLate` never interleave. `CheckLate` runs on
+  the tick and only *tries* that mutex: a check holding it (an app's orchestrator call, a
+  proxy's change-state script) is applying its own observation, and the tick never waits on it.
+- **The race left on purpose (F8):** a server's collection past its deadline goes on while the
+  topology reads that server. Before, the same case froze the whole monitor, and this only happens
+  when the collection outlives the deadline. Moving the collection into locals, published under the
+  server's lock, is the follow-up that removes it.
+
+**What was removed:** `maybeRefreshAppsAsync`, `appRefreshInProgress`, the `appsDone` wait and
+`appRefreshTickWait` (now `monitorSubscriptionDeadline`), and the sequential loop of
+`refreshProxies`.
+
+**What stays:**
+- `publishedAppErrStates` is read by `EmitAppErrors` as before, now rebuilt from each app's last
+  check.
+- `AppRefreshLast*`: the oldest check in flight, the last end, the longest duration, the app count.
+  `AppRefreshSkippedCount` is the number of apps still checking at this tick.
+- APPERR007 fires on a stuck check only. "Stale" has no meaning once apps run on their interval.
+
+**Tests:** `cluster/monitor_subscription_test.go`:
+- a hung server bounded by its deadline and not waited for again;
+- a hung app that never delays the servers or the failover detection;
+- unsubscribe stops the calls;
+- the interval;
+- an rdbms app reads its server's result;
+- no goroutine leak over 200 ticks;
+- a late proxy counts its failures.
+
+The app-side tests are in `cluster/cluster_app_refresh_test.go`.
 
 ## The path, every step building and passing its tests
 
@@ -292,23 +432,13 @@ interface's base, the family's own work its plugin.
    `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
    `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
    same table component).
-   **Link rows on the child (03/12):** in a child cluster's servers table and cards, right under its
-   master, one replica row per replication running into it from a parent (`parentLinkRows`,
-   `DBServers/utils.js`): a native channel from the parent's master, each CDC index link
-   (`cdc:index-<index>`), an S3 feed. Its status is the replication's own `state`, set by the back end
-   in the replication's JSON (`replicationLinkState`, `cluster/replication.go`, the monitor's rule for
-   replicas): Slave, SlaveLate, SlaveErr for a channel; SlaveIdx, SlaveIdxLate, SlaveIdxErr for an
-   index link (named as Relay, RelayLate, RelayErr). The badge is a base state and a suffix, as
-   MASTER-VMaster: an index link reads SLAVE-Idx (SLAVE_LATE-Idx, SLAVE_ERROR-Idx; `ServerStatus`
-   maps the SlaveIdx constants), a CDC link to another instance or into an app SLAVE-Cdc
-   (`statusSuffix`), a native channel SLAVE. Its IO/SQL threads are the link's copy and apply,
-   its Delay the link's, its GTID (or File:Pos) column the position it applied. Its name opens its
-   details (plugin, ends, applied and read positions, error); no menu (the actions are the master's).
-   No column added. On the parent's side, its children's masters stay right under its master (└→),
-   read as replicas of it: anything parent to child is a Slave (`childLinkRow`): status = the worst
-   of the child master's links in `externalReplicas` (Slave, SlaveLate, SlaveErr), its own Failed /
-   Suspect / Maintenance first, its role in its own cluster in the status's title. The external
-   replica of an index link (`cdc:index-<index>`) is named by its index (it read `all`).
+   **Link rows (03/12):** a child's master shows, right under it, one replica row per replication
+   running into it from a parent (a native channel: SLAVE; a CDC index link: SLAVE-Idx), and the
+   parent's table shows its children's masters under its master as SLAVE rows: built by the back end
+   as rows of the servers table, see "The row of a monitored object". Each replication's JSON
+   carries its state (`replicationLinkState`): Slave, SlaveLate, SlaveErr; SlaveIdx, SlaveIdxLate,
+   SlaveIdxErr for an index link (named as Relay, RelayLate, RelayErr). The external replica of an
+   index link (`cdc:index-<index>`) is named by its index (it read `all`).
    **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
    repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
    subscriber object): the remote cluster's servers and states (`topology/servers`), its open states

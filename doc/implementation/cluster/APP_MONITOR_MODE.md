@@ -71,14 +71,11 @@ process that listens on nothing (ERPNext worker and scheduler) was therefore sho
   route's `expect-status`, `config.ParseExpectStatus`), and `app-monitor-cert-expire-days`
   for `https-cert`. GUI: the fields show on the app page for the http modes.
 
-  Scheduling: every app is checked in its own goroutine (no worker pool: a batch opens one
-  check per configured app at once, bounded by the app list), each check
-  bounded by the cluster `timeout` and reading at most 1 MiB of the body; the tick waits for
-  the batch after its database and proxy work, at most `timeout` + 1 s
-  (`appRefreshTickWait`). What runs after that wait in the tick is the state bookkeeping
-  (PreserveState, the APPERR007 staleness check, EmitAppErrors, state emission); topology
-  detection, failover and the proxies run before it, so a hanging app never delays a
-  failover decision, only the end of that tick, by at most the wait.
+  Scheduling: every app subscribes to its cluster's monitor (MONITOR_PLUGIN.md, "One
+  scheduler: the cluster tick"): the tick starts each due app in its own goroutine, bounded
+  by its deadline (`timeout` + 1 s), and never waits for it; an app still checking past its
+  deadline counts a failed check. Topology detection, failover and the proxies never wait
+  on an app.
   `app-refresh-concurrency` is deprecated and ignored.
 
 Apps with routes are unaffected: their routes are probed as before.
@@ -107,8 +104,8 @@ monitor-only, so its plan units and service actions are unchanged.
 
 ## Check interval (#2362)
 
-The apps are refreshed at every monitoring tick (`maybeRefreshAppsAsync`, one goroutine
-per app); before #2362 every check ran at every tick, so an HTTP route cost a local GET and
+The apps are checked through their subscription to the cluster monitor, due on their
+shortest check interval, or at every tick while a failure is pending; before #2362 every check ran at every tick, so an HTTP route cost a local GET and
 an external GET through the public gateway every 2 s. Seen on a managed instance: about 8
 requests/s through the gateway, 29% of the central log volume.
 

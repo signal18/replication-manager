@@ -32,25 +32,26 @@ function getStatus(state) {
   }
 }
 
-// The badge is a base state and a suffix, as MASTER-VMaster: a CDC index link of a child
-// (cluster/replication.go replicationLinkState: SlaveIdx, SlaveIdxLate, SlaveIdxErr) reads as the slave
-// state it is (SLAVE, SLAVE_LATE, SLAVE_ERROR) with -Idx; the one place that maps those constants.
-const stateSuffixes = { SlaveIdx: ['Slave', '-Idx'], SlaveIdxLate: ['SlaveLate', '-Idx'], SlaveIdxErr: ['SlaveErr', '-Idx'] }
-
-// statusColor: the colour of a row's state beside its badge (the └→ of a link row): the badges'
-// own colours, from the same state table: running (a slave state, late included: SLAVE, SLAVE_LATE,
-// their -Idx) in MASTER's blue, anything else (stopped, in error, failed, suspect) in FAILED's red.
-// The badge itself shows SLAVE in gray and SLAVE_ERROR in orange; the mark only says up or down.
-export function statusColor(state) {
-  const [base] = stateSuffixes[state] || [state, '']
-  return base === 'Slave' || base === 'SlaveLate' ? 'var(--chakra-colors-blue-500)' : 'var(--chakra-colors-red-500)'
+// A row of the servers table (MONITOR_PLUGIN.md, the row of a monitored object) carries its role
+// and its state apart; stateWordOf joins them back into the words the badges show (Master, Slave,
+// SlaveLate, SlaveErr, Relay..., Failed, Suspect, Maintenance), the back end's rowRoleState reversed.
+const stateEndings = { running: '', late: 'Late', error: 'Err' }
+const stateWords = { failed: 'Failed', suspect: 'Suspect', maintenance: 'Maintenance' }
+export function stateWordOf(role, state) {
+  return stateWords[state] || `${role || ''}${stateEndings[state] ?? ''}`
 }
 
-// suffix: a caller's suffix in the same form (-Cdc for a CDC link to an app or another instance)
+// statusColor: the colour of a row's state (its row state: running, late, error, failed...) beside
+// its badge, the └→ of a row hanging from another: MASTER's blue while it runs (late included),
+// FAILED's red otherwise (stopped, in error, failed, suspect).
+export function statusColor(state) {
+  return state === 'running' || state === 'late' ? 'var(--chakra-colors-blue-500)' : 'var(--chakra-colors-red-500)'
+}
+
+// suffix: a row's role suffix (VMaster, Idx, Cdc), in the form of -VMaster
 function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
-  const [base, stateSuffix] = stateSuffixes[state] || [state, '']
-  const { stateValue, colorScheme } = base ? getStatus(base) : { stateValue: '', colorScheme: 'gray' }
-  const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${stateSuffix}${suffix}`
+  const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
+  const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${suffix ? `-${suffix}` : ''}`
 
   return (
     <TagPill

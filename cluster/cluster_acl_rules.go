@@ -61,6 +61,8 @@ var databaseACLRules = []ACLRule{
 	{"actions/skip-replication-event", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-master", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-slave-all", nil, []string{config.GrantDBReplication}},
+	// one link of a server (srv_link_action.go): stop, start, skip-event, reset-positions
+	{"/replication-link-actions/", nil, []string{config.GrantDBReplication}},
 
 	// Backup actions
 	{"/actions/backup-logical", nil, []string{config.GrantDBBackup}},
@@ -135,6 +137,8 @@ var proxyACLRules = []ACLRule{
 	{"/actions/stop", nil, []string{config.GrantProxyStop}},
 	{"/actions/abort", nil, []string{config.GrantProxyStop}},
 	{"/actions/clear", nil, []string{config.GrantProxyStart}},
+	// the cluster action workflow's restart (stop, refresh, start): both grants, like a server's
+	{"/actions/restart", []string{config.GrantProxyStop, config.GrantProxyStart}, nil},
 	{"/actions/staging", nil, []string{config.GrantClusterStaging}},
 }
 
@@ -177,11 +181,17 @@ var appACLRules = []ACLRule{
 	{"/resolve-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/reset-from-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/save-to-template", nil, []string{config.GrantAppDeployment}},
+	// the app's configuration against its template (APP_CONFIG_SECTION.md): apply = the reset
+	// plus the refresh of the service, both grants; an override is a deployment choice
+	{"/settings/actions/apply-template", []string{config.GrantAppDeployment, config.GrantProvAppProvision}, nil},
+	{"/settings/actions/template-override/", nil, []string{config.GrantAppDeployment}},
 	{"/actions/start", nil, []string{config.GrantAppStart}},
 	{"/actions/stop", nil, []string{config.GrantAppStop}},
 	{"/actions/abort", nil, []string{config.GrantAppStop}},
 	{"/actions/clear", nil, []string{config.GrantAppStart}},
 	{"/actions/restart", []string{config.GrantAppStop, config.GrantAppStart}, nil},
+	// the app reloads its configuration (its template's reload command): its configuration's grant
+	{"/actions/reload", nil, []string{config.GrantAppConfig}},
 	{"/settings/actions/", nil, []string{config.GrantAppConfig}},
 	{"/git/", nil, []string{config.GrantAppGit}},
 
@@ -244,6 +254,7 @@ var clusterACLRules = []ACLRule{
 	{"/replication-plugin-stream", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/put", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/remove/", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-index-actions/reload/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/reinit/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/drop-source-objects/", nil, []string{config.GrantClusterReplication}},
 	{"/replication-plugin-actions/reset-stream/", nil, []string{config.GrantClusterReplication}},

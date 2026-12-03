@@ -10,6 +10,7 @@ import {
   stagingProxy,
   startProxy,
   stopProxy,
+  restartProxy,
   unprovisionProxy
 } from '../../../../redux/clusterSlice'
 import { useHref } from 'react-router-dom'
@@ -118,6 +119,15 @@ function ProxyMenu({
               openConfirmModal()
               setConfirmTitle(`Confirm stop proxy ${proxyName}?`)
               setConfirmHandler(() => () => dispatch(stopProxy({ clusterName, proxyId: row.proxyId })))
+            }
+          },
+          {
+            name: 'Restart Proxy',
+            isDisabled: !user?.grants['proxy-stop'] || !user?.grants['proxy-start'],
+            onClick: () => {
+              openConfirmModal()
+              setConfirmTitle(`Confirm restart proxy ${proxyName}? (stop, definition refresh, start, waited back)`)
+              setConfirmHandler(() => () => dispatch(restartProxy({ clusterName, proxyId: row.proxyId })))
             }
           },
           ...(orchestrator === 'opensvc'

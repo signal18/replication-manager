@@ -34,7 +34,7 @@ func (o *onPremiseOrchestrator) Name() string { return o.name }
 func (o *onPremiseOrchestrator) Type() string { return config.ConstOrchestratorOnPremise }
 
 func (o *onPremiseOrchestrator) Traits() OrchestratorTraits {
-	return OrchestratorTraits{HostBySSH: true}
+	return OrchestratorTraits{HostBySSH: true, UpgradesByScript: true}
 }
 
 func (o *onPremiseOrchestrator) Layout(server *ServerMonitor) ServiceLayout {

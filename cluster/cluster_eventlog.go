@@ -152,6 +152,18 @@ func flattenTomlValues(data []byte) (map[string]string, error) {
 			}
 			if sub, ok := v.(*toml.Tree); ok {
 				walk(key, sub)
+			} else if subs, ok := v.([]*toml.Tree); ok && k == "apps" && namedTables(subs) {
+				// an app's entry is one value, "apps.<name>" = its config (APP_CONFIG_SECTION.md):
+				// its nested tables (routes, paths, variables) have no name to diff by, and a peer
+				// replaces the app's config whole
+				for _, sub := range subs {
+					name := fmt.Sprintf("%v", sub.Get("name"))
+					content, err := appSectionEntryContent(sub)
+					if err != nil {
+						content = []byte(sub.String())
+					}
+					out[key+"."+name] = string(content)
+				}
 			} else if subs, ok := v.([]*toml.Tree); ok && namedTables(subs) {
 				// an array of named tables (the archive list, #2077) diffs per entry:
 				// "archive.<name>.<key>", so one changed setting is one event
@@ -260,6 +272,11 @@ func (cluster *Cluster) emitConfigChangeEvents(oldData []byte, newData []byte, s
 			}
 			if _, secret := config.ArchiveSecretName(k); secret {
 				// #2088: the secret moved into its archive's entry
+				continue
+			}
+			if strings.HasPrefix(k, "apps.") && !cluster.appConfigInSection() {
+				// app-config-in-section turned off: the apps leave the section for their files,
+				// they are not removed; a peer replaying the unset would drop them
 				continue
 			}
 			if config.IsSecretKvLegacyKey(k) {

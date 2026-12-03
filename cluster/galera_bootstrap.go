@@ -118,14 +118,17 @@ func (cluster *Cluster) pinGaleraBootstrap() func() {
 // each joiner waits pc.wait_prim_timeout for a Primary component: a joiner started
 // before the bootstrap node aborts ("failed to reach primary view", #2191). Other
 // topologies, or no bootstrap node (the cluster is up): the declared order.
+// Only the cluster's own servers: a child's server monitored here is provisioned by its own
+// cluster (ownServers).
 func (cluster *Cluster) galeraProvisionOrder() []*ServerMonitor {
-	for i, s := range cluster.Servers {
+	own := cluster.ownServers()
+	for i, s := range own {
 		if cluster.isGaleraBootstrapNode(s) {
-			order := append([]*ServerMonitor{s}, cluster.Servers[:i]...)
-			return append(order, cluster.Servers[i+1:]...)
+			order := append([]*ServerMonitor{s}, own[:i]...)
+			return append(order, own[i+1:]...)
 		}
 	}
-	return cluster.Servers
+	return own
 }
 
 // trackGaleraLastNodeSeen keeps lastmaster on the node seen last while a Galera cluster goes down.

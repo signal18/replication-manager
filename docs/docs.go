@@ -5250,9 +5250,101 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/apps/{appName}/actions/reload": {
+            "post": {
+                "description": "Runs the app's reload command (its template's APP_RELOAD_COMMAND), on each of its instances, through its orchestrator: the step a live resize ends with (OpenSVC: its service's task#reload). An app whose template has no reload command, or whose service has no reload task yet (update-opensvc-template adds it), answers 400; an orchestrator without one answers 501.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "App"
+                ],
+                "summary": "Reload an app's configuration",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Reload done",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No reload command, or no reload task in its service yet",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster or app not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "The reload failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "501": {
+                        "description": "Its orchestrator has no reload",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/apps/{appName}/actions/restart": {
             "post": {
-                "description": "Restart the app service for a given cluster and app",
+                "description": "Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5289,7 +5381,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "App Service Restarted",
+                        "description": "App Service restart started",
                         "schema": {
                             "type": "string"
                         }
@@ -5311,7 +5403,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/actions/restart/{node}": {
             "post": {
-                "description": "Restart the app service for a given cluster and app",
+                "description": "Restarts the app through the cluster action workflow, in the background: each instance stopped, its definition refreshed, started and waited back in its monitor state, one after the other (the client's prov-app-action-script replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator's own resource restart instead. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5347,14 +5439,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Node Name (optional). OpenSVC v3: without it, ALL or *, every instance restarts, one at a time by the orchestrator; with it, that instance only. OpenSVC v2: without it, the default node.",
+                        "description": "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node.",
                         "name": "node",
                         "in": "path"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "App Service Restarted",
+                        "description": "App Service restart started",
                         "schema": {
                             "type": "string"
                         }
@@ -6357,6 +6449,70 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template": {
+            "post": {
+                "description": "Applies the app's own template to it (the app is in drift, APPERR019): the reset from the template with the app's overrides kept, written by the config save, then, in the background, the cluster action apply-config over the app's instances: each stopped, its service definition and its config and secret maps pushed, started and waited back, one after the other (ERR00143 names an instance where it stopped). Preview it first with reset-from-template/preview.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "Apply the App's Template",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "steps done",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "App Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "steps done and the error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/apps/{appName}/settings/actions/reset-from-template": {
             "post": {
                 "description": "Reloads the app template configuration for a specific app in a cluster.",
@@ -6534,6 +6690,69 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Server Not Found\" or \"No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key}": {
+            "post": {
+                "description": "Forgets that the operator set a key of the app on purpose: the next reset from the template takes the template's value. The key is a template-owned setting (prov-app-memory) or a variable (variables.\u003cNAME\u003e). The app's value is unchanged until then.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "Clear an App Template Override",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "App Name",
+                        "name": "appName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Override key",
+                        "name": "key",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Override cleared",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "App Not Found or no such override",
                         "schema": {
                             "type": "string"
                         }
@@ -10261,6 +10480,65 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/proxies/{proxyName}/actions/restart": {
+            "post": {
+                "description": "Restarts the proxy through the cluster action workflow, in the background: stopped and waited down in its monitor state, its service definition refreshed where the orchestrator has one (the client's prov-proxy-action-script replaces that step when set), started and waited up. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it. Needs the proxy start and stop grants.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Proxies"
+                ],
+                "summary": "Restart Proxy Service",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Proxy Name",
+                        "name": "proxyName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Proxy restart started",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster Not Found\" \"Proxy Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/proxies/{proxyName}/actions/staging/{isStaging}": {
             "post": {
                 "description": "Set the proxy service for a given cluster and proxy to staging",
@@ -10800,6 +11078,68 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Invalid index",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The list is set by a config file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-index-actions/reload/{indexName}": {
+            "post": {
+                "description": "The index keeps its definition and its link (T27); its process is held, its position, checkpoints and CDC work tables purged, and its next init empties its table and fills it again from its source. WARN0352 on the master says the index is reloading until its link runs again.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Reload one index of the denormalize mode from its source",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Index Name",
+                        "name": "indexName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Index reload requested",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Unknown index, or an index with no process yet",
                         "schema": {
                             "type": "string"
                         }
@@ -19089,6 +19429,91 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/servers/{serverName}/replication-link-actions/{linkName}/{action}": {
+            "post": {
+                "description": "Acts on the link named linkName of the server (its name there: a native channel, \"default\" for the unnamed one; a CDC link cdc:\u003cfeed\u003e, e.g. cdc:index-sales), never on its other links, through its plugin (law T27: the link is kept). stop: STOP SLAVE '\u003cchannel\u003e' (a CDC link: its process disabled); start: START SLAVE '\u003cchannel\u003e' (enabled); skip-event: stop, skip the next event of its apply, start; reset-positions: stop, then RESET SLAVE '\u003cchannel\u003e' without ALL, left stopped. A stop or a reset opens WARN0352 naming the server, the channel, what was done and by whom until the link runs again; a failure answers an error and opens WARN0373. Answers the statements run.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DatabaseReplication"
+                ],
+                "summary": "Stop, start, skip an event or reset the positions of one replication link",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Server Name",
+                        "name": "serverName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Link name on the server (default: the unnamed channel)",
+                        "name": "linkName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "stop",
+                            "start",
+                            "skip-event",
+                            "reset-positions"
+                        ],
+                        "type": "string",
+                        "description": "Action",
+                        "name": "action",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "the statements run",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No such link, or an action its plugin does not support",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Cluster Not Found, Server Not Found, or the action failed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/servers/{serverName}/schemas": {
             "get": {
                 "description": "Retrieves the schemas of a specified server within a cluster.",
@@ -24572,6 +24997,52 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/topology/derived-apps": {
+            "get": {
+                "description": "The cluster's database servers and proxies shown as apps, derived at read time from the cluster's config (APP_CONFIG_SECTION.md): implicit template rdbms/\u003cflavor\u003e or proxy/\u003ctype\u003e, monitor mode rdbms or proxy, the plan (DBU from prov-db-*, the cluster plan winning over any template size; APU from prov-proxy-*) with its consumption from the ledger, the cluster defaults each member inherits and what it overrides. Read-only: never written, never in the app list, never checked by the apps' loop; the servers and proxies stay monitored by their own monitors.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Apps"
+                ],
+                "summary": "List the cluster's members as derived apps",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "derived apps",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.DerivedApp"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/topology/http-logs": {
             "get": {
                 "description": "Returns cluster logs for the specified type (in-memory buffer), or — for general/task with ?since=/?until= — a bounded scan of on-disk log history. Available types: general, task, security, workload, ddl, schema, variable-change, sysbench. Without logType returns all logs.",
@@ -24990,6 +25461,58 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/topology/rows": {
+            "get": {
+                "description": "One row per monitored object (its servers, its children's masters, its CDC links, its product-monitored apps) and one per replication link into them from a parent, in the table's order, each in the one shape the GUI renders (cluster.MonitorRow): its logo (product, flavor), its badge (role, suffix, state), the row it hangs from, its replication columns, the actions of its menu. Read only, as topology/servers.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTopology"
+                ],
+                "summary": "Rows of the servers table of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.MonitorRow"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "this API token is not scoped to the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -29610,6 +30133,10 @@ const docTemplate = `{
                 "state": {
                     "type": "string"
                 },
+                "templateDrift": {
+                    "description": "TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),\n\"\" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).",
+                    "type": "string"
+                },
                 "templateMD5": {
                     "type": "string"
                 },
@@ -30153,24 +30680,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -30371,6 +30893,120 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.CDCInfo": {
+            "type": "object",
+            "properties": {
+                "appliedSeq": {
+                    "type": "integer"
+                },
+                "checkpointBytes": {
+                    "type": "integer"
+                },
+                "destSchema": {
+                    "type": "string"
+                },
+                "index": {
+                    "type": "string"
+                },
+                "lagCheckpoints": {
+                    "type": "integer"
+                },
+                "lagSeconds": {
+                    "type": "integer"
+                },
+                "lastCheckpoint": {
+                    "description": "RFC 3339: the status time (publish) or the subscriber's last-seen time",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "the stream in the bucket, s3://bucket/prefix",
+                    "type": "string"
+                },
+                "pendingReset": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "publishedBytes": {
+                    "type": "integer"
+                },
+                "publishedSeq": {
+                    "type": "integer"
+                },
+                "runsAs": {
+                    "type": "string"
+                },
+                "startedBy": {
+                    "type": "string"
+                },
+                "targetEngine": {
+                    "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/cluster.ReplicationStreamUsage"
+                }
+            }
+        },
+        "cluster.CDCRemote": {
+            "type": "object",
+            "properties": {
+                "cluster": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "errors": {
+                    "description": "Errors, Warnings: the remote cluster's open states (their texts, at most cdcRemoteMaxAlerts)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reachable": {
+                    "type": "boolean"
+                },
+                "readAt": {
+                    "type": "string"
+                },
+                "reader": {
+                    "description": "Reader: the apply side of the link, its feed as the remote cluster reports it",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.ReplicationStreamStatus"
+                        }
+                    ]
+                },
+                "servers": {
+                    "description": "Servers: the remote cluster's servers and their states",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.CDCRemoteServer"
+                    }
+                },
+                "url": {
+                    "type": "string"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "cluster.CDCRemoteServer": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.CatalogueRebuild": {
             "type": "object",
             "properties": {
@@ -30458,8 +31094,7 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -30597,6 +31232,118 @@ const docTemplate = `{
                 },
                 "versions": {
                     "type": "integer"
+                }
+            }
+        },
+        "cluster.DerivedApp": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string"
+                },
+                "appMonitorMode": {
+                    "description": "rdbms | proxy",
+                    "type": "string"
+                },
+                "derived": {
+                    "description": "always true: derived from the cluster's config, never written",
+                    "type": "boolean"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "inherits": {
+                    "description": "the cluster's defaults it takes",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.DerivedAppSetting"
+                    }
+                },
+                "kind": {
+                    "description": "database | proxy",
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "overrides": {
+                    "description": "what is its own, against the defaults",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.DerivedAppSetting"
+                    }
+                },
+                "plan": {
+                    "$ref": "#/definitions/cluster.DerivedAppPlan"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "provAppTemplate": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.DerivedAppPlan": {
+            "type": "object",
+            "properties": {
+                "binding": {
+                    "description": "the axis the plan's units follow",
+                    "type": "string"
+                },
+                "consumed": {
+                    "description": "units consumed, from the ledger; 0 unmeasured",
+                    "type": "number"
+                },
+                "consumedSeen": {
+                    "description": "a consumption reading exists",
+                    "type": "boolean"
+                },
+                "planUnitsCap": {
+                    "description": "the cluster plan's share for one member (DBU)",
+                    "type": "number"
+                },
+                "planned": {
+                    "description": "units reserved, from the ledger",
+                    "type": "number"
+                },
+                "provAppCpuCores": {
+                    "type": "string"
+                },
+                "provAppDiskSize": {
+                    "type": "string"
+                },
+                "provAppMemory": {
+                    "type": "string"
+                },
+                "source": {
+                    "description": "the settings the plan comes from",
+                    "type": "string"
+                },
+                "unit": {
+                    "description": "DBU (database) or APU (proxy)",
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.DerivedAppSetting": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "description": "Default: the cluster's value, set when the member's differs (an override)",
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
                 }
             }
         },
@@ -30772,6 +31519,91 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.ExternalReplica": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "applyRunning": {
+                    "type": "boolean"
+                },
+                "cluster": {
+                    "description": "its cluster",
+                    "type": "string"
+                },
+                "copyRunning": {
+                    "type": "boolean"
+                },
+                "destination": {
+                    "description": "Destination: where an S3 publish no one subscribed to yet writes (s3://bucket/prefix)",
+                    "type": "string"
+                },
+                "flavor": {
+                    "description": "its engine (utils/version flavor), for its icon",
+                    "type": "string"
+                },
+                "gtid": {
+                    "type": "string"
+                },
+                "lagCheckpoints": {
+                    "description": "LagCheckpoints, LastSeen, Account: a remote child (an S3 subscriber): the checkpoints it\nhas not applied yet, when its subscriber object was written, the account it runs as",
+                    "type": "integer"
+                },
+                "lagSeconds": {
+                    "type": "integer"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastSeen": {
+                    "type": "string"
+                },
+                "link": {
+                    "description": "the remote replication-manager's public address",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "the link: its channel or feed name",
+                    "type": "string"
+                },
+                "plugin": {
+                    "type": "string"
+                },
+                "pluginIcon": {
+                    "type": "string"
+                },
+                "pluginLabel": {
+                    "type": "string"
+                },
+                "pluginType": {
+                    "type": "string"
+                },
+                "remote": {
+                    "description": "Remote: a cluster of another replication-manager (an S3 subscriber): no action from here",
+                    "type": "boolean"
+                },
+                "server": {
+                    "description": "the replica server's name as repman names servers (host:port); \"\" for an S3 publish no one subscribed to yet",
+                    "type": "string"
+                },
+                "serverId": {
+                    "description": "ServerID: the server's id in its cluster, for a server of this instance: the GUI's actions\non it use its cluster's own routes and rights (stop-slave, start-slave)",
+                    "type": "string"
+                },
+                "state": {
+                    "description": "Slave, SlaveLate, SlaveErr, Suspect: the words of this cluster's replicas",
+                    "type": "string"
+                },
+                "transport": {
+                    "type": "string"
+                },
+                "uri": {
+                    "description": "its replication-manager's URI (this instance's for a local child)",
+                    "type": "string"
+                }
+            }
+        },
         "cluster.GraphiteFilterList": {
             "type": "object",
             "properties": {
@@ -30884,6 +31716,153 @@ const docTemplate = `{
                 },
                 "memBytes": {
                     "type": "number"
+                }
+            }
+        },
+        "cluster.MonitorRow": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "cdcInfo": {
+                    "$ref": "#/definitions/cluster.CDCInfo"
+                },
+                "cluster": {
+                    "type": "string"
+                },
+                "configDiff": {
+                    "type": "boolean"
+                },
+                "delay": {
+                    "type": "integer"
+                },
+                "details": {
+                    "description": "the details of the expanded row and the card: a link's, a CDC link's, an app's product monitor",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.RowLinkDetails"
+                        }
+                    ]
+                },
+                "eventScheduler": {
+                    "type": "boolean"
+                },
+                "external": {
+                    "description": "External: a link between this cluster and another as the cluster lists it (externalReplicas),\nwhat the actions on a child's master and a CDC link act on",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.ExternalReplica"
+                        }
+                    ]
+                },
+                "failCount": {
+                    "description": "the server columns",
+                    "type": "string"
+                },
+                "flavor": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "ignored": {
+                    "type": "boolean"
+                },
+                "ignoredRO": {
+                    "type": "boolean"
+                },
+                "io": {
+                    "description": "IO, SQL, Delay, Position, PositionKind, UsingGtid: the replication columns, its link's or the\nserver's first channel's",
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "link": {
+                    "description": "Link: a link row's channel (its name on its target)",
+                    "type": "string"
+                },
+                "maintenance": {
+                    "type": "boolean"
+                },
+                "monitor": {
+                    "$ref": "#/definitions/cluster.AppProductStatus"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "objectId": {
+                    "description": "ObjectId, Cluster: the monitored object the row shows (a link: its target's) and its cluster",
+                    "type": "string"
+                },
+                "ownRole": {
+                    "type": "string"
+                },
+                "parentId": {
+                    "description": "ParentId: the row it hangs from (a link's target, a child master's or CDC link's source master)",
+                    "type": "string"
+                },
+                "position": {
+                    "type": "string"
+                },
+                "positionKind": {
+                    "type": "string"
+                },
+                "preferred": {
+                    "type": "boolean"
+                },
+                "product": {
+                    "description": "Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;\na link: its destination engine)",
+                    "type": "string"
+                },
+                "readOnly": {
+                    "type": "boolean"
+                },
+                "remote": {
+                    "$ref": "#/definitions/cluster.CDCRemote"
+                },
+                "role": {
+                    "description": "Role, RoleSuffix, State: the badge (rowRoleState); OwnRole: its role in its own cluster when\nthe row shows it from another (a child's master in its parent's table)",
+                    "type": "string"
+                },
+                "roleSuffix": {
+                    "type": "string"
+                },
+                "semiSyncMaster": {
+                    "type": "boolean"
+                },
+                "semiSyncSlave": {
+                    "type": "boolean"
+                },
+                "siblings": {
+                    "description": "Siblings: every link of the row's target from its parent (the stop of a child's master acts\non all of them)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "signal": {
+                    "description": "Signal: the replication signal after the logo (a link between two clusters); SignalStopped:\nwhy it is stopped, \"\" running",
+                    "type": "boolean"
+                },
+                "signalStopped": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "sql": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "usingGtid": {
+                    "type": "string"
                 }
             }
         },
@@ -31438,6 +32417,35 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "cluster.RowLinkDetails": {
+            "type": "object",
+            "properties": {
+                "applied": {
+                    "type": "string"
+                },
+                "engine": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "into": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "plugin": {
+                    "type": "string"
+                },
+                "read": {
+                    "type": "string"
                 }
             }
         },
@@ -32144,6 +33152,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provAppTemplate": {
+                    "type": "string"
+                },
+                "provAppTemplateOverrides": {
+                    "description": "ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset\nfrom the template (the preserved variables of the database, for an app): a template-owned\nsetting by its name (prov-app-memory), a deployment variable as variables.\u003cNAME\u003e.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "provAppTemplateVersion": {
+                    "description": "ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the\nchecksum of the template's content (sha256:\u003chex\u003e, APP_CONFIG_SECTION.md). Recorded at a\ncreation and at a reset from the template; an app saved before it records the template's\nversion of the first drift check. The template's version moves on: APPERR019 (drift).",
                     "type": "string"
                 }
             }
@@ -33176,6 +34195,10 @@ const docTemplate = `{
                 },
                 "appApiTokenExpireDays": {
                     "type": "integer"
+                },
+                "appConfigInSection": {
+                    "description": "the apps are saved as [[saved-\u003ccluster\u003e.apps]] in the cluster's config (APP_CONFIG_SECTION.md); off: one apps/\u003capp\u003e.toml per app, as before",
+                    "type": "boolean"
                 },
                 "appErrorDebounceThreshold": {
                     "type": "integer"
@@ -35234,6 +36257,9 @@ const docTemplate = `{
                 "printDelayStatInterval": {
                     "type": "integer"
                 },
+                "provAppActionScript": {
+                    "type": "string"
+                },
                 "provAppAgents": {
                     "type": "string"
                 },
@@ -35307,6 +36333,9 @@ const docTemplate = `{
                 },
                 "provDBForceWriteConfig": {
                     "type": "boolean"
+                },
+                "provDbActionScript": {
+                    "type": "string"
                 },
                 "provDbAgents": {
                     "type": "string"
@@ -35613,6 +36642,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provPlanIncreaseScript": {
+                    "type": "string"
+                },
+                "provProxyActionScript": {
                     "type": "string"
                 },
                 "provProxyAgents": {
@@ -36616,8 +37648,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -36652,8 +37683,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",
@@ -38268,11 +39298,17 @@ const docTemplate = `{
                 "field": {
                     "type": "string"
                 },
+                "key": {
+                    "type": "string"
+                },
                 "new": {
                     "type": "string"
                 },
                 "old": {
                     "type": "string"
+                },
+                "override": {
+                    "type": "boolean"
                 }
             }
         },

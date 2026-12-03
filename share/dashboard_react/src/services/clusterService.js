@@ -1,6 +1,7 @@
 import { getApi } from './apiHelper'
 
 export const clusterService = {
+  getClusterDerivedApps,
   getReplicationPluginStream,
   // Cluster data APIs
   getClusterData,
@@ -9,6 +10,10 @@ export const clusterService = {
   getClusterLogHistory,
   getClusterMaster,
   getClusterServers,
+  getClusterRows,
+  replicationLinkAction,
+  reloadReplicationPluginIndex,
+  reloadApp,
   getClusterProxies,
   getClusterCertificates,
   getTopProcess,
@@ -179,6 +184,7 @@ export const clusterService = {
   unprovisionProxy,
   startProxy,
   stopProxy,
+  restartProxy,
   abortProxy,
   clearProxy,
   stagingProxy,
@@ -304,6 +310,26 @@ function getClusterMaster(clusterName, baseURL) {
 
 function getClusterServers(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/topology/servers`)
+}
+
+// the rows of the servers table (MONITOR_PLUGIN.md, the row of a monitored object)
+function getClusterRows(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/topology/rows`)
+}
+
+// one link of a server: stop, start, skip-event, reset-positions ("default": the unnamed channel)
+function replicationLinkAction(clusterName, serverId, link, action, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/replication-link-actions/${encodeURIComponent(link || 'default')}/${action}`)
+}
+
+// one index reloaded from its source
+function reloadReplicationPluginIndex(clusterName, indexName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-index-actions/reload/${encodeURIComponent(indexName)}`)
+}
+
+// an app reloads its configuration (its template's reload command)
+function reloadApp(clusterName, appId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/actions/reload`)
 }
 
 function getClusterProxies(clusterName, baseURL) {
@@ -831,6 +857,10 @@ function stopProxy(clusterName, proxyId, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/proxies/${proxyId}/actions/stop`)
 }
 
+function restartProxy(clusterName, proxyId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/proxies/${proxyId}/actions/restart`)
+}
+
 function abortProxy(clusterName, proxyId, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/proxies/${proxyId}/actions/abort`)
 }
@@ -1045,6 +1075,11 @@ function addClusterShard(clusterName, shardClusterName, formdata, baseURL) {
 
 function getClusterApps(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/topology/apps`)
+}
+
+// the database servers and proxies as apps derived from the cluster's config, read-only
+function getClusterDerivedApps(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/topology/derived-apps`)
 }
 
 //#region App management APIs

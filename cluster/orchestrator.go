@@ -70,6 +70,8 @@ type OrchestratorTraits struct {
 	HasHost             bool // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
 	HostIsLocal         bool // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
 	HostBySSH           bool // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
+	UpgradesByScript    bool // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
+	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and
@@ -129,6 +131,10 @@ type DatabaseOrchestrator interface {
 	UpgradeDatabaseService(server *ServerMonitor) error
 	// DatabaseServiceDefinition is the definition as the backend holds it.
 	DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error)
+	// RenderDatabaseServiceDefinition renders the definition the backend would receive,
+	// without pushing it: the check a reprovision runs before it destroys a server.
+	// ErrOrchestratorNotSupported: the backend has no definition to render.
+	RenderDatabaseServiceDefinition(server *ServerMonitor) error
 	// DatabaseServiceImage is the image the service runs today.
 	DatabaseServiceImage(server *ServerMonitor) (string, error)
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
@@ -163,6 +169,13 @@ type AppOrchestrator interface {
 	WithdrawAppRoutes(app *App) error
 	AbortAppService(app *App) error
 	ClearAppInstanceState(app *App, node string) error
+	// AppInstanceNodes lists the nodes that run an instance of the app, so an action acts on
+	// one instance at a time (OpenSVC v3). ErrOrchestratorNotSupported: the app is acted on
+	// as a whole service.
+	AppInstanceNodes(app *App) ([]string, error)
+	// ReloadAppService makes the running app reload its configuration (its template's
+	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
+	ReloadAppService(app *App) error
 }
 
 // SecretOrchestrator is the shared secret the services of a cluster read.

@@ -762,6 +762,11 @@ definitions:
         type: string
       state:
         type: string
+      templateDrift:
+        description: |-
+          TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
+          "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).
+        type: string
       templateMD5:
         type: string
       templateMD5Prov:
@@ -1178,19 +1183,14 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
-        format: float64
         type: number
       bau:
-        format: float64
         type: number
       bku:
-        format: float64
         type: number
       dbu:
-        format: float64
         type: number
       gwu:
-        format: float64
         type: number
       overPct:
         type: integer
@@ -1386,6 +1386,84 @@ definitions:
           type: string
         type: array
     type: object
+  cluster.CDCInfo:
+    properties:
+      appliedSeq:
+        type: integer
+      checkpointBytes:
+        type: integer
+      destSchema:
+        type: string
+      index:
+        type: string
+      lagCheckpoints:
+        type: integer
+      lagSeconds:
+        type: integer
+      lastCheckpoint:
+        description: 'RFC 3339: the status time (publish) or the subscriber''s last-seen
+          time'
+        type: string
+      path:
+        description: the stream in the bucket, s3://bucket/prefix
+        type: string
+      pendingReset:
+        type: string
+      provider:
+        type: string
+      publishedBytes:
+        type: integer
+      publishedSeq:
+        type: integer
+      runsAs:
+        type: string
+      startedBy:
+        type: string
+      targetEngine:
+        type: string
+      usage:
+        $ref: '#/definitions/cluster.ReplicationStreamUsage'
+    type: object
+  cluster.CDCRemote:
+    properties:
+      cluster:
+        type: string
+      error:
+        type: string
+      errors:
+        description: 'Errors, Warnings: the remote cluster''s open states (their texts,
+          at most cdcRemoteMaxAlerts)'
+        items:
+          type: string
+        type: array
+      reachable:
+        type: boolean
+      readAt:
+        type: string
+      reader:
+        allOf:
+        - $ref: '#/definitions/cluster.ReplicationStreamStatus'
+        description: 'Reader: the apply side of the link, its feed as the remote cluster
+          reports it'
+      servers:
+        description: 'Servers: the remote cluster''s servers and their states'
+        items:
+          $ref: '#/definitions/cluster.CDCRemoteServer'
+        type: array
+      url:
+        type: string
+      warnings:
+        items:
+          type: string
+        type: array
+    type: object
+  cluster.CDCRemoteServer:
+    properties:
+      name:
+        type: string
+      state:
+        type: string
+    type: object
   cluster.CatalogueRebuild:
     properties:
       archive:
@@ -1445,7 +1523,6 @@ definitions:
       accrued:
         additionalProperties:
           items:
-            format: float64
             type: number
           type: array
         description: |-
@@ -1548,6 +1625,85 @@ definitions:
         type: string
       versions:
         type: integer
+    type: object
+  cluster.DerivedApp:
+    properties:
+      agent:
+        type: string
+      appMonitorMode:
+        description: rdbms | proxy
+        type: string
+      derived:
+        description: 'always true: derived from the cluster''s config, never written'
+        type: boolean
+      host:
+        type: string
+      id:
+        type: string
+      inherits:
+        description: the cluster's defaults it takes
+        items:
+          $ref: '#/definitions/cluster.DerivedAppSetting'
+        type: array
+      kind:
+        description: database | proxy
+        type: string
+      name:
+        type: string
+      overrides:
+        description: what is its own, against the defaults
+        items:
+          $ref: '#/definitions/cluster.DerivedAppSetting'
+        type: array
+      plan:
+        $ref: '#/definitions/cluster.DerivedAppPlan'
+      port:
+        type: string
+      provAppTemplate:
+        type: string
+      state:
+        type: string
+    type: object
+  cluster.DerivedAppPlan:
+    properties:
+      binding:
+        description: the axis the plan's units follow
+        type: string
+      consumed:
+        description: units consumed, from the ledger; 0 unmeasured
+        type: number
+      consumedSeen:
+        description: a consumption reading exists
+        type: boolean
+      planUnitsCap:
+        description: the cluster plan's share for one member (DBU)
+        type: number
+      planned:
+        description: units reserved, from the ledger
+        type: number
+      provAppCpuCores:
+        type: string
+      provAppDiskSize:
+        type: string
+      provAppMemory:
+        type: string
+      source:
+        description: the settings the plan comes from
+        type: string
+      unit:
+        description: DBU (database) or APU (proxy)
+        type: string
+    type: object
+  cluster.DerivedAppSetting:
+    properties:
+      default:
+        description: 'Default: the cluster''s value, set when the member''s differs
+          (an override)'
+        type: string
+      key:
+        type: string
+      value:
+        type: string
     type: object
   cluster.Diff:
     properties:
@@ -1662,6 +1818,74 @@ definitions:
           $ref: '#/definitions/cluster.EventSchemaServerView'
         type: array
     type: object
+  cluster.ExternalReplica:
+    properties:
+      account:
+        type: string
+      applyRunning:
+        type: boolean
+      cluster:
+        description: its cluster
+        type: string
+      copyRunning:
+        type: boolean
+      destination:
+        description: 'Destination: where an S3 publish no one subscribed to yet writes
+          (s3://bucket/prefix)'
+        type: string
+      flavor:
+        description: its engine (utils/version flavor), for its icon
+        type: string
+      gtid:
+        type: string
+      lagCheckpoints:
+        description: |-
+          LagCheckpoints, LastSeen, Account: a remote child (an S3 subscriber): the checkpoints it
+          has not applied yet, when its subscriber object was written, the account it runs as
+        type: integer
+      lagSeconds:
+        type: integer
+      lastError:
+        type: string
+      lastSeen:
+        type: string
+      link:
+        description: the remote replication-manager's public address
+        type: string
+      name:
+        description: 'the link: its channel or feed name'
+        type: string
+      plugin:
+        type: string
+      pluginIcon:
+        type: string
+      pluginLabel:
+        type: string
+      pluginType:
+        type: string
+      remote:
+        description: 'Remote: a cluster of another replication-manager (an S3 subscriber):
+          no action from here'
+        type: boolean
+      server:
+        description: the replica server's name as repman names servers (host:port);
+          "" for an S3 publish no one subscribed to yet
+        type: string
+      serverId:
+        description: |-
+          ServerID: the server's id in its cluster, for a server of this instance: the GUI's actions
+          on it use its cluster's own routes and rights (stop-slave, start-slave)
+        type: string
+      state:
+        description: 'Slave, SlaveLate, SlaveErr, Suspect: the words of this cluster''s
+          replicas'
+        type: string
+      transport:
+        type: string
+      uri:
+        description: its replication-manager's URI (this instance's for a local child)
+        type: string
+    type: object
   cluster.GraphiteFilterList:
     properties:
       blacklist:
@@ -1743,6 +1967,119 @@ definitions:
         type: number
       memBytes:
         type: number
+    type: object
+  cluster.MonitorRow:
+    properties:
+      actions:
+        items:
+          type: string
+        type: array
+      cdcInfo:
+        $ref: '#/definitions/cluster.CDCInfo'
+      cluster:
+        type: string
+      configDiff:
+        type: boolean
+      delay:
+        type: integer
+      details:
+        allOf:
+        - $ref: '#/definitions/cluster.RowLinkDetails'
+        description: 'the details of the expanded row and the card: a link''s, a CDC
+          link''s, an app''s product monitor'
+      eventScheduler:
+        type: boolean
+      external:
+        allOf:
+        - $ref: '#/definitions/cluster.ExternalReplica'
+        description: |-
+          External: a link between this cluster and another as the cluster lists it (externalReplicas),
+          what the actions on a child's master and a CDC link act on
+      failCount:
+        description: the server columns
+        type: string
+      flavor:
+        type: string
+      id:
+        type: string
+      ignored:
+        type: boolean
+      ignoredRO:
+        type: boolean
+      io:
+        description: |-
+          IO, SQL, Delay, Position, PositionKind, UsingGtid: the replication columns, its link's or the
+          server's first channel's
+        type: string
+      kind:
+        type: string
+      link:
+        description: 'Link: a link row''s channel (its name on its target)'
+        type: string
+      maintenance:
+        type: boolean
+      monitor:
+        $ref: '#/definitions/cluster.AppProductStatus'
+      name:
+        type: string
+      objectId:
+        description: 'ObjectId, Cluster: the monitored object the row shows (a link:
+          its target''s) and its cluster'
+        type: string
+      ownRole:
+        type: string
+      parentId:
+        description: 'ParentId: the row it hangs from (a link''s target, a child master''s
+          or CDC link''s source master)'
+        type: string
+      position:
+        type: string
+      positionKind:
+        type: string
+      preferred:
+        type: boolean
+      product:
+        description: |-
+          Product, Flavor: the logo (mariadb, mysql, postgresql, redis/valkey, memcached, manticore;
+          a link: its destination engine)
+        type: string
+      readOnly:
+        type: boolean
+      remote:
+        $ref: '#/definitions/cluster.CDCRemote'
+      role:
+        description: |-
+          Role, RoleSuffix, State: the badge (rowRoleState); OwnRole: its role in its own cluster when
+          the row shows it from another (a child's master in its parent's table)
+        type: string
+      roleSuffix:
+        type: string
+      semiSyncMaster:
+        type: boolean
+      semiSyncSlave:
+        type: boolean
+      siblings:
+        description: |-
+          Siblings: every link of the row's target from its parent (the stop of a child's master acts
+          on all of them)
+        items:
+          type: string
+        type: array
+      signal:
+        description: |-
+          Signal: the replication signal after the logo (a link between two clusters); SignalStopped:
+          why it is stopped, "" running
+        type: boolean
+      signalStopped:
+        type: string
+      source:
+        type: string
+      sql:
+        type: string
+      state:
+        type: string
+      usingGtid:
+        type: string
     type: object
   cluster.MonthStatement:
     properties:
@@ -2118,6 +2455,25 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  cluster.RowLinkDetails:
+    properties:
+      applied:
+        type: string
+      engine:
+        type: string
+      error:
+        type: string
+      from:
+        type: string
+      into:
+        type: string
+      link:
+        type: string
+      plugin:
+        type: string
+      read:
+        type: string
     type: object
   cluster.SecretHistoryPruneSummary:
     properties:
@@ -2649,6 +3005,21 @@ definitions:
           1h); empty = the cluster default
         type: string
       provAppTemplate:
+        type: string
+      provAppTemplateOverrides:
+        description: |-
+          ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset
+          from the template (the preserved variables of the database, for an app): a template-owned
+          setting by its name (prov-app-memory), a deployment variable as variables.<NAME>.
+        items:
+          type: string
+        type: array
+      provAppTemplateVersion:
+        description: |-
+          ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the
+          checksum of the template's content (sha256:<hex>, APP_CONFIG_SECTION.md). Recorded at a
+          creation and at a reset from the template; an app saved before it records the template's
+          version of the first drift check. The template's version moves on: APPERR019 (drift).
         type: string
     type: object
   config.ArchiveConfig:
@@ -3400,6 +3771,10 @@ definitions:
         type: boolean
       appApiTokenExpireDays:
         type: integer
+      appConfigInSection:
+        description: 'the apps are saved as [[saved-<cluster>.apps]] in the cluster''s
+          config (APP_CONFIG_SECTION.md); off: one apps/<app>.toml per app, as before'
+        type: boolean
       appErrorDebounceThreshold:
         type: integer
       appHosts:
@@ -4793,6 +5168,8 @@ definitions:
         type: boolean
       printDelayStatInterval:
         type: integer
+      provAppActionScript:
+        type: string
       provAppAgents:
         type: string
       provAppCpuCores:
@@ -4849,6 +5226,8 @@ definitions:
         type: string
       provDBForceWriteConfig:
         type: boolean
+      provDbActionScript:
+        type: string
       provDbAgents:
         type: string
       provDbBinaryBasedir:
@@ -5075,6 +5454,8 @@ definitions:
       provOrchestratorEnable:
         type: string
       provPlanIncreaseScript:
+        type: string
+      provProxyActionScript:
         type: string
       provProxyAgents:
         type: string
@@ -5758,7 +6139,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       extension:
         type: string
@@ -5782,7 +6162,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       fileIds:
         items:
@@ -6956,10 +7335,14 @@ definitions:
     properties:
       field:
         type: string
+      key:
+        type: string
       new:
         type: string
       old:
         type: string
+      override:
+        type: boolean
     type: object
   server.appTemplateResetPreview:
     properties:
@@ -10320,11 +10703,13 @@ paths:
       summary: Provision App Service
       tags:
       - Apps
-  /api/clusters/{clusterName}/apps/{appName}/actions/restart:
+  /api/clusters/{clusterName}/apps/{appName}/actions/reload:
     post:
-      consumes:
-      - application/json
-      description: Restart the app service for a given cluster and app
+      description: 'Runs the app''s reload command (its template''s APP_RELOAD_COMMAND),
+        on each of its instances, through its orchestrator: the step a live resize
+        ends with (OpenSVC: its service''s task#reload). An app whose template has
+        no reload command, or whose service has no reload task yet (update-opensvc-template
+        adds it), answers 400; an orchestrator without one answers 501.'
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -10346,7 +10731,76 @@ paths:
       - application/json
       responses:
         "200":
-          description: App Service Restarted
+          description: Reload done
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: No reload command, or no reload task in its service yet
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: No valid ACL
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Cluster or app not found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: The reload failed
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "501":
+          description: Its orchestrator has no reload
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Reload an app's configuration
+      tags:
+      - App
+  /api/clusters/{clusterName}/apps/{appName}/actions/restart:
+    post:
+      consumes:
+      - application/json
+      description: 'Restarts the app through the cluster action workflow, in the background:
+        each instance stopped, its definition refreshed, started and waited back in
+        its monitor state, one after the other (the client''s prov-app-action-script
+        replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator''s
+        own resource restart instead. Steps in the maintenance log; CINF0043 while
+        it runs, ERR00143 when a step stopped it.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: App Service restart started
           schema:
             type: string
         "403":
@@ -10364,7 +10818,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: Restart the app service for a given cluster and app
+      description: 'Restarts the app through the cluster action workflow, in the background:
+        each instance stopped, its definition refreshed, started and waited back in
+        its monitor state, one after the other (the client''s prov-app-action-script
+        replaces the refresh when set). A rid (OpenSVC container#N) is the orchestrator''s
+        own resource restart instead. Steps in the maintenance log; CINF0043 while
+        it runs, ERR00143 when a step stopped it.'
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -10382,8 +10841,8 @@ paths:
         name: appName
         required: true
         type: string
-      - description: 'Node Name (optional). OpenSVC v3: without it, ALL or *, every
-          instance restarts, one at a time by the orchestrator; with it, that instance
+      - description: 'Node Name (optional). Without it, ALL or *: every running instance,
+          one after the other (OpenSVC v3), or the service; with it, that instance
           only. OpenSVC v2: without it, the default node.'
         in: path
         name: node
@@ -10392,7 +10851,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: App Service Restarted
+          description: App Service restart started
           schema:
             type: string
         "403":
@@ -11093,6 +11552,55 @@ paths:
       summary: Get App Service Config
       tags:
       - Apps
+  /api/clusters/{clusterName}/apps/{appName}/settings/actions/apply-template:
+    post:
+      description: 'Applies the app''s own template to it (the app is in drift, APPERR019):
+        the reset from the template with the app''s overrides kept, written by the
+        config save, then, in the background, the cluster action apply-config over
+        the app''s instances: each stopped, its service definition and its config
+        and secret maps pushed, started and waited back, one after the other (ERR00143
+        names an instance where it stopped). Preview it first with reset-from-template/preview.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: steps done
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: App Not Found
+          schema:
+            type: string
+        "500":
+          description: steps done and the error
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Apply the App's Template
+      tags:
+      - Apps
   /api/clusters/{clusterName}/apps/{appName}/settings/actions/reset-from-template:
     post:
       consumes:
@@ -11219,6 +11727,52 @@ paths:
           schema:
             type: string
       summary: Save App to Template
+      tags:
+      - Apps
+  /api/clusters/{clusterName}/apps/{appName}/settings/actions/template-override/clear/{key}:
+    post:
+      description: 'Forgets that the operator set a key of the app on purpose: the
+        next reset from the template takes the template''s value. The key is a template-owned
+        setting (prov-app-memory) or a variable (variables.<NAME>). The app''s value
+        is unchanged until then.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      - description: Override key
+        in: path
+        name: key
+        required: true
+        type: string
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: Override cleared
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: App Not Found or no such override
+          schema:
+            type: string
+      summary: Clear an App Template Override
       tags:
       - Apps
   /api/clusters/{clusterName}/apps/{appName}/storages/{field}/add:
@@ -13859,6 +14413,51 @@ paths:
       summary: Provision Proxy Service
       tags:
       - Proxies
+  /api/clusters/{clusterName}/proxies/{proxyName}/actions/restart:
+    post:
+      description: 'Restarts the proxy through the cluster action workflow, in the
+        background: stopped and waited down in its monitor state, its service definition
+        refreshed where the orchestrator has one (the client''s prov-proxy-action-script
+        replaces that step when set), started and waited up. Steps in the maintenance
+        log; CINF0043 while it runs, ERR00143 when a step stopped it. Needs the proxy
+        start and stop grants.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Proxy Name
+        in: path
+        name: proxyName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Proxy restart started
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: Cluster Not Found" "Proxy Not Found
+          schema:
+            type: string
+      summary: Restart Proxy Service
+      tags:
+      - Proxies
   /api/clusters/{clusterName}/proxies/{proxyName}/actions/staging/{isStaging}:
     post:
       consumes:
@@ -14254,6 +14853,51 @@ paths:
           schema:
             type: string
       summary: Add or change an index of the denormalize mode
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-index-actions/reload/{indexName}:
+    post:
+      description: The index keeps its definition and its link (T27); its process
+        is held, its position, checkpoints and CDC work tables purged, and its next
+        init empties its table and fills it again from its source. WARN0352 on the
+        master says the index is reloading until its link runs again.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Index Name
+        in: path
+        name: indexName
+        required: true
+        type: string
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: Index reload requested
+          schema:
+            type: string
+        "400":
+          description: Unknown index, or an index with no process yet
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "409":
+          description: The list is set by a config file
+          schema:
+            type: string
+      summary: Reload one index of the denormalize mode from its source
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-index-actions/remove/{indexName}:
@@ -21388,6 +22032,74 @@ paths:
       summary: Get query response time of a server
       tags:
       - DatabaseQueries
+  /api/clusters/{clusterName}/servers/{serverName}/replication-link-actions/{linkName}/{action}:
+    post:
+      description: 'Acts on the link named linkName of the server (its name there:
+        a native channel, "default" for the unnamed one; a CDC link cdc:<feed>, e.g.
+        cdc:index-sales), never on its other links, through its plugin (law T27: the
+        link is kept). stop: STOP SLAVE ''<channel>'' (a CDC link: its process disabled);
+        start: START SLAVE ''<channel>'' (enabled); skip-event: stop, skip the next
+        event of its apply, start; reset-positions: stop, then RESET SLAVE ''<channel>''
+        without ALL, left stopped. A stop or a reset opens WARN0352 naming the server,
+        the channel, what was done and by whom until the link runs again; a failure
+        answers an error and opens WARN0373. Answers the statements run.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Server Name
+        in: path
+        name: serverName
+        required: true
+        type: string
+      - description: 'Link name on the server (default: the unnamed channel)'
+        in: path
+        name: linkName
+        required: true
+        type: string
+      - description: Action
+        enum:
+        - stop
+        - start
+        - skip-event
+        - reset-positions
+        in: path
+        name: action
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: the statements run
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: No such link, or an action its plugin does not support
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "500":
+          description: Cluster Not Found, Server Not Found, or the action failed
+          schema:
+            type: string
+      summary: Stop, start, skip an event or reset the positions of one replication
+        link
+      tags:
+      - DatabaseReplication
   /api/clusters/{clusterName}/servers/{serverName}/schemas:
     get:
       description: Retrieves the schemas of a specified server within a cluster.
@@ -23871,6 +24583,44 @@ paths:
       summary: Retrieve crashes for a specific cluster
       tags:
       - Cluster
+  /api/clusters/{clusterName}/topology/derived-apps:
+    get:
+      description: 'The cluster''s database servers and proxies shown as apps, derived
+        at read time from the cluster''s config (APP_CONFIG_SECTION.md): implicit
+        template rdbms/<flavor> or proxy/<type>, monitor mode rdbms or proxy, the
+        plan (DBU from prov-db-*, the cluster plan winning over any template size;
+        APU from prov-proxy-*) with its consumption from the ledger, the cluster defaults
+        each member inherits and what it overrides. Read-only: never written, never
+        in the app list, never checked by the apps'' loop; the servers and proxies
+        stay monitored by their own monitors.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: derived apps
+          schema:
+            items:
+              $ref: '#/definitions/cluster.DerivedApp'
+            type: array
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: List the cluster's members as derived apps
+      tags:
+      - Apps
   /api/clusters/{clusterName}/topology/http-logs:
     get:
       deprecated: true
@@ -24175,6 +24925,46 @@ paths:
           schema:
             type: string
       summary: Shows the proxies for that specific named cluster
+      tags:
+      - ClusterTopology
+  /api/clusters/{clusterName}/topology/rows:
+    get:
+      description: 'One row per monitored object (its servers, its children''s masters,
+        its CDC links, its product-monitored apps) and one per replication link into
+        them from a parent, in the table''s order, each in the one shape the GUI renders
+        (cluster.MonitorRow): its logo (product, flavor), its badge (role, suffix,
+        state), the row it hangs from, its replication columns, the actions of its
+        menu. Read only, as topology/servers.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/cluster.MonitorRow'
+            type: array
+        "403":
+          description: this API token is not scoped to the cluster
+          schema:
+            type: string
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: Rows of the servers table of a cluster
       tags:
       - ClusterTopology
   /api/clusters/{clusterName}/topology/servers:
