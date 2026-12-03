@@ -505,6 +505,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			// all of them the members the keys are spread over
 			var members []wire.Endpoint
 			missing := ""
+			memMB := 0
 			for _, name := range config.IndexTargetApps(e.TargetApp) {
 				app := cluster.indexTargetApp(name)
 				if app == nil {
@@ -512,7 +513,13 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 					break
 				}
 				members = append(members, app.cdcEndpoint(e.TargetEngine))
+				if memMB == 0 {
+					if mb, err := config.ParseUnitMeasurementToInt("M,bytes", cluster.GetAppMemory(app.AppConfig), false); err == nil {
+						memMB = int(mb)
+					}
+				}
 			}
+			cfg.TargetMemoryMB = memMB
 			if missing != "" || len(members) == 0 {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, missing, cluster.Name)
 				continue

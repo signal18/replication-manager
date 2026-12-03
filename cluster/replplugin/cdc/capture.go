@@ -664,6 +664,9 @@ func MainSource(dest Destination, src Source) {
 	if err := checkRoleTransport(cfg, src != nil); err != nil {
 		fail(nil, err)
 	}
+	if c, ok := dest.(Configurable); ok {
+		c.Configure(cfg)
+	}
 	// the index's shape on a SQL target (target_format, target_payload): its columns, the
 	// key-value shape or the changelog (sqlstore.go), the core's choice, never the plugin's
 	if src == nil {

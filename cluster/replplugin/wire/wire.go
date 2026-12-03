@@ -109,6 +109,9 @@ type Config struct {
 	// each member on the ring (0: 160)
 	TargetHash   string `toml:"target_hash,omitempty" json:"targetHash,omitempty"`
 	TargetVnodes int    `toml:"target_vnodes,omitzero" json:"targetVnodes,omitempty"`
+	// TargetMemoryMB: the memory of the app the index is written into (its plan), 0 unknown; a
+	// destination sizes its write buffers from it (Manticore: the RT table's rt_mem_limit)
+	TargetMemoryMB int `toml:"target_memory_mb,omitzero" json:"targetMemoryMb,omitempty"`
 	// TargetFormat: the shape of the stored row, for every destination (the capability table,
 	// DestinationFormats): TargetFormatColumns (the row in columns or document fields: SQL,
 	// Elasticsearch, Manticore), or a value encoded by the CDC core's one encoder (cdc/encoding.go):

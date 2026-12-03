@@ -48,6 +48,20 @@ type InitRowsSplitter interface {
 	SplitsInitRows() bool
 }
 
+// Configurable is a destination told the plugin's configuration once, before any hook (the
+// settings of its target it sizes itself from: Manticore's rt_mem_limit from TargetMemoryMB).
+type Configurable interface {
+	Configure(cfg wire.Config)
+}
+
+// InitFinisher is a destination told the end of an init: the rows the init applied (known false
+// when the process restarted during it and cannot tell them). Manticore writes an init into the
+// table it made without looking each batch's document ids up, and checks here that it holds one
+// document per row: fewer is a collision, an error (the index fails with its state), never silent.
+type InitFinisher interface {
+	InitFinished(ctx context.Context, conn *sqlx.Conn, table string, rows int64, known bool) error
+}
+
 // StoreTarget is a destination whose target is not reached over SQL: a key-value store (Valkey,
 // Memcached, kv.go). The core opens no SQL connection to it (applier.openTarget): OpenStore
 // connects the destination's own client from the plugin's configuration (cfg.Target, its

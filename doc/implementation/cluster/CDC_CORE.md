@@ -1234,6 +1234,17 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   its blocker is that the plugin reaches Manticore over SphinxQL only (no file in the app's
   container), so the plain index would be built by a task of the app (its template), the plugin then
   running `ATTACH TABLE` over SphinxQL.
+- **Second step (03/12, after the 212M run)**: with 8 workers the init ran at 27,000 rows/s, then
+  fell to 19,000 past 60M documents: Manticore at 12 of its 16 cores, each 5,000-row batch one
+  REPLACE (about 290 ms) and five id lookups (`SELECT id ... WHERE id IN (1000 ids)`, about 98 ms
+  each, slower as the table grows). Two changes: an init into the table the process made
+  (`MakeTable`) skips the lookup, and its end (`InitFinisher`) checks one document per row the
+  init applied (the core counts the rows of each part applied whole, a part retried once): fewer is
+  a collision, reported (WARN0376) and an error, the index fails with its state, never silently; a
+  process restarted during the init cannot tell its rows and looks every batch up again. The RT
+  table takes `rt_mem_limit` from the app's memory (`target_memory_mb` in the plugin's TOML, written
+  by repman from the app's plan; 1/32 of it, 128 MB to 2 GB): the 128 MB default made dozens of
+  disk chunks that auto-optimize merged again and again.
 
 #### The read path from MariaDB (SphinxSE)
 

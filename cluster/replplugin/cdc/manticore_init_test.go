@@ -1,0 +1,88 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+)
+
+func manticoreMockConn(t *testing.T) (*sqlx.Conn, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	conn, err := sqlx.NewDb(db, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, mock
+}
+
+// The RT table's rt_mem_limit follows the app's memory: 1/32, between 128 MB and 2 GB; unknown
+// memory keeps Manticore's default (no option).
+func TestManticoreRTMemLimit(t *testing.T) {
+	for _, tc := range []struct{ mem, want int }{{0, 0}, {1024, 128}, {49152, 1536}, {262144, 2048}} {
+		if got := manticoreRTMemLimitMB(tc.mem); got != tc.want {
+			t.Errorf("%d MB: %d, want %d", tc.mem, got, tc.want)
+		}
+	}
+	if got := withRTMemLimit("CREATE TABLE t (a bigint) engine='columnar'", 1536); !strings.HasSuffix(got, " rt_mem_limit='1536M'") {
+		t.Errorf("DDL %s", got)
+	}
+	if got := withRTMemLimit("CREATE TABLE t (a bigint)", 0); got != "CREATE TABLE t (a bigint)" {
+		t.Errorf("no memory: %s", got)
+	}
+}
+
+// An init into the table the process made writes without the id lookup; its end checks one
+// document per row: equal passes and the lookups come back, fewer is a collision, an error and a
+// report, never silent.
+func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
+	ctx := context.Background()
+	var reported []string
+	m := &Manticore{}
+	m.SetCollisionReport(func(c []string) { reported = append(reported, c...) })
+	cols := []manticoreColumn{{name: "k", typ: "bigint"}, {name: "v", typ: "string attribute indexed"}}
+
+	m.setFresh("sales", true)
+	conn, mock := manticoreMockConn(t)
+	// no SELECT id ... lookup: the REPLACE only
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales (id,k,v) VALUES (11,1,'a'),(12,2,'b')")).WillReturnResult(sqlmock.NewResult(0, 2))
+	if q, err := m.replace(ctx, conn, "sales", cols, []int{0}, [][][]byte{{[]byte("1"), []byte("a"), []byte("11")}, {[]byte("2"), []byte("b"), []byte("12")}}); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
+	if err := m.InitFinished(ctx, conn, "sales", 2, true); err != nil || len(reported) != 0 {
+		t.Fatalf("an init that holds its rows: %v %v", err, reported)
+	}
+	if m.isFresh("sales") {
+		t.Fatal("the lookups must come back after the init")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	m.setFresh("sales", true)
+	conn2, mock2 := manticoreMockConn(t)
+	mock2.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(9))
+	err := m.InitFinished(ctx, conn2, "sales", 10, true)
+	if err == nil || !strings.Contains(err.Error(), "collision") || len(reported) != 1 {
+		t.Fatalf("a collision during an init must fail and be reported: %v %v", err, reported)
+	}
+
+	// a process restarted during the init cannot tell its rows: no check here
+	m.setFresh("sales", true)
+	if err := m.InitFinished(ctx, nil, "sales", 0, false); err != nil {
+		t.Fatalf("unknown rows: %v", err)
+	}
+}

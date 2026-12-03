@@ -33,6 +33,9 @@ type applier struct {
 	// initDeleted: the init tables (InitKey) whose first part this process applied with its key
 	// delete; the next parts go without (applyInitPart)
 	initDeleted map[string]bool
+	// initRows: the rows of each init (InitKey) applied since this process made its table
+	// (initRowsFrom), told to an InitFinisher at the init's end
+	initRows map[string]int64
 	dest        Destination
 	cfg         wire.Config
 	path        string    // the plugin's TOML

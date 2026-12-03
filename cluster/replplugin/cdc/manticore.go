@@ -32,6 +32,69 @@ type Manticore struct {
 	cols   map[string][]manticoreColumn // a table's columns, id excluded, in the rows' order
 	order  map[string][]string          // the rows' column order of each table (ColumnOrderer)
 	report func([]string)
+	// memMB: the memory of the app the table is written into (Configure), its rt_mem_limit's base
+	memMB int
+	// fresh: the tables this process made (or emptied) for an init and not finished yet: their
+	// batches are written without the id lookup, the init's end checks the count (InitFinished)
+	fresh map[string]bool
+}
+
+// Configure is Configurable: the app's memory sizes the RT table's rt_mem_limit.
+func (m *Manticore) Configure(cfg wire.Config) { m.memMB = cfg.TargetMemoryMB }
+
+// manticoreRTMemLimitMB is the rt_mem_limit of a table written into an app of memMB: 1/32 of it,
+// between Manticore's default (128 MB) and 2 GB. The default made a bulk init of 212M rows write
+// dozens of 128 MB disk chunks, merged again and again by auto-optimize; a larger RAM chunk
+// writes fewer, larger ones. 0 when the memory is unknown: Manticore's default.
+func manticoreRTMemLimitMB(memMB int) int {
+	if memMB <= 0 {
+		return 0
+	}
+	return min(max(memMB/32, 128), 2048)
+}
+
+func (m *Manticore) isFresh(table string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fresh[strings.ToLower(table)]
+}
+
+func (m *Manticore) setFresh(table string, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fresh == nil {
+		m.fresh = map[string]bool{}
+	}
+	if on {
+		m.fresh[strings.ToLower(table)] = true
+	} else {
+		delete(m.fresh, strings.ToLower(table))
+	}
+}
+
+// InitFinished is InitFinisher: an init written without the id lookup is checked here, one
+// document per row it applied; fewer is two keys under one id (a collision): reported (WARN0376)
+// and an error, the index fails with its state. Unknown rows (the process restarted during the
+// init, its batches since looked up one by one) leave the core's distinct-id check alone. The
+// lookups come back for the checkpoints after.
+func (m *Manticore) InitFinished(ctx context.Context, conn *sqlx.Conn, table string, rows int64, known bool) error {
+	fresh := m.isFresh(table)
+	m.setFresh(table, false)
+	if !fresh || !known {
+		return nil
+	}
+	var n int64
+	if err := conn.QueryRowxContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+		return fmt.Errorf("the documents of %s after its init: %w", table, err)
+	}
+	if n != rows {
+		msg := fmt.Sprintf("index table %s: its init applied %d rows and holds %d documents: %d rows share a document id with another key (a collision), written over", table, rows, n, rows-n)
+		if m.report != nil {
+			m.report([]string{msg})
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
 }
 
 // SetColumnOrder is ColumnOrderer: Manticore's DESC lists the full-text fields first, the rows
@@ -139,6 +202,14 @@ func manticoreDDL(e wire.SchemaElement) (string, error) {
 	return fmt.Sprintf("CREATE TABLE %s (%s) engine='columnar'", e.Table, strings.Join(defs, ", ")), nil
 }
 
+// withRTMemLimit adds the table option rt_mem_limit to a CREATE TABLE (0: Manticore's default).
+func withRTMemLimit(ddl string, mb int) string {
+	if mb <= 0 {
+		return ddl
+	}
+	return ddl + fmt.Sprintf(" rt_mem_limit='%dM'", mb)
+}
+
 // MakeTable is TableMaker: the table of e made, or emptied when it exists with the same columns,
 // made again when its columns differ (an index's table is the index's own).
 func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
@@ -146,7 +217,10 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 	if err != nil {
 		return err
 	}
+	ddl = withRTMemLimit(ddl, manticoreRTMemLimitMB(m.memMB))
 	m.forget(e.Table)
+	// made or emptied for an init: its batches go without the id lookup until InitFinished
+	m.setFresh(e.Table, true)
 	existing, err := m.describe(ctx, conn, e.Table)
 	if err == nil && len(existing) > 0 {
 		same := len(existing) == len(e.Columns)-1
@@ -377,9 +451,14 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		ids = append(ids, id)
 		written[id] = m.keyText(f, cols, keyPos)
 	}
-	held, err := m.DocIDHolders(ctx, conn, "", table, keyNames(cols, keyPos), ids)
-	if err != nil {
-		return "", err
+	held := map[uint64][]string{}
+	if !m.isFresh(table) {
+		// an init into the table this process made skips the lookup (one SELECT per 1000 ids
+		// cost more than the REPLACE itself past 60M documents): InitFinished checks the count
+		var err error
+		if held, err = m.DocIDHolders(ctx, conn, "", table, keyNames(cols, keyPos), ids); err != nil {
+			return "", err
+		}
 	}
 	skip := map[uint64]bool{}
 	var collisions []string

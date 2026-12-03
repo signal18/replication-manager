@@ -120,6 +120,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		if err := tm.MakeTable(ctx, conn, e); err != nil {
 			return fmt.Errorf("index %s: the destination %s: %w", idx.Name, e.Table, err)
 		}
+		a.initRowsFrom(wire.InitKey(e.Index, e.Schema, e.Table))
 		return a.schemaApplied(e, done)
 	}
 	if why := refuseTarget(a.dest, db); why != "" {
@@ -383,6 +384,27 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		if err := partitionErrors(runPartitions(ctx, a.cfg.Threads, initPartDeadline, jobs)); err != nil {
 			return fmt.Errorf("index %s: init part %d of %s.%s: %w", idx.Name, in.Part, t.Schema, t.Table, err)
 		}
+		var n int64
+		for _, g := range groups {
+			n += g.n
+		}
+		a.initRowsAdd(wire.InitKey(in.Index, in.Schema, in.Table), n)
+	}
+	if in.Last {
+		if f, ok := a.dest.(InitFinisher); ok {
+			// the rows of the whole init, known only when this process made its table: a
+			// process restarted in the middle of an init cannot tell them
+			rows, known := a.initRowsTotal(wire.InitKey(in.Index, in.Schema, in.Table))
+			c, err := a.session(ctx, db)
+			if err != nil {
+				return err
+			}
+			err = f.InitFinished(ctx, c, in.Table, rows, known)
+			closeConn(c)
+			if err != nil {
+				return fmt.Errorf("index %s: %w", idx.Name, err)
+			}
+		}
 	}
 	if in.Last {
 		// the table was filled from empty part by part: its index statistics are the engine's
@@ -435,6 +457,35 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		}
 	}
 	return nil
+}
+
+// initRowsFrom starts the count of an init's rows: its table was made (or emptied) by this process.
+func (a *applier) initRowsFrom(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initRows == nil {
+		a.initRows = map[string]int64{}
+	}
+	a.initRows[key] = 0
+}
+
+// initRowsAdd counts the rows of an init part once applied whole (a part retried counts once).
+func (a *applier) initRowsAdd(key string, n int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.initRows[key]; ok {
+		a.initRows[key] += n
+	}
+}
+
+// initRowsTotal is the rows of the init applied since its table was made, false when this
+// process did not make it (a restart in the middle of the init): then nobody can tell them.
+func (a *applier) initRowsTotal(key string) (int64, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n, ok := a.initRows[key]
+	delete(a.initRows, key)
+	return n, ok
 }
 
 // initPartDeletes says whether the next part of the init table key deletes its keys first: the first
