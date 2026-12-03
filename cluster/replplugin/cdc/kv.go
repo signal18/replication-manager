@@ -454,6 +454,26 @@ func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) 
 	return s, nil
 }
 
+// storeStillHolds checks, before each apply, that the store still holds the index's schema key
+// (written with no expiry when the table was made): an in-memory store that restarted (Memcached,
+// Valkey without persistence) or was flushed comes back empty, and the documents written before
+// are gone while the position says they are applied. The apply then stops with an error (the
+// plugin's apply error, WARN0243 on the cluster) instead of diverging silently: the index is to be
+// reloaded (replication-plugin-index-actions/reload).
+func (k *KeyValue) storeStillHolds(ctx context.Context, table string) error {
+	got, err := k.store.Get(ctx, []string{kvSchemaKey(table)})
+	if err != nil {
+		return fmt.Errorf("%s: %w", kvSchemaKey(table), err)
+	}
+	if _, ok := got[kvSchemaKey(table)]; !ok {
+		k.mu.Lock()
+		delete(k.schemas, strings.ToLower(table))
+		k.mu.Unlock()
+		return fmt.Errorf("%s: the %s store lost the index (its schema key is gone: the store restarted empty, was flushed or evicted it); the documents applied before are gone: reload the index", kvSchemaKey(table), k.name)
+	}
+	return nil
+}
+
 // sameEncoding: the values in the store were written in format and payload; a change of either
 // takes effect at the index's next init (rebuild), never half the keys in one and half in another.
 func (s *kvSchema) sameEncoding(format, payload string) error {
@@ -483,6 +503,9 @@ type kvCheck struct {
 func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t wire.TableFiles, files map[string][]byte, _ string, _ func([][]interface{}) error) (string, error) {
 	s, err := k.schema(ctx, table)
 	if err != nil {
+		return "", err
+	}
+	if err := k.storeStillHolds(ctx, table); err != nil {
 		return "", err
 	}
 	del := map[uint64]bool{}

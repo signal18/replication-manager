@@ -875,6 +875,15 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   advice on Memcached. The ring is libmemcached's ketama (`target_vnodes` points per app, four per
   MD5 of `<addr>-<i>`): an app added or removed moves only the keys of its arcs; a key written before
   may then stay on its former app until its TTL.
+- **A store that comes back empty is told (03/12)**: a Memcached restart (or a Valkey without
+  persistence, a FLUSHALL, an eviction of the schema key) empties the store while the position says
+  every document is applied; the apply went on writing the new changes into an empty store, a silent
+  divergence (seen on a test child after a resize restarted its Memcached app). Each apply now first
+  reads the index's schema key (`<slave_table>:_schema`, written with no expiry when the table is
+  made, `storeStillHolds`): gone, the apply stops with an error that says the store lost the index
+  (the plugin's apply error, WARN0243), and the index is reloaded
+  (`replication-plugin-index-actions/reload`). An index whose source is idle is told at its next
+  change. Next step: the reload started by repman itself on that error.
 - **Valkey**: `SET key value [EX ttl]`, `UNLINK`, `SADD`/`SREM`/`SSCAN` (+ `EXPIRE ttl` on a set), `MGET`,
   pipelined by batches of 1000; `AUTH` with the app's `VALKEY_PASSWORD` (also `REDIS_PASSWORD`,
   `REQUIREPASS`), given in the plugin's environment by replication-manager
@@ -1190,6 +1199,22 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   rows, the faster init is the indexer: a plain index built from the same query in a consistent
   snapshot (GTID read before it), then `ATTACH TABLE <plain> TO TABLE <rt>`, the delta from that GTID
   (idempotent, so the overlap is harmless). Measured first, decided after.
+- **Init speed, measured (03/12, RapidSpace, 212M rows, 14 columns)**: one worker per init part
+  (a table not partitioned is one group) applied about 9,400 rows/s, the plugin on one core
+  (92%) and Manticore nearly idle: the cost is the plugin's, per row (TSV decoding, literals, the id
+  lookup), on one goroutine. First step, in the core and not Manticore's alone: a destination whose
+  writes of an init's rows are independent (`InitRowsSplitter`, Manticore: a REPLACE by document id)
+  has each part's rows split into one slice per thread (`replication-plugin-threads`), each applied
+  on its own session (`splitRows`, the pool of the partitions); an init's keys are distinct, so no
+  key is written by two workers, and the checkpoints after the init keep their order, one at a time.
+  REPLACE batches of 5,000 rows (16 MB, under `max_packet_size`). The main + delta of Sphinx is what
+  an RT table already is: the RAM chunk takes the changes (the delta), its disk chunks are merged by
+  auto-optimize (the merge), queries read both; a second RT table for the delta behind a distributed
+  index would add a table and a merge job for what the engine does itself, so it is not added. If the
+  parallel REPLACE still falls short of the other engines, the indexer path above is the next step;
+  its blocker is that the plugin reaches Manticore over SphinxQL only (no file in the app's
+  container), so the plain index would be built by a task of the app (its template), the plugin then
+  running `ATTACH TABLE` over SphinxQL.
 
 #### The read path from MariaDB (SphinxSE)
 

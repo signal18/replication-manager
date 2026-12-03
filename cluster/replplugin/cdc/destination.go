@@ -38,6 +38,16 @@ type Destination interface {
 	Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error)
 }
 
+// InitRowsSplitter is a destination whose writes of an init's rows are independent of each
+// other (a write by document id: Manticore): the init of a table that is not partitioned splits
+// each part's rows into one slice per thread (wire.Config.Threads, the cluster's
+// replication-plugin-threads) applied in parallel, each on its own session, instead of one
+// worker for the whole part. An init's keys are distinct, so no key is written by two workers.
+// The checkpoints after the init keep their order: one at a time, as before.
+type InitRowsSplitter interface {
+	SplitsInitRows() bool
+}
+
 // StoreTarget is a destination whose target is not reached over SQL: a key-value store (Valkey,
 // Memcached, kv.go). The core opens no SQL connection to it (applier.openTarget): OpenStore
 // connects the destination's own client from the plugin's configuration (cfg.Target, its

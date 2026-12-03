@@ -284,3 +284,24 @@ func TestKetamaRing(t *testing.T) {
 		t.Fatalf("%d keys of m1/m2 moved when m3 left", moved)
 	}
 }
+
+// TestKeyValueStoreRestartDetected: a store that comes back empty (a Memcached restart) is told
+// at the next apply, never a silent divergence.
+func TestKeyValueStoreRestartDetected(t *testing.T) {
+	k, st, _ := kvTestIndex(t)
+	ctx := context.Background()
+	tf := wire.TableFiles{Inserts: "i", KeyColumns: []string{"ol_o_id", "ol_number"}}
+	if _, err := k.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(1, 1, 10, "pen", "2.50"))}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Clear(ctx, ""); err != nil { // the restart: every key gone
+		t.Fatal(err)
+	}
+	_, err := k.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(2, 1, 10, "pen", "5.00"))}, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "lost the index") {
+		t.Fatalf("apply after the store restarted empty: %v", err)
+	}
+	if _, ok := st.kv[kvDocKey(2, 1)]; ok {
+		t.Fatal("a document written into a store that lost the index")
+	}
+}

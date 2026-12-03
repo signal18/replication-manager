@@ -5,6 +5,7 @@
 package cdc
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"database/sql"
@@ -1007,5 +1008,51 @@ func TestPartitionOrigin(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestSplitRowsKeepsLinesAligned: an init part split for parallel workers keeps every row with
+// its key, each line once, in slices as even as the lines allow.
+func TestSplitRowsKeepsLinesAligned(t *testing.T) {
+	var rows, keys []byte
+	for i := 0; i < 10; i++ {
+		rows = append(rows, []byte(fmt.Sprintf("r%d\tx\n", i))...)
+		keys = append(keys, []byte(fmt.Sprintf("k%d\n", i))...)
+	}
+	g := &partRows{rows: rows, keys: keys, n: 10}
+	out := splitRows(g, 3)
+	if len(out) != 3 {
+		t.Fatalf("slices: %d, want 3", len(out))
+	}
+	var n int64
+	var allRows, allKeys []byte
+	for i := 1; i <= 3; i++ {
+		s := out[fmt.Sprintf("#%d", i)]
+		if s == nil {
+			t.Fatalf("slice #%d missing", i)
+		}
+		if got := int64(bytes.Count(s.rows, []byte{'\n'})); got != s.n || int64(bytes.Count(s.keys, []byte{'\n'})) != s.n {
+			t.Fatalf("slice #%d: %d rows counted, %d lines", i, s.n, got)
+		}
+		for r := s.rows; len(r) > 0; {
+			var line, k []byte
+			line, r = cutLine(r)
+			k, s.keys = cutLine(s.keys)
+			if line[1] != k[1] {
+				t.Fatalf("row %q with key %q", line, k)
+			}
+		}
+		n += s.n
+		allRows = append(allRows, out[fmt.Sprintf("#%d", i)].rows...)
+		_ = allKeys
+	}
+	if n != 10 || !bytes.Equal(allRows, rows) {
+		t.Fatalf("rows lost or reordered: %d, %q", n, allRows)
+	}
+	if one := splitRows(g, 1); len(one) != 1 || one["#1"] != g {
+		t.Fatalf("one thread: %v", one)
+	}
+	if few := splitRows(&partRows{rows: []byte("a\n"), keys: []byte("a\n"), n: 1}, 4); len(few) != 1 {
+		t.Fatalf("fewer rows than threads: %d slices", len(few))
 	}
 }

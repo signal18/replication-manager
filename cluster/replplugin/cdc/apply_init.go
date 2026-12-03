@@ -349,6 +349,16 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 			}
 		}
 		groups, skipped := splitByPartition(files[t.Inserts], files[t.Deletes], pt, time.Now().UTC())
+		if pt == nil {
+			// a table not partitioned: one group, one worker, unless the destination's writes
+			// of an init's rows are independent (InitRowsSplitter): the part's rows then split
+			// into one slice per thread, applied in parallel (an init's keys are distinct)
+			if sp, ok := a.dest.(InitRowsSplitter); ok && sp.SplitsInitRows() {
+				if g := groups[""]; g != nil {
+					groups = splitRows(g, threadsOf(a.cfg.Threads))
+				}
+			}
+		}
 		a.countPurgeSkipped(skipped)
 		jobs := map[string]func(context.Context) error{}
 		for name, g := range groups {
@@ -482,6 +492,38 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 		g.n++
 	}
 	return out, skipped
+}
+
+// splitRows splits a group's rows and their keys (line i of one is line i of the other) into
+// at most n slices of consecutive lines, as even as the lines allow, named "#1".."#n".
+func splitRows(g *partRows, n int) map[string]*partRows {
+	out := map[string]*partRows{}
+	if g == nil || g.n == 0 {
+		return out
+	}
+	if n <= 1 || g.n < int64(n) {
+		out["#1"] = g
+		return out
+	}
+	per := (g.n + int64(n) - 1) / int64(n)
+	rows, keys := g.rows, g.keys
+	for i := 1; len(rows) > 0; i++ {
+		s := &partRows{}
+		rs, ks := len(rows), len(keys)
+		for s.n < per && len(rows) > 0 {
+			_, rows = cutLine(rows)
+			if len(keys) > 0 {
+				_, keys = cutLine(keys)
+			}
+			s.n++
+		}
+		s.rows = g.rows[len(g.rows)-rs : len(g.rows)-len(rows)]
+		if len(g.keys) > 0 {
+			s.keys = g.keys[len(g.keys)-ks : len(g.keys)-len(keys)]
+		}
+		out[fmt.Sprintf("#%d", i)] = s
+	}
+	return out
 }
 
 // withoutPurged is rows (a TSV file) without the rows older than the purge horizon, and their

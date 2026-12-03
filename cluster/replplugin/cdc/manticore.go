@@ -55,6 +55,11 @@ func (*Manticore) Create(context.Context, *sqlx.Conn, TableDesc) error {
 	return nil
 }
 
+// SplitsInitRows is InitRowsSplitter: a REPLACE by document id is independent of the others, so
+// an init's part is applied by several workers (the apply of one part on one session left the
+// plugin on one core, about 9,400 rows/s, with Manticore nearly idle).
+func (*Manticore) SplitsInitRows() bool { return true }
+
 // DeletesBySourceKey: the micro checkpoints carry the changed source keys, the rows they reach
 // deleted by their attributes (the core cannot look destination keys up in SQL on Manticore).
 func (*Manticore) DeletesBySourceKey() bool { return true }
@@ -355,8 +360,8 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 
 // manticoreBatchRows, manticoreBatchBytes: one REPLACE, under searchd's max_packet_size.
 const (
-	manticoreBatchRows  = 1000
-	manticoreBatchBytes = 4 << 20
+	manticoreBatchRows  = 5000
+	manticoreBatchBytes = 16 << 20
 )
 
 // replace writes rows (the columns of cols then the id) by id, after their ids are looked up: an
