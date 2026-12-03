@@ -35,8 +35,8 @@ const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq']
 // the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
 // its default first; the payloads it takes
-const FORMATS = { sql: ['columns'], valkey: ['json', 'msgpack', 'avro'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
-const EVENT_KINDS = ['valkey', 'memcached', 'kafka', 'rabbitmq', 'elasticsearch']
+const FORMATS = { sql: ['columns', 'json', 'msgpack', 'avro'], valkey: ['json', 'msgpack', 'avro', 'columns'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
+const EVENT_KINDS = ['sql', 'valkey', 'memcached', 'kafka', 'rabbitmq', 'elasticsearch']
 const kindOf = (form) => {
   const e = engineOf(form)
   if (e === 'redis') return 'valkey'
@@ -197,9 +197,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                     : engineOf(form) === 'elasticsearch'
                     ? 'The Elasticsearch app of this cluster (template elasticsearch, its ELASTIC_PASSWORD secret) the index is written into: one document per row, _id the document id.'
                     : engineOf(form) === 'kafka'
-                    ? 'The Kafka app of this cluster (template kafka) the index is written into: one message per row change, key the document id, a tombstone on a delete; a query over the driving table only.'
+                    ? 'The Kafka app of this cluster (template kafka, an enterprise plugin) the index is written into: one message per document changed, key the document id, a tombstone on a delete.'
                     : engineOf(form) === 'rabbitmq'
-                    ? 'The RabbitMQ app of this cluster (template rabbitmq) the index is published to: one persistent message per row change on the exchange, a delete with an empty body and the header rm-op delete; a query over the driving table only.'
+                    ? 'The RabbitMQ app of this cluster (template rabbitmq) the index is published to: one persistent message per document changed on the exchange, a delete with an empty body and the header rm-op delete.'
                     : engineOf(form) === 'memcached'
                       ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
                       : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>
@@ -276,7 +276,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <Select value={FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : FORMATS[kindOf(form)][0]} onChange={set('targetFormat')} isDisabled={FORMATS[kindOf(form)].length < 2}>
                     {FORMATS[kindOf(form)].map((f) => (<option key={f} value={f}>{f}</option>))}
                   </Select>
-                  <FormHelperText>The shape of the stored value: {FORMATS[kindOf(form)].join(', ')} (the first is the default).</FormHelperText>
+                  <FormHelperText>The shape of the stored value: {FORMATS[kindOf(form)].join(', ')} (the first is the default). json is the public format; msgpack and avro come with the enterprise plugins. On a database: columns, or a key-value table (json, msgpack, avro); Valkey columns: a hash per row.</FormHelperText>
                 </FormControl>
                 <FormControl>
                   <FormLabel>Payload</FormLabel>
@@ -284,7 +284,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                     <option value='row'>row</option>
                     <option value='event'>event</option>
                   </Select>
-                  <FormHelperText>row: the row itself (default). event: {'{op, id, table, gtid, ts, row}'}.</FormHelperText>
+                  <FormHelperText>row: the row itself (default). event: {'{op, id, table, gtid, ts, row}'}; on a database, a changelog table (one row per change).</FormHelperText>
                 </FormControl>
                 {engineOf(form) === 'kafka' && form.targetFormat === 'avro' && (
                   <FormControl>

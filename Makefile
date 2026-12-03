@@ -356,7 +356,9 @@ plugin-sigs: plugin-keys
 # and stay as they are; the dev image and the dev scripts (docker/dev) set it. Without the
 # switch or without credentials: public plugins only, one line says so.
 #
-# A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager);
+# A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
+# and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
+# directory without main.go, built into the plugins that import it, never as a plugin);
 # a copy of it under build/plugins-enterprise/ (go build -modfile) points at $(CURDIR) instead,
 # and -mod=mod lets Go resolve the dependencies of this checkout. Nothing is ever written in the
 # clone: plugin-push commits it with git add -A.
@@ -423,7 +425,8 @@ plugins-enterprise:
 				continue;; esac; \
 			echo "Building enterprise plugin: $$name"; \
 			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
-			sed -E 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' "$$dir/go.mod" > "$$mod"; \
+			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' \
+			       -e 's#=>[[:space:]]+\.\./([A-Za-z0-9._-]+)[[:space:]]*$$#=> '"$$(cd "$$src" && pwd)"'/\1#' "$$dir/go.mod" > "$$mod"; \
 			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \

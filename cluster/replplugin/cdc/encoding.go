@@ -6,15 +6,14 @@ package cdc
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 // The CDC core's one encoder (CDC_CORE.md "Payload and format"): every destination that stores a
@@ -64,31 +63,31 @@ type RowCodec interface {
 	Encode(e RowEvent) ([]byte, error)
 	// Decode returns the row of a value this codec encoded (its values as text, a number as it was
 	// written, nil for NULL), keyed by lowercased column name; nil for a delete event
-	Decode(b []byte) (kvDoc, error)
+	Decode(b []byte) (Doc, error)
 }
 
-// codecKind is how a column's value is typed in a typed format.
-type codecKind int
+// CodecKind is how a column's value is typed in a typed format.
+type CodecKind int
 
 const (
-	kindText    codecKind = iota
-	kindInt               // a signed integer (int64)
-	kindUint              // BIGINT UNSIGNED: past int64, written as text in a typed format
-	kindFloat             // FLOAT, DOUBLE
-	kindDecimal           // DECIMAL: a JSON number, text in the typed formats (exact digits)
+	KindText    CodecKind = iota
+	KindInt               // a signed integer (int64)
+	KindUint              // BIGINT UNSIGNED: past int64, written as text in a typed format
+	KindFloat             // FLOAT, DOUBLE
+	KindDecimal           // DECIMAL: a JSON number, text in the typed formats (exact digits)
 )
 
 // CodecColumn is one column of an index as the codec writes it.
 type CodecColumn struct {
 	Name string // the column's name (json and msgpack keys)
-	Kind codecKind
+	Kind CodecKind
 	// Field: the name in a typed schema (Avro): Name with every character other than
 	// letters, digits and _ replaced by _, a leading digit prefixed with _, made unique
 	Field string
 }
 
 // ColumnKind is the codec kind of a MariaDB column type.
-func ColumnKind(mariadb string) codecKind {
+func ColumnKind(mariadb string) CodecKind {
 	t := strings.ToLower(strings.TrimSpace(mariadb))
 	unsigned := strings.Contains(t, "unsigned")
 	if i := strings.IndexAny(t, "( "); i >= 0 {
@@ -96,24 +95,24 @@ func ColumnKind(mariadb string) codecKind {
 	}
 	switch t {
 	case "tinyint", "smallint", "mediumint", "int", "integer", "year":
-		return kindInt
+		return KindInt
 	case "bigint":
 		if unsigned {
-			return kindUint
+			return KindUint
 		}
-		return kindInt
+		return KindInt
 	case "float", "double", "real":
-		return kindFloat
+		return KindFloat
 	case "decimal", "numeric":
-		return kindDecimal
+		return KindDecimal
 	}
-	return kindText
+	return KindText
 }
 
 var codecFieldName = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
-// codecField is a column or table name as an Avro identifier.
-func codecField(n string) string {
+// CodecField is a column or table name as an Avro identifier.
+func CodecField(n string) string {
 	f := codecFieldName.ReplaceAllString(n, "_")
 	if f == "" || (f[0] >= '0' && f[0] <= '9') {
 		f = "_" + f
@@ -126,9 +125,9 @@ func NewCodecColumns(names, types []string) []CodecColumn {
 	out := make([]CodecColumn, len(names))
 	used := map[string]bool{}
 	for i, n := range names {
-		f := codecField(n)
+		f := CodecField(n)
 		for k := 2; used[strings.ToLower(f)]; k++ {
-			f = codecField(n) + "_" + strconv.Itoa(k)
+			f = CodecField(n) + "_" + strconv.Itoa(k)
 		}
 		used[strings.ToLower(f)] = true
 		t := ""
@@ -151,16 +150,35 @@ func NewRowCodec(format, payload, table string, cols []CodecColumn) (RowCodec, e
 	if p != wire.TargetPayloadRow && p != wire.TargetPayloadEvent {
 		return nil, fmt.Errorf("target-payload %q: row or event", payload)
 	}
-	base := codecBase{payload: p, table: table, cols: cols}
-	switch strings.ToLower(format) {
+	switch f := strings.ToLower(format); f {
 	case "", wire.TargetFormatJSON, wire.TargetFormatColumns:
-		return &jsonCodec{base}, nil
-	case wire.TargetFormatMsgpack:
-		return &msgpackCodec{base}, nil
-	case wire.TargetFormatAvro:
-		return newAvroCodec(base), nil
+		return &jsonCodec{codecBase{payload: p, table: table, cols: cols}}, nil
+	default:
+		formatsMu.RLock()
+		ff, ok := formats[f]
+		formatsMu.RUnlock()
+		if !ok {
+			return nil, fmt.Errorf("target-format %s: not in this plugin; json is the public format, msgpack and avro come with the enterprise plugins", f)
+		}
+		return ff(p, table, cols)
 	}
-	return nil, fmt.Errorf("target-format %q: no encoder (json, msgpack, avro)", format)
+}
+
+// FormatFactory makes the codec of a format other than json for an index (payload resolved:
+// row or event, its table, its columns).
+type FormatFactory func(payload, table string, cols []CodecColumn) (RowCodec, error)
+
+var (
+	formatsMu sync.RWMutex
+	formats   = map[string]FormatFactory{}
+)
+
+// RegisterFormat adds a format to the encoder of this plugin (json is built in, the public
+// format; an enterprise plugin registers msgpack and avro in its init).
+func RegisterFormat(name string, f FormatFactory) {
+	formatsMu.Lock()
+	defer formatsMu.Unlock()
+	formats[strings.ToLower(name)] = f
 }
 
 type codecBase struct {
@@ -190,8 +208,8 @@ func (c *codecBase) textDoc(vals [][]byte) kvDoc {
 }
 
 // numericJSON: v written as a JSON number (a numeric column whose text is a JSON number).
-func numericJSON(k codecKind, v []byte) bool {
-	return k != kindText && len(v) > 0 && json.Valid(v) && v[0] != '"' && v[0] != '{' && v[0] != '['
+func numericJSON(k CodecKind, v []byte) bool {
+	return k != KindText && len(v) > 0 && json.Valid(v) && v[0] != '"' && v[0] != '{' && v[0] != '['
 }
 
 // --- json ---------------------------------------------------------------------------------------
@@ -261,7 +279,7 @@ func (c *jsonCodec) Encode(e RowEvent) ([]byte, error) {
 	return append(b, '}'), nil
 }
 
-func (c *jsonCodec) Decode(b []byte) (kvDoc, error) {
+func (c *jsonCodec) Decode(b []byte) (Doc, error) {
 	if !c.event() {
 		return decodeJSONDoc(b)
 	}
@@ -287,13 +305,13 @@ func decodeJSONDoc(b []byte) (kvDoc, error) {
 	}
 	out := kvDoc{}
 	for k, v := range raw {
-		out[strings.ToLower(k)] = genericText(v)
+		out[strings.ToLower(k)] = GenericText(v)
 	}
 	return out, nil
 }
 
-// genericText is a decoded value as text, nil for null.
-func genericText(v interface{}) *string {
+// GenericText is a decoded value as text, nil for null.
+func GenericText(v interface{}) *string {
 	var s string
 	switch x := v.(type) {
 	case nil:
@@ -319,118 +337,4 @@ func genericText(v interface{}) *string {
 		s = string(b)
 	}
 	return &s
-}
-
-// --- msgpack ------------------------------------------------------------------------------------
-
-// msgpackCodec: a map of the columns in order; an integer column as a msgpack integer, a FLOAT or
-// DOUBLE as a float 64, a DECIMAL and everything else as a string (exact digits), nil for NULL.
-type msgpackCodec struct{ codecBase }
-
-func (*msgpackCodec) Format() string      { return wire.TargetFormatMsgpack }
-func (*msgpackCodec) SchemaText() string  { return "" }
-func (*msgpackCodec) Fingerprint() uint64 { return 0 }
-
-func (c *msgpackCodec) encodeRow(enc *msgpack.Encoder, vals [][]byte) error {
-	if err := enc.EncodeMapLen(len(c.cols)); err != nil {
-		return err
-	}
-	for i, col := range c.cols {
-		if err := enc.EncodeString(col.Name); err != nil {
-			return err
-		}
-		var v []byte
-		if i < len(vals) {
-			v = vals[i]
-		}
-		if err := msgpackValue(enc, col.Kind, v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func msgpackValue(enc *msgpack.Encoder, k codecKind, v []byte) error {
-	if v == nil {
-		return enc.EncodeNil()
-	}
-	switch k {
-	case kindInt:
-		if n, err := strconv.ParseInt(string(v), 10, 64); err == nil {
-			return enc.EncodeInt(n)
-		}
-	case kindUint:
-		if n, err := strconv.ParseUint(string(v), 10, 64); err == nil {
-			return enc.EncodeUint(n)
-		}
-	case kindFloat:
-		if f, err := strconv.ParseFloat(string(v), 64); err == nil {
-			return enc.EncodeFloat64(f)
-		}
-	}
-	return enc.EncodeString(string(v))
-}
-
-func (c *msgpackCodec) Encode(e RowEvent) ([]byte, error) {
-	if !c.event() && e.Op == EventDelete {
-		return nil, nil
-	}
-	var buf bytes.Buffer
-	enc := msgpack.NewEncoder(&buf)
-	if !c.event() {
-		err := c.encodeRow(enc, e.Values)
-		return buf.Bytes(), err
-	}
-	if err := enc.EncodeMapLen(6); err != nil {
-		return nil, err
-	}
-	for _, kv := range []struct{ k, v string }{{"op", e.Op}, {"id", strconv.FormatUint(e.ID, 10)}, {"table", e.Table}, {"gtid", e.GTID}} {
-		enc.EncodeString(kv.k)
-		enc.EncodeString(kv.v)
-	}
-	enc.EncodeString("ts")
-	enc.EncodeInt(e.TS)
-	enc.EncodeString("row")
-	if e.Op == EventDelete {
-		enc.EncodeNil()
-	} else if err := c.encodeRow(enc, e.Values); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-func (c *msgpackCodec) Decode(b []byte) (kvDoc, error) {
-	var raw map[string]interface{}
-	if err := msgpack.Unmarshal(b, &raw); err != nil {
-		return nil, err
-	}
-	if c.event() {
-		row, ok := raw["row"].(map[string]interface{})
-		if !ok {
-			return nil, nil
-		}
-		raw = row
-	}
-	out := kvDoc{}
-	for k, v := range raw {
-		out[strings.ToLower(k)] = genericText(v)
-	}
-	return out, nil
-}
-
-// --- framing ------------------------------------------------------------------------------------
-
-// confluentHeader is Confluent's wire format header: magic byte 0, the schema id big endian.
-func confluentHeader(id int32) []byte {
-	b := []byte{0, 0, 0, 0, 0}
-	binary.BigEndian.PutUint32(b[1:], uint32(id))
-	return b
-}
-
-// unframeConfluent returns the body after a Confluent header of id.
-func unframeConfluent(b []byte, id int32) ([]byte, error) {
-	if len(b) < 5 || b[0] != 0 || int32(binary.BigEndian.Uint32(b[1:5])) != id {
-		return nil, fmt.Errorf("not a value of schema id %d (Confluent wire format)", id)
-	}
-	return b[5:], nil
 }

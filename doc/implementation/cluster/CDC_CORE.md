@@ -830,7 +830,12 @@ reseed like a database.
   replicas included) stays future work; a cluster of memcache is several Memcached apps of the
   cluster, each a MASTER, the keys spread over them by consistent hashing, a parameter of the link.
 
-### Valkey and Memcached destinations (coded 03/12)
+### Valkey and Memcached destinations (coded 03/12; Valkey enterprise since 04/12)
+
+Valkey is an **enterprise plugin** since 04/12 (`source/repl-mariadb-valkey-cdc` in the plugin signer
+repository, signed, tier enterprise; the public `plugins/valkey` stays until the signed plugin is deployed
+where the live indexes run, then goes). Memcached is free and stays public. Both on the key-value
+destination below (kv.go, public, also Elasticsearch's, the SQL key-value shape's and the mirror's).
 
 Two plugins on the CDC core, one implementation (`cluster/replplugin/cdc/kv.go`, the `KeyValue`
 destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/valkey`, the store
@@ -892,8 +897,8 @@ core** (`wire.DestinationFormats`, keyed by the destination's kind, `wire.Destin
 
 | Kind (target-engine) | target-format (default first) | target-payload |
 |---|---|---|
-| SQL: InnoDB, Aria, ColumnStore, DuckDB, S3, PostgreSQL | `columns` | `row` |
-| Valkey (or Redis) | `json`, `msgpack`, `avro` | `row`, `event` |
+| SQL: InnoDB, Aria, RocksDB, TidesDB, PostgreSQL (ColumnStore, DuckDB, S3: `columns` only) | `columns`, `json`, `msgpack`, `avro` | `row`, `event` |
+| Valkey (or Redis) | `json`, `msgpack`, `avro`, `columns` | `row`, `event` |
 | Memcached | `json`, `msgpack`, `avro` | `row`, `event` |
 | Kafka | `json`, `msgpack`, `avro` | `row`, `event` |
 | RabbitMQ | `json`, `msgpack`, `avro` | `row`, `event` |
@@ -901,44 +906,68 @@ core** (`wire.DestinationFormats`, keyed by the destination's kind, `wire.Destin
 | Manticore | `columns` | `row` |
 
 An unsupported pair is refused when the index is stored (`config.ValidateReplicationPluginIndex`) and
-again by the plugin (`ResolveTargetFormat`, `ResolveTargetPayload`), with the allowed values. An empty
-value is the destination's default, so every index stored before has its value implicitly.
-**Decided, not built yet** (refused with "not built yet"): a SQL destination holding the index as
-key-value (a table of two columns, the document id as primary key and the value: JSON type for `json`,
-MariaDB `JSON` / PostgreSQL `jsonb`, a BLOB/bytea for the binary formats), a Valkey hash per document
-(`columns` on Valkey, HSET field = column), the `event` payload on a SQL destination (the same event
-fields into a changelog table). Protobuf was considered (dynamic messages from the columns with
-`google.golang.org/protobuf`'s `dynamicpb`, no code generation): left out of v0, the table names the
-three formats decided.
+again by the plugin, with the allowed values. An empty value is the destination's default, so every
+index stored before has its value implicitly.
 
+- **The shapes on a SQL destination** (`cdc/sqlstore.go`, `ShapedDestination`: every SQL destination
+  plugin swaps its destination at start, the plugin itself never decides):
+  - `columns` + `row`: the row in its columns, as before.
+  - `json` / `msgpack` / `avro` + `row`: **the key-value shape**, the key-value destination (kv.go) over
+    an `sqlStore`: `<table>` (`replication_manager_doc_id` primary key, `value` JSON / jsonb for json,
+    LONGBLOB / bytea otherwise), `<table>_rm_meta` (the description), `<table>_rm_sets` (the reverse
+    sets of the joined keys).
+  - `event` (any format): **the changelog**, a stream (below) whose publisher appends one row per change
+    to `<table>`: `rm_seq` (the checkpoint) and `rm_n` (its order in it) the primary key, `op`, the
+    document id, `gtid`, `ts`, then the row's columns (`columns`; NULL on a delete) or one `value` column
+    (the event encoded), its rows and its position (`rm_cdc_store_position`) committed together.
+  - Both need a keyed, transactional engine (`wire.RefuseStoreEngine`): InnoDB, Aria, RocksDB, TidesDB
+    or PostgreSQL; index mode, no partitioning, merge interval 0. The SQL is `dbhelper` (T1, T23:
+    `schema_cdc_store.go`, both engines).
+- **Valkey `columns`**: a hash per document (HSET field = column, a NULL column no field, read back by
+  HGETALL as the JSON codec's object); the index's own keys stay strings and sets.
 - **The payload**: `row` (the default) is the row itself, its columns and values, no envelope (unlike
   Debezium: no before/after, no op). `event` wraps it: `{op, id, table, gtid, ts, row}`, `op` `upsert` or
   `delete` (the core applies an index by key: it does not tell an insert from an update), `id` the
   document id as decimal text (a 64-bit unsigned number, past what a JSON reader's double holds), `gtid`
   and `ts` the checkpoint's (`cdc.CheckpointTeller`), `row` null on a delete. A delete stays a delete:
-  a tombstone on Kafka (after the delete event with `event`), a document or key deleted elsewhere.
+  a tombstone on Kafka (after the delete event with `event`), a key, document or row deleted elsewhere.
 - **The encoder** (`cluster/replplugin/cdc/encoding.go`, `RowCodec`): one interface, `Encode(RowEvent)` and
-  `Decode` (the key-value destination reads its documents back for the reverse sets and collisions),
-  built from the index's columns and their MariaDB types (`NewCodecColumns`): an integer column is an
-  integer, FLOAT/DOUBLE a double, DECIMAL and BIGINT UNSIGNED their exact digits as text in the typed
-  formats (a JSON number in `json`), everything else text, NULL null.
-  - `json`: the object of the columns in order, numbers for the numeric columns. Byte for byte the value
-    the Valkey and Memcached destinations wrote since 03/12.
-  - `msgpack`: a map of the columns in order (`vmihailenco/msgpack`, already in the module graph).
-  - `avro` (`avro.go`, no library: a flat record of nullable primitives): the schema is derived from the
-    columns, a record named after the table, one field per column (its name made an identifier:
-    characters other than letters, digits and `_` replaced, made unique), each a union of null and
-    `long` | `double` | `string`; the event payload a record `<table>_event`. The schema is written in
-    its parsing canonical form. Framing: Avro's **single-object encoding** (`C3 01`, the schema's
-    CRC-64-AVRO fingerprint little endian, the body) by default; with `target-schema-registry` (Kafka),
-    the schema is registered under the subject `<topic>-value` and each value is in **Confluent's wire
-    format** (`0`, the schema id big endian, the body).
+  `Decode`, built from the index's columns and their MariaDB types (`NewCodecColumns`). **json is the
+  public format**, built in: an object of the columns in order, numbers for the numeric columns, null for
+  NULL, byte for byte the value the Valkey and Memcached destinations wrote since 03/12. **msgpack and avro
+  are enterprise formats**, registered by `cdc.RegisterFormat` from the signer repository's
+  `source/cdc-formats` (imported by the enterprise plugins); a public plugin asked for them says so.
+  - msgpack: a map of the columns in order; integers as integers, FLOAT/DOUBLE as float 64, DECIMAL and
+    BIGINT UNSIGNED as their exact digits.
+  - avro: a record derived from the columns (each a union of null and `long` | `double` | `string`), the
+    event payload a record `<table>_event`, its schema in Avro's parsing canonical form; Avro's
+    **single-object encoding** (`C3 01`, the CRC-64-AVRO fingerprint, the body) by default, **Confluent's
+    wire format** (`0`, the schema id, the body) with `target-schema-registry` (Kafka).
 - **A change of format or payload on a live index** takes effect at its next init (a rebuild): the
-  key-value and Kafka destinations keep the format in the index's description and refuse a mismatch with
-  that reason, never half the values in one format and half in another.
-- **Where the schema is**: Valkey and Memcached in `<slave_table>:_schema` (its `format`, `payload`, `avro`
-  fields, omitted for json/row so the value written before is unchanged); Kafka on the registry, or on
-  the compacted topic `<topic>-schema` keyed by the fingerprint (hex), with the headers below.
+  key-value destinations and the mirror keep the format in the index's description and refuse a
+  mismatch with that reason, never half the values in one format and half in another.
+
+### Stream destinations: one path, a mirror and an outbox (coded 04/12)
+
+Kafka, RabbitMQ and the SQL changelog publish an index as messages into a log that is never read back
+(`cdc/stream.go`, `Stream`). A product brings a `StreamPublisher` only (`Open`, `Prepare` its topic,
+exchange or table and the schema, `Publish` messages and position in one transaction, `Position`), the
+rest is one code path:
+
+- **The mirror**: the CDC keeps its own state of the index in the child's database (`state_target`, the
+  target of the child's own feed, its password `REPMAN_REPLPLUGIN_STATE_PASSWORD`; a changelog's target
+  itself): the key-value destination over an `sqlStore`, `<table>_rm_mirror` (the documents as encoded),
+  `_rm_meta`, `_rm_sets` (the reverse sets of the joined keys), like the staging tables of an index child.
+- **Joined tables**: a joined table's change finds the documents it reaches in the mirror, never in the
+  destination; the core re-queries their rows (`unpackBySourceKey`), each recomputed document is one
+  message (a category renamed: one message per product of it), a document that left the join a delete
+  (a tombstone, a delete message). No index is refused for a join.
+- **Exactly once, the transactional outbox**: a checkpoint's mirror changes and the messages they make
+  (`<table>_rm_mirror_rm_outbox`, one per document, its last change wins) and the mirror's position are
+  committed in one transaction of the child's database; then the outbox is published with the position in
+  one transaction of the stream (`Publish`); then emptied. At start (`Committed`) a mirror ahead of the
+  stream publishes its outbox again: a kill -9 at any moment loses nothing and writes nothing twice.
+- **Collisions** are checked against the mirror (WARN0376), as on Valkey.
 
 ### Elasticsearch destination (coded 04/12)
 
@@ -964,69 +993,49 @@ checks, init and restart as Valkey (T2), only the store differs.
   the HTTP layer).
 - **Bounds**: 60 s per call, 64 MiB read per answer, 1,000,000 members per reverse set.
 
-### Kafka destination (coded 04/12)
+### Kafka destination (coded 04/12, enterprise)
 
-`repl-mariadb-kafka-cdc` (binary `plugins/kafka`, `cluster/replplugin/cdc/kafka.go`), on franz-go
-(`github.com/twmb/franz-go`, new dependency: no Kafka client was in go.mod; pure Go, the only one with a
-transactional producer, which exactly once needs; its compression library is the module's).
+`repl-mariadb-kafka-cdc`, an **enterprise plugin**: its source is in the private plugin signer repository
+(`source/repl-mariadb-kafka-cdc`, signed, manifest tier enterprise; a public build says so,
+`cdcPluginDef.enterprise`, `replPluginAllowed`), a `StreamPublisher` on the stream destination above, on
+franz-go (`github.com/twmb/franz-go`: pure Go, the only client with a transactional producer; also the
+public Kafka monitor's client).
 
 - **Set up**: an app from the `kafka` template, then an index with `target-engine = "kafka"`,
   `target-app` the app, optionally `target-name` (the topic; empty: the slave table), `target-format`,
   `target-payload`, `target-schema-registry`.
-- **The messages**: one per row change on the topic, key the document id as decimal text, value the row
-  encoded (format and payload above), headers `rm-format`, `rm-payload` and, for Avro without a registry,
-  `rm-schema` (the fingerprint in hex). A deleted row is a **tombstone** (a null value); with `event`, a
-  delete event first. A row deleted and written again in one checkpoint is one message. Partitioned by
-  the key (Kafka's murmur2): one document's messages stay in order. The topic is made at the init when
-  missing: compacted with the row payload (the latest row per key), deleted by retention with `event`;
-  it is never emptied (its consumers own what they read): a new init writes every row again.
-- **Exactly once** (`cdc.StoreTransactor`, a core hook any store target may implement): the plugin is a
-  transactional producer (idempotent underneath), transactional id `repman-cdc.<source cluster>.<topic>`;
-  each checkpoint is **one transaction**: its messages, then a record on `<transactional id>.position`
-  (compacted, one partition) holding the whole reader position (`wire.Applied`, its inits and indexes)
-  and the indexes' descriptions, then the commit. The core begins it before the checkpoint and commits
-  it with the position before `applied.json`; at start it takes the committed position when it is past
-  `applied.json` (a kill between the two). A kill -9 at any moment: the next process opens the same
-  transactional id, the broker fences and aborts the transaction in flight, the apply resumes after the
-  last committed checkpoint; a consumer reading committed records (`isolation.level=read_committed`)
-  sees each checkpoint once, whole. A new initial load commits a zero position first.
-- **No reverse index**: a topic cannot be read back by key, so the rows a joined table's change reaches
-  cannot be found: an index with a source table whose key is not the index key is **refused at its
-  init**, with that reason (index the driving table, or write the joined index into Elasticsearch or
-  Valkey). A collision of document ids (two keys, one 64-bit id, only with a multi-column or text key)
-  cannot be seen either.
-- **Connection**: the app's broker (`target`, its members as seed brokers), PLAINTEXT, no SASL (the
-  template's listener is on the cluster network only). Bounds: a transaction times out after 10 min, an
-  admin call after 60 s, 1000 messages per synchronous produce, 16 MiB per batch.
+- **The messages**: one per document changed, key the document id as decimal text, value the row
+  encoded, headers `rm-format`, `rm-payload` and, for Avro without a registry, `rm-schema` (the
+  fingerprint in hex). A deleted document is a **tombstone** (with `event`, a delete event first).
+  Partitioned by the key (Kafka's murmur2). The topic is made at the init when missing: compacted with the
+  row payload, deleted by retention with `event`; never emptied: a new init writes every row again.
+- **Publish**: one producer transaction (transactional id `repman-cdc.<source cluster>.<topic>`), the
+  outbox's messages then a record on `<transactional id>.position` (the whole position and the indexes'
+  descriptions); a consumer reading committed records sees each checkpoint once, whole; a kill -9 is
+  fenced and aborted by the broker at the next start.
+- **Connection**: PLAINTEXT, no SASL (the template's listener is on the cluster network only). Bounds: a
+  transaction times out after 10 min, an admin call after 60 s, 1000 messages per synchronous produce.
 
 ### RabbitMQ destination (coded 04/12)
 
-`repl-mariadb-rabbitmq-cdc` (binary `plugins/rabbitmq`, `cluster/replplugin/cdc/rabbitmq.go`) on the
-official AMQP 0-9-1 client `github.com/rabbitmq/amqp091-go` v1.16.0 (new dependency: no AMQP client was in
-go.mod; pure Go, maintained by the RabbitMQ team, no dependency of its own). It shares with Kafka the
-stream code (`stream.go`, T2): the index's description, the refusal of a joined table, what one table of a
-checkpoint publishes.
+`repl-mariadb-rabbitmq-cdc` (binary `plugins/rabbitmq`, free), a `StreamPublisher` on the stream
+destination above (`cluster/replplugin/cdc/rabbitmq.go`), on the official AMQP 0-9-1 client
+`github.com/rabbitmq/amqp091-go` v1.16.0 (pure Go, maintained by the RabbitMQ team, no dependency).
 
 - **Set up**: an app from the `rabbitmq` template, then an index with `target-engine = "rabbitmq"`,
   `target-app` the app, optionally `target-name` (the exchange, default `repman-cdc`, a durable topic
-  exchange declared when missing; an existing one is used as it is), `target-routing-key` (`table`, the
-  default: the slave table; `id`: the document id), `target-format`, `target-payload`.
+  exchange declared when missing), `target-routing-key` (`table`, the default: the slave table; `id`: the
+  document id), `target-format`, `target-payload`.
 - **The endpoint**: the template's app port is the management API (15672, the monitor's); the CDC publishes
-  on AMQP 5672 (`App.cdcEndpoint`), as `RABBITMQ_DEFAULT_USER` with the app's `RABBITMQ_DEFAULT_PASS`
-  (never logged).
-- **The messages**: persistent, one per row change, the body the row encoded (format and payload above),
-  `content_type` the format's, `message_id` the document id, headers `rm-op` (`upsert` | `delete`), `rm-id`,
-  `rm-table`, `rm-format`, `rm-payload` and for Avro `rm-schema` (the fingerprint; the schema itself is
-  published once with the routing key `_schema.<slave table>`). A delete has an empty body and `rm-op =
-  delete` (with the event payload, the delete event as its body). A message the exchange routes to no
-  queue is dropped by the broker: bind the queues before the init.
-- **Exactly once** (`StoreTransactor`, as Kafka): the channel is in AMQP transaction mode; each checkpoint's
-  messages and a position message on the durable queue `<id>.position` (`x-max-length` 1, so it keeps the
-  last position only) are committed by one `tx.commit`. Its commit-ok comes once the persistent messages
-  are written, which is the guarantee publisher confirms give, for the whole checkpoint at once. AMQP does
-  not allow confirms and transactions on the same channel, and transactions are what makes a replay
-  impossible. A kill -9 before the commit: the broker drops the uncommitted messages with the connection;
-  the core resumes after the last committed position, read back from that queue (get, then requeue).
+  on AMQP 5672 (`App.cdcEndpoint`), as `RABBITMQ_DEFAULT_USER` with the app's `RABBITMQ_DEFAULT_PASS`.
+- **The messages**: persistent, one per document changed, `content_type` the format's, `message_id` the
+  document id, headers `rm-op` (`upsert` | `delete`), `rm-id`, `rm-table`, `rm-format`, `rm-payload`, and for
+  Avro `rm-schema` (its schema published once with the routing key `_schema.<slave table>`). A delete has
+  an empty body and `rm-op = delete` (the delete event with the event payload). A message the exchange
+  routes to no queue is dropped by the broker: bind the queues before the init.
+- **Publish**: the channel in AMQP transaction mode, the outbox's messages and a position message on the
+  durable queue `<id>.position` (`x-max-length` 1) committed by one `tx.commit`, whose commit-ok is the
+  broker's confirm for the whole checkpoint (confirms and transactions cannot share a channel).
 - **Bounds**: 60 s per broker call (the connection closed when it is passed), heartbeats every 10 s.
 
 ### Sphinx and Manticore: an app fed by the CDC

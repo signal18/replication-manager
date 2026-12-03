@@ -664,6 +664,15 @@ func MainSource(dest Destination, src Source) {
 	if err := checkRoleTransport(cfg, src != nil); err != nil {
 		fail(nil, err)
 	}
+	// the index's shape on a SQL target (target_format, target_payload): its columns, the
+	// key-value shape or the changelog (sqlstore.go), the core's choice, never the plugin's
+	if src == nil {
+		shaped, err := ShapedDestination(dest, cfg)
+		if err != nil {
+			fail(nil, err)
+		}
+		dest = shaped
+	}
 	statePath := wire.StatePath(*configPath)
 	if *create {
 		if src != nil {

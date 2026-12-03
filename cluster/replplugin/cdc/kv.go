@@ -58,7 +58,11 @@ type KeyValue struct {
 	report  func([]string)
 }
 
-// kvStore is the client of a key-value target. Every call takes a batch, so a store pipelines it.
+// KVStore is the client of a key-value target (a public destination's: Elasticsearch, the key-value
+// shape of a SQL target, a stream's mirror; an enterprise plugin's: Valkey, Memcached). Every call
+// takes a batch, so a store pipelines it.
+type KVStore = kvStore
+
 type kvStore interface {
 	// Get returns the keys found among keys (an absent key is not in the map)
 	Get(ctx context.Context, keys []string) (map[string][]byte, error)
@@ -131,6 +135,15 @@ const kvMaxMembers = 1000000
 // kvBatch: the keys of one store call.
 const kvBatch = 1000
 
+// NewKeyValue is the key-value destination of a store: name the destination's (its kind in the
+// capability table: valkey, memcached, elasticsearch...), open its client.
+func NewKeyValue(name string, open func(wire.Config, string) (KVStore, error)) *KeyValue {
+	return newKeyValue(name, open)
+}
+
+// KVBatch: the keys of one store call.
+const KVBatch = kvBatch
+
 func newKeyValue(name string, open func(wire.Config, string) (kvStore, error)) *KeyValue {
 	return &KeyValue{name: name, open: open}
 }
@@ -172,7 +185,8 @@ func (k *KeyValue) OpenStore(cfg wire.Config, password string) error {
 
 // RefuseEngine: the store writes its own keys, target_engine its name (or none).
 func (k *KeyValue) RefuseEngine(engine string) string {
-	if engine == "" || strings.EqualFold(engine, k.name) || (k.name == "valkey" && strings.EqualFold(engine, "redis")) {
+	if engine == "" || strings.EqualFold(engine, k.name) || (k.name == "valkey" && strings.EqualFold(engine, "redis")) ||
+		(k.name == "sql" && wire.RefuseStoreEngine(engine) == "") {
 		return ""
 	}
 	return fmt.Sprintf("target_engine %s: the %s destination writes %s keys only", engine, k.name, k.name)
@@ -308,7 +322,11 @@ func (s *kvSchema) joined() []wire.SourceKeyColumns {
 }
 
 // kvDoc is a document read back: its values as text (numbers as written), nil for null.
-type kvDoc map[string]*string
+// Doc is a document read back: its values as text by lowercased column (a number as it was
+// written), nil for NULL; what a RowCodec's Decode returns.
+type Doc map[string]*string
+
+type kvDoc = Doc
 
 // decodeDoc reads a document the schema's encoder wrote; an event of a delete is no document.
 func (s *kvSchema) decodeDoc(b []byte) (kvDoc, error) {

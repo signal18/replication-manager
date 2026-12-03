@@ -255,7 +255,6 @@ func TestKeyValueIntegerKey(t *testing.T) {
 		t.Fatalf("row %s", got)
 	}
 }
-
 func TestKetamaRing(t *testing.T) {
 	if _, err := newKetamaRing("crc32", []string{"a:1"}, 0); err == nil {
 		t.Fatal("crc32 accepted")

@@ -42,7 +42,9 @@ const BinaryPrefix = "replplugin-"
 const (
 	EnvSourcePassword = "REPMAN_REPLPLUGIN_SOURCE_PASSWORD"
 	EnvTargetPassword = "REPMAN_REPLPLUGIN_TARGET_PASSWORD"
-	EnvWireVersion    = "REPMAN_REPLPLUGIN_WIRE_VERSION"
+	// EnvStatePassword: the password of Config.StateTarget (the child's database), when set
+	EnvStatePassword = "REPMAN_REPLPLUGIN_STATE_PASSWORD"
+	EnvWireVersion   = "REPMAN_REPLPLUGIN_WIRE_VERSION"
 )
 
 // The environment of a plugin for the replication interface (REPLICATION_INTERFACE.md
@@ -90,6 +92,11 @@ type Config struct {
 	ServerID uint32   `toml:"server_id" json:"serverId"`
 	Source   Endpoint `toml:"source" json:"source"`
 	Target   Endpoint `toml:"target" json:"target"`
+	// StateTarget: where a stream destination (Kafka, RabbitMQ) whose target is an app keeps the
+	// CDC's own state of its index (the mirror of its documents, their reverse keys, the outbox of a
+	// checkpoint): the child's database, the target of the child's own feed; its password in
+	// EnvStatePassword. Empty: the target itself (a changelog on the child's database)
+	StateTarget *Endpoint `toml:"state_target,omitempty" json:"stateTarget,omitempty"`
 	// TargetMembers: every server of a key-value destination spread over several (a cluster of
 	// memcache: Target and the other masters), the keys placed by consistent hashing over them
 	// (TargetHash); empty, Target alone
@@ -223,8 +230,8 @@ type DestinationFormats struct {
 }
 
 var destinationFormats = map[string]DestinationFormats{
-	DestinationKindSQL:           {Allowed: []string{TargetFormatColumns}, Planned: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow}},
-	DestinationKindValkey:        {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Planned: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindSQL:           {Allowed: []string{TargetFormatColumns, TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindValkey:        {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro, TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindMemcached:     {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindKafka:         {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindRabbitMQ:      {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
@@ -269,6 +276,17 @@ func ResolveTargetFormat(kind, v string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("target-format %q on a %s destination: one of %s", v, kind, strings.Join(caps.Allowed, ", "))
+}
+
+// RefuseStoreEngine says why an index's target engine cannot hold the key-value shape (a SQL
+// destination with target_format json, msgpack or avro) or the changelog (target_payload event):
+// both need a primary key and transactions; "" when it can.
+func RefuseStoreEngine(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", "innodb", "aria", "rocksdb", "myrocks", "tidesdb", "postgresql":
+		return ""
+	}
+	return fmt.Sprintf("target-engine %s: the key-value shape and the changelog need a keyed, transactional engine (InnoDB, Aria, RocksDB, TidesDB, PostgreSQL)", engine)
 }
 
 // ResolveTargetPayload is the payload a destination of kind writes for a target_payload value

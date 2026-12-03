@@ -50,6 +50,13 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 		// plugin refuses an unpartitioned table at its start, a refusal no one saw (dev4-dwh 01/12)
 		return fmt.Errorf("index %s: an S3 index is partitioned: give partition-column and partition-period", idx.Name)
 	}
+	if dest := cluster.analyticIndexDest(idx); defaultCDCManifest(dest).Tier == config.ConstArchiveTierEnterprise {
+		// an enterprise destination (Kafka, Valkey): refused now, with the tier, rather than a
+		// plugin that never starts
+		if err := cluster.replPluginAllowed(dest); err != nil {
+			return fmt.Errorf("index %s: %w", idx.Name, err)
+		}
+	}
 	cluster.indexPluginTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
 		return err
@@ -462,6 +469,18 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// its line of the capability table, wire.DestinationFormats)
 		cfg.TargetFormat, cfg.TargetPayload = e.TargetFormat, e.TargetPayload
 		cfg.TargetName, cfg.TargetSchemaRegistry, cfg.TargetRoutingKey = e.TargetName, e.TargetSchemaRegistry, e.TargetRoutingKey
+		if f, _ := wire.ResolveTargetFormat(wire.DestinationKindSQL, e.TargetFormat); wire.DestinationKindOf(e.TargetEngine) == wire.DestinationKindSQL &&
+			(f != wire.TargetFormatColumns || strings.EqualFold(e.TargetPayload, wire.TargetPayloadEvent)) {
+			// the key-value shape or the changelog: applied at once, no staging
+			cfg.MergeIntervalMs, cfg.MergeIntervalMaxMs = 0, 0
+		}
+		cfg.StateTarget = nil
+		if kind := wire.DestinationKindOf(e.TargetEngine); e.TargetApp != "" && (kind == wire.DestinationKindKafka || kind == wire.DestinationKindRabbitMQ) {
+			// a stream into an app keeps the CDC's own state of the index (its mirror, reverse keys,
+			// outbox) in the child's database: the target of the child's own feed
+			st := base.Target
+			cfg.StateTarget = &st
+		}
 		if e.TargetApp != "" {
 			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka): its endpoint, no InnoDB staging
 			// there (no merge); several apps (a cluster of memcache): the first is the target,

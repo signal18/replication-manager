@@ -382,6 +382,15 @@ func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
 	return cluster.GetDbPass()
 }
 
+// replPluginStatePass is the password of a plugin's state target (the child's database, a
+// stream's mirror): the cluster's database password; "" without one.
+func (cluster *Cluster) replPluginStatePass(c wire.Config) string {
+	if c.StateTarget == nil || c.StateTarget.Host == "" {
+		return ""
+	}
+	return cluster.GetDbPass()
+}
+
 // verifiedReplPlugin is the plugin's binary, its signature checked like the log plugins'
 // (when the key is there, a valid signature).
 func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
@@ -409,6 +418,7 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		wire.EnvWireVersion + "=" + strconv.Itoa(wire.WireVersion),
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
 		wire.EnvTargetPassword + "=" + cluster.replPluginTargetPass(c),
+		wire.EnvStatePassword + "=" + cluster.replPluginStatePass(c),
 	}
 	if cluster.Conf.EnterprisePluginsPlan() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")

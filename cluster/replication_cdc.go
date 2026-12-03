@@ -129,13 +129,15 @@ var cdcPlugins = []cdcPluginDef{
 	cdcDef(ReplicationPluginMariaDBManticoreCDC, "manticore", "Manticore", "manticore", []string{"MariaDB"}, []string{"Manticore"}, CDCTopologyDenormalize),
 	// an index written as keys into a Valkey/Redis app, or a Memcached app or several (target-app),
 	// one key per row (CDC_CORE.md "Valkey and Memcached destinations")
+	// Valkey: becomes an enterprise plugin (the signer's source/repl-mariadb-valkey-cdc) once the signed
+	// plugin is deployed where the live Valkey indexes run; free until then, its public plugin kept
 	cdcDef(ReplicationPluginMariaDBValkeyCDC, "valkey", "Valkey", "valkey", []string{"MariaDB"}, []string{"Valkey"}, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMemcachedCDC, "memcached", "Memcached", "memcached", []string{"MariaDB"}, []string{"Memcached"}, CDCTopologyDenormalize),
 	// an index written into an Elasticsearch app (one document per row, _bulk) or as messages on a
 	// Kafka app's topic (one transaction per checkpoint), target-app (CDC_CORE.md "Elasticsearch
 	// destination", "Kafka destination")
 	cdcDef(ReplicationPluginMariaDBElasticsearchCDC, "elasticsearch", "Elasticsearch", "elasticsearch", []string{"MariaDB"}, []string{"Elasticsearch"}, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize),
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize)),
 	// an index published to a RabbitMQ app's exchange (CDC_CORE.md "RabbitMQ destination")
 	cdcDef(ReplicationPluginMariaDBRabbitMQCDC, "rabbitmq", "RabbitMQ", "rabbitmq", []string{"MariaDB"}, []string{"RabbitMQ"}, CDCTopologyDenormalize),
 }

@@ -177,8 +177,24 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if _, err := wire.ResolveTargetFormat(kind, idx.TargetFormat); err != nil {
 		return fmt.Errorf("index %s: %w", idx.Name, err)
 	}
-	if _, err := wire.ResolveTargetPayload(kind, idx.TargetPayload); err != nil {
+	format, _ := wire.ResolveTargetFormat(kind, idx.TargetFormat)
+	payload, err := wire.ResolveTargetPayload(kind, idx.TargetPayload)
+	if err != nil {
 		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if kind == wire.DestinationKindSQL && (format != wire.TargetFormatColumns || payload == wire.TargetPayloadEvent) {
+		if why := wire.RefuseStoreEngine(idx.TargetEngine); why != "" {
+			return fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+		if strings.EqualFold(idx.Mode, "table") {
+			return fmt.Errorf("index %s: the key-value shape and the changelog take an index of a query, not a table copy", idx.Name)
+		}
+		if strings.TrimSpace(idx.PartitionColumn) != "" {
+			return fmt.Errorf("index %s: the key-value shape and the changelog are not partitioned", idx.Name)
+		}
+		if idx.MergeInterval != nil && *idx.MergeInterval > 0 {
+			return fmt.Errorf("index %s: the key-value shape and the changelog are applied at once: merge-interval 0", idx.Name)
+		}
 	}
 	if idx.TargetName != "" && kind != wire.DestinationKindElasticsearch && kind != wire.DestinationKindKafka && kind != wire.DestinationKindRabbitMQ {
 		return fmt.Errorf("index %s: target-name names an Elasticsearch index, a Kafka topic or a RabbitMQ exchange, not a %s table (slave-table names it)", idx.Name, kind)

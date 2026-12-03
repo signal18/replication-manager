@@ -7,10 +7,13 @@ package cdc
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +32,10 @@ func NewValkey() *KeyValue {
 			return nil, fmt.Errorf("the Valkey destination has no target (target-app)")
 		}
 		v := &valkeyStore{addr: net.JoinHostPort(cfg.Target.Host, strconv.Itoa(cfg.Target.Port)), password: password}
+		// target_format columns: each document a hash, one field per column (valkeyHash)
+		if f, err := wire.ResolveTargetFormat(wire.DestinationKindValkey, cfg.TargetFormat); err == nil && f == wire.TargetFormatColumns {
+			v.hash = true
+		}
 		if err := v.connect(); err != nil {
 			return nil, err
 		}
@@ -46,9 +53,12 @@ const valkeyMaxBulk = 64 << 20
 // connects again.
 type valkeyStore struct {
 	addr, password string
-	mu             sync.Mutex
-	conn           net.Conn
-	r              *bufio.Reader
+	// hash: the documents are hashes (HSET field = column, a NULL column no field), written from
+	// and read back as the JSON codec's object; the index's own keys stay strings and sets
+	hash bool
+	mu   sync.Mutex
+	conn net.Conn
+	r    *bufio.Reader
 }
 
 var errValkeyAuth = errors.New("authentication refused by the Valkey server (check the app's VALKEY_PASSWORD)")
@@ -128,7 +138,108 @@ func (v *valkeyStore) call(ctx context.Context, cmds [][]string) ([]interface{},
 	return out, err
 }
 
+// valkeyDocKey: a document's key, <table>:<document id> (the index's own keys are <table>:_...).
+func valkeyDocKey(k string) bool {
+	i := strings.LastIndexByte(k, ':')
+	if i < 0 || i == len(k)-1 {
+		return false
+	}
+	for _, c := range k[i+1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// hashFields turns the JSON object of a document into HSET's field/value list: a string as it
+// is, a number, true or false as its text, a nested object or array (an event's row) as its JSON,
+// null no field.
+func hashFields(b []byte) ([]string, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var out []string
+	for _, k := range names {
+		raw := m[k]
+		if string(raw) == "null" {
+			continue
+		}
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			out = append(out, k, str)
+		} else {
+			out = append(out, k, string(raw))
+		}
+	}
+	return out, nil
+}
+
+// hashJSON is a hash read back (HGETALL's field/value list) as a JSON object of strings; a field
+// holding a JSON object (an event's row) is that object.
+func hashJSON(fv []interface{}) []byte {
+	b := []byte{'{'}
+	for i := 0; i+1 < len(fv); i += 2 {
+		k, _ := fv[i].(string)
+		val, _ := fv[i+1].(string)
+		if len(b) > 1 {
+			b = append(b, ',')
+		}
+		kq, _ := json.Marshal(k)
+		b = append(b, kq...)
+		b = append(b, ':')
+		if k == "row" && strings.HasPrefix(val, "{") && json.Valid([]byte(val)) {
+			b = append(b, val...)
+			continue
+		}
+		vq, _ := json.Marshal(val)
+		b = append(b, vq...)
+	}
+	return append(b, '}')
+}
+
 func (v *valkeyStore) Get(ctx context.Context, keys []string) (map[string][]byte, error) {
+	if v.hash {
+		var docs, plain []string
+		for _, k := range keys {
+			if valkeyDocKey(k) {
+				docs = append(docs, k)
+			} else {
+				plain = append(plain, k)
+			}
+		}
+		out, err := v.mget(ctx, plain)
+		if err != nil {
+			return nil, err
+		}
+		for start := 0; start < len(docs); start += kvBatch {
+			part := docs[start:min(start+kvBatch, len(docs))]
+			cmds := make([][]string, len(part))
+			for i, k := range part {
+				cmds[i] = []string{"HGETALL", k}
+			}
+			r, err := v.call(ctx, cmds)
+			if err != nil {
+				return nil, err
+			}
+			for i, x := range r {
+				if fv, ok := x.([]interface{}); ok && len(fv) > 0 {
+					out[part[i]] = hashJSON(fv)
+				}
+			}
+		}
+		return out, nil
+	}
+	return v.mget(ctx, keys)
+}
+
+func (v *valkeyStore) mget(ctx context.Context, keys []string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for start := 0; start < len(keys); start += kvBatch {
 		part := keys[start:min(start+kvBatch, len(keys))]
@@ -149,11 +260,26 @@ func (v *valkeyStore) Get(ctx context.Context, keys []string) (map[string][]byte
 func (v *valkeyStore) Set(ctx context.Context, items map[string][]byte, ttl int) error {
 	var cmds [][]string
 	for k, b := range items {
-		c := []string{"SET", k, string(b)}
-		if ttl > 0 {
-			c = append(c, "EX", strconv.Itoa(ttl))
+		if v.hash && valkeyDocKey(k) {
+			fields, err := hashFields(b)
+			if err != nil {
+				return fmt.Errorf("document %s: %w", k, err)
+			}
+			// the former fields go: a column now NULL has no field
+			cmds = append(cmds, []string{"UNLINK", k})
+			if len(fields) > 0 {
+				cmds = append(cmds, append([]string{"HSET", k}, fields...))
+				if ttl > 0 {
+					cmds = append(cmds, []string{"EXPIRE", k, strconv.Itoa(ttl)})
+				}
+			}
+		} else {
+			c := []string{"SET", k, string(b)}
+			if ttl > 0 {
+				c = append(c, "EX", strconv.Itoa(ttl))
+			}
+			cmds = append(cmds, c)
 		}
-		cmds = append(cmds, c)
 		if len(cmds) >= kvBatch {
 			if _, err := v.call(ctx, cmds); err != nil {
 				return err

@@ -48,13 +48,13 @@ func TestCDCPluginNamesAndAliases(t *testing.T) {
 		}
 	}
 	// a plugin repman knows no name of: its binary as before, the generic manifest
-	if CanonicalReplicationPluginName("kafka") != "kafka" || isCDCPluginName("kafka") {
+	if CanonicalReplicationPluginName("notaplugin") != "notaplugin" || isCDCPluginName("notaplugin") {
 		t.Fatal("an unknown name is not a known CDC plugin")
 	}
-	if got := replPluginBinaryNames("kafka"); len(got) != 1 || got[0] != "replplugin-kafka" {
+	if got := replPluginBinaryNames("notaplugin"); len(got) != 1 || got[0] != "replplugin-notaplugin" {
 		t.Fatalf("unknown plugin binary: %v", got)
 	}
-	if m := defaultCDCManifest("repl-mariadb-kafka-cdc"); m.Name != "repl-mariadb-kafka-cdc" || m.Type != string(ReplicationKindCDC) {
+	if m := defaultCDCManifest("repl-mariadb-notaplugin-cdc"); m.Name != "repl-mariadb-notaplugin-cdc" || m.Type != string(ReplicationKindCDC) {
 		t.Fatalf("a repl-* CDC name of a newer repman keeps its name: %+v", m)
 	}
 	// the registry holds the four under their names
