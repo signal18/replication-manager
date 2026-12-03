@@ -232,6 +232,38 @@ func tpccAnalyticChild(cl *cluster.Cluster, suffix string) (tc *tpccChild, clean
 	return tc, cleanup, false, nil
 }
 
+// cdcWaitIndexesApplied waits until the plugin of each index named (each index runs its own
+// plugin, index-<name>.toml) applied the parent's GTID.
+func cdcWaitIndexesApplied(cl, child *cluster.Cluster, names ...string) error {
+	m := cl.GetMaster()
+	if m == nil {
+		return fmt.Errorf("no master on %s", cl.Name)
+	}
+	var target string
+	if err := m.Conn.Get(&target, "SELECT @@gtid_binlog_pos"); err != nil {
+		return err
+	}
+	return tlsWait(cdcRegtestCatch, func() error {
+		statuses := child.ReplicationPluginStatuses()
+		for _, name := range names {
+			found := false
+			for _, st := range statuses {
+				if !slices.Contains(st.IndexesReady, name) {
+					continue
+				}
+				found = true
+				if !gtidCovers(st.AppliedGTID, target) || (st.NextMergeAt != "" && !gtidCovers(st.MergedGTID, target)) {
+					return fmt.Errorf("index %s applied %q merged %q, parent at %q", name, st.AppliedGTID, st.MergedGTID, target)
+				}
+			}
+			if !found {
+				return fmt.Errorf("index %s: no running plugin has it ready: %+v", name, statuses)
+			}
+		}
+		return nil
+	})
+}
+
 // putIndex puts index through the API and waits for its init: its plugin running with the index ready.
 func (tc *tpccChild) putIndex(index config.ReplicationPluginIndex) error {
 	body, _ := json.Marshal(index)
@@ -239,11 +271,15 @@ func (tc *tpccChild) putIndex(index config.ReplicationPluginIndex) error {
 		return fmt.Errorf("index %s: HTTP %d %v %s", index.Name, code, err, resp)
 	}
 	if err := tlsWait(10*time.Minute, func() error {
-		st, ok := tc.child.ReplicationPluginStatuses()[tc.dest]
-		if ok && st.State == "running" && slices.Contains(st.IndexesReady, index.Name) {
-			return nil
+		// each index runs its own plugin (index-<name>.toml), not the child's feed: its status is
+		// the one that lists it ready, under whichever plugin name it runs
+		statuses := tc.child.ReplicationPluginStatuses()
+		for _, st := range statuses {
+			if st.State == "running" && slices.Contains(st.IndexesReady, index.Name) {
+				return nil
+			}
 		}
-		return fmt.Errorf("index %s not ready: %+v", index.Name, st)
+		return fmt.Errorf("index %s not ready: %+v", index.Name, statuses)
 	}); err != nil {
 		return fmt.Errorf("init of %s: %w", index.Name, err)
 	}
@@ -274,7 +310,7 @@ func tpccSchemaStatements() []string {
 // parent's GTID, then compares the checksum of the denormalizing query on the parent with the
 // denormalized table's on the child.
 func tpccSameDenormalized(cl, child *cluster.Cluster, plugin string) error {
-	if err := cdcWaitApplied(cl, child, plugin); err != nil {
+	if err := cdcWaitIndexesApplied(cl, child, tpccIndexName); err != nil {
 		return err
 	}
 	a, na, err := tpccChecksum(cl.GetMaster().Conn.DB, tpccDenormalizingQuery())
