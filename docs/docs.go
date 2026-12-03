@@ -30881,6 +30881,17 @@ const docTemplate = `{
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
                     "type": "string"
                 },
+                "targetHash": {
+                    "description": "TargetHash: target-engine memcached over several apps (target-app a list), the consistent\nhashing that places each key on one of them: \"ketama\" (the default, the only one);\nTargetVnodes, the points of each app on the ring (0: 160)",
+                    "type": "string"
+                },
+                "targetTtl": {
+                    "description": "TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the\ndefault), it never expires (CDC_CORE.md \"Valkey and Memcached destinations\")",
+                    "type": "integer"
+                },
+                "targetVnodes": {
+                    "type": "integer"
+                },
                 "waitingMb": {
                     "type": "integer"
                 },
@@ -31793,6 +31804,7 @@ const docTemplate = `{
                     "$ref": "#/definitions/cluster.AppProductStatus"
                 },
                 "name": {
+                    "description": "Name: as the table names it (a server by its host alone, unless another server shares it);\nTitle: in full (host:port), its tooltip and its card's title",
                     "type": "string"
                 },
                 "objectId": {
@@ -31859,6 +31871,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "state": {
+                    "type": "string"
+                },
+                "title": {
                     "type": "string"
                 },
                 "usingGtid": {
@@ -33557,6 +33572,17 @@ const docTemplate = `{
                 "targetEngine": {
                     "description": "TargetEngine: the destination table's engine, as the destination plugin takes them\n(InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default",
                     "type": "string"
+                },
+                "targetHash": {
+                    "description": "TargetHash: target-engine memcached over several apps (target-app a list), the consistent\nhashing that places each key on one of them: \"ketama\" (the default, the only one);\nTargetVnodes, the points of each app on the ring (0: 160)",
+                    "type": "string"
+                },
+                "targetTtl": {
+                    "description": "TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the\ndefault), it never expires (CDC_CORE.md \"Valkey and Memcached destinations\")",
+                    "type": "integer"
+                },
+                "targetVnodes": {
+                    "type": "integer"
                 }
             }
         },

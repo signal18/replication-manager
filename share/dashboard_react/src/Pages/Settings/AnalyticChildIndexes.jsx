@@ -31,6 +31,9 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
+// the target engines written into an app of the cluster (target-app), not into the child's database
+const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached']
+const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
   const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
@@ -72,7 +75,10 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax),
       // a table copy keeps its own key: no document id
       docId: tableMode ? undefined : form.docId === 'on',
-      targetApp: String(form.targetEngine || '').toLowerCase() === 'manticore' ? form.targetApp : undefined
+      targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
+      // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
+      targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
+      targetVnodes: engineOf(form) === 'memcached' && String(form.targetVnodes ?? '') !== '' ? int(form.targetVnodes) : undefined
     })
     setSaving(false)
   }
@@ -167,11 +173,29 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
               </FormControl>
-              {String(form.targetEngine || '').toLowerCase() === 'manticore' && (
+              {APP_ENGINES.includes(engineOf(form)) && (
                 <FormControl>
                   <FormLabel>Target app</FormLabel>
-                  <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder='manticore1' />
-                  <FormHelperText>The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.</FormHelperText>
+                  <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder={engineOf(form) === 'memcached' ? 'memcached1, memcached2' : engineOf(form) + '1'} />
+                  <FormHelperText>{engineOf(form) === 'manticore'
+                    ? 'The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.'
+                    : engineOf(form) === 'memcached'
+                      ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
+                      : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>
+                </FormControl>
+              )}
+              {['valkey', 'redis', 'memcached'].includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>Key TTL (seconds)</FormLabel>
+                  <Input value={form.targetTtl ?? ''} onChange={set('targetTtl')} placeholder='0 (no expiry)' />
+                  <FormHelperText>How long each key lives; empty or 0: it never expires. On Memcached, which may evict a key, a TTL bounds how long a row deleted while its reverse key was evicted can stay.</FormHelperText>
+                </FormControl>
+              )}
+              {engineOf(form) === 'memcached' && (
+                <FormControl>
+                  <FormLabel>Ring points per app</FormLabel>
+                  <Input value={form.targetVnodes ?? ''} onChange={set('targetVnodes')} placeholder='160' />
+                  <FormHelperText>The consistent hashing (ketama) of several Memcached apps: the points of each app on the ring. Empty: 160.</FormHelperText>
                 </FormControl>
               )}
               {tableMode ? (

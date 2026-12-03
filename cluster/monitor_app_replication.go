@@ -5,15 +5,17 @@
 package cluster
 
 import (
+	"strings"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
 // A product-monitored app with the servers (MONITOR_PLUGIN.md, "Apps behind the Monitor
 // interface"): every app checked by a product monitor plugin (Valkey/Redis, Memcached...) is a
 // MASTER in its own right, listed with the cluster's servers by its role (Failed when down).
-// Its replication links are the replication-plugin links that target it: the CDC destinations
-// from a parent cluster into a Redis or a Memcached cluster, future work; none exists today, so
-// the list is empty. A product's own replication (a Redis replica's role:slave and
+// Its replication links are the replication-plugin links that target it: the CDC indexes written
+// into it (Manticore, Valkey, Memcached destinations, cdcFeedsOfApp). A product's own replication (a Redis replica's role:slave and
 // master_link_status) is product information in its Monitor panel, never a replication row:
 // replicas of Redis are a Redis cluster (its own monitor plugin and topology, future work),
 // never an app replicating another app. No app is a failover candidate (no Failover).
@@ -28,10 +30,46 @@ func (app *App) CanReplicate() bool {
 	return ok
 }
 
-// ReplicationLinks: the replication-plugin links targeting the app. None exists yet (the Redis
-// and Memcached CDC destinations are future work): an empty list.
+// ReplicationLinks: the replication-plugin links targeting the app, the CDC indexes of its
+// cluster written into it (target-app: Manticore, Valkey, Memcached), each as the index row a
+// database master shows (SlaveIdx, SlaveIdxErr, SlaveIdxLate). A link of a cluster of memcache
+// targets each of its masters: it is a row of every app it writes keys into.
 func (app *App) ReplicationLinks() ReplicationList {
-	return ReplicationList{}
+	if app == nil || app.ClusterGroup == nil {
+		return ReplicationList{}
+	}
+	return app.ClusterGroup.cdcFeedsOfApp(app)
+}
+
+// cdcFeedsOfApp are the feeds of the cluster whose target, or one of whose members, is app's
+// endpoint, as detached replications (their verbs answer an error: the link is managed on the
+// cluster's index), their ends and state set as a server's row has them.
+func (cluster *Cluster) cdcFeedsOfApp(app *App) ReplicationList {
+	out := ReplicationList{}
+	if cluster == nil || app == nil {
+		return out
+	}
+	host, port := app.productHost(), atoiPort(app.GetPort())
+	targets := func(c wire.Config) bool {
+		for _, e := range append([]wire.Endpoint{c.Target}, c.TargetMembers...) {
+			if e.Port == port && strings.EqualFold(e.Host, host) {
+				return true
+			}
+		}
+		return false
+	}
+	paths, cfgs := cluster.cdcFeedConfigs()
+	for _, p := range paths {
+		c := cfgs[p]
+		if !targets(c) {
+			continue
+		}
+		r := cluster.cdcFeedReplication(nil, p, c)
+		r.sourceCluster, r.source = cluster.resolveEndpoint(cdcSourceOf(c), cdcSourcePortOf(c))
+		r.ends = replicationEnds{TargetCluster: cluster.Name, TargetServer: host + ":" + app.GetPort(), State: cluster.replicationLinkState(r.row)}
+		out = append(out, r)
+	}
+	return out
 }
 
 // AppMonitorRow is a product-monitored app as the servers table shows a server: the same object

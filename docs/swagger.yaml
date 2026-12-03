@@ -1376,6 +1376,19 @@ definitions:
           TargetEngine: the destination table's engine, as the destination plugin takes them
           (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
         type: string
+      targetHash:
+        description: |-
+          TargetHash: target-engine memcached over several apps (target-app a list), the consistent
+          hashing that places each key on one of them: "ketama" (the default, the only one);
+          TargetVnodes, the points of each app on the ring (0: 160)
+        type: string
+      targetTtl:
+        description: |-
+          TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
+          default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
+        type: integer
+      targetVnodes:
+        type: integer
       waitingMb:
         type: integer
       workTables:
@@ -2021,6 +2034,9 @@ definitions:
       monitor:
         $ref: '#/definitions/cluster.AppProductStatus'
       name:
+        description: |-
+          Name: as the table names it (a server by its host alone, unless another server shares it);
+          Title: in full (host:port), its tooltip and its card's title
         type: string
       objectId:
         description: 'ObjectId, Cluster: the monitored object the row shows (a link:
@@ -2077,6 +2093,8 @@ definitions:
       sql:
         type: string
       state:
+        type: string
+      title:
         type: string
       usingGtid:
         type: string
@@ -3331,6 +3349,19 @@ definitions:
           TargetEngine: the destination table's engine, as the destination plugin takes them
           (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
         type: string
+      targetHash:
+        description: |-
+          TargetHash: target-engine memcached over several apps (target-app a list), the consistent
+          hashing that places each key on one of them: "ketama" (the default, the only one);
+          TargetVnodes, the points of each app on the ring (0: 160)
+        type: string
+      targetTtl:
+        description: |-
+          TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
+          default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
+        type: integer
+      targetVnodes:
+        type: integer
     type: object
   config.Route:
     properties:

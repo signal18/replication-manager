@@ -9,11 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/signal18/replication-manager/utils/resp"
 )
 
 // monitor_redis: the product monitor plugin of Valkey and Redis (app-monitor-mode = redis). A
@@ -75,59 +76,26 @@ func redisInfo(ctx context.Context, t AppProductTarget) (string, error) {
 	return info, nil
 }
 
-func isRedisAuthError(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "NOAUTH") || strings.Contains(s, "WRONGPASS") || strings.Contains(s, "invalid password") || strings.Contains(s, "invalid username-password")
-}
+func isRedisAuthError(err error) bool { return resp.IsAuthError(err) }
 
-// redisCommand encodes a command as a RESP array of bulk strings.
-func redisCommand(args ...string) []byte {
-	var b strings.Builder
-	fmt.Fprintf(&b, "*%d\r\n", len(args))
-	for _, a := range args {
-		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
-	}
-	return []byte(b.String())
-}
+// redisCommand encodes a command (utils/resp).
+func redisCommand(args ...string) []byte { return resp.Command(args...) }
 
-// redisServerError is a "-ERR ..." reply.
-type redisServerError string
-
-func (e redisServerError) Error() string { return string(e) }
-
-// readRedisReply reads one simple string, error, integer or bulk string reply.
+// readRedisReply reads one reply as text (utils/resp): INFO's bulk string, AUTH's +OK.
 func readRedisReply(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
+	v, err := resp.ReadReply(r, maxRedisReply)
 	if err != nil {
 		return "", err
 	}
-	line = strings.TrimRight(line, "\r\n")
-	if line == "" {
-		return "", errors.New("empty reply")
+	switch x := v.(type) {
+	case string:
+		return x, nil
+	case int64:
+		return strconv.FormatInt(x, 10), nil
+	case nil:
+		return "", nil
 	}
-	switch line[0] {
-	case '+', ':':
-		return line[1:], nil
-	case '-':
-		return "", redisServerError(line[1:])
-	case '$':
-		n, err := strconv.Atoi(line[1:])
-		if err != nil {
-			return "", fmt.Errorf("bad bulk length %q", line)
-		}
-		if n < 0 {
-			return "", nil
-		}
-		if n > maxRedisReply {
-			return "", fmt.Errorf("reply of %d bytes over the %d limit", n, maxRedisReply)
-		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return "", err
-		}
-		return string(buf[:n]), nil
-	}
-	return "", fmt.Errorf("unexpected reply %q", line)
+	return "", fmt.Errorf("unexpected reply of type %T", v)
 }
 
 // parseRedisInfo reads the "key:value" lines of INFO.

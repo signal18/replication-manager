@@ -1,0 +1,661 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+)
+
+// KeyValue is the destination of an index into a key-value store: Valkey/Redis
+// (repl-mariadb-valkey-cdc, valkey.go) and Memcached (repl-mariadb-memcached-cdc, memcached.go),
+// one implementation over a kvStore, the store's client (T7). Each row of the index is one key:
+//
+//	<slave_table>:<document id>  ->  the row as a JSON object {"column": value, ...}
+//
+// (CDC_CORE.md "Valkey and Memcached destinations"). The document id is the index's
+// replication_manager_doc_id (docid.go), so an index without it is refused. Numbers are JSON
+// numbers, NULL is null, everything else a string. A deleted row deletes its key.
+//
+// A store has no query: the rows a changed source key reaches cannot be found by their columns,
+// as Manticore's DELETE ... WHERE does. So the destination keeps its own reverse index in the store,
+// for each source table whose key is not the whole index key (a joined table):
+//
+//	<slave_table>:_sk:<md5 of the source table and its key>  ->  the set of the document ids it reaches
+//
+// A member is checked against the document before its delete (a stale member, left by a key that
+// expired or was evicted, is removed, never followed). A source table whose key is the index key
+// (the driving table) needs none: its key gives the document id. The index's description (its
+// columns, key, source tables) is kept under <slave_table>:_schema, written at the init.
+//
+// The position is the reader's applied record (no Positioner): a checkpoint applied twice gives
+// the same keys. A document id already held by another key is a collision, reported (WARN0376)
+// and not written, the key already there kept, as on Manticore.
+type KeyValue struct {
+	name  string
+	open  func(cfg wire.Config, password string) (kvStore, error)
+	store kvStore
+	ttl   int
+
+	mu      sync.Mutex
+	schemas map[string]*kvSchema
+	report  func([]string)
+}
+
+// kvStore is the client of a key-value target. Every call takes a batch, so a store pipelines it.
+type kvStore interface {
+	// Get returns the keys found among keys (an absent key is not in the map)
+	Get(ctx context.Context, keys []string) (map[string][]byte, error)
+	// Set writes the items, each living ttl seconds (0: no expiry)
+	Set(ctx context.Context, items map[string][]byte, ttl int) error
+	Delete(ctx context.Context, keys []string) error
+	// SetAdd adds members to each set; SetRemove removes them; SetMembers lists a set, more than
+	// max members is an error
+	SetAdd(ctx context.Context, sets map[string][]string, ttl int) error
+	SetRemove(ctx context.Context, sets map[string][]string) error
+	SetMembers(ctx context.Context, key string, max int) ([]string, error)
+	// Clear deletes every key starting with prefix; false when the store cannot list its keys
+	// (Memcached): the keys then stay until they expire or are overwritten
+	Clear(ctx context.Context, prefix string) (bool, error)
+	Close() error
+}
+
+// kvSchema is the index as the destination writes it, kept in the store under <table>:_schema.
+type kvSchema struct {
+	Table   string   `json:"table"`
+	Columns []string `json:"columns"` // the row's columns, the document id excluded
+	Numeric []bool   `json:"numeric"` // written as a JSON number
+	// Key: the index key's columns (the document id's), KeyInteger: one integer column, whose
+	// value is the document id
+	Key        []string                `json:"key"`
+	KeyInteger bool                    `json:"keyInteger"`
+	Sources    []wire.SourceKeyColumns `json:"sources"`
+}
+
+// kvMaxMembers bounds the documents one source key may reach (one set read whole).
+const kvMaxMembers = 1000000
+
+// kvBatch: the keys of one store call.
+const kvBatch = 1000
+
+func newKeyValue(name string, open func(wire.Config, string) (kvStore, error)) *KeyValue {
+	return &KeyValue{name: name, open: open}
+}
+
+func (k *KeyValue) Name() string                        { return k.name }
+func (*KeyValue) Refuse(TableDesc) string               { return "" }
+func (*KeyValue) Session() []string                     { return nil }
+func (*KeyValue) DeletesBySourceKey() bool              { return true }
+func (k *KeyValue) SetCollisionReport(f func([]string)) { k.report = f }
+func (*KeyValue) Create(context.Context, *sqlx.Conn, TableDesc) error {
+	return nil
+}
+
+// OpenStore is StoreTarget: the store's client, from the plugin's configuration.
+func (k *KeyValue) OpenStore(cfg wire.Config, password string) error {
+	if k.store != nil {
+		k.store.Close()
+		k.store = nil
+	}
+	s, err := k.open(cfg, password)
+	if err != nil {
+		return err
+	}
+	k.store, k.ttl = s, cfg.TargetTTL
+	return nil
+}
+
+// RefuseEngine: the store writes its own keys, target_engine its name (or none).
+func (k *KeyValue) RefuseEngine(engine string) string {
+	if engine == "" || strings.EqualFold(engine, k.name) || (k.name == "valkey" && strings.EqualFold(engine, "redis")) {
+		return ""
+	}
+	return fmt.Sprintf("target_engine %s: the %s destination writes %s keys only", engine, k.name, k.name)
+}
+
+var kvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// kvNumeric: a column of this MariaDB type is written as a JSON number.
+func kvNumeric(mariadb string) bool {
+	t := strings.ToLower(strings.TrimSpace(mariadb))
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	switch t {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "year", "decimal", "numeric", "float", "double", "real":
+		return true
+	}
+	return false
+}
+
+func kvInteger(mariadb string) bool {
+	t := strings.ToLower(strings.TrimSpace(mariadb))
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	switch t {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+		return true
+	}
+	return false
+}
+
+// kvSchemaOf is the schema of a -schema element, or why the store cannot hold it.
+func kvSchemaOf(e wire.SchemaElement) (*kvSchema, error) {
+	if !kvName.MatchString(e.Table) {
+		return nil, fmt.Errorf("table %q: the key prefix of a store is letters, digits and _", e.Table)
+	}
+	if e.Mode == wire.IndexModeTable {
+		return nil, fmt.Errorf("a key-value destination takes an index of a query, not a table copy")
+	}
+	if e.PartitionColumn != "" {
+		return nil, fmt.Errorf("a key-value destination is not partitioned: remove partition_column")
+	}
+	if len(e.Columns) == 0 || e.Columns[len(e.Columns)-1].Name != wire.DocIDColumn {
+		return nil, fmt.Errorf("the index has no document id (doc_id off): it is the key of each row, set doc_id on")
+	}
+	s := &kvSchema{Table: e.Table, Key: append([]string(nil), e.Key...), Sources: append([]wire.SourceKeyColumns(nil), e.SourceKeys...)}
+	if len(e.DeleteKey) > 0 {
+		s.Key = append([]string(nil), e.DeleteKey...)
+	}
+	types := map[string]string{}
+	for _, c := range e.Columns[:len(e.Columns)-1] {
+		s.Columns = append(s.Columns, c.Name)
+		s.Numeric = append(s.Numeric, kvNumeric(c.Type))
+		types[strings.ToLower(c.Name)] = c.Type
+	}
+	if len(s.Key) == 0 {
+		return nil, fmt.Errorf("the index has no key")
+	}
+	s.KeyInteger = len(s.Key) == 1 && kvInteger(types[strings.ToLower(s.Key[0])])
+	return s, nil
+}
+
+func (s *kvSchema) docKey(id uint64) string { return s.Table + ":" + strconv.FormatUint(id, 10) }
+func kvSchemaKey(table string) string       { return table + ":_schema" }
+
+// direct: the columns are the index key (in any order): their values give the document id.
+func (s *kvSchema) direct(cols []string) bool {
+	if len(cols) != len(s.Key) {
+		return false
+	}
+	for _, k := range s.Key {
+		found := false
+		for _, c := range cols {
+			if strings.EqualFold(c, k) {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// idOf is the document id of a key whose columns are cols (the index key, in any order).
+func (s *kvSchema) idOf(cols []string, vals [][]byte) (uint64, error) {
+	key := make([]interface{}, len(s.Key))
+	for i, k := range s.Key {
+		for j, c := range cols {
+			if strings.EqualFold(c, k) && j < len(vals) {
+				if vals[j] != nil {
+					key[i] = vals[j]
+				}
+			}
+		}
+	}
+	return DocID(key, s.KeyInteger)
+}
+
+// kvNull is the text of a NULL in a reverse key (a value never holds a NUL byte this way).
+const kvNull = "\x00N"
+
+// revKey is the key of the reverse set of a source key: the documents it reaches.
+func (s *kvSchema) revKey(source string, vals []string) string {
+	h := md5.Sum([]byte(source + "\x00" + strings.Join(vals, "|")))
+	return s.Table + ":_sk:" + hex.EncodeToString(h[:])
+}
+
+// joined: the source tables that need a reverse set (their key is not the index key).
+func (s *kvSchema) joined() []wire.SourceKeyColumns {
+	var out []wire.SourceKeyColumns
+	for _, src := range s.Sources {
+		if !s.direct(src.Columns) {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+// kvDoc is a document read back: its values as text (numbers as written), nil for null.
+type kvDoc map[string]*string
+
+func decodeDoc(b []byte) (kvDoc, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var raw map[string]interface{}
+	if err := d.Decode(&raw); err != nil {
+		return nil, err
+	}
+	out := kvDoc{}
+	for k, v := range raw {
+		switch x := v.(type) {
+		case nil:
+			out[strings.ToLower(k)] = nil
+		case json.Number:
+			s := x.String()
+			out[strings.ToLower(k)] = &s
+		case string:
+			s := x
+			out[strings.ToLower(k)] = &s
+		default:
+			b, _ := json.Marshal(x)
+			s := string(b)
+			out[strings.ToLower(k)] = &s
+		}
+	}
+	return out, nil
+}
+
+func (d kvDoc) text(col string) string {
+	v, ok := d[strings.ToLower(col)]
+	if !ok || v == nil {
+		return kvNull
+	}
+	return *v
+}
+
+func (d kvDoc) values(cols []string) []string {
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = d.text(c)
+	}
+	return out
+}
+
+// memberships are the reverse sets a document belongs to.
+func (s *kvSchema) memberships(d kvDoc) []string {
+	var out []string
+	for _, src := range s.joined() {
+		out = append(out, s.revKey(src.Table, d.values(src.Columns)))
+	}
+	return out
+}
+
+// encodeRow is the JSON of a row (the values of the schema's columns, in order).
+func (s *kvSchema) encodeRow(f [][]byte) []byte {
+	b := []byte{'{'}
+	for i, c := range s.Columns {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		name, _ := json.Marshal(c)
+		b = append(b, name...)
+		b = append(b, ':')
+		v := f[i]
+		switch {
+		case v == nil:
+			b = append(b, "null"...)
+		case s.Numeric[i] && json.Valid(v) && v[0] != '"' && v[0] != '{' && v[0] != '[':
+			b = append(b, v...)
+		default:
+			q, _ := json.Marshal(string(v))
+			b = append(b, q...)
+		}
+	}
+	return append(b, '}')
+}
+
+// rowText: a row's value of each of cols as the reverse key and the collision check read it.
+func (s *kvSchema) rowText(f [][]byte, cols []string) []string {
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = kvNull
+		for j, n := range s.Columns {
+			if strings.EqualFold(n, c) && f[j] != nil {
+				out[i] = string(f[j])
+			}
+		}
+	}
+	return out
+}
+
+// MakeTable is TableMaker: the index's keys cleared (when the store can list them), its schema
+// written.
+func (k *KeyValue) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaElement) error {
+	s, err := kvSchemaOf(e)
+	if err != nil {
+		return err
+	}
+	if k.store == nil {
+		return fmt.Errorf("the %s store is not connected", k.name)
+	}
+	if _, err := k.store.Clear(ctx, e.Table+":"); err != nil {
+		return fmt.Errorf("clear %s:*: %w", e.Table, err)
+	}
+	b, _ := json.Marshal(s)
+	if err := k.store.Set(ctx, map[string][]byte{kvSchemaKey(e.Table): b}, 0); err != nil {
+		return fmt.Errorf("the schema of %s: %w", e.Table, err)
+	}
+	k.mu.Lock()
+	if k.schemas == nil {
+		k.schemas = map[string]*kvSchema{}
+	}
+	k.schemas[strings.ToLower(e.Table)] = s
+	k.mu.Unlock()
+	return nil
+}
+
+// schema of table: kept, or read back from the store (a restart).
+func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) {
+	k.mu.Lock()
+	s := k.schemas[strings.ToLower(table)]
+	k.mu.Unlock()
+	if s != nil {
+		return s, nil
+	}
+	if k.store == nil {
+		return nil, fmt.Errorf("the %s store is not connected", k.name)
+	}
+	got, err := k.store.Get(ctx, []string{kvSchemaKey(table)})
+	if err != nil {
+		return nil, err
+	}
+	b, ok := got[kvSchemaKey(table)]
+	if !ok {
+		return nil, fmt.Errorf("%s: no schema in the store (evicted, or flushed): re-initialize the index", kvSchemaKey(table))
+	}
+	s = &kvSchema{}
+	if err := json.Unmarshal(b, s); err != nil {
+		return nil, fmt.Errorf("%s: %w", kvSchemaKey(table), err)
+	}
+	k.mu.Lock()
+	if k.schemas == nil {
+		k.schemas = map[string]*kvSchema{}
+	}
+	k.schemas[strings.ToLower(table)] = s
+	k.mu.Unlock()
+	return s, nil
+}
+
+// kvCheck: a document reached through a reverse set is deleted only when it still holds the
+// source key (cols = vals); otherwise its membership is stale and removed.
+type kvCheck struct {
+	rev  string
+	cols []string
+	vals []string
+}
+
+// Apply: the documents the deleted keys and the changed source keys reach are deleted, then the
+// rows written by id, each id looked up first (a collision is reported, its row not written).
+func (k *KeyValue) Apply(ctx context.Context, _ *sqlx.Conn, _, table string, t wire.TableFiles, files map[string][]byte, _ string, _ func([][]interface{}) error) (string, error) {
+	s, err := k.schema(ctx, table)
+	if err != nil {
+		return "", err
+	}
+	del := map[uint64]bool{}
+	checks := map[uint64][]kvCheck{}
+	var ferr error
+	if t.Deletes != "" {
+		forEachTSV(files[t.Deletes], func(f [][]byte) {
+			if ferr != nil {
+				return
+			}
+			id, err := s.idOf(t.KeyColumns, f)
+			if err != nil {
+				ferr = fmt.Errorf("a deleted key of %s: %w", table, err)
+				return
+			}
+			del[id] = true
+		})
+	}
+	for _, sk := range t.SourceKeys {
+		direct := s.direct(sk.Columns)
+		var revs []string
+		var vals [][]string
+		forEachTSV(files[sk.Keys], func(f [][]byte) {
+			if ferr != nil || len(f) != len(sk.Columns) {
+				return
+			}
+			if direct {
+				id, err := s.idOf(sk.Columns, f)
+				if err != nil {
+					ferr = fmt.Errorf("a changed key of %s: %w", sk.Table, err)
+					return
+				}
+				del[id] = true
+				return
+			}
+			v := make([]string, len(f))
+			for i, b := range f {
+				v[i] = kvNull
+				if b != nil {
+					v[i] = string(b)
+				}
+			}
+			revs = append(revs, s.revKey(sk.Table, v))
+			vals = append(vals, v)
+		})
+		for i, rev := range revs {
+			members, err := k.store.SetMembers(ctx, rev, kvMaxMembers)
+			if err != nil {
+				return "", fmt.Errorf("the documents a key of %s reaches: %w", sk.Table, err)
+			}
+			for _, m := range members {
+				id, err := strconv.ParseUint(m, 10, 64)
+				if err != nil {
+					continue
+				}
+				checks[id] = append(checks[id], kvCheck{rev: rev, cols: sk.Columns, vals: vals[i]})
+			}
+		}
+	}
+	if ferr != nil {
+		return "", ferr
+	}
+	if err := k.deleteDocs(ctx, s, del, checks); err != nil {
+		return "", err
+	}
+	if t.Inserts == "" {
+		return "", nil
+	}
+	var batch [][][]byte
+	forEachTSV(files[t.Inserts], func(f [][]byte) {
+		if ferr != nil {
+			return
+		}
+		if len(f) != len(s.Columns)+1 {
+			ferr = fmt.Errorf("a row of %d values for the %d columns and the id of %s", len(f), len(s.Columns), table)
+			return
+		}
+		batch = append(batch, f)
+		if len(batch) >= kvBatch {
+			ferr = k.writeRows(ctx, s, batch)
+			batch = nil
+		}
+	})
+	if ferr != nil {
+		return "", ferr
+	}
+	return "", k.writeRows(ctx, s, batch)
+}
+
+// deleteDocs deletes the documents of del and those of checks that still hold their source key,
+// with every reverse membership they have; a stale membership of checks is removed alone.
+func (k *KeyValue) deleteDocs(ctx context.Context, s *kvSchema, del map[uint64]bool, checks map[uint64][]kvCheck) error {
+	ids := make([]uint64, 0, len(del)+len(checks))
+	for id := range del {
+		ids = append(ids, id)
+	}
+	for id := range checks {
+		if !del[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for start := 0; start < len(ids); start += kvBatch {
+		part := ids[start:min(start+kvBatch, len(ids))]
+		keys := make([]string, len(part))
+		for i, id := range part {
+			keys[i] = s.docKey(id)
+		}
+		got, err := k.store.Get(ctx, keys)
+		if err != nil {
+			return err
+		}
+		var gone []string
+		unlink := map[string][]string{}
+		for i, id := range part {
+			m := strconv.FormatUint(id, 10)
+			b, ok := got[keys[i]]
+			if !ok {
+				for _, c := range checks[id] {
+					unlink[c.rev] = append(unlink[c.rev], m)
+				}
+				continue
+			}
+			d, err := decodeDoc(b)
+			if err != nil {
+				return fmt.Errorf("document %s: %w", keys[i], err)
+			}
+			remove := del[id]
+			for _, c := range checks[id] {
+				if strings.Join(d.values(c.cols), "|") == strings.Join(c.vals, "|") {
+					remove = true
+				} else {
+					unlink[c.rev] = append(unlink[c.rev], m)
+				}
+			}
+			if !remove {
+				continue
+			}
+			gone = append(gone, keys[i])
+			for _, rev := range s.memberships(d) {
+				unlink[rev] = append(unlink[rev], m)
+			}
+		}
+		if len(gone) > 0 {
+			if err := k.store.Delete(ctx, gone); err != nil {
+				return err
+			}
+		}
+		if len(unlink) > 0 {
+			if err := k.store.SetRemove(ctx, unlink); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// writeRows writes rows by id after a look at the ids: one held by another key is a collision
+// (reported, its row not written); one held by the same key (its delete missed it: a reverse set
+// lost to an eviction) leaves its old memberships first.
+func (k *KeyValue) writeRows(ctx context.Context, s *kvSchema, rows [][][]byte) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]uint64, len(rows))
+	keys := make([]string, len(rows))
+	for i, f := range rows {
+		id, err := strconv.ParseUint(string(f[len(f)-1]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("document id %q: %w", f[len(f)-1], err)
+		}
+		ids[i], keys[i] = id, s.docKey(id)
+	}
+	held, err := k.store.Get(ctx, keys)
+	if err != nil {
+		return err
+	}
+	items := map[string][]byte{}
+	join := map[string][]string{}
+	unlink := map[string][]string{}
+	var collisions []string
+	joined := s.joined()
+	for i, f := range rows {
+		m := strconv.FormatUint(ids[i], 10)
+		written := strings.Join(s.rowText(f, s.Key), "|")
+		if b, ok := held[keys[i]]; ok {
+			d, err := decodeDoc(b)
+			if err == nil {
+				if got := strings.Join(d.values(s.Key), "|"); got != written {
+					collisions = append(collisions, fmt.Sprintf("index table %s: document id %d is held by key (%s), the row of key (%s) is not written", s.Table, ids[i], got, written))
+					continue
+				}
+				for _, rev := range s.memberships(d) {
+					unlink[rev] = append(unlink[rev], m)
+				}
+			}
+		}
+		items[keys[i]] = s.encodeRow(f)
+		for _, src := range joined {
+			rev := s.revKey(src.Table, s.rowText(f, src.Columns))
+			join[rev] = append(join[rev], m)
+		}
+	}
+	if len(collisions) > 0 && k.report != nil {
+		k.report(collisions)
+	}
+	if len(unlink) > 0 {
+		if err := k.store.SetRemove(ctx, unlink); err != nil {
+			return err
+		}
+	}
+	if err := k.store.Set(ctx, items, k.ttl); err != nil {
+		return err
+	}
+	if len(join) > 0 {
+		return k.store.SetAdd(ctx, join, k.ttl)
+	}
+	return nil
+}
+
+// DocIDHolders is DocIDChecker: the key of the document of each id of ids.
+func (k *KeyValue) DocIDHolders(ctx context.Context, _ *sqlx.Conn, _ string, table string, keyCols []string, ids []uint64) (map[uint64][]string, error) {
+	s, err := k.schema(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uint64][]string{}
+	for start := 0; start < len(ids); start += kvBatch {
+		part := ids[start:min(start+kvBatch, len(ids))]
+		keys := make([]string, len(part))
+		for i, id := range part {
+			keys[i] = s.docKey(id)
+		}
+		got, err := k.store.Get(ctx, keys)
+		if err != nil {
+			return nil, err
+		}
+		for i, id := range part {
+			if b, ok := got[keys[i]]; ok {
+				if d, err := decodeDoc(b); err == nil {
+					out[id] = d.values(keyCols)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// DocIDCount is DocIDChecker: a store does not count its keys (Memcached cannot list them): each
+// id is checked before its write (writeRows), so the count reports nothing.
+func (*KeyValue) DocIDCount(context.Context, *sqlx.Conn, string, string) (int64, int64, error) {
+	return 0, 0, nil
+}
