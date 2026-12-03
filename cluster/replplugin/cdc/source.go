@@ -201,6 +201,11 @@ func (s *Sink) Load(t *SinkTable, r []interface{}) error {
 	c := s.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.firstTS == 0 {
+		// the load is the source as of its snapshot, taken now: the link's delay counts from
+		// here until its checkpoints are applied (else 0 while the load is applied)
+		c.firstTS = uint32(time.Now().Unix())
+	}
 	b := c.buf(t.t)
 	b.loads = append(b.loads, row(r))
 	c.st.Inserts++
