@@ -946,6 +946,8 @@ What its `Check` returns (`AppProductStatus`):
   accounted on the Database profile in whole DBU (one DBU = 1 core, 4 GB, 20 GB), reserved in the DBU
   pool. Same keys as every app (`prov-app-memory`, `-cpu-cores`, `-disk-size`), only the accounting
   differs. The 212M-row bench gives the rule of thumb (DBU per hundred million rows) for the user doc.
+- **IPv6**: Manticore listens on IPv4 only (no IPv6 listen syntax). On an IPv6-only infrastructure the
+  template's `app-ipv6-forward-ports = "9306 9308 9312"` adds a forward sidecar (APP_IPV6_FORWARD.md).
 - **The old proxy settings** (`prov-sphinx-*`) are not reused: the app's own `prov-app-*` keys size it.
 
 

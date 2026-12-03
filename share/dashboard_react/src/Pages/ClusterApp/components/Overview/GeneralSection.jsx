@@ -84,7 +84,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
   const [resetImpactForceRefresh, setResetImpactForceRefresh] = useState(false)
   const [resetImpactChanges, setResetImpactChanges] = useState([])
   const haTopologyOptions = useMemo(() => ([{ value: 'failover', name: 'Failover' }, { value: 'flex', name: 'Flex' }]), []);
-  const monitorModeOptions = useMemo(() => ([{ value: 'port', name: 'Port (TCP connect to app-port)' }, { value: 'ping', name: 'Ping (ICMP echo to the host)' }, { value: 'http', name: 'HTTP (GET, expected status)' }, { value: 'https', name: 'HTTPS (GET, expected status)' }, { value: 'https-cert', name: 'HTTPS + certificate (valid, not expiring)' }, { value: 'redis', name: 'Redis / Valkey (product monitor: INFO)' }, { value: 'memcached', name: 'Memcached (product monitor: stats)' }, { value: 'rdbms', name: 'Database server (its monitor: the server row, no app check)' }]), []);
+  const monitorModeOptions = useMemo(() => ([{ value: 'port', name: 'Port (TCP connect to app-port)' }, { value: 'ping', name: 'Ping (ICMP echo to the host)' }, { value: 'http', name: 'HTTP (GET, expected status)' }, { value: 'https', name: 'HTTPS (GET, expected status)' }, { value: 'https-cert', name: 'HTTPS + certificate (valid, not expiring)' }, { value: 'redis', name: 'Redis / Valkey (product monitor: INFO)' }, { value: 'memcached', name: 'Memcached (product monitor: stats)' }, { value: 'manticore', name: 'Manticore (product monitor: SphinxQL status)' }, { value: 'rdbms', name: 'Database server (its monitor: the server row, no app check)' }]), []);
   const templateOptions = useMemo(() => {
     const templateList = Array.isArray(dockerTemplates) ? dockerTemplates : []
     return [{ name: 'Select Template', value: '' }, ...templateList.map(item => ({ name: item, value: item }))]
@@ -93,7 +93,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
     provAppDockerImg = '', provAppDockerCmd = '', provAppTemplate = '', provAppStartTimeout = '',
     provAppAgents = '', provAppHaTopology = '',
     provAppSizingMode: appSizingMode = '', provAppCpuCores = '', provAppMemory = '', provAppDiskSize = '',
-    appS3Provider = false, appStateful = false, appMonitorMode = '', appMonitorPath = '', appMonitorExpectStatus = '', appMonitorCertExpireDays = 0, appMonitorInterval = 0,
+    appS3Provider = false, appStateful = false, appMonitorMode = '', appMonitorPath = '', appMonitorExpectStatus = '', appMonitorCertExpireDays = 0, appMonitorInterval = 0, appIpv6ForwardPorts = '',
     appDbAutoCreate = false, appDbOwned = false, appDbSchema = '', appDbUser = ''
   } = appConfig;
 
@@ -199,6 +199,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
 
   const onSaveMonitorPath = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-monitor-path', value: value })), [clusterName, appId, dispatch])
   const onSaveMonitorExpectStatus = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-monitor-expect-status', value: value })), [clusterName, appId, dispatch])
+  const onSaveIPv6ForwardPorts = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-ipv6-forward-ports', value: value })), [clusterName, appId, dispatch])
   const onSaveMonitorInterval = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-monitor-interval', value: value })), [clusterName, appId, dispatch])
   const onSaveMonitorCertExpireDays = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-monitor-cert-expire-days', value: value })), [clusterName, appId, dispatch])
   const onMonitorModeChange = useCallback((value) => { dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'app-monitor-mode', value: value })) }, [clusterName, appId, dispatch])
@@ -392,6 +393,18 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
             confirmTitle="Check Interval Change"
             confirmBody='Seconds between two runs of the app check while it passes; also the default of its routes. A failing check runs at every monitoring tick. Change "app-monitor-interval" to: '
             onSave={onSaveMonitorInterval}
+          />
+        )
+      },
+      {
+        key: 'IPv6 forward ports',
+        value: (
+          <TextForm
+            value={appIpv6ForwardPorts}
+            placeholder='none'
+            confirmTitle="IPv6 Forward Ports Change"
+            confirmBody='Ports (space-separated) of an image that listens on IPv4 only, forwarded from the app IPv6 addresses to 127.0.0.1 by a sidecar; applied at the next reprovision. Change "app-ipv6-forward-ports" to: '
+            onSave={onSaveIPv6ForwardPorts}
           />
         )
       },
@@ -652,7 +665,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
     onSaveAppAsTemplate, templateOptions, provAppTemplate, onPreviewTemplate,
     onResetAppFromTemplate, onRefreshAndResetAppFromTemplate,
     agentList, onAgentsChange, provAppAgents, onHATopologyChange, provAppHaTopology, haTopologyOptions, onMonitorModeChange, appMonitorMode, monitorModeOptions,
-    appMonitorPath, appMonitorExpectStatus, onSaveMonitorPath, onSaveMonitorExpectStatus, appMonitorCertExpireDays, onSaveMonitorCertExpireDays, appMonitorInterval, onSaveMonitorInterval,
+    appMonitorPath, appMonitorExpectStatus, onSaveMonitorPath, onSaveMonitorExpectStatus, appMonitorCertExpireDays, onSaveMonitorCertExpireDays, appMonitorInterval, onSaveMonitorInterval, appIpv6ForwardPorts, onSaveIPv6ForwardPorts,
     appS3Provider, onS3ProviderChange, appStateful, onStatefulChange,
     isInstanceAdmin, appDockerTrusted, onDockerTrustedChange,
     isUnitMode, isManualMode, isLegacyMode,

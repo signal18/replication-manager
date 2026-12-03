@@ -416,6 +416,14 @@ func (app *App) SetSetting(key, value string) error {
 			return fmt.Errorf("app-monitor-mode rdbms: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", app.Name)
 		}
 		app.AppConfig.AppMonitorMode = mode
+	case "app-ipv6-forward-ports":
+		// the ports an IPv4-only image is reached on from IPv6 (app_ipv6_forward.go); applied
+		// by the app's next reprovision
+		ports, err := ParseAppIPv6ForwardPorts(value)
+		if err != nil {
+			return err
+		}
+		app.AppConfig.AppIPv6ForwardPorts = strings.Join(ports, " ")
 	case "app-monitor-path":
 		path := strings.TrimSpace(value)
 		if path != "" && !strings.HasPrefix(path, "/") {

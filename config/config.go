@@ -887,6 +887,7 @@ type Config struct {
 	ProvAppTemplateRepoAllowOverride          bool              `scope:"server" mapstructure:"prov-app-template-repo-allow-override" toml:"prov-app-template-repo-allow-override" json:"provAppTemplateRepoAllowOverride"`
 	ProvAppDockerRuntime                      string            `scope:"server" mapstructure:"prov-app-docker-runtime" toml:"prov-app-docker-runtime" json:"provAppDockerRuntime"` // docker runtime of the containers that run a client app image: auto (runsc-hostnet on a Cloud18 instance, none otherwise), none or empty (off), or a runtime name registered on the nodes
 	ProvAppDockerTrusted                      string            `scope:"server" mapstructure:"prov-app-docker-trusted" toml:"prov-app-docker-trusted" json:"provAppDockerTrusted"` // comma list of app ids (ap<n>) trusted by the instance admin: their containers run under the node's default runtime, never prov-app-docker-runtime
+	ProvAppIPv6Forward                        bool              `mapstructure:"prov-app-ipv6-forward" toml:"prov-app-ipv6-forward" json:"provAppIpv6Forward"`                      // the IPv6 forward sidecar of the apps that set app-ipv6-forward-ports (an image that listens on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it
 	TemplateVariableMaxDepth                  int               `mapstructure:"template-var-max-depth" toml:"template-var-max-depth" json:"templateVarMaxDepth"`
 	TemplateStrict                            bool              `mapstructure:"template-strict" toml:"template-strict" json:"templateStrict"`
 	APIUsers                                  string            `secret:"true" scope:"server" mapstructure:"api-credentials" toml:"api-credentials" json:"apiCredentials"`
@@ -1356,6 +1357,12 @@ type AppConfig struct {
 	// never answer (#2209); a full app-host name (with a dot) is called as is. "https-cert"
 	// is https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).
 	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode"`
+	// AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
+	// (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
+	// 127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set
+	// by the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a
+	// reprovision of the app (app_ipv6_forward.go).
+	AppIPv6ForwardPorts string `mapstructure:"app-ipv6-forward-ports" toml:"app-ipv6-forward-ports" json:"appIpv6ForwardPorts"`
 	// AppMonitorPath: the path of the http/https check (default "/"), like a route's monitor path.
 	AppMonitorPath string `mapstructure:"app-monitor-path" toml:"app-monitor-path" json:"appMonitorPath"`
 	// AppMonitorExpectStatus: the accepted status codes of the http/https check (default

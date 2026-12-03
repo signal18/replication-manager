@@ -720,6 +720,10 @@ func (cluster *Cluster) openSVCAppTemplateSectionMap(app *App) (map[string]map[s
 		// APU sensor, the service is counted once
 		svcsection["container#sensor"] = cluster.OpenSVCGetAppSensorContainerSection(app, appJobScriptKey())
 	}
+	// an image listening on IPv4 only, on an IPv6-only network (app-ipv6-forward-ports)
+	if fwd := cluster.openSVCAppIPv6ForwardSection(app); fwd != nil {
+		svcsection["container#v6fwd"] = fwd
+	}
 	svcsection["env"] = cluster.OpenSVCGetAppEnvSection(app)
 	// the sandbox runtime on every container of the client's image (prov-app-docker-runtime)
 	// unless the instance admin trusts the app (prov-app-docker-trusted)
