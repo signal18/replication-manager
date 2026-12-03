@@ -80,6 +80,11 @@ func (m *Manticore) setFresh(table string, on bool) {
 func (m *Manticore) InitFinished(ctx context.Context, conn *sqlx.Conn, table string, rows int64, known bool) error {
 	fresh := m.isFresh(table)
 	m.setFresh(table, false)
+	// the merges held during the init (MakeTable): back to Manticore's merging, then one merge
+	// now, in the background (whatever the init's process: idempotent)
+	if q, err := manticoreEndInitMerge(ctx, conn, table); err != nil {
+		return fmt.Errorf("%s: %w", q, err)
+	}
 	if !fresh || !known {
 		return nil
 	}
@@ -95,6 +100,35 @@ func (m *Manticore) InitFinished(ctx context.Context, conn *sqlx.Conn, table str
 		return fmt.Errorf("%s", msg)
 	}
 	return nil
+}
+
+// manticoreInitCutoff is the optimize_cutoff of a table during its init: so high that
+// auto-optimize never merges its disk chunks while it loads (the 212M-row init fell from 63,000 to
+// 34,000 rows/s as the merges of the growing table took Manticore's cores); manticoreCutoff is the
+// one given back after it (Manticore's default is twice its cores: 16 cores), then one OPTIMIZE.
+const (
+	manticoreInitCutoff = 100000
+	manticoreCutoff     = 32
+)
+
+// manticoreHoldMerges stops the merges of table's disk chunks for its init.
+func manticoreHoldMerges(ctx context.Context, conn *sqlx.Conn, table string) (string, error) {
+	q := fmt.Sprintf("ALTER TABLE %s optimize_cutoff='%d'", table, manticoreInitCutoff)
+	_, err := conn.ExecContext(ctx, q)
+	return q, err
+}
+
+// manticoreEndInitMerge gives table its merges back and merges its chunks once, in the background.
+func manticoreEndInitMerge(ctx context.Context, conn *sqlx.Conn, table string) (string, error) {
+	for _, q := range []string{
+		fmt.Sprintf("ALTER TABLE %s optimize_cutoff='%d'", table, manticoreCutoff),
+		fmt.Sprintf("OPTIMIZE TABLE %s OPTION cutoff=%d", table, manticoreCutoff),
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return q, err
+		}
+	}
+	return "", nil
 }
 
 // SetColumnOrder is ColumnOrderer: Manticore's DESC lists the full-text fields first, the rows
@@ -221,6 +255,12 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 	m.forget(e.Table)
 	// made or emptied for an init: its batches go without the id lookup until InitFinished
 	m.setFresh(e.Table, true)
+	holdMerges := func() error {
+		if q, err := manticoreHoldMerges(ctx, conn, e.Table); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+		return nil
+	}
 	existing, err := m.describe(ctx, conn, e.Table)
 	if err == nil && len(existing) > 0 {
 		same := len(existing) == len(e.Columns)-1
@@ -231,7 +271,7 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 			if _, err := conn.ExecContext(ctx, "TRUNCATE TABLE "+e.Table); err != nil {
 				return fmt.Errorf("TRUNCATE TABLE %s: %w", e.Table, err)
 			}
-			return nil
+			return holdMerges()
 		}
 		if _, err := conn.ExecContext(ctx, "DROP TABLE "+e.Table); err != nil {
 			return fmt.Errorf("DROP TABLE %s: %w", e.Table, err)
@@ -241,7 +281,7 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 	if _, err := conn.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("%s: %w", ddl, err)
 	}
-	return nil
+	return holdMerges()
 }
 
 func (m *Manticore) forget(table string) {

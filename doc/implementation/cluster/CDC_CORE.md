@@ -1248,7 +1248,11 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   a Go client): REPLACE of 5,000 rows by 8 workers 168,000 rows/s, of 20,000 rows by 16 workers
   210,000 (INSERT 148,000, the HTTP `/bulk` 155,000, a 2 GB RAM chunk no faster at that size): the
   REPLACE batches go to 20,000 rows (32 MB) and the workers are the cluster's
-  `replication-plugin-threads` (16 for a 16-core app).
+  `replication-plugin-threads` (16 for a 16-core app). The 212M run with these then fell from 63,000 to 34,000 rows/s
+  as the table grew: auto-optimize merging its chunks during the load. A table made for an init now
+  holds its merges (`ALTER TABLE ... optimize_cutoff='100000'`), given back at the init's end
+  (`optimize_cutoff='32'`, twice a 16-core app's cores, Manticore's own default rule) with one
+  `OPTIMIZE TABLE ... OPTION cutoff=32` in the background: one merge at the end, not hundreds during.
 
 #### The read path from MariaDB (SphinxSE)
 

@@ -6,12 +6,14 @@ package cdc
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
 func manticoreMockConn(t *testing.T) (*sqlx.Conn, sqlmock.Sqlmock) {
@@ -61,6 +63,8 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 	if q, err := m.replace(ctx, conn, "sales", cols, []int{0}, [][][]byte{{[]byte("1"), []byte("a"), []byte("11")}, {[]byte("2"), []byte("b"), []byte("12")}}); err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("OPTIMIZE TABLE sales OPTION cutoff=32")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
 	if err := m.InitFinished(ctx, conn, "sales", 2, true); err != nil || len(reported) != 0 {
 		t.Fatalf("an init that holds its rows: %v %v", err, reported)
@@ -74,6 +78,8 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 
 	m.setFresh("sales", true)
 	conn2, mock2 := manticoreMockConn(t)
+	mock2.ExpectExec("ALTER TABLE sales").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock2.ExpectExec("OPTIMIZE TABLE sales").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock2.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(9))
 	err := m.InitFinished(ctx, conn2, "sales", 10, true)
 	if err == nil || !strings.Contains(err.Error(), "collision") || len(reported) != 1 {
@@ -82,7 +88,29 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 
 	// a process restarted during the init cannot tell its rows: no check here
 	m.setFresh("sales", true)
-	if err := m.InitFinished(ctx, nil, "sales", 0, false); err != nil {
+	conn3, mock3 := manticoreMockConn(t)
+	mock3.ExpectExec("ALTER TABLE sales").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock3.ExpectExec("OPTIMIZE TABLE sales").WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := m.InitFinished(ctx, conn3, "sales", 0, false); err != nil {
 		t.Fatalf("unknown rows: %v", err)
+	}
+	if err := mock3.ExpectationsWereMet(); err != nil {
+		t.Fatalf("the merges are given back even when the rows are unknown: %v", err)
+	}
+}
+
+// A table made for an init holds its merges (optimize_cutoff very high) until InitFinished.
+func TestManticoreMakeTableHoldsMerges(t *testing.T) {
+	m := &Manticore{}
+	conn, mock := manticoreMockConn(t)
+	mock.ExpectQuery(regexp.QuoteMeta("DESC sales")).WillReturnError(fmt.Errorf("no such table"))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales (k bigint) engine='columnar'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", Columns: []wire.Column{{Name: "k", Type: "bigint"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}
+	if err := m.MakeTable(context.Background(), conn, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
