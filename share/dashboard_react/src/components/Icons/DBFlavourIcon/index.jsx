@@ -7,12 +7,17 @@ import { manticoreMark, memcachedMark, valkeyMark } from '../ProductMarks'
 import styles from './styles.module.scss'
 import { useTheme } from '../../../ThemeProvider'
 
-// The one map from a product or flavor (a monitored object's, any case) to its official mark and its
-// name; the flavor is looked up first (valkey before its redis product). A link row carries the
-// product of the server it writes into (where the data lands): an index into a MariaDB table is
-// MariaDB's, whatever its engine (InnoDB, ColumnStore, DuckDB, S3 are MariaDB engines here). An
-// icon (react-icons) takes the theme's colour like the MariaDB seal; an image (ProductMarks) keeps
-// its own colours, at the seal's size.
+// The one map from a product or flavor (a monitored object's, any case) to its mark and its name;
+// the flavor is looked up first (valkey before its redis product). A link row carries the product of
+// the server it writes into (where the data lands): an index into a MariaDB table is MariaDB's,
+// whatever its engine (InnoDB, ColumnStore, DuckDB, S3 are MariaDB engines here).
+// Every mark takes one style: a monochrome mark, solid, in productMarkColor (the dark blue of the
+// REPLICATION MANAGER logo, Navbar lightTextLogo), white where the seal always was white (dark
+// theme, a card's header, a blocking state), at the seal's size (its glyph 32 px in a 32 px box).
+// An icon (react-icons) is filled with it; an image (ProductMarks) is used as a mask over it, so its
+// shape only is kept, never its brand colours.
+export const productMarkColor = '#1E40AF'
+
 const productMarks = {
   mariadb: { icon: SiMariadbfoundation, name: 'MariaDB' },
   innodb: { icon: SiMariadbfoundation, name: 'MariaDB' },
@@ -34,11 +39,13 @@ function DBFlavourIcon({ dbFlavor, product, isBlocking, from }) {
   const { theme } = useTheme()
   const mark = productMark(product, dbFlavor)
   if (!mark) return null
+  const white = isBlocking || from === 'gridView' || theme === 'dark'
   if (mark.image) {
+    const mask = { maskImage: `url("${mark.image}")`, WebkitMaskImage: `url("${mark.image}")`, maskSize: 'contain', WebkitMaskSize: 'contain', maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat', maskPosition: 'center', WebkitMaskPosition: 'center' }
     return (
       <Tooltip label={mark.name}>
-        <Box as='span' display='inline-flex' alignItems='center' justifyContent='center' width='32px' height='32px' flexShrink={0}>
-          <img src={mark.image} alt={mark.name} style={{ width: 24, height: 24, objectFit: 'contain' }} />
+        <Box as='span' role='img' aria-label={mark.name} display='inline-flex' width='32px' height='32px' flexShrink={0}>
+          <Box as='span' display='block' width='32px' height='32px' bg={white ? 'var(--white-color)' : productMarkColor} sx={mask} />
         </Box>
       </Tooltip>
     )
@@ -46,7 +53,8 @@ function DBFlavourIcon({ dbFlavor, product, isBlocking, from }) {
   return (
     <RMIconButton
       icon={mark.icon}
-      className={`${styles.dbFlavor} ${isBlocking || from === 'gridView' || theme === 'dark' ? styles.whiteIcon : styles.primaryIcon}`}
+      className={`${styles.dbFlavor} ${white ? styles.whiteIcon : styles.primaryIcon}`}
+      style={{ '--product-mark-color': productMarkColor }}
       tooltip={mark.name}
     />
   )

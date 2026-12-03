@@ -41,7 +41,8 @@ function RowMenu({ row, server, app, clusterName, clusterMasterId, user, isDeskt
       />
     )
   }
-  return <RowActionMenu row={row} clusterName={clusterName} user={user} publishEnabled={!!conf?.replicationPluginPublishEnabled} from={from} colorScheme={colorScheme} />
+  // a link's menu keeps the menu's own colour on a coloured card, as it always did
+  return <RowActionMenu row={row} clusterName={clusterName} user={user} publishEnabled={!!conf?.replicationPluginPublishEnabled} from={from} />
 }
 
 export default RowMenu

@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { Fragment, useState, useMemo, useCallback } from 'react'
 import { useSelector } from 'react-redux'
 import { HiViewGrid } from 'react-icons/hi'
 import { DataTable } from '../../../../components/DataTable'
@@ -13,8 +13,9 @@ import CDCIndexes from './CDCIndexes'
 import Filters, { filterRows } from './Filters'
 import CheckOrCrossIcon from '../../../../components/Icons/CheckOrCrossIcon'
 import ServerName from '../../../../components/ServerName'
-import { rowBadge, rowLogo, rowName } from './RowCells'
-import { listOf, fallbackRows } from './utils'
+import { rowBadge, rowLogo, rowName, rowTableColor } from './RowCells'
+import { badgeWord, stateWordOf } from '../../../../components/ServerStatus'
+import { listOf, linksOf, fallbackRows } from './utils'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
@@ -30,8 +31,29 @@ const columnHelper = createColumnHelper()
 // state, its replication columns, its menu from its actions. The objects a row shows (a server, an
 // app) are looked up by its objectId for their own menu and details only.
 
-// the position column's text: a GTID list one per line
+// the position column's text (what its copy button copies): a GTID list one per line
 const positionText = (row) => (row.positionKind === 'gtid' ? (row.position || '').split(',').join(',\r\n') : row.position || '')
+
+// the position column's cell: the column that takes the table's free width; a GTID list of several
+// domains (multi-source) fills it and wraps between its domain-server-seq triplets, at the commas,
+// never inside one, never cut, never widening another column
+const positionCell = (row) => {
+  const parts = row.positionKind === 'gtid' ? (row.position || '').split(',').map((p) => p.trim()).filter(Boolean) : []
+  return (
+    <CopyToClipboard text={positionText(row)} textType='GTID'>
+      {parts.length > 1 ? (
+        <span className='textToCopy' style={{ whiteSpace: 'normal' }}>
+          {parts.map((p, i) => (
+            <Fragment key={i}>
+              <span style={{ whiteSpace: 'nowrap' }}>{i < parts.length - 1 ? `${p},` : p}</span>
+              {i < parts.length - 1 ? ' ' : null}
+            </Fragment>
+          ))}
+        </span>
+      ) : null}
+    </CopyToClipboard>
+  )
+}
 
 function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
@@ -58,11 +80,36 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
   const serverOf = useCallback((row) => (listOf(row?.actions).includes('server') ? clusterServers.find((s) => s.id === row.objectId) : null), [clusterServers])
   const appOf = useCallback((row) => (listOf(row?.actions).includes('app') ? clusterApps.find((a) => a.id === row.objectId) : null), [clusterApps])
 
+  // the object a row's card shows (DBServerGrid): a server, a child cluster's master (childServers),
+  // an app (monitoredApps, with its replications), or a link as the one replication of the server or
+  // app it runs into, as the cards always showed them
+  const childServers = listOf(selectedCluster?.childServers)
+  const monitoredApps = listOf(selectedCluster?.monitoredApps)
+  const cardOf = useCallback(
+    (row) => {
+      const connName = (r) => (r?.connectionName && typeof r.connectionName === 'object' ? r.connectionName.String : r?.connectionName) || ''
+      if (row?.kind === 'monitor_rdbms') return clusterServers.find((s) => s?.id === row.objectId) || childServers.find((s) => s?.id === row.objectId) || null
+      if (row?.kind === 'monitor_app') return monitoredApps.find((a) => a?.id === row.objectId) || null
+      if (row?.kind === 'replication') {
+        const parent = clusterServers.find((s) => s?.id === row.parentId) || monitoredApps.find((a) => a?.id === row.parentId)
+        const r = linksOf(parent).find((x) => connName(x) === row.link)
+        if (!parent || !r) return null
+        return { id: row.id, replications: [r], dbVersion: parent.dbVersion, failCount: 0, failSuspectHeartbeat: parent.failSuspectHeartbeat, isSlave: true }
+      }
+      return serverOf(row)
+    },
+    [clusterServers, childServers, monitoredApps, serverOf]
+  )
+
   // an analytic child: its indexes show on its master (CDCIndexes)
   const isIndexChild = !!conf?.replicationPluginDestination
   const positionKind = rows.find((r) => r?.positionKind)?.positionKind || 'gtid'
   const hasMariadbGtid = positionKind === 'gtid'
   const hasMysqlGtid = positionKind === 'mysql-gtid'
+
+  // the status column: 80 px; 112 px only while a badge with a suffix has a word that does not fit
+  // 80 px on its own line (SLAVE_ERROR then -Idx), so that badge keeps its text inside it
+  const statusWidth = rows.some((r) => (r?.roleSuffix || '') !== '' && badgeWord(stateWordOf(r.role, r.state)).length > 7) ? '112px' : '80px'
 
   const showGridView = useCallback(() => setViewType('grid'), [])
   const showTableView = useCallback(() => setViewType('table'), [])
@@ -75,17 +122,21 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     setCompareServer(null)
   }, [])
 
-  // a row's name: its object's page (a server's, an app's), else its details
-  const nameCell = (info) => {
+  // a row's logo and name open its object's page (a server's, an app's; a child cluster's master
+  // as a server of this cluster, as they always did), else its details
+  const rowCell = (info, content) => {
     const row = info.row.original
-    const name = <span title={row.title}><ServerName name={rowName(row)} /></span>
-    if (serverOf(row)) return <Link to={`/clusters/${clusterName}/${row.objectId}`}>{name}</Link>
-    if (appOf(row)) return <Link to={`/clusters/${clusterName}/apps/${row.objectId}`}>{name}</Link>
+    if (serverOf(row) || row.kind === 'monitor_rdbms') return <Link to={`/clusters/${clusterName}/${row.objectId}`}>{content}</Link>
+    if (appOf(row)) return <Link to={`/clusters/${clusterName}/apps/${row.objectId}`}>{content}</Link>
     return (
       <span role='button' style={{ cursor: 'pointer' }} title={`${row.title}: show its details`} onClick={info.row.getToggleExpandedHandler()}>
-        {name}
+        {content}
       </span>
     )
+  }
+  const nameCell = (info) => {
+    const row = info.row.original
+    return rowCell(info, <span title={row.title}><ServerName name={rowName(row)} /></span>)
   }
 
   const columns = useMemo(
@@ -101,7 +152,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         }
       ),
       columnHelper.accessor((row) => rowLogo(row), {
-        cell: (info) => info.getValue(),
+        cell: (info) => rowCell(info, info.getValue()),
         header: 'Db',
         // in px: Chakra reads a bare 64 as its size token 64 (16rem = 256px)
         maxWidth: '64px',
@@ -154,14 +205,16 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
       columnHelper.accessor((row) => rowBadge(row), {
         cell: (info) => info.getValue(),
         header: 'Status',
-        width: '80px',
-        minWidth: '80px',
-        maxWidth: '80px',
+        width: statusWidth,
+        minWidth: statusWidth,
+        maxWidth: statusWidth,
         id: 'status'
       }),
-      columnHelper.accessor((row) => <CopyToClipboard text={positionText(row)} textType='GTID' />, {
+      columnHelper.accessor((row) => positionCell(row), {
         cell: (info) => info.getValue(),
-        header: () => (hasMariadbGtid ? 'GTID' : !hasMysqlGtid ? 'File:Pos' : ''),
+        // left-aligned, header and cells (the header cell's centring is the table's !important rule)
+        header: () => <Box as='div' textAlign='left'>{hasMariadbGtid ? 'GTID' : !hasMysqlGtid ? 'File:Pos' : ''}</Box>,
+        textAlign: 'left',
         id: 'gtid',
         width: '50%',
         minWidth: '250px'
@@ -243,7 +296,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         width: '40px'
       })
     ],
-    [hasMariadbGtid, hasMysqlGtid, clusterName, conf, clusterMasterId, isDesktop, user, openCompareModal, showGridView, serverOf, appOf]
+    [statusWidth, hasMariadbGtid, hasMysqlGtid, clusterName, conf, clusterMasterId, isDesktop, user, openCompareModal, showGridView, serverOf, appOf]
   )
 
   // the details of a row, from what it carries: a link's, a CDC link's info, an app's monitor; a
@@ -273,12 +326,13 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         </Box>
       )}
       {viewType === 'table' ? (
-        <DataTable data={rows} columns={columns} renderDetails={renderDetails} />
+        <DataTable data={rows} columns={columns} renderDetails={renderDetails} rowColor={rowTableColor} />
       ) : (
         <DBServerGrid
           rows={rows}
           serverOf={serverOf}
           appOf={appOf}
+          cardOf={cardOf}
           clusterMasterId={clusterMasterId}
           clusterName={clusterName}
           conf={conf}

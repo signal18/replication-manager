@@ -48,19 +48,24 @@ export function statusColor(state) {
   return state === 'running' || state === 'late' ? 'var(--chakra-colors-blue-500)' : 'var(--chakra-colors-red-500)'
 }
 
+// badgeWord: the word a badge shows for a state (SLAVE_ERROR for SlaveErr)
+export const badgeWord = (state) => (state ? getStatus(state).stateValue : '')
+
 // suffix: a row's role suffix (VMaster, Idx, Cdc), in the form of -VMaster
 function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
   const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
   const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${suffix ? `-${suffix}` : ''}`
 
-  // the state and its suffix each kept whole: a long badge breaks only before the suffix
-  // (SLAVE_ERROR / -Idx), never inside a word
+  // the state and its suffix each kept whole, in one piece of text: a long badge breaks only before
+  // the suffix (SLAVE_ERROR then -Idx, MASTER then -VMaster), never inside a word, in the badge's own
+  // colour and size: class tagpill-text keeps them out of the global span text colour (_global.scss
+  // spares [class*='tagpill']), so they inherit the badge's white
   const text = isVirtual ? (
-    <>
-      <span style={{ whiteSpace: 'nowrap' }}>{stateValue}</span>
+    <span className='tagpill-text'>
+      <span className='tagpill-text' style={{ whiteSpace: 'nowrap' }}>{stateValue}</span>
       <wbr />
-      <span style={{ whiteSpace: 'nowrap' }}>{isVirtual}</span>
-    </>
+      <span className='tagpill-text' style={{ whiteSpace: 'nowrap' }}>{isVirtual}</span>
+    </span>
   ) : (
     stateValue
   )
@@ -68,7 +73,6 @@ function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false 
     <TagPill
       colorScheme={colorScheme}
       text={text}
-      compact={!!isVirtual && stateValue.includes('_')}
       isBlinking={isBlinking && (colorScheme === 'red' || colorScheme === 'orange' || colorScheme === 'yellow')}
     />
   )

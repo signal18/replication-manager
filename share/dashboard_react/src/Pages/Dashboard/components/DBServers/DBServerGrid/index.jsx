@@ -25,7 +25,7 @@ import AccordionComponent from '../../../../../components/AccordionComponent'
 import CDCInfo from '../CDCInfo'
 import LinkDetails from '../LinkDetails'
 import RowMenu from '../RowMenu'
-import { rowBadge, rowLogo, rowName } from '../RowCells'
+import { rowBadge, rowCardLogo, rowCardColor, rowName } from '../RowCells'
 import MonitorPanel from '../../../../ClusterApp/components/Overview/MonitorPanel'
 import CDCIndexes from '../CDCIndexes'
 import Filters, { filterRows } from '../Filters'
@@ -43,6 +43,7 @@ function DBServerGrid({
   rows,
   serverOf,
   appOf,
+  cardOf,
   clusterMasterId,
   clusterName,
   conf,
@@ -77,10 +78,16 @@ function DBServerGrid({
       {listOf(rows).map((row) => {
           const server = serverOf(row)
           const app = appOf(row)
-          // the server sections read the server object; another row has none
-          const rowData = server || {}
+          // the sections of a card read the object it shows (cardOf: a server, a child cluster's
+          // master, an app, or a link as one replication of the server or app it runs into), as the
+          // cards always showed them
+          const card = cardOf ? cardOf(row) : server
+          const rowData = card || {}
+          const filtered = server || (row.kind === 'monitor_rdbms' ? card : null)
           const replicationTags = typeof rowData.replicationTags === 'string' && rowData.replicationTags.length > 0 ? rowData.replicationTags.split(' ') : []
-          const gridColor = { error: 'orange', late: 'orange', suspect: 'orange', failed: 'red' }[row.state] || ''
+          const gridColor = rowCardColor(row)
+          // a card's name: a link's (rowName), else its object's host:port
+          const cardName = row.kind === 'replication' ? rowName(row) : row.title || rowName(row)
           const serverInfoData = [
             {
               key: 'Version',
@@ -132,29 +139,29 @@ function DBServerGrid({
           return (
             <VStack width='100%' key={row.id} className={styles.card}>
               <Flex as='header' width='100%' className={`${styles.header} ${styles[gridColor]}`} align='center'>
-                {server || app ? (
-                  <Link to={server ? `/clusters/${clusterName}/${row.objectId}` : `/clusters/${clusterName}/apps/${row.objectId}`}>
+                {/* a server's, an app's or a child cluster's master's card opens its page, as it always did */}
+                {server || app || row.kind === 'monitor_rdbms' ? (
+                  <Link to={app ? `/clusters/${clusterName}/apps/${row.objectId}` : `/clusters/${clusterName}/${row.objectId}`}>
                     <HStack>
-                      {rowLogo(row, 'gridView')}
-                      <ServerName as='h4' name={server ? row.title : rowName(row)} isBlocking={gridColor.length > 0} />
+                      {rowCardLogo(row, gridColor.length > 0)}
+                      <ServerName as='h4' name={cardName} isBlocking={gridColor.length > 0} />
                     </HStack>
                   </Link>
                 ) : (
                   <HStack>
-                    {rowLogo(row, 'gridView')}
-                    <ServerName as='h4' name={server ? row.title : rowName(row)} isBlocking={gridColor.length > 0} />
+                    {rowCardLogo(row, gridColor.length > 0)}
+                    <ServerName as='h4' name={cardName} isBlocking={gridColor.length > 0} />
                   </HStack>
                 )}
                 <Spacer />
-                {server && (
-                  <RMIconButton
-                    icon={MdCompare}
-                    onClick={() => openCompareModal(server)}
-                    marginRight={2}
-                    tooltip='Compare servers'
-                    {...(gridColor.length > 0 ? { colorScheme: gridColor } : {})}
-                  />
-                )}
+                {/* on every card, as it always was; it compares a server only */}
+                <RMIconButton
+                  icon={MdCompare}
+                  onClick={() => server && openCompareModal(server)}
+                  marginRight={2}
+                  tooltip='Compare servers'
+                  {...(gridColor.length > 0 ? { colorScheme: gridColor } : {})}
+                />
                 <RMIconButton
                   icon={HiTable}
                   onClick={showTableView}
@@ -236,14 +243,14 @@ function DBServerGrid({
                   />
                 )}
                 {/* what the server's replication leaves out: binlog filters, channel filters, the publish pattern */}
-                {server && filterRows(server, serverOf({ actions: ['server'], objectId: clusterMasterId }), clusterConfig).length > 0 && (
+                {filtered && filterRows(filtered, serverOf({ actions: ['server'], objectId: clusterMasterId }), clusterConfig).length > 0 && (
                   <AccordionComponent
                     headerClassName={`${styles.accordionHeader} ${styles[gridColor]}`}
                     panelClassName={styles.accordionPanel}
                     isOpen={isReplicationStatusOpen}
                     onToggle={onReplicationStatusToggle}
                     heading={'Filters'}
-                    body={<Filters row={server} master={serverOf({ actions: ['server'], objectId: clusterMasterId })} conf={clusterConfig} gridColor={gridColor} />}
+                    body={<Filters row={filtered} master={serverOf({ actions: ['server'], objectId: clusterMasterId })} conf={clusterConfig} gridColor={gridColor} />}
                   />
                 )}
                 {/* an analytic child's master: its indexes, each with its CDC parameters and state */}
@@ -257,8 +264,8 @@ function DBServerGrid({
                     body={<CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} gridColor={gridColor} />}
                   />
                 )}
-                {/* a server: its replication blocks, its information, variables and leader status */}
-                {server && (linksOf(rowData).length > 0 ? (
+                {/* its object's replication blocks, its information, variables and leader status */}
+                {card && (linksOf(rowData).length > 0 ? (
                   linksOf(rowData).map((replication, index) => {
                     // a replication is a replication (#2473): a CDC feed is this same block, its
                     // capture and apply as the IO and SQL threads
@@ -432,7 +439,7 @@ function DBServerGrid({
                     }
                   />
                 ))}
-                {server && (
+                {card && (
                   <>
                 <AccordionComponent
                   heading={'Server Information'}
