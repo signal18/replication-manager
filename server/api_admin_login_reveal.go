@@ -159,8 +159,8 @@ func (repman *ReplicationManager) adminLoginRevealRequester(w http.ResponseWrite
 }
 
 // instanceAdminLogin is the admin password the login decides on: the admin account's in the
-// instance's list (api-credentials, through the credential chain), which the admin zone takes
-// (isInstanceCredential), and which a cluster accepts (its loaded users, cluster.IsValidACL).
+// instance's list (api-credentials, through the credential chain), which a cluster accepts
+// (its loaded users, cluster.IsValidACL).
 // A list just changed and not loaded by any cluster yet is not shown: it would not log in.
 func (repman *ReplicationManager) instanceAdminLogin() (string, error) {
 	pass, ok := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), adminLoginUser)

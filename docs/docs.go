@@ -34440,23 +34440,6 @@ const docTemplate = `{
                     "description": "OwnerAuthType is how the owner was authenticated when the token was issued\n(\"SSO\" or \"Local\"): a token issued by a Cloud18 identity keeps that identity\nfor the self-service rules, which need an SSO caller.",
                     "type": "string"
                 },
-                "ownerClusters": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "ownerExcluded": {
-                    "description": "OwnerExcluded: for OwnerScope instance, the clusters the issuing login did not cover (an\ninstance account whose password a cluster section overrides): the token never acts there.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "ownerScope": {
-                    "description": "OwnerScope is the cluster scope of the login that issued the token\n(api_session_scope.go): apiTokenOwnerInstance for a login covering the instance (an\naccount of the instance's list, an SSO identity, repman itself), apiTokenOwnerClusters\nfor a local login whose password authenticated the owner on OwnerClusters only. The\ntoken never acts outside OwnerClusters, whatever its Clusters say. Empty: a token issued\nbefore the field existed, judged by apiTokenLegacyOwnerOK.",
-                    "type": "string"
-                },
                 "revoked": {
                     "type": "boolean"
                 },

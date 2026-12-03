@@ -5155,26 +5155,6 @@ definitions:
           ("SSO" or "Local"): a token issued by a Cloud18 identity keeps that identity
           for the self-service rules, which need an SSO caller.
         type: string
-      ownerClusters:
-        items:
-          type: string
-        type: array
-      ownerExcluded:
-        description: |-
-          OwnerExcluded: for OwnerScope instance, the clusters the issuing login did not cover (an
-          instance account whose password a cluster section overrides): the token never acts there.
-        items:
-          type: string
-        type: array
-      ownerScope:
-        description: |-
-          OwnerScope is the cluster scope of the login that issued the token
-          (api_session_scope.go): apiTokenOwnerInstance for a login covering the instance (an
-          account of the instance's list, an SSO identity, repman itself), apiTokenOwnerClusters
-          for a local login whose password authenticated the owner on OwnerClusters only. The
-          token never acts outside OwnerClusters, whatever its Clusters say. Empty: a token issued
-          before the field existed, judged by apiTokenLegacyOwnerOK.
-        type: string
       revoked:
         type: boolean
       revokedAt:
