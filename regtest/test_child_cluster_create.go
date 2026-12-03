@@ -195,24 +195,13 @@ func createCheckedChildWith(cl *cluster.Cluster, kind string, grant string, want
 	}
 
 	// The new master, still Master, replicates from this cluster's master through this
-	// cluster's replication-source-name, the same name on both sides.
-	if err := tlsWait(2*time.Minute, func() error {
-		var master struct {
-			Replications []map[string]any `json:"replications"`
+	// cluster's replication-source-name, the same name on both sides. An index-mode child is fed
+	// by its replication plugin only and has no native channel: the caller checks its rows.
+	if childHasNativeChannel(extra) {
+		if err := waitChildNativeChannel(cl, tok, base, parentMaster); err != nil {
+			tlsLogf(cl, "FAIL Create "+kind+": %s", err)
+			return run, false, false
 		}
-		if err := stagingGet(tok, base+"/topology/master", &master); err != nil {
-			return err
-		}
-		for _, r := range master.Replications {
-			if stagingString(r["connectionName"]) == cl.Conf.MasterConn && stagingString(r["masterHost"]) == parentMaster &&
-				stagingString(r["slaveIoRunning"]) == "Yes" && stagingString(r["slaveSqlRunning"]) == "Yes" {
-				return nil
-			}
-		}
-		return fmt.Errorf("no running channel %q from %s: %v", cl.Conf.MasterConn, parentMaster, master.Replications)
-	}); err != nil {
-		tlsLogf(cl, "FAIL Create "+kind+": %s", err)
-		return run, false, false
 	}
 
 	// The proxy is monitored (the staging proxy logs in with the parent's user).
@@ -231,8 +220,39 @@ func createCheckedChildWith(cl *cluster.Cluster, kind string, grant string, want
 		tlsLogf(cl, "FAIL Create "+kind+": %s", err)
 		return run, false, false
 	}
-	tlsLogf(cl, "PASS Create %s: %s from %s: %v, channel %q from %s running, own channel %s, domain %s, proxy running", kind, name, cl.Name, wantStates, cl.Conf.MasterConn, parentMaster, kind, plan.Domain)
+	channel := fmt.Sprintf("channel %q from %s running", cl.Conf.MasterConn, parentMaster)
+	if !childHasNativeChannel(extra) {
+		channel = "no native channel (index mode)"
+	}
+	tlsLogf(cl, "PASS Create %s: %s from %s: %v, %s, own channel %s, domain %s, proxy running", kind, name, cl.Name, wantStates, channel, kind, plan.Domain)
 	return run, false, true
+}
+
+// childHasNativeChannel: a child created with these extra fields replicates through a native
+// channel; an index-mode child (mode "index") is fed by its replication plugin only.
+func childHasNativeChannel(extra map[string]any) bool {
+	mode, _ := extra["mode"].(string)
+	return mode != "index"
+}
+
+// waitChildNativeChannel waits for the child's master to run the parent's
+// replication-source-name channel from the parent's master.
+func waitChildNativeChannel(cl *cluster.Cluster, tok, base, parentMaster string) error {
+	return tlsWait(2*time.Minute, func() error {
+		var master struct {
+			Replications []map[string]any `json:"replications"`
+		}
+		if err := stagingGet(tok, base+"/topology/master", &master); err != nil {
+			return err
+		}
+		for _, r := range master.Replications {
+			if stagingString(r["connectionName"]) == cl.Conf.MasterConn && stagingString(r["masterHost"]) == parentMaster &&
+				stagingString(r["slaveIoRunning"]) == "Yes" && stagingString(r["slaveSqlRunning"]) == "Yes" {
+				return nil
+			}
+		}
+		return fmt.Errorf("no running channel %q from %s: %v", cl.Conf.MasterConn, parentMaster, master.Replications)
+	})
 }
 
 type stagingStop struct{ desc string }
