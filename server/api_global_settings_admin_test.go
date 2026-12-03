@@ -16,14 +16,32 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// issueGlobalSettingsTestJWT is the session JWT of a local login of user.
+// testInstanceAdminPassword is the admin entry the tests put in the instance's list: the
+// instance-wide gates take the admin session whose password it is (isInstanceAdminSession).
+const testInstanceAdminPassword = "instance-admin-pw"
+
+// issueGlobalSettingsTestJWT is the session JWT of a local login of user; the admin's carries
+// the instance's admin password, which it adds to the instance's list when the list has none.
 func issueGlobalSettingsTestJWT(t *testing.T, repman *ReplicationManager, user string) string {
 	t.Helper()
+	password := "enc"
+	if user == "admin" {
+		password = testInstanceAdminPassword
+		if repman.Conf.Secrets == nil {
+			repman.Conf.Secrets = config.NewSecrets(nil)
+		}
+		if _, ok := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), "admin"); !ok {
+			repman.Conf.Secrets.Set("api-credentials", config.Secret{Value: "admin:" + testInstanceAdminPassword})
+		}
+		if p, _ := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), "admin"); p != "" {
+			password = p
+		}
+	}
 	tok, err := repman.issueJWT(struct {
 		Name     string
 		Role     string
 		Password string
-	}{user, "Member", "enc"}, "")
+	}{user, "Member", password}, "")
 	if err != nil {
 		t.Fatalf("issueJWT: %v", err)
 	}
