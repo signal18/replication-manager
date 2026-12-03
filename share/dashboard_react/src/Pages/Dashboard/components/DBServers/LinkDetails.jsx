@@ -1,32 +1,26 @@
 import React from 'react'
 import TableType2 from '../../../../components/TableType2'
 import parentStyles from '../../styles.module.scss'
-import { linksOf, linkPosition } from './utils'
 
-// The expanded row (and card) of a link row (parentLinkRows: a replication running into this
-// cluster from a parent cluster): its plugin, its ends, its position and its errors, as the back end
-// reports them.
-const val = (v) => (v && typeof v === 'object' ? (v.Valid ? v.String : '') : v || '')
+// The details of a link row (its expanded row and its card), as the back end describes them
+// (MonitorRow.details): its name, its plugin, its ends, its applied and read positions, its error.
+export const linkDetailRows = (d) =>
+  d
+    ? [
+        { key: 'Link', value: d.link || 'default' },
+        { key: 'Plugin', value: `${d.plugin}${d.engine ? ` (${d.engine})` : ''}` },
+        { key: 'From', value: d.from || '-' },
+        { key: 'Into', value: d.into || '-' },
+        { key: 'Applied', value: d.applied || '-' },
+        { key: 'Read', value: d.read || '-' },
+        ...(d.error ? [{ key: 'Error', value: d.error }] : [])
+      ]
+    : []
 
-export const linkDetailRows = (row) => {
-  const r = linksOf(row)[0]
-  if (!r) return []
-  const err = val(r.lastIoError) || val(r.lastSqlError)
-  return [
-    { key: 'Link', value: val(r.connectionName) || 'default' },
-    { key: 'Plugin', value: `${r.pluginLabel || r.plugin || 'native'}${r.engine ? `, ${r.engine}` : ''}` },
-    { key: 'From', value: `${r.sourceServer || ''}${r.sourceCluster ? ` (${r.sourceCluster})` : ''}` },
-    { key: 'Into', value: `${r.targetServer || ''}${r.targetCluster ? ` (${r.targetCluster})` : ''}` },
-    { key: 'Applied', value: linkPosition(r) || '-' },
-    { key: 'Read', value: val(r.gtidIoPos) || '-' },
-    ...(err ? [{ key: 'Error', value: err }] : [])
-  ]
-}
-
-function LinkDetails({ row, gridColor = '' }) {
+function LinkDetails({ details, gridColor = '' }) {
   return (
     <TableType2
-      dataArray={linkDetailRows(row)}
+      dataArray={linkDetailRows(details)}
       templateColumns='30% auto'
       className={parentStyles.table}
       labelClassName={`${parentStyles.rowLabel} ${parentStyles[gridColor]}`}

@@ -72,6 +72,7 @@ const fulfilledHandlers = {
     // another cluster: its servers are not the previous cluster's (setCluster)
     if (state.clusterData?.name && state.clusterData.name !== action.payload.data?.name) {
       state.clusterServers = null
+      state.clusterRows = null
     }
     state.clusterData = action.payload.data
   },
@@ -227,6 +228,20 @@ export const getClusterMaster = createGuardedAsyncThunk(
     try {
       const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
       const { data, status } = await clusterService.getClusterMaster(clusterName, baseURL)
+      return { data, status }
+    } catch (error) {
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
+// the rows of the servers table (topology/rows)
+export const getClusterRows = createGuardedAsyncThunk(
+  'cluster/getClusterRows',
+  async ({ clusterName }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.getClusterRows(clusterName, baseURL)
       return { data, status }
     } catch (error) {
       return handleError(error, thunkAPI)
@@ -2709,6 +2724,19 @@ export const startApp = createGuardedAsyncThunk('cluster/startApp', async ({ clu
   }
 })
 
+// reloadApp: the app reloads its configuration (its template's reload command)
+export const reloadApp = createGuardedAsyncThunk('cluster/reloadApp', async ({ clusterName, appId }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.reloadApp(clusterName, appId, baseURL)
+    showSuccessBanner('Reloading app successful!', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Reloading app failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
 export const stopApp = createGuardedAsyncThunk('cluster/stopApp', async ({ clusterName, appId }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
@@ -3132,6 +3160,7 @@ const initialState = {
   },
   clusterMaster: null,
   clusterServers: null,
+  clusterRows: null,
   clusterProxies: null,
   clusterProxiesStaging: null,
   clusterCertificates: null,
@@ -3207,6 +3236,7 @@ export const clusterSlice = createSlice({
       // without this cluster's master)
       if (state.clusterData?.name !== action.payload.data?.name) {
         state.clusterServers = null
+        state.clusterRows = null
       }
       state.clusterData = action.payload.data
     },
@@ -3256,6 +3286,7 @@ export const clusterSlice = createSlice({
         getClusterLogs.fulfilled,
         getClusterMaster.fulfilled,
         getClusterServers.fulfilled,
+        getClusterRows.fulfilled,
         getClusterProxies.fulfilled,
         getClusterApps.fulfilled,
         getClusterCertificates.fulfilled,
@@ -3285,6 +3316,13 @@ export const clusterSlice = createSlice({
 
         if (typePrefix === 'cluster/getClusterLogs') {
           state.clusterLogs = action.payload.data || {}
+          return
+        }
+
+        if (typePrefix === 'cluster/getClusterRows') {
+          if (action.payload?.data && action.meta.arg?.clusterName == state.clusterData?.name) {
+            state.clusterRows = action.payload.data
+          }
           return
         }
 
