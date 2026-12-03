@@ -92,3 +92,63 @@ export const getVersion = (rowData) => {
   const v = rowData?.dbVersion
   return v ? `${v.flavor} ${v.major} ${v.minor} ${v.release}` : ''
 }
+
+// fallbackRows: the rows of the servers table built from the servers and the apps when the back
+// end's rows (topology/rows) are unavailable (a replication-manager without the route, an error):
+// each server and app as its own row, in the row shape (MonitorRow), without the link rows. A
+// degraded view, said in the panel; the back end's rowRoleState read in reverse.
+const splitState = (st) => {
+  const m = /^(Slave|Relay)(Late|Err)$/.exec(st || '')
+  if (m) return [m[1], m[2] === 'Late' ? 'late' : 'error']
+  if (st === 'Failed' || st === 'Suspect' || st === 'Maintenance') return ['', st.toLowerCase()]
+  return [st || '', 'running']
+}
+export const fallbackRows = (servers, apps) => {
+  const list = listOf(servers)
+  const mariadb = list.some((s) => s?.haveMariadbGtid)
+  const mysql = !mariadb && list.some((s) => s?.haveMysqlGtid)
+  const positionKind = mariadb ? 'gtid' : mysql ? 'mysql-gtid' : 'file'
+  const rows = list.map((s) => {
+    const [role, state] = splitState(s?.state)
+    const link = linksOf(s)[0]
+    const shared = list.filter((o) => o?.host === s?.host).length > 1
+    return {
+      id: s.id,
+      name: shared || !s.port ? `${s.host}:${s.port}` : s.host,
+      title: s.port ? `${s.host}:${s.port}` : s.host,
+      kind: 'monitor_rdbms',
+      objectId: s.id,
+      product: String(s.dbVersion?.flavor || '').toLowerCase(),
+      flavor: String(s.dbVersion?.flavor || '').toLowerCase(),
+      role,
+      roleSuffix: s.isVirtualMaster ? 'VMaster' : '',
+      state,
+      io: link?.slaveIoRunning?.String || '',
+      sql: link?.slaveSqlRunning?.String || '',
+      delay: link ? link.secondsBehindMaster?.Int64 : undefined,
+      position: mariadb ? (s.isSlave ? getSlaveGtid(s, true, false) : getCurrentGtid(s, true, false)).replace(/,\r\n/g, ',') : mysql ? '' : `${getCurrentGtid(s, false, false)}:${getSlaveGtid(s, false, false)}`,
+      positionKind,
+      usingGtid: mysql ? s.gtidExecuted : link?.usingGtid?.String || '',
+      signal: !!s.crossClusterLink,
+      signalStopped: s.parentLinkStopped || '',
+      failCount: getFailCount(s),
+      maintenance: !!s.isMaintenance,
+      configDiff: !!s.hasConfigDiff,
+      preferred: !!s.prefered,
+      ignored: !!s.ignored,
+      readOnly: s.readOnly === 'ON',
+      ignoredRO: !!s.ignoredRO,
+      eventScheduler: !!s.eventScheduler,
+      semiSyncMaster: !!s.semiSyncMasterStatus,
+      semiSyncSlave: !!s.semiSyncSlaveStatus,
+      actions: ['server']
+    }
+  })
+  const appRows = listOf(apps)
+    .filter((a) => a?.monitor)
+    .map((a) => {
+      const [role, state] = splitState(a.state === 'Failed' || a.state === 'Suspect' || a.state === 'Maintenance' ? a.state : 'Master')
+      return { id: a.id, name: a.host || a.name, title: a.host ? `${a.host}:${a.port}` : a.name, kind: 'monitor_app', objectId: a.id, product: String(a.monitor?.product || '').toLowerCase(), flavor: String(a.monitor?.flavor || '').toLowerCase(), role, state, failCount: `${a.failCount ?? 0}/0`, ignored: true, monitor: a.monitor, actions: ['app'] }
+    })
+  return [...rows, ...appRows]
+}
