@@ -506,16 +506,7 @@ func EnsureSpiderLinkKeys(ctx context.Context, conn *sqlx.Conn, schema string, k
 		keys = 1
 	}
 	var servers, ran []string
-	q := "SELECT COUNT(*) FROM mysql.servers WHERE Server_name = ?"
 	for k := 0; k < keys; k++ {
-		var n int
-		if err := conn.QueryRowContext(ctx, q, SpiderLinkKeyName(schema, k)).Scan(&n); err != nil {
-			return nil, q, err
-		}
-		if n > 0 {
-			servers = append(servers, SpiderLinkKeyName(schema, k))
-			continue
-		}
 		q, err := ensureSpiderLinkNamed(ctx, conn, schema, SpiderLinkKeyName(schema, k))
 		ran = append(ran, q)
 		if err != nil {

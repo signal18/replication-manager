@@ -31,6 +31,9 @@ type KeyCondition struct {
 // GetPrimaryKeyColumns lists the primary key columns of schema.table in their order; none for
 // a table without one.
 func GetPrimaryKeyColumns(ctx context.Context, db *sqlx.DB, schema, table string) ([]string, string, error) {
+	if cols, q, ok, err := spiderPrimaryKey(ctx, db, schema, table); ok || err != nil {
+		return cols, q, err
+	}
 	query := "SELECT k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.CONSTRAINT_NAME = 'PRIMARY' ORDER BY k.ORDINAL_POSITION"
 	var cols []string
 	err := db.SelectContext(ctx, &cols, query, schema, table)

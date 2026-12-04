@@ -181,3 +181,19 @@ func spiderDefinitionIf(ctx context.Context, q rowQueryer, schema, table string)
 	d, query, err := GetSpiderDefinition(ctx, q, schema, table)
 	return d, true, query, err
 }
+
+// spiderPrimaryKey is the primary key of schema.table read from its definition when it is a Spider
+// table (ok true): information_schema.KEY_COLUMN_USAGE opens a Spider table's handler, which
+// connects to the tables it reads (a front whose link was refused crashed MariaDB 11.8.9 on dev3,
+// 04/12, SIGSEGV with no trace, after "Unable to connect to foreign data source" on this query).
+func spiderPrimaryKey(ctx context.Context, q rowQueryer, schema, table string) ([]string, string, bool, error) {
+	spider, query, err := IsSpiderTable(ctx, q, schema, table)
+	if err != nil || !spider {
+		return nil, query, false, err
+	}
+	ddl, query, err := GetTableDefinition(ctx, q, schema, table)
+	if err != nil {
+		return nil, query, true, err
+	}
+	return PrimaryKeyOfDefinition(ddl), query, true, nil
+}
