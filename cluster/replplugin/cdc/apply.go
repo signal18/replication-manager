@@ -503,7 +503,7 @@ func (a *applier) runOnce(ctx context.Context) {
 // (returned, retried at the next round): a checkpoint of a stale range skipped, the init parts
 // of a load window at once, any other checkpoint alone. stop: ctx ended.
 func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string, tx StoreTransactor, transacted bool) (failed error, stop bool) {
-	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
+	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq), func() (int64, bool) { return publishedMark(a.tr) })
 	if missing > 0 {
 		failed = &MissingCheckpointError{Seq: missing}
 	}
@@ -620,12 +620,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 // replication-plugin-threads, at most threads_max (0: 4 x threads).
 func (a *applier) inFlight() *tuner {
 	if a.inflight == nil {
-		start := threadsOf(a.cfg.Threads)
-		hi := a.cfg.ThreadsMax
-		if hi <= 0 {
-			hi = 4 * start
-		}
-		a.inflight = newTuner(start, min(hi, maxThreads))
+		a.inflight = newTuner(inFlightBounds(a.cfg.Threads, a.cfg.ThreadsMax))
 	}
 	return a.inflight
 }
@@ -730,14 +725,22 @@ func (e *MissingCheckpointError) Error() string {
 // the checkpoints waiting (ascending): run, the ones it applies now, done+1, done+2, ... up to
 // the first gap; missing, done+1 when it is absent and a later one is there (stop, never jump),
 // 0 otherwise (nothing waiting: the reader waits). A reader that never applied one (done 0)
-// starts at the first one waiting (the stream's first element).
-func continuous(done int64, pending []int64) (run []int64, missing int64) {
+// starts at the first one waiting (the stream's first element). mark reads the stream's published
+// mark (nil or none: as before, CDC_S3_STREAM.md "Concurrent uploads at the publisher"): a gap above
+// it is an upload in flight, waited for, never missing; a reader at 0 starts only at a checkpoint
+// at most one above it.
+func continuous(done int64, pending []int64, mark func() (int64, bool)) (run []int64, missing int64) {
 	if len(pending) == 0 {
 		return nil, 0
 	}
 	next := done + 1
 	if done == 0 {
 		next = pending[0]
+		if mark != nil {
+			if m, ok := mark(); ok && next > m+1 {
+				return nil, 0 // the stream's first checkpoints are still uploading
+			}
+		}
 	}
 	for _, seq := range pending {
 		if seq < next {
@@ -750,6 +753,11 @@ func continuous(done int64, pending []int64) (run []int64, missing int64) {
 		next++
 	}
 	if len(run) == 0 {
+		if mark != nil {
+			if m, ok := mark(); ok && done+1 > m {
+				return nil, 0 // above the published mark: still uploading
+			}
+		}
 		return nil, done + 1
 	}
 	return run, 0

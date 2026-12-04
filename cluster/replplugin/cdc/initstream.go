@@ -902,7 +902,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			// the init-start published: a restart from now on finds the init interrupted and
 			// marks its checkpoints stale (markInterruptedInit)
 			c.state.InitFrom = c.state.Seq
-			return wire.WriteState(c.statePath, c.state)
+			return c.saveState()
 		})
 		if err != nil {
 			return err
@@ -914,7 +914,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 		c.state.Inits[j.key] = gtid
 		c.state.InitFrom = 0
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
-		err = wire.WriteState(c.statePath, c.state)
+		err = c.saveState()
 		c.mu.Unlock()
 		if err != nil {
 			return err
@@ -922,7 +922,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 	}
 	c.mu.Lock()
 	c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339)
-	err = wire.WriteState(c.statePath, c.state)
+	err = c.saveState()
 	c.mu.Unlock()
 	if err != nil {
 		return err

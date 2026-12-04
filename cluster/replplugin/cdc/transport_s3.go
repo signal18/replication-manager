@@ -222,11 +222,8 @@ func (q *S3Queue) purgeOverCap(c wire.StreamCap) (int, error) {
 		if !overSize && !overAge {
 			break
 		}
-		ctx, cancel := q.ctx()
-		_, err := q.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.CheckpointName(seq)))})
-		cancel()
-		if err != nil && !isNotFound(err) {
-			return deleted, fmt.Errorf("S3 transport: delete checkpoint %d past the stream's cap: %w", seq, err)
+		if err := q.DeleteCheckpoint(seq); err != nil {
+			return deleted, fmt.Errorf("past the stream's cap: %w", err)
 		}
 		total -= sizes[seq]
 		deleted++
@@ -431,7 +428,13 @@ func (q *S3Queue) Ack(seq int64) error {
 	if err != nil {
 		return fmt.Errorf("S3 transport: applied marker: %w", err)
 	}
-	ctx, cancel = q.ctx()
+	return q.DeleteCheckpoint(seq)
+}
+
+// DeleteCheckpoint deletes checkpoint seq's object, without acknowledging it; one already gone is
+// no error.
+func (q *S3Queue) DeleteCheckpoint(seq int64) error {
+	ctx, cancel := q.ctx()
 	defer cancel()
 	if _, err := q.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.CheckpointName(seq)))}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("S3 transport: delete checkpoint %d: %w", seq, err)
@@ -452,10 +455,7 @@ func (q *S3Queue) Clear() error {
 		return err
 	}
 	for _, seq := range seqs {
-		ctx, cancel := q.ctx()
-		_, err := q.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.CheckpointName(seq)))})
-		cancel()
-		if err != nil && !isNotFound(err) {
+		if err := q.DeleteCheckpoint(seq); err != nil {
 			return err
 		}
 	}
@@ -474,12 +474,21 @@ func (q *S3Queue) LastSeq() (int64, error) {
 	if len(seqs) > 0 {
 		last = seqs[len(seqs)-1]
 	}
+	applied, err := q.AppliedSeq()
+	if err != nil {
+		return 0, err
+	}
+	return max(last, applied), nil
+}
+
+// AppliedSeq is the last sequence its reader applied (the applied marker), 0 when it wrote none.
+func (q *S3Queue) AppliedSeq() (int64, error) {
 	ctx, cancel := q.ctx()
 	defer cancel()
 	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(S3AppliedMarker))})
 	if err != nil {
 		if isNotFound(err) {
-			return last, nil
+			return 0, nil
 		}
 		return 0, fmt.Errorf("S3 transport: read %s: %w", path.Join(q.bucket, q.key(S3AppliedMarker)), err)
 	}
@@ -488,10 +497,7 @@ func (q *S3Queue) LastSeq() (int64, error) {
 	if err := json.NewDecoder(io.LimitReader(out.Body, 1<<16)).Decode(&a); err != nil {
 		return 0, fmt.Errorf("S3 transport: %s: %w", S3AppliedMarker, err)
 	}
-	if a.Seq > last {
-		last = a.Seq
-	}
-	return last, nil
+	return a.Seq, nil
 }
 
 // MarkStale adds r to the stream's stale marker (wire.StaleMarker), under the prefix.

@@ -17,7 +17,9 @@ import (
 func testSink(t *testing.T) (*Sink, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "feed.toml")
-	cfg := wire.Config{Rules: []wire.Rule{{Schema: "public", Tables: []string{"t"}}}}
+	// one upload at a time: each checkpoint is visible when its commit returns (the concurrent
+	// uploads are push_test.go's)
+	cfg := wire.Config{Rules: []wire.Rule{{Schema: "public", Tables: []string{"t"}}}, ThreadsMax: 1}
 	c := &capture{cfg: cfg, statePath: wire.StatePath(path), bufs: map[string]*tableBuf{}, keyErrs: map[string]bool{}, packs: map[string]*packBuf{},
 		opened: time.Now(), maxSize: sizeBytes(64), maxAge: time.Hour, txCap: mbBytes(0)}
 	c.w = &diskQueue{dir: wire.CheckpointDir(path), maxPending: mbBytes(0)}

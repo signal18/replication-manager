@@ -640,6 +640,8 @@ type Status struct {
 	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now: what it loads
 	// at once, and what its publisher may cut ahead of it
 	InFlight int `json:"inFlight,omitempty"`
+	// PushInFlight: the checkpoint uploads the publisher's self-tuning runs at once now
+	PushInFlight int `json:"pushInFlight,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -934,6 +936,18 @@ const InFlightMark = "inflight.json"
 type InFlight struct {
 	N  int    `json:"n"`
 	At string `json:"at"`
+}
+
+// PublishedMark is the mark, in a stream's path, of the highest checkpoint its publisher uploaded
+// with every earlier one (Published), written while it uploads several at once: a reader takes a
+// gap above it for an upload in flight, a gap at or below it for a missing checkpoint; no mark, a
+// gap is missing (CDC_S3_STREAM.md, "Concurrent uploads at the publisher").
+const PublishedMark = "published.json"
+
+// Published is the content of PublishedMark.
+type Published struct {
+	Seq int64  `json:"seq"`
+	At  string `json:"at"`
 }
 
 // StreamCurrentMark is the mark, at a stream's root, naming the version whose path is the live

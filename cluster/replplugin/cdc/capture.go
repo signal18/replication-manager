@@ -110,6 +110,10 @@ type capture struct {
 	// unpackMetas: the indexes whose delta this capture unpacks at each cut (the live and, for a
 	// changed definition, the new one; a version's cursor: the new one)
 	unpackMetas []*indexMeta
+	// push: the concurrent uploads of w's checkpoints (push.go), made at the first checkpoint of a
+	// path, nil after a move to another path; committedGTID: the GTID of push's committed checkpoint
+	push          *pusher
+	committedGTID string
 }
 
 // noteTS records the source time of a transaction captured: the last one's, and the period's
@@ -372,35 +376,79 @@ func (c *capture) OnDDL(_ *replication.EventHeader, _ mysql.Position, q *replica
 		return fmt.Errorf("the DDL element: %w", err)
 	}
 	c.gtid, c.state.GTID = after, after
-	return wire.WriteState(c.statePath, c.state)
+	return c.savePosition()
 }
 
 // publishLocked publishes an element that is not the delta (a -schema element, an init part,
-// a DDL) with the next sequence; its GTID, when unset, the capture's position.
+// a DDL) with the next sequence; its GTID, when unset, the capture's position. It is numbered now
+// and uploaded beside the others (push.go): its size is counted once it is committed.
 func (c *capture) publishLocked(m wire.Manifest, files map[string][]byte) error {
 	seq := c.state.Seq + 1
 	m.Seq = seq
 	if m.GTID == "" {
 		m.GTID = c.state.GTID
 	}
-	n, err := c.publish(m, files)
-	if err != nil {
+	if err := c.publish(m, files, func(n int64) error {
+		c.state.CountCheckpoint(n)
+		return nil
+	}); err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
 	c.state.Seq = seq
-	c.state.CountCheckpoint(n)
 	return nil
 }
 
 func (c *capture) String() string { return "replplugin-cdc" }
 
-// publish writes a checkpoint into the capture's transport: the live stream's counters for the
-// live capture, none for a version's second cursor (its own sub-stream).
-func (c *capture) publish(m wire.Manifest, files map[string][]byte) (int64, error) {
-	if c.versionOf != "" {
-		return publishTo(c.w, m, files)
+// publish hands checkpoint m to the uploads of the capture's transport (push.go); commit runs, in
+// sequence order, once it and every earlier one are uploaded, after the live stream's counters
+// (none for a version's second cursor: its own sub-stream). Called with c.mu held.
+func (c *capture) publish(m wire.Manifest, files map[string][]byte, commit func(n int64) error) error {
+	if c.push == nil {
+		p, err := newPusher(c.w, c.cfg, m.Seq-1)
+		if err != nil {
+			return err
+		}
+		c.push, c.committedGTID = p, c.state.GTID
 	}
-	return publishSized(c.w, m, files)
+	gtid := m.GTID
+	return c.push.Submit(m, files, func(n int64) error {
+		if c.versionOf == "" {
+			streamBytes.Add(n)
+			publishedSeq.Store(m.Seq)
+		}
+		c.committedGTID = gtid
+		return commit(n)
+	})
+}
+
+// savePosition writes the State with the capture's position: the committed one while uploads are
+// in flight (a State never names a checkpoint an earlier one of which may be missing), the
+// current one when none is.
+func (c *capture) savePosition() error {
+	if c.push.InFlight() == 0 {
+		return wire.WriteState(c.statePath, c.state)
+	}
+	s := c.state
+	s.Seq, s.GTID = c.push.Committed(), c.committedGTID
+	return wire.WriteState(c.statePath, s)
+}
+
+// saveState writes the State once every upload in flight is committed: a State that records more
+// than a position (an init's start or end, a version, the stream) never runs ahead of the stream.
+func (c *capture) saveState() error {
+	if err := c.push.Drain(); err != nil {
+		return err
+	}
+	return wire.WriteState(c.statePath, c.state)
+}
+
+// drainPush waits for the uploads of the capture's path and forgets them, before it writes another
+// object into the stream or moves to another path.
+func (c *capture) drainPush() error {
+	err := c.push.Drain()
+	c.push = nil
+	return err
 }
 
 // flushLocked writes the period as a checkpoint at the current GTID, then the State. Its
@@ -432,24 +480,25 @@ func (c *capture) flushLocked() error {
 		c.firstTS = 0
 		if c.gtid != "" && c.gtid != c.state.GTID {
 			c.state.GTID = c.gtid
-			return wire.WriteState(c.statePath, c.state)
+			return c.savePosition()
 		}
 		return nil
 	}
 	seq := c.state.Seq + 1
-	n, err := c.publish(wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files)
+	first := int64(c.firstTS)
+	err := c.publish(wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files, func(n int64) error {
+		// uploaded with every earlier one: counted, told to the local reader, the State written
+		c.state.CountCheckpoint(n)
+		if c.ap != nil {
+			c.ap.published(seq, first)
+		}
+		return c.savePosition()
+	})
 	if err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
 	c.state.Seq, c.state.GTID = seq, c.gtid
-	c.state.CountCheckpoint(n)
-	if c.ap != nil {
-		c.ap.published(seq, int64(c.firstTS))
-	}
 	c.firstTS = 0
-	if err := wire.WriteState(c.statePath, c.state); err != nil {
-		return err
-	}
 	c.bufs, c.packs, c.rows, c.size = map[string]*tableBuf{}, map[string]*packBuf{}, 0, 0
 	return nil
 }
@@ -459,6 +508,10 @@ func (c *capture) flushLocked() error {
 func (c *capture) tick() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// the uploads that ended: committed, the published mark written when due
+	if err := c.push.Collect(); err != nil {
+		return err
+	}
 	if time.Since(c.opened) < c.maxAge {
 		return nil
 	}
@@ -526,6 +579,9 @@ func (c *capture) statusLocked(state, errText string) {
 		c.st.Inits = append(c.st.Inits, j.progress())
 	}
 	c.st.StreamPurged = streamPurged.Load()
+	if c.push != nil {
+		c.st.PushInFlight = c.push.N()
+	}
 	// kept in the State: the size of the last checkpoint and of every one published, across restarts
 	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes
 	if p := publishedSeq.Load(); p > 0 {
@@ -603,7 +659,7 @@ func (c *capture) restore(stdin io.Reader, started chan<- struct{}) error {
 			c.state.RestoreDone, c.state.Tables = true, in.Tables
 			err := c.flushLocked() // the last restored rows, with the GTID, and the State
 			if err == nil {
-				err = wire.WriteState(c.statePath, c.state)
+				err = c.saveState()
 			}
 			c.mu.Unlock()
 			if err != nil {
@@ -785,6 +841,24 @@ func MainSource(dest Destination, src Source) {
 			s3q = q
 		}
 	}
+	// uploads a stop cut (several at once, push.go): the checkpoints after the first gap above what
+	// is committed are deleted, the gap-free run kept and published again from the State's GTID
+	base := state.Seq
+	if a, err := readApplied(wire.AppliedPath(*configPath)); err == nil && a.Seq > base {
+		base = a.Seq
+	}
+	if s3q != nil {
+		applied, err := s3q.AppliedSeq()
+		if err != nil {
+			fail(nil, err)
+		}
+		base = max(base, applied)
+	}
+	if _, dropped, err := dropAfterGap(tr, base); err != nil {
+		fail(nil, err)
+	} else if len(dropped) > 0 {
+		fmt.Fprintf(os.Stderr, "checkpoints %v deleted after a gap (uploads cut by a stop), published again from the State's position %s\n", dropped, state.GTID)
+	}
 	state.Seq = nextSeqBase(state.Seq, wire.AppliedPath(*configPath), tr)
 	if s3q != nil {
 		// the apply is on another replication-manager: its applied marker in the bucket
@@ -924,10 +998,14 @@ func MainSource(dest Destination, src Source) {
 // current at the stream's root, the old path deleted; a new binlog reader returned, not started.
 func (c *capture) moveTo(req repointReq) (*canal.Canal, error) {
 	c.mu.Lock()
+	// the old path's uploads end before the capture leaves it (it is deleted below)
+	err := c.drainPush()
 	c.bufs, c.packs, c.rows, c.size, c.inTx, c.flushDue, c.firstTS = map[string]*tableBuf{}, map[string]*packBuf{}, 0, 0, false, false, 0
 	c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = req.w, req.uuid, req.seq, req.gtid, req.gtid
 	c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
-	err := wire.WriteState(c.statePath, c.state)
+	if err == nil {
+		err = wire.WriteState(c.statePath, c.state)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err

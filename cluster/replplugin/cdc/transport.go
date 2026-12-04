@@ -104,12 +104,18 @@ func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64
 // publishTo writes one checkpoint into tr and returns its size, without the live stream's counters
 // (a version's sub-stream has its own numbers).
 func publishTo(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
-	if m.SourceTime == 0 {
-		m.SourceTime = time.Now().Unix() // an init part: the time it was read
-	}
 	w, err := tr.Create(m.Seq)
 	if err != nil {
 		return 0, err
+	}
+	return writeCheckpoint(w, m, files)
+}
+
+// writeCheckpoint writes checkpoint m into w, a checkpoint created in a transport, and makes it
+// visible (Close); its size returned.
+func writeCheckpoint(w CheckpointStream, m wire.Manifest, files map[string][]byte) (int64, error) {
+	if m.SourceTime == 0 {
+		m.SourceTime = time.Now().Unix() // an init part: the time it was read
 	}
 	cw := &countingWriter{w: w}
 	if err := encodeCheckpoint(cw, m, files); err != nil {
@@ -285,7 +291,10 @@ func (w *diskQueue) Open(seq int64) (io.ReadCloser, error) {
 	return os.Open(filepath.Join(w.dir, wire.CheckpointName(seq)))
 }
 
-func (w *diskQueue) Ack(seq int64) error {
+func (w *diskQueue) Ack(seq int64) error { return w.DeleteCheckpoint(seq) }
+
+// DeleteCheckpoint deletes checkpoint seq; one already gone is no error.
+func (w *diskQueue) DeleteCheckpoint(seq int64) error {
 	err := os.Remove(filepath.Join(w.dir, wire.CheckpointName(seq)))
 	if os.IsNotExist(err) {
 		return nil

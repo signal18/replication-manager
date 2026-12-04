@@ -26,13 +26,13 @@ func TestContinuityCheck(t *testing.T) {
 		{"a reader that never applied one starts at the stream's first", 0, []int64{3, 4}, []int64{3, 4}, 0},
 		{"a first reader meets a gap after its start", 0, []int64{3, 5}, []int64{3}, 0},
 	} {
-		run, missing := continuous(tc.done, tc.pending)
+		run, missing := continuous(tc.done, tc.pending, nil)
 		if !slices.Equal(run, tc.run) || missing != tc.missing {
 			t.Errorf("%s: run %v missing %d, want %v and %d", tc.what, run, missing, tc.run, tc.missing)
 		}
 	}
 	// the gap met at the next round: done 7, 9 waiting
-	if run, missing := continuous(7, []int64{9}); run != nil || missing != 8 {
+	if run, missing := continuous(7, []int64{9}, nil); run != nil || missing != 8 {
 		t.Errorf("the next round: run %v missing %d, want none and 8", run, missing)
 	}
 	if got := (&MissingCheckpointError{Seq: 8}).Error(); got != "checkpoint 8 missing, needs reseed" {

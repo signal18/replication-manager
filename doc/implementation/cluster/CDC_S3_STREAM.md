@@ -308,7 +308,11 @@ round trips. The publisher uploads up to N checkpoints at once:
    no mark, the stream as before. N is in the status (`pushInFlight`).
 2. **Numbers are given in order, uploads end in any order.** The capture gives each checkpoint the
    next sequence when it cuts it, as before, and hands it to a free upload. A checkpoint becomes
-   visible when its upload ends, so a later one can be visible before an earlier one.
+   visible when its upload ends, so a later one can be visible before an earlier one. The uploads
+   are created in sequence order (the transport's wait for room is in its `Create`): a later
+   checkpoint never takes the room an earlier one waits for, which the reader, held at the gap,
+   would never free. With one upload at a time the checkpoint is written in the capture's own
+   goroutine, visible when it is cut, as before (`push.go`, `pusher`).
 3. **What is committed is gap-free.** The publisher saves its State (its sequence and GTID) and
    tells its local reader (the published sequence and delay) only up to the highest checkpoint
    with every earlier one uploaded. A State never names a checkpoint whose predecessor may be

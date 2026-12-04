@@ -412,7 +412,7 @@ func TestS3StreamCap(t *testing.T) {
 		t.Errorf("deletions counted: %d, want 3", n)
 	}
 	// a reader that had applied 1 meets the gap: 2 missing, needs reseed, never a jump
-	if run, missing := continuous(1, q.Pending(1)); run != nil || missing != 2 {
+	if run, missing := continuous(1, q.Pending(1), nil); run != nil || missing != 2 {
 		t.Errorf("the reader behind the cap: run %v missing %d, want none and 2", run, missing)
 	}
 	// age: 4 and 5 older than the cap's age go, 6 stays
