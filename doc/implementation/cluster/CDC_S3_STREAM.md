@@ -156,7 +156,7 @@ the range, pushed into the derived table). Each range is read whole, its result 
 its rows go into the stream; the next range is read only when the transport has room. A pause on
 the queue's cap then meets only `wait_timeout` (an idle transaction), never `net_write_timeout`
 (04/12: the source aborted the init's single streamed query after 60 s at the cap, and the
-restarted init emptied ~185M rows). An init restarted resumes or restarts into the shadow, never
+restarted init emptied ~185M rows). An init restarted builds a new version again, never
 empties a table that serves.
 
 **Two control events in the stream.** The init-start is the `-schema` element (the snapshot GTID,
@@ -185,84 +185,76 @@ writer, merged per partition at the window's end or the init-end. Each destinati
 **Stream mode** after the init-end, as before: checkpoints in order, the partitions of one in
 parallel, the position in the same transaction as the rows.
 
-**The reload: a shadow table, loaded a table per partition.** The live index keeps serving
-queries and keeps receiving the stream, without interruption, while a shadow of the whole table is
-built beside it; the clients then switch to it at once, never to a mix of old and new partitions:
+**The build and the reload of an index: versions (decided 04/12, replaces the shadow and the
+two-consumer model).** Every build of an index (its first, a reload, a reseed of its reader) makes a
+new **version** of it; the clients only ever read the front `<t>`, which reads one version whole.
 
-- *Names.* The shadow is `<t>_rs_<h>`; the table each destination partition `p` is loaded into
-  `<t>_<p>_rs_<h>` (the CDC's partition names start with `p`); the live table swapped out
-  `<t>_old_<h>`. `h` is a short hash of the stream's identity (the source instance, the source
-  cluster, the index's name and generation, the table), `<t>` cut so the whole stays within 64
-  characters. A load's leftovers are dropped by these names only: never another stream's tables.
-- *Publisher.* The init query runs **concurrently** with the binlog read: the stream carries the
-  live changes (checkpoints for the live table, as always) and the init parts tagged for the
-  reload, interleaved. The init-start is published in the same critical section as the
-  snapshot's GTID is read (no checkpoint can be cut between them), so every change after the
-  snapshot is in a checkpoint after the init-start. A reload from a changed index definition
-  computes both definitions until the swap: the old one for the live table, the new one for the
-  shadow (the capture reads the tables of both).
-- *Receiver.* Two consumers, two positions: the live position (every live change in order, the
-  reload's parts skipped) and the reload's. The reload's consumer loads the init parts in load
-  mode, each row into its partition's table: one writer per table, no lock between writers (the
-  per-writer table of a table-lock engine is that table: no separate merge). At the init-end it
-  checks the count, attaches the partition tables into the shadow (InnoDB, RocksDB: `EXCHANGE
-  PARTITION` into the shadow, never into the live table; an index not partitioned is loaded into
-  the shadow directly), then catches the shadow up with the live changes from the init-start on,
-  in order, those the snapshot already holds skipped. A checkpoint is deleted only once both
-  consumers have applied it. What the reload holds back is bounded by the stream's cap: past it,
-  the reload is aborted with a state (its tables dropped, the live table and its position
-  untouched), never the live apply paused.
-- *Swap.* Once the shadow reaches the live position (a short pause of the live apply, the final
-  catch-up): one `RENAME TABLE t TO <t>_old_<h>, <t>_rs_<h> TO t`, the old table dropped, one
-  position again. The S3 destination (never EXCHANGE on S3: it crashes MariaDB 12.3) builds a new
-  Spider front over the new partition tables, then RENAMEs the front. A full double copy on disk
-  during the reload is expected: the free space is checked before it starts, a state raised when
-  short.
-- *Several streams into one table* (several readers or indexes writing one `schema.table`,
-  decided 04/12): the table's partitioning gets the stream's identity as a source column, its
-  first RANGE level, and the table is stored as one table per (stream, partition) behind a Spider
-  front, for every engine (as the S3 destination already is), so each stream's slice is
-  independent. A stream's reload loads its own new partition tables and catches them up to its
-  live position; then the front is rebuilt over that stream's new tables and the other streams'
-  current ones and swapped in by one `RENAME TABLE` (atomic for readers); the stream's old tables
-  are dropped. A table written by one stream keeps the shadow with native partitioning and one
-  RENAME. Until this is built, a reload into a table written by several streams is refused with a
-  state naming them. Spider rule: `spider_direct_aggregate` off (a wrong SUM on constant primary
-  key lookups, MariaDB 12.3.4).
-- *DuckDB and ColumnStore* have no MariaDB partitions: their index is loaded into the shadow
-  directly and swapped by `RENAME TABLE` (ColumnStore takes it; DuckDB's engine to be verified on a
-  test child before it is relied on).
-- *A failure or a restart* of the reload drops its tables and starts the reload again; the live
-  table, its position and its state stay as they were.
+1. **The publisher splits per destination partition.** In each micro checkpoint it writes one CSV
+   per destination partition per table, from the index's `partition-column` and `partition-period`
+   (the partitioning code is shared: `splitByPartition` moves to the publisher, the reader no
+   longer splits, T2); an index not partitioned has one CSV.
+2. **A version** is identified by a UUID (32 hex digits, no dashes), recorded in the index's state
+   with its snapshot GTID and its date. Its tables are one per destination partition,
+   `<t>_<p>_<uuid>` (an index not partitioned: `<t>_<uuid>`); a name over 64 characters shortens
+   `<t>`, never the UUID. A version's leftovers are found and dropped by its UUID only.
+3. **The front.** InnoDB, RocksDB, Aria: the native partitioned table `<t>`, assembled by `EXCHANGE
+   PARTITION` of the version's partition tables into an empty partitioned shadow `<t>_<uuid>`, which
+   becomes `<t>` at the switch. S3: a Spider front over the version's partition tables (never a
+   RENAME of an S3 table: it copies the objects, 54 s for 7.3M rows; never EXCHANGE on S3: it
+   crashes MariaDB 12.3). Every Spider front runs with `spider_direct_aggregate` off (a wrong SUM on
+   constant primary key lookups, 12.3.4).
+4. **The build is a version sub-stream.** The publisher reads one consistent snapshot (its GTID),
+   by ranged SELECTs, and publishes the init parts into the version's own sub-stream
+   (`<stream>/v-<uuid>/`, the local queue or S3), announced in the live stream by a version-start
+   element (UUID, snapshot GTID). The reader loads them with N concurrent writers, insert only, into
+   the new version's partition tables, out of the binlog (index mode, `sql_log_bin=0`). The live
+   version keeps serving and keeps receiving the live stream without interruption. A failure or a
+   restart drops the new version and builds it again from scratch; the live version, its position
+   and its state are untouched.
+5. **Catch-up and switch.** For a reload (the stream has a live position), a second binlog cursor on
+   the publisher reads from the snapshot GTID into the version's sub-stream, after its init parts;
+   the reader applies those deltas in order to the new version. A purged binlog at the snapshot GTID
+   restarts the reload, with a state. When the version's applied GTID covers the live applied GTID,
+   the live apply pauses (one checkpoint), the front is rebuilt or repointed and swapped in by **one
+   `RENAME TABLE`**, and from then on the live apply skips every checkpoint the version already
+   holds (its GTID within the version's): one position again. The reader then writes the switch in
+   the sub-stream; the publisher stops its second cursor and deletes the sub-stream. The old
+   version's tables are kept until the next successful live checkpoint (a rollback by the same
+   RENAME), then dropped. The first build of an index needs no second cursor: the live stream starts
+   at the snapshot GTID and waits behind the version-start until the version is switched in.
+6. **`shadow-reload-engine`** (per index, beside `target-engine`): empty, the version is loaded in
+   the target engine; set, it is loaded in that engine (InnoDB for a fast concurrent load) and each
+   partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
+7. **Several streams into one table:** each stream owns its slice (its identity as a source column,
+   the first `RANGE` level), its own versions; the front combines the current version of each
+   stream; a stream's switch repoints only its slice, by one RENAME. Until it is built, a build into
+   a table another stream writes is refused with a state naming them.
+8. **Free space:** a build needs a second copy beside the live version: the free space of the
+   target's datadir is checked before it starts; short, the build waits with a state.
+9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
+   their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
+
+**The queue's bound is the concurrency, self-tuned.** The publisher creates at most N micro
+checkpoints ahead of the reader (not yet applied, in the queue); it cuts the next one only when the
+reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
+retention, no size cap to abort a build). N is the number of checkpoints in flight that saturates
+the receiving side, not a core count, and it tunes itself: it starts at `replication-plugin-threads`,
+rises while the applied rows/s keeps rising, steps back when it stops rising (or when the target's
+CPU, where replication-manager already measures it, is saturated), at most
+`replication-plugin-threads-max`. The reader publishes its N with its acknowledgement (`applied.json`),
+which the publisher reads. The same tuner (one implementation, T2) drives the publisher's network
+push when the transport is remote (an S3 bucket between two instances, a remote receiver): it
+uploads several checkpoints concurrently, the count raised while the pushed bytes/s keeps rising,
+stepped back when it stops, at most `replication-plugin-push-threads-max`; a reader treats a hole
+below the publisher's published mark as in flight, never as missing. Both current values are in the
+index's status.
 
 ## The reseed of a reader (decided)
 
-A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already
-read) never touches the live destination table while it reseeds:
-
-- the fresh copy is loaded into `<table>_reseed`, next to the live table, which keeps serving its
-  old data the whole time;
-- after the load, the reader replays the stream from the checkpoint the copy was taken at (the
-  recorded start checkpoint) into `<table>_reseed`, until it has caught up;
-- then the two are swapped atomically.
-
-Open, proposed:
-
-- **The swap:** one statement, `RENAME TABLE t TO t_old, t_reseed TO t`, so a client never sees
-  the table missing. That is the existing `dbhelper.SwapTables` (the ColumnStore conversion's
-  swap), to reuse (T2). Then `t_old` is dropped at once, or kept until the next checkpoint applied
-  to `t` succeeds (proposed: kept until then, so a failure right after the swap can swap back).
-- **A failed or interrupted reseed** drops `<table>_reseed` and leaves the live table, its
-  position and its stopped-following state as they were: nothing half done.
-- **Across engines**, to check before it is built:
-  - a table-mode index's destination (InnoDB): a multi-table `RENAME TABLE` is atomic;
-  - a query-mode (denormalized) index: the same, its table being one table of the destination;
-  - the S3 engine: one S3 table per partition behind a Spider front (below), each swapped by
-    `RENAME TABLE`; MariaDB's S3 engine renames an S3 table by moving its objects in the bucket
-    (a copy on the S3 side, not through the server);
-  - the DuckDB engine: whether its tables take a `RENAME TABLE` in the same statement as an InnoDB
-    one, and atomically, is not verified;
-  - `RENAME TABLE` between engines is not needed: `t` and `t_reseed` always have the same engine.
+A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already read)
+builds a new version of each of its indexes, as above: the live version keeps serving its old data
+the whole time, the new one is caught up from its snapshot GTID, then switched in by one RENAME.
+Nothing is ever loaded into, nor emptied from, the table clients read.
 
 ## Open
 
@@ -298,7 +290,7 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
   table (packed Aria) into a writable work copy, applies the delta, packs it and swaps it in
   with `RENAME TABLE`, and empties the delta after the swap. A work copy left
   by a crash is dropped and redone; the live table is untouched until the one-statement swap (the
-  `_reseed` rule).
+  version rule).
   - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the scheduling
     (archive interval, partition rows, the open partition deferred), the changed partitions, the
     table-mode and index-mode rebuild drivers and the delta accounting, around the
