@@ -496,15 +496,26 @@ func SpiderLinkKeyName(schema string, k int) string {
 	return spiderLinkName(schema) + "_k" + strconv.Itoa(k)
 }
 
-// EnsureSpiderLinkKeys makes keys connection keys of schema's Spider link (EnsureSpiderLink's
-// account and server for each, its own name, a password drawn for each, never returned nor logged)
-// and returns their servers in key order. The statements returned are redacted (F10).
+// EnsureSpiderLinkKeys makes the connection keys of schema's Spider link that are missing (a server
+// of that name absent from mysql.servers: EnsureSpiderLink's account and server, its own name, a
+// password drawn for it, never returned nor logged) and returns the servers of all keys in key
+// order. A key that exists is left as it is: drawing its password again would break the Spider
+// tables reading through it until they are opened again. The statements returned are redacted (F10).
 func EnsureSpiderLinkKeys(ctx context.Context, conn *sqlx.Conn, schema string, keys int) ([]string, string, error) {
 	if keys < 1 {
 		keys = 1
 	}
 	var servers, ran []string
+	q := "SELECT COUNT(*) FROM mysql.servers WHERE Server_name = ?"
 	for k := 0; k < keys; k++ {
+		var n int
+		if err := conn.QueryRowContext(ctx, q, SpiderLinkKeyName(schema, k)).Scan(&n); err != nil {
+			return nil, q, err
+		}
+		if n > 0 {
+			servers = append(servers, SpiderLinkKeyName(schema, k))
+			continue
+		}
 		q, err := ensureSpiderLinkNamed(ctx, conn, schema, SpiderLinkKeyName(schema, k))
 		ran = append(ran, q)
 		if err != nil {

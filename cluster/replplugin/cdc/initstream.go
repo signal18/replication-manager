@@ -467,7 +467,7 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 		go func(c *sqlx.Conn) {
 			defer readers.Done()
 			for r := range ranges {
-				ch, err := s.readRangeEncoded(ctx, c, r, enc, 0, nil)
+				ch, err := s.readRangeEncoded(ctx, c, r, enc)
 				select {
 				case out <- result{c: ch, err: err}:
 				case <-ctx.Done():
@@ -502,13 +502,10 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	return true, ferr
 }
 
-// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned. every > 0:
-// each time the chunk's bytes reach every, it is handed to sink and a new one started (the rows
-// keep coming: sink must not wait for the transport); the last chunk is returned.
-func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder, every int, sink func(*encodedChunk) error) (*encodedChunk, error) {
-	start := time.Now()
-	var sunk time.Duration // the time sink took, not the source's read
-	defer func() { stages.add(stageSourceRead, time.Since(start)-sunk) }()
+// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned.
+func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder) (*encodedChunk, error) {
+	read := timeStage(stageSourceRead)
+	defer read()
 	sql, cols := s.query, []string(nil)
 	if s.query == "" {
 		var err error
@@ -516,7 +513,7 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 			return nil, err
 		}
 		cols = s.key
-	} else if s.drive != nil {
+	} else {
 		cols = s.drive.cols
 	}
 	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
@@ -538,27 +535,16 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 		ptrs[i] = &raw[i]
 	}
 	vals := make([][]byte, len(names))
-	newChunk := func() *encodedChunk { return &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}} }
-	ch, size := newChunk(), 0
+	ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
 	for rows.Next() {
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, fmt.Errorf("%w (%s)", err, query)
 		}
 		for i, v := range raw {
 			vals[i] = v // RawBytes: valid until the next Scan, encoded before it
-			size += len(v) + 1
 		}
 		if err := enc(ch, vals); err != nil {
 			return nil, err
-		}
-		if every > 0 && size >= every {
-			t := time.Now()
-			err := sink(ch)
-			sunk += time.Since(t)
-			if err != nil {
-				return nil, err
-			}
-			ch, size = newChunk(), 0
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -567,27 +553,143 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 	return ch, nil
 }
 
-// streamChunkBytes: the encoded bytes a streamed read hands to the part builder at a time
+// streamChunkBytes: the bytes a streamed read hands from its scan to its encoding at a time
 var streamChunkBytes = 4 << 20
 
+// rawBatch is rows scanned and not encoded yet: their values' bytes one after the other, the end
+// of each value, a NULL marked (the scan copies the driver's buffer here, the encoding reads it).
+type rawBatch struct {
+	buf   []byte
+	ends  []int
+	nulls []bool
+	ncols int
+}
+
 // eachStreamed is the read of a source by one session (CDC_S3_STREAM.md, "The load speed of a
-// build", 13): one SELECT, no ranges and no probe of their bounds, its rows read continuously,
-// encoded and handed to sink every streamChunkBytes. sink spools them and never waits for the
-// transport (the parts cut are uploaded by a goroutine of their own): a half-read result set is
-// never paused, so the source never meets net_write_timeout. false: the source has readers (the
-// ranges split the work between them) or there is no spool to write into.
-func (s *selectSource) eachStreamed(ctx context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
+// build", 13): one SELECT, no ranges and no probe of their bounds, its rows read continuously. The
+// scan copies the rows into batches of streamChunkBytes and a goroutine of its own encodes them and
+// hands each chunk to sink (the scan and the encoding overlap, at most two batches between them:
+// T18); sink spools them and never waits for the transport (the parts cut are uploaded by a
+// goroutine of their own), so a half-read result set is never paused and the source never meets
+// net_write_timeout. false: the source has readers (the ranges split the work between them) or
+// there is no spool to write into.
+func (s *selectSource) eachStreamed(parent context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
 	if len(s.readers) > 0 || spoolDir == "" {
 		return false, nil
 	}
-	last, err := s.readRangeEncoded(ctx, s.conn, keyRange{}, enc, streamChunkBytes, sink)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	sql := s.query
+	if s.query == "" {
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return true, err
+		}
+	}
+	query, _, err := dbhelper.RangeQuery(sql, nil, nil, nil)
 	if err != nil {
 		return true, err
 	}
-	if err := sink(last); err != nil {
-		return true, err
+	batches := make(chan *rawBatch, 2)
+	encDone := make(chan error, 1)
+	go func() { // the encoding
+		var eerr error
+		for b := range batches {
+			if eerr != nil {
+				continue // drained: the scan stops at the cancel
+			}
+			start := time.Now()
+			ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
+			vals := make([][]byte, b.ncols)
+			from := 0
+			for i, end := range b.ends {
+				c := i % b.ncols
+				vals[c] = nil
+				if !b.nulls[i] {
+					vals[c] = b.buf[from:end:end]
+				}
+				from = end
+				if c == b.ncols-1 {
+					if eerr = enc(ch, vals); eerr != nil {
+						break
+					}
+				}
+			}
+			stages.add(stageEncode, time.Since(start))
+			if eerr == nil {
+				eerr = sink(ch)
+			}
+			if eerr != nil {
+				cancel()
+			}
+		}
+		encDone <- eerr
+	}()
+	serr := func() error { // the scan
+		defer close(batches)
+		start := time.Now()
+		var waited time.Duration // the time the scan waited for the encoding, not the source's
+		defer func() { stages.add(stageSourceRead, time.Since(start)-waited) }()
+		rows, err := s.conn.QueryContext(ctx, query)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		defer rows.Close()
+		names, err := rows.Columns()
+		if err != nil {
+			return err
+		}
+		raw := make([]sqlRawBytes, len(names))
+		ptrs := make([]interface{}, len(names))
+		for i := range raw {
+			ptrs[i] = &raw[i]
+		}
+		newBatch := func() *rawBatch {
+			return &rawBatch{buf: make([]byte, 0, streamChunkBytes+streamChunkBytes/4), ncols: len(names)}
+		}
+		b := newBatch()
+		send := func() error {
+			t := time.Now()
+			defer func() { waited += time.Since(t) }()
+			select {
+			case batches <- b:
+				b = newBatch()
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				return fmt.Errorf("%w (%s)", err, query)
+			}
+			for _, v := range raw {
+				b.buf = append(b.buf, v...)
+				b.ends = append(b.ends, len(b.buf))
+				b.nulls = append(b.nulls, v == nil)
+			}
+			if len(b.buf) >= streamChunkBytes {
+				if err := send(); err != nil {
+					return err
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		if len(b.ends) > 0 {
+			return send()
+		}
+		return nil
+	}()
+	eerr := <-encDone
+	if eerr != nil {
+		return true, eerr // the encoding's error, not the cancel it caused in the scan
 	}
-	return true, ctx.Err()
+	if serr != nil {
+		return true, serr
+	}
+	return true, parent.Err()
 }
 
 // rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its

@@ -484,7 +484,8 @@ the in-flight tuner settling at 11-13. Decided:
     `replication-plugin-threads` 1), the ranges only cost: each range's bound probed, a statement
     per range, a pause between them. The init is then ONE SELECT (the table's columns, or the
     index's query), no range and no probe, its rows scanned raw and encoded into the part's spool
-    files as they come (`eachStreamed`, `streamread.go`). A part cut is queued on disk for an upload
+    files (`eachStreamed`, `streamread.go`): the scan copies the rows into batches of 4 MB that a
+    goroutine of its own encodes, at most two between them (T18). A part cut is queued on disk for an upload
     goroutine of its own (`partQueue`, its files closed while queued), so the read never waits for
     room in the transport: a half-read result set is never paused (`net_write_timeout` never
     met), the source only streams. The queue is bounded by the spool: `spool_max_mb` (repman's
@@ -496,7 +497,9 @@ the in-flight tuner settling at 11-13. Decided:
     Measured on dev3 (04/12, sales_idx: 24M rows, 16 columns, one source session): the publisher
     alone (`BenchmarkInitPublisher`, `CDC_BENCH_SPOOL_MB`), by ranges 2,387 range statements, 2 min
     05 s, 192,665 rows/s; streamed one statement, 1 min 37 s, 247,947 rows/s (+29%; its read and
-    encoding on one goroutine, 82.5 s). End to end with `replication-plugin-threads` 1 the build is
+    encoding on one goroutine, 82.5 s); then the scan and the encoding on two goroutines (the scan
+    copies the rows into 4 MB batches, at most two between them): 1 min 07 s, 356,338 rows/s, the
+    scan 52.7 s. End to end with `replication-plugin-threads` 1 the build is
     bound by its one writer (3 min 48 s by ranges, 4 min 09 s streamed: the write of the parts 132 s
     and 150 s). The streamed build's index against its query on the source, a full line diff:
     24,000,000 lines, 0 apart. The filesystem reserve is real: the bench's first run spooled under
