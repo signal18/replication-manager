@@ -122,10 +122,13 @@ func GetTableOptions(db *sqlx.DB, myver *version.Version, schema, table string) 
 		return o, "", ErrNoStorageEngine
 	}
 	query := "SELECT COALESCE(t.ENGINE,''), COALESCE(c.CHARACTER_SET_NAME,''), COALESCE(t.TABLE_COLLATION,''), COALESCE(t.TABLE_COMMENT,''), " +
-		"EXISTS (SELECT 1 FROM information_schema.PARTITIONS p WHERE p.TABLE_SCHEMA = t.TABLE_SCHEMA AND p.TABLE_NAME = t.TABLE_NAME AND p.PARTITION_NAME IS NOT NULL) " +
+		"EXISTS (SELECT 1 FROM information_schema.PARTITIONS p WHERE p.TABLE_SCHEMA = ? AND p.TABLE_NAME = ? AND p.PARTITION_NAME IS NOT NULL) " +
 		"FROM information_schema.TABLES t LEFT JOIN information_schema.COLLATIONS c ON c.COLLATION_NAME = t.TABLE_COLLATION " +
 		"WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?"
-	err := db.QueryRowx(query, schema, table).Scan(&o.Engine, &o.Charset, &o.Collation, &o.Comment, &o.Partitioned)
+	// the partitions read with the schema and the name bound, never correlated to t: information_schema
+	// then opens this table only, not every table of the schema (a Spider table's status can crash
+	// MariaDB 12.3.4, GetTablesByEngine)
+	err := db.QueryRowx(query, schema, table, schema, table).Scan(&o.Engine, &o.Charset, &o.Collation, &o.Comment, &o.Partitioned)
 	return o, query, err
 }
 
