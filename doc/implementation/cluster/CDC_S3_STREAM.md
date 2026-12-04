@@ -161,9 +161,9 @@ Open, proposed:
 - **Across engines**, to check before it is built:
   - a table-mode index's destination (InnoDB): a multi-table `RENAME TABLE` is atomic;
   - a query-mode (denormalized) index: the same, its table being one table of the destination;
-  - the S3 engine: the destination is a partitioned S3 table maintained by `EXCHANGE PARTITION`;
-    whether `RENAME TABLE` of an S3 table is cheap (metadata only) or rewrites its objects is not
-    verified;
+  - the S3 engine: one S3 table per partition behind a Spider front (below), each swapped by
+    `RENAME TABLE`; MariaDB's S3 engine renames an S3 table by moving its objects in the bucket
+    (a copy on the S3 side, not through the server);
   - the DuckDB engine: whether its tables take a `RENAME TABLE` in the same statement as an InnoDB
     one, and atomically, is not verified;
   - `RENAME TABLE` between engines is not needed: `t` and `t_reseed` always have the same engine.
@@ -200,7 +200,7 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
   (`cdc_<index>_<schema>_<table>_replace`, `_delete`, `_applied`, in `replication_manager_schema`)
   with the position in that transaction; a rebuild then copies the partition (S3) or the whole
   table (packed Aria) into a writable work copy, applies the delta, packs it and swaps it in
-  (`EXCHANGE PARTITION`, or `RENAME TABLE`), and empties the delta after the swap. A work copy left
+  with `RENAME TABLE`, and empties the delta after the swap. A work copy left
   by a crash is dropped and redone; the live table is untouched until the one-statement swap (the
   `_reseed` rule).
   - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the scheduling
@@ -213,6 +213,41 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
     which refuses to run without the enterprise plan; the engine list shows it disabled with
     "requires the enterprise plan" when the seat lacks it.
   - **Packed Aria** (designed, not built): whole tables only, as checked in CDC_CORE.md.
+
+### One table per partition, a Spider front (S3, 2026-12-04)
+
+MariaDB 12.3.4 crashed the child three times (SIGSEGV in `ha_s3::discover_check_version`, 03-04/12)
+whenever a partitioned S3 table was opened while another session exchanged one of its partitions or
+moved a work table to S3: the rebuild's own copy out of a partition, or any reader, monitoring's
+`information_schema` queries included. A lock in the plugin cannot cover the other readers. The
+maintainer's decision: no partitioned S3 table any more.
+
+- **Each partition is a plain S3 table** `<t>_<p>` (`dbhelper.PartitionTableName`, the name a
+  PostgreSQL target gives its partitions too), made empty when the partition is made
+  (`PartitionTableStatements`: built as `<t>_w_<p>` from the rows-to-put delta, its partitioning and
+  the index mode's order column removed, moved to S3, renamed). A rebuild copies `<t>_<p>` into the
+  InnoDB work table `<t>_w_<p>`, applies the delta, moves it to S3, then
+  `RENAME TABLE <t>_<p> TO <t>_<p>_old, <t>_w_<p> TO <t>_<p>` and drops `<t>_<p>_old`
+  (`RebuildPartitionStatements`, `RebuildIndexPartitionStatements`). A stop leaves either the old or
+  the new table under the name; the next rebuild drops a work or old table first.
+- **The destination `<t>` is the front:** a Spider table of the same `RANGE` partitioning whose
+  every partition reads `<t>_<p>` on the same server (`SpiderFrontStatements`), so a query still
+  reads one table and is pruned to its partitions; Spider can scan partitions in parallel
+  (`spider_bgs_mode`). A view `UNION ALL` of the tables was rejected: MariaDB materializes such a
+  view into a temporary table before any `GROUP BY` (every row of the index). The front is made
+  again (metadata only, from an empty InnoDB table LIKE the delta, `RENAME` swap) at every `-schema`
+  element and whenever the core adds partitions; a partition added by the core reads the empty table
+  `<t>_empty` until then. A front of the former layout (a partitioned S3 table) is dropped and
+  replaced at the next `-schema` element (an init: its rows are reloaded).
+- **The link:** a Spider server per schema (`repman_spider_<checksum>`, `EnsureSpiderLink`) to a local
+  account of the same name, `@localhost` through the server's socket, `SELECT` on the schema only, its
+  password drawn by the plugin at each `-schema` element and kept only in the server's `mysql.servers`,
+  never returned nor logged (F10). A socket-only `unix_socket` account was tried first: Spider's client
+  is refused by it on 12.3.4.
+- **The target needs Spider:** the db tag `spider` (the engines bundle fetches `mariadb-plugin-spider` of
+  the server's release; its fragment sets `spider_same_server_link`, needed to read tables of the same
+  server). The plugin refuses a target without it, with the reason.
+- **The live view** `<t>_live` is unchanged: it reads the front and the delta.
 
 ## Crash recovery
 
@@ -314,17 +349,17 @@ Per destination:
   table, a first transaction deletes the staged keys from the destination and inserts the staged
   rows; a second one empties the staging. On a non-transactional destination such as DuckDB, the
   first step can be cut halfway: some keys deleted, some rows inserted.
-- The S3 rebuild of a partition (`rebuildIndex`): the partition is copied to an InnoDB work table
-  `<t>_w_<p>`, its delta applied, the work table converted to S3, swapped in with
-  `EXCHANGE PARTITION`, then the work table dropped and the partition's delta emptied. A crash can
-  come at any of these steps.
+- The S3 rebuild of a partition (`rebuildIndex`): the partition's table `<t>_<p>` is copied to an
+  InnoDB work table `<t>_w_<p>`, its delta applied, the work table converted to S3, swapped in with
+  `RENAME TABLE` (the live table to `<t>_<p>_old`), then the old table dropped and the partition's
+  delta emptied. A crash can come at any of these steps.
 
 **At restart.**
 - The staging merge: the staging still holds every key and row it held, as it is emptied only
   after the destination was written.
-- The S3 rebuild: the partition holds either its old S3 data or the new one, never a mix (the
-  exchange is one statement); the delta is still there until its last step; a work table may be
-  left behind.
+- The S3 rebuild: the partition's table holds either its old S3 data or the new one, never a mix
+  (the swap is one statement); the delta is still there until its last step; a work or old table
+  may be left behind (dropped first by the next rebuild).
 
 **How it recovers.**
 - The staging merge: the next merge deletes the same keys and inserts the same rows again, so a

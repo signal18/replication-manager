@@ -59,30 +59,36 @@ func TestPickRowKey(t *testing.T) {
 	}
 }
 
-// The rebuild of one partition from its delta: work table, copy, delta applied, converted,
-// exchanged, dropped, delta emptied last.
+// The rebuild of one partition from its delta: work table, copy from the partition's own table,
+// delta applied, converted, swapped in by RENAME, the old table dropped, delta emptied last.
 func TestRebuildPartitionStatements(t *testing.T) {
-	q, err := RebuildPartitionStatements("a", "ev", "p20261101", "c", "ev_replace", "ev_delete", "ev_w_p20261101", "S3", []string{"id", "ts"})
+	q, err := RebuildPartitionStatements("a", "ev_p20261101", "ev_p20261101_old", "p20261101", "c", "ev_replace", "ev_delete", "ev_w_p20261101", "S3", []string{"id", "ts"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"DROP TABLE IF EXISTS `a`.`ev_w_p20261101`",
+		"DROP TABLE IF EXISTS `a`.`ev_p20261101_old`",
 		"CREATE TABLE `a`.`ev_w_p20261101` LIKE `c`.`ev_replace`",
 		"ALTER TABLE `a`.`ev_w_p20261101` REMOVE PARTITIONING",
-		"INSERT INTO `a`.`ev_w_p20261101` SELECT * FROM `a`.`ev` PARTITION (`p20261101`)",
+		"INSERT INTO `a`.`ev_w_p20261101` SELECT * FROM `a`.`ev_p20261101`",
 		"REPLACE INTO `a`.`ev_w_p20261101` SELECT * FROM `c`.`ev_replace` PARTITION (`p20261101`)",
 		"DELETE w FROM `a`.`ev_w_p20261101` AS w JOIN `c`.`ev_delete` PARTITION (`p20261101`) AS k USING (`id`, `ts`)",
 		"ALTER TABLE `a`.`ev_w_p20261101` ENGINE=S3",
-		"ALTER TABLE `a`.`ev` EXCHANGE PARTITION `p20261101` WITH TABLE `a`.`ev_w_p20261101`",
-		"DROP TABLE `a`.`ev_w_p20261101`",
+		"RENAME TABLE `a`.`ev_p20261101` TO `a`.`ev_p20261101_old`, `a`.`ev_w_p20261101` TO `a`.`ev_p20261101`",
+		"DROP TABLE `a`.`ev_p20261101_old`",
 		"ALTER TABLE `c`.`ev_replace` TRUNCATE PARTITION `p20261101`",
 		"ALTER TABLE `c`.`ev_delete` TRUNCATE PARTITION `p20261101`",
 	}
 	if strings.Join(q, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s", strings.Join(q, "\n"))
 	}
-	if _, err := RebuildPartitionStatements("a", "ev", "p1`", "c", "r", "d", "w", "S3", []string{"id"}); err == nil {
+	for _, s := range q {
+		if strings.Contains(s, "EXCHANGE") {
+			t.Fatalf("no EXCHANGE PARTITION any more: %s", s)
+		}
+	}
+	if _, err := RebuildPartitionStatements("a", "ev_p1", "ev_p1_old", "p1`", "c", "r", "d", "w", "S3", []string{"id"}); err == nil {
 		t.Fatal("an invalid partition must be refused")
 	}
 }
@@ -91,25 +97,25 @@ func TestRebuildPartitionStatements(t *testing.T) {
 // theirs), each source's entries in (from, upTo] delete the older rows they reach, the order
 // column dropped before the exchange, the applied order set last.
 func TestRebuildIndexPartitionStatements(t *testing.T) {
-	q, err := RebuildIndexPartitionStatements("a", "ol", "p20261101", "c", "ol_replace", "ol_delete", "ol_applied", "ol_w_p20261101", "S3",
+	q, err := RebuildIndexPartitionStatements("a", "ol_p20261101", "ol_p20261101_old", "p20261101", "c", "ol_replace", "ol_delete", "ol_applied", "ol_w_p20261101", "S3",
 		[]SourceKey{{Table: "tpcc.item", Columns: []string{"i_id"}}, {Table: "tpcc.order_line", Columns: []string{"ol_o_id", "ol_number"}}}, 4, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(q, "\n")
 	for _, want := range []string{
-		"INSERT INTO `a`.`ol_w_p20261101` SELECT t.*, 0 FROM `a`.`ol` PARTITION (`p20261101`) AS t",
+		"INSERT INTO `a`.`ol_w_p20261101` SELECT t.*, 0 FROM `a`.`ol_p20261101` AS t",
 		"REPLACE INTO `a`.`ol_w_p20261101` SELECT * FROM `c`.`ol_replace` PARTITION (`p20261101`)",
 		"DELETE w FROM `a`.`ol_w_p20261101` AS w JOIN `c`.`ol_delete` AS k ON k.`_cdc_src` = 'tpcc.item' AND w.`i_id` = k.`i_id` AND w.`_cdc_seq` < k.`_cdc_seq` WHERE k.`_cdc_seq` > 4 AND k.`_cdc_seq` <= 9",
 		"ON k.`_cdc_src` = 'tpcc.order_line' AND w.`ol_o_id` = k.`ol_o_id` AND w.`ol_number` = k.`ol_number` AND",
-		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3\nALTER TABLE `a`.`ol` EXCHANGE PARTITION",
+		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3\nRENAME TABLE `a`.`ol_p20261101` TO `a`.`ol_p20261101_old`, `a`.`ol_w_p20261101` TO `a`.`ol_p20261101`\nDROP TABLE `a`.`ol_p20261101_old`",
 		"INSERT INTO `c`.`ol_applied` (`partition`, `seq`) VALUES ('p20261101', 9) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in\n%s", want, got)
 		}
 	}
-	if _, err := RebuildIndexPartitionStatements("a", "ol", "p1", "c", "r", "d", "x", "w", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1); err == nil {
+	if _, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_old", "p1", "c", "r", "d", "x", "w", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1); err == nil {
 		t.Fatal("an invalid source table must be refused")
 	}
 }

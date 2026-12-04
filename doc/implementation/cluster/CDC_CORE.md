@@ -638,7 +638,8 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
   `localinfile` tag with a ColumnStore index); packed Aria (designed, whole-table rebuild, below)
   belongs here too;
 - **consolidated by partition**: S3: the same staging, the merge rebuilds the partition touched (or
-  the whole table) and swaps it in with `EXCHANGE PARTITION`, the path of `repl-mariadb-s3-cdc`.
+  the whole table) and swaps its own table in with `RENAME TABLE` (one S3 table per partition behind a
+  Spider front, CDC_S3_STREAM.md), the path of `repl-mariadb-s3-cdc`.
 
 The merge interval and the staging only make sense for the consolidated kinds. ColumnStore is
 written by the MariaDB destination itself (`repl-mariadb-mariadb-cdc`, the engine a parameter of

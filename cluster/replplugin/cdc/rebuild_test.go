@@ -79,20 +79,32 @@ func TestStagedApply(t *testing.T) {
 	}
 }
 
-// The engine DDL of the partition rebuilds (pack, exchange, drop) is told apart from the copies
-// and deltas, which still run in parallel.
+// The engine DDL of the partition rebuilds (pack, swap, drop, the copy out of a packed table) is
+// told apart from the deltas, which still run in parallel.
 func TestEngineDDL(t *testing.T) {
 	for q, want := range map[string]bool{
-		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3":                                        true,
-		"ALTER TABLE `dwh`.`t` EXCHANGE PARTITION p0 WITH TABLE `dwh`.`t_w_p0`":       true,
-		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                         true,
-		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t` PARTITION (p0) AS t": true,
-		"INSERT INTO `dwh`.`t_w_p0` SELECT * FROM `replication_manager_schema`.`d`":   false,
-		"ALTER TABLE `dwh`.`t_w_p0` DROP COLUMN `_cdc_seq`":                           false,
+		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3":                                                                                             true,
+		"RENAME TABLE `dwh`.`t_p0` TO `dwh`.`t_p0_old`, `dwh`.`t_w_p0` TO `dwh`.`t_p0`":                                                    true,
+		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                                                                              true,
+		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t_p0` AS t":                                                                  true,
+		"REPLACE INTO `dwh`.`t_w_p0` SELECT * FROM `replication_manager_schema`.`r` PARTITION (`p0`)":                                      false,
+		"INSERT INTO `replication_manager_schema`.`a` (`partition`, `seq`) VALUES ('p0', 9) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)": false,
+		"ALTER TABLE `dwh`.`t_w_p0` DROP COLUMN `_cdc_seq`":                                                                                false,
 	} {
 		if engineDDL(q) != want {
 			t.Fatalf("%s: %v", q, !want)
 		}
+	}
+}
+
+// A partition's tables: <t>_w_<p> to build, <t>_<p> live, <t>_<p>_old during the swap.
+func TestPartNames(t *testing.T) {
+	w, p, o, err := partNames("sales_s3_b4", "p00000000000050")
+	if err != nil || w != "sales_s3_b4_w_p00000000000050" || p != "sales_s3_b4_p00000000000050" || o != "sales_s3_b4_p00000000000050_old" {
+		t.Fatalf("%s %s %s %v", w, p, o, err)
+	}
+	if _, _, _, err := partNames(strings.Repeat("x", 50), "p00000000000050"); err == nil {
+		t.Fatal("a name past 64 characters must be refused")
 	}
 }
 

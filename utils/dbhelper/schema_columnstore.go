@@ -205,8 +205,9 @@ func SwapTables(ctx context.Context, conn *sqlx.Conn, myver *version.Version, sc
 	return query, err
 }
 
-// DropTable drops schema.table if it exists.
-func DropTable(ctx context.Context, db *sqlx.DB, myver *version.Version, schema, table string) (string, error) {
+// DropTable drops schema.table if it exists, on a pool or a pinned connection (MariaDB and MySQL
+// quoting).
+func DropTable(ctx context.Context, db ContextExecer, myver *version.Version, schema, table string) (string, error) {
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err

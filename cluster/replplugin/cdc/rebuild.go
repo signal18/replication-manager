@@ -20,16 +20,20 @@ import (
 // The shared rebuild path of the read-only destination engines (CDC_S3_STREAM.md, destination
 // engines): a checkpoint lands in the InnoDB delta tables of its index, in the CDC's schema
 // (cdc_<index>_<schema>_<table>_replace, _delete, _applied: DeltaNames), its position in the same
-// transaction; a rebuild then
-// copies a partition into a writable work table <t>_w_<p>, applies its delta, packs it into the
-// destination's engine (the Packer) and swaps it in with EXCHANGE PARTITION, the work table
-// dropped and the delta emptied after the swap. A work table left by a crash is dropped and
-// redone by the next rebuild (its first statement); the live partition is untouched until the
-// swap. The public MariaDB destination registers no packer: the S3 packer is the enterprise
+// transaction. Each partition of the destination is a plain table of its own, <t>_<p>
+// (PartTable, dbhelper.PartitionTableName), and the destination <t> the front over them (the S3
+// packer's: a Spider table of the same partitioning); a rebuild copies the partition's table into
+// a writable work table <t>_w_<p>, applies its delta, packs it into the destination's engine (the
+// Packer) and swaps it in with RENAME TABLE (<t>_<p> to <t>_<p>_old, the work table to <t>_<p>),
+// the old table dropped and the delta emptied after the swap. No EXCHANGE PARTITION and no
+// partitioned table of the packed engine: MariaDB 12.3's S3 engine crashed the server whenever a
+// partitioned S3 table was opened during an exchange (ha_s3::discover_check_version, 03-04/12). A
+// work or old table left by a crash is dropped by the next rebuild (its first statements); the
+// live partition's table is untouched until the swap. The public MariaDB destination registers no packer: the S3 packer is the enterprise
 // plugin's (repl-mariadb-s3-cdc), packed Aria is designed (whole tables only: a job on the child's host).
 
 const (
-	// the work table's name: <t>_w_<p>, beside the destination (EXCHANGE PARTITION)
+	// the work table's name: <t>_w_<p>, beside the destination (renamed <t>_<p> at the swap)
 	workInfix = "_w_"
 	// rebuildDeadline: one partition's rebuild at most
 	rebuildDeadline = 30 * time.Minute
@@ -61,11 +65,12 @@ type Rebuilder struct {
 	archived map[string]time.Time // per destination table, its last rebuild round
 	counted  map[string]time.Time // per destination table, its deltas last counted
 	seqKeyed map[string]bool      // per destination table, its delta's order index checked
-	// ddlMu: one engine DDL at a time across the partition jobs (the pack, the exchange, a drop of
-	// a work table that may be packed): MariaDB 12.3's S3 engine crashed the server (SIGSEGV in
-	// ha_s3::discover_check_version, EXCHANGE PARTITION of one partition while another work table
-	// was being moved to S3, a test child 03/12; again with a copy out of a partition of the S3
-	// table, engineDDL). The deltas applied to the work tables still run in parallel.
+	// ddlMu: one engine DDL at a time across the partition jobs (the pack, the swap, a drop of a
+	// table that may be packed, the copy out of a packed table: engineDDL). MariaDB 12.3's S3
+	// engine crashed the server (SIGSEGV in ha_s3::discover_check_version) when the partitioned S3
+	// table of the former layout was opened during an exchange (a test child 03-04/12); the
+	// statements that open a packed table stay one at a time as a margin. The deltas applied to the
+	// work tables still run in parallel.
 	ddlMu sync.Mutex
 }
 
@@ -262,7 +267,11 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 				if dirty || wm >= upTo {
 					break
 				}
-				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, t.Table, p, wire.CDCSchema, del, sk, wm)
+				part, err := PartTable(t.Table, p)
+				if err != nil {
+					return err
+				}
+				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, part, wire.CDCSchema, del, sk, wm)
 				if err != nil {
 					return err
 				}
@@ -324,11 +333,11 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 // (dbhelper.RebuildIndexPartitionStatements) on a session of its own.
 func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, srcs []dbhelper.SourceKey, from, upTo int64) error {
 	r, del, applied := deltaOf(t)
-	work, err := WorkTable(t.Table, partition)
+	work, part, old, err := partNames(t.Table, partition)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, applied, work, d.Packer.PackEngine(), srcs, from, upTo)
+	stmts, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, part, old, partition, wire.CDCSchema, r, del, applied, work, d.Packer.PackEngine(), srcs, from, upTo)
 	if err != nil {
 		return err
 	}
@@ -385,6 +394,34 @@ func (d *Rebuilder) changedPartitions(ctx context.Context, conn *sqlx.Conn, t Pa
 	return out, nil
 }
 
+// PartTable is the table holding a partition of the destination table: <t>_<p>
+// (dbhelper.PartitionTableName).
+func PartTable(table, partition string) (string, error) {
+	return dbhelper.PartitionTableName(table, partition)
+}
+
+// OldTable is the name a partition's table part takes during its swap, dropped right after:
+// <t>_<p>_old.
+func OldTable(part string) (string, error) {
+	n := part + "_old"
+	if len(n) > 64 {
+		return "", fmt.Errorf("the table %s is longer than 64 characters: shorten the destination table's name", n)
+	}
+	return n, nil
+}
+
+// partNames are the work, partition and old tables of a partition of table.
+func partNames(table, partition string) (work, part, old string, err error) {
+	if work, err = WorkTable(table, partition); err != nil {
+		return
+	}
+	if part, err = PartTable(table, partition); err != nil {
+		return
+	}
+	old, err = OldTable(part)
+	return
+}
+
 // workTable is the work table of a partition: <t>_w_<p>, within MariaDB's 64 characters.
 func WorkTable(table, partition string) (string, error) {
 	n := table + workInfix + partition
@@ -398,11 +435,11 @@ func WorkTable(table, partition string) (string, error) {
 // session of its own.
 func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, key []string) error {
 	r, del, _ := deltaOf(t)
-	work, err := WorkTable(t.Table, partition)
+	work, part, old, err := partNames(t.Table, partition)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, work, d.Packer.PackEngine(), key)
+	stmts, err := dbhelper.RebuildPartitionStatements(t.Schema, part, old, partition, wire.CDCSchema, r, del, work, d.Packer.PackEngine(), key)
 	if err != nil {
 		return err
 	}
@@ -438,17 +475,16 @@ func rebuildSession(ctx context.Context, w PartitionWork, schema string) (*sqlx.
 	return conn, nil
 }
 
-// engineDDL: a rebuild statement that changes a table's engine, exchanges a partition or drops a
-// table (a work table may be packed), or reads a partition of the destination (its copy into the
-// work table, "... FROM <t> PARTITION (<p>)": it opens the packed destination): run one at a time
-// (Rebuilder.ddlMu). MariaDB 12.3's S3 engine crashed the server again when a copy opened the S3
-// table while another job exchanged one of its partitions (SIGSEGV in
-// ha_s3::discover_check_version, the INSERT ... SELECT of p225 during the EXCHANGE of p100, a test
-// child 03/12): one statement at a time that opens the S3 table.
+// engineDDL: a rebuild statement that changes a table's engine, renames or drops a table (the
+// swap, a work or old table that may be packed), or copies a partition's packed table into the
+// work table ("INSERT INTO <work> SELECT ... FROM <t>_<p>", the only INSERT that reads no delta):
+// run one at a time (Rebuilder.ddlMu). The partitioned S3 table of the former layout crashed
+// MariaDB 12.3 when opened during an exchange (ha_s3::discover_check_version, 03-04/12); the
+// statements that open a packed table stay serialized as a margin.
 func engineDDL(q string) bool {
 	u := strings.ToUpper(q)
-	return strings.Contains(u, " ENGINE=") || strings.Contains(u, " EXCHANGE PARTITION ") || strings.HasPrefix(u, "DROP TABLE") ||
-		strings.Contains(u, " PARTITION (")
+	return strings.Contains(u, " ENGINE=") || strings.HasPrefix(u, "RENAME TABLE") || strings.HasPrefix(u, "DROP TABLE") ||
+		(strings.HasPrefix(u, "INSERT INTO") && !strings.Contains(u, "`"+strings.ToUpper(wire.CDCSchema)+"`."))
 }
 
 // exec runs a rebuild statement on conn, an engine DDL under ddlMu.

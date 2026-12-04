@@ -86,7 +86,7 @@ const (
 	// interval, then the merge deletes the changed keys and bulk-loads the rows (ColumnStore, DuckDB)
 	ApplyConsolidated
 	// ApplyConsolidatedByPartition: the same staging, the merge rebuilds the partition touched (or
-	// the whole table) and swaps it in with EXCHANGE PARTITION (S3, the path of repl-mariadb-s3-cdc)
+	// the whole table) and swaps its own table in with RENAME TABLE (S3, the path of repl-mariadb-s3-cdc)
 	ApplyConsolidatedByPartition
 )
 

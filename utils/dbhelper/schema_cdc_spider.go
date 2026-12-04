@@ -1,0 +1,291 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package dbhelper
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"hash/fnv"
+	"regexp"
+	"strings"
+
+	"github.com/jmoiron/sqlx"
+)
+
+// A read-only destination held one table per partition (the S3 destination, CDC_S3_STREAM.md
+// "One table per partition"): each partition of the destination schema.table is its own plain
+// table <table>_<partition> (PartitionTableName, the name a PostgreSQL target gives its
+// partitions too), rebuilt beside it and swapped in with RENAME TABLE; the destination itself is
+// the front, a Spider table of the same RANGE partitioning whose every partition reads its table
+// on the same server. MariaDB 12.3's S3 engine crashed the server whenever a partitioned S3 table
+// was opened while one of its partitions was exchanged or moved to S3 (SIGSEGV in
+// ha_s3::discover_check_version, a test child 03-04/12): no partitioned S3 table any more, no
+// EXCHANGE PARTITION. The Spider front prunes partitions as the partitioned table did.
+//
+// MariaDB only (Spider, the S3 engine): a PostgreSQL target never reaches these functions (its
+// partitions are tables of their own already, attached to the partitioned table); each one
+// returns an error for a PostgreSQL connection rather than send it MariaDB SQL (T23).
+
+var (
+	// a PARTITION_EXPRESSION of a RANGE partitioning the CDC made: a column, or
+	// unix_timestamp(`column`)
+	rangeExpression = regexp.MustCompile("^(`[A-Za-z0-9_$]{1,64}`|unix_timestamp\\(`[A-Za-z0-9_$]{1,64}`\\))$")
+	// a PARTITION_DESCRIPTION: an integer, a quoted date or datetime, MAXVALUE
+	rangeDescription = regexp.MustCompile(`^(-?[0-9]{1,20}|'[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}:[0-9]{2})?'|MAXVALUE)$`)
+)
+
+// PartitionTableName is the table holding the partition of table: <table>_<partition>, within
+// MariaDB's 64 characters.
+func PartitionTableName(table, partition string) (string, error) {
+	n := table + "_" + partition
+	if len(n) > 64 || !partitionName.MatchString(partition) {
+		return "", fmt.Errorf("the table %s of partition %s: invalid or longer than 64 characters: shorten the destination table's name", n, partition)
+	}
+	return n, nil
+}
+
+// EmptyTableName is the empty table a partition of the front reads before it has a table of its
+// own (SpiderFrontStatements): <table>_empty.
+func EmptyTableName(table string) (string, error) {
+	n := table + "_empty"
+	if len(n) > 64 {
+		return "", fmt.Errorf("the table %s is longer than 64 characters: shorten the destination table's name", n)
+	}
+	return n, nil
+}
+
+// RangeLayout is a table's RANGE partitioning as information_schema.PARTITIONS gives it: its
+// method (RANGE, RANGE COLUMNS), its expression and its partitions, LessThan being the
+// PARTITION_DESCRIPTION as written in the DDL.
+type RangeLayout struct {
+	Method, Expression string
+	Parts              []RangePartition
+}
+
+// GetRangeLayout reads the RANGE partitioning of schema.table; an empty layout when it is not
+// partitioned. A partitioning the CDC does not make (another method, an expression of its own) is
+// refused.
+func GetRangeLayout(ctx context.Context, conn *sqlx.Conn, schema, table string) (RangeLayout, string, error) {
+	if IsPostgresConn(conn) {
+		return RangeLayout{}, "", fmt.Errorf("a PostgreSQL target has no Spider front")
+	}
+	query := "SELECT PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_NAME, PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
+	rows, err := conn.QueryxContext(ctx, query, schema, table)
+	if err != nil {
+		return RangeLayout{}, query, err
+	}
+	defer rows.Close()
+	var l RangeLayout
+	for rows.Next() {
+		var method, expr, name, desc string
+		if err := rows.Scan(&method, &expr, &name, &desc); err != nil {
+			return RangeLayout{}, query, err
+		}
+		l.Method, l.Expression = method, expr
+		l.Parts = append(l.Parts, RangePartition{Name: name, LessThan: desc})
+	}
+	if err := rows.Err(); err != nil {
+		return RangeLayout{}, query, err
+	}
+	return l, query, l.check()
+}
+
+func (l RangeLayout) check() error {
+	if len(l.Parts) == 0 {
+		return nil
+	}
+	if l.Method != "RANGE" && l.Method != "RANGE COLUMNS" {
+		return fmt.Errorf("partitioned by %s: only RANGE is taken", l.Method)
+	}
+	if !rangeExpression.MatchString(l.Expression) {
+		return fmt.Errorf("partition expression %q: not one the CDC makes", l.Expression)
+	}
+	for _, p := range l.Parts {
+		if !partitionName.MatchString(p.Name) || !rangeDescription.MatchString(p.LessThan) {
+			return fmt.Errorf("partition %q less than %q: invalid", p.Name, p.LessThan)
+		}
+	}
+	return nil
+}
+
+// spiderLinkName is the Spider server and the local account of a schema's front: one per schema
+// (the server's DATABASE), named by a checksum of it.
+func spiderLinkName(schema string) string {
+	h := fnv.New32a()
+	h.Write([]byte(schema))
+	return fmt.Sprintf("repman_spider_%08x", h.Sum32())
+}
+
+// SpiderLinkName is the Spider server of the front tables of schema (EnsureSpiderLink).
+func SpiderLinkName(schema string) string { return spiderLinkName(schema) }
+
+// EnsureSpiderLink makes the link of the Spider fronts of schema to the tables of the same server:
+// a local account (@localhost, through the server's socket) that may only read schema, with a
+// password drawn here and never returned nor logged, and the Spider server of that name
+// (CREATE OR REPLACE SERVER, its password in mysql.servers on the target only). Run again, the
+// account gets a new password and the server with it. The returned statement is redacted (F10).
+//
+// Why a password: Spider's client cannot sign in with unix_socket (a socket-only account of the
+// server's OS user is refused, 12.3.4), so the account is a password one, bound to localhost.
+func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("a PostgreSQL target has no Spider front")
+	}
+	if !partitionName.MatchString(schema) {
+		return "", fmt.Errorf("schema %q: invalid", schema)
+	}
+	var socket string
+	if err := conn.QueryRowContext(ctx, "SELECT @@socket").Scan(&socket); err != nil {
+		return "SELECT @@socket", err
+	}
+	if strings.ContainsAny(socket, "'\\") || socket == "" {
+		return "SELECT @@socket", fmt.Errorf("the server's socket %q cannot be used", socket)
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	pw := hex.EncodeToString(b)
+	stmts, redacted := spiderLinkStatements(schema, socket, pw)
+	for i, q := range stmts {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return redacted[i], err
+		}
+	}
+	return strings.Join(redacted, "; "), nil
+}
+
+// spiderLinkStatements are EnsureSpiderLink's statements, and the same with the password masked.
+func spiderLinkStatements(schema, socket, pw string) ([]string, []string) {
+	n := spiderLinkName(schema)
+	account := "'" + n + "'@'localhost'"
+	stmts := []string{
+		"CREATE OR REPLACE USER " + account + " IDENTIFIED BY '%s'",
+		"GRANT SELECT ON " + QuoteMySQLIdentifier(schema) + ".* TO " + account,
+		"CREATE OR REPLACE SERVER " + n + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST 'localhost', SOCKET '" + socket + "', USER '" + n + "', PASSWORD '%s', DATABASE '" + schema + "')",
+	}
+	out, redacted := make([]string, len(stmts)), make([]string, len(stmts))
+	for i, q := range stmts {
+		if strings.Contains(q, "%s") {
+			out[i], redacted[i] = fmt.Sprintf(q, pw), fmt.Sprintf(q, "<redacted>")
+			continue
+		}
+		out[i], redacted[i] = q, q
+	}
+	return out, redacted
+}
+
+// PartitionTableStatements make the empty table part of one partition, beside the destination in
+// schema: made as work from the rows-to-put delta deltaSchema.replace (LIKE it: the destination's
+// columns and keys), its partitioning removed, dropCols dropped (the index mode's order column),
+// moved to engine, then renamed part. A stop anywhere leaves no table named part; run again it
+// starts over (the work table dropped first).
+func PartitionTableStatements(schema, part, work, deltaSchema, replace, engine string, dropCols []string) ([]string, error) {
+	p, err := quotedTable(schema, part)
+	if err != nil {
+		return nil, err
+	}
+	w, err := quotedTable(schema, work)
+	if err != nil {
+		return nil, err
+	}
+	r, err := quotedTable(deltaSchema, replace)
+	if err != nil {
+		return nil, err
+	}
+	if !partitionName.MatchString(engine) {
+		return nil, fmt.Errorf("engine %q: invalid", engine)
+	}
+	out := []string{
+		"DROP TABLE IF EXISTS " + w,
+		"CREATE TABLE " + w + " LIKE " + r,
+		"ALTER TABLE " + w + " REMOVE PARTITIONING",
+	}
+	if len(dropCols) > 0 {
+		drops := make([]string, len(dropCols))
+		for i, c := range dropCols {
+			drops[i] = "DROP COLUMN " + QuoteMySQLIdentifier(c)
+		}
+		out = append(out, "ALTER TABLE "+w+" "+strings.Join(drops, ", "))
+	}
+	return append(out,
+		"ALTER TABLE "+w+" ENGINE="+engine,
+		"RENAME TABLE "+w+" TO "+p,
+	), nil
+}
+
+// SpiderFrontStatements replace the front schema.table with a Spider table of layout whose every
+// partition reads its table (PartitionTableName) through the server link (EnsureSpiderLink): made
+// as next from the rows-to-put delta deltaSchema.replace (an empty InnoDB table of the
+// destination's columns and keys), dropCols dropped, moved to Spider with the layout, then
+// swapped with the front by RENAME TABLE and the previous front (old) dropped (swap false: no
+// front yet, next renamed to it). Dropping a Spider
+// table never touches the tables it reads. A partition the core adds later without a comment
+// reads the empty table <table>_empty (EmptyTableName, made like a partition's table): a new
+// partition holds nothing packed yet, so it reads empty until the front is made again; without a
+// table of its own Spider would read the front itself, and a table that does not exist makes the
+// whole front fail ("Remote table ... is not found", 12.3.4). Metadata only: no row is copied
+// (the work table is empty).
+func SpiderFrontStatements(schema, table, next, old, deltaSchema, replace, server string, layout RangeLayout, dropCols []string, swap bool) ([]string, error) {
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return nil, err
+	}
+	n, err := quotedTable(schema, next)
+	if err != nil {
+		return nil, err
+	}
+	o, err := quotedTable(schema, old)
+	if err != nil {
+		return nil, err
+	}
+	r, err := quotedTable(deltaSchema, replace)
+	if err != nil {
+		return nil, err
+	}
+	if !partitionName.MatchString(server) {
+		return nil, fmt.Errorf("server %q: invalid", server)
+	}
+	if len(layout.Parts) == 0 {
+		return nil, fmt.Errorf("%s: no partition for the front", replace)
+	}
+	if err := layout.check(); err != nil {
+		return nil, err
+	}
+	parts := make([]string, len(layout.Parts))
+	for i, p := range layout.Parts {
+		pt, err := PartitionTableName(table, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		parts[i] = "PARTITION " + QuoteMySQLIdentifier(p.Name) + " VALUES LESS THAN (" + p.LessThan + ") COMMENT='table \"" + pt + "\"'"
+	}
+	out := []string{
+		"DROP TABLE IF EXISTS " + n,
+		"DROP TABLE IF EXISTS " + o,
+		"CREATE TABLE " + n + " LIKE " + r,
+	}
+	if len(dropCols) > 0 {
+		drops := make([]string, len(dropCols))
+		for i, c := range dropCols {
+			drops[i] = "DROP COLUMN " + QuoteMySQLIdentifier(c)
+		}
+		out = append(out, "ALTER TABLE "+n+" "+strings.Join(drops, ", "))
+	}
+	empty, err := EmptyTableName(table)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, "ALTER TABLE "+n+" ENGINE=SPIDER COMMENT='wrapper \"mysql\", srv \""+server+"\", table \""+empty+"\"' PARTITION BY "+layout.Method+" ("+layout.Expression+") ("+strings.Join(parts, ", ")+")")
+	if !swap {
+		return append(out, "RENAME TABLE "+n+" TO "+t), nil
+	}
+	return append(out,
+		"RENAME TABLE "+t+" TO "+o+", "+n+" TO "+t,
+		"DROP TABLE "+o,
+	), nil
+}
