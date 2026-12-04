@@ -396,6 +396,7 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 		Threads:        cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads: cluster.Conf.ReplicationPluginRebuildThreads,
 		NoShadow:       !cluster.Conf.ReplicationPluginReloadShadow,
+		S3Compression:  cluster.Conf.ReplicationPluginS3Compression,
 		Indexes:        idx,
 	}, keys, true
 }
@@ -438,6 +439,7 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		Threads:            cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
 		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
+		S3Compression:      cluster.Conf.ReplicationPluginS3Compression,
 	}, keys, true
 }
 

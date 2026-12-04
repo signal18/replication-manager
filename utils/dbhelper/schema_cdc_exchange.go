@@ -94,7 +94,7 @@ func AlterEngine(ctx context.Context, conn *sqlx.Conn, schema, table, engine str
 	if !partitionName.MatchString(engine) {
 		return "", fmt.Errorf("engine %q: invalid", engine)
 	}
-	query := "ALTER TABLE " + t + " ENGINE=" + engine
+	query := "ALTER TABLE " + t + " " + EngineClause(engine)
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
@@ -169,7 +169,7 @@ func RebuildPartitionStatements(schema, part, old, partition, deltaSchema, repla
 		"INSERT INTO " + w + " SELECT * FROM " + t,
 		"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
 		"DELETE w FROM " + w + " AS w JOIN " + d + " PARTITION (" + p + ") AS k USING (" + quoteColumns(key) + ")",
-		"ALTER TABLE " + w + " ENGINE=" + engine,
+		"ALTER TABLE " + w + " " + EngineClause(engine),
 		"RENAME TABLE " + t + " TO " + o + ", " + w + " TO " + t,
 		"DROP TABLE " + o,
 		"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
@@ -393,7 +393,7 @@ func RebuildIndexPartitionStatements(schema, part, old, partition, deltaSchema, 
 	}
 	out = append(out,
 		"ALTER TABLE "+w+" DROP COLUMN `"+SeqColumn+"`",
-		"ALTER TABLE "+w+" ENGINE="+engine,
+		"ALTER TABLE "+w+" "+EngineClause(engine),
 		"RENAME TABLE "+t+" TO "+o+", "+w+" TO "+t,
 		"DROP TABLE "+o,
 		// the applied order before the rows to put are emptied: a stop between the two keeps

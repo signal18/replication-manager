@@ -74,7 +74,7 @@ func TestRebuildPartitionStatements(t *testing.T) {
 		"INSERT INTO `a`.`ev_w_p20261101` SELECT * FROM `a`.`ev_p20261101`",
 		"REPLACE INTO `a`.`ev_w_p20261101` SELECT * FROM `c`.`ev_replace` PARTITION (`p20261101`)",
 		"DELETE w FROM `a`.`ev_w_p20261101` AS w JOIN `c`.`ev_delete` PARTITION (`p20261101`) AS k USING (`id`, `ts`)",
-		"ALTER TABLE `a`.`ev_w_p20261101` ENGINE=S3",
+		"ALTER TABLE `a`.`ev_w_p20261101` ENGINE=S3 COMPRESSION_ALGORITHM=zlib",
 		"RENAME TABLE `a`.`ev_p20261101` TO `a`.`ev_p20261101_old`, `a`.`ev_w_p20261101` TO `a`.`ev_p20261101`",
 		"DROP TABLE `a`.`ev_p20261101_old`",
 		"ALTER TABLE `c`.`ev_replace` TRUNCATE PARTITION `p20261101`",
@@ -108,7 +108,7 @@ func TestRebuildIndexPartitionStatements(t *testing.T) {
 		"REPLACE INTO `a`.`ol_w_p20261101` SELECT * FROM `c`.`ol_replace` PARTITION (`p20261101`)",
 		"DELETE w FROM `a`.`ol_w_p20261101` AS w JOIN `c`.`ol_delete` AS k ON k.`_cdc_src` = 'tpcc.item' AND w.`i_id` = k.`i_id` AND w.`_cdc_seq` < k.`_cdc_seq` WHERE k.`_cdc_seq` > 4 AND k.`_cdc_seq` <= 9",
 		"ON k.`_cdc_src` = 'tpcc.order_line' AND w.`ol_o_id` = k.`ol_o_id` AND w.`ol_number` = k.`ol_number` AND",
-		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3\nRENAME TABLE `a`.`ol_p20261101` TO `a`.`ol_p20261101_old`, `a`.`ol_w_p20261101` TO `a`.`ol_p20261101`\nDROP TABLE `a`.`ol_p20261101_old`",
+		"ALTER TABLE `a`.`ol_w_p20261101` DROP COLUMN `_cdc_seq`\nALTER TABLE `a`.`ol_w_p20261101` ENGINE=S3 COMPRESSION_ALGORITHM=zlib\nRENAME TABLE `a`.`ol_p20261101` TO `a`.`ol_p20261101_old`, `a`.`ol_w_p20261101` TO `a`.`ol_p20261101`\nDROP TABLE `a`.`ol_p20261101_old`",
 		"INSERT INTO `c`.`ol_applied` (`partition`, `seq`) VALUES ('p20261101', 9) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)",
 	} {
 		if !strings.Contains(got, want) {

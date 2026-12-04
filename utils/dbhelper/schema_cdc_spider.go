@@ -213,7 +213,7 @@ func PartitionTableStatements(schema, part, work, deltaSchema, replace, engine s
 		out = append(out, "ALTER TABLE "+w+" "+strings.Join(drops, ", "))
 	}
 	return append(out,
-		"ALTER TABLE "+w+" ENGINE="+engine,
+		"ALTER TABLE "+w+" "+EngineClause(engine),
 		"RENAME TABLE "+w+" TO "+p,
 	), nil
 }

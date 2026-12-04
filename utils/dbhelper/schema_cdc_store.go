@@ -46,7 +46,7 @@ func cdcStoreEngine(pg bool, engine string) string {
 	if pg || engine == "" {
 		return ""
 	}
-	return " ENGINE=" + engine
+	return " " + EngineClause(engine)
 }
 
 func cdcStoreExec(ctx context.Context, conn *sqlx.Conn, qs ...string) (string, error) {

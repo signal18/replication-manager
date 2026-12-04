@@ -35,7 +35,7 @@ func TestPartitionTableStatements(t *testing.T) {
 		"CREATE TABLE `dwh`.`s_w_p0` LIKE `rm`.`cdc_s_replace`",
 		"ALTER TABLE `dwh`.`s_w_p0` REMOVE PARTITIONING",
 		"ALTER TABLE `dwh`.`s_w_p0` DROP COLUMN `_cdc_seq`",
-		"ALTER TABLE `dwh`.`s_w_p0` ENGINE=S3",
+		"ALTER TABLE `dwh`.`s_w_p0` ENGINE=S3 COMPRESSION_ALGORITHM=zlib",
 		"RENAME TABLE `dwh`.`s_w_p0` TO `dwh`.`s_p0`",
 	}
 	if strings.Join(q, "\n") != strings.Join(want, "\n") {

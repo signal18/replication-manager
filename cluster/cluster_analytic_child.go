@@ -189,6 +189,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Threads:            cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
 		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
+		S3Compression:      cluster.Conf.ReplicationPluginS3Compression,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err

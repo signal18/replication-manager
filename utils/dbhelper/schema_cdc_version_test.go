@@ -148,3 +148,26 @@ func TestDocIDHoldersCast(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Every table moved to S3 is compressed (zlib), none switches it off; other engines unchanged.
+func TestEngineClauseS3Compression(t *testing.T) {
+	defer SetS3Compression("")
+	if c := EngineClause("InnoDB"); c != "ENGINE=InnoDB" {
+		t.Fatal(c)
+	}
+	if c := EngineClause("S3"); c != "ENGINE=S3 COMPRESSION_ALGORITHM=zlib" {
+		t.Fatal(c)
+	}
+	SetS3Compression("none")
+	if c := EngineClause("s3"); c != "ENGINE=s3 COMPRESSION_ALGORITHM=none" {
+		t.Fatal(c)
+	}
+	SetS3Compression("bogus")
+	if S3Compression() != "zlib" {
+		t.Fatal(S3Compression())
+	}
+	stmts, err := RebuildPartitionStatements("dwh", "t_p1", "t_p1_old", "p1", "rms", "t_replace", "t_delete", "t_w_p1", "S3", []string{"id"})
+	if err != nil || !strings.Contains(strings.Join(stmts, ";"), "ENGINE=S3 COMPRESSION_ALGORITHM=zlib") {
+		t.Fatal(stmts, err)
+	}
+}

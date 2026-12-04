@@ -83,7 +83,7 @@ func TestStagedApply(t *testing.T) {
 // told apart from the deltas, which still run in parallel.
 func TestEngineDDL(t *testing.T) {
 	for q, want := range map[string]bool{
-		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3":                                                                                             true,
+		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3 COMPRESSION_ALGORITHM=zlib":                                                                  true,
 		"RENAME TABLE `dwh`.`t_p0` TO `dwh`.`t_p0_old`, `dwh`.`t_w_p0` TO `dwh`.`t_p0`":                                                    true,
 		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                                                                              true,
 		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t_p0` AS t":                                                                  true,

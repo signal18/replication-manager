@@ -188,6 +188,9 @@ type Config struct {
 	// false); by default every build loads a new version of the index beside the live one, switched
 	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
 	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
+	// S3Compression: the COMPRESSION_ALGORITHM of the tables moved to S3 (replication-plugin-s3-compression):
+	// zlib (empty) or none
+	S3Compression string `toml:"s3_compression,omitempty" json:"s3Compression,omitempty"`
 	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
 	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
 	// checkpoint's manifest is mapped as it is read (MapManifestSchemas). A DDL's statement text is

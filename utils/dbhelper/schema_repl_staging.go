@@ -50,7 +50,7 @@ func ConvertTableEngineConn(ctx context.Context, conn *sqlx.Conn, myver *version
 		}
 		query += "MODIFY " + def + ", "
 	}
-	query += "ENGINE=" + engine
+	query += EngineClause(engine)
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
@@ -378,7 +378,7 @@ func CreateEngineKeysTable(ctx context.Context, conn *sqlx.Conn, schema, keysTab
 	if err != nil {
 		return "", err
 	}
-	query := "CREATE TABLE IF NOT EXISTS " + QuoteMySQLIdentifier(schema) + "." + QuoteMySQLIdentifier(keysTable) + " ENGINE=" + engine + " AS SELECT " + quoteColumns(cols) + " FROM " + src + " WHERE 1=0"
+	query := "CREATE TABLE IF NOT EXISTS " + QuoteMySQLIdentifier(schema) + "." + QuoteMySQLIdentifier(keysTable) + " " + EngineClause(engine) + " AS SELECT " + quoteColumns(cols) + " FROM " + src + " WHERE 1=0"
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }

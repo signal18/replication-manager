@@ -49,6 +49,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/schema"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 type capture struct {
@@ -680,6 +681,8 @@ func MainSource(dest Destination, src Source) {
 	if err := cfg.CheckModes(); err != nil {
 		fail(nil, err)
 	}
+	// every table this process moves to S3 compressed as configured (zlib unless none)
+	dbhelper.SetS3Compression(cfg.S3Compression)
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}
