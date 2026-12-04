@@ -355,7 +355,8 @@ func TestElectionDoesNotMutateGTIDFields(t *testing.T) {
 // out-of-sync-semi-sync replica is never elected. With a hex UUID these fixtures give the same
 // decisions on develop. With a decimal UUID develop tied the candidates and elected the lagging
 // eligible replica where a strictly more advanced one was ineligible (the "semi-sync guard" and
-// "ignored" failover cases): the accepted availability change of #2451 (M3), now a refusal.
+// "ignored" failover cases): the accepted availability change of #2451 (M3), now a refusal. The
+// "ignored" failover case then follows release commit 4845bb091, see below.
 func TestElectionKeepsSafetyChecks(t *testing.T) {
 	for _, uuid := range []string{decimalUUID, hexUUID} {
 		t.Run("uuid "+uuid, func(t *testing.T) {
@@ -376,11 +377,14 @@ func TestElectionKeepsSafetyChecks(t *testing.T) {
 				t.Fatalf("semi-sync guard: switchover elected %d, want 0 (the guard excludes b)", got)
 			}
 
-			// ignored host: never elected
+			// ignored host: never elected. Since release commit 4845bb091 an ignored server takes no part in
+			// the failover election at any step: its position sets no maximum, so the failover elects the
+			// best of the others (TestFailoverElectionSkipsIgnoredServerAhead asserts the same for an ignored
+			// own replica ahead) where it refused before. The expectation was -1.
 			cl, l = newElectionCluster(t, "MySQL", 8, 4, true, a, b)
 			l[1].Ignored = true
-			if got := cl.electFailoverCandidate(l, true); got != -1 {
-				t.Fatalf("ignored most advanced: failover elected %d, want -1", got)
+			if got := cl.electFailoverCandidate(l, true); got != 0 {
+				t.Fatalf("ignored most advanced: failover elected %d, want 0 (b is skipped, a is the best of the others)", got)
 			}
 			cl, l = newElectionCluster(t, "MySQL", 8, 4, false, a, b)
 			l[1].Ignored = true
