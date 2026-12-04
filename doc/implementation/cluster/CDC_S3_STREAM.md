@@ -539,7 +539,14 @@ the in-flight tuner settling at 11-13. Decided:
     again into an attached partition is copied, not rebuilt. Chosen over one ordered writer per
     partition: the parts of a build arrive in the order the source's readers finish their ranges,
     so one writer per partition would still not write in key order without holding the rows of a
-    whole partition, and it would give up the concurrent load of 12.
+    whole partition, and it would give up the concurrent load of 12 (a build with one writer,
+    `replication-plugin-threads` 1, took 3 min 48 s on the 24M-row test index, against 2 min 16 s
+    with 8 writers).
+    Measured on a 4-core test child (04/12, MariaDB 11.8.9, the 24M-row index in 60 day partitions
+    of 400k rows, 8 threads, two version reloads, the buffer pool evicted before the scans): off,
+    the build took 2 min 16 s (assembly 3.1 s) and a single-thread cold scan of a partition 0.77 s
+    with no read-ahead (6,700 single page reads); on, 2 min 39 s (assembly 25.2 s: the 60 rebuilds,
+    164 s of sessions, 8 at once) and 0.30 s, half its pages read ahead (3,190 of 6,530).
     Per engine, read on the server (F5), never taken from the index's settings: **InnoDB** rebuilt
     (its rows are its clustered index); **RocksDB** not (an LSM tree: its files are sorted by key
     whatever the load order, merged by its own compaction); **Aria, MyISAM, S3** not (a heap file
