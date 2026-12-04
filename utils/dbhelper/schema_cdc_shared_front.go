@@ -586,3 +586,14 @@ func SyncSharedFrontViewPostgres(ctx context.Context, conn RebindExecConn, schem
 	q, err := runPostgresTx(ctx, conn, stmts)
 	return err == nil, q, err
 }
+
+// SpiderDirectAggregateOff sets spider_direct_aggregate off on conn's server, for exact results from
+// every Spider front (a wrong SUM on constant primary key lookups, wrong group keys on large GROUP BYs,
+// MariaDB 12.3.4): 0 where it is a number (12.x), OFF where it is a boolean (11.x).
+func SpiderDirectAggregateOff(ctx context.Context, conn *sqlx.Conn) (string, error) {
+	q, err := SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "0")
+	if err != nil {
+		q, err = SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "OFF")
+	}
+	return q, err
+}

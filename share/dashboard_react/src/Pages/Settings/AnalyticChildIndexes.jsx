@@ -44,8 +44,19 @@ const kindOf = (form) => {
 }
 const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
+// viewsOK: the parallel views text is empty or a JSON list of objects with a name and measures
+const viewsOK = (t) => {
+  if (!String(t || '').trim()) return true
+  try {
+    const v = JSON.parse(t)
+    return Array.isArray(v) && v.every((x) => x && typeof x.name === 'string' && Array.isArray(x.measures) && x.measures.length > 0)
+  } catch (e) {
+    return false
+  }
+}
+
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
-  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
+  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off', viewsText: index.views && index.views.length ? JSON.stringify(index.views, null, 2) : '' } : null
   const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
@@ -65,7 +76,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
     (String(form.slice ?? '') === '' || (/^[0-9]+$/.test(String(form.slice)) && parseInt(form.slice, 10) <= 65535)) &&
     (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
     (String(form.mergeIntervalMax ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeIntervalMax)) && parseInt(form.mergeIntervalMax, 10) <= 86400)) &&
-    !(idRange && purge > 0)
+    !(idRange && purge > 0) &&
+    viewsOK(form.viewsText)
   const save = async () => {
     setSaving(true)
     const int = (v) => parseInt(v, 10) || 0
@@ -86,6 +98,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax),
       // a table copy keeps its own key: no document id
       docId: tableMode ? undefined : form.docId === 'on',
+      // the parallel views (JSON list of {name, group, measures, where}); empty: none
+      views: tableMode || !String(form.viewsText || '').trim() ? undefined : JSON.parse(form.viewsText),
+      viewsText: undefined,
       targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
       // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
       targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
@@ -285,6 +300,14 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 </FormControl>
               )}
             </Flex>
+            {!tableMode && (
+              <FormControl isInvalid={!viewsOK(form.viewsText)}>
+                <FormLabel>Parallel views (JSON)</FormLabel>
+                <Textarea value={form.viewsText || ''} onChange={set('viewsText')} rows={5} fontFamily='mono' fontSize='sm'
+                  placeholder={'[{"name": "by_day", "group": ["DATE(entry_d) AS dy"], "measures": ["COUNT(*) AS cnt", "SUM(amount) AS amt"]}]'} />
+                <FormHelperText>Named aggregate queries over this index's table, each made by replication-manager into v_name (a view), f_name (its function) and p_name (CALL, for results too large for one JSON value) in the index's schema: one GROUP BY per partition run at once over the target's connection keys (Spider), the partials merged exactly. group: columns or expressions AS alias; measures: COUNT, SUM, MIN, MAX or AVG of an expression AS alias (no DISTINCT); where: an optional condition. Empty: none.</FormHelperText>
+              </FormControl>
+            )}
             {FORMATS[kindOf(form)].length > 1 || EVENT_KINDS.includes(kindOf(form)) ? (
               <Flex gap='3'>
                 <FormControl>

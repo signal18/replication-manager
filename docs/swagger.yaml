@@ -1372,6 +1372,11 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
+      views:
+        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
+        type: array
       sourceCluster:
         description: |-
           the source: its cluster, the server read, the GTID captured and applied, the database
@@ -3439,6 +3444,11 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
+      views:
+        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
+        type: array
       sql:
         type: string
       tables:
@@ -3497,6 +3507,21 @@ definitions:
         type: integer
       targetVnodes:
         type: integer
+    type: object
+  config.ReplicationPluginIndexView:
+    properties:
+      group:
+        items:
+          type: string
+        type: array
+      measures:
+        items:
+          type: string
+        type: array
+      name:
+        type: string
+      where:
+        type: string
     type: object
   config.Route:
     properties:

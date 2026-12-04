@@ -30874,6 +30874,13 @@ const docTemplate = `{
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
                 },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
+                    }
+                },
                 "sourceCluster": {
                     "description": "the source: its cluster, the server read, the GTID captured and applied, the database\nuser the plugin reads the binlog and runs the SELECT with (its name only, never a\nsecret) and which repman user that is",
                     "type": "string"
@@ -33573,6 +33580,29 @@ const docTemplate = `{
                 }
             }
         },
+        "config.ReplicationPluginIndexView": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "measures": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "where": {
+                    "type": "string"
+                }
+            }
+        },
         "config.ReplicationPluginIndex": {
             "type": "object",
             "properties": {
@@ -33641,6 +33671,13 @@ const docTemplate = `{
                 "slice": {
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
+                },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
+                    }
                 },
                 "sql": {
                     "type": "string"
