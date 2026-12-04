@@ -819,10 +819,15 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 			return "", err
 		}
 	}
-	if transactional && !a.noPosition {
-		if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
-			conn.ExecContext(context.Background(), "ROLLBACK")
-			return "", fmt.Errorf("the position in the destination: %w", err)
+	if transactional {
+		// a version's sub-stream keeps its position in the live one's versions, not here: its
+		// rows are committed all the same (dev3 04/12: a COMMIT skipped with the position left
+		// every catch-up delta rolled back, the switched version short of them)
+		if !a.noPosition {
+			if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
+				conn.ExecContext(context.Background(), "ROLLBACK")
+				return "", fmt.Errorf("the position in the destination: %w", err)
+			}
 		}
 		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return "", err

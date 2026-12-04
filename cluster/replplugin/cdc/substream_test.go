@@ -5,11 +5,14 @@
 package cdc
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
@@ -130,5 +133,27 @@ func TestTakeRebuildRequest(t *testing.T) {
 		if i != "i@1" || s != "dwh" || tb != "t" || !strings.Contains(k, "|") {
 			t.Fatal(i, s, tb)
 		}
+	}
+}
+
+// A version's catch-up delta is written into its version's table and committed, with no
+// position in the destination (the live one's): a skipped COMMIT rolled every delta back.
+func TestVersionDeltaCommitted(t *testing.T) {
+	db, _, mock := mockConn(t)
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	va := &applier{dest: InnoDB{}, cfg: wire.Config{Rules: []wire.Rule{{Schema: "dwh"}}}, version: vs, noPosition: true}
+	m := wire.Manifest{Seq: 3, GTID: "0-1-9", Tables: []wire.TableFiles{{Schema: "dwh", Table: "t", Inserts: "i", InsertRows: 1}}}
+	mock.MatchExpectationsInOrder(true)
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("ENGINE").WithArgs("dwh", "t_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`t_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	g, err := va.applyRead(context.Background(), db, m, map[string][]byte{"i": []byte("1\tx\n")}, &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": vs}})
+	if err != nil || g != "0-1-9" {
+		t.Fatal(g, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
