@@ -276,7 +276,13 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    stream; a stream's switch repoints only its slice, by one RENAME. Built for the MariaDB
    destination (InnoDB, Aria, RocksDB): "Several streams: what is built" below.
 8. **Free space:** a build needs a second copy beside the live version: the free space of the
-   target's datadir is checked before it starts; short, the build waits with a state.
+   target's datadir is checked before it starts; short, the build waits with a state. The target's
+   SQL tells it with information_schema.DISKS; without that plugin, the plugin reads what
+   replication-manager knows of the datadir (the database jobs' report of its file system, else
+   DISKS), written every minute beside the plugins' TOMLs (`target-space.json`, used when under 15
+   minutes old). Unknown either way, a table over 1 GB is never doubled blind: the build waits with
+   the reason (WARN0378); a test child's datadir filled up during a build and its server crashed
+   (04/12).
 9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
    their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
 10. **A Spider front scans its partitions in parallel over DBU distinct connections.** Spider shares

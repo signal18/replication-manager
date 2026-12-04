@@ -1585,3 +1585,16 @@ func ParseSchemaMap(s string) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+// TargetSpaceFile is the file replication-manager writes beside a cluster's plugin TOMLs with the
+// free space of its master's datadir, as it knows it (the database jobs' report of the datadir's
+// file system, else information_schema.DISKS): a plugin checks the room for a version with it when
+// its target's SQL does not tell (no DISKS plugin).
+const TargetSpaceFile = "target-space.json"
+
+// TargetSpace is the content of TargetSpaceFile.
+type TargetSpace struct {
+	FreeBytes int64  `json:"freeBytes"`
+	From      string `json:"from"`
+	At        int64  `json:"at"` // Unix seconds
+}

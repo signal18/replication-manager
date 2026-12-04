@@ -6,10 +6,13 @@ package cdc
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -410,5 +413,30 @@ func TestDropVersionTablesKeeperObjects(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The room for a version when the target's SQL does not tell: replication-manager's report beside
+// the TOML (fresh) gives it; none or stale, a large table's second copy waits with the reason, a
+// small one is built.
+func TestTargetSpaceFallback(t *testing.T) {
+	dir := t.TempDir()
+	a := &applier{path: filepath.Join(dir, "index-x.toml")}
+	if _, ok := a.targetSpace(); ok {
+		t.Fatal("no report: unknown")
+	}
+	write := func(ts wire.TargetSpace) {
+		b, _ := json.Marshal(ts)
+		if err := os.WriteFile(filepath.Join(dir, wire.TargetSpaceFile), b, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(wire.TargetSpace{FreeBytes: 5 << 30, From: "jobs script", At: time.Now().Unix()})
+	if f, ok := a.targetSpace(); !ok || f != 5<<30 {
+		t.Fatal(f, ok)
+	}
+	write(wire.TargetSpace{FreeBytes: 5 << 30, At: time.Now().Add(-time.Hour).Unix()})
+	if _, ok := a.targetSpace(); ok {
+		t.Fatal("a stale report used")
 	}
 }

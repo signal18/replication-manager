@@ -174,6 +174,7 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		cluster.syncReplicationPublish() // the S3 stream's capture end (cluster_replplugin_s3.go)
 		cluster.syncSharedFronts()       // the fronts of the tables several indexes fill (cluster_replplugin_front.go)
 		cluster.dispatchAriaPacks()      // the packs packed Aria indexes wait for (cluster_replplugin_pack.go)
+		cluster.writeTargetSpace()       // the datadir's free space for the plugins' version builds (cluster_replplugin_pack.go)
 		cluster.syncParallelViews()      // the indexes' generated parallel views (cluster_replplugin_views.go)
 	}
 	cfgs, mods, errs := cluster.readReplPluginConfigs()

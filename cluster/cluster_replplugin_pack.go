@@ -6,6 +6,9 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -67,4 +70,35 @@ func (cluster *Cluster) hasAriaPackedIndex() bool {
 		}
 	}
 	return false
+}
+
+// targetSpaceEvery: how often the free space of the child's datadir is written for its plugins
+const targetSpaceEvery = time.Minute
+
+// writeTargetSpace writes, at most every targetSpaceEvery, the free space of the master's datadir
+// as replication-manager knows it (the database jobs' report, else DISKS) beside the plugins'
+// TOMLs (wire.TargetSpaceFile): the plugins check the room for a version with it when their
+// target's SQL does not tell. Nothing when it is unknown (the plugins then do not build blind).
+func (cluster *Cluster) writeTargetSpace() {
+	if time.Since(cluster.targetSpaceAt) < targetSpaceEvery {
+		return
+	}
+	cluster.targetSpaceAt = time.Now()
+	m := cluster.GetMaster()
+	if m == nil || len(cluster.analyticPluginPaths()) == 0 {
+		return
+	}
+	free, from := m.dataDiskFree()
+	if free < 0 {
+		return
+	}
+	b, err := json.Marshal(wire.TargetSpace{FreeBytes: free, From: from, At: time.Now().Unix()})
+	if err != nil {
+		return
+	}
+	path := filepath.Join(cluster.replPluginDir(), wire.TargetSpaceFile)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0640); err == nil {
+		os.Rename(tmp, path)
+	}
 }

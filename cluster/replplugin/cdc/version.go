@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -1147,9 +1149,20 @@ func (a *applier) spaceForVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 	}
 	free, known, _, err := dbhelper.DatadirFreeBytes(ctx, conn)
 	if err != nil || !known {
-		return ""
+		// the target's SQL does not tell (no DISKS plugin): what replication-manager knows of the
+		// datadir (the database jobs' report), written beside this TOML
+		free, known = a.targetSpace()
 	}
-	if need := size + size/10; free < need {
+	need := size + size/10
+	if !known {
+		if size < unknownSpaceLimit {
+			return ""
+		}
+		// a large table doubled with no idea of the room: never built blind (a test child's
+		// datadir filled up and its server crashed, 04/12)
+		return fmt.Sprintf("the free space of its target is unknown (no information_schema.DISKS, no recent report of the database jobs) and a second copy of %s.%s needs %d MB: load the DISKS plugin or run the database jobs", schema, table, need>>20)
+	}
+	if free < need {
 		return fmt.Sprintf("its target needs %d MB free for a second copy of %s.%s, %d MB free", need>>20, schema, table, free>>20)
 	}
 	return ""
@@ -1274,4 +1287,28 @@ func (a *applier) setBases(done *wire.Applied) {
 	a.bases = m
 	a.mu.Unlock()
 	setVersionIndexes(done.Versions)
+}
+
+// unknownSpaceLimit: the size of a table whose second copy is built even when the free space of
+// its target is unknown
+const unknownSpaceLimit = 1 << 30
+
+// targetSpaceMaxAge: the oldest report of replication-manager's TargetSpaceFile still used
+const targetSpaceMaxAge = 15 * time.Minute
+
+// targetSpace is the free space of the target's datadir replication-manager wrote beside this
+// process's TOML (wire.TargetSpaceFile), known false when there is none or it is stale.
+func (a *applier) targetSpace() (int64, bool) {
+	if a.path == "" {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(a.path), wire.TargetSpaceFile))
+	if err != nil {
+		return 0, false
+	}
+	var ts wire.TargetSpace
+	if json.Unmarshal(b, &ts) != nil || time.Since(time.Unix(ts.At, 0)) > targetSpaceMaxAge || ts.FreeBytes < 0 {
+		return 0, false
+	}
+	return ts.FreeBytes, true
 }
