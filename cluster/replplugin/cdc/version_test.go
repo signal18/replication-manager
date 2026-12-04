@@ -375,3 +375,40 @@ func TestDropInterruptedVersions(t *testing.T) {
 		}
 	}
 }
+
+// keeperDrops records the versions a VersionKeeper is asked to drop.
+type keeperDrops struct {
+	InnoDB
+	fronts []string
+	index  string
+}
+
+func (*keeperDrops) SetVersionBase(func(schema, table string) string) {}
+func (k *keeperDrops) DropVersion(_ context.Context, _ *sqlx.Conn, schema, front, base string) error {
+	k.fronts = append(k.fronts, schema+"."+front)
+	k.index = IndexOfDest(schema, front)
+	return nil
+}
+func (*keeperDrops) Switched(context.Context, *sqlx.Conn, string, string, string) error { return nil }
+
+// An aborted version of a destination that keeps its own objects (S3, packed Aria) has them
+// dropped even when its front was never made (its delta tables are named by a checksum of its
+// base, never found by the version's suffix: they leaked, 28 GB on a test child), the version's
+// index told so the objects' names are its own.
+func TestDropVersionTablesKeeperObjects(t *testing.T) {
+	_, conn, mock := mockConn(t)
+	k := &keeperDrops{}
+	a := &applier{dest: k, parts: map[string]*partitionedTable{}}
+	uuid := uuidA
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT TABLE_NAME FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"t"}))
+	v := &wire.IndexVersion{UUID: uuid, Index: "sales_ap@5b21b160", Table: "sales_ap_" + uuid}
+	if err := a.dropVersionTables(context.Background(), conn, "dwh", v); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.fronts) != 1 || k.fronts[0] != "dwh.sales_ap_"+uuid || k.index != "sales_ap" {
+		t.Fatalf("%v index %q", k.fronts, k.index)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

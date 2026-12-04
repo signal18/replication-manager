@@ -172,7 +172,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	}
 	var sub *wire.IndexVersion
 	if b := vs.Building; b != nil {
-		if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+		if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 			return "", err
 		}
 		if b.Sub && strings.EqualFold(b.UUID, e.Version) {
@@ -202,10 +202,18 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	return vs.Building.Table, nil
 }
 
-// dropVersionTables drops every table of schema whose name ends with _<uuid>: a version's.
-func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema, uuid string) error {
-	if uuid == "" {
+// dropVersionTables drops every table of schema whose name ends with _<uuid>: a version's; a
+// VersionKeeper destination drops its own objects of the version first (its delta tables in the
+// CDC schema, named by a checksum of the version's base, never by its suffix: an aborted S3 or
+// packed Aria version left its delta tables behind, 28 GB on a test child, 04/12), its front
+// made or not, the version's index told so the objects' names are its own.
+func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema string, v *wire.IndexVersion) error {
+	if v == nil || v.UUID == "" {
 		return nil
+	}
+	uuid := v.UUID
+	if v.Index != "" {
+		addVersionIndex(uuid, v.Index) // the version's objects are named after its index (IndexOfDest)
 	}
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+uuid)
 	if err != nil {
@@ -213,11 +221,18 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 	}
 	if k := a.keeper(); k != nil {
 		// the version's own objects (deltas, partitions' tables) under its base, before its front
+		fronts := []string{}
 		for _, t := range tables {
 			if strings.HasSuffix(t, "_"+uuid) {
-				if err := k.DropVersion(ctx, conn, schema, t, t); err != nil {
-					return fmt.Errorf("version %s: %w", uuid, err)
-				}
+				fronts = append(fronts, t)
+			}
+		}
+		if v.Table != "" && !slices.Contains(fronts, v.Table) {
+			fronts = append(fronts, v.Table) // its front never made (aborted early): its deltas still
+		}
+		for _, t := range fronts {
+			if err := k.DropVersion(ctx, conn, schema, t, t); err != nil {
+				return fmt.Errorf("version %s: %w", uuid, err)
 			}
 		}
 	}
@@ -639,7 +654,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			return fmt.Errorf("index %s: a version built beside the live stream, which this destination does not take (versions off or not a SQL target the core makes): reload the index", idx.Name)
 		}
 		if b := vs.Building; b != nil {
-			if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+			if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)
 			}
 			delete(a.versionAppliers, b.UUID)
@@ -661,7 +676,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
 		if b := vs.Building; b != nil && strings.EqualFold(b.UUID, e.UUID) {
-			if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+			if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)
 			}
 			delete(a.versionAppliers, b.UUID)
@@ -873,7 +888,11 @@ func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, uuid string, 
 		if err != nil {
 			return err
 		}
-		err = a.dropVersionTables(ctx, conn, vs.Schema, uuid)
+		v := vs.Building
+		if v == nil || !strings.EqualFold(v.UUID, uuid) {
+			v = &wire.IndexVersion{UUID: uuid}
+		}
+		err = a.dropVersionTables(ctx, conn, vs.Schema, v)
 		closeConn(conn)
 		if err != nil {
 			return err
@@ -906,7 +925,7 @@ func (a *applier) dropInterruptedVersions(ctx context.Context, db *sqlx.DB, done
 		if err != nil {
 			return err
 		}
-		err = a.dropVersionTables(ctx, conn, vs.Schema, b.UUID)
+		err = a.dropVersionTables(ctx, conn, vs.Schema, b)
 		closeConn(conn)
 		if err != nil {
 			return err
