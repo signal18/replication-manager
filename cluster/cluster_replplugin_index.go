@@ -52,6 +52,13 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 		default:
 			return fmt.Errorf("index %s: a slice (several indexes into one table) goes through the MariaDB destination (InnoDB, Aria, RocksDB); %s takes none yet", idx.Name, dest)
 		}
+		// the shared front is a Spider table: Spider loadable on the child, as an index engine is
+		// (its db tag added, WARN0369 until a rolling restart loads it), or refused saying why
+		front := idx
+		front.TargetEngine = "spider"
+		if err := cluster.indexEngineTag(front); err != nil {
+			return err
+		}
 	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err

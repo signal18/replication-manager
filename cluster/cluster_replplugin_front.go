@@ -79,7 +79,12 @@ func (cluster *Cluster) syncSharedFronts() {
 		why := map[string]string{}
 		if groups := sharedFrontGroups(cluster.Conf.ReplicationPluginIndexList()); len(groups) > 0 {
 			if m := cluster.GetMaster(); m != nil && m.Conn != nil && !m.IsDown() { // else the master's own state says why
+				spider := cluster.ensureFrontSpider(m)
 				for _, g := range groups {
+					if spider != "" {
+						why[g.schema+"."+g.table] = spider
+						continue
+					}
 					if w := cluster.syncSharedFront(m.Conn, g); w != "" {
 						why[g.schema+"."+g.table] = w
 					}
@@ -92,6 +97,27 @@ func (cluster *Cluster) syncSharedFronts() {
 	for t, w := range cluster.sharedFrontWhy {
 		cluster.SetState("WARN0379", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0379"], t, cluster.Name, w), ErrFrom: "REPL"})
 	}
+}
+
+// ensureFrontSpider: the Spider engine active on the child's master for the shared fronts. Its db
+// tag (added with the sliced index, PutReplicationPluginIndex) loads it through the tag's own
+// dynamic statements (INSTALL SONAME and its settings: the tag's mariadb_command, as AddDBTag runs
+// it), run here when the master does not have it active; "" active, else why not.
+func (cluster *Cluster) ensureFrontSpider(m *ServerMonitor) string {
+	if m.HasInstallPlugin("SPIDER") {
+		return ""
+	}
+	if !cluster.Configurator.HaveDBTag("spider") {
+		return "the Spider engine is not loaded on the child and its db tag spider is not set: put the sliced index again (it adds the tag)"
+	}
+	if !m.IsMariaDB() {
+		return "the Spider engine is MariaDB's: the child's master is not MariaDB"
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Shared fronts of %s: loading the Spider engine on %s (the db tag spider's statements)", cluster.Name, m.URL)
+	if err, _ := m.ExecScriptSQL(strings.Split(m.GetDatabaseDynamicConfig("spider", "mariadb_command"), ";")); err != nil {
+		return fmt.Sprintf("the Spider engine could not be loaded on %s: %v", m.URL, err)
+	}
+	return "" // loaded now; the master's plugin list says so at its next refresh
 }
 
 // syncSharedFront makes the shared front of g when its slices' tables differ from those its
