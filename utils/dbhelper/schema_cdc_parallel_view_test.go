@@ -50,7 +50,7 @@ func TestParallelViewStatements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if jobs[0].Query != "SELECT 0, ROW_NUMBER() OVER (), w_id, DATE(entry_d), COUNT(*), SUM(amount), SUM(quantity), COUNT(quantity) FROM `dwh`.`sales` PARTITION (`p1`) GROUP BY w_id, DATE(entry_d)" {
+	if jobs[0].Query != "SELECT 0 AS part, ROW_NUMBER() OVER () AS rn, w_id AS g0, DATE(entry_d) AS g1, COUNT(*) AS m0, SUM(amount) AS m1, SUM(quantity) AS m2s, COUNT(quantity) AS m2c FROM `dwh`.`sales` PARTITION (`p1`) GROUP BY w_id, DATE(entry_d)" {
 		t.Fatal(jobs[0].Query)
 	}
 	if jobs[1].Server != "k1" || jobs[2].Server != "k0" || !strings.Contains(jobs[2].Query, "FROM `dwh`.`sales_p3_g` GROUP BY") {

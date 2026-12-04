@@ -240,13 +240,14 @@ func (v ParallelView) JobQuery(schema string, n int, src ViewSource) (string, er
 		}
 		t += " PARTITION (" + QuoteMySQLIdentifier(src.Partition) + ")"
 	}
-	sel := []string{strconv.Itoa(n), "ROW_NUMBER() OVER ()"}
+	// every column named (two partials may be the same expression: an AVG's sum and a SUM)
+	sel := []string{strconv.Itoa(n) + " AS part", "ROW_NUMBER() OVER () AS rn"}
 	var grp []string
-	for _, g := range v.Group {
-		sel, grp = append(sel, g.Expr), append(grp, g.Expr)
+	for i, g := range v.Group {
+		sel, grp = append(sel, g.Expr+" AS g"+strconv.Itoa(i)), append(grp, g.Expr)
 	}
 	for _, p := range v.partials() {
-		sel = append(sel, p[1])
+		sel = append(sel, p[1]+" AS "+p[0])
 	}
 	q := "SELECT " + strings.Join(sel, ", ") + " FROM " + t
 	if v.Where != "" {
