@@ -391,6 +391,16 @@ func (a *applier) runOnce(ctx context.Context) {
 			}
 		}
 	}
+	// a version's switch a stop cut after its RENAME: recorded before anything is applied
+	if switched, err := a.recoverSwitches(ctx, db, &done); err != nil {
+		a.setErr(err)
+		return
+	} else if switched {
+		if err := writeApplied(appliedPath, done); err != nil {
+			a.setErr(err)
+			return
+		}
+	}
 	a.mu.Lock()
 	a.done = done
 	if a.lastSourceTime == 0 {

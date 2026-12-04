@@ -582,3 +582,43 @@ func versionsList(m map[string]*wire.IndexVersions) []wire.IndexVersions {
 	}
 	return out
 }
+
+// recoverSwitches: a version whose switch a stop cut between its RENAME and the position that
+// records it (its table gone, the version it replaced under its own name) is recorded switched,
+// the live apply skipping what it holds; found at a start, before any checkpoint is applied.
+func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.Applied) (bool, error) {
+	changed := false
+	for _, vs := range done.Versions {
+		b := vs.Building
+		if b == nil || !b.Sub || !b.InitDone {
+			continue
+		}
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return changed, err
+		}
+		has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, b.Table)
+		if err == nil && !has && vs.Current != nil {
+			var old bool
+			old, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableName(vs.Table, vs.Current.UUID))
+			if err == nil && old {
+				until := b.Applied
+				if err = a.switchVersion(ctx, conn, vs, done.Seq); err == nil {
+					vs.SkipUntil = until
+					changed = true
+					// its publisher told, as after a switch that was not cut
+					if sub, serr := versionSub(a.tr, b.UUID); serr == nil {
+						if ss, ok := sub.(SubStreamer); ok {
+							ss.PutMark(VersionSwitchedMark, versionSwitched{UUID: b.UUID, GTID: until, At: time.Now().UTC().Format(time.RFC3339)})
+						}
+					}
+				}
+			}
+		}
+		closeConn(conn)
+		if err != nil {
+			return changed, fmt.Errorf("version %s of %s.%s: %w (%s)", b.UUID, vs.Schema, vs.Table, err, q)
+		}
+	}
+	return changed, nil
+}

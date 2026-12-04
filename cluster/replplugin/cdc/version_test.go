@@ -153,3 +153,32 @@ func TestVersioned(t *testing.T) {
 		t.Fatal("switched off")
 	}
 }
+
+// A stop between a version's RENAME and its position: at the start the version is recorded
+// switched (its table gone, the one it replaced under its own name), the live apply skipping
+// what it holds; a version still on the target is left to its build.
+func TestRecoverSwitches(t *testing.T) {
+	db, _, mock := mockConn(t)
+	a := &applier{dest: InnoDB{}, tr: &diskQueue{dir: t.TempDir()}}
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"},
+		Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA, Sub: true, InitDone: true, Applied: "0-1-20"}}
+	done := &wire.Applied{Seq: 5, Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
+	n := func(v int) *sqlmock.Rows { return sqlmock.NewRows([]string{"n"}).AddRow(v) }
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
+	changed, err := a.recoverSwitches(context.Background(), db, done)
+	if err != nil || !changed || vs.Building != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB || vs.SkipUntil != "0-1-20" {
+		t.Fatalf("%v %v %+v", changed, err, vs)
+	}
+	var sw versionSwitched
+	sub, _ := versionSub(a.tr, uuidA)
+	if found, err := sub.(SubStreamer).Mark(VersionSwitchedMark, &sw); err != nil || !found || sw.GTID != "0-1-20" {
+		t.Fatal("its publisher told", found, err, sw)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

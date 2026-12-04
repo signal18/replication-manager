@@ -76,6 +76,27 @@ func (c *capture) abortStaleVersions() error {
 	}
 	c.mu.Unlock()
 	for key, uuid := range stale {
+		// switched in by its reader before the stop: the build is done, only recorded now
+		if sub, err := versionSub(c.w, uuid); err == nil {
+			var sw versionSwitched
+			if ss, ok := sub.(SubStreamer); ok {
+				if found, err := ss.Mark(VersionSwitchedMark, &sw); err == nil && found {
+					ss.Remove()
+					c.mu.Lock()
+					if c.state.Inits == nil {
+						c.state.Inits = map[string]string{}
+					}
+					c.state.Inits[key] = sw.GTID
+					delete(c.state.Versions, key)
+					err := wire.WriteState(c.statePath, c.state)
+					c.mu.Unlock()
+					if err != nil {
+						return err
+					}
+					continue
+				}
+			}
+		}
 		index, schema, table := splitInitKey(key)
 		if err := c.abortVersion(key, uuid, wire.VersionElement{Index: index, Schema: schema, Table: table}, "its publisher restarted, built again"); err != nil {
 			return err
