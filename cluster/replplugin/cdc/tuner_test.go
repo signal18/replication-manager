@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -32,22 +33,30 @@ func TestTunerClimbs(t *testing.T) {
 	}
 }
 
-// The publisher cuts no checkpoint past the count its reader takes in flight.
+// The publisher cuts no checkpoint past twice the count its reader takes in flight (the window
+// applied and the next one ready); a version path its reader abandoned refuses any new one.
 func TestInFlightBound(t *testing.T) {
 	q := &diskQueue{dir: filepath.Join(t.TempDir(), "q"), maxPending: 1 << 30}
 	if q.overInFlight() {
 		t.Fatal("no mark: no bound")
 	}
-	for seq := int64(1); seq <= 2; seq++ {
+	for seq := int64(1); seq <= 4; seq++ {
 		if _, err := publishTo(q, wire.Manifest{Seq: seq}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := q.SetInFlight(3); err != nil || q.overInFlight() {
-		t.Fatal("2 waiting, 3 in flight: room", err)
+		t.Fatal("4 waiting, 3 in flight (6 ahead): room", err)
 	}
 	q.SetInFlight(2)
 	if !q.overInFlight() {
-		t.Fatal("2 waiting, 2 in flight: full")
+		t.Fatal("4 waiting, 2 in flight (4 ahead): full")
+	}
+	q.SetInFlight(10)
+	if err := q.PutMark(VersionAbandonedMark, versionAbandoned{UUID: "u1", Reason: "a stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Create(5); err == nil || !strings.Contains(err.Error(), "dropped version u1: a stop") {
+		t.Fatalf("an abandoned path written: %v", err)
 	}
 }

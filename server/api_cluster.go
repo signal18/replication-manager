@@ -5477,6 +5477,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-restore-batch-mb":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 1024 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (the default) to 1024 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRestoreBatchMb(val); err != nil {
+			return err
+		}
 	case "replication-plugin-rebuild-threads":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 1 || val > 64 {

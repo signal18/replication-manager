@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,9 +295,11 @@ func (f *fakeSource) each(_ context.Context, fn func([]interface{}) error) error
 }
 
 // The init through the transport: its -schema element first (the GTID, the earliest value),
-// then its parts, bounded in rows, each with its rows' keys to delete, the last one marked.
+// then its parts, cut by bytes (their rows' encoded size, never a row count), each its rows only
+// with the key columns' places (no keys file), the last one marked.
 func TestRunInitStream(t *testing.T) {
-	j := &initJob{key: "k", keyPos: []int{0, 1}, src: &fakeSource{n: initPartRows + 5, gtid: "0-1-42"},
+	const n = 1005
+	j := &initJob{key: "k", keyPos: []int{0, 1}, src: &fakeSource{n: n, gtid: "0-1-42"}, partBytes: 4096,
 		elem: wire.SchemaElement{Index: "logs@1", Schema: "logs_p", Table: "access", Columns: []wire.Column{{Name: "id"}, {Name: "ts"}}, Key: []string{"id", "ts"}, DeleteKey: []string{"id", "ts"}}}
 	var got []wire.Manifest
 	var files []map[string][]byte
@@ -307,20 +310,45 @@ func TestRunInitStream(t *testing.T) {
 	if err != nil || gtid != "0-1-42" {
 		t.Fatal(gtid, err)
 	}
-	if len(got) != 3 || got[0].Schema == nil || got[0].Schema.GTID != "0-1-42" || got[0].Schema.PartitionFrom != "2026-01-05" {
+	if len(got) < 3 || got[0].Schema == nil || got[0].Schema.GTID != "0-1-42" || got[0].Schema.PartitionFrom != "2026-01-05" {
 		t.Fatalf("%d elements, first %+v", len(got), got[0])
 	}
-	if got[1].Init == nil || got[1].Init.Last || got[1].Tables[0].InsertRows != initPartRows || got[2].Init == nil || !got[2].Init.Last || got[2].Tables[0].InsertRows != 5 {
-		t.Fatalf("parts %+v %+v", got[1], got[2])
+	var rows int64
+	for i, m := range got[1:] {
+		tf := m.Tables[0]
+		data := files[i+1][tf.Inserts]
+		last := i == len(got)-2
+		if m.Init == nil || m.Init.Last != last || tf.Deletes != "" || tf.DeleteRows != 0 || len(files[i+1]) != 1 || !slices.Equal(tf.KeyPositions, []int{0, 1}) {
+			t.Fatalf("part %d %+v %+v", i+1, m.Init, tf)
+		}
+		// cut at its bytes: at least the target, less than the target and one more row
+		if !last && (len(data) < 4096 || len(data) > 4096+64) {
+			t.Fatalf("part %d of %d bytes", i+1, len(data))
+		}
+		if int64(bytes.Count(data, []byte{'\n'})) != tf.InsertRows {
+			t.Fatalf("part %d: %d rows said", i+1, tf.InsertRows)
+		}
+		rows += tf.InsertRows
+	}
+	if rows != n || got[len(got)-1].Init.Rows != n {
+		t.Fatalf("%d rows published, the init-end says %d", rows, got[len(got)-1].Init.Rows)
 	}
 	// its progress: every row read counted, the job's index and destination table named
 	j.name, j.estimate = "logs", 1000
-	if p := j.progress(); p.Rows != int64(initPartRows+5) || p.Index != "logs" || p.Table != "logs_p.access" || p.Estimate != 1000 {
+	if p := j.progress(); p.Rows != n || p.Index != "logs" || p.Table != "logs_p.access" || p.Estimate != 1000 {
 		t.Fatalf("progress %+v", p)
 	}
-	last := got[2].Tables[0]
-	if string(files[2][last.Inserts]) != string(files[2][last.Deletes]) || !strings.HasPrefix(string(files[2][last.Inserts]), fmt.Sprintf("%d\t2026-01-05 00:00:00\n", initPartRows+1)) {
-		t.Fatalf("part rows %q keys %q", files[2][last.Inserts], files[2][last.Deletes])
+	// the keys of a delete pass, taken from a part's rows by their places
+	first := got[1].Tables[0]
+	keys, err := keysOfRows(files[1][first.Inserts], first.KeyPositions)
+	if err != nil || string(keys) != string(files[1][first.Inserts]) || !strings.HasPrefix(string(keys), "1\t2026-01-05 00:00:00\n") {
+		t.Fatalf("keys %q %v", keys, err)
+	}
+	if _, err := keysOfRows([]byte("1\t2\n"), nil); err == nil {
+		t.Fatal("a part without key positions gives no keys")
+	}
+	if k, err := keysOfRows([]byte("1\tx\t\\N\n2\ty\tz\n"), []int{2, 0}); err != nil || string(k) != "\\N\t1\nz\t2\n" {
+		t.Fatalf("keys %q %v", k, err)
 	}
 	// a backup older than the feed's position: refused before anything is published
 	got = nil
@@ -340,16 +368,16 @@ func TestRunInitStream(t *testing.T) {
 	if _, err := runInit(context.Background(), j, func(string) error { return nil }, func(m wire.Manifest, _ map[string][]byte) error { got = append(got, m); return nil }); err != nil || len(got) != 2 || !got[1].Init.Last || len(got[1].Tables) != 0 {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if !(&initPart{n: initPartRows}).full(0, 0) || !(&initPart{rows: make([]byte, initPartBytes)}).full(0, 0) || (&initPart{n: 1}).full(0, 0) {
-		t.Fatal("part bounds")
+	// the size of a part: restore_batch_mb, else the default, at most maxInitPartMB; never rows
+	defer func(mb int) { initPartMB = mb }(initPartMB)
+	for _, c := range []struct{ mb, want int }{{0, defaultInitPartMB}, {256, 256}, {1 << 20, maxInitPartMB}} {
+		initPartMB = c.mb
+		if got := initPartBytes(); got != c.want<<20 {
+			t.Fatalf("restore_batch_mb %d: %d bytes", c.mb, got)
+		}
 	}
-	// a column store's parts are one bulk load each: far larger, still bounded
-	r, b := initPartLimits("Columnstore")
-	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
-		t.Fatal("column store part bounds")
-	}
-	if r, b := initPartLimits("InnoDB"); r != rowInitPartRows || b != rowInitPartBytes {
-		t.Fatal("row engine part bounds")
+	if (&initPart{n: 1 << 40}).full(1<<20) || !(&initPart{rows: make([]byte, 1<<20)}).full(1<<20) {
+		t.Fatal("a part is cut by its bytes, never its rows")
 	}
 }
 

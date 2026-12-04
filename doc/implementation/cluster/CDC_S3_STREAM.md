@@ -283,9 +283,9 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
     `COMPRESSION_ALGORITHM=zlib` (`dbhelper.EngineClause`, one place);
     `replication-plugin-s3-compression` (zlib, none) is the off-switch.
 
-**The queue's bound is the concurrency, self-tuned.** The publisher creates at most N micro
-checkpoints ahead of the reader (not yet applied, in the queue); it cuts the next one only when the
-reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
+**The queue's bound is the concurrency, self-tuned.** The publisher creates at most 2N micro
+checkpoints ahead of the reader (not yet applied, in the queue: the window applied and the next one,
+"The load speed of a build", 5); it cuts the next one only when the reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
 retention, no size cap to abort a build). N is the number of checkpoints in flight that saturates
 the receiving side, not a core count, and it tunes itself: it starts at `replication-plugin-threads`,
 rises while the applied rows/s keeps rising, steps back when it stops rising (or when the target's
@@ -371,17 +371,35 @@ the in-flight tuner settling at 11-13. Decided:
    version's parts are plain inserts: no delete pass, no IGNORE. Within a running process, the parts
    applied again after a failed one delete their keys first (taken from the rows), as before. An
    in-place build (the off-switch) keeps today's behaviour.
-3. **The parts of a build are large.** 100,000 rows is a minimum for a part of a build (every
-   engine, every destination: the 10,000-row path never applies to a build), not a target: a part
-   is cut at `replication-plugin-init-part-rows` rows (default from the measures below), the last
-   part of an init being the only one smaller. Memory stays bounded (T18): a part is also cut at a
-   hard byte bound (`initPartBytesMax`), the only case a part holds fewer rows than the minimum (rows
-   of several kilobytes), and the in-flight count bounds the parts held at once.
+3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
+   from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
+   encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;
+   repman's `replication-plugin-restore-batch-mb`, API and GUI, 0 to 1024; default 1024 MB: 0 in
+   repman leaves the plugin's default), never by a row count, and with no time gate
+   (`restore_batch_timeout_ms` is the stdin restore's; the stream after the init-end keeps
+   `batch_timeout_ms`); the last part of an init is smaller. Rows stay a reported count. The seed's
+   restore holds its checkpoint in memory: it takes `restore_batch_mb` up to 256 MB only.
+   **A gigabyte never sits in the plugin's memory (T18, F3):** the publisher writes each
+   destination partition's rows of the part being cut into a spool file of its own as they are
+   encoded (`<config>.spool/`, a 64 KB buffer each), maps the files (mmap: the page cache, not the
+   heap) and hands them to the upload, which compresses them into the checkpoint (pgzip, 1 MB
+   blocks) and removes them once written; the reader extracts an entry of 16 MB or more into a
+   spool file, mapped, removed once the checkpoint is applied. The spool is emptied at the plugin's
+   start. In flight: the publisher holds its uploads' parts (`replication-plugin-threads-max`), the
+   queue holds `max_pending_mb` of compressed checkpoints, and a reader's load window holds at most
+   4 GB of parts whatever its count (`loadWindowBytesMax`): parts of a gigabyte make a window of four.
 4. **Each stage of a build is timed** in the plugin's status (`stages`: busy milliseconds and count
    per stage, summed over the goroutines): the source read, the row encoding and split, the hand-off
    to an upload, the wait for room in the transport, the compression and write, the reader's read
    and decompression, the preparation, the write of the parts, the load windows, the reader's idle
    wait. repman shows them in the index status. The serial stage they show is the next fix.
+5. **The publisher and the reader overlap.** The publisher may hold twice the reader's count in
+   flight not applied (`aheadOfReader`: the window being applied and the next one ready), and the
+   local queue looks for room every 100 ms; the reader starts its next round at once (50 ms) after a
+   round that applied something, `applyEvery` (2 s) only when idle. Before, with N ahead and a 2 s
+   pause after each window, the two sides took turns: the publisher cut a window while the reader
+   slept, then waited for room while the reader applied it, whatever N (the tuner settled because
+   more in flight did not help).
 
 ### Several streams into one destination table (decided 04/12)
 

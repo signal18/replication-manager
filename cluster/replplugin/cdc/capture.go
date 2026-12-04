@@ -34,6 +34,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -582,6 +583,7 @@ func (c *capture) statusLocked(state, errText string) {
 	if c.push != nil {
 		c.st.PushInFlight = c.push.N()
 	}
+	c.st.Stages = stages.times()
 	// kept in the State: the size of the last checkpoint and of every one published, across restarts
 	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes
 	if p := publishedSeq.Load(); p > 0 {
@@ -763,6 +765,8 @@ func MainSource(dest Destination, src Source) {
 	}
 	// every table this process moves to S3 compressed as configured (zlib unless none)
 	dbhelper.SetS3Compression(cfg.S3Compression)
+	// the size of an init's parts (restore_batch_mb): a part is cut by bytes, never by rows
+	initPartMB = cfg.RestoreBatchMB
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}
@@ -807,6 +811,10 @@ func MainSource(dest Destination, src Source) {
 	// a crash between a checkpoint's file and the State that records it: the next checkpoint
 	// must not reuse that number (one applied would be skipped), it carries the re-read
 	// changes again under a new one (applied twice gives the same table)
+	// the spool of a build's parts (spool.go): emptied now, the files a stop left behind removed
+	if err := initSpool(strings.TrimSuffix(*configPath, filepath.Ext(*configPath)) + ".spool"); err != nil {
+		fail(nil, fmt.Errorf("the spool of the build's parts: %w", err))
+	}
 	// the transport: the local-disk queue of the checkpoints (the default), or a bucket prefix
 	var tr Transport
 	var setPaused func(func(int64))
@@ -1071,7 +1079,9 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 	} else {
 		c.mu.Lock()
 		c.st.Description = "waiting for the restore's rows"
-		c.maxSize, c.maxAge = sizeBytes(cfg.RestoreBatchMB), time.Duration(cfg.RestoreBatchTimeoutMs)*time.Millisecond
+		// the restore's checkpoint is held in memory (not spooled): restore_batch_mb at most
+		// restoreBatchMBMax for it, the build's parts alone going up to a gigabyte (T18)
+		c.maxSize, c.maxAge = sizeBytes(min(cfg.RestoreBatchMB, restoreBatchMBMax)), time.Duration(cfg.RestoreBatchTimeoutMs)*time.Millisecond
 		c.mu.Unlock()
 		restored := make(chan error, 1)
 		go func() { restored <- c.restore(os.Stdin, started) }()

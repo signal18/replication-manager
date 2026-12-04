@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -193,6 +194,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
 	}
 	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, uuid, pg), Index: e.Index}
+	delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
 	addVersionIndex(uuid, e.Index)
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
@@ -559,6 +561,10 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 			}
 		}
+		delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
+		if strings.HasPrefix(done.Paused[e.Index], reloadRequiredPause) {
+			delete(done.Paused, e.Index)
+		}
 		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
 		addVersionIndex(strings.ToLower(e.UUID), e.Index)
 		// a second copy beside the live one: room for it on the target, else the build waits
@@ -787,6 +793,78 @@ func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, uuid string, 
 	delete(a.versionAppliers, uuid)
 	a.setVersionNote(fmt.Sprintf("version %s dropped: %s", uuid, why))
 	return nil
+}
+
+// dropInterruptedVersions, at the reader's start (after recoverSwitches): every version still
+// building was interrupted by the stop of this reader. A build is never resumed (CDC_S3_STREAM.md,
+// "The load speed of a build", 2: like a backup a crash cut): the version is dropped, its index
+// marked reload required with the reason (a tracked state, until a new version of its table
+// starts), and built again from scratch: a version built beside the live stream gets the abandon
+// mark in its path (its publisher's next write there is refused, the build aborted and started
+// again); a version built in the live stream pauses its index until its init is published again
+// (its -schema element clears the pause).
+func (a *applier) dropInterruptedVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) error {
+	changed := false
+	for _, k := range slices.Sorted(maps.Keys(done.Versions)) {
+		vs := done.Versions[k]
+		b := vs.Building
+		if b == nil {
+			continue
+		}
+		why := fmt.Sprintf("version %s of %s.%s interrupted by a stop of its reader (applied to checkpoint %d): dropped, built again from scratch", b.UUID, vs.Schema, vs.Table, b.Seq)
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return err
+		}
+		err = a.dropVersionTables(ctx, conn, vs.Schema, b.UUID)
+		closeConn(conn)
+		if err != nil {
+			return err
+		}
+		name := indexName(b.Index)
+		if done.ReloadRequired == nil {
+			done.ReloadRequired = map[string]string{}
+		}
+		done.ReloadRequired[name] = why
+		if b.Sub {
+			if sub, err := a.streamAt(b.UUID); err == nil && (len(sub.Pending(0)) > 0 || hasMark(sub, wire.PublishedMark)) {
+				if ss, ok := sub.(SubStreamer); ok {
+					if err := ss.PutMark(VersionAbandonedMark, versionAbandoned{UUID: b.UUID, Reason: why, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+						return fmt.Errorf("version %s dropped, its publisher not told: %w", b.UUID, err)
+					}
+				}
+			}
+		} else if b.Index != "" {
+			// built in the live stream: its next parts skipped until its init is published again
+			if done.Paused == nil {
+				done.Paused = map[string]string{}
+			}
+			done.Paused[b.Index] = reloadRequiredPause + why
+		}
+		delete(a.versionAppliers, b.UUID)
+		vs.Building = nil
+		a.setVersionNote(why)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeApplied(appliedPath, *done)
+}
+
+// reloadRequiredPause begins the pause of an index whose version built in the live stream was
+// dropped (dropInterruptedVersions): a new version of it, whatever its path, ends it.
+const reloadRequiredPause = "reload required: "
+
+// hasMark: tr holds the mark name.
+func hasMark(tr Transport, name string) bool {
+	ss, ok := tr.(SubStreamer)
+	if !ok {
+		return false
+	}
+	var v json.RawMessage
+	found, err := ss.Mark(name, &v)
+	return err == nil && found
 }
 
 // versionDone is the position a version's applier starts its turn from: its path's, the inits of

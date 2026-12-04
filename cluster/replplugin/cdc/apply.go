@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -28,6 +30,12 @@ import (
 // a merge interval set back to 0 merges what the staging holds first.
 
 const applyEvery = 2 * time.Second
+
+// applyBusyEvery: the pause after a round that applied something
+const applyBusyEvery = 50 * time.Millisecond
+
+// appliedTotal: the checkpoints this process applied (live and versions' paths), a round's progress
+var appliedTotal atomic.Int64
 
 type applier struct {
 	// initClean: the init tables (InitKey) of which this process applied a part (or a load
@@ -109,6 +117,10 @@ type applier struct {
 	// up with it (applyVersions); zero: no hold
 	holdLiveUntil time.Time
 	versions      []wire.IndexVersions
+	// startedVersions: this process dropped the versions its start found building
+	// (dropInterruptedVersions); reloadRequired, what done.ReloadRequired says, for the status
+	startedVersions bool
+	reloadRequired  map[string]string
 }
 
 // fill puts what the apply did into a status line.
@@ -145,6 +157,7 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
+	st.ReloadRequired = a.reloadRequired
 	if a.inflight != nil {
 		st.InFlight = a.inflight.N()
 	}
@@ -204,11 +217,13 @@ func (a *applier) published(seq, firstSourceTime int64) {
 // last failure (the target's "connection refused" while it was down) stayed the link's error,
 // its SQL thread shown stopped while it applied.
 func (a *applier) progressed(done wire.Applied) {
+	appliedTotal.Add(1)
 	versions := versionsList(done.Versions) // a copy: the apply goes on changing its own
+	reload := maps.Clone(done.ReloadRequired)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.done = done
-	a.versions = versions
+	a.versions, a.reloadRequired = versions, reload
 	a.err = ""
 	for seq := range a.firstTimes {
 		if seq <= done.Seq {
@@ -424,22 +439,41 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 	}
+	// a version a stop of this reader interrupted: dropped, never resumed, built again from scratch
+	// (once per process: a pass after an error within this process goes on with its versions)
+	if !a.startedVersions {
+		if err := a.dropInterruptedVersions(ctx, db, &done, appliedPath); err != nil {
+			a.setErr(err)
+			return
+		}
+		a.startedVersions = true
+	}
 	a.setBases(&done)
 	if k := a.keeper(); k != nil {
 		k.SetVersionBase(a.baseOf)
 	}
+	reload := maps.Clone(done.ReloadRequired)
 	a.mu.Lock()
-	a.done = done
+	a.done, a.reloadRequired = done, reload
 	if a.lastSourceTime == 0 {
 		a.lastSourceTime = done.SourceTime // the delay after a restart (lagSeconds)
 	}
 	a.mu.Unlock()
-	for {
+	for applied := appliedTotal.Load(); ; {
+		// a round that applied something is followed at once by the next (its publisher cut more
+		// meanwhile): a pause of applyEvery after each load window left the reader idle while its
+		// publisher waited for room, the two taking turns instead of overlapping (04/12)
+		wait := applyEvery
+		if n := appliedTotal.Load(); n != applied {
+			applied, wait = n, applyBusyEvery
+		}
+		idle := timeStage(stageIdle)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(applyEvery):
+		case <-time.After(wait):
 		}
+		idle()
 		// a merge interval set back to 0: the staging merged once, it would be lost otherwise
 		if a.cfg.MergeIntervalMs == 0 && !a.staged {
 			if _, err := os.Stat(mergedPath); err == nil {
@@ -508,6 +542,11 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		failed = &MissingCheckpointError{Seq: missing}
 	}
 	var next *readCheckpoint // a checkpoint read ahead by a load window, applied next
+	defer func() {
+		if next != nil {
+			releaseSpool(next.files) // read ahead, not applied this round: read again next one
+		}
+	}()
 	for i := 0; i < len(run); i++ {
 		seq := run[i]
 		if ctx.Err() != nil {
@@ -522,6 +561,9 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		} else if wire.InStaleRanges(stale, seq) {
 			// a checkpoint of an init its publisher interrupted and publishes again: skipped,
 			// never applied (markInterruptedInit)
+			if next != nil {
+				releaseSpool(next.files)
+			}
 			next = nil
 			done.Seq = seq
 			if err := a.save(appliedPath, *done); err != nil {
@@ -547,6 +589,9 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 				// the load mode: init parts written at once, the position the highest
 				// checkpoint with every one before it applied
 				applied, err := a.applyInitWindow(ctx, db, window, done)
+				for _, w := range window {
+					releaseSpool(w.files) // applied or to read again: its spooled entries go
+				}
 				for _, w := range window[:applied] {
 					done.Seq = w.seq
 					if w.m.GTID != "" {
@@ -580,7 +625,10 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 				break
 			}
 		}
+		applied := timeStage(stageApplyOne)
 		gtid, err := a.applyRead(ctx, db, cp.m, cp.files, done)
+		applied()
+		releaseSpool(cp.files)
 		if err != nil {
 			if transacted {
 				tx.AbortCheckpoint()

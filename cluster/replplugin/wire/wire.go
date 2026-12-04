@@ -147,7 +147,9 @@ type Config struct {
 	BatchMB int `toml:"batch_mb" json:"batchMb"`
 	// RestoreBatchTimeoutMs, RestoreBatchMB: the period's time and size of the seed's
 	// restore (its INSERTs' size), longer than the binlog's for bigger files, fewer LOAD
-	// DATA; 0: 30000 and 64
+	// DATA; 0: 30000 and 64. RestoreBatchMB is also the size of one part of an init (a build, a
+	// reload: its encoded rows' bytes, whatever the rows' width; the last part smaller), the
+	// cutting rule of every build (replication-plugin-restore-batch-mb; 0: the default)
 	RestoreBatchTimeoutMs int `toml:"restore_batch_timeout_ms" json:"restoreBatchTimeoutMs"`
 	RestoreBatchMB        int `toml:"restore_batch_mb" json:"restoreBatchMb"`
 	// SourceChannel: the target's native replication channel from the same source, which
@@ -642,6 +644,13 @@ type Status struct {
 	InFlight int `json:"inFlight,omitempty"`
 	// PushInFlight: the checkpoint uploads the publisher's self-tuning runs at once now
 	PushInFlight int `json:"pushInFlight,omitempty"`
+	// Stages: the time each stage of a build took since the plugin started (busy time summed over
+	// the goroutines running it, and its count): where a build's time goes (CDC_S3_STREAM.md, "The
+	// load speed of a build")
+	Stages []StageTime `json:"stages,omitempty"`
+	// ReloadRequired: per index (its name), why its build was dropped and built again from scratch
+	// (a version a stop interrupted: never resumed), until a new version of its table starts
+	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -917,6 +926,10 @@ type Applied struct {
 	// Paused: the indexes paused (their id), with the reason (a DDL the destination does not
 	// map): their parts are not applied until a rebuild
 	Paused map[string]string `json:"paused,omitempty"`
+	// ReloadRequired: per index (its name), why its build was dropped to be built again from
+	// scratch (a version a stop of the reader interrupted: never resumed); cleared when a new
+	// version of its table starts. A tracked state, shown in the index status.
+	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
 	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
 	// manifest: the link's delay after a restart, before its next checkpoint is applied
 	SourceTime int64 `json:"sourceTime,omitempty"`
@@ -1295,6 +1308,17 @@ type TableFiles struct {
 	// index-mode delta (the live definition's, or a version's new one): a reader applies only those
 	// of the indexes it holds
 	Index string `json:"index,omitempty"`
+	// KeyPositions: an init part, which carries its rows only (no Deletes file): the places of
+	// KeyColumns in a row of Inserts, for a build that deletes the part's keys first (an in-place
+	// build's first window, a part applied again after a failed one) to take them from the rows
+	KeyPositions []int `json:"keyPositions,omitempty"`
+}
+
+// StageTime is the time one stage of a build took: Ms busy (summed over its goroutines), Count runs.
+type StageTime struct {
+	Stage string `json:"stage"`
+	Ms    int64  `json:"ms"`
+	Count int64  `json:"count"`
 }
 
 // SourceKeyFile is one source table's changed keys: the destination columns that hold its key

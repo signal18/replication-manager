@@ -7,6 +7,7 @@ package cdc
 import (
 	"archive/tar"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -104,6 +105,7 @@ func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64
 // publishTo writes one checkpoint into tr and returns its size, without the live stream's counters
 // (a version's sub-stream has its own numbers).
 func publishTo(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
+	defer releaseSpool(files) // a build's spooled part: written, or failed, its files go
 	w, err := tr.Create(m.Seq)
 	if err != nil {
 		return 0, err
@@ -117,6 +119,7 @@ func writeCheckpoint(w CheckpointStream, m wire.Manifest, files map[string][]byt
 	if m.SourceTime == 0 {
 		m.SourceTime = time.Now().Unix() // an init part: the time it was read
 	}
+	defer timeStage(stageCompress)()
 	cw := &countingWriter{w: w}
 	if err := encodeCheckpoint(cw, m, files); err != nil {
 		w.Abort()
@@ -130,6 +133,7 @@ func writeCheckpoint(w CheckpointStream, m wire.Manifest, files map[string][]byt
 
 // readSeq reads checkpoint seq of tr.
 func readSeq(tr Transport, seq int64) (wire.Manifest, map[string][]byte, error) {
+	defer timeStage(stageRead)()
 	r, err := tr.Open(seq)
 	if err != nil {
 		return wire.Manifest{}, nil, err
@@ -187,6 +191,13 @@ func decodeCheckpoint(r io.Reader) (wire.Manifest, map[string][]byte, error) {
 	}
 	defer gz.Close()
 	files := map[string][]byte{}
+	var held []*spoolFile
+	fail := func(err error) (wire.Manifest, map[string][]byte, error) {
+		for _, s := range held {
+			s.release()
+		}
+		return m, nil, err
+	}
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
@@ -194,24 +205,44 @@ func decodeCheckpoint(r io.Reader) (wire.Manifest, map[string][]byte, error) {
 			break
 		}
 		if err != nil {
-			return m, nil, err
+			return fail(err)
+		}
+		if spoolDir != "" && h.Size >= spoolMinBytes {
+			// a large entry (a build's part): extracted into a spool file and mapped, never
+			// read into memory; released once the checkpoint is applied (releaseSpool)
+			sf, err := newSpoolFile()
+			if err != nil {
+				return fail(err)
+			}
+			held = append(held, sf)
+			if _, err := io.Copy(sf, tr); err != nil {
+				return fail(err)
+			}
+			if files[h.Name], err = sf.mapped(); err != nil {
+				return fail(err)
+			}
+			continue
 		}
 		b, err := io.ReadAll(tr)
 		if err != nil {
-			return m, nil, err
+			return fail(err)
 		}
 		files[h.Name] = b
 	}
+	holdSpool(files, held)
 	mb, ok := files[wire.ManifestName]
 	if !ok {
+		releaseSpool(files)
 		return m, nil, fmt.Errorf("no %s", wire.ManifestName)
 	}
 	if err := json.Unmarshal(mb, &m); err != nil {
+		releaseSpool(files)
 		return m, nil, err
 	}
 	// wires 1 and 2 wrote the same checkpoints: kept after an upgrade, so a running index does not
 	// restart its init
 	if m.Wire != 1 && m.Wire != 2 && m.Wire != wire.WireVersion {
+		releaseSpool(files)
 		return m, nil, fmt.Errorf("checkpoint of wire %d, this plugin wire %d", m.Wire, wire.WireVersion)
 	}
 	return m, files, nil
@@ -226,31 +257,51 @@ type diskQueue struct {
 	paused     func(pending int64) // told while it waits, 0 when it ends; called with the capture's lock held: it must not take it
 }
 
-func (w *diskQueue) waitRoom() {
+// diskRoomPoll: how often a publisher waiting for room in the local queue looks again (a stat of
+// the queue's directory)
+const diskRoomPoll = 100 * time.Millisecond
+
+func (w *diskQueue) waitRoom() error {
+	start := time.Now()
+	defer func() { stages.add(stageRoomWait, time.Since(start)) }()
 	for waited := false; ; waited = true {
+		if why := abandonedReason(w); why != "" {
+			// a version path its reader dropped: never written again (its build starts again)
+			if waited && w.paused != nil {
+				w.paused(0)
+			}
+			return errors.New(why)
+		}
 		p := wire.PendingBytes(w.dir)
 		if p <= w.maxPending && !w.overInFlight() {
 			if waited && w.paused != nil {
 				w.paused(0) // room again: the pause ends
 			}
-			return
+			return nil
 		}
 		if w.paused != nil {
 			w.paused(p)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(diskRoomPoll)
 	}
 }
 
-// overInFlight: the checkpoints not applied reach the count its reader takes in flight (its
-// InFlightMark; none written: no bound but the bytes).
+// overInFlight: the checkpoints not applied reach twice the count its reader takes in flight (its
+// InFlightMark; none written: no bound but the bytes): one load window applied while the next one
+// is ready (aheadOfReader).
 func (w *diskQueue) overInFlight() bool {
 	var f wire.InFlight
 	if found, err := w.Mark(wire.InFlightMark, &f); err != nil || !found || f.N <= 0 {
 		return false
 	}
-	return len(pendingCheckpoints(w.dir, 0)) >= f.N
+	return len(pendingCheckpoints(w.dir, 0)) >= aheadOfReader(f.N)
 }
+
+// aheadOfReader is how many checkpoints not applied a publisher may hold for a reader loading n
+// at once: the window being applied and the next one, ready when it ends (with n only, the two
+// sides took turns: the publisher cut a window while the reader waited, then waited while the
+// reader applied it, 04/12). The bytes stay bounded by max_pending_mb.
+func aheadOfReader(n int) int { return 2 * n }
 
 // SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
 func (w *diskQueue) SetInFlight(n int) error {
@@ -273,7 +324,9 @@ func (s *diskStream) Close() error {
 }
 
 func (w *diskQueue) Create(seq int64) (CheckpointStream, error) {
-	w.waitRoom()
+	if err := w.waitRoom(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(w.dir, 0750); err != nil {
 		return nil, err
 	}

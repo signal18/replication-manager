@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -194,8 +195,11 @@ func lastPublished(w Transport, sw versionSwitched) (int64, string, error) {
 		fmt.Fprintf(os.Stderr, "version path: checkpoints %v deleted after a gap (uploads cut by a stop), published again\n", dropped)
 	}
 	if p := w.Pending(0); len(p) > 0 {
-		if m, _, err := readSeq(w, p[len(p)-1]); err == nil && m.GTID != "" {
-			return p[len(p)-1], m.GTID, nil
+		if m, f, err := readSeq(w, p[len(p)-1]); err == nil {
+			releaseSpool(f)
+			if m.GTID != "" {
+				return p[len(p)-1], m.GTID, nil
+			}
 		}
 	}
 	if q, ok := w.(*S3Queue); ok {
@@ -436,6 +440,12 @@ func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid 
 			}
 			return cursorEnd{}, fmt.Errorf("the second binlog cursor from %s (a binlog purged past it restarts the reload): %w", gtid, err)
 		case <-ticker.C:
+			if why := abandonedReason(w); why != "" {
+				// its reader dropped the version (a stop interrupted its build): built again
+				cc.Close()
+				<-done
+				return cursorEnd{}, errors.New(why)
+			}
 			if err := c2.tick(); err != nil {
 				cc.Close()
 				return cursorEnd{}, err

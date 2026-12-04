@@ -119,6 +119,21 @@ export const cdcIndexRows = (s) => {
       ? [{ key: 'Version build waits', value: <Text as='span' fontSize='sm' color='orange.500'>{`${s.versionWaiting} (WARN0378)`}</Text> }]
       : []),
     ...(s.versionNote ? [{ key: 'Last version dropped / aborted', value: <Text as='span' fontSize='sm'>{s.versionNote}</Text> }] : []),
+    ...(s.reloadRequired
+      ? [{ key: 'Reload required', value: <Text as='span' fontSize='sm' color='orange.500'>{s.reloadRequired}</Text> }]
+      : []),
+    ...(s.stages && s.stages.length
+      ? [
+          {
+            key: 'Build stages',
+            value: (
+              <Text as='span' fontSize='sm'>
+                {s.stages.map((t) => `${t.stage} ${fmtMs(t.ms)} (${t.count})`).join('; ')}
+              </Text>
+            )
+          }
+        ]
+      : []),
     {
       key: 'In flight',
       value: `${s.inFlight ? `${s.inFlight} checkpoints loaded at once by the reader` : 'reader: -'}; ${s.pushInFlight ? `${s.pushInFlight} uploads at once by the publisher` : 'publisher: -'} (self-tuned, at most replication-plugin-threads-max)`

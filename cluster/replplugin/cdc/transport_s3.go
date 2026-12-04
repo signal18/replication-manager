@@ -237,10 +237,15 @@ func (q *S3Queue) purgeOverCap(c wire.StreamCap) (int, error) {
 // replica. Without one, it waits while the prefix holds more than the bound. A listing that
 // fails counts as no room (the bound is never passed blind): the capture stays paused and
 // tries again.
-func (q *S3Queue) waitRoom() {
+func (q *S3Queue) waitRoom() error {
+	start := time.Now()
+	defer func() { stages.add(stageRoomWait, time.Since(start)) }()
+	if why := abandonedReason(q); why != "" {
+		return errors.New(why) // a version path its reader dropped: never written again
+	}
 	if c := q.cap.Load(); c != nil {
 		if _, err := q.purgeOverCap(*c); err == nil {
-			return
+			return nil
 		}
 		// the cap could not be applied: the bound below still holds, never passed blind
 	}
@@ -250,7 +255,15 @@ func (q *S3Queue) waitRoom() {
 			if waited && q.paused != nil {
 				q.paused(0)
 			}
-			return
+			return nil
+		}
+		if waited {
+			if why := abandonedReason(q); why != "" {
+				if q.paused != nil {
+					q.paused(0)
+				}
+				return errors.New(why)
+			}
 		}
 		if err != nil {
 			p = q.maxPending + 1
@@ -270,7 +283,7 @@ func (q *S3Queue) overInFlight() bool {
 		return false
 	}
 	seqs, _, err := q.list()
-	return err == nil && len(seqs) >= f.N
+	return err == nil && len(seqs) >= aheadOfReader(f.N)
 }
 
 // SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
@@ -383,7 +396,9 @@ func (s *s3Stream) Close() error {
 }
 
 func (q *S3Queue) Create(seq int64) (CheckpointStream, error) {
-	q.waitRoom()
+	if err := q.waitRoom(); err != nil {
+		return nil, err
+	}
 	return &s3Stream{q: q, key: q.key(wire.CheckpointName(seq))}, nil
 }
 

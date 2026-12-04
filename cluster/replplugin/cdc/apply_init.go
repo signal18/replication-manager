@@ -291,7 +291,13 @@ func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error 
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
 	key := wire.InitKey(e.Index, e.Schema, e.Table)
 	a.initRowsFrom(key) // the init-start: its rows counted from now on
-	a.initPartFailed(key)
+	if building(done, e.Schema, e.Table) != nil {
+		// a version: its tables made by this process (a version a stop interrupted is dropped,
+		// never resumed: dropInterruptedVersions), its parts plain inserts with no delete pass
+		a.initPartsApplied(key)
+	} else {
+		a.initPartFailed(key) // in place: the parts of a process's first window delete their keys first
+	}
 	delete(done.Inits, key)
 	delete(done.Paused, e.Index)
 	done.Indexes = slices.DeleteFunc(done.Indexes, func(id string) bool { return id == e.Index })
@@ -455,9 +461,10 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 		return window
 	}
 	in := cp.m.Init
+	held := filesBytes(cp.files)
 	for _, seq := range rest {
-		if len(window) >= n {
-			break
+		if len(window) >= n || held >= loadWindowBytesMax {
+			break // the window's count, or its bytes (its parts' files, spooled or in memory: T18)
 		}
 		m, files, err := readSeq(a.tr, seq)
 		if err != nil {
@@ -469,8 +476,22 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 			break
 		}
 		window = append(window, c)
+		held += filesBytes(files)
 	}
 	return window
+}
+
+// loadWindowBytesMax: the most bytes of parts a load window holds (their files, on the spool's
+// disk or in memory), whatever its count in flight: parts of a gigabyte make a window of four
+const loadWindowBytesMax = 4 << 30
+
+// filesBytes is the bytes of a checkpoint's files.
+func filesBytes(files map[string][]byte) int64 {
+	var n int64
+	for _, b := range files {
+		n += int64(len(b))
+	}
+	return n
 }
 
 // loadsConcurrently: m is an init part with rows, not the last, of an index the destination
@@ -493,6 +514,7 @@ func (a *applier) loadsConcurrently(m wire.Manifest) bool {
 // moves to the last of them; a part applied after a failed one is applied again, its keys
 // deleted first (initPartFailed).
 func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*readCheckpoint, done *wire.Applied) (int, error) {
+	defer timeStage(stageWindow)()
 	in := window[0].m.Init
 	idx, ok := a.indexByID(in.Index)
 	if !ok || done.Paused[in.Index] != "" {
@@ -580,6 +602,7 @@ func (w *initWrite) rows() int64 {
 // metadata (partitions made ahead), so the parts of a load window are prepared one at a time,
 // then written at once (applyInitWindow).
 func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index, m wire.Manifest, files map[string][]byte, withDeletes bool, v *wire.IndexVersion) (*initWrite, error) {
+	defer timeStage(stagePrepare)()
 	if len(m.Tables) == 0 {
 		return nil, nil
 	}
@@ -644,6 +667,7 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 // writeInitPart writes a prepared init part, each group on its own session, threads at once,
 // and returns its rows, written whole.
 func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index, w *initWrite, threads int) (int64, error) {
+	defer timeStage(stageWrite)()
 	in, t := w.m.Init, w.t
 	jobs := map[string]func(context.Context) error{}
 	for name, g := range w.groups {
@@ -659,10 +683,16 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 				table = lt
 			}
 			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
+			keys := g.keys
 			if !w.withDeletes {
 				tf.Deletes, tf.DeleteRows = "", 0
+			} else if len(keys) == 0 {
+				// an init part carries its rows only: the keys of its delete pass taken from them
+				if keys, err = keysOfRows(g.rows, t.KeyPositions); err != nil {
+					return fmt.Errorf("init part %d of %s.%s: %w", in.Part, t.Schema, t.Table, err)
+				}
 			}
-			q, err := a.dest.Apply(ctx, c, t.Schema, table, tf, map[string][]byte{"d": g.keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
+			q, err := a.dest.Apply(ctx, c, t.Schema, table, tf, map[string][]byte{"d": keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
 			if err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
@@ -894,6 +924,32 @@ func (a *applier) initPartFailed(key string) {
 	delete(a.initClean, key)
 }
 
+// keysOfRows is the keys of rows (TSV lines), one line each: the fields at pos (the key columns'
+// places in a row, TableFiles.KeyPositions).
+func keysOfRows(rows []byte, pos []int) ([]byte, error) {
+	if len(pos) == 0 {
+		return nil, fmt.Errorf("its keys to delete first, and no key positions in its manifest")
+	}
+	out := make([]byte, 0, len(rows)/4)
+	k := make([]interface{}, len(pos))
+	for len(rows) > 0 {
+		var r []byte
+		r, rows = cutLine(rows)
+		fields := wire.DecodeTSV(r)
+		for i, p := range pos {
+			if p < 0 || p >= len(fields) {
+				return nil, fmt.Errorf("a row of %d values holds no key at %d", len(fields), p)
+			}
+			k[i] = nil
+			if fields[p] != nil {
+				k[i] = fields[p]
+			}
+		}
+		out = wire.EncodeTSV(out, k)
+	}
+	return out, nil
+}
+
 // partRows is the rows of one partition of a part, and their keys.
 type partRows struct {
 	rows, keys []byte
@@ -912,10 +968,13 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 		return out, 0
 	}
 	var skipped int64
+	withKeys := len(keys) > 0 // an init part carries its rows only (no keys)
 	for len(rows) > 0 {
 		var r, k []byte
 		r, rows = cutLine(rows)
-		k, keys = cutLine(keys)
+		if withKeys {
+			k, keys = cutLine(keys)
+		}
 		fields := wire.DecodeTSV(r)
 		var v interface{}
 		if pt.pos < len(fields) && fields[pt.pos] != nil {
@@ -932,7 +991,9 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 			out[name] = g
 		}
 		g.rows = append(append(g.rows, r...), '\n')
-		g.keys = append(append(g.keys, k...), '\n')
+		if withKeys {
+			g.keys = append(append(g.keys, k...), '\n')
+		}
 		g.n++
 	}
 	return out, skipped

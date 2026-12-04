@@ -144,6 +144,7 @@ func (p *pusher) Submit(m wire.Manifest, files map[string][]byte, commit func(n 
 		if err == nil {
 			n, err = writeCheckpoint(w, m, files)
 		}
+		releaseSpool(files) // a build's spooled part: written, or failed, its files go
 		p.results <- pushResult{job: j, n: n, err: err}
 	}()
 	return nil

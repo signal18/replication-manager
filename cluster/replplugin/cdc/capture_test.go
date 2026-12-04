@@ -26,7 +26,7 @@ func TestWaitRoomPauseWithLockHeld(t *testing.T) {
 	c.w = &diskQueue{dir: dir, maxPending: 1024, paused: func(p int64) { c.pausedMB.Store(p >> 10) }}
 	c.mu.Lock() // as flushLocked
 	done := make(chan struct{})
-	go func() { c.w.(*diskQueue).waitRoom(); close(done) }()
+	go func() { _ = c.w.(*diskQueue).waitRoom(); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for c.pausedMB.Load() == 0 {
 		if time.Now().After(deadline) {

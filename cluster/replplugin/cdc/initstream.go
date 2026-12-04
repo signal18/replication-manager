@@ -5,7 +5,6 @@
 package cdc
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -27,33 +26,33 @@ import (
 // does not know, a SELECT on a consistent snapshot of the source (range by range in table
 // mode, the index's query in index mode) or the split dump of a backup (chunk by chunk). The
 // capture publishes, through the transport, the index's -schema element, then the rows in
-// parts of at most initPartRows rows and initPartBytes bytes (held in memory, T18: the
+// parts of initPartBytes each (held in memory, T18: the
 // transport's bound pauses the stream, nothing is spooled), the last part with the init's
 // GTID. The apply makes the destination from the -schema element and loads the parts, never
 // reading the source.
 
 const (
 	defaultRangeStep = 10000
-	initPartRows     = 10000
-	initPartBytes    = 16 << 20
-	// consolidatedInitPartRows, consolidatedInitPartBytes: the parts of an init into a column
-	// store (ApplyConsolidated): each part is one bulk load, whose fixed cost (seconds on
-	// ColumnStore) dominated a part of 10000 rows (5M rows at 3000 rows/s, a test cluster
-	// 2026-12-02). Still bounded in memory (T18), the transport's bound pausing the stream.
-	consolidatedInitPartRows  = 500000
-	consolidatedInitPartBytes = 128 << 20
-	// rowInitPartRows, rowInitPartBytes: the parts of an init into a row engine (InnoDB, Aria),
-	// each one LOAD DATA LOCAL where the target allows it (bulkLoadMinRows)
-	rowInitPartRows  = 100000
-	rowInitPartBytes = 64 << 20
+	// defaultInitPartMB: the size of one init part, its encoded rows' bytes, when
+	// restore_batch_mb is unset (CDC_S3_STREAM.md, "The load speed of a build", 3): a part is cut
+	// by bytes, never by rows (a 14-column row and a JSON document differ a hundred times), with no
+	// time gate; spooled to disk, never held in memory (spool.go)
+	defaultInitPartMB = 1024
+	// maxInitPartMB: the most restore_batch_mb gives a part, the hard bound of one part in memory
+	// (T18); the transport's bound and the reader's window bound the parts held at once
+	maxInitPartMB = 1024
 )
 
-// initPartLimits are the rows and bytes of one init part into engine.
-func initPartLimits(engine string) (rows int64, bytes int) {
-	if EngineApplyOf(engine) == ApplyConsolidated {
-		return consolidatedInitPartRows, consolidatedInitPartBytes
+// initPartMB is restore_batch_mb (Config.RestoreBatchMB), set at the plugin's start; 0 the default.
+var initPartMB int
+
+// initPartBytes is the size at which an init part is cut: its rows' encoded bytes.
+func initPartBytes() int {
+	mb := initPartMB
+	if mb <= 0 {
+		mb = defaultInitPartMB
 	}
-	return rowInitPartRows, rowInitPartBytes
+	return min(mb, maxInitPartMB) << 20
 }
 
 // rowSource is where an init's rows come from.
@@ -138,18 +137,18 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 	}
 	var after []interface{}
 	for {
+		read := timeStage(stageSourceRead)
 		rows, q, err := dbhelper.SelectTableRange(ctx, s.conn, s.schema, s.table, s.cols, s.key, after, s.step)
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 		buf, err := readAll(rows)
+		read()
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		for _, r := range buf {
-			if err := fn(r); err != nil {
-				return err
-			}
+		if err := deliver(buf, fn); err != nil {
+			return err
 		}
 		if len(buf) < s.step {
 			return nil
@@ -178,6 +177,7 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 	}
 	var after []interface{}
 	for {
+		read := timeStage(stageSourceRead)
 		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
@@ -191,13 +191,12 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 			return fmt.Errorf("%w (%s)", err, query)
 		}
 		buf, err := readAll(rows)
+		read()
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, query)
 		}
-		for _, r := range buf {
-			if err := fn(r); err != nil {
-				return err
-			}
+		if err := deliver(buf, fn); err != nil {
+			return err
 		}
 		if upTo == nil {
 			return nil // the last range, open above
@@ -210,6 +209,19 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 			after[i] = v
 		}
 	}
+}
+
+// deliver gives each row of a range read to fn, the time it takes counted as the encoding (the
+// hand-off to an upload, inside fn, counted apart).
+func deliver(buf [][]interface{}, fn func([]interface{}) error) error {
+	start, handOff := time.Now(), stages.total(stageHandOff)
+	defer func() { stages.add(stageEncode, time.Since(start)-(stages.total(stageHandOff)-handOff)) }()
+	for _, r := range buf {
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readAll reads rows whole (text values, nil a NULL) and closes them.
@@ -399,8 +411,7 @@ type initJob struct {
 	rows                atomic.Int64
 	startedAt, doneAt   string
 	estSchema, estTable string // the table whose statistics estimate the total
-	// partRows, partBytes: the bounds of one part (initPartLimits of the index's engine)
-	partRows  int64
+	// partBytes: the size of one part (initPartBytes)
 	partBytes int
 	// version: the UUID of the version this init builds, drawn at its start when empty
 	version string
@@ -435,7 +446,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 		return nil, err
 	}
 	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos, name: tc.idx.Name, estSchema: tc.srcSchema, estTable: tc.srcTable}
-	j.partRows, j.partBytes = initPartLimits(tc.idx.TargetEngineName())
+	j.partBytes = initPartBytes()
 	partPos := -1
 	if tc.part != nil {
 		p, _ := positions(cols, []string{tc.part.column})
@@ -489,7 +500,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 		ss.minOf = meta.partitionOrigin()
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}
-	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())
+	j.partBytes = initPartBytes()
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
 		j.estSchema, j.estTable = meta.tables[0].schema, meta.tables[0].table
@@ -595,19 +606,20 @@ func expressionType(f field) string {
 	return ""
 }
 
-// initPart is the rows of the part being filled: in memory, bounded (initPartRows,
-// initPartBytes).
+// initPart is the rows of the part being filled: in memory, bounded (initPartBytes).
 type initPart struct {
-	rows, keys []byte
-	n          int64
-	size       int // the bytes counted without holding them (a part's total over its partitions)
+	rows []byte
+	sf   *spoolFile // the rows written to a spool file instead (spoolDir set)
+	n    int64
+	size int // the bytes counted without holding them (a part's total over its partitions)
 }
 
-func (p *initPart) full(rows int64, bytes int) bool {
-	if rows <= 0 || bytes <= 0 {
-		rows, bytes = initPartRows, initPartBytes
+// full: the part reached bytes (its rows' encoded size; 0: initPartBytes).
+func (p *initPart) full(bytes int) bool {
+	if bytes <= 0 {
+		bytes = initPartBytes()
 	}
-	return p.n >= rows || len(p.rows)+len(p.keys)+p.size >= bytes
+	return len(p.rows)+p.size >= bytes
 }
 
 // initSplit routes an init's rows to their destination partition: the partition column's place in
@@ -636,15 +648,14 @@ func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
 	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
 }
 
-// of is the partition of a row (one TSV line), "" when not partitioned.
-func (s *initSplit) of(line []byte) string {
+// of is the partition of a row (its values, nil a NULL), "" when not partitioned.
+func (s *initSplit) of(r []interface{}) string {
 	if s == nil {
 		return ""
 	}
-	fields := wire.DecodeTSV(bytes.TrimSuffix(line, []byte{'\n'}))
 	var v interface{}
-	if s.pos < len(fields) && fields[s.pos] != nil {
-		v = fields[s.pos]
+	if s.pos < len(r) && r[s.pos] != nil {
+		v = r[s.pos]
 	}
 	return s.p.route(v, s.first)
 }
@@ -679,7 +690,16 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	}
 	parts := map[string]*initPart{}
 	var total initPart // the part's rows and bytes, every partition counted
+	defer func() {
+		// a part not handed out (an error): its spooled files removed
+		for _, pp := range parts {
+			if pp.sf != nil {
+				pp.sf.release()
+			}
+		}
+	}()
 	n := 0
+	var line []byte // a row encoded, before it goes to its partition's spool file
 	flush := func(last bool) error {
 		n++
 		m := wire.Manifest{Init: &wire.InitPart{Index: elem.Index, Schema: elem.Schema, Table: elem.Table, Part: n, Last: last, GTID: gtid}}
@@ -687,19 +707,39 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
 		files := map[string][]byte{}
+		var held []*spoolFile
+		var err error
 		for _, name := range slices.Sorted(maps.Keys(parts)) {
 			pp := parts[name]
 			suffix := ""
 			if name != "" {
 				suffix = "." + name
 			}
-			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: pp.n, InsertRows: pp.n, Partition: name,
-				Deletes: fmt.Sprintf("init-%d%s.deletes.tsv", n, suffix), Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
-			files[t.Deletes], files[t.Inserts] = pp.keys, pp.rows
+			// the rows only: the keys, when a build needs them, are taken from the rows
+			// (KeyPositions, CDC_S3_STREAM.md "The load speed of a build", 1)
+			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, KeyPositions: j.keyPos, InsertRows: pp.n, Partition: name,
+				Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
+			files[t.Inserts] = pp.rows
+			if pp.sf != nil {
+				held = append(held, pp.sf)
+				if err == nil {
+					files[t.Inserts], err = pp.sf.mapped()
+				}
+			}
 			m.Tables = append(m.Tables, t)
 		}
 		parts, total = map[string]*initPart{}, initPart{}
-		return publish(m, files)
+		holdSpool(files, held)
+		if err != nil {
+			releaseSpool(files)
+			return err
+		}
+		defer timeStage(stageHandOff)()
+		if err := publish(m, files); err != nil {
+			releaseSpool(files) // not handed to an upload
+			return err
+		}
+		return nil
 	}
 	want := len(elem.Columns)
 	if j.doc != nil {
@@ -709,10 +749,6 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		if len(r) != want {
 			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), want, elem.Schema, elem.Table)
 		}
-		k := make([]interface{}, len(j.keyPos))
-		for i, p := range j.keyPos {
-			k[i] = r[p]
-		}
 		if j.doc != nil {
 			var err error
 			if r, err = j.doc.appendTo(r); err != nil {
@@ -720,19 +756,33 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			}
 		}
 		j.rows.Add(1)
-		line := wire.EncodeTSV(nil, r)
-		key := wire.EncodeTSV(nil, k)
-		name := split.of(line)
+		name := split.of(r)
 		pp := parts[name]
 		if pp == nil {
 			pp = &initPart{}
+			if spoolDir != "" {
+				// written to its file as it is encoded: a part of a gigabyte never in memory
+				var err error
+				if pp.sf, err = newSpoolFile(); err != nil {
+					return err
+				}
+			}
 			parts[name] = pp
 		}
-		pp.rows, pp.keys = append(pp.rows, line...), append(pp.keys, key...)
+		if pp.sf != nil {
+			line = wire.EncodeTSV(line[:0], r)
+			if _, err := pp.sf.Write(line); err != nil {
+				return err
+			}
+			total.size += len(line)
+		} else {
+			before := len(pp.rows)
+			pp.rows = wire.EncodeTSV(pp.rows, r)
+			total.size += len(pp.rows) - before
+		}
 		pp.n++
 		total.n++
-		total.size += len(line) + len(key)
-		if total.full(j.partRows, j.partBytes) {
+		if total.full(j.partBytes) {
 			return flush(false)
 		}
 		return nil

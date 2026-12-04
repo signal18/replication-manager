@@ -25,7 +25,7 @@ func TestInitSplitMatchesReader(t *testing.T) {
 	want := []string{"p20261105", "p20261106", "p20261105", "p20261105"}
 	pt := &partitionedTable{p: s.p, pos: 1, first: s.first}
 	for i, r := range rows {
-		if got := s.of([]byte(r)); got != want[i] {
+		if got := s.of(rowValues(r)); got != want[i] {
 			t.Errorf("row %d: %s, want %s", i, got, want[i])
 		}
 		g, _ := splitByPartition([]byte(r), []byte("k\n"), pt, time.Now())
@@ -33,8 +33,13 @@ func TestInitSplitMatchesReader(t *testing.T) {
 			t.Errorf("row %d: the reader routes it elsewhere: %v", i, g)
 		}
 	}
-	if (*initSplit)(nil).of([]byte(rows[0])) != "" {
+	if (*initSplit)(nil).of(rowValues(rows[0])) != "" {
 		t.Fatal("not partitioned: one file")
+	}
+	// an init part carries its rows only: the reader's groups hold no keys
+	g, _ := splitByPartition([]byte(rows[0]+rows[1]), nil, pt, time.Now())
+	if len(g) != 2 || g["p20261105"].keys != nil || g["p20261106"].n != 1 {
+		t.Fatalf("rows only: %+v", g)
 	}
 	files := map[string][]byte{"r1": []byte(rows[0] + rows[2]), "k1": []byte("1\n3\n"), "r2": []byte(rows[1]), "k2": []byte("2\n")}
 	groups, skipped := initGroups([]wire.TableFiles{{Partition: "p20261105", Inserts: "r1", Deletes: "k1"}, {Partition: "p20261106", Inserts: "r2", Deletes: "k2"}}, files, pt, time.Now())
@@ -64,4 +69,17 @@ func TestSplitUnpacked(t *testing.T) {
 	if out, _ := splitUnpacked(&indexMeta{columns: []string{"id"}}, tf, files); len(out) != 1 || out[0].Inserts != "r" {
 		t.Fatalf("not partitioned: %+v", out)
 	}
+}
+
+// rowValues is a TSV line's values as a source read gives them (nil a NULL).
+func rowValues(line string) []interface{} {
+	var out []interface{}
+	for _, f := range wire.DecodeTSV([]byte(strings.TrimSuffix(line, "\n"))) {
+		if f == nil {
+			out = append(out, nil)
+		} else {
+			out = append(out, f)
+		}
+	}
+	return out
 }
