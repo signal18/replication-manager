@@ -423,7 +423,6 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 		a.mu.Lock()
 		delete(a.loadTables, strings.ToLower(schema+"."+l.lt))
 		a.mu.Unlock()
-		loadTableWriters.Delete(strings.ToLower(schema + "." + l.lt))
 		return nil
 	})
 }

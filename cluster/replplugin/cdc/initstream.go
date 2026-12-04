@@ -433,8 +433,19 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	if err != nil {
 		return true, err
 	}
-	ranges := make(chan keyRange)
+	// the ranges are numbered as cut, and their chunks go to sink in that order (the key's
+	// order): a destination partition then receives its rows in key order, part after part, and
+	// its table's pages land contiguous (replication-plugin-load-pk-order). At most 2 ranges per
+	// reader are between their cut and their hand-over (inFlight: T18), the ones read ahead of a
+	// slow range waiting for it.
+	type numbered struct {
+		i int
+		r keyRange
+	}
+	ranges := make(chan numbered)
+	inFlight := make(chan struct{}, 2*len(s.readers))
 	type result struct {
+		i   int
 		c   *encodedChunk
 		err error
 	}
@@ -445,7 +456,12 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	go func() { // the bounds, on conn
 		defer wg.Done()
 		defer close(ranges)
-		for {
+		for i := 0; ; i++ {
+			select {
+			case inFlight <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			r, more, err := next()
 			if err != nil {
 				boundErr = err
@@ -453,7 +469,7 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 				return
 			}
 			select {
-			case ranges <- r:
+			case ranges <- numbered{i, r}:
 			case <-ctx.Done():
 				return
 			}
@@ -467,9 +483,9 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 		go func(c *sqlx.Conn) {
 			defer readers.Done()
 			for r := range ranges {
-				ch, err := s.readRangeEncoded(ctx, c, r, enc)
+				ch, err := s.readRangeEncoded(ctx, c, r.r, enc)
 				select {
-				case out <- result{c: ch, err: err}:
+				case out <- result{i: r.i, c: ch, err: err}:
 				case <-ctx.Done():
 					return
 				}
@@ -481,12 +497,19 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	}
 	go func() { readers.Wait(); close(out) }()
 	var ferr error
+	pending, nextOut := map[int]*encodedChunk{}, 0
 	for r := range out {
 		if ferr == nil && r.err != nil {
 			ferr = r.err
 		}
 		if ferr == nil {
-			ferr = sink(r.c)
+			pending[r.i] = r.c
+			for c, ok := pending[nextOut]; ok && ferr == nil; c, ok = pending[nextOut] {
+				delete(pending, nextOut)
+				nextOut++
+				ferr = sink(c)
+				<-inFlight
+			}
 		}
 		if ferr != nil {
 			cancel()

@@ -135,6 +135,10 @@ func SelectRangeUpperKey(ctx context.Context, conn *sqlx.Conn, schema, table str
 // key upTo (none: no upper bound): `SELECT * FROM (sql) AS d WHERE <after> AND <up to>`. The
 // condition is on the driving table's primary key, which MariaDB pushes into the derived table
 // (as RestrictedQuery's): each range reads its own rows of the join, never the whole of it.
+// With cols, the rows come ordered by them (ORDER BY d.<cols>): the order of the join is the
+// plan's (a query driven from a small joined table returned its rows in that table's order), and
+// the CDC loads each destination partition in the order its rows come, its pages contiguous only
+// when that is the key's (a sort of one range, nothing when the plan reads the key's order).
 func RangeQuery(sql string, cols []string, after, upTo []interface{}) (string, []interface{}, error) {
 	var conds []string
 	var args []interface{}
@@ -155,6 +159,13 @@ func RangeQuery(sql string, cols []string, after, upTo []interface{}) (string, [
 	q := "SELECT * FROM (" + sql + ") AS d"
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	if len(cols) > 0 {
+		order := make([]string, len(cols))
+		for i, c := range cols {
+			order[i] = "d." + QuoteMySQLIdentifier(c)
+		}
+		q += " ORDER BY " + strings.Join(order, ", ")
 	}
 	return q, args, nil
 }

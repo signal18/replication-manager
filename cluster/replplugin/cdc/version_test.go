@@ -156,29 +156,27 @@ func TestRebuildInKeyOrder(t *testing.T) {
 	}
 }
 
-// One writer at a time per load table: two writers of one table take turns, two tables are
-// written at once.
-func TestLockLoadTable(t *testing.T) {
+// One writer at a time per load table, in the order of the parts: a part's writer of a table
+// waits for the previous part's writer of the same table; another table, or the off-switch, waits
+// for nothing.
+func TestOrderTurns(t *testing.T) {
 	a := &applier{}
-	unlock := a.lockLoadTable("dwh.T_p1_u")
-	got := make(chan bool, 1)
-	go func() {
-		u := a.lockLoadTable("dwh.t_p1_u") // the same table, any case
-		got <- true
-		u()
-	}()
-	other := a.lockLoadTable("dwh.t_p2_u") // another table: not held
-	other()
-	select {
-	case <-got:
-		t.Fatal("a second writer of one load table did not wait for the first")
-	case <-time.After(50 * time.Millisecond):
+	last := map[string]chan struct{}{}
+	w1 := &initWrite{groups: map[string]*partRows{"p1": {}, "p2": {}}, targets: map[string]string{"p1": "t_p1_u", "p2": "t_p2_u"}}
+	w2 := &initWrite{groups: map[string]*partRows{"p1": {}, "p3": {}}, targets: map[string]string{"p1": "t_p1_u", "p3": "t_p3_u"}}
+	a.orderTurns(w1, last)
+	a.orderTurns(w2, last)
+	if w1.after["p1"] != nil || w1.after["p2"] != nil || w2.after["p3"] != nil {
+		t.Fatal("a first writer of a table waits for nothing")
 	}
-	unlock()
-	select {
-	case <-got:
-	case <-time.After(time.Second):
-		t.Fatal("the second writer never got its turn")
+	if w2.after["p1"] == nil || w2.after["p1"] != (<-chan struct{})(w1.turn["p1"]) {
+		t.Fatal("the second part's writer of p1 waits for the first's")
+	}
+	off := &applier{cfg: wire.Config{NoPkOrder: true}}
+	w3 := &initWrite{groups: map[string]*partRows{"p1": {}}, targets: map[string]string{"p1": "t_p1_u"}}
+	off.orderTurns(w3, last)
+	if w3.after != nil || w3.turn != nil {
+		t.Fatal("off: no turn")
 	}
 }
 

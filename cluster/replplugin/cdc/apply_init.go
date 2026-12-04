@@ -555,6 +555,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	errs := make([]error, len(window))
 	rows := make([]int64, len(window))
 	var wg sync.WaitGroup
+	turns := map[string]chan struct{}{} // each load table's latest writer in the window (orderTurns)
 	for i, c := range window {
 		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
 		c.m.Tables = intoTable(c.m.Tables, buildTable(done, c.m.Init.Schema, c.m.Init.Table))
@@ -571,6 +572,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 		if w == nil {
 			continue
 		}
+		a.orderTurns(w, turns)
 		wg.Add(1)
 		go func(i int, w *initWrite) {
 			defer wg.Done()
@@ -611,6 +613,37 @@ type initWrite struct {
 	// targets: per partition group, the table it is written into (a version's load table), its
 	// own table when absent
 	targets map[string]string
+	// after and turn: per partition group written into a load table one writer at a time, in
+	// the order of the parts (replication-plugin-load-pk-order): the turn of the previous part of
+	// the window that writes the same table (closed once it wrote it; nil none), and this part's,
+	// closed once it wrote it (orderTurns)
+	after map[string]<-chan struct{}
+	turn  map[string]chan struct{}
+}
+
+// orderTurns gives each load table group of w its turn after the previous part of the window
+// that writes the same table (last: load table -> the turn of its latest writer, the parts taken
+// in their order): the rows of a partition are appended part after part, in the source's order,
+// one writer at a time, so its pages land contiguous. Nothing with replication-plugin-load-pk-order
+// off.
+func (a *applier) orderTurns(w *initWrite, last map[string]chan struct{}) {
+	if a.cfg.NoPkOrder || w == nil {
+		return
+	}
+	for name := range w.groups {
+		lt := w.targets[name]
+		if lt == "" {
+			continue
+		}
+		if w.after == nil {
+			w.after, w.turn = map[string]<-chan struct{}{}, map[string]chan struct{}{}
+		}
+		if prev := last[lt]; prev != nil {
+			w.after[name] = prev
+		}
+		t := make(chan struct{})
+		w.turn[name], last[lt] = t, t
+	}
 }
 
 // rows is the rows of a prepared part, every group counted.
@@ -713,6 +746,20 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 	for name, g := range w.groups {
 		g := g
 		jobs[name] = func(ctx context.Context) error {
+			if t := w.turn[name]; t != nil {
+				defer close(t) // the next part's writer of this table goes on, whatever happens here
+			}
+			if prev := w.after[name]; prev != nil {
+				// the previous part's rows of this partition first: one writer at a time, in order
+				select {
+				case <-prev:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			// the write's deadline from its turn on, never counting the wait for it
+			ctx, cancel := context.WithTimeout(ctx, initPartDeadline)
+			defer cancel()
 			c, err := a.session(ctx, db)
 			if err != nil {
 				return err
@@ -721,11 +768,6 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 			table := t.Table
 			if lt := w.targets[name]; lt != "" {
 				table = lt
-				if !a.cfg.NoPkOrder {
-					// one writer at a time per load table: its rows land on contiguous pages
-					unlock := a.lockLoadTable(t.Schema + "." + lt)
-					defer unlock()
-				}
 			}
 			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
 			keys := g.keys
@@ -744,7 +786,7 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 			return nil
 		}
 	}
-	if err := partitionErrors(runPartitions(ctx, threads, initPartDeadline, jobs)); err != nil {
+	if err := partitionErrors(runPartitions(ctx, threads, 0, jobs)); err != nil { // each job its own deadline
 		return 0, fmt.Errorf("index %s: init part %d of %s.%s: %w", idx.Name, in.Part, t.Schema, t.Table, err)
 	}
 	var n int64
@@ -754,20 +796,6 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 	initRowsWritten.Add(n)
 	return n, nil
 }
-
-// lockLoadTable takes the writer's turn on a version's load table (schema.table): the parts of a
-// load window written at once never write one partition's table together, so each part's rows of
-// a partition are appended in one run of pages. The returned func gives the turn back.
-func (a *applier) lockLoadTable(name string) func() {
-	m, _ := loadTableWriters.LoadOrStore(strings.ToLower(name), &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
-
-// loadTableWriters: a mutex per load table (lockLoadTable), bounded by the load tables of the
-// builds this process ran (a few hundred names at most)
-var loadTableWriters sync.Map
 
 // initRowsWritten: the init rows this process wrote (a bench's measure)
 var initRowsWritten atomic.Int64

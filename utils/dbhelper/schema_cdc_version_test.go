@@ -263,3 +263,18 @@ func TestRebuildTableInKeyOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A range of an index's init: its driving key's bounds pushed into the derived table, its rows
+// ordered by that key (the load's order is the key's whatever the join's plan).
+func TestRangeQueryOrdered(t *testing.T) {
+	q, args, err := RangeQuery("SELECT s.id, c.name FROM s JOIN c ON c.id = s.c", []string{"id"}, []interface{}{10}, []interface{}{20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "SELECT * FROM (SELECT s.id, c.name FROM s JOIN c ON c.id = s.c) AS d WHERE ((d.`id` > ?)) AND ((d.`id` <= ?)) ORDER BY d.`id`"; q != want || len(args) != 2 {
+		t.Fatalf("%s %v", q, args)
+	}
+	if q, _, _ := RangeQuery("SELECT 1", nil, nil, nil); q != "SELECT * FROM (SELECT 1) AS d" {
+		t.Fatalf("no key, no order: %s", q)
+	}
+}
