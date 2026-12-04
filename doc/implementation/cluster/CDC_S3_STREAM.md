@@ -429,6 +429,12 @@ the in-flight tuner settling at 11-13. Decided:
    the exchanges stay one after the other (each takes the version table's exclusive metadata lock:
    run at once they only queue on it), then the load tables are dropped at once. The status times
    the assembly, its exchanges and the ANALYZE (`init-end assembly`, `exchanges`, `analyze`).
+8. **The document id check runs after the switch (04/12).** The count of rows and distinct
+   document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
+   24M rows. It now runs once the table serves (its version switched in), in the background, one
+   table at a time on a session of its own (`docIDChecksInBackground`, `doc id check` in the
+   status); no schema change. A key of one integer column is its own document id and cannot
+   collide; a composite key's id is 64 bits of an MD5 and can, rarely.
 
 ### Several streams into one destination table (decided 04/12)
 

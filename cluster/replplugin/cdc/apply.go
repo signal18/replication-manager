@@ -541,6 +541,7 @@ func (a *applier) runOnce(ctx context.Context) {
 		// change them without a live checkpoint (a switched version stayed "building" in the
 		// status until the next checkpoint of an idle source)
 		a.showVersions(done)
+		a.docIDChecksInBackground(ctx, db, done)
 		a.setErr(failed)
 	}
 }

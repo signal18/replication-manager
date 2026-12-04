@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	gmysql "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/jmoiron/sqlx"
@@ -264,6 +265,55 @@ func (a *applier) checkDocIDsWritten(ctx context.Context, conn *sqlx.Conn, t wir
 
 // docIDLookupBatch: the ids of one lookup.
 const docIDLookupBatch = 1000
+
+// the document id checks due: an init done, counted once its table serves (after its switch), one at
+// a time in the background on a session of its own (docIDChecksInBackground)
+var (
+	docIDChecksMu sync.Mutex
+	docIDChecks   = map[string]wire.Index{}
+	docIDChecking bool
+)
+
+// docIDCheckDue records that idx's table is counted once it serves.
+func docIDCheckDue(idx wire.Index) {
+	docIDChecksMu.Lock()
+	docIDChecks[indexID(idx)] = idx
+	docIDChecksMu.Unlock()
+}
+
+// docIDChecksInBackground starts the count of one due index whose table serves (no version of it
+// building), in a goroutine of its own, never two at once: the switch never waits for it.
+func (a *applier) docIDChecksInBackground(ctx context.Context, db *sqlx.DB, done wire.Applied) {
+	if db == nil {
+		return
+	}
+	docIDChecksMu.Lock()
+	defer docIDChecksMu.Unlock()
+	if docIDChecking {
+		return
+	}
+	for id, idx := range docIDChecks {
+		if building(&done, idx.Schema, idx.Table) != nil {
+			continue // still building: counted once switched in
+		}
+		delete(docIDChecks, id)
+		docIDChecking = true
+		go func() {
+			defer func() {
+				docIDChecksMu.Lock()
+				docIDChecking = false
+				docIDChecksMu.Unlock()
+			}()
+			c, err := a.session(ctx, db)
+			if err != nil {
+				return
+			}
+			defer closeConn(c)
+			a.checkDocIDCount(ctx, c, idx, idx.Schema, idx.Table)
+		}()
+		return
+	}
+}
 
 // checkDocIDCount: fewer distinct document ids than rows in an index's table is a collision (the
 // end of an init, after a merge).

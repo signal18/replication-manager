@@ -794,14 +794,10 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+loaded, false, false, "", "")
 				analyze()
 			}
-			if !idx.DocIDOn() {
-				// no document id: nothing to count
-			} else if c, err := a.session(ctx, db); err == nil {
-				err = a.checkDocIDCount(ctx, c, idx, in.Schema, loaded)
-				closeConn(c)
-				if err != nil {
-					return fmt.Errorf("index %s: %w", idx.Name, err)
-				}
+			if idx.DocIDOn() {
+				// counted after the switch, in the background (a count of 24M rows held the switch
+				// 45 s): a collision is reported (WARN0376), never a reason to hold the index
+				docIDCheckDue(idx)
 			}
 		}
 		if v != nil && v.Sub {
