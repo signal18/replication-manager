@@ -378,6 +378,30 @@ Two or more indexes (two sources, or two queries) may fill one destination table
    refuses one without a slice id, or with a slice another index of that table holds, or whose
    destination is not partitionable by `RANGE COLUMNS` (a PostgreSQL target: its own front later,
    T23), each with the reason.
+**How it is built (04/12, the Spider front confirmed over a UNION ALL view: MariaDB materializes a
+UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row index):**
+
+- **repman names each slice's table.** An index with a slice is given to its plugin as the table
+  `<t>_s<slice>` (`replPluginIndexOf`), and its query as `SELECT <slice> AS cdc_source, ...`: every
+  engine, every version, every init and delta of that index carries the column with no plugin change,
+  and its versions and switches are those of a single-stream index on `<t>_s<slice>`. Table-mode
+  indexes (copies, no query) take no slice until their copy carries the column.
+- **The shared front `<t>`** is a Spider front partitioned `RANGE COLUMNS(cdc_source)` (row and
+  InnoDB-like engines) whose partition of each slice reads `<t>_s<slice>` by name: a slice's version
+  switch (its RENAME of `<t>_s<slice>`) needs no change of the front. It is made, and made again when
+  a slice is added or removed, by repman on the child's master (`dbhelper`, under
+  `GET_LOCK('cdc_front:<schema>.<t>')`, one RENAME), `spider_direct_aggregate=0`, its Spider server
+  the one the CDC fronts use; information_schema never asks it its statistics
+  (`schema_spider_safe.go`).
+- **S3 slices without Spider over Spider:** an S3 slice's table is itself a Spider front over its S3
+  partition tables, and its rebuild repoints those partitions (and drops the S3 table replaced). The
+  shared front can read the S3 tables directly (`RANGE COLUMNS(cdc_source, <period>)`, a partition per
+  slice and period) only if the S3 plugin's repoint and its version switch rewrite the shared front's
+  partitions of their slice as well, under the same named lock, before the replaced S3 table is
+  dropped (else the shared front reads a dropped table until repman's next pass). That is a change
+  of the enterprise S3 plugin (`Packer.Repoint`, the VersionKeeper's switch), to be done with the
+  core's.
+
 8. **Tests:** unit tests of the put's refusals, the front statements (one slice repointed, the others
    kept from the definition), the named lock; on dev3 two sources (dev3 and a second parent cluster)
    into one table, a reload of one while the other streams, each checked by a full line diff of the
