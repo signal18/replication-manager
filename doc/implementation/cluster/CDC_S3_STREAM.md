@@ -193,6 +193,13 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    per destination partition per table, from the index's `partition-column` and `partition-period`
    (the partitioning code is shared: `splitByPartition` moves to the publisher, the reader no
    longer splits, T2); an index not partitioned has one CSV.
+   **The publisher unpacks an index-mode delta** at the cut: it runs the index's query restricted
+   to the source keys that changed, on its own source, and publishes the resulting rows (per
+   destination partition) with the changed source keys (`SourceKeys`), each table's files tagged
+   with the index id they were computed for (the live definition and a version's new one when a
+   definition changed). The reader writes them as they are and needs no connection to the source:
+   an index-mode index travels through S3 like a table-mode one (the refusals of the denormalize
+   mode over S3 removed).
 2. **A version** is identified by a UUID (32 hex digits, no dashes), recorded in the index's state
    with its snapshot GTID and its date. Its tables are one per destination partition,
    `<t>_<p>_<uuid>` (an index not partitioned: `<t>_<uuid>`); a name over 64 characters shortens
