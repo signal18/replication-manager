@@ -374,8 +374,8 @@ the in-flight tuner settling at 11-13. Decided:
 3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
    from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
    encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;
-   repman's `replication-plugin-restore-batch-mb`, API and GUI, 0 to 1024; default 1024 MB: 0 in
-   repman leaves the plugin's default), never by a row count, and with no time gate
+   repman's `replication-plugin-restore-batch-mb`: 256, 512 or 1024 MB, a select in the GUI, the API
+   refusing any other value; default 1024 MB), never by a row count, and with no time gate
    (`restore_batch_timeout_ms` is the stdin restore's; the stream after the init-end keeps
    `batch_timeout_ms`); the last part of an init is smaller. Rows stay a reported count. The seed's
    restore holds its checkpoint in memory: it takes `restore_batch_mb` up to 256 MB only.
