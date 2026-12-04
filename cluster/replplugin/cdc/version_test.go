@@ -78,11 +78,13 @@ func TestAssembleVersion(t *testing.T) {
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 		AddRow("p1", "RANGE COLUMNS", "`id`", "10").AddRow("p2", "RANGE COLUMNS", "`id`", "20").AddRow("p3", "RANGE COLUMNS", "`id`", "30"))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	// every load table looked at (at once on a target: here one session), then the exchanges one
+	// after the other, then the drops
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p2_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_" + uuidA + "` EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_" + uuidA + "` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p2_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p2_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
-	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
 	}
 	// a part applied again after its partition was attached: copied into it, never exchanged
@@ -93,12 +95,12 @@ func TestAssembleVersion(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `dwh`.`t_" + uuidA + "` SELECT * FROM `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
-	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
 	}
 	// switched already: the version's table gone, nothing to assemble
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}))
-	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

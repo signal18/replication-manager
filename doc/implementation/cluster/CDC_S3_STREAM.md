@@ -422,6 +422,13 @@ the in-flight tuner settling at 11-13. Decided:
    (`collectEvery`, the version's and the live init's). The reader's preparation of a part read
    every row of it for its latest partition value (27 s per gigabyte): a part the publisher split
    names its partition, read from the name (`startOf`).
+7. **The init-end runs at once what it can (04/12).** The assembly of a version (`assembleVersion`)
+   looked at, checked and exchanged its partitions' load tables one after the other: about a minute
+   for 60 day partitions on dev3. What does not touch the version's table (a load table's rows, its
+   engine, the range check of its rows) now runs on `replication-plugin-threads` sessions at once,
+   the exchanges stay one after the other (each takes the version table's exclusive metadata lock:
+   run at once they only queue on it), then the load tables are dropped at once. The status times
+   the assembly, its exchanges and the ANALYZE (`init-end assembly`, `exchanges`, `analyze`).
 
 ### Several streams into one destination table (decided 04/12)
 

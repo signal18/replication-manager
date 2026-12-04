@@ -280,7 +280,11 @@ func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, idx wire.Inde
 // assembleVersion exchanges each partition's load table into the version's table, then drops it.
 // A load table left empty (a partition with no row, or exchanged already by a run a stop cut) is
 // only dropped: exchanging it again would put the empty table back in place of the rows.
-func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion, idx wire.Index) error {
+// The work of each load table that does not touch the version's table (its rows looked at, its
+// engine, its rows' range checked) runs on threads sessions at once (db; nil: conn alone, one at a
+// time), the exchanges one after the other (each takes the version table's metadata lock), the
+// drops of the load tables at once again: the init-end of 60 partitions took a minute (04/12).
+func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion, idx wire.Index) error {
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+v.UUID)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
@@ -292,66 +296,131 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	}
+	type loadTable struct {
+		p, lt         string
+		has, attached bool
+		checked       bool // its rows inside the partition's range (an exchange without validation)
+	}
+	var lts []*loadTable
 	for _, p := range parts {
-		lt := versionPartTableName(base, p, v.UUID)
-		if !slices.Contains(tables, lt) {
-			continue
+		if lt := versionPartTableName(base, p, v.UUID); slices.Contains(tables, lt) {
+			lts = append(lts, &loadTable{p: p, lt: lt})
 		}
-		has, q, err := dbhelper.TableHasRows(ctx, conn, schema, lt)
-		if err != nil {
+	}
+	// at once, each on its own session: what a load table needs before its exchange
+	prepare := func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		var q string
+		var err error
+		if l.has, q, err = dbhelper.TableHasRows(ctx, c, schema, l.lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		attached := false
-		if has {
-			// rows of a part applied again after its partition was attached (a stop or a failure
-			// at the init-end): copied into the partition, never exchanged with it (the partition
-			// would go to the load table)
-			var q string
-			if attached, q, err = dbhelper.PartitionHasRows(ctx, conn, schema, v.Table, p); err != nil {
+		if !l.has {
+			return nil
+		}
+		// rows of a part applied again after its partition was attached (a stop or a failure at
+		// the init-end): copied into the partition, never exchanged with it (the partition would go
+		// to the load table)
+		if l.attached, q, err = dbhelper.PartitionHasRows(ctx, c, schema, v.Table, l.p); err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		// a load table in the index's shadow-reload-engine: to the target engine first, a
+		// partition at a time (one table of the target engine for the exchange, a small copy)
+		if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(c) {
+			if target == "" {
+				target = "InnoDB"
+			}
+			if cur, q, err := dbhelper.TableEngineConn(ctx, c, nil, schema, l.lt); err != nil {
+				return fmt.Errorf("%w (%s)", err, q)
+			} else if !strings.EqualFold(cur, target) {
+				q, err := dbhelper.ConvertTableEngineConn(ctx, c, nil, schema, l.lt, target, nil)
+				if err != nil {
+					return fmt.Errorf("the table of partition %s to %s: %w (%s)", l.p, target, err, q)
+				}
+				a.ranOnTarget(q, 0)
+			}
+		}
+		if !l.attached && !dbhelper.IsPostgresConn(c) {
+			// the server checks nothing in an exchange without validation: a row out of the
+			// partition's range would be pruned away from every query; checked here, at once
+			if q, err := dbhelper.CheckPartitionRange(ctx, c, schema, v.Table, l.p, l.lt); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
+			l.checked = true
 		}
-		if has {
-			// a load table in the index's shadow-reload-engine: to the target engine first, a
-			// partition at a time (one table of the target engine for the exchange, a small copy)
-			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(conn) {
-				if target == "" {
-					target = "InnoDB"
-				}
-				if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, lt); err != nil {
-					return fmt.Errorf("%w (%s)", err, q)
-				} else if !strings.EqualFold(cur, target) {
-					q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, lt, target, nil)
-					if err != nil {
-						return fmt.Errorf("the table of partition %s to %s: %w (%s)", p, target, err, q)
-					}
-					a.ranOnTarget(q, 0)
-				}
-			}
-		}
-		if has && attached {
-			q, err := dbhelper.CopyRowsInto(ctx, conn, schema, v.Table, lt)
+		return nil
+	}
+	if err := onSessions(ctx, a, db, conn, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		return prepare(ctx, c, l)
+	}); err != nil {
+		return err
+	}
+	// one after the other: each exchange takes the version table's exclusive metadata lock
+	done := timeStage(stageExchange)
+	for _, l := range lts {
+		switch {
+		case l.has && l.attached:
+			q, err := dbhelper.CopyRowsInto(ctx, conn, schema, v.Table, l.lt)
 			if err != nil {
-				return fmt.Errorf("partition %s of %s.%s: %w (%s)", p, schema, v.Table, err, q)
+				done()
+				return fmt.Errorf("partition %s of %s.%s: %w (%s)", l.p, schema, v.Table, err, q)
 			}
 			a.ranOnTarget(q, 0)
-		} else if has {
-			q, err := dbhelper.ExchangePartition(ctx, conn, schema, v.Table, p, lt, false)
+		case l.has:
+			var q string
+			var err error
+			if l.checked {
+				q, err = dbhelper.ExchangePartitionChecked(ctx, conn, schema, v.Table, l.p, l.lt)
+			} else {
+				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, l.p, l.lt, false)
+			}
 			if err != nil && isSyntaxError(err) {
 				// a server before WITHOUT VALIDATION (MariaDB 11.4): the rows checked by the server
-				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, p, lt, true)
+				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, l.p, l.lt, true)
 			}
 			if err != nil {
-				return fmt.Errorf("partition %s into %s.%s: %w (%s)", p, schema, v.Table, err, q)
+				done()
+				return fmt.Errorf("partition %s into %s.%s: %w (%s)", l.p, schema, v.Table, err, q)
 			}
 			a.ranOnTarget(q, 0)
 		}
-		if q, err := dropTable(ctx, conn, schema, lt); err != nil {
+	}
+	done()
+	// the load tables dropped at once (empty, or holding what the exchange left: nothing)
+	return onSessions(ctx, a, db, conn, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		if q, err := dropTable(ctx, c, schema, l.lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		delete(a.loadTables, strings.ToLower(schema+"."+lt))
+		a.mu.Lock()
+		delete(a.loadTables, strings.ToLower(schema+"."+l.lt))
+		a.mu.Unlock()
+		return nil
+	})
+}
+
+// onSessions runs fn for each item, on threads sessions of db at once (each its own, its errors
+// all said), or on conn one at a time when db is nil.
+func onSessions[T any](ctx context.Context, a *applier, db *sqlx.DB, conn *sqlx.Conn, items []T, name func(T) string, fn func(context.Context, *sqlx.Conn, T) error) error {
+	if db == nil {
+		for _, it := range items {
+			if err := fn(ctx, conn, it); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return nil
+	jobs := map[string]func(context.Context) error{}
+	for _, it := range items {
+		it := it
+		jobs[name(it)] = func(ctx context.Context) error {
+			c, err := a.session(ctx, db)
+			if err != nil {
+				return err
+			}
+			defer closeConn(c)
+			return fn(ctx, c, it)
+		}
+	}
+	return partitionErrors(runPartitions(ctx, a.cfg.Threads, initPartDeadline, jobs))
 }
 
 // isSyntaxError: MariaDB's error 1064 (a statement the server does not parse).

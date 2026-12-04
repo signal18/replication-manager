@@ -743,7 +743,9 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		if err != nil {
 			return err
 		}
-		err = a.assembleVersion(ctx, conn, in.Schema, in.Table, v, idx)
+		assemble := timeStage(stageInitEnd)
+		err = a.assembleVersion(ctx, db, conn, in.Schema, in.Table, v, idx)
+		assemble()
 		if err == nil {
 			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
 		}
@@ -788,7 +790,9 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				if dbhelper.IsPostgresConn(db) {
 					flavor = "PostgreSQL"
 				}
+				analyze := timeStage(stageAnalyze)
 				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+loaded, false, false, "", "")
+				analyze()
 			}
 			if !idx.DocIDOn() {
 				// no document id: nothing to count

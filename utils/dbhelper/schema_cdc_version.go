@@ -92,6 +92,27 @@ func ExchangePartition(ctx context.Context, conn *sqlx.Conn, schema, table, part
 	return query, err
 }
 
+// ExchangePartitionChecked exchanges partition of schema.table with schema.with WITHOUT VALIDATION,
+// its rows' range checked before by the caller (CheckPartitionRange, run at once for several
+// partitions: each exchange takes the table's exclusive metadata lock, its check does not need it).
+// PostgreSQL: ExchangePartition's own (ATTACH checks the bounds).
+func ExchangePartitionChecked(ctx context.Context, conn *sqlx.Conn, schema, table, partition, with string) (string, error) {
+	if IsPostgresConn(conn) {
+		return exchangePartitionPostgres(ctx, conn, schema, table, partition, with)
+	}
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	w, err := quotedTable(schema, with)
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + t + " EXCHANGE PARTITION " + QuoteMySQLIdentifier(partition) + " WITH TABLE " + w + " WITHOUT VALIDATION"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
 // CheckPartitionRange checks that every row of schema.with belongs to the RANGE partition
 // partition of schema.table: its expression at or above the previous partition's bound (the
 // first partition takes every lower value and NULL) and below its own (MAXVALUE: no bound). An

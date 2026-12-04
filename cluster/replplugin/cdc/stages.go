@@ -16,21 +16,24 @@ import (
 // times it ran. A stage whose busy time follows the wall time while the others wait is the serial
 // one. Bounded (T18): one entry per stage name, the names fixed below.
 const (
-	stageSourceRead = "source read"      // the init's range SELECTs, read whole
-	stageEncode     = "encode"           // rows to TSV, split per destination partition
-	stageHandOff    = "hand-off"         // a part handed to an upload: the wait for a free one
-	stageRoomWait   = "room wait"        // the transport's wait for room (the reader's in flight)
-	stageCompress   = "compress+write"   // a checkpoint compressed and written (per upload)
-	stageRead       = "read+decompress"  // the reader's read of a checkpoint
-	stagePrepare    = "prepare"          // a part's partitions made, its rows grouped
-	stageWrite      = "write part"       // a part's rows written into the target (per part)
-	stageWindow     = "load window"      // a load window, wall time (its parts at once)
-	stageApplyOne   = "apply checkpoint" // a checkpoint applied alone (not in a window)
-	stageIdle       = "reader idle"      // the reader's wait between two passes
+	stageSourceRead = "source read"       // the init's range SELECTs, read whole
+	stageEncode     = "encode"            // rows to TSV, split per destination partition
+	stageHandOff    = "hand-off"          // a part handed to an upload: the wait for a free one
+	stageRoomWait   = "room wait"         // the transport's wait for room (the reader's in flight)
+	stageCompress   = "compress+write"    // a checkpoint compressed and written (per upload)
+	stageRead       = "read+decompress"   // the reader's read of a checkpoint
+	stagePrepare    = "prepare"           // a part's partitions made, its rows grouped
+	stageWrite      = "write part"        // a part's rows written into the target (per part)
+	stageWindow     = "load window"       // a load window, wall time (its parts at once)
+	stageApplyOne   = "apply checkpoint"  // a checkpoint applied alone (not in a window)
+	stageIdle       = "reader idle"       // the reader's wait between two passes
+	stageInitEnd    = "init-end assembly" // a version's partitions put together (checks, exchanges, drops)
+	stageExchange   = "exchanges"         // the exchanges of the assembly, one after the other
+	stageAnalyze    = "analyze"           // the init-end's ANALYZE TABLE
 )
 
 var stageOrder = []string{stageSourceRead, stageEncode, stageHandOff, stageRoomWait, stageCompress,
-	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageIdle}
+	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stageExchange, stageAnalyze, stageIdle}
 
 type stageAcc struct {
 	d time.Duration
