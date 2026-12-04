@@ -271,7 +271,9 @@ func (a *applier) checkDocIDCount(ctx context.Context, conn *sqlx.Conn, idx wire
 	if !idx.DocIDOn() {
 		return nil
 	}
+	counted := timeStage(stageDocIDCheck)
 	rows, distinct, err := docIDCount(ctx, a.dest, conn, schema, table)
+	counted()
 	if err != nil {
 		return fmt.Errorf("document ids of %s.%s: %w", schema, table, err)
 	}

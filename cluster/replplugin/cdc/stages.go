@@ -30,10 +30,11 @@ const (
 	stageInitEnd    = "init-end assembly" // a version's partitions put together (checks, exchanges, drops)
 	stageExchange   = "exchanges"         // the exchanges of the assembly, one after the other
 	stageAnalyze    = "analyze"           // the init-end's ANALYZE TABLE
+	stageDocIDCheck = "doc id check"      // the count of rows and distinct document ids of a table
 )
 
 var stageOrder = []string{stageSourceRead, stageEncode, stageHandOff, stageRoomWait, stageCompress,
-	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stageExchange, stageAnalyze, stageIdle}
+	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stageExchange, stageAnalyze, stageDocIDCheck, stageIdle}
 
 type stageAcc struct {
 	d time.Duration
