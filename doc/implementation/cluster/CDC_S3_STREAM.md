@@ -873,6 +873,27 @@ maintainer's decision: no partitioned S3 table any more.
   server). The plugin refuses a target without it, with the reason.
 - **The live view** `<t>_live` is unchanged: it reads the front and the delta.
 
+### Spider link passwords: kept, rotated only deliberately (decided 04/12)
+
+A test child's MariaDB 11.8.9 crashed (04/12 18:30:55 UTC, SIGSEGV, exit 139, no stack trace in
+mariadb.err) after ten minutes of "Access denied for user 'repman_spider_728110f4'@'localhost'"
+and "..._k1" every pass (from 18:21), and "Unable to connect to foreign data source" on an
+information_schema.KEY_COLUMN_USAGE read of a Spider version table. The link keys' passwords had
+been drawn again while fronts were open through them (the parallel views' pass drew every key
+again every 15 s, the S3 destination drew key 0 again at each version), and those fronts kept the
+old one. Decided:
+
+- **A link that exists is kept** (`ensureSpiderLinkNamed`: its server in `mysql.servers` and its
+  account): only a missing key is made, with a new password. Built.
+- **The primary key of a Spider table** is read from its definition, never from
+  `information_schema.KEY_COLUMN_USAGE` (`spiderPrimaryKey`), as the statistics rule below. Built.
+- **A deliberate rotation** of a link's password (a security rotation, an account compromised)
+  never leaves an open front on the old one: under the named lock of each front that reads through
+  the key (`cdc_front:<schema>.<t>`, the shared fronts; the per-index fronts' own), the account and
+  its server are made again with the new password (`CREATE OR REPLACE USER`, `CREATE OR REPLACE
+  SERVER`), then `FLUSH TABLES` of those fronts (or the fronts made again), in that order, so the
+  next open reads the new server. To build after the current items.
+
 ### information_schema never asks a Spider table its statistics (04/12)
 
 A reload crashed MariaDB 12.3.4 four times on RapidSpace (SIGSEGV in `spider_db_set_names_internal`
