@@ -941,12 +941,9 @@ func (cluster *Cluster) BootstrapReplicationCleanup(ftwrl bool) error {
 
 		// reset all replication if go to master-slave
 		if !cluster.Conf.MultiTierSlave && !cluster.Conf.MultiMaster && !cluster.Conf.MultiMasterRing && !cluster.Conf.MultiMasterGrouprep && !cluster.Conf.MultiMasterWsrep {
-			if server.DBVersion.IsMySQLOrPercona() {
-				// every channel is removed, not the managed link only
-				server.removeEveryChannel(LinkByBootstrap)
-			} else {
-				server.ReplicationLink().Remove(LinkByBootstrap)
-			}
+			// the managed link only, whichever the engine: every channel was stopped above, an
+			// independent channel stays defined (T27)
+			server.ReplicationLink().Remove(LinkByBootstrap)
 		}
 
 	}
