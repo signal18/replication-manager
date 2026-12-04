@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // ReplicationPluginIndex is one index of an analytic child's denormalize mode (the CDC core,
@@ -88,6 +89,10 @@ type ReplicationPluginIndex struct {
 	// cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
 	// 0 (the default): the index alone fills its table. Index mode only.
 	Slice int `mapstructure:"slice" toml:"slice" json:"slice,omitempty"`
+	// Views: the named aggregate queries replication-manager makes parallel objects for over the
+	// index's table (CDC_S3_STREAM.md, "Generated parallel views of an index"): v_<name>,
+	// f_<name>, p_<name> in its schema; empty (the default): none
+	Views []ReplicationPluginIndexView `mapstructure:"views" toml:"views" json:"views,omitempty"`
 	// TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
 	// default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
 	TargetTTL int `mapstructure:"target-ttl" toml:"target-ttl" json:"targetTtl,omitempty"`
@@ -149,6 +154,9 @@ const ReplicationStreamAll = "all"
 
 func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if err := validateEntryName("index", idx.Name); err != nil {
+		return err
+	}
+	if err := validateIndexViews(idx); err != nil {
 		return err
 	}
 	if err := validateIndexSlice(idx); err != nil {
@@ -376,6 +384,16 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 			next, found = append(next, idx), true
 			continue
 		}
+		// a view's objects are named in the schema: one name per schema
+		if strings.EqualFold(e.SlaveSchema, idx.SlaveSchema) {
+			for _, a := range e.Views {
+				for _, b := range idx.Views {
+					if strings.EqualFold(a.Name, b.Name) {
+						return fmt.Errorf("index %s: view %s of %s is index %s's: give another name", idx.Name, b.Name, idx.SlaveSchema, e.Name)
+					}
+				}
+			}
+		}
 		// several streams into one table: each its own slice (CDC_S3_STREAM.md, "Several streams
 		// into one destination table")
 		for _, d := range indexDestTables(idx) {
@@ -550,4 +568,41 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		}
 	}
 	return b.String(), nil
+}
+
+// ReplicationPluginIndexView is one named aggregate query over an index's table: its group items
+// (a column, or an expression AS alias), its measures (COUNT, SUM, MIN, MAX or AVG of an expression
+// AS alias), an optional condition.
+type ReplicationPluginIndexView struct {
+	Name     string   `mapstructure:"name" toml:"name" json:"name"`
+	Group    []string `mapstructure:"group" toml:"group" json:"group,omitempty"`
+	Measures []string `mapstructure:"measures" toml:"measures" json:"measures"`
+	Where    string   `mapstructure:"where" toml:"where" json:"where,omitempty"`
+}
+
+// Parsed is v parsed (dbhelper.ParseParallelView), refused with the reason.
+func (v ReplicationPluginIndexView) Parsed() (dbhelper.ParallelView, error) {
+	return dbhelper.ParseParallelView(v.Name, v.Group, v.Measures, v.Where)
+}
+
+// validateIndexViews refuses an index's views that cannot be generated: a table-mode index (a copy
+// of several tables), a view that does not parse, a name twice.
+func validateIndexViews(idx ReplicationPluginIndex) error {
+	if len(idx.Views) == 0 {
+		return nil
+	}
+	if idx.TableMode() {
+		return fmt.Errorf("index %s: parallel views are an index-mode index's (one destination table)", idx.Name)
+	}
+	seen := map[string]bool{}
+	for _, v := range idx.Views {
+		if _, err := v.Parsed(); err != nil {
+			return fmt.Errorf("index %s: %w", idx.Name, err)
+		}
+		if seen[strings.ToLower(v.Name)] {
+			return fmt.Errorf("index %s: view %s twice", idx.Name, v.Name)
+		}
+		seen[strings.ToLower(v.Name)] = true
+	}
+	return nil
 }
