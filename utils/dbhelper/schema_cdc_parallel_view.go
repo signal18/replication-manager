@@ -61,9 +61,13 @@ func viewExpr(e string) error {
 	if viewForbidden.MatchString(e) {
 		return fmt.Errorf("%q: no ';' and no comment in an expression", e)
 	}
-	depth, quote := 0, rune(0)
+	depth, quote, escaped := 0, rune(0), false
 	for _, r := range e {
 		switch {
+		case escaped:
+			escaped = false
+		case quote != 0 && r == '\\' && quote != '`':
+			escaped = true
 		case quote != 0:
 			if r == quote {
 				quote = 0

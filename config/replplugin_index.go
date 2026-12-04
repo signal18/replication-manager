@@ -566,8 +566,56 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		if err := writeEntryToml(&b, section, "replication-plugin-index", part); err != nil {
 			return "", err
 		}
+		// the parallel views: an inline array of inline tables, in the index's own table (lost at a
+		// restart otherwise, dev3 04/12)
+		if len(e.Views) > 0 {
+			b.WriteString("views = " + indexViewsToml(e.Views) + "\n")
+		}
 	}
 	return b.String(), nil
+}
+
+// indexViewsToml is views as a TOML inline array of inline tables.
+func indexViewsToml(views []ReplicationPluginIndexView) string {
+	list := func(l []string) string {
+		q := make([]string, len(l))
+		for i, v := range l {
+			q[i] = tomlBasicString(v)
+		}
+		return "[" + strings.Join(q, ", ") + "]"
+	}
+	out := make([]string, len(views))
+	for i, v := range views {
+		t := "{name = " + tomlBasicString(v.Name) + ", group = " + list(v.Group) + ", measures = " + list(v.Measures)
+		if v.Where != "" {
+			t += ", where = " + tomlBasicString(v.Where)
+		}
+		out[i] = t + "}"
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+// tomlBasicString is s as a TOML basic string: backslash, quote and control characters escaped.
+func tomlBasicString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // ReplicationPluginIndexView is one named aggregate query over an index's table: its group items

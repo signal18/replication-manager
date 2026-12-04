@@ -221,3 +221,44 @@ func TestSlicedIndexes(t *testing.T) {
 		}
 	}
 }
+
+// An index's parallel views kept in the saved config (an inline array in the index's own table)
+// and read back whole; one that cannot be merged from partitions refused at the put.
+func TestReplicationPluginIndexViewsSaved(t *testing.T) {
+	conf := &Config{}
+	views := []ReplicationPluginIndexView{
+		{Name: "by_day", Group: []string{"DATE(entry_d) AS dy"}, Measures: []string{"COUNT(*) AS cnt", `SUM(IF(note = "a\"b", 1, 0)) AS n`}, Where: "w_id <= 5"},
+		{Name: "total", Measures: []string{"SUM(amount) AS amt"}},
+	}
+	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT id, entry_d, amount FROM s.t", SlaveSchema: "dwh", SlaveTable: "sales", Views: views}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := conf.ReplicationPluginIndexesToml("saved-c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := toml.Load(out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var back struct {
+		C struct {
+			Indexes []ReplicationPluginIndex `toml:"replication-plugin-index"`
+		} `toml:"saved-c1"`
+	}
+	if err := tree.Unmarshal(&back); err != nil || len(back.C.Indexes) != 1 {
+		t.Fatalf("%v %+v", err, back)
+	}
+	got := back.C.Indexes[0].Views
+	if len(got) != 2 || got[0].Measures[1] != views[0].Measures[1] || got[0].Where != "w_id <= 5" || got[0].Group[0] != "DATE(entry_d) AS dy" || len(got[1].Group) != 0 {
+		t.Fatalf("%+v\n%s", got, out)
+	}
+	bad := ReplicationPluginIndex{Name: "x", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "x", Views: []ReplicationPluginIndexView{{Name: "v", Measures: []string{"COUNT(DISTINCT a) AS n"}}}}
+	if err := conf.PutReplicationPluginIndex(bad); err == nil {
+		t.Fatal("a DISTINCT measure accepted")
+	}
+	clash := ReplicationPluginIndex{Name: "y", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "y", Views: []ReplicationPluginIndexView{{Name: "total", Measures: []string{"COUNT(*) AS n"}}}}
+	if err := conf.PutReplicationPluginIndex(clash); err == nil {
+		t.Fatal("a view name another index of the schema holds accepted")
+	}
+}
