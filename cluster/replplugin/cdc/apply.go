@@ -83,6 +83,18 @@ type applier struct {
 	// loadTables: the load tables of a version's partitions made by this process (lower
 	// schema.table): made once, before the writers insert (partLoadTables)
 	loadTables map[string]bool
+	// the applier of a version's sub-stream (versionApplier): version is the destination table's
+	// versions, its building one fed by this applier; noPosition, no position in the destination
+	// (the live one's); saveFn records its position; deadline ends its turn
+	version    *wire.IndexVersions
+	noPosition bool
+	saveFn     func(wire.Applied) error
+	deadline   time.Time
+	// versionNote: the last abort of a version's build, for the status; versionAppliers: the
+	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
+	versionNote     string
+	versionAppliers map[string]*applier
+	versions        []wire.IndexVersions
 }
 
 // fill puts what the apply did into a status line.
@@ -118,6 +130,7 @@ func (a *applier) fill(st *wire.Status) {
 			st.PublishedSeq = a.done.Seq
 		}
 	}
+	st.Versions, st.VersionNote = a.versions, a.versionNote
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
 	st.DocIDCollisions = append([]string(nil), a.collisions...)
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal
@@ -174,9 +187,11 @@ func (a *applier) published(seq, firstSourceTime int64) {
 // last failure (the target's "connection refused" while it was down) stayed the link's error,
 // its SQL thread shown stopped while it applied.
 func (a *applier) progressed(done wire.Applied) {
+	versions := versionsList(done.Versions) // a copy: the apply goes on changing its own
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.done = done
+	a.versions = versions
 	a.err = ""
 	for seq := range a.firstTimes {
 		if seq <= done.Seq {
@@ -407,6 +422,11 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 		if failed == nil {
+			// the versions built beside the live stream: a turn each, then switched in once
+			// caught up with the live position
+			failed = a.applyVersions(ctx, db, &done, appliedPath)
+		}
+		if failed == nil {
 			// the versions switched out, dropped once a live checkpoint after the switch applied
 			if dropped, err := a.dropOldVersions(ctx, db, &done); err != nil {
 				failed = err
@@ -445,6 +465,9 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		if ctx.Err() != nil {
 			return failed, true
 		}
+		if !a.deadline.IsZero() && time.Now().After(a.deadline) {
+			break // a version's turn is over: the live apply runs again (applyVersions)
+		}
 		if stale, err := a.tr.Stale(); err != nil {
 			failed = fmt.Errorf("checkpoint %d: %w", seq, err)
 			break
@@ -453,7 +476,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 			// never applied (markInterruptedInit)
 			next = nil
 			done.Seq = seq
-			if err := writeApplied(appliedPath, *done); err != nil {
+			if err := a.save(appliedPath, *done); err != nil {
 				failed = err
 				break
 			}
@@ -483,7 +506,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 					}
 				}
 				if applied > 0 {
-					if err := writeApplied(appliedPath, *done); err != nil {
+					if err := a.save(appliedPath, *done); err != nil {
 						failed = err
 						break
 					}
@@ -534,7 +557,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 				break
 			}
 		}
-		if err := writeApplied(appliedPath, *done); err != nil {
+		if err := a.save(appliedPath, *done); err != nil {
 			failed = err
 			break
 		}
@@ -542,6 +565,15 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		a.progressed(*done)
 	}
 	return failed, false
+}
+
+// save records a position: the applier's own file, or, for a version's sub-stream, its saveFn
+// (the version's position is in the live position's versions).
+func (a *applier) save(appliedPath string, done wire.Applied) error {
+	if a.saveFn != nil {
+		return a.saveFn(done)
+	}
+	return writeApplied(appliedPath, done)
 }
 
 // copyApplied is a deep copy of a position (its maps and lists), what a transaction aborted
@@ -557,6 +589,9 @@ func copyApplied(a wire.Applied) wire.Applied {
 // (InnoDB), or, through the staging, the staging's InnoDB (the destination may be Aria,
 // DuckDB...); none for a direct apply into a destination without one.
 func (a *applier) positioner() (Positioner, bool) {
+	if a.noPosition {
+		return nil, false
+	}
 	if p, ok := a.dest.(Positioner); ok {
 		return p, true
 	}
@@ -663,6 +698,8 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 		ct.SetCheckpoint(checkpointInfo{Seq: m.Seq, GTID: gtid, SourceTime: m.SourceTime})
 	}
 	switch {
+	case m.Version != nil:
+		return m.GTID, a.applyVersionElement(ctx, db, *m.Version, done)
 	case m.Schema != nil:
 		return m.GTID, a.applySchema(ctx, db, *m.Schema, done)
 	case m.Init != nil:
@@ -708,6 +745,12 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 		if len(m.Tables) == 0 {
 			return m.GTID, nil
 		}
+	}
+	// a version's catch-up writes its version's table; the live apply skips what a version
+	// switched in already holds
+	m.Tables = a.versionTables(m, done)
+	if len(m.Tables) == 0 {
+		return m.GTID, nil
 	}
 	if m.Tables, err = a.ensureDeltaPartitions(ctx, conn, m.Tables, files); err != nil {
 		return "", err
@@ -776,7 +819,7 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 			return "", err
 		}
 	}
-	if transactional {
+	if transactional && !a.noPosition {
 		if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
 			conn.ExecContext(context.Background(), "ROLLBACK")
 			return "", fmt.Errorf("the position in the destination: %w", err)

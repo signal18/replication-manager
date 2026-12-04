@@ -618,6 +618,10 @@ type Status struct {
 	Packed int64 `json:"packed,omitempty"`
 	// IndexesReady: the indexes whose init is done
 	IndexesReady []string `json:"indexesReady,omitempty"`
+	// Versions: the versions of each destination table (current, building, old), as the apply
+	// recorded them; VersionNote: the last version dropped or aborted, with the reason
+	Versions    []IndexVersions `json:"versions,omitempty"`
+	VersionNote string          `json:"versionNote,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -788,6 +792,9 @@ type State struct {
 	// interrupted: its checkpoints, from InitFrom on, are marked stale for the reader
 	// (StaleMarker) and the init is published again
 	InitFrom int64 `json:"initFrom,omitempty"`
+	// Versions: the versions this capture is building beside the live stream (InitKey -> UUID),
+	// each in its own sub-stream; found at a start, they are aborted and built again
+	Versions map[string]string `json:"versions,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
@@ -902,6 +909,13 @@ type IndexVersion struct {
 	Table string `json:"table"`
 	// Index: the index id that built it
 	Index string `json:"index,omitempty"`
+	// Sub: loaded from its own sub-stream (a reload beside the live stream); Seq and Applied: the
+	// sub-stream's position (the last checkpoint applied, its GTID); InitDone: its init-end
+	// applied, the catch-up deltas follow
+	Sub      bool   `json:"sub,omitempty"`
+	Seq      int64  `json:"seq,omitempty"`
+	Applied  string `json:"applied,omitempty"`
+	InitDone bool   `json:"initDone,omitempty"`
 }
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
@@ -915,6 +929,9 @@ type IndexVersions struct {
 	Building    *IndexVersion `json:"building,omitempty"`
 	Old         string        `json:"old,omitempty"`
 	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+	// SkipUntil: the GTID the current version was switched in at, from a sub-stream; a live
+	// checkpoint within it is skipped for this table (the version holds it), until one passes it
+	SkipUntil string `json:"skipUntil,omitempty"`
 }
 
 // VersionKey is the key of a destination table's versions in Applied.Versions.
@@ -980,6 +997,13 @@ func CheckpointDir(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".checkpoints"
 }
 
+// RebuildRequestPath is the request, beside a plugin's TOML, to build its indexes again as new
+// versions beside the live stream (replication-manager's index reload): the plugin takes it at
+// its start, its position kept.
+func RebuildRequestPath(configPath string) string {
+	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".rebuild"
+}
+
 // AppliedPath is the file replication-manager records the applied checkpoints in.
 func AppliedPath(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".applied.json"
@@ -1026,6 +1050,28 @@ type Manifest struct {
 	// DDL: a DDL read on a source table of an index, its own element between two micro
 	// checkpoints (none mixes rows from before and after it)
 	DDL *DDLElement `json:"ddl,omitempty"`
+	// Version: in the live stream, a version of an index built beside it (a reload while the
+	// stream has a position): its start (its sub-stream opened) or its abort (its tables dropped)
+	Version *VersionElement `json:"version,omitempty"`
+}
+
+// The operations of a VersionElement.
+const (
+	VersionStart = "start"
+	VersionAbort = "abort"
+)
+
+// VersionElement announces, in the live stream, a version built in its own sub-stream
+// (<stream>/v-<uuid>/): its init parts, then the deltas of a second binlog cursor from its
+// snapshot GTID. The reader loads and catches it up beside the live version, then switches it in.
+// An abort (the second cursor failed: its binlog purged) drops it, with the reason.
+type VersionElement struct {
+	Op     string `json:"op"`
+	UUID   string `json:"uuid"`
+	Index  string `json:"index"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // DDLElement is a DDL of the source on tables of an index: its statement, the schema it ran
@@ -1356,6 +1402,9 @@ func MapManifestSchemas(man *Manifest, m map[string]string) {
 	}
 	if man.DDL != nil {
 		man.DDL.Schema = mapped(man.DDL.Schema, "")
+	}
+	if man.Version != nil {
+		man.Version.Schema = mapped(man.Version.Schema, man.Version.Table)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -165,6 +166,22 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 		path := cluster.analyticIndexPath(name)
 		if _, err := os.Stat(path); err != nil {
 			return fmt.Errorf("index %s has no process yet (%s): nothing to reload", name, path)
+		}
+		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && cluster.Conf.ReplicationPluginReloadShadow {
+			// versions (CDC_S3_STREAM.md): the process keeps its position and builds the index
+			// again as a new version beside the live one, switched in once caught up; the live
+			// version keeps serving and receiving the stream meanwhile
+			release := cluster.holdReplPluginAt(path)
+			err := os.WriteFile(wire.RebuildRequestPath(path), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0640)
+			release()
+			if err != nil {
+				return fmt.Errorf("index %s: the reload request: %w", name, err)
+			}
+			if m := cluster.GetMaster(); m != nil {
+				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, LinkByOperator)
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, a new version of %s.%s is built beside the live one and switched in once caught up", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+			return nil
 		}
 		if err := cluster.purgeReplPluginIndexFiles(path, name, e.SlaveSchema, e.SlaveTable, true); err != nil {
 			return err

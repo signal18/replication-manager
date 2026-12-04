@@ -400,6 +400,8 @@ type initJob struct {
 	// partRows, partBytes: the bounds of one part (initPartLimits of the index's engine)
 	partRows  int64
 	partBytes int
+	// version: the UUID of the version this init builds, drawn at its start when empty
+	version string
 }
 
 // progress is the job's line of the status (wire.InitProgress).
@@ -620,7 +622,10 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	}
 	elem := j.elem
 	// every init builds a new version of its destination table (version.go)
-	elem.GTID, elem.PartitionFrom, elem.Version = gtid, from, NewVersionUUID()
+	elem.GTID, elem.PartitionFrom, elem.Version = gtid, from, j.version
+	if elem.Version == "" {
+		elem.Version = NewVersionUUID()
+	}
 	if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
 		return "", err
 	}
@@ -754,6 +759,16 @@ func startGTID(ctx context.Context, src *sqlx.DB, cfg wire.Config, jobs []*initJ
 // starts at the State's GTID, which no init's GTID precedes (a backup older than it is refused:
 // the transactions between the two would be lost).
 func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta, copies []*tableCopy) error {
+	jobs, err := c.pendingInits(ctx, src, metas, copies)
+	if err != nil || len(jobs) == 0 {
+		return err
+	}
+	return c.runInitJobs(ctx, src, jobs)
+}
+
+// pendingInits are the inits of metas and copies not published whole yet (an index no longer
+// configured forgotten from the State).
+func (c *capture) pendingInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta, copies []*tableCopy) ([]*initJob, error) {
 	c.mu.Lock()
 	known := map[string]bool{}
 	for _, m := range metas {
@@ -769,10 +784,12 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 	}
 	published := maps.Clone(c.state.Inits)
 	c.mu.Unlock()
-	jobs, err := initJobs(ctx, src, metas, copies, published)
-	if err != nil || len(jobs) == 0 {
-		return err
-	}
+	return initJobs(ctx, src, metas, copies, published)
+}
+
+// runInitJobs publishes jobs into the live stream, one after the other, before the binlog is read.
+func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob) error {
+	var err error
 	c.mu.Lock()
 	// the initial copy's start and end, in the State: what the stream's status shows
 	c.state.InitStartedAt, c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339), ""

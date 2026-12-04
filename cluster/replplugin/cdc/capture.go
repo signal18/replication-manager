@@ -97,6 +97,9 @@ type capture struct {
 	rowKeys map[string][]string
 	// inits: the inits of this run, their progress in the status line (set under mu)
 	inits []*initJob
+	// versionOf: the UUID of the version this capture is the second cursor of (its sub-stream),
+	// "" for the live capture
+	versionOf string
 }
 
 // noteTS records the source time of a transaction captured: the last one's, and the period's
@@ -370,7 +373,7 @@ func (c *capture) publishLocked(m wire.Manifest, files map[string][]byte) error 
 	if m.GTID == "" {
 		m.GTID = c.state.GTID
 	}
-	n, err := publishSized(c.w, m, files)
+	n, err := c.publish(m, files)
 	if err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
@@ -380,6 +383,15 @@ func (c *capture) publishLocked(m wire.Manifest, files map[string][]byte) error 
 }
 
 func (c *capture) String() string { return "replplugin-cdc" }
+
+// publish writes a checkpoint into the capture's transport: the live stream's counters for the
+// live capture, none for a version's second cursor (its own sub-stream).
+func (c *capture) publish(m wire.Manifest, files map[string][]byte) (int64, error) {
+	if c.versionOf != "" {
+		return publishTo(c.w, m, files)
+	}
+	return publishSized(c.w, m, files)
+}
 
 // flushLocked writes the period as a checkpoint at the current GTID, then the State. Its
 // wait for room blocks the binlog reading: the pause.
@@ -400,7 +412,7 @@ func (c *capture) flushLocked() error {
 		return nil
 	}
 	seq := c.state.Seq + 1
-	n, err := publishSized(c.w, wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files)
+	n, err := c.publish(wire.Manifest{Seq: seq, GTID: c.gtid, Tables: tables, Packs: packs, SourceTime: int64(c.lastTS)}, files)
 	if err != nil {
 		return fmt.Errorf("checkpoint %d: %w", seq, err)
 	}
@@ -851,16 +863,16 @@ func MainSource(dest Destination, src Source) {
 	runBinlog(c, ap, cfg, state, sig, tick, ticker)
 }
 
-// runBinlog is the core's own capture: the source's MariaDB binlog, from the State's GTID, or
-// after the seed's restore read on stdin.
-func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <-chan os.Signal, tick func(), ticker *time.Ticker) {
+// newSourceCanal is a binlog reader of cfg's source with the replica id serverID (0: canal's
+// own). The restore's rows come on stdin: no dump.
+func newSourceCanal(cfg wire.Config, serverID uint32) (*canal.Canal, error) {
 	ccfg := canal.NewDefaultConfig()
 	ccfg.Addr = fmt.Sprintf("%s:%d", cfg.Source.Host, cfg.Source.Port)
 	ccfg.User = cfg.Source.User
 	ccfg.Password = os.Getenv(wire.EnvSourcePassword)
 	ccfg.Flavor = mysql.MariaDBFlavor
-	if cfg.ServerID > 0 {
-		ccfg.ServerID = cfg.ServerID
+	if serverID > 0 {
+		ccfg.ServerID = serverID
 	}
 	ccfg.Dump.ExecutionPath = "" // no dump: the restore's rows come on stdin
 	// the tables carried are known at the restore's end: filtered in OnRow. canal keeps only
@@ -870,7 +882,17 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 	ccfg.ExcludeTableRegex = []string{`^mysql\..*$`} // replication_manager_schema's load-test tables are carried (#2015)
 	cc, err := canal.NewCanal(ccfg)
 	if err != nil {
-		fail(c, fmt.Errorf("source %s: %w", ccfg.Addr, err))
+		return nil, fmt.Errorf("source %s: %w", ccfg.Addr, err)
+	}
+	return cc, nil
+}
+
+// runBinlog is the core's own capture: the source's MariaDB binlog, from the State's GTID, or
+// after the seed's restore read on stdin.
+func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <-chan os.Signal, tick func(), ticker *time.Ticker) {
+	cc, err := newSourceCanal(cfg, cfg.ServerID)
+	if err != nil {
+		fail(c, err)
 	}
 	c.c = cc
 	cc.SetEventHandler(c)
@@ -911,16 +933,35 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 		c.mu.Unlock()
 	}
 	<-started
+	var beside []*initJob // the versions built beside the live stream, once it runs
 	if c.initSrc != nil {
-		// the inits not published yet, before the binlog: the delta follows them in the stream
-		// a status line per batch_timeout_ms during the inits too: they run before the binlog
-		// loop and its ticker, and the index list showed an index "waiting", its rows read
-		// unknown, for the hours of a large init
-		stop := startInitStatus(c, time.Duration(cfg.BatchTimeoutMs)*time.Millisecond)
-		err := c.runInits(applyCtx, c.initSrc, ap.indexes, c.copyList())
-		stop()
+		// replication-manager's reload of the indexes: built again, as new versions
+		if err := c.takeRebuildRequest(); err != nil {
+			fail(c, err)
+		}
+		// the versions a stop left are aborted: their inits are pending again
+		if err := c.abortStaleVersions(); err != nil {
+			fail(c, err)
+		}
+		jobs, err := c.pendingInits(applyCtx, c.initSrc, ap.indexes, c.copyList())
 		if err != nil {
 			fail(c, err)
+		}
+		if c.versionBuildsBeside(ap, jobs) {
+			// a feed with a position: the live stream goes on, the new versions are built
+			// beside it (versionbuild.go)
+			beside = jobs
+		} else if len(jobs) > 0 {
+			// the inits not published yet, before the binlog: the delta follows them in the stream
+			// a status line per batch_timeout_ms during the inits too: they run before the binlog
+			// loop and its ticker, and the index list showed an index "waiting", its rows read
+			// unknown, for the hours of a large init
+			stop := startInitStatus(c, time.Duration(cfg.BatchTimeoutMs)*time.Millisecond)
+			err := c.runInitJobs(applyCtx, c.initSrc, jobs)
+			stop()
+			if err != nil {
+				fail(c, err)
+			}
 		}
 	}
 	gset, err := mysql.ParseGTIDSet(mysql.MariaDBFlavor, c.state.GTID)
@@ -929,6 +970,9 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 	}
 	done := make(chan error, 1)
 	go func() { done <- cc.StartFromGTID(gset) }()
+	if len(beside) > 0 {
+		go c.runVersionBuilds(applyCtx, beside)
+	}
 	for {
 		select {
 		case <-ticker.C:

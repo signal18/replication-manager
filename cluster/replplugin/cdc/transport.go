@@ -92,6 +92,18 @@ func publish(tr Transport, m wire.Manifest, files map[string][]byte) error {
 
 // publishSized is publish, with the size of the checkpoint written.
 func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
+	n, err := publishTo(tr, m, files)
+	if err != nil {
+		return 0, err
+	}
+	streamBytes.Add(n)
+	publishedSeq.Store(m.Seq)
+	return n, nil
+}
+
+// publishTo writes one checkpoint into tr and returns its size, without the live stream's counters
+// (a version's sub-stream has its own numbers).
+func publishTo(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
 	if m.SourceTime == 0 {
 		m.SourceTime = time.Now().Unix() // an init part: the time it was read
 	}
@@ -107,8 +119,6 @@ func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64
 	if err := w.Close(); err != nil {
 		return 0, err
 	}
-	streamBytes.Add(cw.n)
-	publishedSeq.Store(m.Seq)
 	return cw.n, nil
 }
 

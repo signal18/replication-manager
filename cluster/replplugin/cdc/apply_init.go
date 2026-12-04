@@ -684,7 +684,11 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				}
 			}
 		}
-		if v != nil {
+		if v != nil && v.Sub {
+			// a version loaded beside the live stream: caught up from its snapshot by the deltas
+			// that follow in its sub-stream, switched in once it reaches the live position
+			v.InitDone = true
+		} else if v != nil {
 			// the version loaded, counted and measured: the clients switched to it at once
 			conn, err := a.session(ctx, db)
 			if err != nil {
