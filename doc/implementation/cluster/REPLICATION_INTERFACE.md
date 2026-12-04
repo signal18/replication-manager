@@ -211,7 +211,8 @@ Today `BootstrapReplication` (`prov.go`) holds the topologies as branches per en
    topology asked (`topology-target`).
 2. The topology must be in the plugin's manifest; otherwise the bootstrap is refused with the
    topologies the plugin offers.
-3. The cleanup before a bootstrap (every channel removed) stays an explicit operator request, as today.
+3. The cleanup before a bootstrap (every channel stopped, the managed link removed) stays an explicit operator
+   request, as today.
 4. `plugin.Bootstrap(cluster, topology, master)` sets the links up: for the binlog plugin, the
    `CHANGE MASTER` of each replica on the managed channel; for PostgreSQL logical, the publication
    then each subscription; for a CDC plugin, the feed and its initial load (today's seed of the child).
@@ -259,6 +260,93 @@ interface. A function is a verb of every plugin, or the bootstrap of one plugin.
 - A `trigger` plugin changes the client's database: off by default, an explicit switch (as
   `replication-plugin-feed-create-source-objects` for the PostgreSQL slot), and a `remove` that takes
   every trigger and table it created away.
+
+## The managed link's channel on MySQL and Percona (#2453)
+
+On MySQL and Percona a replication statement without `FOR CHANNEL` acts on every channel of the server
+(`STOP REPLICA`, `START REPLICA`, `RESET REPLICA`) or, when the server has several channels, is refused
+(`CHANGE`, error 3079, from the MySQL documentation). The managed link is one channel among others: a
+client can wire independent channels beside it, and those are the client's (T27, F1). So the statements
+that act on **one** link name its channel, and the statements that act on **every** channel are explicit
+and few.
+
+| Kind of link | Name | What repman sends |
+|---|---|---|
+| Managed, default channel | `""` (`replication-source-name` empty) | `FOR CHANNEL ''` (MySQL 5.7.6 and later) |
+| Managed, named channel | `replication-source-name` | `FOR CHANNEL '<name>'` |
+| Independent | any other name | no single-link verb touches it |
+| Explicit all-channel | none | the bootstrap cleanup stops every channel (`stopEveryChannel`: one unqualified `STOP`); the multi-tier bootstrap also removes every channel (`removeEveryChannel`: one unqualified `RESET ... ALL`) |
+
+- **One rule** (`mysqlNamesChannel`, `mysqlChannelClause`, `utils/dbhelper/replication.go`): on MySQL and
+  Percona the channel is named when it is non-empty, and for the default channel from 5.7.6. MariaDB and
+  PostgreSQL send what they sent.
+- **Single-link operations of the managed link** name it exactly: the status read, `StopSlave`,
+  `StartSlave` and the IO/SQL thread variants, `ResetSlaveStatement` (with and without `ALL`),
+  `ChangeMaster`, and the positional wait (`SOURCE_POS_WAIT` / `MASTER_POS_WAIT`, four-argument form with
+  the channel). The verbs of the `Replication` object are unchanged: `Promote` is still `Stop` then
+  `Remove` on the link's name, which now removes only that link.
+- **A channel the server does not have** gives `sql.ErrNoRows` (default channel) or server error 3074
+  (named channel). A status read never returns another channel's row, so a server whose channels are all
+  independent has no managed link and the monitor takes its existing "no replication channel" path.
+- **The paths that act on every channel are operator actions**: the replication bootstrap cleanup
+  (`BootstrapReplicationCleanup`: API, gRPC, MCP, `Bootstrap()`, and the `bootstrap-repli-ftwrl` rejoin
+  method, which only an explicit re-arm sets) and the multi-tier bootstrap. The cleanup follows MariaDB's
+  mechanism: it stops every channel (`stopEveryChannel`: `STOP ALL SLAVES` on MariaDB, one `STOP` with no
+  channel on MySQL and Percona), then removes the managed link only, through `Remove` (`RESET SLAVE '<name>'
+  ALL` on MariaDB, `RESET ... ALL FOR CHANNEL '<name>'` on MySQL and Percona, `FOR CHANNEL ''` for the default
+  channel). An independent channel stays defined, stopped, and keeps its recorded link change; no channel is
+  removed in place of a managed channel the server does not have. The multi-tier bootstrap stops and removes
+  every channel (`stopEveryChannel`, `removeEveryChannel`); `ResetAllSlaves` reads every channel, returns
+  `sql.ErrNoRows` and sends nothing when there is none, otherwise one unqualified `STOP` and one unqualified
+  `RESET ... ALL`, whatever order the server lists the channels in. Failover, switchover, automatic rejoin,
+  reseed and the monitor never call these.
+- **T27, what the paths stop, repoint or reset on MySQL and Percona**: promotion stops the managed channel
+  and runs `RESET ... ALL` on it only; survivors and the rejoin stop, repoint and start the managed
+  channel by name; reseed stops each channel of the last status by name and resets the managed channel's
+  positions without `ALL`; the bootstrap cleanup stops every channel and removes the managed one only (read from
+  the source of the release line, not run: with the default channel its unqualified `STOP` and `RESET ... ALL`
+  stopped and removed every channel, with a named managed channel only that one was stopped and removed); the
+  multi-tier bootstrap stops and removes every channel.
+- **Existing behavior this rule does not cover**: `ChangeReplicationPassword` and `SetSlaveHeartbeat` add
+  `FOR CHANNEL` only for a named channel, and `SetSlaveGTIDMode` sends no channel clause (their `STOP` and
+  `START` name the managed channel). Credential rotation and GTID-mode configuration return before `START`
+  when their `CHANGE` fails, so they can leave the managed channel stopped; heartbeat configuration starts
+  the channel again after a failed `CHANGE`.
+
+**Verified at runtime (disposable local Docker labs, one run each, recorded in the pull request):**
+MySQL 8.4.13 (one failover where the promoted replica also had an independent channel, which kept running;
+the all-channel helpers `StopAllSlaves` and `ResetAllSlaves` on a server with two named channels; one switchover); MySQL 8.0.46 and Percona
+Server 8.4.11 (one switchover each, the standard `testSwitchoverReadOnlyNoRplCheck` regtest: every `STOP`,
+`START`, `RESET` and `CHANGE` repman sent carried `FOR CHANNEL ''` and the positional wait ran in its
+four-argument form); MariaDB 11.8.9 (the same regtest: `STOP SLAVE`, `RESET SLAVE ALL`,
+`CHANGE MASTER TO ... MASTER_USE_GTID=SLAVE_POS`, `START SLAVE`, no channel clause). **Not run:**
+MySQL 5.7, Percona Server 8.0, group replication, `STOP`, `START`, `RESET` or `CHANGE` against an absent or
+unconfigured default channel (other than the two cleanup statements on the source, below), the failover,
+rejoin and reseed regtests, the complete bootstrap workflow.
+
+**Verified at runtime for the bootstrap cleanup (source head `0eda3cba6`, MySQL 8.4.13, a disposable two-node
+Docker lab, one run per scenario, through the operator API `replication/cleanup`; recorded in the pull
+request):** the test replica had its managed channel and an independent channel `external_test`. Managed
+default channel `''`: `STOP REPLICA` stopped every channel, `RESET REPLICA ALL FOR CHANNEL ''` removed the
+managed channel, `external_test` stayed defined and stopped. Managed named channel `managed_test`: the same,
+with `RESET REPLICA ALL FOR CHANNEL 'managed_test'`; no statement named the default channel and none was
+reset in its place. Each node received `RESET BINARY LOGS AND GTIDS`, `STOP REPLICA`, then that reset, and no
+unqualified `RESET ... ALL`; repman sent no `START` or `CHANGE` afterwards (read for 24 to 43 seconds).
+Limits of this run:
+
+- The independent channel was defined but never connected to its source (a source accepts one connection per
+  replica identity, so it could not stream from the managed channel's source; it was pointed at a closed
+  port). Its receiver was `CONNECTING` and its applier running before the cleanup, both `OFF` after. This
+  shows that the definition is kept and the threads are stopped, not that independent replication runs or
+  resumes; the channel was not restarted.
+- `RESET BINARY LOGS AND GTIDS` cleared the server-wide GTID execution state on both nodes while the data
+  rows remained.
+- The source has no channel: resetting the named channel there returned error 3074 (resetting the default
+  channel returned none). The cleanup does not propagate the error of the removal, so the HTTP 200 of the API
+  does not show that every statement succeeded; the state of the replica was read back instead.
+- No GTID election, switchover, failover, rejoin or reseed test was run at this head. The cleanup was not run
+  on MySQL 8.0, Percona Server or MariaDB (unit tests on a mocked connection only), nor was the multi-tier
+  bootstrap.
 
 ## Where the code is today (steps 1, 2, 2b, 3 and 4, coded and tested)
 
@@ -528,6 +616,6 @@ Nothing changed: each path sends the statements it sent before, on the same chan
   channel to the primary only when it pointed there, start it; the PITR restore and the staging
   refresh remove the managed channel (`RESET SLAVE ALL`, as before: a gap of T27 noted, not
   changed by this move);
-- replication bootstrap (`prov.go`, an operator action): stop and remove every channel, then set
-  up the topology;
+- replication bootstrap (`prov.go`, an operator action): stop every channel and remove the managed link
+  (the multi-tier bootstrap removes every channel too), then set up the topology;
 - the API: start, stop, reset all, skip, rejoin on the operator's request.

@@ -247,13 +247,13 @@ func TestResetSlave_CommandGeneration(t *testing.T) {
 		{"MySQL positions, named channel", false, "belair", mysql80, "RESET SLAVE FOR CHANNEL 'belair'"},
 		{"MySQL link deleted", true, "belair", mysql80, "RESET SLAVE ALL FOR CHANNEL 'belair'"},
 		{"MySQL 8.4 positions, named channel", false, "belair", mysql84, "RESET REPLICA FOR CHANNEL 'belair'"},
-		{"MySQL default channel", false, "", mysql80, "RESET SLAVE"},
+		{"MySQL default channel", false, "", mysql80, "RESET SLAVE FOR CHANNEL ''"},
 		{"PostgreSQL drops the subscription", false, "", pg, "DROP SUBSCRIPTION alltables"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// #2093: a named channel is always named, ALL or not (MySQL's RESET without
-			// FOR CHANNEL resets every channel)
+			// #2093: a channel is always named, ALL or not, the default one ("") too (MySQL's
+			// RESET without FOR CHANNEL resets every channel)
 			if got := ResetSlaveStatement(tt.all, tt.channel, tt.ver); got != tt.want {
 				t.Errorf("ResetSlaveStatement(%v, %q) = %q, want %q", tt.all, tt.channel, got, tt.want)
 			}
@@ -1015,8 +1015,9 @@ func TestStartSlaveThreads(t *testing.T) {
 		}{
 			{mariadb, "", "START SLAVE " + thread},
 			{mariadb, "c1", "START SLAVE 'c1' " + thread},
-			{mysql80, "", "START SLAVE " + thread},
+			{mysql80, "", "START SLAVE " + thread + " FOR CHANNEL ''"},
 			{mysql80, "c1", "START SLAVE " + thread + " FOR CHANNEL 'c1'"},
+			{mysql84, "", "START REPLICA " + thread + " FOR CHANNEL ''"},
 			{mysql84, "c1", "START REPLICA " + thread + " FOR CHANNEL 'c1'"},
 		} {
 			db, mock, err := sqlmock.New()

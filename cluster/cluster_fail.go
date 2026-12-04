@@ -791,6 +791,216 @@ func (cluster *Cluster) electSwitchoverGroupReplicationCandidate(l []*ServerMoni
 	return -1
 }
 
+// receivedGtid is the GTID position a replica received from its source: the position both elections rank by while the master
+// is down. The parser follows the GTID format of the engine: MariaDB's Gtid_IO_Pos is a domain-server-seq list (gtid.NewList);
+// MySQL's and Percona's Retrieved_Gtid_Set is a UUID set (gtid.NewMySQLList, #2451).
+// A replica without GTID replication has no retrieved set and scores 0: the binlog position decides only when the highest
+// election score is 0.
+func (cluster *Cluster) receivedGtid(sl *ServerMonitor, ss *dbhelper.SlaveStatus) *gtid.List {
+	if sl.DBVersion.IsMySQLOrPerconaGreater57() && sl.HasGTIDReplication() {
+		return gtid.NewMySQLList(ss.RetrievedGtidSet.String, cluster.GetCrcTable())
+	}
+	return gtid.NewList(ss.GtidIOPos.String)
+}
+
+// failedPrimaryGTID is the set of identities (gtid.Identity: a UUID and, for a tagged GTID, its tag) whose progress counts when the
+// failed master's replicas are ranked. A replica that restarted with relay_log_recovery=ON, or was reset, applied everything but has
+// an empty Retrieved_Gtid_Set: its progress is in its executed set, which is server-wide, so only the identities that belong to the
+// failed master's history are read from it. The identity is the origin of a transaction; which server delivered it does not change it.
+type failedPrimaryGTID map[gtid.Identity]struct{}
+
+// buildFailedPrimaryGTID selects the relevant identities: those of the master's last-known executed set (ref, nil when no
+// refresh of the master ever completed), those of the Retrieved sets of the replicas attributed to the master (retrieved, the
+// managed channel only) and the master's own untagged UUID (own, its HashUUID, 0 when unknown). A nil or empty reference adds
+// nothing. It returns nil when no identity is established at all: the failed master's replicas are then ranked as before
+// (receivedGtid), a compatibility fallback that does not resolve the case of a replica whose Retrieved_Gtid_Set was cleared.
+// The reference is only read: it is the monitored list and is neither sorted nor modified.
+func buildFailedPrimaryGTID(ref *gtid.List, own uint64, retrieved []*gtid.List) failedPrimaryGTID {
+	r := failedPrimaryGTID{}
+	for _, l := range retrieved {
+		if l == nil {
+			continue
+		}
+		for _, g := range *l {
+			r[g.Identity()] = struct{}{}
+		}
+	}
+	if ref != nil {
+		for _, g := range *ref {
+			r[g.Identity()] = struct{}{}
+		}
+	}
+	if own != 0 {
+		r[gtid.Identity{ServerID: own}] = struct{}{}
+	}
+	if len(r) == 0 {
+		return nil
+	}
+	return r
+}
+
+// progress is the replica's progress on the failed master's history: for each relevant identity the higher of its executed
+// and its received sequence (retrieved is the managed channel's Retrieved set), through the identity-wise merge of utils/gtid. An
+// identity that is not relevant contributes nothing, whichever set holds it. The reference decides which identities count, never
+// how far they went: a replica may hold more than the master's last snapshot. The sequences are the upper endpoints of
+// gtid.NewMySQLList, as for any other election score.
+func (r failedPrimaryGTID) progress(executed, retrieved *gtid.List) []uint64 {
+	var e, t gtid.List
+	if executed != nil {
+		e = *executed
+	}
+	if retrieved != nil {
+		t = *retrieved
+	}
+	var relevant gtid.List
+	for _, g := range e.MergeByIdentity(t) {
+		if _, ok := r[g.Identity()]; ok {
+			relevant = append(relevant, g)
+		}
+	}
+	return relevant.GetSeqNos()
+}
+
+// isReplicatingFromFailedMaster tells whether the managed channel of the replica has the failed master as its source, as the
+// topology resolves it (GetMasterFromReplication). It decides only which replicas add identities to the relevant ones: a
+// replica below a relay, or on an external source, is not attributed and adds none.
+func (cluster *Cluster) isReplicatingFromFailedMaster(sl *ServerMonitor) bool {
+	src, _ := cluster.GetMasterFromReplication(sl)
+	return src != nil && cluster.master != nil && src.URL == cluster.master.URL
+}
+
+// failedPrimaryGTIDSources says what established the relevant identities of one election, as counts only: never a GTID set, the
+// master's UUID or its executed set. It is what the election diagnostic logs.
+type failedPrimaryGTIDSources struct {
+	master    string // the failed master's URL
+	applies   bool   // the master is failed and a replica of the cluster is on the MySQL or Percona GTID path: the failed-master reading above is used
+	reference int    // entries of the master's last-known executed set (0: no refresh of the master ever completed, or the set it read is empty)
+	replicas  int    // replicas whose managed channel has the failed master as its source
+	retrieved int    // entries in their Retrieved sets, counted per replica: an identity held by several replicas counts once for each
+	own       bool   // the master's own UUID is known
+	relevant  int    // distinct identities established, however many sources gave them: 0 is the compatibility fallback (receivedGtid)
+}
+
+// diagnostic is the line an election logs about its relevant identities, once per election and never per replica; no level and no
+// text when the failed-master reading of the MySQL or Percona GTID path does not apply (the master is alive, or no replica is on that
+// path). The level follows forcingLog as elecSkipLevel does, because electFailoverCandidate also runs on every monitoring tick while
+// the master is failed: the compatibility fallback, a degraded ranking, is a WARNING in a real failover attempt and DEBUG on a poll;
+// the sources of an established set are INFO in an attempt and DEBUG on a poll. A missing last-known executed set alone is not the
+// fallback while a replica's Retrieved set or the master's own UUID gives an identity.
+func (s failedPrimaryGTIDSources) diagnostic(forcingLog bool) (level, msg string) {
+	if !s.applies {
+		return "", ""
+	}
+	own := "unknown"
+	if s.own {
+		own = "known"
+	}
+	from := fmt.Sprintf("last-known executed set %d, %d attributed replicas with %d in their retrieved sets, own UUID %s", s.reference, s.replicas, s.retrieved, own)
+	if s.relevant == 0 {
+		return elecSkipLevel(forcingLog), fmt.Sprintf("Election GTID origins of failed master %s: none established (%s); falling back to retrieved GTID progress; replicas with an empty retrieved set may have their progress understated", s.master, from)
+	}
+	level = config.LvlDbg
+	if forcingLog {
+		level = config.LvlInfo
+	}
+	return level, fmt.Sprintf("Election GTID origins of failed master %s: %d relevant (%s)", s.master, s.relevant, from)
+}
+
+// logFailedPrimaryGTID writes the diagnostic of an election that has just read its relevant identities.
+func (cluster *Cluster) logFailedPrimaryGTID(forcingLog bool, src failedPrimaryGTIDSources) {
+	if level, msg := src.diagnostic(forcingLog); level != "" {
+		cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, level, "%s", msg)
+	}
+}
+
+// newFailedPrimaryGTID is the relevant identities alone (see failedPrimaryGTIDFor).
+func (cluster *Cluster) newFailedPrimaryGTID(l []*ServerMonitor) failedPrimaryGTID {
+	rel, _ := cluster.failedPrimaryGTIDFor(l)
+	return rel
+}
+
+// failedPrimaryGTIDFor is read once by each election, before its loop, so that every replica is ranked against the same
+// identities; nil while the master is not failed, and when no identity is established (see buildFailedPrimaryGTID). The
+// replicas on the MySQL or Percona GTID path are the ones it concerns, the master only gives its state, last-known executed
+// set and UUID. The sources say where the identities came from, for the election diagnostic.
+func (cluster *Cluster) failedPrimaryGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, failedPrimaryGTIDSources) {
+	m := cluster.master
+	if m == nil || m.State != stateFailed {
+		return nil, failedPrimaryGTIDSources{}
+	}
+	return cluster.masterGTIDFor(l)
+}
+
+// liveMasterGTIDFor is the same set of identities while the master is ALIVE (read once by each election, before its loop); nil
+// when the master is failed (failedPrimaryGTIDFor reads that case), when the master is not on the MySQL or Percona GTID path (a
+// MariaDB, PostgreSQL, unsupported or unknown version: the domain filter ranks, and a Retrieved identity of an attributed replica must
+// not establish a reference there; the master itself needs no replication channel) and when no identity is established. The master's reference is
+// its cached executed set, which is the last snapshot the monitor acquired: a failed read keeps the previous one, so it can be older
+// than a tick, and an identity born since is missing from it; the Retrieved identities of the attributed replicas add the ones they
+// already received. The reference is therefore not claimed complete, and it carries no provenance of a transaction.
+func (cluster *Cluster) liveMasterGTIDFor(l []*ServerMonitor) failedPrimaryGTID {
+	if m := cluster.master; m == nil || m.State == stateFailed || !m.DBVersion.IsMySQLOrPerconaGreater57() {
+		return nil
+	}
+	rel, _ := cluster.masterGTIDFor(l)
+	return rel
+}
+
+// masterGTIDFor reads the identities of the master's history, whatever its state: the reading of failedPrimaryGTIDFor.
+func (cluster *Cluster) masterGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, failedPrimaryGTIDSources) {
+	m := cluster.master
+	src := failedPrimaryGTIDSources{master: m.URL, own: m.HashUUID != 0}
+	var retrieved []*gtid.List
+	for _, sl := range l {
+		if sl.SourceClusterName != cluster.Name || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+			continue
+		}
+		src.applies = true
+		ss, err := sl.GetSlaveStatus(sl.ReplicationSourceName)
+		if err != nil || !cluster.isReplicatingFromFailedMaster(sl) {
+			continue
+		}
+		list := gtid.NewMySQLList(ss.RetrievedGtidSet.String, cluster.GetCrcTable())
+		retrieved = append(retrieved, list)
+		src.replicas++
+		src.retrieved += len(*list)
+	}
+	var ref *gtid.List
+	if m.DBVersion == nil || !m.DBVersion.IsMariaDB() {
+		ref = m.GTIDBinlogPos
+	}
+	if ref != nil {
+		src.reference = len(*ref)
+	}
+	rel := buildFailedPrimaryGTID(ref, m.HashUUID, retrieved)
+	src.relevant = len(rel)
+	return rel, src
+}
+
+// failedMasterSeqnos are the sequences a replica is ranked by while the master is down. A replica on the MySQL or Percona GTID
+// path is ranked by its progress on the relevant identities (progress), from its executed set and the Retrieved set of its
+// managed channel, whichever server delivers it. Any other replica, and every replica when no identity is established, keeps
+// receivedGtid on the domain of the master.
+func (cluster *Cluster) failedMasterSeqnos(sl *ServerMonitor, ss *dbhelper.SlaveStatus, rel failedPrimaryGTID) []uint64 {
+	if rel == nil || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		return cluster.receivedGtid(sl, ss).GetSeqDomainIdNos(cluster.master.DomainID)
+	}
+	crc := cluster.GetCrcTable()
+	return rel.progress(gtid.NewMySQLList(ss.ExecutedGtidSet.String, crc), gtid.NewMySQLList(ss.RetrievedGtidSet.String, crc))
+}
+
+// liveMasterSeqnos are the sequences a replica is ranked by while the master is alive. A replica on the MySQL or Percona GTID path is
+// ranked by its EXECUTED progress on the identities of the master's history (rel, liveMasterGTIDFor): an identity is a UUID and, for a
+// tagged GTID, its tag, so a tag is a namespace inside its UUID and the same tag under another UUID is another sequence. Received
+// (Retrieved) progress does not count while the master is alive. Any other replica, and every replica when no identity is established,
+// keeps the domain filter of the master: the domain is a MariaDB replication stream, and it is 0 for a MySQL or Percona master.
+func (cluster *Cluster) liveMasterSeqnos(sl *ServerMonitor, rel failedPrimaryGTID) []uint64 {
+	if rel == nil || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		return sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+	}
+	return rel.progress(sl.SlaveGtid, nil)
+}
+
 // Returns a candidate from a list of slaves. If there's only one slave it will be the de facto candidate.
 func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog bool) int {
 	ll := len(l)
@@ -800,6 +1010,10 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 	hiseq := 0
 	var max uint64
 	var maxpos uint64
+	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
+	rel, src := cluster.failedPrimaryGTIDFor(l)
+	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 
 	for i, sl := range l {
 		/* If server is in child cluster, do not elect it in switchover */
@@ -890,9 +1104,9 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				//	seqnos = sl.SlaveGtid.GetSeqNos()
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
 		}
 
@@ -953,6 +1167,10 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 	HaveOneValidReader := false
 
 	trackposList := make([]Trackpos, ll)
+	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
+	rel, src := cluster.failedPrimaryGTIDFor(l)
+	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 	for i, sl := range l {
 		trackposList[i].URL = sl.URL
 		trackposList[i].Indice = i
@@ -1044,9 +1262,9 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				// Need MySQL GTID support
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
 		}
 

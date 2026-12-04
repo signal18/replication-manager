@@ -232,14 +232,63 @@ func GetVariables(db *sqlx.DB, myver *version.Version) (map[string]string, strin
 // GetVariablesCase retrieves global variables with optional case conversion
 // vcase: "UPPER" to uppercase values, otherwise keep original case
 func GetVariablesCase(db *sqlx.DB, myver *version.Version, vcase string) (map[string]string, string, error) {
+	return getVariablesCase(db, myver, vcase, false)
+}
+
+// GetServerVariables is GetVariables for a monitored database server (ServerMonitor.Refresh): the same statement and the same
+// result, except that the GTID_EXECUTED value is complete, see GetServerVariablesCase.
+func GetServerVariables(db *sqlx.DB, myver *version.Version) (map[string]string, string, error) {
+	return GetServerVariablesCase(db, myver, "UPPER")
+}
+
+// GetServerVariablesCase is GetVariablesCase for a monitored database server. On MySQL and Percona 5.7 or later the variables
+// come from performance_schema.global_variables, whose VARIABLE_VALUE is varchar(1024): a gtid_executed longer than 1,024
+// characters (a long history of failovers and reprovisions, or fragmented intervals) is cut there, and everything derived from
+// it (the GTID fields of the server, the errant transaction check) reads a smaller set. The GTID_EXECUTED row is therefore read
+// from @@GLOBAL.gtid_executed in the same statement: one round trip, no privilege beyond the one the variables read already
+// needs, every other row unchanged, and the history kept whatever gtid_mode is now. MariaDB (no such variable), PostgreSQL (no
+// GTID) and MySQL before 5.7 (information_schema source) run the statement GetVariablesCase runs. ProxySQL, Spider and the other
+// callers of GetVariablesCase are not affected: only a caller that chooses this function is.
+//
+// On that path the read is also checked to the end (rows.Err(), which the legacy reader never looked at), and a read that failed
+// returns no GTID_EXECUTED, whatever the stream had already delivered: the row of a read that failed after it is not a set that was
+// acquired. The answers are then: a set (possibly empty: the variable exists, with an empty value, when no GTID was ever executed),
+// a missing row without error (the variable is absent), or an error with no GTID_EXECUTED (the query failed, or the stream or a
+// Scan failed before or after the row).
+func GetServerVariablesCase(db *sqlx.DB, myver *version.Version, vcase string) (map[string]string, string, error) {
+	return getVariablesCase(db, myver, vcase, true)
+}
+
+// gtidExecutedFromServer is the value expression of the GTID_EXECUTED row: the server's complete gtid_executed instead of the
+// table's value, which its column width cuts at 1,024 characters.
+const gtidExecutedFromServer = "CASE WHEN UPPER(Variable_name) = 'GTID_EXECUTED' THEN @@GLOBAL.gtid_executed ELSE Variable_Value END"
+
+// variablesQuery is the MySQL and MariaDB statement of GetVariablesCase and GetServerVariablesCase (serverGTID). Only its value
+// expression differs between them.
+func variablesQuery(source string, myver *version.Version, vcase string, serverGTID bool) string {
+	value := "Variable_Value"
+	if serverGTIDPath(myver, serverGTID) {
+		value = gtidExecutedFromServer
+	}
+	if vcase == "UPPER" {
+		value = "UPPER(" + value + ")"
+	}
+	return "SELECT /*replication-manager*/ UPPER(Variable_name) AS variable_name, " + value + " AS value FROM " + source + ".global_variables"
+}
+
+// serverGTIDPath tells whether a read is the server read of an engine that has the GTID_EXECUTED variable and cuts it in its
+// variables table: the only reads that take it from @@GLOBAL.gtid_executed and are checked to the end.
+func serverGTIDPath(myver *version.Version, serverGTID bool) bool {
+	return serverGTID && myver.IsMySQLOrPerconaGreater57()
+}
+
+func getVariablesCase(db *sqlx.DB, myver *version.Version, vcase string, serverGTID bool) (map[string]string, string, error) {
 
 	source := GetVariableSource(db, myver)
 	vars := make(map[string]string)
+	checked := serverGTIDPath(myver, serverGTID)
 
-	query := "SELECT /*replication-manager*/ UPPER(Variable_name) AS variable_name, Variable_Value AS value FROM " + source + ".global_variables"
-	if vcase == "UPPER" {
-		query = "SELECT /*replication-manager*/ UPPER(Variable_name) AS variable_name, UPPER(Variable_Value) AS value FROM " + source + ".global_variables"
-	}
+	query := variablesQuery(source, myver, vcase, serverGTID)
 	if myver.IsPostgreSQL() {
 		query = "SELECT upper(name) AS variable_name, regexp_replace(setting, 'password=(''(\\\\.|[^''])*''|\\S+)', 'password=<hidden>') AS value FROM pg_catalog.pg_settings UNION ALL Select 'SERVER_ID' as variable_name, system_identifier::text as value FROM pg_control_system()"
 		if vcase == "UPPER" {
@@ -251,13 +300,26 @@ func GetVariablesCase(db *sqlx.DB, myver *version.Version, vcase string) (map[st
 		return vars, query, err
 	}
 	defer rows.Close()
+	// a read that failed returns what it had read, as it always did, but on the checked path never a GTID_EXECUTED: a set that came
+	// before the failure was not acquired by a read that did not complete
+	failed := func(err error) (map[string]string, string, error) {
+		if checked {
+			delete(vars, "GTID_EXECUTED")
+		}
+		return vars, query, err
+	}
 	for rows.Next() {
 		var v Variable
 		err = rows.Scan(&v.Variable_name, &v.Value)
 		if err != nil {
-			return vars, query, err
+			return failed(err)
 		}
 		vars[v.Variable_name] = v.Value
+	}
+	if checked {
+		if err = rows.Err(); err != nil {
+			return failed(err)
+		}
 	}
 	return vars, query, err
 }
