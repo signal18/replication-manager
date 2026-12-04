@@ -564,6 +564,18 @@ func (a *applier) moveStream(done *wire.Applied, uuid string, seq int64, gtid, a
 			done.Inits = map[string]string{}
 		}
 		done.Inits[wire.InitKey(c.Index, vs.Schema, vs.Table)] = c.GTID
+		// the definition switched out (a changed index) no longer computed for this table
+		done.Indexes = slices.DeleteFunc(done.Indexes, func(id string) bool {
+			if id == c.Index {
+				return false
+			}
+			for _, m := range a.indexes {
+				if indexID(m.idx) == id {
+					return strings.EqualFold(m.idx.Schema, vs.Schema) && strings.EqualFold(m.idx.Table, vs.Table)
+				}
+			}
+			return false
+		})
 		if idx, ok := a.indexByID(c.Index); ok && !idx.TableMode() && !slices.Contains(done.Indexes, c.Index) {
 			done.Indexes = append(done.Indexes, c.Index)
 		}

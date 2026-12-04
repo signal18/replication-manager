@@ -454,3 +454,26 @@ func (c *capture) abortVersion(keys []string, uuid string, ve wire.VersionElemen
 	}
 	return wire.WriteState(c.statePath, c.state)
 }
+
+// liveIndexesReplaced are the live stream's definitions (State.LiveIndexes) of the indexes whose
+// configured definition changed since (same name, another id): computed beside the new ones until
+// the new version is switched in.
+func liveIndexesReplaced(live, cfg []wire.Index) []wire.Index {
+	var out []wire.Index
+	for _, l := range live {
+		for _, c := range cfg {
+			if c.Name == l.Name && !l.TableMode() && !c.TableMode() && indexID(c) != indexID(l) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// setLiveIndexes records the configured definitions as the live stream's.
+func (c *capture) setLiveIndexes() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
+	wire.WriteState(c.statePath, c.state)
+}

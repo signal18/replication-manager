@@ -804,6 +804,22 @@ func MainSource(dest Destination, src Source) {
 		if ap.indexes, c.packTables, err = resolveIndexes(context.Background(), cfg, src); err != nil {
 			fail(c, err)
 		}
+		c.metas = ap.indexes
+		// an index whose definition changed: the live version's definition computed too, until the
+		// new version is switched in (the live version keeps receiving the stream)
+		if old := liveIndexesReplaced(state.LiveIndexes, cfg.Indexes); len(old) > 0 {
+			oc := cfg
+			oc.Indexes = old
+			om, ot, err := resolveIndexes(context.Background(), oc, src)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "the live definition of a changed index is not computed (its live version not updated until the switch): %v\n", err)
+			} else {
+				ap.indexes = append(ap.indexes, om...)
+				for t := range ot {
+					c.packTables[t] = true
+				}
+			}
+		}
 		if o, ok := dest.(ColumnOrderer); ok {
 			for _, m := range ap.indexes {
 				o.SetColumnOrder(m.idx.Table, m.columns)
@@ -828,7 +844,7 @@ func MainSource(dest Destination, src Source) {
 			c.copies[k] = append(c.copies[k], tc)
 			c.copyOrder = append(c.copyOrder, tc)
 		}
-		c.initSrc, c.metas = src, ap.indexes
+		c.initSrc = src
 		c.rowKeys = map[string][]string{}
 		for _, m := range ap.indexes {
 			for _, t := range m.tables {
@@ -891,6 +907,7 @@ func (c *capture) moveTo(req repointReq) (*canal.Canal, error) {
 	c.mu.Lock()
 	c.bufs, c.packs, c.rows, c.size, c.inTx, c.flushDue, c.firstTS = map[string]*tableBuf{}, map[string]*packBuf{}, 0, 0, false, false, 0
 	c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = req.w, req.uuid, req.seq, req.gtid, req.gtid
+	c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
 	err := wire.WriteState(c.statePath, c.state)
 	c.mu.Unlock()
 	if err != nil {
@@ -1005,6 +1022,9 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 				j.version = c.state.Stream
 			}
 		}
+		if len(jobs) == 0 && c.state.LiveIndexes == nil {
+			c.setLiveIndexes() // the live stream is the configured definitions'
+		}
 		if c.versionBuildsBeside(ap, jobs) {
 			// a feed with a position: the live stream goes on, the new versions are built
 			// beside it (versionbuild.go)
@@ -1020,6 +1040,7 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 			if err != nil {
 				fail(c, err)
 			}
+			c.setLiveIndexes()
 		}
 	}
 	gset, err := mysql.ParseGTIDSet(mysql.MariaDBFlavor, c.state.GTID)

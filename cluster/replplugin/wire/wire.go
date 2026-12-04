@@ -801,6 +801,9 @@ type State struct {
 	// Stream: the version whose path the live stream is published in (<stream>/<uuid>/), "" the
 	// stream's root (published before versions)
 	Stream string `json:"stream,omitempty"`
+	// LiveIndexes: the definitions of the indexes the live stream's versions were built from; an
+	// index whose definition changed since is computed in both until its new version is switched in
+	LiveIndexes []Index `json:"liveIndexes,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
