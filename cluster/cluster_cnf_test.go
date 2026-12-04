@@ -414,3 +414,34 @@ func TestAddRemovePreservedVarExclusion(t *testing.T) {
 		}
 	}
 }
+
+// The cluster's preserved variables reach every server when the file is saved, a variable the
+// server already knows included (only a server-specific preserved value wins): the cluster file's
+// tmpdir never reached a test child before (04/12), as tmpdir was known from its config. A value
+// taken out of the file is released.
+func TestClusterPreservedVarsReachServers(t *testing.T) {
+	tempDir := t.TempDir()
+	cl := &Cluster{Conf: &config.Config{WorkingDir: tempDir}, Name: "c1"}
+	if err := os.MkdirAll(filepath.Join(tempDir, "c1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, Datadir: t.TempDir(), VariablesMap: config.NewVariablesMap()}
+	known := config.NewVariableState("tmpdir")
+	known.SetConfigValue("/tmp")
+	known.SetDeployedValue("/tmp")
+	s.VariablesMap.Set("tmpdir", known)
+	cl.Servers = []*ServerMonitor{s}
+	if err := cl.WritePreservedVarsCnfContent("[mysqld]\ntmpdir = ./.system/tmp\n"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf"))
+	if err != nil || !strings.Contains(string(b), "tmpdir=./.system/tmp") {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if err := cl.WritePreservedVarsCnfContent("[mysqld]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf")); strings.Contains(string(b), "tmpdir") {
+		t.Fatalf("a value taken out of the cluster file must be released:\n%s", b)
+	}
+}
