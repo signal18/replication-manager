@@ -107,8 +107,16 @@ func dropTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (stri
 		}
 		return dbhelper.DropTableConn(ctx, conn, schema, table)
 	}
+	// never a DROP while a DDL on the table runs (a rebuild a cut process left on the server):
+	// the server aborted on dict_sys.latch when a DROP raced one (04/12)
+	if ran, err := dbhelper.StopDDLOnTable(ctx, conn, schema, table, ddlStopWait); err != nil {
+		return strings.Join(ran, "; "), fmt.Errorf("before dropping %s.%s: %w", schema, table, err)
+	}
 	return dbhelper.DropTable(ctx, conn, nil, schema, table)
 }
+
+// ddlStopWait: how long a drop waits for the DDL statements it killed on its table to end
+var ddlStopWait = 2 * time.Minute
 
 // versionPartTableName is the table partition p of a version of table is loaded into.
 func versionPartTableName(table, partition, uuid string) string {

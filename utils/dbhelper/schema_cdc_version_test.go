@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -276,5 +277,25 @@ func TestRangeQueryOrdered(t *testing.T) {
 	}
 	if q, _, _ := RangeQuery("SELECT 1", nil, nil, nil); q != "SELECT * FROM (SELECT 1) AS d" {
 		t.Fatalf("no key, no order: %s", q)
+	}
+}
+
+// No DDL left on a table before its drop: MariaDB reads the processlist (the table quoted, the
+// DDL verbs), PostgreSQL does nothing (T23).
+func TestStopDDLOnTable(t *testing.T) {
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("LOCATE(?, INFO) > 0 AND INFO REGEXP '^[[:space:]]*(ALTER|OPTIMIZE")).WithArgs("`dwh`.`t_p1_u`").WillReturnRows(sqlmock.NewRows([]string{"ID"}))
+	if ran, err := StopDDLOnTable(context.Background(), conn, "dwh", "t_p1_u", time.Second); err != nil || len(ran) != 0 {
+		t.Fatalf("%v %v", ran, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pg, pmock := versionConn(t, "postgres")
+	if ran, err := StopDDLOnTable(context.Background(), pg, "dwh", "t_p1_u", time.Second); err != nil || ran != nil {
+		t.Fatalf("PostgreSQL: %v %v", ran, err)
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

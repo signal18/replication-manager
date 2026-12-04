@@ -50,7 +50,9 @@ func TestStartVersion(t *testing.T) {
 	a := &applier{dest: InnoDB{}}
 	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": {Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidB, Table: "t_" + uuidB}}}}
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WithArgs("dwh", "_"+uuidB, "_"+uuidB).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidB).AddRow("t_p1_" + uuidB))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	vt, err := a.startVersion(context.Background(), conn, wire.SchemaElement{Index: "i@1", Schema: "dwh", Table: "t", GTID: "0-1-9", Version: uuidA}, done)
@@ -85,7 +87,9 @@ func TestAssembleVersion(t *testing.T) {
 	// after the other, then the drops
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p2_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_" + uuidA + "` EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_" + uuidA + "` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p2_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
@@ -97,6 +101,7 @@ func TestAssembleVersion(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `dwh`.`t_" + uuidA + "` SELECT * FROM `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
@@ -147,6 +152,7 @@ func TestRebuildInKeyOrder(t *testing.T) {
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).AddRow("p1", "RANGE COLUMNS", "`id`", "10"))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectExec(regexp.QuoteMeta("EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_" + uuidA + "` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
@@ -180,6 +186,32 @@ func TestOrderTurns(t *testing.T) {
 	}
 }
 
+// A drop never races a DDL on its table: a rebuild still running there (left by a cut process) is
+// killed and waited for first; none, the drop goes at once.
+func TestDropTableStopsDDL(t *testing.T) {
+	_, conn, mock := mockConn(t)
+	pl := "information_schema.PROCESSLIST"
+	mock.ExpectQuery(pl).WithArgs("`dwh`.`t_p1_u`").WillReturnRows(sqlmock.NewRows([]string{"ID"}).AddRow(41))
+	mock.ExpectExec(regexp.QuoteMeta("KILL QUERY 41")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(pl).WillReturnRows(sqlmock.NewRows([]string{"ID"})) // ended
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_u`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := dropTable(context.Background(), conn, "dwh", "t_p1_u"); err != nil {
+		t.Fatal(err)
+	}
+	// one that never ends: no drop, an error naming it
+	old := ddlStopWait
+	ddlStopWait = 0
+	defer func() { ddlStopWait = old }()
+	mock.ExpectQuery(pl).WillReturnRows(sqlmock.NewRows([]string{"ID"}).AddRow(42))
+	mock.ExpectExec(regexp.QuoteMeta("KILL QUERY 42")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := dropTable(context.Background(), conn, "dwh", "t_p1_u"); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Fatalf("a DDL still running: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The switch is one RENAME: the front to the current version's own name, the new version to the
 // front; the old one kept for a rollback, dropped once a live checkpoint after the switch applied.
 // A stop after the RENAME, before the position: the switch found done and only recorded.
@@ -201,6 +233,7 @@ func TestSwitchVersion(t *testing.T) {
 	}
 	done.Seq = 8
 	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if dropped, err := a.dropOldVersions(context.Background(), db, done); err != nil || !dropped || vs.Old != "" {
 		t.Fatal(dropped, err, vs.Old)
@@ -405,6 +438,7 @@ func TestDropInterruptedVersions(t *testing.T) {
 	for _, u := range []string{uuidA, uuidB} {
 		mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WithArgs("dwh", "_"+u, "_"+u).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("x_p1_" + u))
+		mock.ExpectQuery("information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"ID"})) // no DDL running on it
 		mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`x_p1_" + u + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	applied := filepath.Join(t.TempDir(), "i.applied.json")
