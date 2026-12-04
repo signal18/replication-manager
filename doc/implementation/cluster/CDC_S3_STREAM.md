@@ -160,7 +160,7 @@ restarted init emptied ~185M rows). An init restarted resumes or restarts into t
 empties a table that serves.
 
 **Two control events in the stream.** The init-start is the `-schema` element (the snapshot GTID,
-the table, and the shadow it loads on a reload); the init-end is the last init part, carrying the
+the table, tagged when it is a reload); the init-end is the last init part, carrying the
 rows read on the source (`InitPart.Rows`). The "init done" state comes from the init-end received.
 The reader checks the rows it wrote against that count; another count pauses the index with the
 reason (a lost or skipped checkpoint never leaves an index short silently).
@@ -185,28 +185,48 @@ writer, merged per partition at the window's end or the init-end. Each destinati
 **Stream mode** after the init-end, as before: checkpoints in order, the partitions of one in
 parallel, the position in the same transaction as the rows.
 
-**The reload.** The live index keeps serving queries and keeps receiving the stream, without
-interruption, while a shadow (`<table>_reseed`, or the engine's equivalent) is loaded:
+**The reload: a table per partition.** The live index keeps serving queries and keeps receiving
+the stream, without interruption, while each destination partition is loaded into a table of its
+own and then attached in place of the live partition:
 
+- *Names.* The table of partition `p` is `<t>_<p>_rs_<h>` (an index not partitioned: one
+  partition, `<t>_rs_<h>`), the live partition swapped out `<t>_<p>_ro_<h>`; `h` is a short hash
+  of the stream's identity (the source instance, the source cluster, the index's name and
+  generation, the table), `<t>` cut so the whole stays within 64 characters. The names are
+  recorded in full (`applied.json`). A load's leftovers are dropped by these names only: never
+  another stream's tables.
 - *Publisher.* The init query runs **concurrently** with the binlog read: the stream carries the
   live changes (checkpoints for the live table, as always) and the init parts tagged for the
-  shadow, interleaved. The init-start is published in the same critical section as the snapshot's
-  GTID is read (no checkpoint can be cut between them), so every change after the snapshot is in a
-  checkpoint after the init-start. A reload from a changed index definition computes both
-  definitions until the swap: the old one for the live table, the new one for the shadow (the
-  capture reads the tables of both).
+  reload, interleaved. The init-start is published in the same critical section as the
+  snapshot's GTID is read (no checkpoint can be cut between them), so every change after the
+  snapshot is in a checkpoint after the init-start. A reload from a changed index definition
+  computes both definitions until the swap: the old one for the live table, the new one for the
+  reload (the capture reads the tables of both).
 - *Receiver.* Two consumers, two positions: the live position (every live change in order, the
-  shadow's parts skipped) and the shadow position (the init parts in load mode, then, after the
-  init-end, the live changes from the init-start on, in order, those the snapshot already holds
-  skipped). A checkpoint is deleted only once both consumers have applied it. What the shadow holds
-  back is bounded by the stream's cap: past it, the reload is aborted with a state (the shadow
-  dropped, the live table and its position untouched), never the live apply paused.
-- *At the init-end.* The init's rows are checked against the source count, the secondary indexes
-  built, the shadow catches up in order to the live position; then a short pause of the live apply,
-  the final catch-up, the atomic swap (`RENAME TABLE`, the Spider front, the engine's own swap), the
-  old table dropped, and one position again. A double copy on disk during the reload is expected:
-  the free space is checked before it starts, a state raised when short.
-- *A failure or a restart* of the reload drops the shadow and starts the reload again; the live
+  reload's parts skipped) and the reload's (the init parts in load mode, each row into its
+  partition's table, then, after the init-end, the live changes from the init-start on, in order,
+  split by partition the same way, those the snapshot already holds skipped). A checkpoint is
+  deleted only once both consumers have applied it. What the reload holds back is bounded by the
+  stream's cap: past it, the reload is aborted with a state (its tables dropped, the live table
+  and its position untouched), never the live apply paused.
+- *Attach.* Once the reload's position reaches the live position (a short pause of the live
+  apply, the final catch-up), each partition's table is attached in place of the live partition:
+  InnoDB and RocksDB `ALTER TABLE t EXCHANGE PARTITION p WITH TABLE <t>_<p>_rs_<h>` (the table
+  then holds the old partition, dropped); the S3 destination, whose partitions are tables behind
+  the Spider front already, `RENAME TABLE` (never EXCHANGE on S3: it crashes MariaDB 12.3); an
+  index not partitioned, one `RENAME TABLE t TO <t>_ro_<h>, <t>_rs_<h> TO t`. Then one position
+  again. The disk overhead is the partitions in flight only, checked before the reload starts (a
+  state when short).
+- *Table-lock engines* (Aria, MyISAM): the partition's table is the writer's own table, so the
+  writers never wait on each other; no separate merge.
+- *Several streams into one table.* A table written by more than one stream (several readers or
+  indexes into one `schema.table`) is never swapped whole: a reload into it is refused with a state
+  naming the streams. Swapping one stream's slice (the source as the first partition level) is a
+  design point open for Stéphane, not built.
+- *DuckDB and ColumnStore* have no MariaDB partitions: their index is one partition, attached by
+  `RENAME TABLE` (ColumnStore takes it; DuckDB's engine to be verified on a test child before it
+  is relied on).
+- *A failure or a restart* of the reload drops its tables and starts the reload again; the live
   table, its position and its state stay as they were.
 
 ## The reseed of a reader (decided)
