@@ -184,8 +184,9 @@ type Config struct {
 	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
 	// S3 engine does not survive; 0: one
 	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
-	// NoShadow: a reload empties the live table and loads it (replication-plugin-reload-shadow
-	// false); by default it loads a shadow beside it, swapped in once caught up
+	// NoShadow: a build empties the live table and loads it in place (replication-plugin-reload-shadow
+	// false); by default every build loads a new version of the index beside the live one, switched
+	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
 	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
 	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
 	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
@@ -886,10 +887,38 @@ type Applied struct {
 	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
 	// manifest: the link's delay after a restart, before its next checkpoint is applied
 	SourceTime int64 `json:"sourceTime,omitempty"`
-	// Shadows: per destination table being reloaded (InitKey), the shadow its init loads while
-	// the live table serves (<table>_reseed), swapped in once caught up
-	Shadows map[string]string `json:"shadows,omitempty"`
+	// Versions: per destination table (VersionKey: lower schema.table), its versions: the one
+	// clients read, the one being built, the previous one kept for a rollback
+	Versions map[string]*IndexVersions `json:"versions,omitempty"`
 }
+
+// IndexVersion is one build of an index's destination table (CDC_S3_STREAM.md, "The build and
+// the reload of an index: versions"): its UUID (32 hex digits), the snapshot GTID its init read,
+// when it was made (RFC 3339) and its table (<t>_<uuid>, the front's source once switched in).
+type IndexVersion struct {
+	UUID  string `json:"uuid"`
+	GTID  string `json:"gtid,omitempty"`
+	At    string `json:"at"`
+	Table string `json:"table"`
+	// Index: the index id that built it
+	Index string `json:"index,omitempty"`
+}
+
+// IndexVersions are the versions of one destination table: Current is what the front <Table>
+// reads (nil: a table made before versions, or none yet), Building the version being loaded and
+// caught up, Old the table of the version switched out, kept until a live checkpoint after
+// OldAfterSeq is applied (a rollback is the same RENAME), then dropped.
+type IndexVersions struct {
+	Schema      string        `json:"schema"`
+	Table       string        `json:"table"`
+	Current     *IndexVersion `json:"current,omitempty"`
+	Building    *IndexVersion `json:"building,omitempty"`
+	Old         string        `json:"old,omitempty"`
+	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+}
+
+// VersionKey is the key of a destination table's versions in Applied.Versions.
+func VersionKey(schema, table string) string { return strings.ToLower(schema + "." + table) }
 
 // InitProgress is the init of one destination table of an index: the index's name, the table,
 // the rows read from the source and published, the source's estimate of the total (0 unknown),
@@ -1034,6 +1063,9 @@ type SchemaElement struct {
 	PartitionFrom   string `json:"partitionFrom,omitempty"`
 	GTID            string `json:"gtid"`
 	Source          string `json:"source"` // select, backup
+	// Version: the UUID of the index version this init builds (32 hex digits); empty from a
+	// publisher before versions: the reader draws one
+	Version string `json:"version,omitempty"`
 }
 
 // InitPart is one checkpoint of an init's row stream, after its schema element; the last

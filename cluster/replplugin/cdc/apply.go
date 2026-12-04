@@ -80,6 +80,9 @@ type applier struct {
 	mergeFn func(ctx context.Context, db *sqlx.DB) error
 	// collisions: the document id collisions found (docid.go), the newest MaxDocIDCollisions
 	collisions []string
+	// loadTables: the load tables of a version's partitions made by this process (lower
+	// schema.table): made once, before the writers insert (partLoadTables)
+	loadTables map[string]bool
 }
 
 // fill puts what the apply did into a status line.
@@ -373,18 +376,6 @@ func (a *applier) runOnce(ctx context.Context) {
 			}
 		}
 	}
-	if len(done.Shadows) > 0 {
-		// a stop between a swap and the position that records it: the shadow is the live table
-		if swapped, err := a.swapShadows(ctx, db, &done, true); err != nil {
-			a.setErr(err)
-			return
-		} else if swapped {
-			if err := writeApplied(appliedPath, done); err != nil {
-				a.setErr(err)
-				return
-			}
-		}
-	}
 	a.mu.Lock()
 	a.done = done
 	if a.lastSourceTime == 0 {
@@ -415,11 +406,11 @@ func (a *applier) runOnce(ctx context.Context) {
 		if stop {
 			return
 		}
-		if failed == nil && len(done.Shadows) > 0 {
-			// caught up: the reloaded tables swapped in
-			if swapped, err := a.swapShadows(ctx, db, &done, false); err != nil {
+		if failed == nil {
+			// the versions switched out, dropped once a live checkpoint after the switch applied
+			if dropped, err := a.dropOldVersions(ctx, db, &done); err != nil {
 				failed = err
-			} else if swapped {
+			} else if dropped {
 				failed = writeApplied(appliedPath, done)
 			}
 		}
@@ -718,7 +709,6 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 			return m.GTID, nil
 		}
 	}
-	m.Tables = a.toShadows(m.Tables, done)
 	if m.Tables, err = a.ensureDeltaPartitions(ctx, conn, m.Tables, files); err != nil {
 		return "", err
 	}
