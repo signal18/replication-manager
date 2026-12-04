@@ -989,6 +989,13 @@ func (cluster *Cluster) reloadDBTLSCertificates() {
 		"Database TLS certificates changed (current %t, previous %t): server connection strings rebuilt", cluster.HaveDBTLSCert, cluster.HaveDBTLSOldCert)
 }
 
+// RefreshConfigurator gives the configurator the settings as they are now: it renders the
+// servers' config files (memory shares, tags, every prov-db-* key) from its own copy, refreshed
+// otherwise only at its init.
+func (cluster *Cluster) RefreshConfigurator() {
+	cluster.Configurator.SetConfig(*cluster.Conf)
+}
+
 func (cluster *Cluster) SetClusterMonitorCredentialsFromConfig() {
 	cluster.Configurator.SetConfig(*cluster.Conf)
 	//splitmonitoringuser := cluster.Conf.User

@@ -3804,9 +3804,6 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDbDockerEnginesBundle = !mycluster.Conf.ProvDbDockerEnginesBundle
 	case "prov-db-columnstore-threads":
 		mycluster.Conf.ProvDbColumnstoreThreads = !mycluster.Conf.ProvDbColumnstoreThreads
-		// the configurator renders the thread file from its own copy of the config: refreshed, or
-		// the switch would only take effect at the next replication-manager start
-		mycluster.Configurator.SetConfig(*mycluster.Conf)
 	case "prov-orchestrator-deployment-upgrade-on-start":
 		mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart = !mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart
 	case "prov-db-upgrade-major-reprov":
@@ -4079,6 +4076,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 	default:
 		return errors.New("setting not found")
 	}
+	// the configurator renders the servers' config files from its own copy of the settings
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
 }
@@ -6943,7 +6942,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	if trackedSecretSnapshotChanged(trackedSecretsBefore, mycluster.TrackedSecretCompareSnapshot()) {
 		mycluster.MarkSecretVersionStoreDirty()
 	}
-
+	// the configurator renders the servers' config files from its own copy of the settings
+	// (prov-db-memory-shared-pct, prov-db-memory-threaded-pct, every prov-db-* it reads): a
+	// change reaches the next rendered cnf, not only the next start of replication-manager
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
 }
