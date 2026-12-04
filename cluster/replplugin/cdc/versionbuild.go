@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The publisher's side of a version built beside the live stream (CDC_S3_STREAM.md, "The build
@@ -49,8 +48,8 @@ type repointReq struct {
 
 // versionBuildsBeside says whether this feed builds its pending inits as a version beside the live
 // stream: a feed with a position, versions not switched off; with its reader in this process, a
-// destination whose tables the core makes and switches itself (the S3, DuckDB and ColumnStore
-// destinations build in the live stream until their versions are built). A publisher whose reader
+// destination whose tables the core makes and switches itself, a PostgreSQL one included (the S3,
+// DuckDB and ColumnStore destinations build in the live stream until their versions are built). A publisher whose reader
 // is on another instance always builds beside: every reader takes versions.
 func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 	if len(jobs) == 0 || c.cfg.NoShadow || c.state.GTID == "" || c.root == nil {
@@ -71,12 +70,7 @@ func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 			return false
 		}
 	}
-	db, err := ap.openTarget()
-	if err != nil || db == nil {
-		return false
-	}
-	defer db.Close()
-	return !dbhelper.IsPostgresConn(db)
+	return true
 }
 
 // openStream gives a feed starting from nothing (no position, no checkpoint) its first version's
