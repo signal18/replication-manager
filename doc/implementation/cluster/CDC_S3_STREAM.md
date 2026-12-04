@@ -786,7 +786,51 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
     an S3 index goes to the enterprise plugin `repl-mariadb-s3-cdc` (`IndexEngineDestination`),
     which refuses to run without the enterprise plan; the engine list shows it disabled with
     "requires the enterprise plan" when the seat lacks it.
-  - **Packed Aria** (designed, not built): whole tables only, as checked in CDC_CORE.md.
+  - **Packed Aria** (decided 04/12, the local equivalent of S3): see "Packed Aria, per partition" below.
+
+### Packed Aria, per partition (decided 04/12)
+
+A packed Aria table (`aria_pack` then `aria_chk -rq`: Row_format Compressed, read-only) cannot be a
+partition of a partitioned table (`EXCHANGE PARTITION` refused on ROW_FORMAT, a partition packed in
+place unreadable: CDC_CORE.md). It can be a table of its own behind a Spider front, exactly as an S3
+table is. So packed Aria is the S3 path with another pack step:
+
+1. **Where:** the per-partition destination of `repl-mariadb-s3-cdc` (its layout, delta tables,
+   rebuilds, live view, versions, shared-front slices), its engine chosen per index: `target-engine
+   aria-packed` routes the index to that plugin (`IndexEngineDestination`), whose packer moves a
+   rebuilt partition to `ENGINE=Aria TRANSACTIONAL=0` and then packs it; `S3` stays its default.
+   The per-partition machinery is the S3 plugin's (enterprise): packed Aria is enterprise with it.
+   Making it public would mean publishing that machinery (a product choice for Stéphane).
+2. **A rebuild round packs its partitions together** (`cdc.Sealer`, optional on a `Packer`): the
+   round builds the next table of every partition it rebuilds (copy, delta applied, moved to the
+   pack engine), then seals them all in one step, then repoints the front at each and drops the
+   tables they replaced. A failed seal drops the next tables: the front still reads the packed
+   tables it read, the delta is kept for the next round, the reason in the index status.
+3. **The seal:** `FLUSH TABLES` of each table (no lock held: `FLUSH TABLES ... WITH READ LOCK` held
+   during the pack leaves a stale page cache, error 176/1034 on RapidSpace), a request per table
+   in `replication_manager_schema.cdc_pack_requests` (schema, table, state, result), then the wait
+   for every request's end (`packWait`, 30 min), `FLUSH TABLES` again, and the row format checked
+   (Compressed: `information_schema.TABLES` of the named table, never a Spider one).
+4. **Who packs: the database jobs.** `aria_pack` and `aria_chk` need the closed table files: they
+   run next to the datadir, in the jobs container (the official image carries both), as the files'
+   owner. repman's pass (15 s) sees pending requests on the child's master and dispatches the
+   remote task `ariapack` (API or SQL jobs mode; a client's own script replaces it: F6); the dbjobs
+   script takes every pending request, `FLUSH TABLES`, `aria_pack` then `aria_chk -rq` on
+   `$DATADIR/<schema>/<table>`, the ownership of the files kept, `FLUSH TABLES`, and marks the
+   request done or failed with the commands' output (F11). The launcher runs it every 60 s: a round
+   of N partitions waits one run, not N.
+5. **The Aria writers are bounded:** the init's parts go to the InnoDB delta tables (as S3); Aria is
+   written only by the rebuilds' copies into their next tables, `replication-plugin-rebuild-threads`
+   at once (default 1): parallel loads into Aria contend on its page cache (8 at once about 3 times
+   slower in total than one, RapidSpace).
+6. **Packed before the switch** (`cdc.VersionPacker`): at a version's init-end the core hands the
+   version's table to the destination, which rebuilds and packs every closed partition (one
+   round, one seal) before the version catches up and is switched in; the open partition stays in
+   the delta, read through `<t>_live`, as on S3.
+7. **Tests:** unit tests of the round (seal between build and repoint, a failed seal), the dbjobs
+   task's statements; on dev3 an index-mode `aria-packed` index, its first build and a reload, a
+   full line diff of the front plus the delta against its query on the source; its size and the
+   read speed against InnoDB with the parallel views.
 
 ### One table per partition, a Spider front (S3, 2026-12-04)
 
