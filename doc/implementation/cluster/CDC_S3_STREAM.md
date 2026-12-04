@@ -281,6 +281,50 @@ stepped back when it stops, at most `replication-plugin-push-threads-max`; a rea
 below the publisher's published mark as in flight, never as missing. Both current values are in the
 index's status.
 
+### Versions: what is built (04/12)
+
+- **Reader** (`cluster/replplugin/cdc/version.go`): `startVersion` (a version of an in-stream build),
+  `applyVersionElement` (a version built beside the live stream), `partLoadTables` (a table per
+  partition, in the index's `shadow-reload-engine`), `assembleVersion` (each partition's table moved
+  to the target engine, its rows checked inside its range, `EXCHANGE ... WITHOUT VALIDATION`; a part
+  applied again after its partition was attached is copied into it, never exchanged),
+  `applyVersions` (a turn of at most 10 s per version, the live apply held at most 30 s once the
+  version reached the end of its path, the switch when its GTID covers the live one),
+  `switchVersions` (one RENAME per schema), `moveStream` (the reader moves to the version's path),
+  `recoverSwitches` (a stop between the RENAME and the position), `dropOldVersions`,
+  `spaceForVersion` (WARN0378). The applied file holds `versions` per destination table and
+  `stream`, the path it reads.
+- **Publisher** (`versionbuild.go`): `versionBuildsBeside`, `runVersionBuild` (one UUID for every
+  table of the build, the inits into the version's path, then `runVersionCursor`, a second canal
+  from the first snapshot's GTID, replica id + 100000), `moveTo` (the live capture repointed to the
+  version's path from the second cursor's last checkpoint, `current.json` rewritten, the old path
+  deleted), `abortStaleVersions` (a stop: aborted, or recorded when its switch mark is there),
+  `takeRebuildRequest` (repman's "Reload index" keeps the position: `<toml>.rebuild`),
+  `liveIndexesReplaced` (a changed definition computed in both until the switch). The State holds
+  `stream`, `versions` and `liveIndexes`.
+- **Split and unpack at the publisher**: `newInitSplit` (an init part per destination partition,
+  `TableFiles.Partition`), `unpackAtCut` and `splitUnpacked` (an index-mode delta's rows and
+  SourceKeys, tagged `TableFiles.Index`); the reader filters by index (`versionTables`) and needs no
+  source.
+- **In flight** (`tuner.go`): the load window's size, raised while the applied rows/s rise, at most
+  `replication-plugin-threads-max`; told to the publisher by `inflight.json` in the stream's path
+  (`overInFlight` holds its `Create`). The network push's concurrent uploads (the same tuner) are not
+  built yet.
+- **repman**: subscriber objects under the version a reader reads, the publisher listing the readers
+  of `current.json`'s version; WARN0378; the index status's `versions`, `versionNote`,
+  `versionWaiting`, `inFlight`; `replication-plugin-s3-compression`, `replication-plugin-threads-max`,
+  the index key `shadow-reload-engine` (GUI: Reload engine).
+- **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
+  must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
+  plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
+  Spider front's connection keys; several streams into one table (refused); the push's concurrent
+  uploads; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+- **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
+  check a full line diff of the index against its query on the source): the first build, a reload,
+  a changed definition (the live version updated during the build), two versions in flight, a
+  kill -9 during the init and right after the switch, the publisher's split and unpack, a version
+  loaded in Aria and moved to InnoDB; the child's binlog unchanged by every build.
+
 ## The reseed of a reader (decided)
 
 A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already read)
