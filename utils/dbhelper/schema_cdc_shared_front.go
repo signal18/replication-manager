@@ -268,6 +268,12 @@ func PrimaryKeyOfDefinition(ddl string) []string {
 // GetTableDefinition is schema.table's SHOW CREATE TABLE text (it opens no handler for statistics:
 // safe on a Spider table, schema_spider_safe.go).
 func GetTableDefinition(ctx context.Context, q rowQueryer, schema, table string) (string, string, error) {
+	// a Spider table reading a table that does not exist is never opened (ErrSpiderBackingMissing)
+	if spider, _, err := IsSpiderTable(ctx, q, schema, table); err == nil && spider {
+		if missing, query, err := SpiderBackingMissing(ctx, q, schema, table); err == nil && len(missing) > 0 {
+			return "", query, fmt.Errorf("%w: %s.%s reads %s", ErrSpiderBackingMissing, schema, table, strings.Join(missing, ", "))
+		}
+	}
 	qt, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", "", err

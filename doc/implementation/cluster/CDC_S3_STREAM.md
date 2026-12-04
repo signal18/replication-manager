@@ -903,6 +903,24 @@ old one. Decided:
   (grant cluster-replication, every key of the child's index schemas, `Cluster.RotateSpiderLinks`),
   the GUI's "Rotate Spider Link Passwords" on the child's analytic settings.
 
+### A Spider table reading a missing table is never opened; a version's front is dropped first (04/12)
+
+The same test child crashed twice more (04/12 19:19:11 and 19:21:18 UTC, signal 11): the second
+backtrace is `SHOW CREATE TABLE cdcver_idx.sales_ap_3db0...` -> `open_table` -> `ha_spider::info` ->
+`spider_get_sts` -> `spider_db_show_table_status` -> SIGSEGV, at the plugin's cleanup of an old
+version whose front still read partitions' tables already dropped. On MariaDB 11.8.9 even `SHOW
+CREATE TABLE` opens the Spider handler and asks its statistics. Decided and built:
+
+- **Never open a Spider table whose backing table is missing** (`dbhelper.SpiderBackingMissing`:
+  the tables it reads from `mysql.spider_tables`, a plain table read without opening Spider, each
+  checked by name): `GetSpiderDefinition` and `GetTableDefinition` refuse it with
+  `ErrSpiderBackingMissing` before any `SHOW CREATE TABLE`. A front refused so is only dropped.
+- **A version is dropped front first, then its backing tables** (`DropVersion` of the S3 / packed
+  Aria destination): a stop between the two leaves plain tables, harmless and dropped by name,
+  never a front reading dropped tables. The rebuild already repoints before it drops the table it
+  replaced; a shared front is repointed before its slice drops a table; a parallel view's jobs read
+  plain tables (a missing one fails the call, it never crashes).
+
 ### information_schema never asks a Spider table its statistics (04/12)
 
 A reload crashed MariaDB 12.3.4 four times on RapidSpace (SIGSEGV in `spider_db_set_names_internal`

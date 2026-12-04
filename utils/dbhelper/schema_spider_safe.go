@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -71,6 +72,9 @@ var (
 // GetSpiderDefinition reads schema.table's definition (SHOW CREATE TABLE) and parses its
 // partitioning and its comment.
 func GetSpiderDefinition(ctx context.Context, q rowQueryer, schema, table string) (SpiderDefinition, string, error) {
+	if missing, query, err := SpiderBackingMissing(ctx, q, schema, table); err == nil && len(missing) > 0 {
+		return SpiderDefinition{}, query, fmt.Errorf("%w: %s.%s reads %s", ErrSpiderBackingMissing, schema, table, strings.Join(missing, ", "))
+	}
 	qt, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return SpiderDefinition{}, "", err
@@ -196,4 +200,38 @@ func spiderPrimaryKey(ctx context.Context, q rowQueryer, schema, table string) (
 		return nil, query, true, err
 	}
 	return PrimaryKeyOfDefinition(ddl), query, true, nil
+}
+
+// ErrSpiderBackingMissing: a Spider table reads a table that does not exist. It is never opened (no
+// SHOW CREATE TABLE, no read): MariaDB 11.8.9 crashed (SIGSEGV in spider_db_show_table_status <-
+// spider_get_sts <- ha_spider::info <- open_table, from SHOW CREATE TABLE) on the old version front
+// of a test child whose partitions' tables were dropped (04/12). Such a front is only dropped.
+var ErrSpiderBackingMissing = errors.New("a Spider table reads tables that do not exist")
+
+// SpiderBackingMissing are the tables the Spider table schema.table reads (its own link and each
+// partition's, from mysql.spider_tables: a plain table, read without opening the Spider handler)
+// that do not exist, as schema.table. An error when mysql.spider_tables cannot be read (the caller
+// then decides; GetSpiderDefinition goes on as before).
+func SpiderBackingMissing(ctx context.Context, q rowQueryer, schema, table string) ([]string, string, error) {
+	query := "SELECT COALESCE(GROUP_CONCAT(DISTINCT CONCAT(IF(s.tgt_db_name IS NULL OR s.tgt_db_name = '', COALESCE(NULLIF(v.Db, ''), s.db_name), s.tgt_db_name), '.', s.tgt_table_name) SEPARATOR '\\n'), '') FROM mysql.spider_tables s LEFT JOIN mysql.servers v ON v.Server_name = s.server WHERE s.db_name = ? AND (s.table_name = ? OR s.table_name LIKE CONCAT(?, '#P#%')) AND s.tgt_table_name IS NOT NULL AND s.tgt_table_name <> ''"
+	var list string
+	if err := q.QueryRowxContext(ctx, query, schema, table, table).Scan(&list); err != nil {
+		return nil, query, err
+	}
+	var missing []string
+	exists := "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+	for _, t := range strings.Split(list, "\n") {
+		db, name, ok := strings.Cut(t, ".")
+		if !ok || name == "" {
+			continue
+		}
+		var n int
+		if err := q.QueryRowxContext(ctx, exists, db, name).Scan(&n); err != nil {
+			return nil, exists, err
+		}
+		if n == 0 {
+			missing = append(missing, t)
+		}
+	}
+	return missing, query, nil
 }
