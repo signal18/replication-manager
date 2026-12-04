@@ -174,9 +174,12 @@ applied 11 minutes of old parts before the new init emptied its table).
 
 **Load mode.** Between init-start and init-end the reader applies up to N init checkpoints at once
 (N = `replication-plugin-threads`; 1 switches it off), insert only, unordered, then the next N;
-the position is the highest checkpoint with every one before it applied. A process's first window,
-and the parts after a failed one, delete their keys first (a part in flight at a stop may be half
-there); every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
+the position is the highest checkpoint with every one before it applied. An init part carries
+its rows only, no keys file (see "The load speed of a build" below). A version is never resumed:
+its parts are plain inserts into tables this process made. An in-place build (the off-switch, a
+destination without versions) keeps its delete pass: a process's first window, and the parts
+after a failed one, delete their keys first (a part in flight at a stop may be half there), the
+keys taken from the rows; every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
 PostgreSQL; the S3 plugin, whose init goes to InnoDB delta tables) writes concurrently into the
 table; a table-lock engine (Aria, MyISAM, the S3 work tables) writes one temporary table per
 writer, merged per partition at the window's end or the init-end. Each destination declares which
@@ -341,6 +344,44 @@ round trips. The publisher uploads up to N checkpoints at once:
    a version, the stream), the publisher waits for every upload in flight and commits them. A
    version's own path (its init parts and its second cursor) has its own uploads and mark, waited
    for before its cursor starts and before its switch is read.
+
+### The load speed of a build (decided 04/12)
+
+Measured on a 16-core test host (04/12): a reload of a 214M-row InnoDB index (14 columns, partitioned)
+loaded ~122k rows/s with nothing saturated (the target ~2.5 of 16 cores, the plugin ~1.5 cores),
+the in-flight tuner settling at 11-13. Decided:
+
+1. **An init part carries no keys.** Every init part (a version's, an in-place build's) is its
+   rows only: no deletes file (it was 100,000 keys beside 100,000 rows, +23% bytes to build,
+   compress, write and read). The manifest gives the key columns' places in a row
+   (`TableFiles.KeyPositions`); a build that needs a delete pass (an in-place build's first window
+   after a start, a part applied again after a failed one) takes the keys from the rows.
+2. **A version build is never resumed (Stéphane, 04/12).** A stop of the reader in the middle of a
+   build, a crash included, is like a backup that crashes in the middle: the partial version is
+   dropped and built again from scratch. At its start, after the switches a stop cut are
+   recovered (`recoverSwitches`), the reader drops every version still building and records
+   **reload required** for its index with the reason (`Applied.ReloadRequired`, kept in the applied
+   file until a new version of that table starts: a tracked state, F7, shown in the index status
+   and the GUI). A version built beside the live stream gets the reader's abandon mark in its path
+   (`abandoned.json`): its publisher's next write there is refused, the build fails, is aborted and
+   built again after `versionRetry` (a publisher restarted with the reader aborts it already). A
+   version built in the live stream (a first build, a destination building in the stream) pauses
+   its index with the reason until its init is published again (the publisher's own restart
+   publishes it again; else repman's Reload). No replayed init part reaches a version, so a
+   version's parts are plain inserts: no delete pass, no IGNORE. Within a running process, the parts
+   applied again after a failed one delete their keys first (taken from the rows), as before. An
+   in-place build (the off-switch) keeps today's behaviour.
+3. **The parts of a build are large.** 100,000 rows is a minimum for a part of a build (every
+   engine, every destination: the 10,000-row path never applies to a build), not a target: a part
+   is cut at `replication-plugin-init-part-rows` rows (default from the measures below), the last
+   part of an init being the only one smaller. Memory stays bounded (T18): a part is also cut at a
+   hard byte bound (`initPartBytesMax`), the only case a part holds fewer rows than the minimum (rows
+   of several kilobytes), and the in-flight count bounds the parts held at once.
+4. **Each stage of a build is timed** in the plugin's status (`stages`: busy milliseconds and count
+   per stage, summed over the goroutines): the source read, the row encoding and split, the hand-off
+   to an upload, the wait for room in the transport, the compression and write, the reader's read
+   and decompression, the preparation, the write of the parts, the load windows, the reader's idle
+   wait. repman shows them in the index status. The serial stage they show is the next fix.
 
 ### Several streams into one destination table (decided 04/12)
 
