@@ -1242,6 +1242,9 @@ run_aria_pack() {
             out=$( { echo "$ $pack $f"; "$pack" "$f" </dev/null; r1=$?; [ $r1 -eq 0 ] && { echo "$ $chk -rq $f"; "$chk" -rq "$f" </dev/null; }; } 2>&1 )
             r=$?
             [[ $r -eq 0 ]] && grep -q "^\$ $chk" <<<"$out" || r=1
+            # a table of a few rows is left as it is (aria_pack: "is too small to compress"):
+            # readable, nothing to gain; the request is done, its result says so
+            [[ $r -ne 0 ]] && grep -q "is too small to compress" <<<"$out" && r=0
             chown "$owner" "$f".MA? 2>/dev/null
             $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
         fi
