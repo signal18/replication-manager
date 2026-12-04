@@ -106,10 +106,12 @@ func (cluster *Cluster) writeTargetSpace() {
 // spiderGlobalsEvery: how often the child's master is checked for the Spider fronts' globals
 const spiderGlobalsEvery = time.Minute
 
-// keepSpiderFrontGlobals sets SpiderFrontGlobals again on the child's master when a restart lost
-// them (they are set when a front is made; a restart takes the configuration's values back, a
-// full read of a front then spooled to tmpdir again): at most every spiderGlobalsEvery, only
-// when an index of the cluster reads through Spider fronts and the Spider engine is loaded.
+// keepSpiderFrontGlobals compares the child's master's Spider globals with SpiderFrontGlobals' (a
+// read, at most every spiderGlobalsEvery, only when an index of the cluster reads through Spider
+// fronts and Spider is loaded) and sets them only when they differ (a restart took the
+// configuration's values back: a full read of a front then spooled to tmpdir again), each SET
+// logged with the server and the values (F11). Once the spider tag's configuration carries them,
+// nothing differs and nothing is set.
 func (cluster *Cluster) keepSpiderFrontGlobals() {
 	if time.Since(cluster.spiderGlobalsAt) < spiderGlobalsEvery || !cluster.hasSpiderFronts() {
 		return
@@ -129,11 +131,12 @@ func (cluster *Cluster) keepSpiderFrontGlobals() {
 	if ok, _, err := dbhelper.SpiderFrontGlobalsSet(ctx, conn); err != nil || ok {
 		return // set, or no Spider engine loaded (its variables unknown)
 	}
-	if q, err := dbhelper.SpiderFrontGlobals(ctx, conn); err != nil {
+	q, err := dbhelper.SpiderFrontGlobals(ctx, conn)
+	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Spider fronts of %s: their globals not set on %s: %s (%s)", cluster.Name, m.URL, err, q)
 		return
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider fronts of %s: spider_quick_mode 1 and spider_direct_aggregate off set again on %s (lost at a restart)", cluster.Name, m.URL)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider fronts of %s: spider_quick_mode = 1 and spider_direct_aggregate off set on %s, which ran other values (a restart; the configuration sets them once the spider tag carries them): %s", cluster.Name, m.URL, q)
 }
 
 // hasSpiderFronts: an index of the cluster is read through Spider fronts (S3, packed Aria, a
