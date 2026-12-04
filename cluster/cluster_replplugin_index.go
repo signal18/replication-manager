@@ -183,6 +183,9 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table string, keepTOML bool) error {
 	release := cluster.holdReplPluginAt(path)
 	defer release()
+	// read before its TOML goes: an index's position and work tables were written out of the
+	// binlog, so their removal is too (replicated, it fails on a replica without them)
+	stream := replPluginStreamAt(path)
 	files := []string{wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)}
 	if !keepTOML {
 		files = append(files, path)
@@ -210,8 +213,14 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 		return nil
 	}
 	ctx := context.Background()
+	conn, done, err := m.cdcTargetConn(stream)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Index %s of %s removed: no session out of the binlog on %s: %s", name, cluster.Name, m.URL, err)
+		return err
+	}
+	defer done()
 	reader := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	q, err := dbhelper.DeleteCDCPosition(ctx, m.Conn, wire.CDCSchema, wire.CDCPositionTable, reader)
+	q, err := dbhelper.DeleteCDCPosition(ctx, conn, wire.CDCSchema, wire.CDCPositionTable, reader)
 	cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: its position %s not dropped on %s: %s", name, cluster.Name, reader, m.URL, err)
 	if err != nil {
 		return err
@@ -222,14 +231,14 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 	var dropped []string
 	for _, t := range wire.CDCWorkTables(name, schema, table) {
 		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
-		if _, err := m.Conn.ExecContext(ctx, q); err != nil {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
 			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
 			return err
 		}
 		dropped = append(dropped, q)
 	}
 	for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
-		qs, err := dbhelper.DropTablesWithPrefix(ctx, m.Conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
+		qs, err := dbhelper.DropTablesWithPrefix(ctx, conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
 		dropped = append(dropped, qs...)
 		if err != nil {
 			cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
@@ -238,6 +247,34 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
 	return nil
+}
+
+// replPluginStreamAt: the link of the TOML at path keeps an index (wire.Config.IndexStream), whose
+// writes on its target are out of the binlog; an unreadable TOML counts as one (a statement out of
+// the binlog at worst leaves a row on a replica, a replicated one stops a replica without the table).
+func replPluginStreamAt(path string) bool {
+	var c wire.Config
+	if _, err := toml.DecodeFile(path, &c); err != nil {
+		return true
+	}
+	return c.IndexStream()
+}
+
+// cdcTargetConn is what replication-manager's own statements on a CDC link's target run on: for an
+// index (stream), a session out of the binlog (GetConnNoBinlog), like the link's own writes; for a
+// copy, the server's pool, the binlog on like the copy. done releases the session.
+func (server *ServerMonitor) cdcTargetConn(stream bool) (dbhelper.RebindQueryExecer, func(), error) {
+	if !stream {
+		return server.Conn, func() {}, nil
+	}
+	nb, err := server.GetConnNoBinlog(server.Conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if nb == nil {
+		return nil, nil, fmt.Errorf("no connection to %s", server.URL)
+	}
+	return nb.Conn, func() { nb.Close() }, nil
 }
 
 // replPluginIndexDestPrefix names the TOML of an index destination other than the child's own:

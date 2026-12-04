@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // The PostgreSQL side of the CDC core's target statements (T23): a CDC destination may be a
@@ -353,6 +355,15 @@ func PartitionTableByRangePostgresSQL(schema, table, column string, unixTimestam
 		}
 	}
 	return out, nil
+}
+
+// RebindQueryExecer is a pool (*sqlx.DB) or a single session (*sqlx.Conn, or a type embedding
+// it: a cluster's NoBinlogConn), what the CDC's statements of replication-manager on a target run
+// on (DeleteCDCPosition, DropTablesWithPrefix): a session out of the binlog when the index is.
+type RebindQueryExecer interface {
+	Rebinder
+	sqlx.QueryerContext
+	sqlx.ExecerContext
 }
 
 // RebindExecConn is a connection the CDC's target functions run on (a *sqlx.Conn).

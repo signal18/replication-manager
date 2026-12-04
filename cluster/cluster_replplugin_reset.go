@@ -131,7 +131,12 @@ func (cluster *Cluster) ResetReplicationStream(index string) (string, error) {
 	// would be taken as applied
 	reader := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	if m := cluster.GetMaster(); m != nil && m.Conn != nil {
-		q, err := dbhelper.DeleteCDCPosition(context.Background(), m.Conn, wire.CDCSchema, wire.CDCPositionTable, reader)
+		conn, done, err := m.cdcTargetConn(replPluginStreamAt(path))
+		if err != nil {
+			return "", fmt.Errorf("reset of stream %s of %s: no session out of the binlog on %s: %w", index, cluster.Name, m.URL, err)
+		}
+		defer done()
+		q, err := dbhelper.DeleteCDCPosition(context.Background(), conn, wire.CDCSchema, wire.CDCPositionTable, reader)
 		cluster.LogSQL(q, err, m.URL, "ReplStreamReset", config.LvlErr, "Reset of stream %s of %s: position of %s not dropped on %s: %s", index, cluster.Name, reader, m.URL, err)
 		if err != nil {
 			return "", err

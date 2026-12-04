@@ -387,7 +387,7 @@ func CreateEngineKeysTable(ctx context.Context, conn *sqlx.Conn, schema, keysTab
 // tables of a target, at a fresh seed), and returns the statements run. The prefix is matched
 // literally (its _ and % escaped). PostgreSQL (a CDC destination: repl-mariadb-postgresql-cdc):
 // the tables of the schema of that name in the server's database, none when it does not exist.
-func DropTablesWithPrefix(ctx context.Context, conn sqlx.ExtContext, myver *version.Version, schema, prefix string) ([]string, error) {
+func DropTablesWithPrefix(ctx context.Context, conn RebindQueryExecer, myver *version.Version, schema, prefix string) ([]string, error) {
 	if (myver != nil && myver.IsPostgreSQL()) || IsPostgresConn(conn) {
 		like := strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`).Replace(prefix) + "%"
 		query := "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE $2 ORDER BY table_name"

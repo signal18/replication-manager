@@ -224,7 +224,7 @@ func SaveCDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader
 // DeleteCDCPosition drops reader's row of the CDC's position table schema.table (a reset of its
 // stream: it starts again from the new initial load); nothing when the table or the row is not
 // there. PostgreSQL: the same, the table found by to_regclass.
-func DeleteCDCPosition(ctx context.Context, db sqlx.ExtContext, schema, table, reader string) (string, error) {
+func DeleteCDCPosition(ctx context.Context, db RebindQueryExecer, schema, table, reader string) (string, error) {
 	if IsPostgresConn(db) {
 		quoted, err := pgTable(schema, table)
 		if err != nil {
