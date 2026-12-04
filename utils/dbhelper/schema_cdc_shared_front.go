@@ -611,7 +611,10 @@ func SpiderFrontGlobals(ctx context.Context, conn *sqlx.Conn) (string, error) {
 	if err != nil {
 		return q, err
 	}
-	return SetGlobalVariable(ctx, conn, "spider_quick_mode", "1")
+	// an integer variable: a bound string is refused (1232), the constant is written as such
+	q = "SET GLOBAL spider_quick_mode = 1"
+	_, err = conn.ExecContext(ctx, q)
+	return q, err
 }
 
 // RotateSpiderLink gives connection key k of schema's Spider link a new password (CDC_S3_STREAM.md,
