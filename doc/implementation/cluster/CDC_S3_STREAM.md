@@ -291,9 +291,52 @@ CPU, where replication-manager already measures it, is saturated), at most
 which the publisher reads. The same tuner (one implementation, T2) drives the publisher's network
 push when the transport is remote (an S3 bucket between two instances, a remote receiver): it
 uploads several checkpoints concurrently, the count raised while the pushed bytes/s keeps rising,
-stepped back when it stops, at most `replication-plugin-push-threads-max`; a reader treats a hole
-below the publisher's published mark as in flight, never as missing. Both current values are in the
-index's status.
+stepped back when it stops, at most `replication-plugin-threads-max`; a reader treats a hole
+above the publisher's published mark as in flight, a hole below it as missing. Both current values
+are in the index's status. The decided model is "Concurrent uploads at the publisher" below.
+
+### Concurrent uploads at the publisher (decided 04/12)
+
+One checkpoint uploaded at a time leaves the publisher's network push at the speed of one upload's
+round trips. The publisher uploads up to N checkpoints at once:
+
+1. **N, self-tuned.** N starts at `replication-plugin-threads` and is moved by the same tuner as the
+   reader's load window (`tuner.go`, T2) on the bytes/s uploaded, measured over a window of 2 s at
+   least in which the publisher had to wait for a free upload (a window where it never waited
+   measures the source, not the upload, and moves nothing); at most `replication-plugin-threads-max`
+   (0: 4 x threads). `replication-plugin-threads-max` 1 is the off-switch: one upload at a time and
+   no mark, the stream as before. N is in the status (`pushInFlight`).
+2. **Numbers are given in order, uploads end in any order.** The capture gives each checkpoint the
+   next sequence when it cuts it, as before, and hands it to a free upload. A checkpoint becomes
+   visible when its upload ends, so a later one can be visible before an earlier one.
+3. **What is committed is gap-free.** The publisher saves its State (its sequence and GTID) and
+   tells its local reader (the published sequence and delay) only up to the highest checkpoint
+   with every earlier one uploaded. A State never names a checkpoint whose predecessor may be
+   missing.
+4. **The published mark.** The publisher writes `published.json` (`wire.PublishedMark`: the highest
+   checkpoint with every earlier one uploaded) in the stream's path, at most about once a second
+   while it moves, and once when the publisher starts (before its first upload). A reader that
+   finds its next checkpoint absent and a later one present:
+   - next above the mark: in flight, it waits;
+   - next at or below the mark: missing, `checkpoint N missing, needs reseed`, as before;
+   - no mark in the path (a publisher before this, or the off-switch): missing, as before.
+   A reader that never applied one starts at the first checkpoint waiting only when it is at or
+   below the mark (with a mark), so it never starts past a checkpoint still uploading.
+5. **A failed upload** stops the publisher as before: the uploads in flight are waited for, those
+   below the failed one are committed, and the plugin exits with the upload's error.
+6. **Restart.** The publisher takes the highest of its State's sequence and its reader's position
+   (its local applied file, the S3 applied marker); the checkpoints present above it are kept only
+   while they follow each other: every one after the first gap is deleted (an upload that ended
+   after a crash cut its predecessor). The capture then starts again from the State's GTID and
+   numbers after the last one kept, so the gap-free run is published again on top of itself
+   (the overlap applied twice is the same table, crash case 1).
+7. **Every other write into the stream waits for the uploads.** Before a version's start or abort
+   element is followed by its path's removal, before `current.json` or a switch mark is written,
+   before the live capture moves to a version's path, before stale ranges are marked, before the
+   stream is cleared, and before the State records anything but a position (an init's start or end,
+   a version, the stream), the publisher waits for every upload in flight and commits them. A
+   version's own path (its init parts and its second cursor) has its own uploads and mark, waited
+   for before its cursor starts and before its switch is read.
 
 ### Versions: what is built (04/12)
 
@@ -322,8 +365,7 @@ index's status.
   source.
 - **In flight** (`tuner.go`): the load window's size, raised while the applied rows/s rise, at most
   `replication-plugin-threads-max`; told to the publisher by `inflight.json` in the stream's path
-  (`overInFlight` holds its `Create`). The network push's concurrent uploads (the same tuner) are not
-  built yet.
+  (`overInFlight` holds its `Create`); the publisher's concurrent uploads (`push.go`, the same tuner).
 - **repman**: subscriber objects under the version a reader reads, the publisher listing the readers
   of `current.json`'s version; WARN0378; the index status's `versions`, `versionNote`,
   `versionWaiting`, `inFlight`; `replication-plugin-s3-compression`, `replication-plugin-threads-max`,
@@ -331,8 +373,7 @@ index's status.
 - **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
   must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
   plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
-  Spider front's connection keys; several streams into one table (refused); the push's concurrent
-  uploads; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+  Spider front's connection keys; several streams into one table (refused); the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
 - **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
   check a full line diff of the index against its query on the source): the first build, a reload,
   a changed definition (the live version updated during the build), two versions in flight, a
