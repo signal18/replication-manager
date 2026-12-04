@@ -129,3 +129,22 @@ func TestVersionStatementsPostgreSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The document ids are cast to the column's type on MariaDB (a list mixing ids above 2^63 with
+// lower ones scanned the whole index), plain on PostgreSQL.
+func TestDocIDHoldersCast(t *testing.T) {
+	ctx := context.Background()
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE `replication_manager_doc_id` IN (CAST(16854095731783890744 AS UNSIGNED),CAST(5 AS UNSIGNED))")).WillReturnRows(sqlmock.NewRows([]string{"d", "id"}))
+	if _, q, err := DocIDHolders(ctx, conn, "dwh", "t", "replication_manager_doc_id", []string{"id"}, []uint64{16854095731783890744, 5}); err != nil {
+		t.Fatal(q, err)
+	}
+	pconn, pmock := versionConn(t, "postgres")
+	pmock.ExpectQuery(regexp.QuoteMeta(`IN (16854095731783890744,5)`)).WillReturnRows(sqlmock.NewRows([]string{"d", "id"}))
+	if _, q, err := DocIDHolders(ctx, pconn, "dwh", "t", "replication_manager_doc_id", []string{"id"}, []uint64{16854095731783890744, 5}); err != nil {
+		t.Fatal(q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -233,7 +233,7 @@ func TestDocIDCheckBothEngines(t *testing.T) {
 	if r, d, _, err := DocIDCount(ctx, mc, "dwh", "sales", "replication_manager_doc_id"); err != nil || r != 3 || d != 2 {
 		t.Errorf("MariaDB count: %d %d %v", r, d, err)
 	}
-	my.ExpectQuery("SELECT `replication_manager_doc_id`, `ol_w_id` FROM `dwh`.`sales` WHERE `replication_manager_doc_id` IN (7)").
+	my.ExpectQuery("SELECT `replication_manager_doc_id`, `ol_w_id` FROM `dwh`.`sales` WHERE `replication_manager_doc_id` IN (CAST(7 AS UNSIGNED))").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "k"}).AddRow("7", "4"))
 	if h, _, err := DocIDHolders(ctx, mc, "dwh", "sales", "replication_manager_doc_id", []string{"ol_w_id"}, []uint64{7}); err != nil || len(h) != 1 {
 		t.Errorf("MariaDB holders: %v %v", h, err)

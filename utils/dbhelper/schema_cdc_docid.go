@@ -80,6 +80,12 @@ func DocIDHolders(ctx context.Context, conn *sqlx.Conn, schema, table, col strin
 	in := make([]string, len(ids))
 	for i, id := range ids {
 		in[i] = strconv.FormatUint(id, 10)
+		if !pg {
+			// a list mixing ids above 2^63 with lower ones is compared out of the index on MariaDB
+			// past eq_range_index_dive_limit values: a full scan of the index per statement
+			// (11.8, 2M rows, 10 s each); every value cast to the column's type keeps the range
+			in[i] = "CAST(" + in[i] + " AS UNSIGNED)"
+		}
 	}
 	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s IN (%s)", strings.Join(sel, ", "), quoted, qcol, strings.Join(in, ","))
 	rows, err := conn.QueryContext(ctx, query)
