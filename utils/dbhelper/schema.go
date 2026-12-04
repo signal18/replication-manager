@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -261,44 +262,135 @@ func applyInformationSchemaStatsExpiry(ext schemaExecutor, myver *version.Versio
 
 func getAllTables(ext schemaExecutor, myver *version.Version, timeout time.Duration) ([]Table, string, error) {
 	query := tablesQueryAll(myver)
-	ctx, cancel := scanContext(timeout)
-	defer cancel()
-
-	rows, err := ext.QueryxContext(ctx, query)
-	if err != nil {
-		return nil, query, errors.New("could not get table list: " + err.Error())
-	}
-	defer rows.Close()
-
-	var tables []Table
-	for rows.Next() {
-		var t Table
-		if err := rows.Scan(
-			&t.TableSchema,
-			&t.TableName,
-			&t.Engine,
-			&t.TableType,
-			&t.RowFormat,
-			&t.TableCollation,
-			&t.CreateOptions,
-			&t.TableComment,
-			&t.AutoIncrement,
-			&t.TableRows,
-			&t.DataLength,
-			&t.IndexLength,
-			&t.DataFree,
-			&t.AvgRowLength,
-		); err != nil {
-			return nil, query, err
+	reads := []schemaRead{{query: query}}
+	var spiders []Table
+	if !myver.IsPostgreSQL() {
+		// a Spider table is never asked its statistics (schema_spider_safe.go): the tables listed
+		// from their definitions first; with a Spider table on the server, the statistics read per
+		// named non-Spider table, the Spider tables kept with what their definition says
+		list, q, err := listTablesByDefinition(ext, timeout)
+		if err != nil {
+			return nil, q, errors.New("could not get table list: " + err.Error())
 		}
-		tables = append(tables, t)
+		if r, sp := statsReadsAvoidingSpider(list, tablesQueryOne()); r != nil {
+			reads, spiders = r, sp
+			query = q + "; " + tablesQueryOne() + " (per table, " + fmt.Sprint(len(r)) + " tables, " + fmt.Sprint(len(sp)) + " Spider tables not asked)"
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, query, fmt.Errorf("error iterating table rows: %w", err)
+	var tables []Table
+	for _, rd := range reads {
+		ctx, cancel := scanContext(timeout)
+		rows, err := ext.QueryxContext(ctx, rd.query, rd.args...)
+		if err != nil {
+			cancel()
+			return nil, query, errors.New("could not get table list: " + err.Error())
+		}
+		for rows.Next() {
+			var t Table
+			if err := rows.Scan(
+				&t.TableSchema,
+				&t.TableName,
+				&t.Engine,
+				&t.TableType,
+				&t.RowFormat,
+				&t.TableCollation,
+				&t.CreateOptions,
+				&t.TableComment,
+				&t.AutoIncrement,
+				&t.TableRows,
+				&t.DataLength,
+				&t.IndexLength,
+				&t.DataFree,
+				&t.AvgRowLength,
+			); err != nil {
+				rows.Close()
+				cancel()
+				return nil, query, err
+			}
+			tables = append(tables, t)
+		}
+		err = rows.Err()
+		rows.Close()
+		cancel()
+		if err != nil {
+			return nil, query, fmt.Errorf("error iterating table rows: %w", err)
+		}
 	}
-
+	tables = append(tables, spiders...)
+	sort.SliceStable(tables, func(i, j int) bool {
+		if tables[i].TableSchema != tables[j].TableSchema {
+			return tables[i].TableSchema < tables[j].TableSchema
+		}
+		return tables[i].TableName < tables[j].TableName
+	})
 	return tables, query, nil
 }
+
+// schemaRead is one information_schema read of the schema scan, with its arguments.
+type schemaRead struct {
+	query string
+	args  []any
+}
+
+// listTablesByDefinition lists the base tables of the user schemas with what their definition
+// says only (schema, name, engine, type: information_schema opens no table for these).
+func listTablesByDefinition(ext schemaExecutor, timeout time.Duration) ([]Table, string, error) {
+	query := `SELECT table_schema, table_name, COALESCE(engine, ''), table_type
+		FROM information_schema.TABLES
+		WHERE table_schema NOT IN ('information_schema','mysql','performance_schema','sys')
+		AND table_schema NOT LIKE '#%' AND table_type = 'BASE TABLE'`
+	ctx, cancel := scanContext(timeout)
+	defer cancel()
+	rows, err := ext.QueryxContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var out []Table
+	for rows.Next() {
+		var t Table
+		if err := rows.Scan(&t.TableSchema, &t.TableName, &t.Engine, &t.TableType); err != nil {
+			return nil, query, err
+		}
+		out = append(out, t)
+	}
+	return out, query, rows.Err()
+}
+
+// statsReadsAvoidingSpider: nil when no table of list is Spider (one read of every table's
+// statistics opens none); else one read of oneQuery (its schema and name bound) per non-Spider
+// table, and the Spider tables as listed (never asked their statistics: their rows and sizes are
+// their backing tables', listed apart).
+func statsReadsAvoidingSpider(list []Table, oneQuery string) ([]schemaRead, []Table) {
+	var spiders []Table
+	for _, t := range list {
+		if isSpiderEngine(t.Engine) {
+			spiders = append(spiders, t)
+		}
+	}
+	if len(spiders) == 0 {
+		return nil, nil
+	}
+	reads := []schemaRead{}
+	for _, t := range list {
+		if !isSpiderEngine(t.Engine) {
+			reads = append(reads, schemaRead{query: oneQuery, args: []any{t.TableSchema, t.TableName}})
+		}
+	}
+	return reads, spiders
+}
+
+// tablesQueryOne is tablesQueryAll's MariaDB/MySQL read for one named table.
+func tablesQueryOne() string {
+	return tablesColumnsMySQL + ` WHERE table_schema = ? AND table_name = ?`
+}
+
+const tablesColumnsMySQL = `SELECT table_schema, table_name, engine, table_type,
+		COALESCE(row_format, ''), COALESCE(table_collation, ''), COALESCE(create_options, ''),
+		COALESCE(table_comment, ''), COALESCE(auto_increment, 0),
+		table_rows, data_length, index_length,
+		COALESCE(data_free, 0), COALESCE(avg_row_length, 0)
+		FROM information_schema.TABLES`
 
 func tablesQueryAll(myver *version.Version) string {
 	if myver.IsPostgreSQL() {
@@ -316,12 +408,7 @@ func tablesQueryAll(myver *version.Version) string {
 			AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
 			ORDER BY n.nspname, c.relname`
 	}
-	return `SELECT table_schema, table_name, engine, table_type,
-		COALESCE(row_format, ''), COALESCE(table_collation, ''), COALESCE(create_options, ''),
-		COALESCE(table_comment, ''), COALESCE(auto_increment, 0),
-		table_rows, data_length, index_length,
-		COALESCE(data_free, 0), COALESCE(avg_row_length, 0)
-		FROM information_schema.TABLES
+	return tablesColumnsMySQL + `
 		WHERE table_schema NOT IN ('information_schema','mysql','performance_schema','sys')
 		AND table_schema NOT LIKE '#%' AND table_type = 'BASE TABLE'
 		ORDER BY table_schema, table_name`
@@ -412,18 +499,49 @@ func loadAllIndexes(ext schemaExecutor, myver *version.Version, tablemap map[str
 	if query == "" {
 		return "", nil
 	}
-
-	ctx, cancel := scanContext(timeout)
-	defer cancel()
-
-	rows, err := ext.QueryxContext(ctx, query)
-	if err != nil {
-		return query, err
+	// STATISTICS asks each table its statistics (cardinality): with a Spider table on the server,
+	// read per named non-Spider table, the Spider tables' indexes not read (schema_spider_safe.go)
+	list := make([]Table, 0, len(tablemap))
+	for _, t := range tablemap {
+		list = append(list, *t)
 	}
-	defer rows.Close()
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].TableSchema+"."+list[i].TableName < list[j].TableSchema+"."+list[j].TableName
+	})
+	reads := []schemaRead{{query: query}}
+	if r, sp := statsReadsAvoidingSpider(list, indexDefQueryOne); r != nil {
+		reads = r
+		query = indexDefQueryOne + " (per table, " + fmt.Sprint(len(r)) + " tables, " + fmt.Sprint(len(sp)) + " Spider tables not asked)"
+	}
 
 	// Per-table index name map avoids O(n^2) scans when assembling indexes.
 	indexPositions := make(map[string]map[string]int)
+
+	for _, rd := range reads {
+		if err := loadIndexRows(ext, rd, tablemap, indexPositions, timeout); err != nil {
+			return query, err
+		}
+	}
+	return query, nil
+}
+
+// indexDefQueryOne is indexDefQueryAll for one named table.
+const indexDefQueryOne = `SELECT table_schema, table_name, index_name, non_unique, index_type, seq_in_index,
+		column_name, sub_part
+		FROM information_schema.STATISTICS
+		WHERE table_schema = ? AND table_name = ?
+		ORDER BY index_name, seq_in_index`
+
+// loadIndexRows reads one STATISTICS read into the tables' indexes.
+func loadIndexRows(ext schemaExecutor, rd schemaRead, tablemap map[string]*Table, indexPositions map[string]map[string]int, timeout time.Duration) error {
+	ctx, cancel := scanContext(timeout)
+	defer cancel()
+
+	rows, err := ext.QueryxContext(ctx, rd.query, rd.args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
 
 	for rows.Next() {
 		var r indexRow
@@ -437,7 +555,7 @@ func loadAllIndexes(ext schemaExecutor, myver *version.Version, tablemap map[str
 			&r.ColumnName,
 			&r.SubPart,
 		); err != nil {
-			return query, err
+			return err
 		}
 
 		key := r.TableSchema + "." + r.TableName
@@ -472,10 +590,10 @@ func loadAllIndexes(ext schemaExecutor, myver *version.Version, tablemap map[str
 		idx.Columns = append(idx.Columns, col)
 	}
 	if err := rows.Err(); err != nil {
-		return query, fmt.Errorf("error iterating index rows: %w", err)
+		return fmt.Errorf("error iterating index rows: %w", err)
 	}
 
-	return query, nil
+	return nil
 }
 
 func indexDefQueryAll(myver *version.Version) string {
@@ -1444,14 +1562,32 @@ func MoveLogsToDailyTable(conn *sqlx.Conn, version *version.Version, table strin
 	return nil
 }
 
+// GetBackupSizeEstimation is the data and index size of every table of the server. A Spider table
+// is never asked its statistics (schema_spider_safe.go): with one on the server the sizes are read
+// per named non-Spider table (a Spider table holds no data of its own: its backing tables do).
 func GetBackupSizeEstimation(db *sqlx.DB, version *version.Version) (uint64, error) {
 	var size uint64
 	query := "SELECT SUM(data_length + index_length) AS total_size FROM information_schema.tables"
 	if version.IsPostgreSQL() {
 		return size, fmt.Errorf("ERROR: Backup estimation not available on PostgeSQL")
 	}
+	all, _, err := listTablesByDefinition(db, defaultSchemaScanTimeout)
+	if err != nil {
+		return size, errors.New("Could not get size: " + err.Error())
+	}
+	one := "SELECT COALESCE(DATA_LENGTH,0)+COALESCE(INDEX_LENGTH,0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
+	if reads, _ := statsReadsAvoidingSpider(all, one); reads != nil {
+		for _, rd := range reads {
+			var n uint64
+			if err := db.Get(&n, rd.query, rd.args...); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return size, errors.New("Could not get size: " + err.Error())
+			}
+			size += n
+		}
+		return size, nil
+	}
 
-	err := db.Get(&size, query)
+	err = db.Get(&size, query)
 	if err != nil {
 		return size, errors.New("Could not get size: " + err.Error())
 	}

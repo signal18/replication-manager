@@ -279,6 +279,9 @@ func TestGetTablesQueryAlignment(t *testing.T) {
 	// that variable is MySQL-8.0-only, and applyInformationSchemaStatsExpiry
 	// skips it entirely for MariaDB (the version built above), going
 	// straight to the table Query below.
+	// the tables listed from their definitions first (no Spider table: one read of every table)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT table_schema, table_name, COALESCE(engine, ''), table_type")).
+		WillReturnRows(sqlmock.NewRows([]string{"s", "t", "e", "ty"}).AddRow(schema, table, "InnoDB", "BASE TABLE"))
 	mock.ExpectQuery(regexp.QuoteMeta(tablesSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"table_schema",
