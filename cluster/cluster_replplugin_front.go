@@ -7,6 +7,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -265,4 +266,50 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 		}
 	}
 	return ""
+}
+
+// maxSpiderLinkKeys: the most connection keys a schema's Spider link may have (the DBU of a node)
+const maxSpiderLinkKeys = 256
+
+// RotateSpiderLinks gives every connection key of the Spider links of the child's index schemas
+// a new password, on its master (dbhelper.RotateSpiderLink: under the named lock of each front
+// reading through the key, the account and server made again, then those fronts flushed: none keeps
+// the old password). Each rotation is logged (its statements redacted, F10); the keys rotated
+// are returned (schema: servers).
+func (cluster *Cluster) RotateSpiderLinks() (map[string][]string, error) {
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil || m.IsDown() {
+		return nil, fmt.Errorf("cluster %s has no master to rotate its Spider links on", cluster.Name)
+	}
+	if m.IsPostgreSQLHost() {
+		return nil, fmt.Errorf("a PostgreSQL target has no Spider link")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	conn, err := m.Conn.Connx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	schemas := map[string]bool{}
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.SlaveSchema != "" {
+			schemas[e.SlaveSchema] = true
+		}
+	}
+	out := map[string][]string{}
+	for _, schema := range slices.Sorted(maps.Keys(schemas)) {
+		for k := 0; k < maxSpiderLinkKeys; k++ {
+			ran, err := dbhelper.RotateSpiderLink(ctx, conn, schema, k, sharedFrontLockWait)
+			if err != nil {
+				return out, fmt.Errorf("the Spider link %s: %w (%s)", dbhelper.SpiderLinkKeyName(schema, k), err, strings.Join(ran, "; "))
+			}
+			if len(ran) == 0 {
+				break // no such key: the keys are numbered from 0
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider link %s of %s rotated: %s", dbhelper.SpiderLinkKeyName(schema, k), cluster.Name, strings.Join(ran, "; "))
+			out[schema] = append(out[schema], dbhelper.SpiderLinkKeyName(schema, k))
+		}
+	}
+	return out, nil
 }

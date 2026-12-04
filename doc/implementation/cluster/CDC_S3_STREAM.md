@@ -898,7 +898,10 @@ old one. Decided:
   the key (`cdc_front:<schema>.<t>`, the shared fronts; the per-index fronts' own), the account and
   its server are made again with the new password (`CREATE OR REPLACE USER`, `CREATE OR REPLACE
   SERVER`), then `FLUSH TABLES` of those fronts (or the fronts made again), in that order, so the
-  next open reads the new server. To build after the current items.
+  next open reads the new server (`dbhelper.RotateSpiderLink`, the fronts found by their
+  definitions' `srv`). Built: `POST /api/clusters/{cluster}/replication-plugin-actions/rotate-spider-links`
+  (grant cluster-replication, every key of the child's index schemas, `Cluster.RotateSpiderLinks`),
+  the GUI's "Rotate Spider Link Passwords" on the child's analytic settings.
 
 ### information_schema never asks a Spider table its statistics (04/12)
 

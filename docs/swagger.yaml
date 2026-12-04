@@ -15035,6 +15035,43 @@ paths:
       summary: Start a CDC feed again from a new initial load
       tags:
       - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links:
+    post:
+      description: 'On the child cluster''s master, every connection key of the Spider links of its indexes'' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The keys rotated, by schema
+          schema:
+            additionalProperties:
+              items:
+                type: string
+              type: array
+            type: object
+        "400":
+          description: No master, or a PostgreSQL target
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+      summary: Rotate the passwords of the cluster's Spider links
+      tags:
+      - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}:
     post:
       description: 'On the reader''s cluster: the feed of the stream (all, or a table-mode

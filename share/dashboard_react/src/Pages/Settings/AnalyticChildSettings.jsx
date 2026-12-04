@@ -7,6 +7,9 @@ import { setSetting } from '../../redux/settingsSlice'
 import TextForm from '../../components/TextForm'
 import RMIconButton from '../../components/RMIconButton'
 import CommonModal from '../../components/Modals/CommonModal'
+import ConfirmModal from '../../components/Modals/ConfirmModal'
+import RMButton from '../../components/RMButton'
+import { clusterService } from '../../services/clusterService'
 import modalStyles from '../../components/Modals/styles.module.scss'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -30,6 +33,8 @@ export function analyticChildSelects(patterns, schema, table) {
 }
 
 function AnalyticChildSettings({ selectedCluster, user }) {
+  const [rotateConfirm, setRotateConfirm] = useState(false)
+  const [rotateResult, setRotateResult] = useState('')
   const dispatch = useDispatch()
   const schema = useSelector((state) => state.cluster?.shardSchema)
   const [action, setAction] = useState({ title: '', body: <></> })
@@ -90,6 +95,28 @@ function AnalyticChildSettings({ selectedCluster, user }) {
         <TableType2 dataArray={dataObject} className={styles.tableWithHelp} helpColumn={true} />
       </Flex>
       {conf.replicationPluginDestination && <AnalyticChildIndexes clusterName={name} readOnly={readOnly} />}
+      {conf.replicationPluginDestination && (
+        <Flex gap='2' mt='2' align='center' wrap='wrap'>
+          <RMButton isDisabled={user?.grants?.['cluster-replication'] == false} onClick={() => setRotateConfirm(true)}>Rotate Spider Link Passwords</RMButton>
+          {rotateResult && <Text fontSize='sm'>{rotateResult}</Text>}
+        </Flex>
+      )}
+      {rotateConfirm && (
+        <ConfirmModal
+          isOpen={rotateConfirm}
+          closeModal={() => setRotateConfirm(false)}
+          title={'Give every Spider link of this child (the fronts of S3, packed Aria and sliced indexes, the parallel views) a new password? Each front reading through a key is locked, its key made again, then the front flushed: none keeps the old password. The passwords are never shown.'}
+          onConfirmClick={async () => {
+            setRotateConfirm(false)
+            try {
+              const { data, status } = await clusterService.rotateSpiderLinks(name)
+              setRotateResult(status === 200 ? `Rotated: ${Object.entries(data || {}).map(([s, k]) => `${s} (${k.length} keys)`).join(', ') || 'no link'}` : String(data || `HTTP ${status}`))
+            } catch (e) {
+              setRotateResult(String(e?.message || 'Request failed'))
+            }
+          }}
+        />
+      )}
       <CommonModal isOpen={isCommonModalOpen} closeModal={() => setIsCommonModalOpen(false)} title={action.title} body={action.body} size='xl' />
     </>
   )

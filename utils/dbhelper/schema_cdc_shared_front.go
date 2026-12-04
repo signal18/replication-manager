@@ -6,6 +6,8 @@ package dbhelper
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"database/sql"
 	"fmt"
 	"hash/fnv"
@@ -598,4 +600,80 @@ func SpiderDirectAggregateOff(ctx context.Context, conn *sqlx.Conn) (string, err
 		q, err = SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "OFF")
 	}
 	return q, err
+}
+
+// RotateSpiderLink gives connection key k of schema's Spider link a new password (CDC_S3_STREAM.md,
+// "Spider link passwords"): under the named lock of every Spider table of schema that reads
+// through it (lockWait seconds each, released at the end), its account and its server are made
+// again with the new password, then those tables are flushed (FLUSH TABLES), in that order, so
+// that no front keeps a connection setting with the old one ("Access denied" every pass on a test
+// child, then a crash). Nothing when the key does not exist. The statements run, redacted (F10).
+func RotateSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string, k, lockWait int) ([]string, error) {
+	if IsPostgresConn(conn) {
+		return nil, fmt.Errorf("a PostgreSQL target has no Spider link")
+	}
+	n := SpiderLinkKeyName(schema, k)
+	var exists int
+	q := "SELECT COUNT(*) FROM mysql.servers WHERE Server_name = ?"
+	if err := conn.QueryRowContext(ctx, q, n).Scan(&exists); err != nil || exists == 0 {
+		return nil, err
+	}
+	fronts, q, err := spiderTablesUsing(ctx, conn, schema, n)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	var ran []string
+	for _, t := range fronts {
+		lock := SharedFrontLockName(schema, t)
+		got, q, err := GetNamedLock(ctx, conn, lock, lockWait)
+		if err != nil {
+			return ran, fmt.Errorf("%w (%s)", err, q)
+		}
+		if !got {
+			return ran, fmt.Errorf("the named lock %s of %s.%s is held by another session past %d s: nothing rotated", lock, schema, t, lockWait)
+		}
+		defer ReleaseNamedLock(context.Background(), conn, lock)
+	}
+	var socket string
+	if err := conn.QueryRowContext(ctx, "SELECT @@socket").Scan(&socket); err != nil {
+		return ran, err
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return ran, err
+	}
+	stmts, redacted := spiderLinkStatementsNamed(schema, n, socket, hex.EncodeToString(b))
+	for i, s := range stmts {
+		if _, err := conn.ExecContext(ctx, s); err != nil {
+			return append(ran, redacted[i]), err
+		}
+		ran = append(ran, redacted[i])
+	}
+	if s, err := FlushNamedTables(ctx, conn, schema, fronts); err != nil {
+		return append(ran, s), err
+	} else if s != "" {
+		ran = append(ran, s)
+	}
+	return ran, nil
+}
+
+// spiderTablesUsing are the Spider tables of schema whose definition reads through server (its own
+// comment or a partition's), their engine read from the definition only (no handler opened).
+func spiderTablesUsing(ctx context.Context, conn *sqlx.Conn, schema, server string) ([]string, string, error) {
+	q := "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND ENGINE = 'SPIDER'"
+	var tables []string
+	if err := conn.SelectContext(ctx, &tables, q, schema); err != nil {
+		return nil, q, err
+	}
+	var out []string
+	for _, t := range tables {
+		ddl, q, err := GetTableDefinition(ctx, conn, schema, t)
+		if err != nil {
+			return nil, q, err
+		}
+		if strings.Contains(ddl, `srv "`+server+`"`) || strings.Contains(ddl, `srv \"`+server+`\"`) {
+			out = append(out, t)
+		}
+	}
+	return out, q, nil
 }

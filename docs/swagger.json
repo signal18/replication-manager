@@ -10955,6 +10955,61 @@
                 }
             }
         },
+        "/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links": {
+            "post": {
+                "description": "On the child cluster's master, every connection key of the Spider links of its indexes' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Rotate the passwords of the cluster's Spider links",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer <Add access token here>",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The keys rotated, by schema",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No master, or a PostgreSQL target",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}": {
             "post": {
                 "description": "On the reader's cluster: the feed of the stream (all, or a table-mode index) stops and drops its position (its files and its row of replication_manager_schema.cdc_position on the master), and asks the publisher, in its subscriber object, to reset the stream. The publisher's replication-manager then deletes the stream's checkpoints and markers in the bucket (never the subscribers' objects) and starts its capture again from a new initial load (the source is only read); the feed starts again once the publisher's reset marker names the request (CINF0041 while it waits). Every step is logged.",
