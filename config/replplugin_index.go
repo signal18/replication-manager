@@ -6,9 +6,15 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
 // ReplicationPluginIndex is one index of an analytic child's denormalize mode (the CDC core,
@@ -30,9 +36,10 @@ type ReplicationPluginIndex struct {
 	// range; "backup" (table mode), the parent's latest split dump
 	Init      string `mapstructure:"init" toml:"init" json:"init,omitempty"`
 	RangeStep int    `mapstructure:"range-step" toml:"range-step" json:"rangeStep,omitempty"`
-	// the destination's partitioning, when it needs one: a DATE, DATETIME or TIMESTAMP column of
-	// the result by day, week, month or year, or an INT or BIGINT column by ranges of ids (1M,
-	// 2M, 5M, 10M, 20M, 50M); the partitions kept ahead (0: 3)
+	// the destination's partitioning (BY RANGE), when it needs one: a DATE, DATETIME or TIMESTAMP
+	// column of the result by day, week, month or year, an INT or BIGINT column by ranges of ids
+	// (1M, 2M, 5M, 10M, 20M, 50M), or any integer column by ranges of a fixed width (a number:
+	// 25 for 0-24, 25-49...); the partitions kept ahead (0: 3)
 	PartitionColumn string `mapstructure:"partition-column" toml:"partition-column" json:"partitionColumn,omitempty"`
 	PartitionPeriod string `mapstructure:"partition-period" toml:"partition-period" json:"partitionPeriod,omitempty"`
 	PartitionsAhead int    `mapstructure:"partitions-ahead" toml:"partitions-ahead" json:"partitionsAhead,omitempty"`
@@ -42,6 +49,10 @@ type ReplicationPluginIndex struct {
 	// TargetEngine: the destination table's engine, as the destination plugin takes them
 	// (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
 	TargetEngine string `mapstructure:"target-engine" toml:"target-engine" json:"targetEngine,omitempty"`
+	// ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in
+	// before each of its tables is moved to target-engine, before its switch (InnoDB: a fast
+	// concurrent load for a target engine that loads slowly); empty, the target engine itself
+	ShadowReloadEngine string `mapstructure:"shadow-reload-engine" toml:"shadow-reload-engine" json:"shadowReloadEngine,omitempty"`
 	// Destination: the destination plugin this index goes through, as replication-plugin-destination
 	// names one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination
 	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
@@ -57,7 +68,67 @@ type ReplicationPluginIndex struct {
 	// replication-plugin-merge-interval. A column store (DuckDB) merging hourly saves its deletes
 	// while the other indexes stay live.
 	MergeInterval *int `mapstructure:"merge-interval" toml:"merge-interval" json:"mergeInterval,omitempty"`
+	// MergeIntervalMax: the longest merge period the self-tuning may reach, in seconds (the period
+	// is the merge interval, or twice the average merge duration when the merges take longer), up to
+	// 86400; nil, the child's replication-plugin-merge-interval-max; equal to the merge interval,
+	// the self-tuning off; below it, counted as the merge interval.
+	MergeIntervalMax *int `mapstructure:"merge-interval-max" toml:"merge-interval-max" json:"mergeIntervalMax,omitempty"`
+	// DocID: the index's rows carry a document id (replication_manager_doc_id: its primary key as
+	// one 64-bit number, the same in every destination, CDC_CORE.md "The document id of an
+	// index"). On for an index added from now on (PutReplicationPluginIndex), nil (off) for one
+	// stored before; changing it fills the index again. Index mode only.
+	DocID *bool `mapstructure:"doc-id" toml:"doc-id" json:"docId,omitempty"`
+	// TargetApp: the app of the cluster the index is written into instead of the child's database
+	// (target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,
+	// the child's master
+	TargetApp string `mapstructure:"target-app" toml:"target-app" json:"targetApp,omitempty"`
+	// TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
+	// default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
+	TargetTTL int `mapstructure:"target-ttl" toml:"target-ttl" json:"targetTtl,omitempty"`
+	// TargetHash: target-engine memcached over several apps (target-app a list), the consistent
+	// hashing that places each key on one of them: "ketama" (the default, the only one);
+	// TargetVnodes, the points of each app on the ring (0: 160)
+	TargetHash   string `mapstructure:"target-hash" toml:"target-hash" json:"targetHash,omitempty"`
+	TargetVnodes int    `mapstructure:"target-vnodes" toml:"target-vnodes" json:"targetVnodes,omitempty"`
+	// TargetFormat: the shape of the stored row (CDC_CORE.md "Payload and format", one capability
+	// table in the core, wire.DestinationFormats): columns (the default of a SQL engine,
+	// Elasticsearch and Manticore: the row in columns or document fields), json (the default of
+	// Valkey, Memcached and Kafka), msgpack or avro (their encoded value); "" the destination's default
+	TargetFormat string `mapstructure:"target-format" toml:"target-format" json:"targetFormat,omitempty"`
+	// TargetPayload: row (the default, also ""): each value the row itself; event: the change event
+	// around it ({op, id, table, gtid, ts, row}), on Valkey, Memcached, Kafka and Elasticsearch
+	TargetPayload string `mapstructure:"target-payload" toml:"target-payload" json:"targetPayload,omitempty"`
+	// TargetName: the Elasticsearch index, the Kafka topic or the RabbitMQ exchange the index is
+	// written into; "" the slave table (lowercased for Elasticsearch; repman-cdc for RabbitMQ)
+	TargetName string `mapstructure:"target-name" toml:"target-name" json:"targetName,omitempty"`
+	// TargetRoutingKey: target-engine rabbitmq, the routing key of each message: table (the
+	// default, also "") the slave table, id the document id
+	TargetRoutingKey string `mapstructure:"target-routing-key" toml:"target-routing-key" json:"targetRoutingKey,omitempty"`
+	// TargetSchemaRegistry: target-engine kafka with target-format avro, a Confluent schema
+	// registry's URL: the schema registered there, each value in Confluent's wire format; "" the
+	// schema on <topic>-schema, each value an Avro single-object encoding
+	TargetSchemaRegistry string `mapstructure:"target-schema-registry" toml:"target-schema-registry" json:"targetSchemaRegistry,omitempty"`
 }
+
+// IsAppIndexEngine: an index of this target engine is written into an app of the cluster
+// (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached,
+// Elasticsearch, Kafka, RabbitMQ.
+func IsAppIndexEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka", "rabbitmq":
+		return true
+	}
+	return false
+}
+
+// IndexTargetApps are the apps of an index's target-app: one name, or several separated by
+// commas or spaces (a cluster of memcache).
+func IndexTargetApps(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
+// indexTargetName: a name valid both as an Elasticsearch index and as a Kafka topic.
+var indexTargetName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,199}$`)
 
 // TableMode: the index copies tables as they are.
 func (idx ReplicationPluginIndex) TableMode() bool { return strings.EqualFold(idx.Mode, "table") }
@@ -79,6 +150,84 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if idx.MergeInterval != nil && (*idx.MergeInterval < 0 || *idx.MergeInterval > 86400) {
 		return fmt.Errorf("index %s: merge-interval %d: 0 to 86400 seconds", idx.Name, *idx.MergeInterval)
+	}
+	if idx.MergeIntervalMax != nil && (*idx.MergeIntervalMax < 0 || *idx.MergeIntervalMax > 86400) {
+		return fmt.Errorf("index %s: merge-interval-max %d: 0 (the child's) to 86400 seconds", idx.Name, *idx.MergeIntervalMax)
+	}
+	if engine := strings.ToLower(strings.TrimSpace(idx.TargetEngine)); IsAppIndexEngine(engine) {
+		apps := IndexTargetApps(idx.TargetApp)
+		if len(apps) == 0 {
+			return fmt.Errorf("index %s: a %s index names its %s app (target-app)", idx.Name, engine, engine)
+		}
+		if len(apps) > 1 && engine != "memcached" {
+			return fmt.Errorf("index %s: a %s index is written into one app (target-app %s): several apps are a cluster of memcache, target-engine memcached", idx.Name, engine, idx.TargetApp)
+		}
+		if idx.DocID != nil && !*idx.DocID {
+			return fmt.Errorf("index %s: a %s index needs its document id (doc-id): it is the key of each row", idx.Name, engine)
+		}
+		if strings.TrimSpace(idx.PartitionColumn) != "" {
+			return fmt.Errorf("index %s: a %s index is not partitioned", idx.Name, engine)
+		}
+		if strings.EqualFold(idx.Mode, "table") {
+			return fmt.Errorf("index %s: a %s index is an index of a query, not a table copy", idx.Name, engine)
+		}
+	}
+	if idx.TargetTTL < 0 {
+		return fmt.Errorf("index %s: target-ttl %d: seconds, 0 for no expiry", idx.Name, idx.TargetTTL)
+	}
+	kind := wire.DestinationKindOf(idx.TargetEngine)
+	if idx.TargetTTL > 0 && kind != wire.DestinationKindValkey && kind != wire.DestinationKindMemcached {
+		return fmt.Errorf("index %s: target-ttl: a key's life on Valkey or Memcached only, not on a %s destination", idx.Name, kind)
+	}
+	if _, err := wire.ResolveTargetFormat(kind, idx.TargetFormat); err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	format, _ := wire.ResolveTargetFormat(kind, idx.TargetFormat)
+	payload, err := wire.ResolveTargetPayload(kind, idx.TargetPayload)
+	if err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if kind == wire.DestinationKindSQL && (format != wire.TargetFormatColumns || payload == wire.TargetPayloadEvent) {
+		if why := wire.RefuseStoreEngine(idx.TargetEngine); why != "" {
+			return fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+		if strings.EqualFold(idx.Mode, "table") {
+			return fmt.Errorf("index %s: the key-value shape and the changelog take an index of a query, not a table copy", idx.Name)
+		}
+		if strings.TrimSpace(idx.PartitionColumn) != "" {
+			return fmt.Errorf("index %s: the key-value shape and the changelog are not partitioned", idx.Name)
+		}
+		if idx.MergeInterval != nil && *idx.MergeInterval > 0 {
+			return fmt.Errorf("index %s: the key-value shape and the changelog are applied at once: merge-interval 0", idx.Name)
+		}
+	}
+	if idx.TargetName != "" && kind != wire.DestinationKindElasticsearch && kind != wire.DestinationKindKafka && kind != wire.DestinationKindRabbitMQ {
+		return fmt.Errorf("index %s: target-name names an Elasticsearch index, a Kafka topic or a RabbitMQ exchange, not a %s table (slave-table names it)", idx.Name, kind)
+	}
+	if rk := strings.ToLower(strings.TrimSpace(idx.TargetRoutingKey)); rk != "" {
+		if kind != wire.DestinationKindRabbitMQ {
+			return fmt.Errorf("index %s: target-routing-key: RabbitMQ only", idx.Name)
+		}
+		if rk != wire.TargetRoutingKeyTable && rk != wire.TargetRoutingKeyID {
+			return fmt.Errorf("index %s: target-routing-key %q: table (the default) or id", idx.Name, idx.TargetRoutingKey)
+		}
+	}
+	if idx.TargetName != "" && !indexTargetName.MatchString(idx.TargetName) {
+		return fmt.Errorf("index %s: target-name %q: lowercase letters, digits, '.', '_' and '-', at most 200, not starting with '.', '_' or '-'", idx.Name, idx.TargetName)
+	}
+	if r := strings.TrimSpace(idx.TargetSchemaRegistry); r != "" {
+		if kind != wire.DestinationKindKafka || !strings.EqualFold(strings.TrimSpace(idx.TargetFormat), wire.TargetFormatAvro) {
+			return fmt.Errorf("index %s: target-schema-registry: Kafka with target-format avro only", idx.Name)
+		}
+		if u, err := url.Parse(r); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("index %s: target-schema-registry %q: an http(s) URL", idx.Name, r)
+		}
+	}
+	if h := strings.ToLower(strings.TrimSpace(idx.TargetHash)); h != "" && h != "ketama" {
+		return fmt.Errorf("index %s: target-hash %q: ketama is the consistent hashing of a cluster of memcache", idx.Name, idx.TargetHash)
+	}
+	if idx.TargetVnodes < 0 || idx.TargetVnodes > 4096 {
+		return fmt.Errorf("index %s: target-vnodes %d: 0 (160) to 4096 points per app", idx.Name, idx.TargetVnodes)
 	}
 	switch strings.ToLower(idx.Mode) {
 	case "", "index":
@@ -132,7 +281,12 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	case "1m", "2m", "5m", "10m", "20m", "50m":
 		idRange = true
 	default:
-		return fmt.Errorf("index %s: partition-period %q: day, week, month, year, or a range of ids: 1M, 2M, 5M, 10M, 20M or 50M", idx.Name, idx.PartitionPeriod)
+		// a fixed width of an integer column: 25 gives VALUES LESS THAN 25, 50, 75... (RANGE)
+		if n, err := strconv.Atoi(period); err == nil && n >= 1 && n <= maxPartitionWidth {
+			idRange = true
+			break
+		}
+		return fmt.Errorf("index %s: partition-period %q: day, week, month, year, a range of ids (1M, 2M, 5M, 10M, 20M or 50M), or the width of a range of an integer column (1 to %d)", idx.Name, idx.PartitionPeriod, maxPartitionWidth)
 	}
 	if idx.PartitionPurgeAfterDays < 0 {
 		return fmt.Errorf("index %s: partition-purge-after-days is 0 (off) or more", idx.Name)
@@ -154,6 +308,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	}
 	if strings.ContainsAny(idx.TargetEngine, "`./ ;") || len(idx.TargetEngine) > 64 {
 		return fmt.Errorf("index %s: target-engine %q: an engine name", idx.Name, idx.TargetEngine)
+	}
+	if strings.ContainsAny(idx.ShadowReloadEngine, "`./ ;") || len(idx.ShadowReloadEngine) > 64 {
+		return fmt.Errorf("index %s: shadow-reload-engine %q: an engine name", idx.Name, idx.ShadowReloadEngine)
 	}
 	if idx.MaxKeysPerBatch < 0 {
 		return fmt.Errorf("index %s: max-keys-per-batch is 0 (the default) or more", idx.Name)
@@ -186,19 +343,50 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 	for _, e := range conf.ReplicationPluginIndexes {
 		if e.Name == idx.Name {
 			idx.Generation = e.Generation // replaced: the same index
+			if idx.DocID == nil {
+				idx.DocID = e.DocID // not said: kept as it was
+			}
 			next, found = append(next, idx), true
 			continue
 		}
-		if !e.TableMode() && !idx.TableMode() && strings.EqualFold(e.SlaveSchema, idx.SlaveSchema) && strings.EqualFold(e.SlaveTable, idx.SlaveTable) {
-			return fmt.Errorf("index %s already fills %s.%s", e.Name, e.SlaveSchema, e.SlaveTable)
+		// one stream per destination table: several streams into one table (each its slice,
+		// its own versions, CDC_S3_STREAM.md decided 7) are not built yet
+		for _, d := range indexDestTables(idx) {
+			if slices.Contains(indexDestTables(e), d) {
+				return fmt.Errorf("index %s already fills %s: several indexes into one table are not built yet (each its own slice and versions)", e.Name, d)
+			}
 		}
 		next = append(next, e)
 	}
 	if !found {
+		if idx.DocID == nil && !idx.TableMode() {
+			on := true // a new index carries its document id unless told otherwise
+			idx.DocID = &on
+		}
 		next = append(next, idx)
 	}
 	conf.ReplicationPluginIndexes = next
 	return nil
+}
+
+// indexDestTables are the destination tables of e (lower schema.table): its table, or in table
+// mode each table it copies (slave-table renames a single one).
+func indexDestTables(e ReplicationPluginIndex) []string {
+	if !e.TableMode() {
+		return []string{strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)}
+	}
+	var out []string
+	for _, t := range e.Tables {
+		_, name, _ := strings.Cut(t, ".")
+		if e.SlaveTable != "" && len(e.Tables) == 1 {
+			name = e.SlaveTable
+		}
+		if name == "" || name == "*" {
+			continue
+		}
+		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+	}
+	return out
 }
 
 // DeleteReplicationPluginIndex removes the index name; false when there is none. Its
@@ -217,6 +405,9 @@ func (conf *Config) DeleteReplicationPluginIndex(name string) bool {
 	return found
 }
 
+// maxPartitionWidth: the widest fixed-width range partition-period takes as a number (wider: 1M...)
+const maxPartitionWidth = 999999
+
 // ReplicationPluginIndexesToml renders the list as [[<section>.replication-plugin-index]]
 // tables for the saved config.
 func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error) {
@@ -225,7 +416,7 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 	var b strings.Builder
 	for _, e := range conf.ReplicationPluginIndexes {
 		part := map[string]interface{}{"name": e.Name, "slave-schema": e.SlaveSchema}
-		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "destination": e.Destination} {
+		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "shadow-reload-engine": e.ShadowReloadEngine, "destination": e.Destination} {
 			if v != "" {
 				part[k] = v
 			}
@@ -233,6 +424,39 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		for k, v := range map[string]int{"max-keys-per-batch": e.MaxKeysPerBatch, "range-step": e.RangeStep, "partitions-ahead": e.PartitionsAhead, "partition-purge-after-days": e.PartitionPurgeAfterDays} {
 			if v > 0 {
 				part[k] = int64(v)
+			}
+		}
+		// the generation is part of the index's id in its plugin (its position, its init): lost at a
+		// restart, the id changed, the apply forgot the init its capture had done, and the index sat
+		// in init with no row for ever (a test child, 2026-12-02)
+		if e.Generation != 0 {
+			part["generation"] = e.Generation
+		}
+		if e.MergeInterval != nil {
+			part["merge-interval"] = int64(*e.MergeInterval)
+		}
+		if e.MergeIntervalMax != nil {
+			part["merge-interval-max"] = int64(*e.MergeIntervalMax)
+		}
+		// doc-id is part of the index's id too, when set: kept as set, never dropped
+		if e.DocID != nil {
+			part["doc-id"] = *e.DocID
+		}
+		if e.TargetApp != "" {
+			part["target-app"] = e.TargetApp
+		}
+		if e.TargetTTL != 0 {
+			part["target-ttl"] = int64(e.TargetTTL)
+		}
+		if e.TargetHash != "" {
+			part["target-hash"] = e.TargetHash
+		}
+		if e.TargetVnodes != 0 {
+			part["target-vnodes"] = int64(e.TargetVnodes)
+		}
+		for k, v := range map[string]string{"target-format": e.TargetFormat, "target-payload": e.TargetPayload, "target-name": e.TargetName, "target-schema-registry": e.TargetSchemaRegistry, "target-routing-key": e.TargetRoutingKey} {
+			if v != "" {
+				part[k] = v
 			}
 		}
 		if len(e.Tables) > 0 {

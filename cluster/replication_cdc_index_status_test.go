@@ -79,3 +79,45 @@ func TestReplicationPluginIndexStatusFailing(t *testing.T) {
 	}
 }
 
+// A column-store index never applies each checkpoint: with no interval (or the child's 0) it
+// merges every ConsolidatedMergeIntervalDefault seconds, an explicit 0 is refused; a row engine
+// keeps applying live, or at the interval it is given.
+func TestConsolidatedIndexMergeInterval(t *testing.T) {
+	cl := newColumnstoreTestCluster()
+	cl.Name = "dwh"
+	zero, five := 0, 5
+	for _, c := range []struct {
+		engine string
+		set    *int
+		want   int
+	}{{"Columnstore", nil, ConsolidatedMergeIntervalDefault}, {"DuckDB", nil, ConsolidatedMergeIntervalDefault}, {"S3", nil, ConsolidatedMergeIntervalDefault},
+		{"Columnstore", &five, 5}, {"InnoDB", nil, 0}, {"Aria", nil, 0}, {"InnoDB", &five, 5}, {"", nil, 0}} {
+		if got := cl.indexMergeInterval(config.ReplicationPluginIndex{Name: "i", TargetEngine: c.engine, MergeInterval: c.set}); got != c.want {
+			t.Errorf("%s %v: %d, want %d", c.engine, c.set, got, c.want)
+		}
+	}
+	cl.Conf.ReplicationPluginDestination = ReplicationPluginMariaDBMariaDBCDC
+	err := cl.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: "m", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "m", TargetEngine: "Columnstore", MergeInterval: &zero})
+	if err == nil || !strings.Contains(err.Error(), "merge-interval 0") {
+		t.Fatalf("a column store with merge-interval 0 must be refused: %v", err)
+	}
+}
+
+// An index waiting on its child's master says so: its position and work tables live on that
+// master, so a reload or a start waits while it is down (a reload sat "waiting" with no reason
+// while the child's master restarted, 03/12).
+func TestIndexStatusSaysChildMasterDown(t *testing.T) {
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC,
+		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_mt", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales_mt", TargetEngine: "InnoDB"}}}}
+	if got := cl.ReplicationPluginIndexStatus(); !strings.Contains(got[0].Error, "child master of dwh unknown") {
+		t.Fatalf("no master: %q", got[0].Error)
+	}
+	cl.master = &ServerMonitor{URL: "db1.dwh:3306", State: stateFailed}
+	if got := cl.ReplicationPluginIndexStatus(); !strings.Contains(got[0].Error, "child master db1.dwh:3306 is down") {
+		t.Fatalf("master down: %q", got[0].Error)
+	}
+	cl.master.State = stateMaster
+	if got := cl.ReplicationPluginIndexStatus(); got[0].Error != "" {
+		t.Fatalf("master up: %q", got[0].Error)
+	}
+}

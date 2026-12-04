@@ -191,6 +191,11 @@ func checkCertificate(hostPort string, timeout time.Duration, days int) error {
 // (no answer, unexpected status), APPERR010 for an https-cert check whose certificate is
 // invalid or expiring, APPERR003 for a TCP connect to app-port.
 func (app *App) probeNoRoute(timeout time.Duration) (string, error) {
+	if m, ok := app.appProductMonitorFor(); ok {
+		// a product monitor plugin (app-monitor-mode redis, memcached...): its check is the
+		// app's check, APPERR013 when it cannot read the product
+		return ErrAppProductCheck, app.probeProduct(m, timeout)
+	}
 	if appMonitorModeIsPing(app.AppConfig) {
 		return ErrAppPingFailed, pingHost(app.GetHost(), timeout)
 	}
@@ -232,6 +237,8 @@ func (app *App) noRouteProbeErrDesc(errKey string, err error) string {
 		return fmt.Sprintf(config.ClusterError[ErrAppUnexpectedStatus], app.GetId(), code)
 	case ErrAppCertificate:
 		return fmt.Sprintf(config.ClusterError[ErrAppCertificate], app.GetId(), err.Error())
+	case ErrAppProductCheck:
+		return fmt.Sprintf(config.ClusterError[ErrAppProductCheck], app.GetId(), app.AppConfig.AppMonitorMode, app.productHost()+":"+app.AppConfig.AppPort, err.Error())
 	}
 	return fmt.Sprintf(config.ClusterError[ErrAppTCPConnectFailed], app.GetId(), app.GetHost()+":"+app.AppConfig.AppPort+": "+err.Error())
 }

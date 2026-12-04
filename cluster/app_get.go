@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +150,23 @@ type AppAPIView struct {
 	TemplateMD5Prov       string               `json:"templateMD5Prov"`
 	TemplateMD5           string               `json:"templateMD5"`
 	IsHashingTemplate     bool                 `json:"isHashingTemplate"`
+	Kind                  string               `json:"kind"`              // monitor_app
+	Monitor               *AppProductStatus    `json:"monitor,omitempty"` // its product monitor plugin's last check (monitor_app.go)
+	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019)
+	TemplateDrift string `json:"templateDrift,omitempty"`
+	// CanReload: its template has a reload command (APP_RELOAD_COMMAND): its menu's Reload
+	// (apps/{app}/actions/reload) is offered
+	CanReload bool `json:"canReload"`
+	// States: the app's open states (its check's failure, a slow check, a finding of its product,
+	// its config facts), sorted by key: why its state is what it is
+	States []AppStateView `json:"states"`
+}
+
+// AppStateView: one open state of an app, as the API shows it.
+type AppStateView struct {
+	Key  string `json:"key"`  // APPERR013...
+	Type string `json:"type"` // ERROR, WARN
+	Desc string `json:"desc"`
 }
 
 // GetAppAPIView builds an independent, race-free snapshot of app for the
@@ -190,7 +208,16 @@ func (app *App) GetAppAPIView() *AppAPIView {
 		TemplateMD5Prov:       app.TemplateMD5Prov,
 		TemplateMD5:           app.TemplateMD5,
 		IsHashingTemplate:     app.IsHashingTemplate,
+		Kind:                  MonitorKindApp,
+		Monitor:               app.MonitorStatus, // replaced whole, never mutated once published
+		TemplateDrift:         app.TemplateDrift,
+		CanReload:             appReloadCommand(app) != "",
 	}
+	view.States = make([]AppStateView, 0, len(app.ErrState))
+	for key, st := range app.ErrState {
+		view.States = append(view.States, AppStateView{Key: key, Type: st.ErrType, Desc: st.ErrDesc})
+	}
+	sort.Slice(view.States, func(i, j int) bool { return view.States[i].Key < view.States[j].Key })
 	if app.RouteStatus != nil {
 		view.RouteStatus = append([]config.RouteStatus(nil), app.RouteStatus...)
 	}

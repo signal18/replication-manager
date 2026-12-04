@@ -18,6 +18,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The apply: every applyEvery, the checkpoints after the last applied one, in order, to the
@@ -29,13 +30,19 @@ import (
 const applyEvery = 2 * time.Second
 
 type applier struct {
-	// initDeleted: the init tables (InitKey) whose first part this process applied with its key
-	// delete; the next parts go without (applyInitPart)
-	initDeleted map[string]bool
-	dest Destination
-	cfg  wire.Config
-	path string    // the plugin's TOML
-	tr   Transport // the checkpoints: what the apply reads of the capture, and nothing else
+	// initClean: the init tables (InitKey) of which this process applied a part (or a load
+	// window) whole, no part failed since: their next parts go without a key delete
+	// (initPartDeletes)
+	initClean map[string]bool
+	// initRows: the rows of each init (InitKey) applied since this process made its table
+	// (initRowsFrom), told to an InitFinisher at the init's end and checked against the source's
+	// (finishInit); initSkipped, the rows left out (older than the purge horizon)
+	initRows    map[string]int64
+	initSkipped map[string]int64
+	dest        Destination
+	cfg         wire.Config
+	path        string    // the plugin's TOML
+	tr          Transport // the checkpoints: what the apply reads of the capture, and nothing else
 	// a new initial load from the start (no restore done, no checkpoint): the position a
 	// Positioner destination committed belongs to the feed's previous life (a rebuild) and is
 	// set back to zero, never taken (its checkpoints 1..N would be skipped as applied)
@@ -60,9 +67,48 @@ type applier struct {
 	last                  *merged
 	// lastSourceTime: the source time of the last checkpoint applied (its manifest's)
 	lastSourceTime int64
+	// firstTimes: the checkpoints this process's capture published and the apply did not yet
+	// apply, with the source time of their first transaction (published); bounded by the
+	// transport's pending bound, a key removed once applied (progressed)
+	firstTimes map[int64]int64
 	// staged: the checkpoints go through the InnoDB staging, their position committed there: a
 	// merge interval, or an index of a non-transactional engine (Aria), merged every round
 	staged bool
+	// merging: held by the merge of the staging, which never runs twice at once (mergeWhenDue);
+	// mergeFn: the merge itself, a.merge (a test replaces it)
+	merging sync.Mutex
+	mergeFn func(ctx context.Context, db *sqlx.DB) error
+	// collisions: the document id collisions found (docid.go), the newest MaxDocIDCollisions
+	collisions []string
+	// loadTables: the load tables of a version's partitions made by this process (lower
+	// schema.table): made once, before the writers insert (partLoadTables)
+	loadTables map[string]bool
+	// root: the stream's root, whose version paths hold the live stream and the versions being
+	// built (streamAt); tr is the live one's
+	root Transport
+	// the applier of a version's path (versionApplier): versionUUID is the version it feeds;
+	// noPosition, no position in the destination (the live one's); saveFn records its position;
+	// deadline ends its turn
+	versionUUID string
+	noPosition  bool
+	saveFn      func(wire.Applied) error
+	deadline    time.Time
+	// versionNote: the last abort of a version's build, for the status; versionAppliers: the
+	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
+	versionNote     string
+	versionWaiting  string
+	versionAppliers map[string]*applier
+	// inflight: the micro checkpoints in flight, self-tuned (tuner), shared with the versions'
+	// appliers; nil until the first use
+	inflight     *tuner
+	toldInFlight int
+	// bases: the physical base of each destination table whose current version keeps one
+	// (VersionKeeper: baseOf)
+	bases map[string]string
+	// holdLiveUntil: the live apply holds until then, a version about to be switched in catching
+	// up with it (applyVersions); zero: no hold
+	holdLiveUntil time.Time
+	versions      []wire.IndexVersions
 }
 
 // fill puts what the apply did into a status line.
@@ -87,28 +133,87 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.PendingMB = a.tr.PendingBytes() >> 20
+	waiting := a.tr.Pending(a.done.Seq)
+	st.LagSeconds = a.lagSeconds(waiting, time.Now())
 	if a.cfg.Role == wire.RoleApply {
-		// the apply end of a stream: what was published and not applied yet, and the lag of
-		// the last applied (0 when nothing waits: an idle source is not late)
-		waiting := a.tr.Pending(a.done.Seq)
+		// the apply end of a stream: what was published and not applied yet
 		st.LagCheckpoints = int64(len(waiting))
 		if len(waiting) > 0 {
 			st.PublishedSeq = waiting[len(waiting)-1]
-			if a.lastSourceTime > 0 {
-				st.LagSeconds = time.Now().Unix() - a.lastSourceTime
-			}
 		} else {
-			st.PublishedSeq, st.LagSeconds = a.done.Seq, 0
+			st.PublishedSeq = a.done.Seq
 		}
 	}
+	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
+	if a.inflight != nil {
+		st.InFlight = a.inflight.N()
+	}
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
+	st.DocIDCollisions = append([]string(nil), a.collisions...)
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal
 	if a.last != nil && a.cfg.MergeIntervalMs > 0 {
 		st.MergedSeq, st.MergedGTID, st.MergeTookMs = a.last.Seq, a.last.GTID, a.last.TookMs
 		if a.last.Seq > 0 {
 			st.MergedAt = a.last.At.UTC().Format(time.RFC3339)
 		}
-		st.NextMergeAt = a.last.At.Add(time.Duration(a.cfg.MergeIntervalMs) * time.Millisecond).UTC().Format(time.RFC3339)
+		period, behind := a.mergePeriod(a.last)
+		st.NextMergeAt = a.last.At.Add(period).UTC().Format(time.RFC3339)
+		st.MergeAvgMs, st.MergePeriodMs, st.MergeBehind = a.last.AvgMs, period.Milliseconds(), behind
+		st.MergeIntervalMaxMs = wire.MergeIntervalMaxMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs)
+	}
+}
+
+// lagSeconds is the link's delay, as a native replica's Seconds_Behind_Master, for every
+// destination: 0 when no checkpoint waits (an idle source is not late), else now minus the
+// source time of the oldest transaction not applied: the first transaction of the oldest
+// checkpoint waiting when this process published it (firstTimes), else the last transaction
+// applied (after a restart, or at the apply end of a stream: the transactions waiting are
+// younger, so the delay is at most overstated by the source's idle time before them). 0 when
+// neither is known: the first checkpoint applied sets it. Called under a.mu.
+func (a *applier) lagSeconds(waiting []int64, now time.Time) int64 {
+	if len(waiting) == 0 {
+		return 0
+	}
+	since := a.firstTimes[waiting[0]]
+	if since == 0 {
+		since = a.lastSourceTime
+	}
+	if since <= 0 || now.Unix() < since {
+		return 0
+	}
+	return now.Unix() - since
+}
+
+// published records the source time of the first transaction of checkpoint seq, which the
+// capture of this process just published (lagSeconds); none for an unknown time.
+func (a *applier) published(seq, firstSourceTime int64) {
+	if firstSourceTime <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.firstTimes == nil {
+		a.firstTimes = map[int64]int64{}
+	}
+	a.firstTimes[seq] = firstSourceTime
+}
+
+// progressed records a checkpoint applied. It also clears the error of an earlier round: a round
+// applies every checkpoint waiting before it sets its own outcome, and a backlog takes minutes
+// (an S3 index applied one checkpoint per 80 s after its target's restart). Until then, the
+// last failure (the target's "connection refused" while it was down) stayed the link's error,
+// its SQL thread shown stopped while it applied.
+func (a *applier) progressed(done wire.Applied) {
+	versions := versionsList(done.Versions) // a copy: the apply goes on changing its own
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.done = done
+	a.versions = versions
+	a.err = ""
+	for seq := range a.firstTimes {
+		if seq <= done.Seq {
+			delete(a.firstTimes, seq)
+		}
 	}
 }
 
@@ -122,27 +227,48 @@ func (a *applier) setErr(err error) {
 	a.err = err.Error()
 }
 
-// TargetDB opens the plugin's target with the password of its environment.
+// openTarget opens the target: a SQL target's pool, or, for a StoreTarget, its own client
+// (OpenStore) and a nil pool: the core then runs none of its SQL on the target.
+func (a *applier) openTarget() (*sqlx.DB, error) {
+	if st, ok := a.dest.(StoreTarget); ok {
+		if a.cfg.MergeIntervalMs > 0 {
+			return nil, fmt.Errorf("a merge interval on the %s destination: it has no staging (its target is not SQL), set the merge interval to 0", a.dest.Name())
+		}
+		return nil, st.OpenStore(a.cfg, os.Getenv(wire.EnvTargetPassword))
+	}
+	return TargetDB(a.cfg)
+}
+
+// closeConn closes a target connection, none for a store target (StoreTarget).
+func closeConn(c *sqlx.Conn) {
+	if c != nil {
+		c.Close()
+	}
+}
+
+// TargetDB opens the plugin's target with the password of its environment; every connection of
+// an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword))
+	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
 }
 
 // SourceDB opens the plugin's source with the password of its environment (the denormalize
 // mode's queries).
 func SourceDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Source, os.Getenv(wire.EnvSourcePassword))
+	return endpointDB(cfg.Source, os.Getenv(wire.EnvSourcePassword), false)
 }
 
-func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
-	mc := mysql.NewConfig()
-	mc.User = e.User
-	mc.Passwd = password
-	mc.Net = "tcp"
-	mc.Addr = fmt.Sprintf("%s:%d", e.Host, e.Port)
-	mc.Timeout = 10 * time.Second
-	mc.AllowNativePasswords = true
-	mc.ParseTime = false
-	db, err := sqlx.Open("mysql", mc.FormatDSN())
+// endpointDB opens e. noBinlog (a MariaDB or MySQL endpoint, the target of an index's link): every
+// connection of the pool runs dbhelper.SessionNoBinlog when it opens, the driver's DSN parameter,
+// so no write of the link reaches the target's binary log, whichever path opens the connection
+// (the apply sessions, the create, the key-value and changelog stores, a stream's mirror). It needs
+// SUPER or BINLOG ADMIN: refused, every connection fails with the server's error. A PostgreSQL
+// endpoint has no binary log: noBinlog changes nothing, its writes go to the WAL as any other.
+func endpointDB(e wire.Endpoint, password string, noBinlog bool) (*sqlx.DB, error) {
+	if e.Kind == wire.EndpointKindPostgreSQL {
+		return postgresDB(e, password)
+	}
+	db, err := sqlx.Open("mysql", mysqlConfig(e, password, noBinlog).FormatDSN())
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +279,31 @@ func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
 	return db, nil
 }
 
-// session opens a connection to the target with the destination's session set.
+// mysqlConfig is the driver's configuration of a MariaDB or MySQL endpoint (endpointDB).
+func mysqlConfig(e wire.Endpoint, password string, noBinlog bool) *mysql.Config {
+	mc := mysql.NewConfig()
+	mc.User = e.User
+	mc.Passwd = password
+	mc.Net = "tcp"
+	mc.Addr = fmt.Sprintf("%s:%d", e.Host, e.Port)
+	mc.Timeout = 10 * time.Second
+	mc.AllowNativePasswords = true
+	mc.ParseTime = false
+	if noBinlog {
+		mc.Params = map[string]string{dbhelper.SessionNoBinlogVariable: dbhelper.SessionNoBinlogValue}
+	}
+	return mc
+}
+
+// session opens a connection to the target with the destination's session set; nil, and no
+// error, for a store target (StoreTarget: db is nil), whose hooks take a nil connection.
 func (a *applier) session(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) {
+	if db == nil {
+		if _, ok := a.dest.(StoreTarget); ok {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("no connection to the target")
+	}
 	conn, err := db.Connx(ctx)
 	if err != nil {
 		return nil, err
@@ -185,12 +334,14 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(fmt.Errorf("panic in the apply: %v", p))
 		}
 	}()
-	db, err := TargetDB(a.cfg)
+	db, err := a.openTarget()
 	if err != nil {
 		a.setErr(err)
 		return
 	}
-	defer db.Close()
+	if db != nil {
+		defer db.Close()
+	}
 	appliedPath, mergedPath := wire.AppliedPath(a.path), wire.MergedPath(a.path)
 	done, err := readApplied(appliedPath)
 	if err != nil {
@@ -205,7 +356,39 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 	}
-	a.staged = a.cfg.MergeIntervalMs > 0 || a.nonTransactionalIndex(ctx, db)
+	a.staged = stagedApply(a.dest, a.cfg.MergeIntervalMs, func() bool { return a.nonTransactionalIndex(ctx, db) })
+	if a.staged && dbhelper.IsPostgresConn(db) {
+		// the staging is MariaDB SQL (InnoDB tables): a PostgreSQL target applies directly
+		a.setErr(fmt.Errorf("a merge interval on a PostgreSQL destination: its accumulation is not built yet, set the merge interval to 0"))
+		return
+	}
+	tx, transacted := a.dest.(StoreTransactor)
+	if transacted && a.fresh {
+		// a new initial load: the position committed belongs to the feed's previous life
+		if err := tx.BeginCheckpoint(ctx); err != nil {
+			a.setErr(err)
+			return
+		}
+		if err := tx.CommitCheckpoint(ctx, wire.Applied{}); err != nil {
+			a.setErr(fmt.Errorf("the position in the destination, set back for a new initial load: %w", err))
+			return
+		}
+		a.fresh = false
+	} else if transacted {
+		pos, err := tx.Committed(ctx)
+		if err != nil {
+			a.setErr(fmt.Errorf("the position in the destination: %w", err))
+			return
+		}
+		if pos.Seq > done.Seq {
+			// committed with the messages, applied.json not written yet (a kill in between)
+			done = pos
+			if err := writeApplied(appliedPath, done); err != nil {
+				a.setErr(err)
+				return
+			}
+		}
+	}
 	if p, ok := a.positioner(); ok && a.fresh {
 		if err := a.resetPosition(ctx, db, p); err != nil {
 			a.setErr(err)
@@ -225,8 +408,31 @@ func (a *applier) runOnce(ctx context.Context) {
 			}
 		}
 	}
+	// the live stream: the path of the version this reader reads (a new reader: the publisher's
+	// current one)
+	if err := a.adoptStream(&done, appliedPath); err != nil {
+		a.setErr(err)
+		return
+	}
+	// a version's switch a stop cut after its RENAME: recorded before anything is applied
+	if switched, err := a.recoverSwitches(ctx, db, &done, appliedPath); err != nil {
+		a.setErr(err)
+		return
+	} else if switched {
+		if err := writeApplied(appliedPath, done); err != nil {
+			a.setErr(err)
+			return
+		}
+	}
+	a.setBases(&done)
+	if k := a.keeper(); k != nil {
+		k.SetVersionBase(a.baseOf)
+	}
 	a.mu.Lock()
 	a.done = done
+	if a.lastSourceTime == 0 {
+		a.lastSourceTime = done.SourceTime // the delay after a restart (lagSeconds)
+	}
 	a.mu.Unlock()
 	for {
 		select {
@@ -244,36 +450,37 @@ func (a *applier) runOnce(ctx context.Context) {
 				os.Remove(mergedPath)
 			}
 		}
-		var failed error
 		if err := a.maintainPartitions(ctx, db, &done); err != nil {
 			a.setErr(err)
 			continue
 		}
-		run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
-		if missing > 0 {
-			failed = &MissingCheckpointError{Seq: missing}
+		if done.Stream == "" && done.Seq == 0 {
+			if err := a.adoptStream(&done, appliedPath); err != nil {
+				a.setErr(err)
+				continue
+			}
 		}
-		for _, seq := range run {
-			if ctx.Err() != nil {
-				return
-			}
-			gtid, err := a.applyOne(ctx, db, seq, &done)
-			if err != nil {
-				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
-				break
-			}
-			done.Seq = seq
-			if gtid != "" {
-				done.GTID = gtid
-			}
-			if err := writeApplied(appliedPath, done); err != nil {
+		var failed error
+		var stop bool
+		if a.holdLiveUntil.IsZero() || time.Now().After(a.holdLiveUntil) {
+			a.holdLiveUntil = time.Time{}
+			failed, stop = a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
+		}
+		if stop {
+			return
+		}
+		if failed == nil {
+			// the versions built beside the live stream: a turn each, then switched in once
+			// caught up with the live position
+			failed = a.applyVersions(ctx, db, &done, appliedPath)
+		}
+		if failed == nil {
+			// the versions switched out, dropped once a live checkpoint after the switch applied
+			if dropped, err := a.dropOldVersions(ctx, db, &done); err != nil {
 				failed = err
-				break
+			} else if dropped {
+				failed = writeApplied(appliedPath, done)
 			}
-			a.tr.Ack(seq)
-			a.mu.Lock()
-			a.done = done
-			a.mu.Unlock()
 		}
 		if failed == nil && a.staged {
 			if err := a.mergeWhenDue(ctx, db, done); err != nil {
@@ -292,10 +499,182 @@ func (a *applier) runOnce(ctx context.Context) {
 	}
 }
 
+// applyPending applies the checkpoints waiting after done, in order, until the first failure
+// (returned, retried at the next round): a checkpoint of a stale range skipped, the init parts
+// of a load window at once, any other checkpoint alone. stop: ctx ended.
+func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string, tx StoreTransactor, transacted bool) (failed error, stop bool) {
+	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
+	if missing > 0 {
+		failed = &MissingCheckpointError{Seq: missing}
+	}
+	var next *readCheckpoint // a checkpoint read ahead by a load window, applied next
+	for i := 0; i < len(run); i++ {
+		seq := run[i]
+		if ctx.Err() != nil {
+			return failed, true
+		}
+		if !a.deadline.IsZero() && time.Now().After(a.deadline) {
+			break // a version's turn is over: the live apply runs again (applyVersions)
+		}
+		if stale, err := a.tr.Stale(); err != nil {
+			failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+			break
+		} else if wire.InStaleRanges(stale, seq) {
+			// a checkpoint of an init its publisher interrupted and publishes again: skipped,
+			// never applied (markInterruptedInit)
+			next = nil
+			done.Seq = seq
+			if err := a.save(appliedPath, *done); err != nil {
+				failed = err
+				break
+			}
+			a.tr.Ack(seq)
+			a.progressed(*done)
+			continue
+		}
+		cp := next
+		next = nil
+		if cp == nil || cp.seq != seq {
+			m, files, err := readSeq(a.tr, seq)
+			if err != nil {
+				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+				break
+			}
+			cp = &readCheckpoint{seq: seq, m: m, files: files}
+		}
+		if !transacted {
+			if window := a.loadWindow(cp, run[i+1:], &next); len(window) > 1 {
+				// the load mode: init parts written at once, the position the highest
+				// checkpoint with every one before it applied
+				applied, err := a.applyInitWindow(ctx, db, window, done)
+				for _, w := range window[:applied] {
+					done.Seq = w.seq
+					if w.m.GTID != "" {
+						done.GTID = w.m.GTID
+					}
+				}
+				if applied > 0 {
+					if err := a.save(appliedPath, *done); err != nil {
+						failed = err
+						break
+					}
+					for _, w := range window[:applied] {
+						a.tr.Ack(w.seq)
+					}
+					a.progressed(*done)
+					a.tellInFlight()
+				}
+				if err != nil {
+					failed = err
+					break
+				}
+				i += len(window) - 1
+				continue
+			}
+		}
+		var before wire.Applied
+		if transacted {
+			before = copyApplied(*done)
+			if err := tx.BeginCheckpoint(ctx); err != nil {
+				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+				break
+			}
+		}
+		gtid, err := a.applyRead(ctx, db, cp.m, cp.files, done)
+		if err != nil {
+			if transacted {
+				tx.AbortCheckpoint()
+				*done = before
+			}
+			failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+			break
+		}
+		done.Seq = seq
+		if gtid != "" {
+			done.GTID = gtid
+		}
+		a.mu.Lock()
+		if a.lastSourceTime > 0 {
+			done.SourceTime = a.lastSourceTime
+		}
+		a.mu.Unlock()
+		if transacted {
+			if err := tx.CommitCheckpoint(ctx, *done); err != nil {
+				tx.AbortCheckpoint()
+				*done = before
+				failed = fmt.Errorf("checkpoint %d: commit in the destination: %w", seq, err)
+				break
+			}
+		}
+		if err := a.save(appliedPath, *done); err != nil {
+			failed = err
+			break
+		}
+		a.tr.Ack(seq)
+		a.progressed(*done)
+	}
+	return failed, false
+}
+
+// inFlight is the applier's self-tuned count of checkpoints in flight: from
+// replication-plugin-threads, at most threads_max (0: 4 x threads).
+func (a *applier) inFlight() *tuner {
+	if a.inflight == nil {
+		start := threadsOf(a.cfg.Threads)
+		hi := a.cfg.ThreadsMax
+		if hi <= 0 {
+			hi = 4 * start
+		}
+		a.inflight = newTuner(start, min(hi, maxThreads))
+	}
+	return a.inflight
+}
+
+// tellInFlight writes the count in flight into the stream for its publisher, when it changed.
+func (a *applier) tellInFlight() {
+	n := a.inFlight().N()
+	if n == a.toldInFlight {
+		return
+	}
+	if s, ok := a.tr.(interface{ SetInFlight(int) error }); ok && s.SetInFlight(n) == nil {
+		a.toldInFlight = n
+	}
+}
+
+// save records a position: the applier's own file, or, for a version's sub-stream, its saveFn
+// (the version's position is in the live position's versions).
+func (a *applier) save(appliedPath string, done wire.Applied) error {
+	if a.saveFn != nil {
+		return a.saveFn(done)
+	}
+	return writeApplied(appliedPath, done)
+}
+
+// appliesSourceKeys: the destination deletes the rows of a table's SourceKeys itself.
+func appliesSourceKeys(dest Destination) bool {
+	if sk, ok := dest.(SourceKeyDeleter); ok && sk.DeletesBySourceKey() {
+		return true
+	}
+	sa, ok := dest.(SourceKeyApplier)
+	return ok && sa.AppliesSourceKeys()
+}
+
+// copyApplied is a deep copy of a position (its maps and lists), what a transaction aborted
+// restores.
+func copyApplied(a wire.Applied) wire.Applied {
+	b, _ := json.Marshal(a)
+	var c wire.Applied
+	json.Unmarshal(b, &c)
+	return c
+}
+
 // positioner is where the reader's position commits with the rows: the destination's own
 // (InnoDB), or, through the staging, the staging's InnoDB (the destination may be Aria,
 // DuckDB...); none for a direct apply into a destination without one.
 func (a *applier) positioner() (Positioner, bool) {
+	if a.noPosition {
+		return nil, false
+	}
 	if p, ok := a.dest.(Positioner); ok {
 		return p, true
 	}
@@ -316,7 +695,7 @@ func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
 	if err != nil {
 		return false
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	for _, idx := range a.cfg.Indexes {
 		if e := idx.TargetEngineName(); e != "" && !strings.EqualFold(e, "InnoDB") {
 			if tx, why := ck.CheckEngine(ctx, conn, e); why == "" && !tx {
@@ -325,6 +704,17 @@ func (a *applier) nonTransactionalIndex(ctx context.Context, db *sqlx.DB) bool {
 		}
 	}
 	return false
+}
+
+// emptyForTruncate empties schema.table for a source's TRUNCATE: every row deleted in the
+// checkpoint's transaction on a transactional destination, else the destination's own way
+// (Truncater) or every row deleted. The statement run is returned (F11).
+func emptyForTruncate(ctx context.Context, conn *sqlx.Conn, dest Destination, transactional bool, schema, table string) (string, error) {
+	if tr, ok := dest.(Truncater); ok && !transactional {
+		q, _ := dbhelper.QuoteMySQLTableIdentifier(schema + "." + table)
+		return "TRUNCATE TABLE " + q, tr.Truncate(ctx, conn, schema, table)
+	}
+	return dbhelper.DeleteAllRows(ctx, conn, schema, table)
 }
 
 // MissingCheckpointError: the reader's next checkpoint is gone while later ones are there (the
@@ -365,13 +755,17 @@ func continuous(done int64, pending []int64) (run []int64, missing int64) {
 	return run, 0
 }
 
-// applyOne applies one checkpoint and returns its GTID: to the destination, or to the
-// staging in one InnoDB transaction.
-func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wire.Applied) (string, error) {
-	m, files, err := readSeq(a.tr, seq)
-	if err != nil {
-		return "", err
-	}
+// readCheckpoint is a checkpoint read from the transport, not applied yet.
+type readCheckpoint struct {
+	seq   int64
+	m     wire.Manifest
+	files map[string][]byte
+}
+
+// applyRead applies one checkpoint read from the transport and returns its GTID: to the
+// destination, or to the staging in one InnoDB transaction.
+func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, files map[string][]byte, done *wire.Applied) (string, error) {
+	var err error
 	// the destination's databases: a source schema written into another one (schema_map)
 	wire.MapManifestSchemas(&m, a.cfg.SchemaMap)
 	if m.SourceTime > 0 {
@@ -379,7 +773,16 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		a.lastSourceTime = m.SourceTime
 		a.mu.Unlock()
 	}
+	if ct, ok := a.dest.(CheckpointTeller); ok {
+		gtid := m.GTID
+		if gtid == "" && m.Init != nil {
+			gtid = m.Init.GTID
+		}
+		ct.SetCheckpoint(checkpointInfo{Seq: m.Seq, GTID: gtid, SourceTime: m.SourceTime})
+	}
 	switch {
+	case m.Version != nil:
+		return m.GTID, a.applyVersionElement(ctx, db, *m.Version, done)
 	case m.Schema != nil:
 		return m.GTID, a.applySchema(ctx, db, *m.Schema, done)
 	case m.Init != nil:
@@ -395,7 +798,7 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	if len(m.Packs) > 0 {
 		// the unpack: the micro checkpoints of each index whose init is done join the
 		// checkpoint's tables (an index not initialized yet: its init holds these keys)
@@ -426,6 +829,12 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 			return m.GTID, nil
 		}
 	}
+	// a version's catch-up writes its version's table; the live apply skips what a version
+	// switched in already holds
+	m.Tables = a.versionTables(m, done)
+	if len(m.Tables) == 0 {
+		return m.GTID, nil
+	}
 	if m.Tables, err = a.ensureDeltaPartitions(ctx, conn, m.Tables, files); err != nil {
 		return "", err
 	}
@@ -433,6 +842,13 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		return fmt.Sprintf("replplugin-%d-%d-%s.%s", os.Getpid(), m.Seq, t.Schema, t.Table)
 	}
 	if a.staged {
+		for _, t := range m.Tables {
+			if t.Truncate {
+				// the staging merges keys, it has no "empty the table first": never applied as
+				// if the source had not emptied it
+				return "", fmt.Errorf("checkpoint %d: a TRUNCATE of %s.%s on the source, which a staged destination cannot apply: rebuild the feed (a new initial load)", m.Seq, t.Schema, t.Table)
+			}
+		}
 		// the checkpoint and its position in one InnoDB transaction (the staging's)
 		p, _ := a.positioner()
 		return m.GTID, stage(ctx, conn, a.dest, m, files, name, func(c *sqlx.Conn) error {
@@ -446,17 +862,67 @@ func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wi
 		}
 	}
 	for _, t := range m.Tables {
+		if t.Truncate {
+			// the source's TRUNCATE: in the checkpoint's transaction on a transactional
+			// destination (a DELETE, never TRUNCATE TABLE, which would commit it)
+			if q, err := emptyForTruncate(ctx, conn, a.dest, transactional, t.Schema, t.Table); err != nil {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				return "", fmt.Errorf("the source's TRUNCATE of %s.%s: %w (%s)", t.Schema, t.Table, err, q)
+			}
+		}
+		if t.Truncate && t.DeleteRows == 0 && t.InsertRows == 0 && len(t.SourceKeys) == 0 {
+			continue // emptied, nothing written after it in the period
+		}
+		if len(t.SourceKeys) > 0 && !appliesSourceKeys(a.dest) {
+			// the rows the changed source keys reach, deleted first (a destination that does not
+			// take them itself: the publisher's unpack)
+			var q string
+			var err error
+			if t, q, err = ApplySourceKeys(ctx, conn, t.Schema, t.Table, t, files); err != nil {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				return "", fmt.Errorf("%w (%s)", err, q)
+			}
+		}
 		if q, err := a.dest.Apply(ctx, conn, t.Schema, t.Table, t, files, name(t), nil); err != nil {
 			if transactional {
 				conn.ExecContext(context.Background(), "ROLLBACK")
 			}
 			return "", fmt.Errorf("%w (%s)", err, q)
 		}
+		if a.cfg.SourceKind != "" && t.InsertRows > 0 {
+			// a capture source converted every value to the destination's type: a warning of the
+			// load is a value the column changed (LOAD DATA LOCAL warns where an INSERT would
+			// fail), never applied silently
+			if w, q, err := dbhelper.SessionWarnings(ctx, conn, 3); err != nil || len(w) > 0 {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				if err != nil {
+					return "", fmt.Errorf("%w (%s)", err, q)
+				}
+				return "", fmt.Errorf("the rows of %s.%s were changed by the destination on load, never applied so: %s", t.Schema, t.Table, strings.Join(w, "; "))
+			}
+		}
+		if err := a.checkDocIDsWritten(ctx, conn, t, files); err != nil {
+			if transactional {
+				conn.ExecContext(context.Background(), "ROLLBACK")
+			}
+			return "", err
+		}
 	}
 	if transactional {
-		if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
-			conn.ExecContext(context.Background(), "ROLLBACK")
-			return "", fmt.Errorf("the position in the destination: %w", err)
+		// a version's sub-stream keeps its position in the live one's versions, not here: its
+		// rows are committed all the same (dev3 04/12: a COMMIT skipped with the position left
+		// every catch-up delta rolled back, the switched version short of them)
+		if !a.noPosition {
+			if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{Seq: m.Seq, GTID: m.GTID}); err != nil {
+				conn.ExecContext(context.Background(), "ROLLBACK")
+				return "", fmt.Errorf("the position in the destination: %w", err)
+			}
 		}
 		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 			return "", err
@@ -477,7 +943,12 @@ func (a *applier) resetPosition(ctx context.Context, db *sqlx.DB, p Positioner) 
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
+	// read first: it makes the position table on a destination that never had one (a feed's
+	// first initial load into a new cluster), which SavePosition does not
+	if _, err := p.Position(ctx, conn, a.plugin()); err != nil {
+		return fmt.Errorf("the position in the destination: %w", err)
+	}
 	if err := p.SavePosition(ctx, conn, a.plugin(), wire.Applied{}); err != nil {
 		return fmt.Errorf("the position in the destination, set back for a new initial load: %w", err)
 	}
@@ -490,7 +961,7 @@ func (a *applier) position(ctx context.Context, db *sqlx.DB, p Positioner) (wire
 	if err != nil {
 		return wire.Applied{}, err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	pos, err := p.Position(ctx, conn, a.plugin())
 	if err != nil {
 		return pos, fmt.Errorf("the position in the destination: %w", err)
@@ -498,9 +969,17 @@ func (a *applier) position(ctx context.Context, db *sqlx.DB, p Positioner) (wire
 	return pos, nil
 }
 
-// mergeWhenDue merges the staging once the merge interval passed since the last merge (the
-// first counted from the first call); done is what the staging holds.
+// mergeWhenDue merges the staging once the merge period passed since the end of the last merge
+// (the first counted from the first call); done is what the staging holds. The period is the
+// merge interval, or longer when the merges take long (wire.MergePeriodMs: twice their moving
+// average, up to merge_interval_max_ms). A merge never overlaps another: the apply loop runs them
+// one after the other in its goroutine, and merging is held across one so that no other caller
+// starts a second (it skips its round instead).
 func (a *applier) mergeWhenDue(ctx context.Context, db *sqlx.DB, done wire.Applied) error {
+	if !a.merging.TryLock() {
+		return nil
+	}
+	defer a.merging.Unlock()
 	path := wire.MergedPath(a.path)
 	last, err := readMerged(path)
 	if err != nil {
@@ -515,21 +994,36 @@ func (a *applier) mergeWhenDue(ctx context.Context, db *sqlx.DB, done wire.Appli
 	a.mu.Lock()
 	a.last = last
 	a.mu.Unlock()
-	if time.Since(last.At) < time.Duration(a.cfg.MergeIntervalMs)*time.Millisecond {
+	if period, _ := a.mergePeriod(last); time.Since(last.At) < period {
 		return nil
 	}
-	next := merged{Seq: last.Seq, GTID: last.GTID, At: time.Now()}
+	// a round with nothing staged since: the last merge's duration and average kept
+	next := merged{Seq: last.Seq, GTID: last.GTID, At: time.Now(), TookMs: last.TookMs, AvgMs: last.AvgMs}
 	if done.Seq != last.Seq {
+		merge := a.mergeFn
+		if merge == nil {
+			merge = a.merge
+		}
 		start := time.Now()
-		if err := a.merge(ctx, db); err != nil {
+		if err := merge(ctx, db); err != nil {
 			return err
 		}
-		next = merged{Seq: done.Seq, GTID: done.GTID, At: time.Now(), TookMs: time.Since(start).Milliseconds()}
+		took := time.Since(start).Milliseconds()
+		a.checkDocIDCounts(ctx, db)
+		// At: the end of the merge, from which the next one is scheduled
+		next = merged{Seq: done.Seq, GTID: done.GTID, At: time.Now(), TookMs: took, AvgMs: wire.MergeAvgMs(last.AvgMs, took)}
 	}
 	a.mu.Lock()
 	a.last = &next
 	a.mu.Unlock()
 	return writeMerged(path, next)
+}
+
+// mergePeriod is the merge period after the last merge m (wire.MergePeriodMs) and whether the
+// merges cannot keep up at the maximum.
+func (a *applier) mergePeriod(m *merged) (time.Duration, bool) {
+	p, behind := wire.MergePeriodMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs, m.AvgMs)
+	return time.Duration(p) * time.Millisecond, behind
 }
 
 // merge merges the staging of every carried table into the destination: the tables of the
@@ -541,7 +1035,7 @@ func (a *applier) merge(ctx context.Context, db *sqlx.DB) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer closeConn(conn)
 	reader, err := db.Connx(ctx)
 	if err != nil {
 		return err
@@ -565,17 +1059,7 @@ func (a *applier) indexNames() map[string]bool {
 	return out
 }
 
-func readApplied(path string) (wire.Applied, error) {
-	var a wire.Applied
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return a, nil
-	}
-	if err != nil {
-		return a, err
-	}
-	return a, json.Unmarshal(b, &a)
-}
+func readApplied(path string) (wire.Applied, error) { return wire.ReadAppliedFile(path) }
 
 func writeApplied(path string, a wire.Applied) error {
 	b, err := json.Marshal(a)
@@ -644,3 +1128,41 @@ func (a *applier) prunePaused(done *wire.Applied) bool {
 	return pruned
 }
 
+// checkDocIDCounts: after a merge, each index with a document id whose init is done counts its
+// rows against its distinct ids (a column store has no index to look an id up per checkpoint).
+// A failing count is the next merge's to retry: it never fails the merge.
+func (a *applier) checkDocIDCounts(ctx context.Context, db *sqlx.DB) {
+	a.mu.Lock()
+	ready := append([]string(nil), a.done.Indexes...)
+	a.mu.Unlock()
+	var check []wire.Index
+	for _, idx := range a.cfg.Indexes {
+		if idx.DocIDOn() && slices.Contains(ready, indexID(idx)) {
+			check = append(check, idx)
+		}
+	}
+	if len(check) == 0 {
+		return
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return
+	}
+	defer closeConn(conn)
+	for _, idx := range check {
+		a.checkDocIDCount(ctx, conn, idx, idx.Schema, idx.Table)
+	}
+}
+
+// stagedApply: the checkpoints go through the InnoDB staging, merged into the destination every
+// merge interval (or always for a non-transactional index engine), except for a destination that
+// accumulates in its own delta (a PartitionMaintainer, S3): its delta tables are its staging,
+// rebuilt into the destination by partition; a staging made LIKE its S3 table is refused (an S3
+// partitioned table cannot be copied: the CREATE left an orphan .par, error 29 on every
+// checkpoint after, a test child 03/12).
+func stagedApply(dest Destination, mergeIntervalMs int, nonTransactional func() bool) bool {
+	if _, rebuilds := dest.(PartitionMaintainer); rebuilds {
+		return false
+	}
+	return mergeIntervalMs > 0 || nonTransactional()
+}

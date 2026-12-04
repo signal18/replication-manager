@@ -249,7 +249,7 @@ func (q *S3Queue) waitRoom() {
 	}
 	for waited := false; ; waited = true {
 		p, err := q.pendingBytes()
-		if err == nil && p <= q.maxPending {
+		if err == nil && p <= q.maxPending && !q.overInFlight() {
 			if waited && q.paused != nil {
 				q.paused(0)
 			}
@@ -263,6 +263,22 @@ func (q *S3Queue) waitRoom() {
 		}
 		time.Sleep(q.poll)
 	}
+}
+
+// overInFlight: the checkpoints not applied reach the count its reader takes in flight (its
+// InFlightMark; none or unreadable: no bound but the bytes).
+func (q *S3Queue) overInFlight() bool {
+	var f wire.InFlight
+	if found, err := q.Mark(wire.InFlightMark, &f); err != nil || !found || f.N <= 0 {
+		return false
+	}
+	seqs, _, err := q.list()
+	return err == nil && len(seqs) >= f.N
+}
+
+// SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
+func (q *S3Queue) SetInFlight(n int) error {
+	return q.PutMark(wire.InFlightMark, wire.InFlight{N: n, At: time.Now().UTC().Format(time.RFC3339)})
 }
 
 type s3Stream struct {
@@ -476,6 +492,43 @@ func (q *S3Queue) LastSeq() (int64, error) {
 		last = a.Seq
 	}
 	return last, nil
+}
+
+// MarkStale adds r to the stream's stale marker (wire.StaleMarker), under the prefix.
+func (q *S3Queue) MarkStale(r wire.SeqRange) error {
+	ranges, err := q.Stale()
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(wire.AddStaleRange(ranges, r))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := q.ctx()
+	defer cancel()
+	if _, err := q.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.StaleMarker)), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))}); err != nil {
+		return fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	return nil
+}
+
+// Stale reads the stream's stale marker; none when it was never written.
+func (q *S3Queue) Stale() ([]wire.SeqRange, error) {
+	ctx, cancel := q.ctx()
+	defer cancel()
+	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.StaleMarker))})
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	defer out.Body.Close()
+	var ranges []wire.SeqRange
+	if err := json.NewDecoder(io.LimitReader(out.Body, 1<<16)).Decode(&ranges); err != nil {
+		return nil, fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	return ranges, nil
 }
 
 func isNotFound(err error) bool {

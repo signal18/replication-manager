@@ -7,6 +7,7 @@ package cdc
 import (
 	"fmt"
 	"hash/crc32"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -105,5 +106,50 @@ func IndexOfDest(schema, table string) string {
 	if n, ok := destIndexes[strings.ToLower(schema+"."+table)]; ok {
 		return n
 	}
+	// a version's own table (<t>_<uuid>, a VersionKeeper's objects named after it): its index
+	if m := versionSuffix.FindStringSubmatch(strings.ToLower(table)); m != nil {
+		if n, ok := versionIndexes[m[1]]; ok {
+			return n
+		}
+	}
 	return wire.StreamAll
+}
+
+// versionSuffix: the UUID that ends a version's table name
+var versionSuffix = regexp.MustCompile(`_([0-9a-f]{32})$`)
+
+// versionIndexes: the index of each version by UUID (IndexOfDest of a version's table), the
+// versions of the applied state (setVersionIndexes) and the ones started since
+var versionIndexes = map[string]string{}
+
+// setVersionIndexes records the index of every version of the state, replacing the former
+// record: bounded by the versions the state holds.
+func setVersionIndexes(vss map[string]*wire.IndexVersions) {
+	m := map[string]string{}
+	for _, vs := range vss {
+		for _, v := range []*wire.IndexVersion{vs.Current, vs.Building} {
+			if v != nil && v.UUID != "" {
+				m[v.UUID] = indexName(v.Index)
+			}
+		}
+		if mm := versionSuffix.FindStringSubmatch(strings.ToLower(vs.Old)); mm != nil && vs.Current != nil {
+			m[mm[1]] = indexName(vs.Current.Index)
+		}
+	}
+	destIndexMu.Lock()
+	versionIndexes = m
+	destIndexMu.Unlock()
+}
+
+// addVersionIndex records the index of a version started.
+func addVersionIndex(uuid, index string) {
+	destIndexMu.Lock()
+	versionIndexes[uuid] = indexName(index)
+	destIndexMu.Unlock()
+}
+
+// indexName is the name of an index from its id (name@...).
+func indexName(id string) string {
+	n, _, _ := strings.Cut(id, "@")
+	return n
 }

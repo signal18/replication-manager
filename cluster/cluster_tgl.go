@@ -435,6 +435,18 @@ func (cluster *Cluster) SwitchGraphiteEmbedded() {
 	cluster.Conf.GraphiteEmbedded = !cluster.Conf.GraphiteEmbedded
 }
 
+// SwitchMonitorAppProduct turns the product monitor plugins of the apps on or off (T14): off, an
+// app whose app-monitor-mode names a product is probed on its port.
+// SwitchProvAppIPv6Forward: the IPv6 forward sidecar of the apps (app-ipv6-forward-ports),
+// applied at each app's next reprovision.
+func (cluster *Cluster) SwitchProvAppIPv6Forward() {
+	cluster.Conf.ProvAppIPv6Forward = !cluster.Conf.ProvAppIPv6Forward
+}
+
+func (cluster *Cluster) SwitchMonitorAppProduct() {
+	cluster.Conf.MonitorAppProduct = !cluster.Conf.MonitorAppProduct
+}
+
 func (cluster *Cluster) SwitchGraphiteMetrics() {
 	cluster.Conf.GraphiteMetrics = !cluster.Conf.GraphiteMetrics
 }

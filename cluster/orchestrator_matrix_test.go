@@ -59,6 +59,7 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"RefreshDatabaseServiceDefinition": backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"UpgradeDatabaseService":           backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"DatabaseServiceDefinition":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"RenderDatabaseServiceDefinition":  backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"DatabaseServiceImage":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"DatabaseWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"AbortDatabaseService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
@@ -84,6 +85,8 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"WithdrawAppRoutes":           openSVCOnly(),
 	"AbortAppService":             openSVCOnly(),
 	"ClearAppInstanceState":       openSVCOnly(),
+	"AppInstanceNodes":            openSVCOnly(),
+	"ReloadAppService":            openSVCOnly(),
 	// SecretOrchestrator
 	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),

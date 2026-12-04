@@ -15,8 +15,9 @@ import (
 
 // The statements of a CDC destination fed partition by partition (CDC_CORE.md "A destination with
 // partition work of its own"; the S3 destination): delta tables of the destination's partitioning
-// beside it, and per changed partition a work table rebuilt from the partition and its delta, then
-// swapped in with EXCHANGE PARTITION. MariaDB only (the S3 engine, EXCHANGE PARTITION): a
+// beside it, and per changed partition a work table rebuilt from the partition's own table and its
+// delta, then swapped in with RENAME TABLE (one table per partition, schema_cdc_spider.go: no
+// partitioned S3 table, no EXCHANGE PARTITION). MariaDB only (the S3 engine, Spider): a
 // PostgreSQL server never reaches them; a PostgreSQL destination attaches and detaches its
 // partitions its own way.
 
@@ -93,13 +94,21 @@ func AlterEngine(ctx context.Context, conn *sqlx.Conn, schema, table, engine str
 	if !partitionName.MatchString(engine) {
 		return "", fmt.Errorf("engine %q: invalid", engine)
 	}
-	query := "ALTER TABLE " + t + " ENGINE=" + engine
+	query := "ALTER TABLE " + t + " " + EngineClause(engine)
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
 
-// PartitionHasRows says whether the partition of schema.table holds a row.
+// PartitionHasRows says whether the partition of schema.table holds a row; PostgreSQL: its
+// partition's table <table>_<partition>.
 func PartitionHasRows(ctx context.Context, conn *sqlx.Conn, schema, table, partition string) (bool, string, error) {
+	if IsPostgresConn(conn) {
+		pt, err := PartitionTableName(table, partition)
+		if err != nil {
+			return false, "", err
+		}
+		return TableHasRows(ctx, conn, schema, pt)
+	}
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return false, "", err
@@ -128,46 +137,49 @@ func CountPartitionRows(ctx context.Context, conn *sqlx.Conn, schema, table, par
 	return n, query, err
 }
 
-// RebuildPartitionStatements are the statements that rebuild one partition of schema.table from
-// its delta (deltaSchema's replaceTable and deleteTable) in work (beside the table, of no partitioning): the work table made from the delta's structure,
-// filled from the partition, the rows to put replaced, the keys deleted removed, converted to
-// engine, exchanged with the partition, then dropped (it holds the old partition) and the
-// partition's delta emptied. Run in order, each one again from the first after a failure gives the
-// same partition (the delta is emptied last).
-func RebuildPartitionStatements(schema, table, partition, deltaSchema, replaceTable, deleteTable, work, engine string, key []string) ([]string, error) {
-	t, err := quotedTable(schema, table)
+// RebuildPartitionStatements are the statements that rebuild one partition of a destination from
+// its delta (deltaSchema's replaceTable and deleteTable) into a new table, never renaming one (an
+// S3 table's RENAME copies its objects): build makes next (beside the partition's table current,
+// of no partitioning, made from the delta's structure), copies current into it, replaces the rows
+// to put, removes the keys deleted and converts it to engine under its own name; the caller then
+// points the partition's reader at next (the Spider front, metadata only); after drops current and
+// empties the partition's delta. Run again after a stop anywhere, they give the same partition:
+// build drops a next left by a stop first; a stop after the repoint finds next current, and builds
+// into the other name.
+func RebuildPartitionStatements(schema, current, next, partition, deltaSchema, replaceTable, deleteTable, engine string, key []string) (build, after []string, err error) {
+	t, err := quotedTable(schema, current)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r, err := quotedTable(deltaSchema, replaceTable)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d, err := quotedTable(deltaSchema, deleteTable)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	w, err := quotedTable(schema, work)
+	w, err := quotedTable(schema, next)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !partitionName.MatchString(partition) || !partitionName.MatchString(engine) || len(key) == 0 {
-		return nil, fmt.Errorf("partition %q engine %q key %v: invalid", partition, engine, key)
+	if !partitionName.MatchString(partition) || !partitionName.MatchString(engine) || len(key) == 0 || current == next {
+		return nil, nil, fmt.Errorf("partition %q engine %q key %v tables %s %s: invalid", partition, engine, key, current, next)
 	}
 	p := QuoteMySQLIdentifier(partition)
 	return []string{
-		"DROP TABLE IF EXISTS " + w,
-		"CREATE TABLE " + w + " LIKE " + r,
-		"ALTER TABLE " + w + " REMOVE PARTITIONING",
-		"INSERT INTO " + w + " SELECT * FROM " + t + " PARTITION (" + p + ")",
-		"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
-		"DELETE w FROM " + w + " AS w JOIN " + d + " PARTITION (" + p + ") AS k USING (" + quoteColumns(key) + ")",
-		"ALTER TABLE " + w + " ENGINE=" + engine,
-		"ALTER TABLE " + t + " EXCHANGE PARTITION " + p + " WITH TABLE " + w,
-		"DROP TABLE " + w,
-		"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
-		"ALTER TABLE " + d + " TRUNCATE PARTITION " + p,
-	}, nil
+			"DROP TABLE IF EXISTS " + w,
+			"CREATE TABLE " + w + " LIKE " + r,
+			"ALTER TABLE " + w + " REMOVE PARTITIONING",
+			"INSERT INTO " + w + " SELECT * FROM " + t,
+			"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
+			"DELETE w FROM " + w + " AS w JOIN " + d + " PARTITION (" + p + ") AS k USING (" + quoteColumns(key) + ")",
+			"ALTER TABLE " + w + " " + EngineClause(engine),
+		}, []string{
+			"DROP TABLE IF EXISTS " + t,
+			"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
+			"ALTER TABLE " + d + " TRUNCATE PARTITION " + p,
+		}, nil
 }
 
 // The index mode of a destination fed partition by partition: a change on a source table is kept
@@ -244,14 +256,30 @@ func CreateIndexDeltaTables(ctx context.Context, conn *sqlx.Conn, schema, table,
 	}
 	for _, c := range cur {
 		if c == SeqColumn {
-			return strings.Join(queries, "; "), nil
+			// a delta made before its order was indexed: the index added (online on InnoDB)
+			q, err := EnsureDeltaSeqKey(ctx, conn, deltaSchema, replace)
+			if err != nil {
+				return q, err
+			}
+			return strings.Join(append(queries, q), "; "), nil
 		}
 	}
-	q = "ALTER TABLE " + r + " ADD COLUMN `" + SeqColumn + "` BIGINT NOT NULL DEFAULT 0"
+	// the order column and its index in one ALTER; the primary key stays the destination's (the
+	// REPLACE of a row of the same key needs it, and it holds the partition columns)
+	q = "ALTER TABLE " + r + " ADD COLUMN `" + SeqColumn + "` BIGINT NOT NULL DEFAULT 0, ADD KEY `k_seq` (`" + SeqColumn + "`)"
 	if _, err := conn.ExecContext(ctx, q); err != nil {
 		return q, err
 	}
 	return strings.Join(append(queries, q), "; "), nil
+}
+
+// EnsureDeltaSeqKey adds the index k_seq on the order column of the rows-to-put delta table
+// schema.replace when no index starts with it (EnsureLeadingKey): a rebuild round reads
+// MAX(order) of the delta (IndexDeltaMaxSeq), a full scan without it (7 min on a 212M-row, 41 GB
+// delta, every round). InnoDB adds a secondary key online (in place, no lock): the apply keeps
+// writing the delta. MariaDB and MySQL only (PostgreSQL has no CDC delta table).
+func EnsureDeltaSeqKey(ctx context.Context, conn *sqlx.Conn, schema, replace string) (string, error) {
+	return EnsureLeadingKey(ctx, conn, schema, replace, "k_seq", []string{SeqColumn})
 }
 
 // InsertSourceKeys records the changed keys of the source table src (their values in the columns
@@ -298,83 +326,83 @@ func sourceKeyJoin(sk SourceKey) (string, error) {
 	return strings.Join(on, " AND "), nil
 }
 
-// IndexPartitionTouchedSQL says whether a row of the partition of schema.table is reached by an
-// entry of del of source sk ordered after from: the partition must be rebuilt.
-func IndexPartitionTouchedSQL(schema, table, partition, deltaSchema, del string, sk SourceKey, from int64) (string, error) {
-	t, err := quotedTable(schema, table)
+// IndexPartitionTouchedSQL says whether a row of a partition, held by its table schema.part
+// (PartitionTableName), is reached by an entry of del of source sk ordered after from: the
+// partition must be rebuilt.
+func IndexPartitionTouchedSQL(schema, part, deltaSchema, del string, sk SourceKey, from int64) (string, error) {
+	t, err := quotedTable(schema, part)
 	if err != nil {
 		return "", err
 	}
 	d, err := quotedTable(deltaSchema, del)
 	if err != nil {
 		return "", err
-	}
-	if !partitionName.MatchString(partition) {
-		return "", fmt.Errorf("partition %q: invalid", partition)
 	}
 	on, err := sourceKeyJoin(sk)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("SELECT 1 FROM %s PARTITION (%s) AS w JOIN %s AS k ON %s WHERE k.`%s` > %d LIMIT 1", t, QuoteMySQLIdentifier(partition), d, on, SeqColumn, from), nil
+	return fmt.Sprintf("SELECT 1 FROM %s AS w JOIN %s AS k ON %s WHERE k.`%s` > %d LIMIT 1", t, d, on, SeqColumn, from), nil
 }
 
-// RebuildIndexPartitionStatements rebuilds one partition of an index-mode destination: the work
-// table filled from the partition (order 0, older than any change) and from its rows to put, every
-// row an entry of order in (from, upTo] reaches deleted when older than it, the order column
-// dropped, converted, exchanged, the work table dropped, its applied order set to upTo, then the
-// partition's rows to put emptied. Run again after a stop anywhere, it gives the same partition: before
-// the applied order is set, the rows to put still hold the rows of the exchange with their order.
-func RebuildIndexPartitionStatements(schema, table, partition, deltaSchema, replace, del, applied, work, engine string, sources []SourceKey, from, upTo int64) ([]string, error) {
-	t, err := quotedTable(schema, table)
+// RebuildIndexPartitionStatements rebuilds one partition of an index-mode destination into a new
+// table (RebuildPartitionStatements: never a RENAME): build fills next from the partition's table
+// current (order 0, older than any change) and from its rows to put, deletes every row an entry of
+// order in (from, upTo] reaches when older than it, drops the order column and converts next; the
+// caller points the partition's reader at next; after drops current, sets the partition's applied
+// order to upTo, then empties its rows to put. Run again after a stop anywhere, they give the same
+// partition: before the applied order is set, the rows to put still hold their rows with their order.
+func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSchema, replace, del, applied, engine string, sources []SourceKey, from, upTo int64) (build, after []string, err error) {
+	t, err := quotedTable(schema, current)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r, err := quotedTable(deltaSchema, replace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d, err := quotedTable(deltaSchema, del)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	a, err := quotedTable(deltaSchema, applied)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	w, err := quotedTable(schema, work)
+	w, err := quotedTable(schema, next)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !partitionName.MatchString(partition) || !partitionName.MatchString(engine) {
-		return nil, fmt.Errorf("partition %q engine %q: invalid", partition, engine)
+	if !partitionName.MatchString(partition) || !partitionName.MatchString(engine) || current == next {
+		return nil, nil, fmt.Errorf("partition %q engine %q tables %s %s: invalid", partition, engine, current, next)
 	}
 	p := QuoteMySQLIdentifier(partition)
-	out := []string{
+	build = []string{
 		"DROP TABLE IF EXISTS " + w,
 		"CREATE TABLE " + w + " LIKE " + r,
 		"ALTER TABLE " + w + " REMOVE PARTITIONING",
-		"INSERT INTO " + w + " SELECT t.*, 0 FROM " + t + " PARTITION (" + p + ") AS t",
+		"INSERT INTO " + w + " SELECT t.*, 0 FROM " + t + " AS t",
 		"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
 	}
 	for _, sk := range sources {
 		on, err := sourceKeyJoin(sk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out = append(out, fmt.Sprintf("DELETE w FROM %s AS w JOIN %s AS k ON %s AND w.`%s` < k.`%s` WHERE k.`%s` > %d AND k.`%s` <= %d", w, d, on, SeqColumn, SeqColumn, SeqColumn, from, SeqColumn, upTo))
+		build = append(build, fmt.Sprintf("DELETE w FROM %s AS w JOIN %s AS k ON %s AND w.`%s` < k.`%s` WHERE k.`%s` > %d AND k.`%s` <= %d", w, d, on, SeqColumn, SeqColumn, SeqColumn, from, SeqColumn, upTo))
 	}
-	out = append(out,
+	build = append(build,
 		"ALTER TABLE "+w+" DROP COLUMN `"+SeqColumn+"`",
-		"ALTER TABLE "+w+" ENGINE="+engine,
-		"ALTER TABLE "+t+" EXCHANGE PARTITION "+p+" WITH TABLE "+w,
-		"DROP TABLE "+w,
+		"ALTER TABLE "+w+" "+EngineClause(engine),
+	)
+	after = []string{
+		"DROP TABLE IF EXISTS " + t,
 		// the applied order before the rows to put are emptied: a stop between the two keeps
 		// their order for the run again (an entry is never applied twice to rows that lost it)
 		fmt.Sprintf("INSERT INTO %s (`partition`, `seq`) VALUES ('%s', %d) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)", a, partition, upTo),
-		"ALTER TABLE "+r+" TRUNCATE PARTITION "+p,
-	)
-	return out, nil
+		"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
+	}
+	return build, after, nil
 }
 
 // IndexDeltaMaxSeq is the highest order the delta tables of an index-mode destination hold.

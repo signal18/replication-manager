@@ -203,8 +203,6 @@ type ReplicationManager struct {
 	Cloud18LoginState           string                      `json:"cloud18LoginState"` // the Cloud18 login (#2159): none, registered, connected, refused; "" Cloud18 off
 	UserAuthTry                 sync.Map                    `json:"-"`
 	apiTokens                   apiTokenStoreState          // user-issued API tokens store (api_token.go)
-	clusterDeletedAt            sync.Map                    // cluster name -> deletion time, for the scoped sessions (api_session_scope.go), pruned past a session's lifetime
-	apiTokenOwnerRefusedLogged  sync.Map                    // token ids whose refusal was logged once (api_token_owner.go), bounded by the token store
 	ViperConfig                 *viper.Viper                `json:"-"`
 	tlog                        s18log.TermLog
 	termlength                  int
@@ -698,8 +696,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.ReplicationPluginCheckpointInterval, "replication-plugin-checkpoint-interval", 10, "ColumnStore or analytic child: seconds of binlog per checkpoint of the replication plugin")
 	flags.IntVar(&conf.ReplicationPluginStallTimeout, "replication-plugin-stall-timeout", 600, "CDC feed: seconds of a window after which a feed that has work (an init, checkpoints waiting) and applied and read nothing, or whose backlog would take more than 6 windows at its pace, opens WARN0372 naming its indexes and pace; 0 never")
 	flags.IntVar(&conf.ReplicationPluginSubscriberTimeout, "replication-plugin-subscriber-timeout", 300, "S3 publish: seconds without news from a reader of the stream (its subscriber object's last-seen time) before its external replica is SlaveErr; 0 never")
+	flags.IntVar(&conf.ReplicationPluginRebuildThreads, "replication-plugin-rebuild-threads", 1, "Analytic child: the partitions a destination rebuilds at once (the S3 archive), independent of replication-plugin-threads (1 to 64; MariaDB 12.3's S3 engine is safe with 1)")
+	flags.IntVar(&conf.ReplicationPluginThreadsMax, "replication-plugin-threads-max", 0, "CDC: the most micro checkpoints in flight a reader's self-tuning reaches (from replication-plugin-threads, raised while the applied rows/s rise; its publisher cuts no more ahead); 0: 4 x replication-plugin-threads")
+	flags.BoolVar(&conf.ReplicationPluginReloadShadow, "replication-plugin-reload-shadow", true, "Analytic child: every build of an index (its first, a reload, a reseed) loads a new version (<table>_<uuid>, a table per partition exchanged into it) while the live version keeps serving, then switches it in by one RENAME TABLE; false empties the live table and loads it in place")
+	flags.BoolVar(&conf.ReplicationPluginColumnstoreVersions, "replication-plugin-columnstore-versions", false, "Analytic child: a ColumnStore index builds its reloads as versions too (a new table beside the live one, switched in by RENAME TABLE); off (until tested on a ColumnStore server) it builds in place")
+	flags.StringVar(&conf.ReplicationPluginS3Compression, "replication-plugin-s3-compression", "zlib", "Analytic child: the COMPRESSION_ALGORITHM of every table the CDC moves to the S3 engine (zlib, or none)")
 	flags.IntVar(&conf.ReplicationPluginThreads, "replication-plugin-threads", 2, "Analytic child: the workers that load an index's init, one partition each at a time (1 to 64)")
-	flags.IntVar(&conf.ReplicationPluginMergeInterval, "replication-plugin-merge-interval", 0, "ColumnStore or analytic child: seconds between two merges of the InnoDB staging into the destination; 0 applies each checkpoint to the destination")
+	flags.IntVar(&conf.ReplicationPluginMergeInterval, "replication-plugin-merge-interval", 0, "ColumnStore or analytic child: seconds between two merges of the InnoDB staging into the destination; 0 applies each checkpoint to the destination, except an index on a column store (ColumnStore, DuckDB, S3), which then merges every 60 s")
+	flags.IntVar(&conf.ReplicationPluginMergeIntervalMax, "replication-plugin-merge-interval-max", 3600, "Analytic child: the longest merge period, in seconds, of an index that merges its staging (a column store): the period self-tunes to twice the average merge duration when that is longer than its merge interval, up to this (at most 86400); 0 gives 3600; equal to the merge interval turns the self-tuning off")
 	flags.BoolVar(&conf.ReplicationPluginFeedEnabled, "replication-plugin-feed-enabled", true, "CDC feed: the feed runs (its start and stop, from the GUI or the replication interface); off keeps its position and what it created on the source")
 	flags.StringVar(&conf.ReplicationPluginFeedSourceCluster, "replication-plugin-feed-source-cluster", "", "CDC feed into this cluster: the source cluster of another engine (PostgreSQL) whose changes the feed carries; empty: no feed")
 	flags.StringVar(&conf.ReplicationPluginFeedSchemaMap, "replication-plugin-feed-schema-map", "", "S3 CDC feed: the source schemas written into other databases of this cluster, source:destination comma separated (replication_manager_schema:tpcc); a change takes effect on a stream reset (the rows already applied stay where they are)")
@@ -1230,6 +1234,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.ProvOrchestratorDeploymentUpgradeOnStart, "prov-orchestrator-deployment-upgrade-on-start", true, "On each node (re)start during a rolling restart/upgrade, re-render and push the full deployment (service config: image, resources/cgroup cap, run_args, env) to the orchestrator BEFORE start, so the recreated container/pod comes up on the current config instead of the last-provisioned one. Covers the resource cap; also lets an unpinned image tag roll forward on restart (intended). On by default; set false to keep rolling restart deployment-neutral.")
 	flags.BoolVar(&conf.ProvDBApplyDynamicConfig, "prov-db-apply-dynamic-config", false, "Dynamic database config change")
 	flags.BoolVar(&conf.ProvAppDynamicResource, "prov-app-dynamic-resource", false, "Apply an app resize (prov-app-memory/cpu-cores/units) live instead of a reprovision: the container cgroup moves on the orchestrator (OpenSVC v3 pg update, cap on the slice when prov-db-docker-run-args-limit is off), the app configurator re-renders and the app's reload task runs; off by default")
+	flags.BoolVar(&conf.AppConfigInSection, "app-config-in-section", true, "Save each app as a [[saved-<cluster>.apps]] entry of the cluster's config, through the config save (the config repo, the event log replayed by the peers); an apps/<app>.toml file is migrated into it at the start and kept as <app>.toml.migrated. Off: one apps/<app>.toml file per app, as before")
 	flags.BoolVar(&conf.ProvDBDynamicResource, "prov-db-dynamic-resource", false, "Apply system-resource resizes (prov-db-memory/cpu/io) live via SET GLOBAL instead of a restart, for the dynamically-settable variables (buffer pool, max_session_mem_used, io capacity, ...); off by default")
 	flags.StringVar(&conf.ProvDBResourceAlign, "prov-db-resource-align", "plan", "Align the DB container memory CAP (cgroup --memory) to the DBU tier, ABOVE the MySQL config memory (prov-db-memory drives my.cnf) so mariadbd has headroom and is not OOM-killed. 'plan' (default): cap from prov-service-plan-dbu; 'up': cap from the max-axis DBU (coherence/debug); 'off': cap = prov-db-memory (legacy). prov-db-memory itself is never changed.")
 	flags.StringVar(&conf.ProvDBDynamicResizePolicy, "prov-db-dynamic-resize-policy", "scale-speed", "WHEN a live memory resize (prov-db-dynamic-resource) is applied: 'scale-speed' (default) applies as saturation dictates, throttled by the prov-db-scale-*-speed timeframe; 'daily-time' defers the live memory resize to the fixed daily clock time prov-db-dynamic-resize-daily-time, so any InnoDB buffer-pool-resize stall is contained to an off-peak hour. CPU/IO tuning is unaffected (no stall).")
@@ -1249,6 +1254,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvDBResourceRaisedOverPlanScript, "prov-db-resource-raised-over-plan-script", "", "Client-overridable hook fired PER SERVICE when the dynamic resize raises a server's resource PAST its plan (the borrow: cgroup cap = plan + borrow). Non-zero exit VETOES the over-plan grow; empty = allowed. Args: host port cluster; plan/target/borrow DBU-per-node via env REPMAN_PLAN_DBU/TARGET_DBU/BORROW_DBU.")
 	flags.BoolVar(&conf.ProvDBForceWriteConfig, "prov-db-force-write-config", false, "Force write to config files without Signal18 header on provision")
 	flags.BoolVar(&conf.ProvDBConfigPreserve, "prov-db-config-preserve", true, "Preserve values in config files. If set to false, the 99_preserved.cnf will not be copied to the config.tar.gz")
+	flags.StringVar(&conf.ProvDBHttpProxy, "prov-db-http-proxy", "", "HTTP(S) proxy the database containers use for HTTP and HTTPS (the S3 engine, ColumnStore and DuckDB storage), for an infrastructure whose containers cannot reach IPv4 directly (IPv6 only): one URL (http://[2001:db8::1]:3128), or node=URL pairs separated by commas, one per orchestrator node (each database uses its node's proxy). Written as http_proxy/https_proxy in the database container's environment at the next service definition push and restart. Empty: no proxy")
+	flags.StringVar(&conf.ProvDBNoProxy, "prov-db-no-proxy", "", "With prov-db-http-proxy: more names, domains (.example.com) and ranges (2001:db8::/32) the database containers reach without the proxy, comma separated; localhost, 127.0.0.1, ::1 and the orchestrator's service names (.svc.<cluster>) are always excluded")
 	flags.StringVar(&conf.ProvDbS3Provider, "prov-db-s3-provider", "", "S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine (db tag s3) of the database nodes: its endpoint, region, bucket and keys are written in engine_s3.cnf. The S3 variables are read at start only: a change asks for a restart of the databases. Empty: no backend, the connection lines stay commented")
 	flags.StringVar(&conf.ProvDBConfigPreserveVars, "prov-db-config-preserve-vars", "", "List of preserved options separated by semicolon (opt1;opt2=val2;opt3). Allow hard code by adding value e.g. innodb_data_home_dir=/var/lib/mysql")
 	flags.StringVar(&conf.ProvTags, "prov-db-tags", "semisync,row,innodb,noquerycache,threadpool,slow,pfs,docker,linux,readonly,diskmonitor,sqlerror,compressbinlog", "playbook configuration tags")
@@ -1334,6 +1341,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvProxyStartScript, "prov-proxy-start-script", "", "Proxy start script")
 	flags.StringVar(&conf.ProvDbStopScript, "prov-db-stop-script", "", "Database stop script")
 	flags.StringVar(&conf.ProvProxyStopScript, "prov-proxy-stop-script", "", "Proxy stop script")
+	flags.StringVar(&conf.ProvDbActionScript, "prov-db-action-script", "", "Client script that replaces the action step (restart, upgrade, reprovision, apply-config) of a database in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvProxyActionScript, "prov-proxy-action-script", "", "Client script that replaces the action step of a proxy in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvAppActionScript, "prov-app-action-script", "", "Client script that replaces the action step of an app in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.BoolVar(&conf.ProvDbStartFetchConfig, "prov-db-start-fetch-config", true, "Fetch configuration from configurator on DB start")
 	flags.BoolVar(&conf.ProvProxyStartFetchConfig, "prov-proxy-start-fetch-config", true, "Fetch configuration from configurator on Proxy start")
 	flags.BoolVar(&conf.ProvProxySingleFailover, "prov-proxy-single-failover", true, "A cluster's only proxy is placed for failover on its agent then the other proxy and database agents, restarted on another node when its node is lost (#2289)")
@@ -1460,6 +1470,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.StringVar(&conf.ProvDbImg, "prov-db-docker-img", "mariadb:latest", "Docker image for database")
 		flags.StringVar(&conf.ProvDbDockerXtrabackupImg, "prov-db-docker-xtrabackup-img", "", "Advanced setting. Official xtrabackup image (for example percona/percona-xtrabackup:8.4, or auto to derive it from the database image) whose xtrabackup, xbstream and socat are injected into the database jobs container; for the official MySQL (mysql) and Percona Server (percona/percona-server) images only, which do not ship them (OpenSVC, Kubernetes), ignored for any other image; the tag must match the server major version; empty = off, the database image must ship them")
 		flags.BoolVar(&conf.ProvDbDockerEnginesBundle, "prov-db-docker-engines-bundle", true, "Official MariaDB images: the engines the db tags s3 and duckdb load (ha_s3.so, ha_duckdb.so) are fetched once per server release from MariaDB's own packages (mariadb-plugin-s3, mariadb-plugin-duckdb, with the libraries the image lacks) by an init container of the database's own image into the service volume, and the server's plugin directory points there (OpenSVC, Kubernetes); off = the image must ship them")
+		flags.BoolVar(&conf.ProvDbColumnstoreThreads, "prov-db-columnstore-threads", false, "ColumnStore's threads sized from prov-db-cpu-cores (DBBC NumThreads, RowAggregation RowAggrThreads and RowAggrBuckets in Columnstore.xml, set by the ColumnStore entrypoint at each start): ColumnStore sizes them from the cores it sees, the host's in a container; off = ColumnStore's own defaults")
 		flags.StringVar(&conf.ProvDBDockerTmpfsSize, "prov-db-docker-tmpfs-size", "256", "Docker tmpfs size in megabytes. If 0 or not set, no tmpfs will be used. Please note that tmpfs is a memory filesystem and will use memory from the host.")
 		flags.StringVar(&conf.ProvDBDockerRunArgs, "prov-db-docker-run-args", "--ulimit nofile=262144:262144 --sysctl net.ipv4.tcp_tw_reuse=1 --sysctl net.core.somaxconn=1024  --sysctl net.ipv4.tcp_fin_timeout=10", "Additional docker run arguments for db")
 		flags.BoolVar(&conf.ProvDBDockerRunArgsLimit, "prov-db-docker-run-args-limit", true, "Limit Cores and Memory according to configurator")
@@ -1574,6 +1585,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 
 	flags.BoolVar(&conf.AppOn, "app-on", false, "Enable application mode")
 	flags.IntVar(&conf.AppErrorDebounceThreshold, "app-error-debounce-threshold", 3, "Consecutive app route failures before emitting runtime app errors")
+	flags.BoolVar(&conf.MonitorAppProduct, "monitor-app-product", true, "Monitor the apps whose app-monitor-mode names a product (redis, memcached...) with its product monitor plugin; off: they are probed on their port")
 	flags.IntVar(&conf.AppRefreshConcurrency, "app-refresh-concurrency", 2, "Deprecated, ignored: each app is checked in its own goroutine (#2209)")
 	flags.IntVar(&conf.LogAppLevel, "app-log-level", 3, "Log level for application")
 	flags.StringVar(&conf.ProvAppAgents, "prov-app-agents", "", "App agents for micro services provisionning.")
@@ -1593,6 +1605,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.ProvAppTemplateRepoAllowOverride, "prov-app-template-repo-allow-override", true, "Allow clusters to override inherited prov-app-template-repo* defaults")
 	flags.StringVar(&conf.ProvAppDockerRuntime, "prov-app-docker-runtime", config.ConstAppDockerRuntimeAuto, "Docker runtime of the containers that run a client app image (the app, its jobs sidecar, its reload task): auto (runsc-hostnet, the gVisor sandbox, on a Cloud18 instance; none otherwise), none or empty (the node's default runtime), or the name of a runtime registered in the docker daemon of every node that runs apps. Global, admin only")
 	flags.StringVar(&conf.ProvAppDockerTrusted, "prov-app-docker-trusted", "", "Comma-separated list of app ids (ap<n>, as the API names an app) whose containers run under the node's default runtime instead of prov-app-docker-runtime: an app of the instance's own, trusted by its admin. Each one opens WARN0329 while the sandbox is on. Global, admin only")
+	flags.BoolVar(&conf.ProvAppIPv6Forward, "prov-app-ipv6-forward", true, "Add the IPv6 forward sidecar to the apps that set app-ipv6-forward-ports (an image listening on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it. Applied at the app's next reprovision")
 	flags.BoolVar(&conf.TerminalSessionResume, "terminal-session-resume", false, "Enable terminal session resume")
 	flags.StringVar(&conf.TerminalSessionManager, "terminal-session-manager", "tmux", "Terminal session manager: tmux|screen")
 	flags.BoolVar(&conf.TerminalSessionEnabled, "terminal-session-enabled", false, "Enable terminal session")
@@ -3265,8 +3278,6 @@ func (repman *ReplicationManager) Run() error {
 	// the server credential stores' worker waited for the clusters (startServerKvWorker):
 	// what was queued meanwhile is written now, not at the next tick
 	repman.startServerKvWorker()
-	// tokens bound to a cluster gone from the configuration while repman was stopped
-	repman.revokeTokensOfVanishedClusters()
 
 	// Send initial email
 	repman.SendClustersInitMail()
@@ -3832,6 +3843,7 @@ func (repman *ReplicationManager) initCluster(clusterName string) (*cluster.Clus
 	// Report the full git-describe version (nightly detection) and repman's own
 	// process start time to the BO via clusterstate.json — RepMgrVersion stays the base tag.
 	repman.currentCluster.RepMgrFullVersion = repman.Fullversion
+	repman.currentCluster.RepMgrReleaseLine = ReleaseLine
 	repman.currentCluster.RepMgrRestartTime = repman.StartTime.Unix()
 	repman.Lock()
 	repman.Clusters[clusterName] = repman.currentCluster
@@ -5317,7 +5329,20 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 }
 
 func (repman *ReplicationManager) GetAppTemplates() error {
-	return repman.GetAppTemplatesForCluster("")
+	err := repman.GetAppTemplatesForCluster("")
+	repman.CheckAllAppTemplateDrift()
+	return err
+}
+
+// CheckAllAppTemplateDrift checks every cluster's apps against their templates (APPERR019,
+// APP_CONFIG_SECTION.md): on the template refresh and after a template is changed from the API,
+// never per tick (T17).
+func (repman *ReplicationManager) CheckAllAppTemplateDrift() {
+	for _, name := range repman.ClusterList {
+		if cl := repman.getClusterByName(name); cl != nil {
+			cl.CheckAppTemplateDrift()
+		}
+	}
 }
 
 func (repman *ReplicationManager) GetAppTemplatesForCluster(clusterName string) error {

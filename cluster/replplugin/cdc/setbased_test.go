@@ -106,8 +106,8 @@ func TestMergeSourceKeysColumnstore(t *testing.T) {
 		return r
 	}
 	rm.ExpectQuery("SELECT COLUMN_NAME").WithArgs(wire.CDCSchema, keys).WillReturnRows(col("ol_o_id", "i_id"))
-	rm.ExpectQuery("TABLE_NAME LIKE").WillReturnRows(col(sk))
 	rm.ExpectQuery("IFNULL\\(ENGINE").WithArgs("dwh", "sales").WillReturnRows(col("Columnstore"))
+	rm.ExpectQuery("TABLE_NAME LIKE").WillReturnRows(col(sk))
 	rm.ExpectQuery("SELECT COLUMN_NAME").WithArgs(wire.CDCSchema, sk).WillReturnRows(col("i_id"))
 	cm.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `replication_manager_schema`.`" + dk + "` ENGINE=Columnstore AS SELECT `i_id` FROM `dwh`.`sales` WHERE 1=0")).WillReturnResult(sqlmock.NewResult(0, 0))
 	cm.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -120,6 +120,92 @@ func TestMergeSourceKeysColumnstore(t *testing.T) {
 	cm.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
 	cm.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
 	for _, tb := range []string{keys, rows, sk} {
+		cm.ExpectExec(regexp.QuoteMeta("DELETE FROM `replication_manager_schema`.`" + tb + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	cm.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := mergeTable(context.Background(), conn, reader, "dwh", "sales"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []sqlmock.Sqlmock{cm, rm} {
+		if err := m.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A column store deletes its staged keys by IN lists of consolidatedKeysBatch keys (DuckDB deletes
+// row by row through a join, an IN list in one pass), each halved when the engine refuses its
+// length; never one statement per key.
+func TestDeleteKeysInBatches(t *testing.T) {
+	conn, mock := setBasedConn(t)
+	keys := make([][]interface{}, consolidatedKeysBatch+1)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i)}
+	}
+	in := regexp.QuoteMeta("DELETE FROM `dwh`.`sales` WHERE (`dwh`.`sales`.`i_id`) IN ((?)")
+	mock.ExpectExec(in).WillReturnResult(sqlmock.NewResult(0, consolidatedKeysBatch))
+	mock.ExpectExec(in).WillReturnResult(sqlmock.NewResult(0, 1))
+	if q, err := deleteKeysIn(context.Background(), conn, "dwh", "sales", []string{"i_id"}, keys); err != nil {
+		t.Fatalf("%v (%s)", err, q)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A fixed-width RANGE of an integer column (partition_period 25): a small column takes it, the
+// partitions are 0-24, 25-49..., planned like an id range.
+func TestFixedWidthRangePartitioning(t *testing.T) {
+	p, err := newPartitioning(wire.Index{Name: "sales", PartitionColumn: "ol_w_id", PartitionPeriod: "25"})
+	if err != nil || p == nil || p.step != 25 || !p.integer() {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if why := p.takes("smallint"); why != "" {
+		t.Fatalf("a smallint takes a width of 25: %s", why)
+	}
+	parts, err := p.plan(0, 700)
+	if err != nil || len(parts) != 29 || parts[0].LessThan != "25" || parts[28].LessThan != "725" {
+		t.Fatalf("%v %+v", err, parts)
+	}
+	if _, err := newPartitioning(wire.Index{Name: "s", PartitionColumn: "c", PartitionPeriod: "1000000"}); err == nil {
+		t.Fatal("a width of a million or more is an id range (1M...)")
+	}
+	big, _ := newPartitioning(wire.Index{Name: "s", PartitionColumn: "c", PartitionPeriod: "10M"})
+	if big.takes("smallint") == "" {
+		t.Fatal("a smallint is too small for ranges of millions")
+	}
+}
+
+// The merge into a DuckDB table deletes its staged keys by one IN list of tuples (never an OR
+// list: as deep a recursion as its keys in DuckDB's optimizer, 1000 keys killed the server); a key
+// with a NULL part, which an IN list never matches, by IS NULL.
+func TestMergeDuckDBDeletesStagedKeysByTupleIn(t *testing.T) {
+	conn, cm := setBasedConn(t)
+	reader, rm := setBasedConn(t)
+	cfg := wire.Config{Indexes: []wire.Index{{Name: "sales", Schema: "dwh", Table: "sales", SQL: "SELECT 1"}}}
+	setDestIndexes(cfg, nil)
+	defer setDestIndexes(wire.Config{}, nil)
+	rows, keys := StagingNames("sales", "dwh", "sales")
+	col := func(names ...string) *sqlmock.Rows {
+		r := sqlmock.NewRows([]string{"c"})
+		for _, n := range names {
+			r.AddRow(n)
+		}
+		return r
+	}
+	rm.ExpectQuery("SELECT COLUMN_NAME").WithArgs(wire.CDCSchema, keys).WillReturnRows(col("ol_o_id", "i_id"))
+	rm.ExpectQuery("IFNULL\\(ENGINE").WithArgs("dwh", "sales").WillReturnRows(col("DuckDB"))
+	rm.ExpectQuery("TABLE_NAME LIKE").WillReturnRows(col())
+	cm.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
+	rm.ExpectQuery(regexp.QuoteMeta("SELECT `ol_o_id`, `i_id` FROM `replication_manager_schema`.`" + keys + "`")).
+		WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id"}).AddRow(1, 10).AddRow(2, 20).AddRow(3, nil))
+	cm.ExpectExec(regexp.QuoteMeta("DELETE FROM `dwh`.`sales` WHERE (`dwh`.`sales`.`ol_o_id`, `dwh`.`sales`.`i_id`) IN ((?, ?), (?, ?))")).WillReturnResult(sqlmock.NewResult(0, 2))
+	cm.ExpectExec(regexp.QuoteMeta("DELETE FROM `dwh`.`sales` WHERE (`ol_o_id` = ? AND `i_id` IS NULL)")).WillReturnResult(sqlmock.NewResult(0, 1))
+	rm.ExpectQuery("SELECT a.COLUMN_NAME").WillReturnRows(col("ol_o_id", "i_id", "amount"))
+	cm.ExpectExec(regexp.QuoteMeta("INSERT INTO `dwh`.`sales` (`ol_o_id`, `i_id`, `amount`) SELECT")).WillReturnResult(sqlmock.NewResult(0, 3))
+	cm.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	cm.ExpectExec("START TRANSACTION").WillReturnResult(sqlmock.NewResult(0, 0))
+	for _, tb := range []string{keys, rows} {
 		cm.ExpectExec(regexp.QuoteMeta("DELETE FROM `replication_manager_schema`.`" + tb + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	cm.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))

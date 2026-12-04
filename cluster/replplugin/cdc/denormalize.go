@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/client"
 	gmysql "github.com/go-mysql-org/go-mysql/mysql"
@@ -73,6 +76,8 @@ type indexMeta struct {
 	// setBased: applied by source key on the target (SourceKeyApplier): no lookup of the rows
 	// touched, larger batches
 	setBased bool
+	// doc: how its document id is computed (docid.go), nil when its doc_id is off
+	doc *docIDKey
 	// lookupCap: the most keys one lookup of the rows touched may list on the target, learnt
 	// from its refusal (0: no refusal yet). ColumnStore refuses an IN list longer than its
 	// columnstore_max_allowed_in_values (6000 by default) with error 1178.
@@ -106,6 +111,11 @@ func indexID(idx wire.Index) string {
 		// added again after a removal: a new index, its init runs again
 		def += "\x00" + strconv.FormatInt(idx.Generation, 10)
 	}
+	if idx.DocID != nil {
+		// the document id set (on or off, by replication-manager from its creation): part of the
+		// definition, an index stored before it (nil) keeps its id
+		def += "\x00doc_id=" + strconv.FormatBool(*idx.DocID)
+	}
 	return fmt.Sprintf("%s@%08x", idx.Name, crc32.ChecksumIEEE([]byte(def)))
 }
 
@@ -127,6 +137,7 @@ func resolveIndexes(ctx context.Context, cfg wire.Config, src *sqlx.DB) ([]*inde
 		if err != nil {
 			return nil, nil, err
 		}
+		m.doc = newDocIDKey(m) // the key before a partition column is added
 		if m.part, err = newPartitioning(idx); err != nil {
 			return nil, nil, err
 		}
@@ -171,6 +182,17 @@ type field struct {
 	length                          uint32
 }
 
+// decimalScales are the DECIMAL columns of fields and their scale (MySQL type 246, NEWDECIMAL).
+func decimalScales(fs []field) map[string]int {
+	out := map[string]int{}
+	for _, f := range fs {
+		if f.typ == gmysql.MYSQL_TYPE_NEWDECIMAL || f.typ == gmysql.MYSQL_TYPE_DECIMAL {
+			out[f.name] = int(f.decimals)
+		}
+	}
+	return out
+}
+
 func fieldsOf(fs []*gmysql.Field) []field {
 	out := make([]field, len(fs))
 	for i, f := range fs {
@@ -192,7 +214,8 @@ var primaryKeyOf = func(ctx context.Context, src *sqlx.DB, schema, table string)
 }
 
 // indexFromFields builds an index from its query's result columns; refused when a source
-// table's primary key is not in the result, two columns share a name, or a table is read twice
+// table's primary key is not in the result (a column of it the query joins by an equality to a
+// returned column is held by that column: joinkeys.go), two columns share a name, or a table is read twice
 // (joined twice: its keys could not be told apart).
 func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields []field) (*indexMeta, error) {
 	m := &indexMeta{idx: idx, fields: fields}
@@ -222,6 +245,21 @@ func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields [
 	if len(order) == 0 {
 		return nil, fmt.Errorf("index %s: the query reads no table", idx.Name)
 	}
+	// a primary key column the query does not return may be held by a returned column it is
+	// equal to on every row (joinkeys.go): the first returned column of its class
+	class := equalColumns(joinEqualities(idx.SQL))
+	heldBy := map[colRef]string{}
+	for _, f := range fields {
+		if f.orgTable == "" {
+			continue
+		}
+		if c, ok := class[newColRef(f.schema, f.orgTable, f.orgName)]; ok {
+			if _, set := heldBy[c]; !set {
+				heldBy[c] = f.name
+			}
+		}
+	}
+	inKey := map[string]bool{}
 	for _, o := range order {
 		if o.schema == "" {
 			return nil, fmt.Errorf("index %s: table %s: write its schema in the query", idx.Name, o.table)
@@ -237,10 +275,19 @@ func indexFromFields(ctx context.Context, src *sqlx.DB, idx wire.Index, fields [
 		for _, c := range pk {
 			rc, ok := byTable[o][c]
 			if !ok {
-				return nil, fmt.Errorf("index %s: the query does not return %s.%s.%s, a primary key column of a table it reads: add it", idx.Name, o.schema, o.table, c)
+				if cl, eq := class[newColRef(o.schema, o.table, c)]; eq {
+					rc, ok = heldBy[cl]
+				}
+			}
+			if !ok {
+				return nil, fmt.Errorf("index %s: the query does not return %s.%s.%s, a primary key column of a table it reads: add it, or join it by an equality to a column it returns", idx.Name, o.schema, o.table, c)
 			}
 			t.cols = append(t.cols, rc)
-			m.key = append(m.key, rc)
+			if !inKey[rc] {
+				// a column held for two tables is one column of the key
+				inKey[rc] = true
+				m.key = append(m.key, rc)
+			}
 		}
 		m.tables = append(m.tables, t)
 	}
@@ -666,6 +713,11 @@ func scanRows(rows *sql.Rows, meta *indexMeta, fn func(r, k []interface{}, out [
 		for i, p := range meta.keyPos {
 			k[i] = r[p]
 		}
+		if meta.doc != nil {
+			if r, err = meta.doc.appendTo(r); err != nil {
+				return nil, n, fmt.Errorf("index %s: %w", meta.idx.Name, err)
+			}
+		}
 		out = fn(r, k, out)
 		if n++; flushAt > 0 && n%flushAt == 0 {
 			if err := flush(out, flushAt); err != nil {
@@ -687,4 +739,63 @@ func isMadeByRestore(err error) bool {
 func isNoSuchTable(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1146
+}
+
+// unpackAtCut is the index-mode delta of a checkpoint (seq, its packs and their files) unpacked by
+// the publisher: for each index it computes, the rows its query gives for the changed source keys
+// (re-read now) and those keys (SourceKeys: the rows they reach are deleted first), the rows split
+// per destination partition, every table tagged with its index id.
+func (c *capture) unpackAtCut(seq int64, packs []wire.PackTable, files map[string][]byte) ([]wire.TableFiles, map[string][]byte, error) {
+	m := wire.Manifest{Seq: seq, Packs: packs}
+	var out []wire.TableFiles
+	outFiles := map[string][]byte{}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	for _, meta := range c.unpackMetas {
+		tables, f, err := unpackBySourceKey(ctx, c.initSrc, meta, m, files)
+		if err != nil {
+			return nil, nil, err
+		}
+		id := indexID(meta.idx)
+		for _, t := range tables {
+			t.Index = id
+			split, sf := splitUnpacked(meta, t, f)
+			out = append(out, split...)
+			for k, v := range sf {
+				outFiles[k] = v
+			}
+		}
+	}
+	return out, outFiles, nil
+}
+
+// splitUnpacked splits an unpacked table's rows per destination partition (its index partitioned):
+// its source keys first, alone (deleted before any row of the checkpoint is written), then one
+// table of rows per partition. Not partitioned: the table as it is.
+func splitUnpacked(meta *indexMeta, t wire.TableFiles, files map[string][]byte) ([]wire.TableFiles, map[string][]byte) {
+	pos := -1
+	if meta.part != nil {
+		pos = slices.IndexFunc(meta.columns, func(c string) bool { return strings.EqualFold(c, meta.part.column) })
+	}
+	rows := files[t.Inserts]
+	if pos < 0 || len(rows) == 0 {
+		return []wire.TableFiles{t}, files
+	}
+	keysOnly := t
+	keysOnly.Inserts, keysOnly.InsertRows = "", 0
+	out := []wire.TableFiles{keysOnly}
+	outFiles := map[string][]byte{}
+	for _, sk := range t.SourceKeys {
+		outFiles[sk.Keys] = files[sk.Keys]
+	}
+	pt := &partitionedTable{p: meta.part, pos: pos}
+	groups, _ := splitByPartition(rows, nil, pt, time.Time{})
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[name]
+		p := wire.TableFiles{Schema: t.Schema, Table: t.Table, KeyColumns: t.KeyColumns, Seq: t.Seq, Index: t.Index, Partition: name,
+			Inserts: t.Inserts + "." + name, InsertRows: g.n}
+		outFiles[p.Inserts] = g.rows
+		out = append(out, p)
+	}
+	return out, outFiles
 }

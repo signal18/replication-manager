@@ -69,11 +69,16 @@ func newPartitioning(idx wire.Index) (*partitioning, error) {
 	case "":
 		return nil, fmt.Errorf("index %s: partition_column without partition_period (day, week, month, year, or a range of ids: %s)", idx.Name, idStepList)
 	default:
-		n, ok := idSteps[p.period]
-		if !ok {
-			return nil, fmt.Errorf("index %s: partition_period %q: day, week, month, year, or a range of ids: %s", idx.Name, idx.PartitionPeriod, idStepList)
+		if n, ok := idSteps[p.period]; ok {
+			p.step = n * 1000000
+			break
 		}
-		p.step = n * 1000000
+		// a fixed width of an integer column (25: 0-24, 25-49...), BY RANGE as every partitioning
+		w, err := strconv.ParseInt(p.period, 10, 64)
+		if err != nil || w < 1 || w >= 1000000 {
+			return nil, fmt.Errorf("index %s: partition_period %q: day, week, month, year, a range of ids (%s), or a fixed width from 1 to 999999", idx.Name, idx.PartitionPeriod, idStepList)
+		}
+		p.step = w
 	}
 	if p.purge < 0 {
 		return nil, fmt.Errorf("index %s: partition_purge_after_days is 0 (off) or more", idx.Name)
@@ -110,7 +115,11 @@ func (p *partitioning) takes(t string) string {
 		}
 		return ""
 	case "tinyint", "smallint", "mediumint":
-		return fmt.Sprintf("a %s column is too small for ranges of millions: an id range partitions an INT or a BIGINT", t)
+		// a fixed width under a million fits a small column (a warehouse id by 25)
+		if p.step > 0 && p.step < 1000000 {
+			return ""
+		}
+		return fmt.Sprintf("a %s column is too small for ranges of millions: an id range partitions an INT or a BIGINT, or give a width under 1000000", t)
 	}
 	return fmt.Sprintf("a %s column: a partition column is a DATE, DATETIME, TIMESTAMP or an integer", t)
 }
@@ -314,6 +323,7 @@ type partitionedTable struct {
 	first, last   int64
 	reloaded      bool  // ensure read the partitions again once in this call
 	top           int64 // the highest id written (an id range), since the plugin started
+	written       bool  // top is known: a value was written since the plugin started
 	// listener: the destination told of the partitions added and dropped (its own tables of the
 	// same partitioning: S3's delta tables), nil none
 	listener PartitionListener
@@ -324,6 +334,22 @@ type partitionedTable struct {
 // horizon.
 func partitionTable(ctx context.Context, conn *sqlx.Conn, p *partitioning, schema, table, from string) (string, error) {
 	now := time.Now().UTC()
+	start := p.firstValue(from, now)
+	unix, q, err := partitionKind(ctx, conn, p, schema, table)
+	if err != nil {
+		return q, err
+	}
+	parts, err := p.plan(start, p.horizon(now, start))
+	if err != nil {
+		return "", err
+	}
+	return dbhelper.PartitionTableByRange(ctx, conn, schema, table, p.column, unix, parts)
+}
+
+// firstValue is where a destination made for an init whose earliest value is from starts (its
+// first partition is the period of it): from, none the current period (0 for an integer range), a
+// time never past now. The publisher splits an init's rows from it as the reader partitions.
+func (p *partitioning) firstValue(from string, now time.Time) int64 {
 	start, ok := p.value(from)
 	if !ok {
 		start = 0
@@ -334,19 +360,7 @@ func partitionTable(ctx context.Context, conn *sqlx.Conn, p *partitioning, schem
 	if !p.integer() && start > dayOrdinal(now) {
 		start = dayOrdinal(now)
 	}
-	unix, q, err := partitionKind(ctx, conn, p, schema, table)
-	if err != nil {
-		return q, err
-	}
-	parts, err := p.plan(start, p.horizon(now, start))
-	if err != nil {
-		return "", err
-	}
-	clause, err := dbhelper.RangePartitionClause(p.column, unix, parts)
-	if err != nil {
-		return "", err
-	}
-	return dbhelper.PartitionTable(ctx, conn, schema, table, clause)
+	return start
 }
 
 // partitionKind: the column's type decides the partitioning (RANGE COLUMNS on a DATE, DATETIME
@@ -401,8 +415,8 @@ func openPartitioned(ctx context.Context, conn *sqlx.Conn, p *partitioning, sche
 // checkpoint with the value in its error (WARN0243), never writes it elsewhere; the operator
 // fixes the row or raises the period.
 func (pt *partitionedTable) ensure(ctx context.Context, conn *sqlx.Conn, now time.Time, upTo int64, ok bool) (string, error) {
-	if ok && upTo > pt.top {
-		pt.top = upTo
+	if ok && (upTo > pt.top || !pt.written) {
+		pt.top, pt.written = upTo, true
 	}
 	// an id range keeps its ahead partitions after the highest value written, never after the last
 	// partition made: from pt.last, each checkpoint added ahead more (910 partitions of 1M for
@@ -573,12 +587,23 @@ type PartitionWork struct {
 type PartitionedDest struct {
 	Index         wire.Index
 	Schema, Table string
+	// Base: the physical base of the destination's objects (a version's <t>_<uuid>: its deltas,
+	// its partitions' tables), Table when "" (BaseName)
+	Base string
 	// Closed says whether a partition's range is over at Now (its period ended, or for an id
 	// range a later partition holds rows): the one being written is not closed
 	Closed func(name string) bool
 	// Range is a partition's range as literals of its column, from (inclusive, "" for the first
 	// partition, which takes every lower value) to (exclusive); false for a name of another form
 	Range func(name string) (from, to string, ok bool)
+}
+
+// BaseName is the physical base of the destination's objects: Base, or Table.
+func (t PartitionedDest) BaseName() string {
+	if t.Base != "" {
+		return t.Base
+	}
+	return t.Table
 }
 
 // closed is whether a partition's range is over at now: a time period that ended, or an id
@@ -590,7 +615,13 @@ func (pt *partitionedTable) closed(now time.Time) func(name string) bool {
 			return false
 		}
 		if pt.p.integer() {
-			return pt.p.next(s) <= pt.p.start(pt.top)
+			// nothing written since the plugin started: the last partition's start (the rows
+			// already there, an init's 212M, are archived; only the last range is deferred)
+			top := pt.top
+			if !pt.written {
+				top = pt.last
+			}
+			return pt.p.next(s) <= pt.p.start(top)
 		}
 		return pt.p.next(s) <= dayOrdinal(now)
 	}
@@ -609,4 +640,21 @@ func (pt *partitionedTable) ranges() func(name string) (string, string, bool) {
 		}
 		return from, pt.p.literal(pt.p.next(s)), true
 	}
+}
+
+// partitionOrigin is the source table column of an index's partition column, nil for an
+// expression. Its smallest value is a lower bound of the query's (a join only drops rows, an
+// outer join's NULL is no minimum): the first partition planned from it is the query's first or
+// an earlier, empty one. MIN on the source table uses its index; MIN on the query reads the whole
+// join (212M rows: minutes before the init's first row).
+func (m *indexMeta) partitionOrigin() *field {
+	if m.part == nil {
+		return nil
+	}
+	for i := range m.fields {
+		if f := m.fields[i]; f.name == m.part.column && f.orgTable != "" && f.schema != "" {
+			return &f
+		}
+	}
+	return nil
 }

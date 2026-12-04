@@ -63,139 +63,13 @@ func (cluster *Cluster) RollingReprov() error {
 		cluster.Conf.AutorejoinMysqldump = savedMysqldump
 	}()
 
-	master := cluster.GetMaster()
-	if master == nil {
+	if cluster.GetMaster() == nil {
 		return errors.New("No master found for rolling reprovisionning")
 	}
-	masterID := master.Id
-	for _, slave := range cluster.slaves {
-		if slave == nil || slave.IsIgnored() {
-			continue
-		}
-		reprovStart := time.Now().UnixNano()
-
-		if !slave.IsDown() {
-			maintenanceEnabled := !slave.IsMaintenance
-			if maintenanceEnabled {
-				slave.SwitchMaintenance()
-			}
-			err := cluster.UnprovisionDatabaseService(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-			err = cluster.WaitDatabaseFailed(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart slave does not transit suspect %s %s", slave.URL, err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-			err = cluster.InitDatabaseService(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-			err = cluster.StartDatabaseWaitRejoin(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-			// The rejoin armed an ASYNC reseed: wait for its outcome before the next
-			// node (#1866: the loop used to move on while the reseed job had not even
-			// started, and destroyed the next replica after a failed one).
-			if err = cluster.waitRollingReseed(slave, reprovStart); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov: %s", err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-
-			currentMaster := cluster.GetMaster()
-			if currentMaster == nil {
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return errors.New("No master found for sync during rolling reprovisionning")
-			}
-			slave.WaitSyncToMaster(currentMaster)
-			if maintenanceEnabled {
-				slave.SwitchMaintenance()
-			}
-		}
-	}
-	cluster.SwitchoverWaitTest()
-	master = cluster.GetServerFromName(masterID)
-	if cluster.master == nil {
-		return errors.New("No master found after switchover during rolling reprovisionning")
-	}
-	if master == nil || cluster.master.DSN == master.DSN {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart master is the same after Switchover")
-		return nil
-	}
-	if !master.IsDown() {
-		maintenanceEnabled := !master.IsMaintenance
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		masterReprovStart := time.Now().UnixNano()
-		err := cluster.UnprovisionDatabaseService(master)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-			if maintenanceEnabled {
-				master.SwitchMaintenance()
-			}
-			return err
-		}
-		err = cluster.WaitDatabaseFailed(master)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart slave does not transit suspect %s %s", master.URL, err)
-			if maintenanceEnabled {
-				master.SwitchMaintenance()
-			}
-			return err
-		}
-		err = cluster.InitDatabaseService(master)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-			if maintenanceEnabled {
-				master.SwitchMaintenance()
-			}
-			return err
-		}
-		err = cluster.WaitDatabaseStart(master)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov %s", err)
-			if maintenanceEnabled {
-				master.SwitchMaintenance()
-			}
-			return err
-		}
-		if err = cluster.waitRollingReseed(master, masterReprovStart); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling reprov: %s", err)
-			if maintenanceEnabled {
-				master.SwitchMaintenance()
-			}
-			return err
-		}
-		master.WaitSyncToMaster(cluster.master)
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		cluster.SwitchOver()
-	}
-	return nil
+	// The workflow (cluster_action.go): each live replica checked (the orchestrator answers, the
+	// definition renders) before it is destroyed, unprovisioned, provisioned, started, its
+	// reseed awaited, synced; a switchover; the old master the same way; the switchover back.
+	return cluster.runActionWith(cluster.rollingWorkflow(DeployAction{Kind: ActionReprovision}), DeployAction{Kind: ActionReprovision}, cluster.serverActionMembers())
 }
 
 func (cluster *Cluster) RollingRestart() error {
@@ -207,166 +81,21 @@ func (cluster *Cluster) RollingRestart() error {
 	if master == nil {
 		return errors.New("No master found for rolling restart")
 	}
-	masterID := master.Id
 	saveFailoverMode := cluster.Conf.FailSync
 	cluster.SetFailSync(false)
 	defer cluster.SetFailSync(saveFailoverMode)
-	for _, slave := range cluster.slaves {
-		if slave == nil || slave.IsIgnored() {
-			continue
-		}
-		maintenanceEnabled := false
-		if !slave.IsDown() {
-			maintenanceEnabled = !slave.IsMaintenance
-			if maintenanceEnabled {
-				slave.SwitchMaintenance()
-			}
-
-			writeOnce := true
-			for slave.IsBackingUpBinaryLog {
-				if writeOnce {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting slave %s to finish binlog backup", slave.URL)
-					writeOnce = false
-				}
-				time.Sleep(time.Second)
-			}
-
-			// The same sequence OpenSVC runs, on every orchestrator: stop, wait until the monitor
-			// has seen the database Failed, refresh the definition, start and wait for the rejoin of
-			// the returning database. On Kubernetes each step dispatches to its own implementation:
-			// Stop scales the Deployment to zero, the refresh patches the pod template while there
-			// are no replicas, and Start keeps the PVC-consumer guard before it scales up.
-			if ferr := cluster.FreezeDatabaseService(slave); ferr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: freeze failed on %s: %s (going on unfrozen)", slave.URL, ferr)
-			}
-			err := cluster.StopDatabaseService(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart stop failed on slave %s %s", slave.URL, err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				_ = cluster.UnfreezeDatabaseService(slave)
-				return err
-			}
-
-			err = cluster.WaitDatabaseFailed(slave)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling stop slave does not transit Failed %s %s", slave.URL, err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				_ = cluster.UnfreezeDatabaseService(slave)
-				return err
-			}
-
-			// Reapply the deployment (the plan-driven container cap, image, run_args,
-			// env) so the slave comes up on the CURRENT OpenSVC service config, not the
-			// one written at the last provision. prov-orchestrator-deployment-upgrade-on-start
-			// (default on); non-fatal -- a push failure just leaves the previous cap.
-			if uerr := cluster.UpgradeDatabaseDeploymentOnStart(slave, true); uerr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: deployment upgrade on start failed on slave %s (continuing): %s", slave.URL, uerr)
-			}
-			err = cluster.StartDatabaseWaitRejoin(slave)
-			if uerr := cluster.UnfreezeDatabaseService(slave); uerr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: unfreeze failed on %s: %s", slave.URL, uerr)
-			}
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart slave does not restart %s %s", slave.URL, err)
-				if maintenanceEnabled {
-					slave.SwitchMaintenance()
-				}
-				return err
-			}
-		}
-		currentMaster := cluster.GetMaster()
-		if currentMaster == nil {
-			if maintenanceEnabled {
-				slave.SwitchMaintenance()
-			}
-			return errors.New("No master found for sync during rolling restart")
-		}
-		slave.WaitSyncToMaster(currentMaster)
-		if maintenanceEnabled {
-			slave.SwitchMaintenance()
-		}
-	}
+	a := DeployAction{Kind: ActionRestart}
 	if len(cluster.slaves) == 0 {
 		// no replica to switch to (active-passive, a single server): the master restarts in
 		// place, the orchestrator brings it back where its placement says
-		return cluster.rollingRestartMasterInPlace(master)
+		m := cluster.ServerActionMember(master).(*serverActionMember)
+		m.inPlace = true
+		return cluster.runActionWith(memberByMemberWorkflow{}, a, []ActionMember{m})
 	}
-	cluster.SwitchoverWaitTest()
-	master = cluster.GetServerFromName(masterID)
-	if cluster.master == nil {
-		return errors.New("No master found after switchover during rolling restart")
-	}
-	if master == nil || cluster.master.DSN == master.DSN {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling original master is the same after switchover")
-		return nil
-	}
-	if master.IsDown() {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling original master is down %s", master.URL)
-		return errors.New("Cancel rolling restart original master down")
-	}
-	maintenanceEnabled := !master.IsMaintenance
-	if maintenanceEnabled {
-		master.SwitchMaintenance()
-	}
-	writeOnce := true
-	for master.IsBackingUpBinaryLog {
-		if writeOnce {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting master %s to finish binlog backup", master.URL)
-			writeOnce = false
-		}
-		time.Sleep(time.Second)
-	}
-	// The same sequence as the replicas above (and as OpenSVC): stop, wait Failed, refresh, start
-	// and wait for the rejoin.
-	if ferr := cluster.FreezeDatabaseService(master); ferr != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: freeze failed on %s: %s (going on unfrozen)", master.URL, ferr)
-	}
-	err := cluster.StopDatabaseService(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart old master stop failed %s %s", master.URL, err)
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		_ = cluster.UnfreezeDatabaseService(master)
-		return err
-	}
-	err = cluster.WaitDatabaseFailed(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart old master does not transit suspect %s %s", master.URL, err)
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		_ = cluster.UnfreezeDatabaseService(master)
-		return err
-	}
-	// Reapply the deployment (the plan-driven container cap, image, run_args, env)
-	// so the old master comes up on the CURRENT OpenSVC service config.
-	// prov-orchestrator-deployment-upgrade-on-start (default on); non-fatal.
-	if uerr := cluster.UpgradeDatabaseDeploymentOnStart(master, true); uerr != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: deployment upgrade on start failed on old master %s (continuing): %s", master.URL, uerr)
-	}
-	err = cluster.StartDatabaseWaitRejoin(master)
-	if uerr := cluster.UnfreezeDatabaseService(master); uerr != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: unfreeze failed on %s: %s", master.URL, uerr)
-	}
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart old master does not restart %s %s", master.URL, err)
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-	master.WaitSyncToMaster(cluster.master)
-	if maintenanceEnabled {
-		master.SwitchMaintenance()
-	}
-	cluster.SwitchOver()
-
-	return nil
+	// The workflow (cluster_action.go), the same on every orchestrator: each replica frozen,
+	// stopped, waited Failed, its definition refreshed, started and waited rejoined, synced;
+	// a switchover; the old master the same way; the switchover back.
+	return cluster.runActionWith(cluster.rollingWorkflow(a), a, cluster.serverActionMembers())
 }
 
 func (cluster *Cluster) RollingOptimize() {
@@ -401,87 +130,17 @@ func (cluster *Cluster) RollingOptimize() {
 	}
 }
 
-// rollingUpgradeStopUpdateStart stops a server, updates its database service
-// config (image + pull policy) for forcePull, and starts it back up -- one
-// stop/config/start step of RollingUpgrade. clean selects
-// StopDatabaseServiceClean (innodb_fast_shutdown=0) over a plain stop; phase
-// labels the step for logging ("pull" vs "clean").
-//
-// OpenSVC and Kubernetes need opposite ordering here. OpenSVC's service
-// config is inert until the container's next start, so updating before stop
-// is safe and the image is pulled during that stop→start cycle. Kubernetes
-// instead applies a Deployment patch that the controller can act on right
-// away: updating while the pod is still live would race that controller's
-// own rollout against this function's explicit stop, so for Kubernetes the
-// update must happen only once the Deployment is already scaled to 0 (see
-// K8SUpdateDatabaseServiceConfig, cluster/prov_k8s_db.go).
-//
-// On Kubernetes, whether a failed config update is fatal depends on the
-// phase. forcePull=true (the "pull" phase) is the actual image change: a
-// failed patch there is fatal, since the coming start step would otherwise
-// silently bring the server back up on the unchanged image while
-// RollingUpgrade reports success. forcePull=false (the "clean" phase) only
-// restores the steady-state pull policy on a server already upgraded by the
-// preceding pull phase -- failing that patch is cleanup drift, not an
-// upgrade failure, so it's logged as a warning and the server is started
-// anyway rather than left down (temporarily still forced to PullAlways).
-// OpenSVC keeps its pre-existing best-effort behavior in both phases (log
-// and continue) -- its push happens before the stop, so a failure there
-// just means "still running the old image" on a step that was always
-// best-effort.
-func (cluster *Cluster) rollingUpgradeStopUpdateStart(server *ServerMonitor, forcePull bool, clean bool, phase string) error {
-	stop := cluster.StopDatabaseService
-	if clean {
-		stop = cluster.StopDatabaseServiceClean
-	}
-	isKubernetes := cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes
-	updateConfig := func() error {
-		cfgErr := cluster.UpdateDatabaseServiceConfig(server, forcePull)
-		if cfgErr == nil {
-			return nil
-		}
-		if isKubernetes && forcePull {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling upgrade (%s): failed to update service config for %s: %s", phase, server.URL, cfgErr)
-			return cfgErr
-		}
-		if isKubernetes {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling upgrade (%s): cleanup incomplete on %s, Deployment still forced to PullAlways: %s", phase, server.URL, cfgErr)
-			return nil
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling upgrade (%s): failed to update service config for %s: %s", phase, server.URL, cfgErr)
-		return nil
-	}
-
-	if !isKubernetes {
-		updateConfig()
-	}
-	// Frozen for the stop/start: the orchestrator must not undo the stop (opensvc/om3#1142).
-	if err := cluster.FreezeDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling upgrade (%s): freeze failed on %s: %s (going on unfrozen)", phase, server.URL, err)
-	}
-	defer func() {
-		if err := cluster.UnfreezeDatabaseService(server); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling upgrade (%s): unfreeze failed on %s: %s", phase, server.URL, err)
-		}
-	}()
-	if err := stop(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling upgrade (%s): stop failed on %s: %s", phase, server.URL, err)
-		return err
-	}
-	if err := cluster.WaitDatabaseFailed(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling upgrade (%s): %s does not transit failed: %s", phase, server.URL, err)
-		return err
-	}
-	if isKubernetes {
-		if err := updateConfig(); err != nil {
-			return err
-		}
-	}
-	if err := cluster.StartDatabaseWaitRejoin(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling upgrade (%s): %s does not restart: %s", phase, server.URL, err)
-		return err
-	}
-	return nil
+// rollingUpgradeStopUpdateStart runs one pass of the upgrade on one server: "pull" (the image
+// with PullAlways / image_pull_policy=always, a clean stop: innodb_fast_shutdown=0) or
+// "clean" (the steady-state pull policy, a plain stop). The server's primitives
+// (cluster_action_members.go) carry the rules: OpenSVC's push goes before the stop (its
+// config is inert until the next start), Kubernetes' after it (a live Deployment patch would
+// race the controller, K8SUpdateDatabaseServiceConfig); on Kubernetes a failed "pull" patch
+// is fatal (the start would bring back the old image while the upgrade reports success) and
+// a failed "clean" patch a warning; OpenSVC stays best effort in both passes.
+func (cluster *Cluster) rollingUpgradeStopUpdateStart(server *ServerMonitor, phase string) error {
+	a := DeployAction{Kind: ActionUpgrade, Pass: phase}
+	return cluster.runActionWith(memberByMemberWorkflow{}, a, []ActionMember{cluster.ServerActionMember(server)})
 }
 
 func (cluster *Cluster) RollingUpgrade() error {
@@ -493,11 +152,9 @@ func (cluster *Cluster) RollingUpgrade() error {
 		return cluster.rollingUpgradeOnPremise()
 	}
 
-	master := cluster.GetMaster()
-	if master == nil {
+	if cluster.GetMaster() == nil {
 		return errors.New("No master found for rolling upgrade")
 	}
-	masterID := master.Id
 	// The release the definitions are pinned on was decided by PrepareRollingUpgrade
 	// (the plan: list method, running release kept when the list is older). Here only a
 	// missing record is filled from the list, an existing one is never overridden
@@ -507,108 +164,15 @@ func (cluster *Cluster) RollingUpgrade() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling upgrade: prov-db-image %s not resolved from the image list: %s", cluster.Conf.ProvDbImg, err)
 	}
 
-	// Loop 1 — pull: force PullAlways (K8s) / image_pull_policy=always (OpenSVC)
-	// and restart every slave so the orchestrator re-pulls the new image. Maintenance
-	// is toggled per node and cleared after sync, so nodes are only in maintenance
-	// during their own stop/start cycle.
-	for _, slave := range cluster.slaves {
-		if slave == nil || slave.IsIgnored() || slave.IsDown() {
-			continue
-		}
-		maintEnabled := !slave.IsMaintenance
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-		if err := cluster.rollingUpgradeStopUpdateStart(slave, true, true, "pull"); err != nil {
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-		currentMaster := cluster.GetMaster()
-		if currentMaster == nil {
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return errors.New("No master found for sync during rolling upgrade")
-		}
-		slave.WaitSyncToMaster(currentMaster)
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-	}
-
-	// Loop 2 — clean: restore the steady-state pull policy and restart every
-	// slave so the forced pull-always setting is no longer live. The image is
-	// already local, so this cycle costs only container restart time.
-	// Maintenance is re-evaluated per node; nodes were cleared at the end of
-	// loop 1 so they served traffic between the two loops.
-	for _, slave := range cluster.slaves {
-		if slave == nil || slave.IsIgnored() || slave.IsDown() {
-			continue
-		}
-		maintEnabled := !slave.IsMaintenance
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-		if err := cluster.rollingUpgradeStopUpdateStart(slave, false, false, "clean"); err != nil {
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-		currentMaster := cluster.GetMaster()
-		if currentMaster == nil {
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return errors.New("No master found for sync during rolling upgrade (clean config)")
-		}
-		slave.WaitSyncToMaster(currentMaster)
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-	}
-
-	cluster.SwitchoverWaitTest()
-	master = cluster.GetServerFromName(masterID)
-	if cluster.master == nil {
-		return errors.New("No master found after switchover during rolling upgrade")
-	}
-	if master == nil || cluster.master.DSN == master.DSN {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rolling upgrade: original master is the same as current master after switchover, skipping second switchover")
-		return nil
-	}
-	if master.IsDown() {
-		return errors.New("Rolling upgrade: original master is down after switchover")
-	}
-	maintenanceEnabled := !master.IsMaintenance
-	if maintenanceEnabled {
-		master.SwitchMaintenance()
-	}
-
-	// Phase 1: pull new image on the old master (now a replica after switchover).
-	if err := cluster.rollingUpgradeStopUpdateStart(master, true, true, "pull"); err != nil {
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
+	// The workflow (cluster_action.go): the "pull" pass (PullAlways / image_pull_policy=always,
+	// a clean stop) over every replica, then the "clean" pass (the steady-state pull policy)
+	// over every replica, each in maintenance for its own cycle only and synced after it; a
+	// switchover; both passes on the old master, held in maintenance across them; the
+	// switchover back.
+	a := DeployAction{Kind: ActionUpgrade}
+	if err := cluster.runActionWith(cluster.rollingWorkflow(a), a, cluster.serverActionMembers()); err != nil {
 		return err
 	}
-	master.WaitSyncToMaster(cluster.master)
-
-	// Phase 2: restore the steady-state pull policy (see slave phase 2 comment above).
-	if err := cluster.rollingUpgradeStopUpdateStart(master, false, false, "clean"); err != nil {
-		if maintenanceEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-	master.WaitSyncToMaster(cluster.master)
-	if maintenanceEnabled {
-		master.SwitchMaintenance()
-	}
-	cluster.SwitchOver()
-
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rolling upgrade completed")
 	return nil
 }
@@ -623,177 +187,19 @@ func (cluster *Cluster) rollingUpgradeOnPremise() error {
 	cluster.SetInRollingRestart(true)
 	defer cluster.SetInRollingRestart(false)
 
-	master := cluster.GetMaster()
-	if master == nil {
+	if cluster.GetMaster() == nil {
 		return errors.New("No master found for on-premise rolling upgrade")
 	}
-	masterID := master.Id
 	saveFailoverMode := cluster.Conf.FailSync
 	cluster.SetFailSync(false)
 	defer cluster.SetFailSync(saveFailoverMode)
-
-	for _, slave := range cluster.slaves {
-		if slave == nil || slave.IsIgnored() || slave.IsDown() {
-			continue
-		}
-		maintEnabled := !slave.IsMaintenance
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-		writeOnce := true
-		for slave.IsBackingUpBinaryLog {
-			if writeOnce {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-					"Waiting slave %s to finish binlog backup", slave.URL)
-				writeOnce = false
-			}
-			time.Sleep(time.Second)
-		}
-
-		err := cluster.StopDatabaseServiceClean(slave)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"Rolling upgrade: clean stop failed on slave %s: %s", slave.URL, err)
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-		err = cluster.WaitDatabaseFailed(slave)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"Rolling upgrade: slave does not transit failed %s: %s", slave.URL, err)
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-
-		// the host step (prov-db-rolling-upgrade-host): the guest upgrade hook, the VM reboot
-		if err = cluster.rollingUpgradeHostStep(slave); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"Rolling upgrade: host step failed on slave %s: %s", slave.URL, err)
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-
-		err = cluster.UpgradeDatabaseService(slave)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"Rolling upgrade: upgrade failed on slave %s: %s", slave.URL, err)
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-
-		err = cluster.WaitDatabaseStart(slave)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"Rolling upgrade: slave does not come back %s: %s", slave.URL, err)
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return err
-		}
-		currentMaster := cluster.GetMaster()
-		if currentMaster == nil {
-			if maintEnabled {
-				slave.SwitchMaintenance()
-			}
-			return errors.New("No master found for sync during on-premise rolling upgrade")
-		}
-		slave.WaitSyncToMaster(currentMaster)
-		if maintEnabled {
-			slave.SwitchMaintenance()
-		}
-	}
-
-	cluster.SwitchoverWaitTest()
-	master = cluster.GetServerFromName(masterID)
-	currentMaster := cluster.GetMaster()
-	if currentMaster == nil {
-		return errors.New("No master found after switchover during on-premise rolling upgrade")
-	}
-	if master == nil || currentMaster.DSN == master.DSN {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-			"On-premise rolling upgrade: original master is the same after switchover, skipping")
-		return nil
-	}
-	if master.IsDown() {
-		return errors.New("On-premise rolling upgrade: original master is down after switchover")
-	}
-
-	maintEnabled := !master.IsMaintenance
-	if maintEnabled {
-		master.SwitchMaintenance()
-	}
-	writeOnce := true
-	for master.IsBackingUpBinaryLog {
-		if writeOnce {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-				"Waiting master %s to finish binlog backup", master.URL)
-			writeOnce = false
-		}
-		time.Sleep(time.Second)
-	}
-
-	err := cluster.StopDatabaseServiceClean(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"Rolling upgrade: old master clean stop failed %s: %s", master.URL, err)
-		if maintEnabled {
-			master.SwitchMaintenance()
-		}
+	// The workflow (cluster_action.go): each live replica in maintenance, its binlog backup
+	// awaited, clean-stopped, waited Failed, the host step, the upgrade script (which starts it),
+	// waited up, synced; a switchover; the old master the same way; the switchover back.
+	a := DeployAction{Kind: ActionUpgrade}
+	if err := cluster.runActionWith(cluster.rollingWorkflow(a), a, cluster.serverActionMembers()); err != nil {
 		return err
 	}
-	err = cluster.WaitDatabaseFailed(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"Rolling upgrade: old master does not transit failed %s: %s", master.URL, err)
-		if maintEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-
-	// the host step (prov-db-rolling-upgrade-host): the guest upgrade hook, the VM reboot
-	if err = cluster.rollingUpgradeHostStep(master); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"Rolling upgrade: host step failed on old master %s: %s", master.URL, err)
-		if maintEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-
-	err = cluster.UpgradeDatabaseService(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"Rolling upgrade: upgrade failed on old master %s: %s", master.URL, err)
-		if maintEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-
-	err = cluster.WaitDatabaseStart(master)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"Rolling upgrade: old master does not come back %s: %s", master.URL, err)
-		if maintEnabled {
-			master.SwitchMaintenance()
-		}
-		return err
-	}
-	master.WaitSyncToMaster(currentMaster)
-	if maintEnabled {
-		master.SwitchMaintenance()
-	}
-	cluster.SwitchOver()
-
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"On-premise rolling upgrade completed")
 	return nil
@@ -917,40 +323,29 @@ func (cluster *Cluster) waitRollingReseed(server *ServerMonitor, since int64) er
 	}
 }
 
-// rollingRestartMasterInPlace restarts a master that has no replica (active-passive): stop,
-// wait for the monitor to see it down, start with the refreshed definition, wait for it
-// back. The service interruption is the restart itself; there is nothing to switch to.
-func (cluster *Cluster) rollingRestartMasterInPlace(master *ServerMonitor) error {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rolling restart: no replica, master %s restarts in place", master.URL)
-	// frozen first, as the replicas are: an orchestrated (ha) service is restarted by the
-	// orchestrator the second it stops, before the monitor sees it down
-	if ferr := cluster.FreezeDatabaseService(master); ferr != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: freeze of %s failed: %s", master.URL, ferr)
-	}
-	defer func() {
-		if uerr := cluster.UnfreezeDatabaseService(master); uerr != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: unfreeze of %s failed: %s", master.URL, uerr)
+// rollingWorkflow is the rolling workflow of a rolling action, whatever the replica count:
+// with no replica it does no member and its switchover leaves the master as it is, as the
+// rolling reprovision and upgrade always did (the restart takes the in-place path first).
+func (cluster *Cluster) rollingWorkflow(a DeployAction) actionWorkflow {
+	return rollingSwitchoverWorkflow{host: clusterRollingHost{cluster}, policy: rollingPolicyFor(cluster, a)}
+}
+
+// serverActionMembers are the cluster's servers as action members (nil ones left out; the
+// rolling host drops the ignored replicas). A server another cluster owns (a child's server
+// the parent monitors, AddChildServers) is not a member: that cluster's own actions act on
+// it. It is left out silently, one debug line: it is how the topology is wired, not an
+// anomaly, and an ERR00144 for it never cleared (it never acts, so never succeeds).
+func (cluster *Cluster) serverActionMembers() []ActionMember {
+	var out []ActionMember
+	for _, s := range cluster.Servers {
+		if s == nil {
+			continue
 		}
-	}()
-	if err := cluster.StopDatabaseService(master); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart stop failed on master %s %s", master.URL, err)
-		return err
+		if s.SourceClusterName != "" && s.SourceClusterName != cluster.Name {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModMaintenance, config.LvlDbg, "Actions of %s leave out %s: it belongs to cluster %s", cluster.Name, s.URL, s.SourceClusterName)
+			continue
+		}
+		out = append(out, cluster.ServerActionMember(s))
 	}
-	if err := cluster.WaitDatabaseFailed(master); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart master does not transit Failed %s %s", master.URL, err)
-		return err
-	}
-	if err := cluster.UpgradeDatabaseDeploymentOnStart(master, true); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rolling restart: definition refresh failed on %s: %s", master.URL, err)
-	}
-	if err := cluster.StartDatabaseService(master); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cancel rolling restart start failed on master %s %s", master.URL, err)
-		return err
-	}
-	if err := cluster.WaitDatabaseStart(master); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Rolling restart: master %s did not come back: %s", master.URL, err)
-		return err
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rolling restart: master %s is back", master.URL)
-	return nil
+	return out
 }

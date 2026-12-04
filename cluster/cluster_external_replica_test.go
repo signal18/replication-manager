@@ -414,7 +414,7 @@ func TestLinkChannelNames(t *testing.T) {
 	if got := linkChannel(channel("parent", "db1.parent", "Yes", "Yes")); got != "parent" {
 		t.Fatalf("a named native channel: %q", got)
 	}
-	for name, want := range map[string]string{"cdc:feed": "all", "cdc:feed-orders": "orders", "cdc:publish": "all", "cdc:publish-orders": "orders", "cdc:innodb": "all"} {
+	for name, want := range map[string]string{"cdc:feed": "all", "cdc:feed-orders": "orders", "cdc:publish": "all", "cdc:publish-orders": "orders", "cdc:innodb": "all", "cdc:index-sales_duck": "sales_duck"} {
 		row := channel(name, "x", "Yes", "Yes")
 		row.Kind = string(ReplicationKindCDC)
 		if got := linkChannel(row); got != want {
@@ -477,5 +477,34 @@ func TestDisabledCDCFeedIsNotAStoppedLink(t *testing.T) {
 	native.SlaveSQLRunningState = sql.NullString{String: "disabled", Valid: true}
 	if cdcFeedDisabled(native) {
 		t.Fatal("a native row is never a disabled CDC feed")
+	}
+}
+
+// A replication row carries its state in the replicas' words; an index link of a CDC child is an
+// index: SlaveIdx, SlaveIdxLate, SlaveIdxErr (the GUI's replica rows of a child, under its master).
+func TestReplicationLinkState(t *testing.T) {
+	c := &Cluster{Name: "child", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	late := func(row dbhelper.SlaveStatus) dbhelper.SlaveStatus {
+		row.SecondsBehindMaster = sql.NullInt64{Int64: 60, Valid: true}
+		return row
+	}
+	for _, tc := range []struct {
+		row  dbhelper.SlaveStatus
+		want string
+	}{
+		{channel("", "db1.parent", "Yes", "Yes"), stateSlave},
+		{channel("", "db1.parent", "Yes", "No"), stateSlaveErr},
+		{late(channel("", "db1.parent", "Yes", "Yes")), stateSlaveLate},
+		{channel("cdc:index-sales", "db1.parent", "Yes", "Yes"), stateSlaveIdx},
+		{channel("cdc:index-sales", "db1.parent", "No", "Yes"), stateSlaveIdxErr},
+		{late(channel("cdc:index-sales", "db1.parent", "Yes", "Yes")), stateSlaveIdxLate},
+	} {
+		if got := c.replicationLinkState(tc.row); got != tc.want {
+			t.Errorf("%s io=%s sql=%s lag=%d: %q, want %q", tc.row.ConnectionName.String, tc.row.SlaveIORunning.String, tc.row.SlaveSQLRunning.String, tc.row.SecondsBehindMaster.Int64, got, tc.want)
+		}
+	}
+	var none *Cluster
+	if got := none.replicationLinkState(channel("", "x", "Yes", "Yes")); got != "" {
+		t.Errorf("no cluster: %q", got)
 	}
 }

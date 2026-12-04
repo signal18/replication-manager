@@ -571,7 +571,13 @@ type Config struct {
 	ReplicationPluginSubscriberTimeout       int                          `mapstructure:"replication-plugin-subscriber-timeout" toml:"replication-plugin-subscriber-timeout" json:"replicationPluginSubscriberTimeout"`
 	ReplicationPluginStallTimeout            int                          `mapstructure:"replication-plugin-stall-timeout" toml:"replication-plugin-stall-timeout" json:"replicationPluginStallTimeout"`
 	ReplicationPluginMergeInterval           int                          `mapstructure:"replication-plugin-merge-interval" toml:"replication-plugin-merge-interval" json:"replicationPluginMergeInterval"`
+	ReplicationPluginMergeIntervalMax        int                          `mapstructure:"replication-plugin-merge-interval-max" toml:"replication-plugin-merge-interval-max" json:"replicationPluginMergeIntervalMax"`
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
+	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
+	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
+	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`
+	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
+	ReplicationPluginS3Compression           string                       `mapstructure:"replication-plugin-s3-compression" toml:"replication-plugin-s3-compression" json:"replicationPluginS3Compression"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
 	ReplicationPluginFeedEnabled             bool                         `mapstructure:"replication-plugin-feed-enabled" toml:"replication-plugin-feed-enabled" json:"replicationPluginFeedEnabled"`
 	ReplicationPluginFeedSourceCluster       string                       `mapstructure:"replication-plugin-feed-source-cluster" toml:"replication-plugin-feed-source-cluster" json:"replicationPluginFeedSourceCluster"`
@@ -686,6 +692,7 @@ type Config struct {
 	ProvDBApplyDynamicConfig                 bool   `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
 	ProvDBDynamicResource                    bool   `mapstructure:"prov-db-dynamic-resource" toml:"prov-db-dynamic-resource" json:"provDbDynamicResource"`
 	ProvAppDynamicResource                   bool   `mapstructure:"prov-app-dynamic-resource" toml:"prov-app-dynamic-resource" json:"provAppDynamicResource"`                       // apps follow a memory/cores (APU) change live: cgroup, configurator, reload (app_resize_dynamic.go)
+	AppConfigInSection                       bool   `mapstructure:"app-config-in-section" toml:"app-config-in-section" json:"appConfigInSection"`                                   // the apps are saved as [[saved-<cluster>.apps]] in the cluster's config (APP_CONFIG_SECTION.md); off: one apps/<app>.toml per app, as before
 	ProvDBResourceAlign                      string `mapstructure:"prov-db-resource-align" toml:"prov-db-resource-align" json:"provDbResourceAlign"`                                // container memory cap alignment to the DBU tier: "plan" (default) / "up" / "off"
 	ProvDBDynamicResizePolicy                string `mapstructure:"prov-db-dynamic-resize-policy" toml:"prov-db-dynamic-resize-policy" json:"provDBDynamicResizePolicy"`            // WHEN a live memory resize applies: "scale-speed" (default) / "daily-time"
 	ProvDBDynamicResizeDailyTime             string `mapstructure:"prov-db-dynamic-resize-daily-time" toml:"prov-db-dynamic-resize-daily-time" json:"provDBDynamicResizeDailyTime"` // HH:MM daily window when policy = daily-time
@@ -709,6 +716,8 @@ type Config struct {
 	ProvDBForceWriteConfig                    bool              `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
 	ProvDBConfigPreserve                      bool              `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
 	ProvDBConfigPreserveVars                  string            `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
+	ProvDBHttpProxy                           string            `mapstructure:"prov-db-http-proxy" toml:"prov-db-http-proxy" json:"provDbHttpProxy"`    // HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none
+	ProvDBNoProxy                             string            `mapstructure:"prov-db-no-proxy" toml:"prov-db-no-proxy" json:"provDbNoProxy"`          // names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names
 	ProvDbS3Provider                          string            `mapstructure:"prov-db-s3-provider" toml:"prov-db-s3-provider" json:"provDbS3Provider"` // S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend
 	ProvDBClientBasedir                       string            `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
 	ProvDBBinaryBasedir                       string            `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
@@ -754,6 +763,7 @@ type Config struct {
 	ProvDbImgResolved                         string            `mapstructure:"prov-db-docker-img-resolved" toml:"prov-db-docker-img-resolved" json:"provDbDockerImgResolved"`
 	ProvDbDockerXtrabackupImg                 string            `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
 	ProvDbDockerEnginesBundle                 bool              `mapstructure:"prov-db-docker-engines-bundle" toml:"prov-db-docker-engines-bundle" json:"provDbDockerEnginesBundle"`
+	ProvDbColumnstoreThreads                  bool              `mapstructure:"prov-db-columnstore-threads" toml:"prov-db-columnstore-threads" json:"provDbColumnstoreThreads"`
 	ProvDBDockerTmpfsSize                     string            `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`
 	ProvDBDockerRunArgs                       string            `mapstructure:"prov-db-docker-run-args" toml:"prov-db-docker-run-args" json:"provDbDockerRunArgs"`
 	ProvDBDockerRunArgsLimit                  bool              `mapstructure:"prov-db-docker-run-args-limit" toml:"prov-db-docker-run-args-limit" json:"provDbDockerRunArgsLimit"`
@@ -850,6 +860,9 @@ type Config struct {
 	ProvProxySingleFailover                   bool              `mapstructure:"prov-proxy-single-failover" toml:"prov-proxy-single-failover" json:"provProxySingleFailover"`
 	ProvDbStopScript                          string            `mapstructure:"prov-db-stop-script" toml:"prov-db-stop-script" json:"provDbStopScript"`
 	ProvProxyStopScript                       string            `mapstructure:"prov-proxy-stop-script" toml:"prov-proxy-stop-script" json:"provProxyStopScript"`
+	ProvDbActionScript                        string            `mapstructure:"prov-db-action-script" toml:"prov-db-action-script" json:"provDbActionScript"`
+	ProvProxyActionScript                     string            `mapstructure:"prov-proxy-action-script" toml:"prov-proxy-action-script" json:"provProxyActionScript"`
+	ProvAppActionScript                       string            `mapstructure:"prov-app-action-script" toml:"prov-app-action-script" json:"provAppActionScript"`
 	ProvDBCompliance                          string            `mapstructure:"prov-db-compliance" toml:"prov-db-compliance" json:"provDBCompliance"`
 	ProvProxyCompliance                       string            `mapstructure:"prov-proxy-compliance" toml:"prov-proxy-compliance" json:"provProxyCompliance"`
 	ProvAutoUpdateCompliance                  bool              `mapstructure:"prov-auto-update-compliance" toml:"prov-auto-update-compliance" json:"provAutoUpdateCompliance"`
@@ -860,6 +873,7 @@ type Config struct {
 	AppHosts                                  string            `mapstructure:"app-hosts" toml:"app-hosts" json:"appHosts"`
 	AppHostsIPV6                              string            `mapstructure:"app-hosts-ipv6" toml:"app-hosts-ipv6" json:"appHostsIpv6"`
 	AppErrorDebounceThreshold                 int               `mapstructure:"app-error-debounce-threshold" toml:"app-error-debounce-threshold" json:"appErrorDebounceThreshold"`
+	MonitorAppProduct                         bool              `mapstructure:"monitor-app-product" toml:"monitor-app-product" json:"monitorAppProduct"` // the product monitor plugins of the apps (app-monitor-mode redis, memcached...); off: the apps are probed on their port
 	AppRefreshConcurrency                     int               `mapstructure:"app-refresh-concurrency" toml:"app-refresh-concurrency" json:"appRefreshConcurrency"`
 	ProvAppMem                                string            `measurement:"M,bytes,required" mapstructure:"prov-app-memory" toml:"prov-app-memory" json:"provAppMemory" groups:"apps"`
 	ProvAppStartTimeout                       string            `mapstructure:"prov-app-start-timeout" toml:"prov-app-start-timeout" json:"provAppStartTimeout" groups:"apps"`
@@ -879,6 +893,7 @@ type Config struct {
 	ProvAppTemplateRepoAllowOverride          bool              `scope:"server" mapstructure:"prov-app-template-repo-allow-override" toml:"prov-app-template-repo-allow-override" json:"provAppTemplateRepoAllowOverride"`
 	ProvAppDockerRuntime                      string            `scope:"server" mapstructure:"prov-app-docker-runtime" toml:"prov-app-docker-runtime" json:"provAppDockerRuntime"` // docker runtime of the containers that run a client app image: auto (runsc-hostnet on a Cloud18 instance, none otherwise), none or empty (off), or a runtime name registered on the nodes
 	ProvAppDockerTrusted                      string            `scope:"server" mapstructure:"prov-app-docker-trusted" toml:"prov-app-docker-trusted" json:"provAppDockerTrusted"` // comma list of app ids (ap<n>) trusted by the instance admin: their containers run under the node's default runtime, never prov-app-docker-runtime
+	ProvAppIPv6Forward                        bool              `mapstructure:"prov-app-ipv6-forward" toml:"prov-app-ipv6-forward" json:"provAppIpv6Forward"`                      // the IPv6 forward sidecar of the apps that set app-ipv6-forward-ports (an image that listens on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it
 	TemplateVariableMaxDepth                  int               `mapstructure:"template-var-max-depth" toml:"template-var-max-depth" json:"templateVarMaxDepth"`
 	TemplateStrict                            bool              `mapstructure:"template-strict" toml:"template-strict" json:"templateStrict"`
 	APIUsers                                  string            `secret:"true" scope:"server" mapstructure:"api-credentials" toml:"api-credentials" json:"apiCredentials"`
@@ -1348,6 +1363,12 @@ type AppConfig struct {
 	// never answer (#2209); a full app-host name (with a dot) is called as is. "https-cert"
 	// is https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).
 	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode"`
+	// AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
+	// (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
+	// 127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set
+	// by the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a
+	// reprovision of the app (app_ipv6_forward.go).
+	AppIPv6ForwardPorts string `mapstructure:"app-ipv6-forward-ports" toml:"app-ipv6-forward-ports" json:"appIpv6ForwardPorts"`
 	// AppMonitorPath: the path of the http/https check (default "/"), like a route's monitor path.
 	AppMonitorPath string `mapstructure:"app-monitor-path" toml:"app-monitor-path" json:"appMonitorPath"`
 	// AppMonitorExpectStatus: the accepted status codes of the http/https check (default
@@ -1367,8 +1388,17 @@ type AppConfig struct {
 	// cluster.CanonicalizeAppContent. 0/missing means unflagged legacy (V1)
 	// content; AppConfigVersionV2 means content already matches the V1 -> V2
 	// migration baseline and does not need re-canonicalizing for shape alone.
-	AppConfigVersion int         `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
-	Deployment       *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
+	AppConfigVersion int `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
+	// ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the
+	// checksum of the template's content (sha256:<hex>, APP_CONFIG_SECTION.md). Recorded at a
+	// creation and at a reset from the template; an app saved before it records the template's
+	// version of the first drift check. The template's version moves on: APPERR019 (drift).
+	ProvAppTemplateVersion string `mapstructure:"prov-app-template-version" toml:"prov-app-template-version" json:"provAppTemplateVersion"`
+	// ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset
+	// from the template (the preserved variables of the database, for an app): a template-owned
+	// setting by its name (prov-app-memory), a deployment variable as variables.<NAME>.
+	ProvAppTemplateOverrides []string    `mapstructure:"prov-app-template-overrides" toml:"prov-app-template-overrides" json:"provAppTemplateOverrides"`
+	Deployment               *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
 }
 
 // IsMonitorOnly: see AppMonitorOnly (#2209).

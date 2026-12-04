@@ -51,7 +51,10 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
     keeps its rows.
 - **Apply** (wire 2): the plugin applies its checkpoints itself, in order: to the destination, or
   to the staging (below). The last one applied is in `<name>.applied.json`, and its file is then
-  removed. A failure is retried; its text is in the status (WARN0243).
+  removed. A failure is retried; its text is in the status (WARN0243). The first checkpoint
+  applied after a failure clears it, without waiting for the end of the round: a round applies
+  the whole backlog first, and a link catching up after its target's restart showed the old
+  error (SQL thread stopped) for as long as the backlog took.
 - **Position**: the State (`<name>.state.json`, the GTID and the last checkpoint written) and the
   applied file. A restart reads again from the State's GTID, and a checkpoint applied again is
   harmless.
@@ -60,6 +63,14 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   - CINF0017 while the plugin runs;
   - WARN0242 while it is stopped (restart with backoff);
   - WARN0243 while an apply fails;
+  - the link's delay (`lagSeconds`, its row's Seconds_Behind_Master), for every destination: 0
+    when no checkpoint waits (an idle source is not late), else now minus the source time of the
+    oldest transaction not applied: the first transaction of the oldest checkpoint waiting, which
+    the capture notes when it publishes it, else the last one applied (`sourceTime` in
+    `<name>.applied.json`, after a restart). The row is SlaveLate past the cluster's
+    `failover-max-slave-delay`, as a native replica; its details carry `lagTransactions`, the
+    transactions read and not applied (read minus applied GTID, domain by domain). Before, the
+    delay was the capture's only: 0 while an index was 270,000 transactions behind;
   - CINF0030 for the merges;
   - **WARN0341** for a DDL on the source, which no checkpoint carries: the destination keeps the
     old structure. Measured: after an `ADD COLUMN` on the parent, the next `LOAD DATA` into the
@@ -87,7 +98,8 @@ The two things:
    `Session()` names the statements its sessions run first. An engine without row-level update
    or delete takes an UPDATE or DELETE statement whole only when the session's binlog format is
    not ROW: `dbhelper.SessionNoBinlogMixed`, `sql_log_bin=0` and `binlog_format=MIXED`. Such a
-   copy is not binlogged, so its child has one database (manifest `singleServer`).
+   copy is not binlogged whatever its mode, so its child has one database (manifest
+   `singleServer`). Every other MariaDB destination follows the link's mode (next section).
 
 ## The stream and its transport (the seam)
 
@@ -251,6 +263,36 @@ on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at
 then measured, for the apply's queries and the user's. The status line carries each init's rows read
 against the source's estimate (`inits`), the index list API each index's state.
 
+## An index is a stream, a copy is replicated (decided 04/12)
+
+Whether an apply writes the target's binary log depends on the link's mode, never on the
+destination engine:
+
+- **Index mode** (a query, the denormalized index): the index is a **stream, not replicated**. Every
+  connection of the link to a MariaDB or MySQL target opens with `sql_log_bin=0`
+  (`wire.Config.IndexStream`; `endpointDB` puts `dbhelper.SessionNoBinlogVariable` in the driver's
+  DSN, which runs `SET sql_log_bin=0` at each connect, so the apply sessions, the `-create`, the
+  key-value and changelog stores and a stream's mirror are all covered by one place). Nothing of the
+  index reaches the child's binlog nor its replicas. Several servers of the child (its master and
+  its slaves) can each keep the same index, each through its own link: its own reader, its own
+  position. Before, the InnoDB, Aria, RocksDB and ColumnStore apply wrote every index row into the
+  child's binlog (a child's binlog full of 500-row REPLACEs, 1 GB every 3 to 4 minutes).
+- **Copy, table or full mode** (the rules, an index in table mode: the source's tables as they
+  are, the child a real copy of the data): the apply **keeps the binary log on**, so the child's
+  slaves follow the copy by their own replication. This holds for every source: a PostgreSQL
+  source copied into MariaDB applies with the binlog on. A PostgreSQL destination writes its WAL
+  as any session (the CDC sets no `session_replication_role` nor anything that skips replicas):
+  its standbys follow.
+- **One mode per link**: the sessions set `sql_log_bin` once, when they open, and a checkpoint is
+  applied in one transaction, inside which MariaDB refuses to change `sql_log_bin`. A link mixing a
+  copy and an index-mode index is refused at the plugin's start with the reason
+  (`wire.Config.CheckModes`). replication-manager never writes one: each index has its own TOML (one
+  index each, next section), the rules' copy is in the child's own TOML.
+- The DuckDB apply provider writes out of the binlog in every mode (its engine refuses row
+  events, `dbhelper.SessionNoBinlogMixed`), hence its `singleServer` child.
+- `sql_log_bin` needs SUPER or BINLOG ADMIN on the target: without it every connection of an index's
+  link fails with the server's error, said in the link's status.
+
 ## One process per index (decided 01/12)
 
 Each index of an analytic child runs in a process of its own: `index-<name>.toml` in the child's
@@ -273,6 +315,11 @@ and would still share its capture. **Its cost:** one binlog dump thread on the s
 `replication-plugin-merge-interval`): the process of the index takes it as its
 `merge_interval_ms`. A column store (DuckDB, S3) whose deletes scan merges hourly while the other
 indexes apply each checkpoint directly. Set back to 0, the staging is merged once, as for the child.
+Its maximum merge period (`merge-interval-max`; none: the child's
+`replication-plugin-merge-interval-max`) goes the same way as `merge_interval_max_ms` (see "Self-tuning
+merge period"). A change of the child's intervals writes the index TOMLs again from the indexes
+(`writeReplPluginIndexes`): before, it wrote the child's merge interval into every index TOML, and an
+index lost its own interval (a column store got the child's 0) until its next put.
 
 **An index removed and added again is a new index.** An index's id in the plugin is its name and
 the checksum of its definition (query, destination), and the plugin's State and applied record
@@ -461,6 +508,23 @@ grows on the child's disk until its merge (F3).
 - The keys are deleted by explicit key batches, never by `DELETE ... WHERE (k) IN (SELECT k FROM
   staging)`. On a columnar engine without indexes, that cross-engine statement crashed the whole
   MariaDB server (SIGSEGV in the engine's `delete_row`, the multi-table delete path).
+- **No statement deeper than the server's stack.** An OR list of explicit keys is, in DuckDB's
+  optimizer, a recursion as deep as its keys (`ConstantOrNullSimplification`), and it runs on the
+  MariaDB connection thread, whose stack is `thread_stack` (292 KB by default). A merge deleting
+  1000 keys by one OR list overflowed it: the server died by SIGSEGV with no "got signal" trace
+  in its error log (the stack overflow leaves the signal handler no stack), and died again each
+  time the merge was resumed (a test child, MariaDB 12.3.4 with ha_duckdb, 03/12). Reproduced
+  from a copy of its DuckDB file under gdb, the stack: `ha_duckdb::direct_delete_rows` ->
+  `duckdb::Planner::Optimize` -> 2000 frames of `ConstantOrNullSimplification::SimplifyExpression`.
+  An OR list of 400 keys passed, one of 1000 crashed; an IN list of tuples of 5000 keys passed.
+  So: the merge into a DuckDB table deletes its staged keys by IN lists of tuples
+  (`deleteStagedKeys`, a key with a NULL part by `IS NULL`); and `dbhelper.DeleteRowsByKey`
+  never sends more than `DeleteRowsByKeyOrMax` (100) keys in one statement, whatever its
+  caller's batch. The defect is the engine's (upstream `mariadb-plugin-duckdb`): it must not
+  recurse on the connection thread's stack unbounded; the CDC keeps its statements shallow
+  meanwhile. It was not caused by the plugin being killed: a merge run to its end crashes the
+  same way. The CDC is crash-safe by its positions (a merge is run again whole, see above), never
+  by a clean stop.
 - Why a staging: on a destination without indexes, each batch of keys deleted scans the table.
   Applying each checkpoint costs about the table's size times the change rate. Staging costs
   InnoDB lookups by primary key, and the merge scans the table once per 1000 keys. Measured on a
@@ -478,6 +542,68 @@ grows on the child's disk until its merge (F3).
   - the child killed in the middle of a merge, inside the destination's transaction: the table
     was exactly as before the merge and the staging intact, and the merge run again gave the
     parent's rows.
+
+### Self-tuning merge period
+
+A consolidated destination (ColumnStore, DuckDB, S3) whose merges take long would spend its time
+merging: with a 60 s interval and 50 s merges, the staging is never quiet and the destination is
+always busy. The merge period therefore self-tunes:
+
+- **period = max(merge interval, 2 x average merge duration)**, at most the **maximum**
+  (`wire.MergePeriodMs`, the factor `wire.MergeSelfTuneFactor`). At most half of the time goes to
+  merging. The average is an exponential moving average of the merges that had something to merge
+  (`wire.MergeAvgMs`: the first merge is its own average, each next one moves it by a quarter of
+  the difference, so the last ~8 merges count). A round with nothing staged keeps the average.
+- **The maximum**: per index `merge-interval-max`, else the child's
+  `replication-plugin-merge-interval-max` (default 3600 s; 0 or unset gives 3600), at most 86400,
+  never below the merge interval (a lower value counts as the merge interval). The plugin receives it
+  as `merge_interval_max_ms` (`wire.MergeIntervalMaxMs` resolves the default, the cap and the floor;
+  repman's `indexMergeIntervalMax` uses the same function).
+- **Off-switch (T14)**: a maximum equal to the merge interval turns the self-tuning off: the period is
+  the merge interval, as before, and WARN0375 never opens. A merge interval of 0 (each checkpoint
+  applied, or an Aria index merged every round) is never self-tuned.
+- **Computed in the plugin**, which knows the durations: `mergeWhenDue` (`apply.go`) waits the
+  period, `fill` publishes it. The average is kept in `<name>.merged.json` (`avgMs`, beside `tookMs`),
+  so a restarted plugin keeps its period; a file written before has no average and the next merge
+  starts it.
+- **Scheduled from the end of the previous merge**: the merged record's `at` is taken after the
+  merge returns (`next.At` in `mergeWhenDue`), and the next merge is due `at + period`
+  (`NextMergeAt`).
+- **A merge never overlaps the previous one.** The apply loop (`runOnce`) runs in one goroutine per
+  process, started once (`go ap.run`), and calls the merge synchronously between checkpoints: a slow
+  merge delays the next round, it does not run beside it. `mergeWhenDue` also holds `merging`
+  (`TryLock`) across a merge, so any other caller skips its round instead of starting a second one
+  (`TestMergeNeverOverlaps`).
+- **When the merges cannot keep up at the maximum** (2 x average > maximum: the period is held at the
+  maximum, the staging grows between merges), the plugin says so (`mergeBehind`) and repman opens
+  **WARN0375** on the target server (server level, workload domain, beside WARN0353), naming the
+  index, the average duration, the maximum and the period. The verdict comes from the moving
+  average, so one slow merge does not open it; it is set from the status at each tick and cleared
+  with the workload states, like WARN0353 (no pstates needed). WARN0353 (merge late) is now measured
+  against the self-tuned period.
+- **Status** (`wire.Status`): `mergeTookMs` (the last merge that had something to merge),
+  `mergeAvgMs`, `mergePeriodMs`, `mergeIntervalMaxMs`, `mergeBehind`, `nextMergeAt`. The index list
+  (`replication-plugin-index-list`, `CDCIndexStatus`): `mergeEvery` (the minimum, s), `mergeEveryMax`
+  (the maximum, s, 0 for a live index), `mergePeriodMs`, `lastMergeTookMs`, `mergeAvgMs`,
+  `mergeBehind`. The GUI shows them in the index details ("Merge period"), never as a server table
+  column; the maximum is set in the index form and in the Analytic Child settings.
+
+**Only what the accumulated keys touch is merged or rebuilt** (checked 02/12, no change needed):
+
+- ColumnStore and DuckDB (`mergeTable`, `staging.go`): the merge deletes the staged keys (explicit key
+  batches, or the staged source keys joined) and inserts the staged rows: nothing else of the
+  destination is rewritten. These engines have no partitions to rebuild; a delete by key may still
+  scan the key column inside the engine (ColumnStore extent elimination, DuckDB IN lists), which is
+  the engine's cost per key batch, not a rebuild.
+- S3 (`Rebuilder`, `rebuild.go`): table mode, `changedPartitions` lists the partitions whose InnoDB
+  delta partition has rows (the delta is partitioned like the destination: no read of the S3 data);
+  index mode, `MaintainIndex` rebuilds a partition when its rows to put are not empty or a deleted
+  source key reaches one of its rows, and marks every other partition applied without touching it.
+  The second test (`IndexPartitionTouchedSQL`, a `LIMIT 1` join of the partition with the deleted
+  keys) reads the closed partitions whose applied order is behind, once per archive round: a source
+  key carries no partition value, so without a key-to-partition map (a change of the index model)
+  that probe stays. The rebuild itself is touched-only. The S3 rebuilds are scheduled by the
+  `Rebuilder` (archive interval, partition rows); the self-tuned period schedules the staging merge.
 
 ## The tables of the CDC
 
@@ -543,7 +669,8 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
   `localinfile` tag with a ColumnStore index); packed Aria (designed, whole-table rebuild, below)
   belongs here too;
 - **consolidated by partition**: S3: the same staging, the merge rebuilds the partition touched (or
-  the whole table) and swaps it in with `EXCHANGE PARTITION`, the path of `repl-mariadb-s3-cdc`.
+  the whole table) and swaps its own table in with `RENAME TABLE` (one S3 table per partition behind a
+  Spider front, CDC_S3_STREAM.md), the path of `repl-mariadb-s3-cdc`.
 
 The merge interval and the staging only make sense for the consolidated kinds. ColumnStore is
 written by the MariaDB destination itself (`repl-mariadb-mariadb-cdc`, the engine a parameter of
@@ -618,18 +745,83 @@ index status says the last merge was append-only or consolidated.
   (`rocksdb_bulk_load`) is not used: it needs sorted, non-overlapping input and is not
   transactional. The package (`mariadb-plugin-rocksdb`) comes from the engines bundle with the
   existing `myrocks` configurator tag (ENGINES_BUNDLE.md).
-- **Packed Aria** (designed): `aria_pack` then `aria_chk -rq` on a flushed, unused table (both in the
-  official image, run by the database jobs container on the datadir) gives a read-only table
-  (Row_format Compressed; an INSERT is refused: "Table is read only"), as packed MyISAM did. It is
-  **whole tables only**: checked on MariaDB 11.5, `EXCHANGE PARTITION` of a packed Aria table is
-  refused ("Non matching attribute 'ROW_FORMAT' between partition and table", whatever the
-  partitioned table's row format), and a partition packed in place makes the partitioned table
-  unreadable (error 174). So each round rebuilds the whole table: an Aria work copy, the delta
-  applied, packed, swapped by `RENAME TABLE`.
+- **Packed Aria** (proposed, PR "packed Aria as a consolidated engine"): `aria_pack` then
+  `aria_chk -rq` on a flushed, unused table (both in the official image, run on the datadir) gives a
+  read-only table (Row_format Compressed). Checked again on MariaDB 12.3.4 (2026-12-02): `EXCHANGE
+  PARTITION` of a packed Aria table is still refused ("Non matching attribute 'ROW_FORMAT' between
+  partition and table", whatever the partitioned table's ROW_FORMAT: default, COMPRESSED, DYNAMIC,
+  PAGE), and a partition packed in place makes the partitioned table unreadable (error 174). What
+  works: one packed Aria table per range (`<t>_p0`, `<t>_p25`... the index's RANGE plan) behind a
+  `UNION ALL` view named as the index; MariaDB pushes a condition on the range column into each
+  branch (EXPLAIN: the other branches "no matching row in const table"), and a range rebuilt into a
+  work table, packed, is swapped in by one `RENAME TABLE` (atomic). The proposal: the S3 rebuild
+  path of the public core (`cdc.Rebuilder`: the changed ranges only, from the InnoDB delta) with a
+  RENAME swap instead of EXCHANGE, and the pack as a remote task of the child's database jobs
+  (the dbjobs script, overridable: F6). Not built until the PR's questions are answered.
 - **ColumnStore** is an engine of an index of the MariaDB child (above), from the engines bundle on
   the official image (ENGINES_BUNDLE.md). The ColumnStore native kind
   (`repl-columnstore-columnstore-native`) stays for a child whose every table is ColumnStore, fed by
   native replication.
+
+## The document id of an index (decided 02/12, coded)
+
+Every denormalized index (index mode) carries a **document id**: one 64-bit number per row, computed
+by the core from the row's primary key, the same in every destination. Manticore uses it as its
+document id; every other engine carries it, so the rows of one index can be matched across engines
+and joined back by id (a SphinxSE result to its MariaDB rows, a check between two engines of the same
+query).
+
+- **The column**: `replication_manager_doc_id`, the core's prefix for its own columns (as
+  `replication_manager_seq`, `replication_manager_key`), `BIGINT UNSIGNED NOT NULL`, the last column
+  of the destination. Indexed on the row engines (InnoDB, Aria, RocksDB, TidesDB: a secondary index,
+  not unique, so a collision never refuses a row), carried as a plain column on the column stores
+  (ColumnStore, DuckDB, S3), `NUMERIC(20,0)` on PostgreSQL (no unsigned 64-bit type), the document id
+  itself on Manticore.
+- **The value**:
+  - a primary key of **one integer column**: that value as is (a value of 0 or below is refused, see
+    below);
+  - otherwise **the first 64 bits of the MD5 of the key**, the MySQL-compatible form:
+    `CAST(CONV(LEFT(MD5(CONCAT_WS('|', k1, k2, ...)), 16), 16, 10) AS UNSIGNED)`, so the same id can
+    be computed in MariaDB SQL. It is the form repman already uses for the 64-bit id of a MySQL/MariaDB
+    user (`CONV(LEFT(MD5(concat(user,host)), 16), 16, 10)`, `dbhelper` schema.go), with `CONCAT_WS('|', …)`
+    instead of `concat(…)`: the separator keeps two different keys from giving one string (`"ab"`+`"c"`
+    and `"a"`+`"bc"` both give `"abc"` with `concat`). (And in PostgreSQL:
+    `('x' || left(md5(concat_ws('|', k1, k2, ...)), 16))::bit(64)::bigint`, read as unsigned);
+  - the key is the index's primary key (`indexMeta.key`: every source table's row key, deduplicated (a
+    key column joined by an equality appears once), in key order;
+    a partition column added for MariaDB's partitioning is not part of it);
+  - **the exact bytes**: each key value as MariaDB's text protocol renders it (the bytes the core
+    already reads, `ParseTime` off, and writes to its TSV: an integer in decimal, a `DECIMAL` with its
+    scale, a `DATETIME` as `YYYY-MM-DD hh:mm:ss[.ffffff]`, a string in its bytes), joined by `|`, then
+    MD5; the id is the first 8 bytes of the digest, big-endian. Go (`cdc.DocID`) and SQL
+    (`dbhelper.DocIDExpr`, MariaDB and PostgreSQL, T23) are tested against each other on the same rows.
+- **Refused, with the reason, before anything is written** (the index's schema element): a `NULL`-able
+  key column (`CONCAT_WS` skips NULLs: two keys would give one id), a `FLOAT` or `DOUBLE` key column
+  (its text form is not stable), a key column in a character set other than utf8mb4, utf8mb3, ascii
+  or binary (the SQL form must hash the same bytes). At the apply, a NULL key part or a single integer
+  key of 0 or below stops the index with its state (never a guessed id).
+- **Collisions, detected by the core, never silent** (a 64-bit hash of 200M keys collides with a
+  probability near 1/1000; accepted, so detected):
+  - **at the init**: at its last part, the distinct ids against the rows the init read (kept in the
+    reader's applied record with each part, so a restart keeps the count); fewer distinct ids is a
+    collision;
+  - **on the apply**: on the row engines and Manticore, each batch's ids are looked up first (the id
+    is indexed there) and an id held by a row with another key is a collision; on the column stores
+    (no index to look up), the distinct-id count after each merge (one column scanned, at the merge
+    interval);
+  - a collision is the state **WARN0376**, a WARNING of the child's HA domain, naming the index, the id and the two keys. On
+    an engine where the key is the primary key (the SQL engines) both rows are kept; on Manticore,
+    where the id is the document, the row already there is kept and the newer one is not written
+    (the state names it). The feed goes on.
+- **The option** (T14): the index's `doc-id` in the cluster configuration (`docId` in the index API,
+  `doc_id` in the plugin's own index file written by repman), on by default
+  for an index added from now on (written explicitly at its creation), off for an index stored
+  before (it has none): an existing index does not change. Turning it on or off changes the index's
+  definition, so its id, so it is re-initialized. Manticore refuses an index without it unless its
+  key is one integer column.
+- **Table mode** keeps its source table's own key: no document id (later, if a cross-engine match of
+  copies is needed).
+
 
 ## Ready for parallel query
 
@@ -640,8 +832,8 @@ use it as it comes:
 
 - an index is a denormalized wide table: the joins are done once, at the apply, so a query reads
   one table;
-- its partitions are natural units for parallel workers (a period, a range of ids, or KEY
-  partitions of equal size);
+- its partitions are natural units for parallel workers: RANGE partitions only (a period, or a
+  fixed-width range of an integer column), never HASH or KEY;
 - the row-store indexes are plain MariaDB tables (InnoDB, Aria, TidesDB, RocksDB, S3), readable by
   a parallel query of the server itself, with no DuckDB needed.
 
@@ -664,89 +856,482 @@ reseed like a database.
   The New Child Cluster offers native children only (MariaDB fed by replication, or by CDC with
   the engine choice).
 - **Tiers** (decided 26/11): Redis, Memcached and RabbitMQ free; Kafka enterprise; Elastic not
-  decided, so enterprise by default.
+  decided, so enterprise by default. (The Elasticsearch and Kafka destinations of 04/12 are built in
+  this public repository like the others; moving them to the enterprise edition is a packaging step.)
+- **Redis and Memcached destinations**: coded 03/12, below. A Redis cluster (its own topology,
+  replicas included) stays future work; a cluster of memcache is several Memcached apps of the
+  cluster, each a MASTER, the keys spread over them by consistent hashing, a parameter of the link.
 
-### Sphinx and Manticore (design, to review before code)
+### Valkey and Memcached destinations (coded 03/12; Valkey enterprise since 04/12)
 
-The first non-native destination: it speaks the MySQL protocol (SphinxQL), and Manticore has
-replication.
+Valkey is an **enterprise plugin** since 04/12 (`source/repl-mariadb-valkey-cdc` in the plugin signer
+repository, signed, tier enterprise; the public `plugins/valkey` stays until the signed plugin is deployed
+where the live indexes run, then goes). Memcached is free and stays public. Both on the key-value
+destination below (kv.go, public, also Elasticsearch's, the SQL key-value shape's and the mirror's).
 
-- **Apply**: `REPLACE INTO <rt index> (...) VALUES (...)` for the rows put and `DELETE FROM <rt
-  index> WHERE id IN (...)` for the keys deleted, over SphinxQL. That is the MariaDB destination's
-  delete-then-insert (`cdc.ApplyDeleteThenInsert`) with REPLACE in place of INSERT and a single
-  integer `id` as the key: the plugin reuses the core's batching (rows, placeholders, size, the
-  halving on a refused batch) through a statement option of that function, not a copy (T2). The
-  connection is the existing SphinxQL client (`router/sphinx`, `SphinxSQL.Connect`), with
-  `interpolateParams` (SphinxQL has no server-side prepared statements).
-- **The key**: an RT index's document id is one unsigned 64-bit integer. A destination whose key is
-  one integer column uses it; a composite key is refused, or mapped by a declared hash column
-  (to decide: the refusal is the simple first step).
-- **The index definition**: the RT index's full-text fields and attributes come from the CDC
-  index's columns (table mode) or the columns of its denormalizing query (the `sql_query` model of
-  26/11): a text column is a field (and a string attribute when it is also returned), an integer,
-  float, timestamp or JSON column an attribute of that type. **The plugin creates the RT index**
-  (`CREATE TABLE ... ` on Manticore, which takes it at run time) when it is missing and checks it
-  when it exists; on Sphinx 3, whose RT indexes are declared in `sphinx.conf`, the plugin prints
-  the index's declaration for the client's configuration and refuses to start until the index
-  exists with those columns.
-- **The position**: Sphinx holds no transaction that the position could join. It is kept by the
-  reader on its side (`applied.json`, written after the checkpoint's statements succeeded), as for
-  every destination without a `Positioner`. A crash between the apply and that file re-applies the
-  checkpoint: REPLACE and DELETE by id are idempotent, so the index ends the same. No InnoDB staging
-  on a MariaDB (a second system for one position) and no attribute row in the RT index (it would
-  show in searches, and Sphinx 3 cannot make it atomic either).
-- **Monitoring** (corrected 30/11): a Sphinx / Manticore node is a **real server**, monitored by
-  ServerMonitor through a monitor plugin (MONITOR_PLUGIN.md), not an external replica row and not a
-  proxy. The CDC
-  apply into its RT indexes is its replication link: its IO and SQL threads come from the CDC
-  reader, reported through the monitor plugin, so it shows in the servers table as a server with its own
-  name and logo, with the "))" when it is the child of another cluster.
-- **Versions**: Sphinx 3 has RT indexes declared in its configuration and no transactions across
-  statements; Manticore creates RT tables over SQL, has transactions on one RT index (`BEGIN` ...
-  `COMMIT`: a checkpoint's statements on one index then apply whole), and Galera-based replication
-  of its own cluster (the endpoint may be such a cluster: the plugin writes to one node, the
-  cluster spreads it). The plugin uses a transaction where Manticore offers it, plain statements
-  on Sphinx 3.
-- **Tier** (decided 30/11): open source, free, its code public, as replication-manager's Sphinx
-  support already is.
-- **It leaves the proxy family.** Sphinx routes no client traffic: it is a search index fed from the
-  database. It becomes a server of a cluster of its own, a child of the source cluster, its link
-  the CDC apply.
-- **The proxy type is retired, not broken**:
-  - kept and reused: the SphinxQL client (`router/sphinx`: `Connect`, `GetVariables`, `GetStatus`,
-    `GetVersion`, `GetIndexes`) becomes the plugin's connection and its status reads; the OpenSVC
-    container section (`OpenSVCGetSphinxContainerSection`, its image, ports and volume) is the model
-    of a provisioned endpoint, when one is provisioned at all (the endpoint is the client's by
-    default);
-  - retired: the proxy itself (`cluster/prx_sphinx.go`: `SphinxProxy`, its `Refresh` and
-    janitor weights), the batch reindex task every 5 minutes (`prov-sphinx-reindex-schedule`,
-    `OpenSVCGetSphinxTaskSection`: `indexer --rotate` of a `sql_query` index, replaced by the
-    change stream), the `GetSphinxTemplate` / `GetPodDockerSphinxTemplate` configuration of that
-    batch index, and the `leodido/sphinxsearch` image of 2016;
-  - a configuration with `sphinx = true` (or `sphinx-servers`) keeps starting: the old proxy keeps
-    being monitored as it is during the deprecation, and a warning state of the configuration
-    domain (server level, one per Sphinx host) says the proxy type is deprecated and names the
-    replacement: a Sphinx replication link of the source cluster (its endpoint the same host and
-    SphinxQL port). The flags stay readable (T16) until a later major removes them with the proxy.
-- **A child cluster of Sphinx servers**, provisioned by replication-manager (OpenSVC, the
-  Manticore image), fits better than the client-endpoint model of the other non-native
-  destinations: the node is a server repman monitors anyway, its resources go through the plan
-  (DBU) like a database's, the New Child Cluster can offer it as a kind (a search child, its
-  indexes from the parent's CDC), and a reseed is a re-init of its RT indexes from the parent (the
-  init SELECT), which the core already does. A client's own Sphinx stays possible: a Sphinx server
-  added to a cluster by host and port, not provisioned.
-- **Image**: the official Manticore image (`manticoresearch/manticore`) in place of
-  `leodido/sphinxsearch`. Manticore speaks the SphinxQL of RT indexes (`CREATE TABLE` of an RT
-  table, `REPLACE`, `DELETE ... WHERE id IN`, `BEGIN` / `COMMIT` on one RT table, `SHOW TABLES`,
-  `SHOW STATUS`) on its MySQL port (9306 by default); the image's exact release and that SphinxQL
-  are checked on a dev instance before the plugin is coded.
+Two plugins on the CDC core, one implementation (`cluster/replplugin/cdc/kv.go`, the `KeyValue`
+destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/valkey`, the store
+`valkey.go` over RESP, `utils/resp`, shared with the Valkey product monitor, T2) and
+`repl-mariadb-memcached-cdc` (`plugins/memcached`, `memcached.go`, the text protocol). Public and free.
 
-### Sphinx as a monitored server
+- **Set up**: an index of the child with `target-engine = "valkey"` (or `redis`) or `"memcached"`,
+  and `target-app` the app (several Memcached apps separated by commas: a cluster of memcache). Index
+  mode only, a document id required (`doc-id`), no partitioning, merge interval 0 (no staging). Per
+  index: `target-ttl` (seconds each key lives, 0 = no expiry, the default), and for Memcached
+  `target-hash` (`ketama`, the only one) and `target-vnodes` (points per app, 0 = 160). Written into
+  the plugin TOML as `target`, `target_members`, `target_ttl`, `target_hash`, `target_vnodes`
+  (zero values not written: the TOML of every other index is unchanged).
+- **The keys**: `<slave_table>:<document id>` holds the row as a JSON object (numbers for the integer
+  and decimal columns, `null` for NULL, strings otherwise; the document id is the key, not a field).
+  A deleted row deletes its key.
+- **The core without SQL on the target** (`cdc.StoreTarget`): the core opens no SQL connection; the
+  destination opens its own client (`OpenStore`, the target password of the plugin's environment),
+  every hook gets a nil connection, and the core skips its SQL on the target (table checks,
+  partitions, staging, ANALYZE, positions). The position is the reader's `applied.json`.
+- **Deletes by source key, with a reverse index in the store**: a micro checkpoint carries the changed
+  source keys and the rows re-queried (`SourceKeyDeleter`, as Manticore). A source table whose key is
+  the index key gives the document id directly. A joined table's key reaches documents the store
+  cannot query, so the destination keeps, per joined table and key,
+  `<slave_table>:_sk:<md5(source table, key)>` = the set of the document ids it reaches (a Valkey set;
+  on Memcached a value of ids changed by gets/cas). A member is checked against its document before
+  the delete (a stale member is removed, never followed); a deleted document leaves every set it was
+  in. The index's description (columns, key, source tables) is `<slave_table>:_schema`, written at
+  the init, read back at a restart.
+- **Collisions**: each row's id is read before its write; an id held by another key is WARN0376, the
+  key already there kept (as on Manticore).
+- **Init**: the core's streamed SELECT into SET batches. Valkey clears `<slave_table>:*` first (SCAN +
+  UNLINK). Memcached cannot list its keys: the keys of a former init stay until their TTL, or are
+  overwritten.
+- **Memcached, no persistence assumed**: an evicted document comes back at its next change; an evicted
+  reverse set misses the delete of the documents it held, which stay until their TTL: a TTL is the
+  advice on Memcached. The ring is libmemcached's ketama (`target_vnodes` points per app, four per
+  MD5 of `<addr>-<i>`): an app added or removed moves only the keys of its arcs; a key written before
+  may then stay on its former app until its TTL.
+- **A store that comes back empty is told (03/12)**: a Memcached restart (or a Valkey without
+  persistence, a FLUSHALL, an eviction of the schema key) empties the store while the position says
+  every document is applied; the apply went on writing the new changes into an empty store, a silent
+  divergence (seen on a test child after a resize restarted its Memcached app). Each apply now first
+  reads the index's schema key (`<slave_table>:_schema`, written with no expiry when the table is
+  made, `storeStillHolds`): gone, the apply stops with an error that says the store lost the index
+  (the plugin's apply error, WARN0243), and the index is reloaded
+  (`replication-plugin-index-actions/reload`). An index whose source is idle is told at its next
+  change. Next step: the reload started by repman itself on that error.
+- **Valkey**: `SET key value [EX ttl]`, `UNLINK`, `SADD`/`SREM`/`SSCAN` (+ `EXPIRE ttl` on a set), `MGET`,
+  pipelined by batches of 1000; `AUTH` with the app's `VALKEY_PASSWORD` (also `REDIS_PASSWORD`,
+  `REQUIREPASS`), given in the plugin's environment by replication-manager
+  (`replPluginTargetPass`), never logged.
+- **Bounds (F4, T18)**: one value read at most 64 MiB, one source key reaching at most 1,000,000
+  documents (an error naming the key, never a silent cut), batches of 1000 keys, one connection per
+  server with a 60 s deadline per call.
+- **Shown as the app's rows**: `App.ReplicationLinks` (monitor_app_replication.go) holds the CDC feeds
+  whose target or member is the app's endpoint, so the servers table shows each index as a SLAVE-Idx
+  row under the app's MASTER row (`linkRowsOf`), its logo the engine's.
+- **Tests**: `kv_test.go` (an in-memory store: inserts, a joined key's change, a driving key's delete, a
+  stale member, a collision, the refusals, an integer key, the ring's balance and its stability when
+  an app leaves). Live: dev3-cache (valkey1, memcached1) and RapidSpace dm-dwh (valkey1, memcache1).
 
-A Sphinx / Manticore node is monitored as a server by a monitor plugin of its own, not an external
-replica row and not a proxy: [MONITOR_PLUGIN.md](MONITOR_PLUGIN.md) (the one monitor interface for
-everything repman monitors; monitor_rdbms and monitor_cdc first, Sphinx among the later monitor
-plugins). Its link is the CDC apply into its RT indexes.
+### Payload and format: the CDC core's one encoder (coded 04/12)
+
+The CDC does not differ between plugins: what each destination writes is decided by two settings of
+the index, carried in the plugin TOML (`wire.Config`) and checked against **one capability table in the
+core** (`wire.DestinationFormats`, keyed by the destination's kind, `wire.DestinationKindOf`):
+
+| Kind (target-engine) | target-format (default first) | target-payload |
+|---|---|---|
+| SQL: InnoDB, Aria, RocksDB, TidesDB, PostgreSQL (ColumnStore, DuckDB, S3: `columns` only) | `columns`, `json`, `msgpack`, `avro` | `row`, `event` |
+| Valkey (or Redis) | `json`, `msgpack`, `avro`, `columns` | `row`, `event` |
+| Memcached | `json`, `msgpack`, `avro` | `row`, `event` |
+| Kafka | `json`, `msgpack`, `avro` | `row`, `event` |
+| RabbitMQ | `json`, `msgpack`, `avro` | `row`, `event` |
+| Elasticsearch | `columns` (the document's fields) | `row`, `event` |
+| Manticore | `columns` | `row` |
+
+An unsupported pair is refused when the index is stored (`config.ValidateReplicationPluginIndex`) and
+again by the plugin, with the allowed values. An empty value is the destination's default, so every
+index stored before has its value implicitly.
+
+- **The shapes on a SQL destination** (`cdc/sqlstore.go`, `ShapedDestination`: every SQL destination
+  plugin swaps its destination at start, the plugin itself never decides):
+  - `columns` + `row`: the row in its columns, as before.
+  - `json` / `msgpack` / `avro` + `row`: **the key-value shape**, the key-value destination (kv.go) over
+    an `sqlStore`: `<table>` (`replication_manager_doc_id` primary key, `value` JSON / jsonb for json,
+    LONGBLOB / bytea otherwise), `<table>_rm_meta` (the description), `<table>_rm_sets` (the reverse
+    sets of the joined keys).
+  - `event` (any format): **the changelog**, a stream (below) whose publisher appends one row per change
+    to `<table>`: `rm_seq` (the checkpoint) and `rm_n` (its order in it) the primary key, `op`, the
+    document id, `gtid`, `ts`, then the row's columns (`columns`; NULL on a delete) or one `value` column
+    (the event encoded), its rows and its position (`rm_cdc_store_position`) committed together.
+  - Both need a keyed, transactional engine (`wire.RefuseStoreEngine`): InnoDB, Aria, RocksDB, TidesDB
+    or PostgreSQL; index mode, no partitioning, merge interval 0. The SQL is `dbhelper` (T1, T23:
+    `schema_cdc_store.go`, both engines).
+- **Valkey `columns`**: a hash per document (HSET field = column, a NULL column no field, read back by
+  HGETALL as the JSON codec's object); the index's own keys stay strings and sets.
+- **The payload**: `row` (the default) is the row itself, its columns and values, no envelope (unlike
+  Debezium: no before/after, no op). `event` wraps it: `{op, id, table, gtid, ts, row}`, `op` `upsert` or
+  `delete` (the core applies an index by key: it does not tell an insert from an update), `id` the
+  document id as decimal text (a 64-bit unsigned number, past what a JSON reader's double holds), `gtid`
+  and `ts` the checkpoint's (`cdc.CheckpointTeller`), `row` null on a delete. A delete stays a delete:
+  a tombstone on Kafka (after the delete event with `event`), a key, document or row deleted elsewhere.
+- **The encoder** (`cluster/replplugin/cdc/encoding.go`, `RowCodec`): one interface, `Encode(RowEvent)` and
+  `Decode`, built from the index's columns and their MariaDB types (`NewCodecColumns`). **json is the
+  public format**, built in: an object of the columns in order, numbers for the numeric columns, null for
+  NULL, byte for byte the value the Valkey and Memcached destinations wrote since 03/12. **msgpack and avro
+  are enterprise formats**, registered by `cdc.RegisterFormat` from the signer repository's
+  `source/cdc-formats` (imported by the enterprise plugins); a public plugin asked for them says so.
+  - msgpack: a map of the columns in order; integers as integers, FLOAT/DOUBLE as float 64, DECIMAL and
+    BIGINT UNSIGNED as their exact digits.
+  - avro: a record derived from the columns (each a union of null and `long` | `double` | `string`), the
+    event payload a record `<table>_event`, its schema in Avro's parsing canonical form; Avro's
+    **single-object encoding** (`C3 01`, the CRC-64-AVRO fingerprint, the body) by default, **Confluent's
+    wire format** (`0`, the schema id, the body) with `target-schema-registry` (Kafka).
+- **A change of format or payload on a live index** takes effect at its next init (a rebuild): the
+  key-value destinations and the mirror keep the format in the index's description and refuse a
+  mismatch with that reason, never half the values in one format and half in another.
+
+### Stream destinations: one path, a mirror and an outbox (coded 04/12)
+
+Kafka, RabbitMQ and the SQL changelog publish an index as messages into a log that is never read back
+(`cdc/stream.go`, `Stream`). A product brings a `StreamPublisher` only (`Open`, `Prepare` its topic,
+exchange or table and the schema, `Publish` messages and position in one transaction, `Position`), the
+rest is one code path:
+
+- **The mirror**: the CDC keeps its own state of the index in the child's database (`state_target`, the
+  target of the child's own feed, its password `REPMAN_REPLPLUGIN_STATE_PASSWORD`; a changelog's target
+  itself): the key-value destination over an `sqlStore`, `<table>_rm_mirror` (the documents as encoded),
+  `_rm_meta`, `_rm_sets` (the reverse sets of the joined keys), like the staging tables of an index child.
+- **Joined tables**: a joined table's change finds the documents it reaches in the mirror, never in the
+  destination; the core re-queries their rows (`unpackBySourceKey`), each recomputed document is one
+  message (a category renamed: one message per product of it), a document that left the join a delete
+  (a tombstone, a delete message). No index is refused for a join.
+- **Exactly once, the transactional outbox**: a checkpoint's mirror changes and the messages they make
+  (`<table>_rm_mirror_rm_outbox`, one per document, its last change wins) and the mirror's position are
+  committed in one transaction of the child's database; then the outbox is published with the position in
+  one transaction of the stream (`Publish`); then emptied. At start (`Committed`) a mirror ahead of the
+  stream publishes its outbox again: a kill -9 at any moment loses nothing and writes nothing twice.
+  A large checkpoint (an init part) is published in transactions of 10000 messages, each recording its
+  progress in the stream's position (`Partial`, the last message's table and order); a restart, or the
+  core applying the checkpoint again after a failed publish (`replay`: the mirror is not changed twice),
+  resumes after it. (RabbitMQ raised its memory alarm, publishers blocked, on one transaction of an
+  init part of 170000 messages.)
+- **Collisions** are checked against the mirror (WARN0376), as on Valkey.
+- **One message per value**: the apply re-queries the joined rows from the source, which may already
+  hold a later checkpoint's value; a document written back, within a checkpoint, to the value the
+  mirror held before it makes no message (`sqlStore.orig`). So a later value is published once, early,
+  never again with its own checkpoint, and a document deleted and written back unchanged makes no
+  delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
+  checkpoint that touches the document.
+
+**Parallel init of the key-value destinations** (04/12): the key-value destination (Valkey,
+Memcached, Elasticsearch, the SQL key-value shape) is an `InitRowsSplitter`, like Manticore: an init part
+is applied by `replication-plugin-threads` workers, its documents distinct and the reverse sets taking
+concurrent adds (SADD, cas retries, `retry_on_conflict`, INSERT IGNORE). A stream's mirror is written in
+one transaction and is not split. The checkpoints after the init keep one apply at a time; per-key
+parallel workers for them, and several Kafka producers or RabbitMQ channels per checkpoint, are the next
+step (each worker its own transaction and position, the checkpoint's position the lowest of them).
+
+### Elasticsearch destination (coded 04/12)
+
+`repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)
+over an `esStore` (`cluster/replplugin/cdc/elasticsearch.go`): the same deletes by source key, collision
+checks, init and restart as Valkey (T2), only the store differs.
+
+- **Set up**: an app from the `elasticsearch` template, then an index with `target-engine =
+  "elasticsearch"`, `target-app` the app, optionally `target-name` (the Elasticsearch index; empty: the
+  slave table lowercased). Index mode, a document id, no partitioning, no TTL, no merge interval.
+- **The documents**: one per row, `_id` the index's document id, the row's columns its fields (format
+  `columns`: the JSON codec's object; with `event`, the event object); the `_bulk` API (`index`,
+  `delete`, 10,000 actions per call: `kvBatcher`), `_mget` to read (real time, no refresh needed). A
+  deleted row is a document delete.
+- **The fields are typed** at the init from the columns' MariaDB types (`kvMapper`, an explicit
+  mapping): integers `long` (`bigint unsigned` `unsigned_long`), DECIMAL(p,s) a `long` holding the
+  value x 10^s (cents for a DECIMAL(6,2), written and read back by digits, never through a float; the
+  scales in the mapping's `_meta.replication_manager.scaled_decimals`, so a reader divides), floats
+  `double`, datetime,
+  timestamp and date `date` (`yyyy-MM-dd HH:mm:ss`, `ignore_malformed`: a zero date stays in `_source`),
+  char/varchar/enum/set `keyword` with a `.text` full-text subfield, text/blob/json `text` with a
+  `.keyword` subfield. Dynamic mapping guessed them from the first value: a datetime was a text field
+  (no `date_histogram`), a decimal a 32-bit `float`.
+- **Exact money** (04/12): Elasticsearch's sum aggregation adds in double, exact for integers up to
+  2^53. A DECIMAL of more than 15 digits (one value past 2^53) refuses the index; otherwise the mapping
+  records `max_exact_rows` = 2^53 / (10^p - 1) (9,007,208,254 rows for a DECIMAL(6,2)), and an init of
+  more rows fails at its end (InitFinished) instead of giving sums that drift. A `double` or a
+  `scaled_float` was refused: their sums are binary fractions, off by cents over millions of rows.
+- **No reverse sets** (`kvSearcher`, 04/12): the documents a changed joined key reaches are found by a
+  search on their fields, as Manticore's `DELETE ... WHERE` does: one `_refresh`, then one `_msearch` of
+  `term` filters per 100 keys (`must_not exists` for a NULL), a key past 10,000 hits read whole through a
+  point in time sorted on `_shard_doc`. Before, every document added its id to one set per joined table
+  by a painless scripted update (an item's set grew to about 2,000 members at 212M rows, every add
+  rewriting it). An index written before keeps its sets in its meta index, no longer read nor written.
+- **The destination's records** in `<index>-rm-meta` (mapped `dynamic: false`, so nothing of it is
+  indexed): `_schema` (the description, as `{"v": ...}`).
+- **Shards**: the documents' index gets one primary shard per processor of the busiest data node
+  (`allocated_processors`, the app's cores; 1 to 32): an aggregation runs one thread per shard, a
+  composite aggregation never splits within one (one shard used under 2 of 16 cores on the bench).
+- **Init** (`kvIniter`, like Manticore's, 04/12): both indices dropped and made again, the fields typed,
+  `refresh_interval -1` and no replica during the load; the rows written without the `_mget` id lookup
+  nor any delete (the index this process made holds none of the keys), one writer per init slice (the
+  core already splits a part over `replication-plugin-threads`). At its end (`InitFinished`) the refresh
+  and `auto_expand_replicas 0-1` come back and the documents are counted: fewer than the rows applied is
+  a collision, reported (WARN0376) and an error. A process restarted during the init looks every batch
+  up again and checks nothing at its end.
+- **Auth**: basic, user `elastic`, the target password = the app's `ELASTIC_PASSWORD` secret (given by
+  `replPluginTargetPass`, never logged). Plain HTTP on the cluster network (the template keeps TLS off on
+  the HTTP layer).
+- **Bounds**: 60 s per call, 64 MiB read per answer, 1,000,000 documents per joined key.
+
+### Kafka destination (coded 04/12, enterprise)
+
+`repl-mariadb-kafka-cdc`, an **enterprise plugin**: its source is in the private plugin signer repository
+(`source/repl-mariadb-kafka-cdc`, signed, manifest tier enterprise; a public build says so,
+`cdcPluginDef.enterprise`, `replPluginAllowed`), a `StreamPublisher` on the stream destination above, on
+franz-go (`github.com/twmb/franz-go`: pure Go, the only client with a transactional producer; also the
+public Kafka monitor's client).
+
+- **Set up**: an app from the `kafka` template, then an index with `target-engine = "kafka"`,
+  `target-app` the app, optionally `target-name` (the topic; empty: the slave table), `target-format`,
+  `target-payload`, `target-schema-registry`.
+- **The messages**: one per document changed, key the document id as decimal text, value the row
+  encoded, headers `rm-format`, `rm-payload` and, for Avro without a registry, `rm-schema` (the
+  fingerprint in hex). A deleted document is a **tombstone** (with `event`, a delete event first).
+  Partitioned by the key (Kafka's murmur2). The topic is made at the init when missing: compacted with the
+  row payload, deleted by retention with `event`; never emptied: a new init writes every row again.
+- **Publish**: one producer transaction (transactional id `repman-cdc.<source cluster>.<topic>`), the
+  outbox's messages then a record on `<transactional id>.position` (the whole position and the indexes'
+  descriptions); a consumer reading committed records sees each checkpoint once, whole; a kill -9 is
+  fenced and aborted by the broker at the next start.
+- **Connection**: PLAINTEXT, no SASL (the template's listener is on the cluster network only). Bounds: a
+  transaction times out after 10 min, an admin call after 60 s, 1000 messages per synchronous produce.
+
+### RabbitMQ destination (coded 04/12)
+
+`repl-mariadb-rabbitmq-cdc` (binary `plugins/rabbitmq`, free), a `StreamPublisher` on the stream
+destination above (`cluster/replplugin/cdc/rabbitmq.go`), on the official AMQP 0-9-1 client
+`github.com/rabbitmq/amqp091-go` v1.16.0 (pure Go, maintained by the RabbitMQ team, no dependency).
+
+- **Set up**: an app from the `rabbitmq` template, then an index with `target-engine = "rabbitmq"`,
+  `target-app` the app, optionally `target-name` (the exchange, default `repman-cdc`, a durable topic
+  exchange declared when missing), `target-routing-key` (`table`, the default: the slave table; `id`: the
+  document id), `target-format`, `target-payload`.
+- **The endpoint**: the template's app port is the management API (15672, the monitor's); the CDC publishes
+  on AMQP 5672 (`App.cdcEndpoint`), as `RABBITMQ_DEFAULT_USER` with the app's `RABBITMQ_DEFAULT_PASS`.
+- **The messages**: persistent, one per document changed, `content_type` the format's, `message_id` the
+  document id, headers `rm-op` (`upsert` | `delete`), `rm-id`, `rm-table`, `rm-format`, `rm-payload`, and for
+  Avro `rm-schema` (its schema published once with the routing key `_schema.<slave table>`). A delete has
+  an empty body and `rm-op = delete` (the delete event with the event payload). A message the exchange
+  routes to no queue is dropped by the broker: bind the queues before the init.
+- **Publish**: the channel in AMQP transaction mode, the outbox's messages and a position message on the
+  durable queue `<id>.position` (`x-max-length` 1) committed by one `tx.commit`, whose commit-ok is the
+  broker's confirm for the whole checkpoint (confirms and transactions cannot share a channel).
+- **Bounds**: 60 s per broker call (the connection closed when it is passed), heartbeats every 10 s.
+
+### Sphinx and Manticore: an app fed by the CDC
+
+**Coded (02/12)**: the document id (above), the product monitor plugin
+(`cluster/monitor_app_manticore.go`), the `manticore` app template (cloud18-templates), the
+destination (`cluster/replplugin/cdc/manticore.go`, binary `cluster/replplugin/plugins/manticore`).
+How it is set up: an app `manticore1` of the analytic child from the `manticore` template, then an
+index of the child with `target-engine = "manticore"` and `target-app = "manticore1"`: its plugin
+TOML targets the app's SphinxQL endpoint, with no merge (no InnoDB on that target). The Manticore
+table is named after the index's `slave-table` (Manticore has no schemas); the core's
+`TableMaker` hook lets the destination make or empty it, `DeletesBySourceKey` sends it the changed
+source keys (deleted by their attributes), `CollisionReporter` lets it check each batch's ids
+before its REPLACE. Not coded yet: the findings of the product plugin (a table that does not answer,
+`binlog_flush`), the SphinxSE tables made by repman, a Manticore replication cluster's peers.
+
+Design (02/12):
+
+Decided 30/11, revised 02/12: a Manticore node is **an app** (a Cloud18 app template, as `valkey`
+and `memcached`), and the app is a monitored object: `App` implements the one `Monitor` interface
+(MONITOR_PLUGIN.md, monitor_app) and a **product monitor plugin** (`app-monitor-mode = "manticore"`) attaches to
+the app, the same mechanism the Valkey and Memcached apps use, so the app has one state and is never
+monitored twice. It is **fed by a CDC destination** (REPLACE and DELETE into its real-time indexes over
+its MySQL protocol), a replication link from the source cluster to the app's endpoint, and **read from
+MariaDB through SphinxSE**. Free and public. It is no longer a proxy, and it is not a child-cluster
+kind with a provisioning path of its own. Nothing of it is coded yet.
+
+#### Why it was a proxy, and what the new model keeps
+
+Sphinx was filed as a proxy because MariaDB was its front: the application queries MariaDB, and a
+SphinxSE table (`ENGINE=SPHINX`, `CONNECTION='sphinx://host:9312/index'`) forwards the query to
+searchd. That read path is kept and documented as **the** way an application reads a search index.
+
+| The proxy gave | The new model |
+|---|---|
+| the read path through MariaDB (SphinxSE) | kept: one SphinxSE table per Manticore index, created by repman on request (below) |
+| a SphinxQL client, status and version (`router/sphinx`) | kept: the monitor plugin's connection and per-tick check |
+| an OpenSVC container section (`OpenSVCGetSphinxContainerSection`, the Manticore layout) | removed: the app's provisioning (the `manticore` app template) replaces it |
+| a plain index rebuilt by the `indexer` every 5 minutes (`prov-sphinx-reindex-schedule`, `reindex.sh`, `OpenSVCGetSphinxTaskSection`) | removed: the CDC stream replaces the batch rebuild (fresh to the checkpoint interval, not to the cron) |
+| a plain index of `prov-sphinx-index-query` on the cluster's master (`manticoreConf`), rebuilt from scratch at every container start | removed: RT indexes created over SQL from the CDC index, kept across restarts |
+| the `leodido/sphinxsearch` image of 2016, `GetSphinxTemplate`, `GetPodDockerSphinxTemplate`, janitor weights | removed |
+
+A configuration with `sphinx = true` (or `sphinx-servers`, `prov-sphinx-*`) keeps starting and its
+proxy keeps being monitored during the deprecation; a WARNING of the config domain, one per Sphinx
+host, says the proxy type is deprecated and names the replacement (a `manticore` app fed by a CDC
+link of the source cluster). The flags stay readable (T16) until a later
+major removes them.
+
+#### 1. The product monitor plugin (`app-monitor-mode = "manticore"`)
+
+The mechanism shipped on release/4.0.1 for Redis/Valkey and Memcached (`cluster/monitor_app.go`,
+MONITOR_PLUGIN.md): the app answers `Monitor` as `monitor_app`, and its product plugin is selected by
+`app-monitor-mode`. Manticore adds one file, `cluster/monitor_app_manticore.go`, an
+`AppProductMonitor` registered as `manticore`, and nothing to the mechanism. Its check replaces the
+app's no-route probe, on the app's interval and goroutine, with the app's debounce and states: one
+state, never monitored twice. No `Replicator` (as for the other product apps: the links show in the
+app's Monitor panel), no `Failover`, no `Backup` (a reseed is a re-init of its RT indexes from the
+source, which the CDC core already does).
+
+What its `Check` returns (`AppProductStatus`):
+- **Version and flavor**: `SHOW STATUS` `version` (`manticore`, Manticore `x.y.z`).
+- **Role**: `standalone`, or the node's state in a Manticore replication cluster.
+- **Values** (a fixed key list, bounded F4): uptime, connections, queries and their rate (deltas from
+  `Prev`), average query time, the number of tables, and per table (at most a bounded number) its
+  documents, disk bytes and RAM bytes (`SHOW TABLES`, `SHOW TABLE <t> STATUS`).
+- **Links**: a Manticore replication cluster's peers (`cluster_<name>_*` status), read only (T27).
+  The CDC feeds into its tables are links of the source cluster (its replication links, IO = stream
+  read, SQL = apply) and are listed in the app's Monitor panel beside them.
+- **Findings**, which become the app's states (keys added to the fixed list): a table that does not
+  answer its status (ERROR), the binlog flush not per commit (`binlog_flush` other than 1, WARN: an
+  acknowledged checkpoint can be lost on a crash), a replication cluster node not `primary` (WARN).
+- **Connect**: SphinxQL on the app's port (9306) with the existing client (`router/sphinx`),
+  `interpolateParams`, the target's timeout on every call (F2); the password, if the client set one,
+  from `AppProductTarget.Password`, never logged (F10).
+
+#### 2. The app template (`manticore` in cloud18-templates)
+
+- **Image**: the official `manticoresearch/manticore` at a fixed tag (checked on a dev instance first:
+  its default configuration is the RT mode, `data_dir = /var/lib/manticore`, SphinxQL on 9306, the API
+  port 9312 that SphinxSE needs, HTTP on 9308; the columnar library in the image or through its `EXTRA`
+  switch).
+- **Configuration**: the image's own RT-mode configuration, tuned by its `searchd_*` environment
+  variables (`binlog_flush = 1`, so a commit is on disk before the apply records its position; the
+  threads from the cores); no `index` block, no `source`, **no database credential** (the RT mode reads
+  nothing from a database; the CDC writes into it). No configuration file written by repman.
+- **Topology and storage**: `prov-app-ha-topology = "failover"`, one volume for `/var/lib/manticore`
+  (its tables and binlog) on the replicated pool, as valkey's `/data`. No route: it answers on
+  `{{app.name}}.{{name}}.svc.cloud18:9306` (and 9312) inside the cluster network only.
+- **Sized in DBU, not APU**: valkey and memcached size from the plan's app values (APU); Manticore
+  holds the indexes, a data store, so its template sets `app-stateful = true` (as minio): the app is
+  accounted on the Database profile in whole DBU (one DBU = 1 core, 4 GB, 20 GB), reserved in the DBU
+  pool. Same keys as every app (`prov-app-memory`, `-cpu-cores`, `-disk-size`), only the accounting
+  differs. The 212M-row bench gives the rule of thumb (DBU per hundred million rows) for the user doc.
+- **IPv6**: Manticore listens on IPv4 only (no IPv6 listen syntax). On an IPv6-only infrastructure the
+  template's `app-ipv6-forward-ports = "9306 9308 9312"` adds a forward sidecar (APP_IPV6_FORWARD.md).
+- **The old proxy settings** (`prov-sphinx-*`) are not reused: the app's own `prov-app-*` keys size it.
+
+
+#### 3. The CDC destination (`repl-mariadb-manticore-cdc`, public)
+
+A destination plugin on the CDC core (`cluster/replplugin/plugins/manticore`), its target the
+Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product plugins use; a
+password, if the client sets one, read at connect time from the app's secret, never stored or
+logged), its connection SphinxQL.
+The link is added on the source cluster as a replication link to the app, shown on both: in the
+source's replication links and in the app's Monitor panel. Both modes (index and table).
+
+- **Who creates the RT index: the plugin**, from the description every destination gets: in index
+  mode the fields of the denormalizing query described on the source (`indexFromFields`), in table
+  mode the source table's columns. `CREATE TABLE <index> (...)` over SphinxQL when it is missing, a
+  check of its columns when it exists (a mismatch refuses the index with the reason). The type map:
+  integers to `integer` / `bigint` (unsigned 32 bits when the source is unsigned and fits, else
+  signed 64), `FLOAT` / `DOUBLE` to `float`, `DECIMAL(p,s)` to an exact `bigint` of value x 10^s
+  (03/12: Manticore has no decimal and its float is 32 bits, so a SUM of amounts was wrong in the
+  cents; the plugin learns each column's scale from the source's description, `ColumnScaler`, and
+  writes the scaled integer from the value's text, never through a float: a query divides by
+  10^s, `SUM(ol_amount)` is in cents), `DATE` / `DATETIME` / `TIMESTAMP` to `timestamp`,
+  `CHAR` / `VARCHAR` / `TEXT` to `string attribute indexed` (a full-text field and a string attribute
+  of the same name: searchable and groupable), `JSON` to `json`; `BLOB`, `BIT`, a generated column are
+  refused. Table option `engine='columnar'` by default (an analytic index: GROUP BY over attributes),
+  row-wise as a choice of the index (a full-text search index with few attributes).
+- **The document id**: the index's core document id (`replication_manager_doc_id`, "The document
+  id of an index" above): Manticore's document id is that column. A single integer key is its value
+  as is; any other key the MD5-based id. A collision on apply (an id already held by a row of
+  another key, looked up by id) keeps the row already there and raises the core's collision state.
+  The key columns stay attributes, so a query can filter on them and the collision check compares
+  them.
+- **The apply**: per checkpoint and index, `BEGIN`, `DELETE FROM <index> WHERE id IN (...)` for the
+  keys deleted, `REPLACE INTO <index> (...) VALUES (...)` for the rows, `COMMIT` (Manticore's
+  transaction on one RT index: the checkpoint applies whole). The batching is the core's
+  delete-then-insert (`ApplyDeleteThenInsert`) with REPLACE as a statement option, not a copy (T2);
+  a batch stays under searchd's `max_packet_size`.
+- **What the core must stop assuming of the target** (one small interface, `cdc.SQLTarget` false):
+  no `replication_manager_schema` on it (no `cdc_position` row, no staging, no `cdc_%` tables), no
+  `information_schema`, no `ANALYZE TABLE` after the init, `TRUNCATE TABLE <index>` for an init
+  (`Truncater`).
+- **Where its position is stored**: Manticore cannot commit a position with the rows of another
+  table, so the position is the reader's `applied.json` (the core's default without `Positioner`),
+  written after `COMMIT`. A mirror row in a small RT table of the node
+  (`replication_manager_cdc_position`: reader, checkpoint, GTID), written after the data, tells the
+  plugin at start whether the node lost writes it had acknowledged.
+- **Crash behaviour**:
+  - the plugin killed between `COMMIT` and `applied.json`: the checkpoint is applied again; REPLACE
+    and DELETE by id are idempotent, the index ends the same;
+  - searchd killed: with `binlog_flush = 1` every committed transaction is replayed from its binlog at
+    restart; a client node set to flush every second can lose its last second, which the mirror
+    position shows (behind `applied.json`); the checkpoints after it are already freed, so the index
+    is re-initialized and a state says why (never a silent gap);
+  - the source lost or moved: the core's rules (ERR00130, ERR00131, the failover's new master).
+- **Accumulation: none.** An RT index takes row-level REPLACE and DELETE cheaply (RAM chunk, then disk
+  chunks merged by its auto-optimize), so the apply is of the **row** kind, merge interval 0, no
+  InnoDB staging. The knobs that matter are Manticore's (`rt_mem_limit`: fewer, larger disk chunks
+  during the init).
+- **Init**: the core's streamed SELECT into REPLACE batches. If the bench shows it too slow at 200M
+  rows, the faster init is the indexer: a plain index built from the same query in a consistent
+  snapshot (GTID read before it), then `ATTACH TABLE <plain> TO TABLE <rt>`, the delta from that GTID
+  (idempotent, so the overlap is harmless). Measured first, decided after.
+- **Init speed, measured (03/12, RapidSpace, 212M rows, 14 columns)**: one worker per init part
+  (a table not partitioned is one group) applied about 9,400 rows/s, the plugin on one core
+  (92%) and Manticore nearly idle: the cost is the plugin's, per row (TSV decoding, literals, the id
+  lookup), on one goroutine. First step, in the core and not Manticore's alone: a destination whose
+  writes of an init's rows are independent (`InitRowsSplitter`, Manticore: a REPLACE by document id)
+  has each part's rows split into one slice per thread (`replication-plugin-threads`), each applied
+  on its own session (`splitRows`, the pool of the partitions); an init's keys are distinct, so no
+  key is written by two workers, and the checkpoints after the init keep their order, one at a time.
+  REPLACE batches of 5,000 rows (16 MB, under `max_packet_size`). The main + delta of Sphinx is what
+  an RT table already is: the RAM chunk takes the changes (the delta), its disk chunks are merged by
+  auto-optimize (the merge), queries read both; a second RT table for the delta behind a distributed
+  index would add a table and a merge job for what the engine does itself, so it is not added. If the
+  parallel REPLACE still falls short of the other engines, the indexer path above is the next step;
+  its blocker is that the plugin reaches Manticore over SphinxQL only (no file in the app's
+  container), so the plain index would be built by a task of the app (its template), the plugin then
+  running `ATTACH TABLE` over SphinxQL.
+- **Second step (03/12, after the 212M run)**: with 8 workers the init ran at 27,000 rows/s, then
+  fell to 19,000 past 60M documents: Manticore at 12 of its 16 cores, each 5,000-row batch one
+  REPLACE (about 290 ms) and five id lookups (`SELECT id ... WHERE id IN (1000 ids)`, about 98 ms
+  each, slower as the table grows). Two changes: an init into the table the process made
+  (`MakeTable`) skips the lookup, and its end (`InitFinisher`) checks one document per row the
+  init applied (the core counts the rows of each part applied whole, a part retried once): fewer is
+  a collision, reported (WARN0376) and an error, the index fails with its state, never silently; a
+  process restarted during the init cannot tell its rows and looks every batch up again. The RT
+  table takes `rt_mem_limit` from the app's memory (`target_memory_mb` in the plugin's TOML, written
+  by repman from the app's plan; 1/32 of it, 128 MB to 2 GB): the 128 MB default made dozens of
+  disk chunks that auto-optimize merged again and again. Manticore's own speed on the same table (16 cores, 5M rows,
+  a Go client): REPLACE of 5,000 rows by 8 workers 168,000 rows/s, of 20,000 rows by 16 workers
+  210,000 (INSERT 148,000, the HTTP `/bulk` 155,000, a 2 GB RAM chunk no faster at that size): the
+  REPLACE batches go to 20,000 rows (32 MB) and the workers are the cluster's
+  `replication-plugin-threads` (16 for a 16-core app). The 212M run with these then fell from 63,000 to 34,000 rows/s
+  as the table grew: auto-optimize merging its chunks during the load. A table made for an init now
+  holds its merges (`ALTER TABLE ... optimize_cutoff='100000'`), given back at the init's end
+  (`optimize_cutoff='32'`, twice a 16-core app's cores, Manticore's own default rule) with one
+  `OPTIMIZE TABLE ... OPTION cutoff=32` in the background: one merge at the end, not hundreds during.
+
+#### The read path from MariaDB (SphinxSE)
+
+- The application queries MariaDB; a SphinxSE table reaches the Manticore index.
+- **repman creates it on request, never by default** (F1: a table on the client's database): a
+  setting of the Manticore index, `sphinxse-table = <schema>.<table>` on the source cluster (or any
+  cluster of the instance the application reads). repman then
+  - adds the existing `sphinx` db tag to that cluster (`plugin_load_add = ha_sphinx`, every server:
+    `INSTALL SONAME` is not replicated), applied live where possible, a rolling restart otherwise
+    (the state says which);
+  - creates on its master `CREATE TABLE <schema>.<table> (id BIGINT UNSIGNED NOT NULL, weight INT
+    NOT NULL, query VARCHAR(3072) NOT NULL, <the index's attributes> , INDEX(query)) ENGINE=SPHINX
+    CONNECTION='sphinx://<app host>:9312/<index>'` (the app's name inside the cluster network;
+    replicated to its replicas by the binlog), and changes its `CONNECTION` when the app moves; dropped with the index only if repman created it.
+- Its limits, said in the user doc: SphinxSE passes a query string (`;filter=`, `;groupby=`,
+  `;select=SUM(...)`, `;limit=`), so a cube query is written in that string or in SphinxQL on 9306 for
+  the full Manticore SQL; a MariaDB `GROUP BY` over the SphinxSE table pulls every matching row
+  through the engine. The bench measures both.
 
 ## The source
 
@@ -754,7 +1339,19 @@ Setting `replication-plugin-source` (`cluster/cluster_repl_source.go`):
 
 - `master` (the default): the parent's current master. After a failover or a switchover the
   TOML is rewritten to the new master, and the plugin restarts from its State GTID there (a
-  MariaDB cluster's GTIDs are the same on every server of its replication).
+  MariaDB cluster's GTIDs are the same on every server of its replication). Each index TOML is
+  followed on its own; the child's own TOML, off in index mode, is not, so an index put keeps the
+  source an index TOML already has (`writeReplPluginIndexes`) and only a new index starts from the
+  child's TOML, followed before its first start. Proven on dev3 (2026-12-03, MariaDB 11.8, six
+  indexes: Elasticsearch, Kafka json/msgpack/avro, RabbitMQ, InnoDB, a write load of 19k
+  transactions through ProxySQL): a switchover moved every link within 2 s, a failover (kill -9 of
+  the master) within 8 s of the election, each from its State GTID with no new initial load; the
+  destinations equal the source afterwards (count, row digest, ES aggregates, Kafka last value per
+  key), no acknowledged write lost, no message out of order. A stream re-reads the joined
+  documents from the source at apply time, so a document changed again before its checkpoint is
+  applied is published with its later value, then once more with its own checkpoint: about one
+  repeated message per checkpoint period under a constant load, never an older value after a
+  newer one.
 - `host:port`: a dedicated replica of the parent. When it is lost (down, removed), the plugin is
   paused with **ERR00131** and never moved to another server: the operator points the setting
   elsewhere.
@@ -904,6 +1501,15 @@ GUI: the Analytic Child settings. The cluster writes the list into the plugin TO
   result columns of one name are refused when the plugin starts: it stops with the reason
   (WARN0242) and restarts with its backoff until the index is fixed or removed;
 - inner joins: a primary key column is never NULL.
+- **deduplicated keys** (`joinkeys.go`): a primary key column the query does not return is held by
+  a returned column it equals on every row, read from the query's text: `a = b` between two
+  qualified columns of named tables, in the ON of an inner join or the WHERE, as a term of an AND,
+  directly or through other equalities (customer's warehouse = orders' = order_line's). The
+  TPC-C `sales` index returns `ol_w_id, ol_d_id, ol_o_id` once for order_line, orders and
+  customer; a column held for two tables is one column of the destination's key. Not used: the ON
+  of an outer join (and any join under its NULL-extended side), USING/NATURAL, an unqualified
+  column, a derived table's column, an OR. A query the parser (TiDB's, MySQL syntax) does not
+  read gives no equality: every key column must then be returned.
 
 **Init.** Once per index (`applied.json` lists the indexes done by name and a checksum of their
 query and table, so a changed query runs its init again; the status's `indexesReady` names them),
@@ -973,6 +1579,27 @@ deletes of 200 keys (each four statements), 25000 key inserts, 10000 row inserts
 join delete on the staging and the row inserts (10000 in all), then a merge of four statements per
 source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
 own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
+
+**Accumulation of a column store.** An index on ColumnStore, DuckDB or S3 never applies each
+checkpoint: with no merge interval (or the child's 0) it merges every 60 s
+(`ConsolidatedMergeIntervalDefault`), and an explicit 0 is refused at its put. Its checkpoints go
+to the InnoDB staging, where the changes of one key collapse: the staged rows a checkpoint's source
+keys reach are deleted before its rows go in (one row per key), and the source keys tables are
+keyed (`INSERT IGNORE`). The merge then deletes once per source table and loads once. A TPC-C
+payment rewrites the ~300 order lines of its customer: applied per checkpoint, ColumnStore fell
+behind the source and DuckDB applied 1000 transactions a minute. Row engines (InnoDB, Aria,
+RocksDB) apply directly unless an interval is set. The delete on the destination depends on its
+engine: a row engine joins the keys table; ColumnStore joins a copy of the keys in its own engine;
+DuckDB, whose joins and `IN (SELECT ...)` delete row by row (minutes for 50000 keys), takes IN lists
+of 5000 explicit keys (0.4 s each, under `in_predicate_conversion_threshold`). `RUN_IN_DUCKDB` would
+run a native `DELETE ... USING` inside DuckDB, but it needs `duckdb_allow_run_in_duckdb`, a
+configurator decision left off.
+
+**Row engine inits and bulk parts.** An init into a row engine publishes parts of 100000 rows
+(64 MB); a part of 5000 rows or more goes in with one `LOAD DATA LOCAL` when the target allows
+it, the multi-row INSERTs when it refuses (`local_infile` off: 1148, 3948, 4166, remembered for
+the process). The capture prints its status line during the inits too, so the index list shows the
+rows read of an init while it runs.
 
 **Removing an index** (`DeleteReplicationPluginIndex`): its process stopped, its files removed (TOML,
 State, applied, merged, checkpoints), its position row on the child's master deleted and its CDC
@@ -1044,6 +1671,8 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `utils/dbhelper/schema_denormalize.go`: the denormalize SQL and the destination position
   (MariaDB and MySQL; a PostgreSQL server never reaches it, T23).
 - `cluster/replplugin/wire/wire.go`: the contract (wire 2, status, create results, manifest).
+- `cluster/replplugin/wire/merge_period.go`: the self-tuned merge period (shared by the plugin and
+  repman).
 - `cluster/cluster_replplugin.go`: the supervisor, the states, the manifest and the plan gate.
 - `cluster/cluster_repl_source.go`: the source and its checks.
 - `cluster/cluster_analytic_child.go`: the analytic child's seed, tags, states, settings.

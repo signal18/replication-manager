@@ -9,6 +9,7 @@ import {
   getClusterMaster,
   getClusterProxies,
   getClusterServers,
+  getClusterRows,
   pauseAutoReload,
   setRefreshInterval
 } from '../redux/clusterSlice'
@@ -55,6 +56,7 @@ function RefreshCounter({ clusterName }) {
       dispatch(getClusterAlerts({ clusterName }))
       dispatch(getClusterMaster({ clusterName }))
       dispatch(getClusterServers({ clusterName }))
+      dispatch(getClusterRows({ clusterName }))
       dispatch(getClusterProxies({ clusterName }))
       dispatch(getClusterApps({ clusterName }))
     }

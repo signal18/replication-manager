@@ -46,8 +46,8 @@ func (repman *ReplicationManager) requestCloud18Account(r *http.Request) replStr
 	case "SSO":
 		c.Cloud18 = true
 	case "Token":
-		if t, ok := repman.lookupVerifiedAPIToken(r); ok {
-			c.Cloud18 = repman.apiTokenOwnerIsSSO(t)
+		if t, ok := repman.parseAPITokenFromRequest(r); ok {
+			c.Cloud18 = t.OwnerAuthType == "SSO"
 		}
 	}
 	return c
@@ -60,7 +60,7 @@ func (repman *ReplicationManager) mcpCloud18Account(p *repmanmcp.Principal) repl
 	}
 	c := replStreamCaller{User: p.User, Admin: repman.isAdminUser(p.User)}
 	if t, ok := p.Auth.(*APIToken); ok && t != nil {
-		c.Cloud18 = repman.apiTokenOwnerIsSSO(t)
+		c.Cloud18 = t.OwnerAuthType == "SSO"
 	} else {
 		c.Cloud18 = p.AuthMethod == "oidc" || p.Cloud18Login != "" || p.Cloud18Token != ""
 	}

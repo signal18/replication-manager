@@ -107,6 +107,7 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 | drop app: gateway routes, DNS | `cluster/cluster_del.go:228` | yes | **no** | Kubernetes apps keep their routes |
 | layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | by name |
 | compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | by name |
+| IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | Kubernetes: a sidecar of the pod, when it provisions apps | - |
 
 ### 1.5 Cluster level and bootstrap
 
@@ -233,6 +234,8 @@ type OrchestratorTraits struct {
 	ProvisionsNewHosts  bool // server_child_cluster.go, server_selfservice.go
 	HasTerminal         bool // server_tty.go, api.go: a shell in the service container
 	HasAtomicRestart    bool // restartSupportedForOrchestrator
+	UpgradesByScript    bool // on-premise (and proxmox): the upgrade is the backend's script, no image passes (cluster action workflow)
+	DefinitionReplaces  bool // Kubernetes: a pushed definition change replaces the running pod, so an upgrade's image goes after the stop (cluster action workflow)
 }
 
 // ServiceLayout replaces the path switches of srv_cnf.go, srv_get.go, prx_get.go and
@@ -260,6 +263,7 @@ type DatabaseOrchestrator interface {
 	RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error // #1775: the whole definition
 	UpgradeDatabaseService(server *ServerMonitor) error // the backend's own upgrade (on-premise script); ErrOrchestratorNotSupported: the caller runs the two-phase pull
 	DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) // the definition as the backend holds it
+	RenderDatabaseServiceDefinition(server *ServerMonitor) error     // the definition rendered, not pushed: the check before a reprovision (cluster action workflow)
 	DatabaseServiceImage(server *ServerMonitor) (string, error)      // the image the service runs
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
 	AbortDatabaseService(server *ServerMonitor) error
@@ -291,6 +295,7 @@ type AppOrchestrator interface {
 	WithdrawAppRoutes(app *App) error           // cluster_del.go
 	AbortAppService(app *App) error
 	ClearAppInstanceState(app *App, node string) error
+	AppInstanceNodes(app *App) ([]string, error) // the nodes running an instance, so an action acts on one instance at a time (cluster action workflow)
 }
 
 type SecretOrchestrator interface {
@@ -439,6 +444,7 @@ terminal, 6 the configuration model (section 5).
 | `RefreshDatabaseServiceDefinition` | today (`OpenSVCUpdateDatabaseTemplate`) | step 4: the full Deployment spec, not only the image (#1775) | step 4: the configurator's bundle (`config.tar.gz`) pushed to the host over the session, the service reloaded by the start script | step 4: the bundle written locally, the process reloaded | step 3: the bundle into the partition | hook `refresh-service-definition` |
 | `UpgradeDatabaseService` | step 2: the backend runs the two-phase pull itself (`UpdateDatabaseServiceConfig(forcePull)`, restart, clean), so the caller has no fallback | step 2: the same | today (`onpremise-ssh-upgrade-db-script`) | step 2: the upgrade script run locally, same contract | step 3: the partition's software release changed and the service restarted | hook `upgrade` |
 | `DatabaseServiceDefinition` | today (`GetDatabaseServiceConfig`) | today (`K8SGetDatabaseManifests`) | step 4: the rendered bundle | step 4 | step 3 | hook `service-definition` |
+| `RenderDatabaseServiceDefinition` (added with the cluster action workflow) | today (`GenerateDBTemplateV3`/`V2`) | not supported | not supported | not supported | not supported | hook |
 | `DatabaseServiceImage` | today | step 4: the pod spec's image (`k8sFindDatabasePod`) | step 2: `server.DBVersion` when up, `mysqld --version` over the session when down | step 2: the same locally | step 3: the partition's binary version | hook `service-image` |
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
@@ -455,6 +461,7 @@ terminal, 6 the configuration model (section 5).
 | `UpdateAppConfig`, `RefreshAppServiceDefinition` | today | step 3: the Deployment patched | step 3: the container recreated with the new environment and definition | step 3 | step 3 | hook |
 | `ProvisionAppRoutes`, `WithdrawAppRoutes` | today (the gateway's HAProxy fragments) | step 3: an Ingress | step 3: the fragment on the cluster's own HAProxy on the host (`withdrawGatewayRoutes` generalized to that gateway) | step 3: the local HAProxy | step 3 | hook |
 | `AbortAppService`, `ClearAppInstanceState` | today (v3) | step 3 | step 3 | step 3 | step 3 | hook |
+| `AppInstanceNodes` (added with the cluster action workflow) | today (v3 daemon state; v2: not supported, the service acted on as a whole) | not supported | not supported | not supported | not supported | hook |
 | `SecretStore` | today (`openSVCStore`) | today (`k8sStore`) | step 2: `hostCredentialStore`, the credentials directory on each database host (11.2) | step 2: `localCredentialStore` (11.3) | step 2: the host store over the SlapOS channel (11.3) | hook `secret-write`, value on fd 3 (11.3) |
 | `ServerSecretStore` | today | today | step 2: the same directory, prefixed keys | step 2 | step 2 | hook `secret-write` with the server prefix |
 | `InitCredentials` | today | today | step 2: `REPLICATION_MANAGER_PASSWORD`, `JOBS_API_KEY` in the directory | step 2 | step 2 | hook `init-credentials` |

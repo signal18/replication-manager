@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/version"
 )
 
 // The placeholders of the collector's db_cnf_engine_s3 file (db tag s3), filled from the S3
@@ -28,7 +29,79 @@ const (
 	S3EngineEnvRegion    = "%%ENV:SVC_CONF_ENV_S3_REGION%%"
 	S3EngineEnvAccessKey = "%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%"
 	S3EngineEnvSecretKey = "%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%"
+	// S3EngineEnvPathStyle uncomments "loose_s3_protocol_version=Path" (the template line is
+	// "#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path"): a line break when the
+	// backend needs path-style URLs and the server knows the value, empty otherwise.
+	S3EngineEnvPathStyle = "%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%"
 )
+
+// s3PathStyleMariaDB lists the first release of each MariaDB series whose s3_protocol_version
+// accepts "Path" (MDEV-32884). Before it the variable has no "Path" value (and was ignored), so
+// the line stays commented there. Every series from 11.4 on has it.
+var s3PathStyleMariaDB = []string{"10.6.17", "10.11.7", "11.0.5", "11.1.4", "11.2.3", "11.3.2"}
+
+// s3PathStyleSupported says whether the server's s3_protocol_version accepts "Path": MariaDB only
+// (MySQL, Percona and PostgreSQL have no S3 engine), from the releases above. Unknown version
+// (not yet monitored): false, the line stays commented until the next config render.
+func s3PathStyleSupported(v *version.Version) bool {
+	if v == nil || !v.IsMariaDB() {
+		return false
+	}
+	return v.GreaterEqualReleaseList(s3PathStyleMariaDB...) || v.GreaterEqual("11.4")
+}
+
+// configVersion is the version a server's rendered configuration is written for (the S3 engine
+// lines, the optimizer_switch flags its release refuses): the monitored version, or,
+// while the server has never answered (a first provision, a start after a replication-manager
+// restart with the server down: the config is rendered before the server runs), the version of
+// the MariaDB image it is deployed from (mariadb:12.3.4, a tag without a version such as latest
+// meaning a current MariaDB). nil when neither says.
+func (server *ServerMonitor) configVersion() *version.Version {
+	if v := server.DBVersion; v != nil && v.Major > 0 {
+		return v
+	}
+	return mariaDBImageVersion(server.deployImage())
+}
+
+// mariaDBImageVersion reads a MariaDB version from an image reference: the repository must name
+// MariaDB; a numeric tag (12.3.4, 11.8, 10.11.7-ubi) gives that version, a tag without a number
+// (latest, lts, none) a current MariaDB. nil for any other image.
+func mariaDBImageVersion(image string) *version.Version {
+	ref := strings.ToLower(strings.TrimSpace(image))
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	repo, tag := ref, ""
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		repo, tag = ref[:i], ref[i+1:]
+	}
+	if !strings.Contains(repo, "mariadb") {
+		return nil
+	}
+	if tag == "" || tag[0] < '0' || tag[0] > '9' {
+		v, _ := version.NewVersionFromString("MariaDB", "99.0.0")
+		return v
+	}
+	v, _ := version.NewVersionFromString("MariaDB", tag)
+	if v.Major == 0 {
+		return nil
+	}
+	return v
+}
+
+// s3HostIsAWS says whether an S3 host is Amazon's (s3.amazonaws.com, s3.<region>.amazonaws.com,
+// the .cn partition): there MariaDB's default addressing (Auto) applies. Any other S3 (MinIO,
+// the Cloud18 storage, OVH, an app provider) is reached with path-style URLs: virtual-host style
+// would ask DNS and the certificate for <bucket>.<host>, which they do not serve.
+func s3HostIsAWS(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	for _, d := range []string{"amazonaws.com", "amazonaws.com.cn"} {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
 
 // s3EngineBackend is what engine_s3.cnf says of the S3 backend. Its keys are in clear: it
 // exists only to fill the cnf; a JSON leaves them out and String hides them if it is ever
@@ -37,9 +110,11 @@ type s3EngineBackend struct {
 	Set                             bool
 	HostName, Port, UseHTTP, Bucket string
 	Region                          string
-	AccessKey                       string `json:"-"`
-	SecretKey                       string `json:"-"`
-	Problem                         string
+	// PathStyle: the backend needs path-style URLs (any S3 that is not Amazon's)
+	PathStyle bool
+	AccessKey string `json:"-"`
+	SecretKey string `json:"-"`
+	Problem   string
 }
 
 // String never prints the keys (F10).
@@ -47,20 +122,26 @@ func (b s3EngineBackend) String() string {
 	if !b.Set {
 		return "no S3 engine backend: " + b.Problem
 	}
-	return fmt.Sprintf("S3 engine backend %s:%s bucket %s (http %s, region %q, keys %t)",
-		b.HostName, b.Port, b.Bucket, b.UseHTTP, b.Region, b.AccessKey != "")
+	return fmt.Sprintf("S3 engine backend %s:%s bucket %s (http %s, region %q, path-style %t, keys %t)",
+		b.HostName, b.Port, b.Bucket, b.UseHTTP, b.Region, b.PathStyle, b.AccessKey != "")
 }
 
-// env is the backend as the placeholders of engine_s3.cnf: the lines left commented and
-// their values empty when no backend is set.
-func (b s3EngineBackend) env() map[string]string {
+// env is the backend as the placeholders of engine_s3.cnf for a server of version v: the lines
+// left commented and their values empty when no backend is set. The path-style line is
+// uncommented when the backend needs it and v accepts it.
+func (b s3EngineBackend) env(v *version.Version) map[string]string {
 	if !b.Set {
 		return map[string]string{S3EngineEnvBackend: "", S3EngineEnvHostName: "", S3EngineEnvPort: "",
-			S3EngineEnvUseHTTP: "", S3EngineEnvBucket: "", S3EngineEnvRegion: "", S3EngineEnvAccessKey: "", S3EngineEnvSecretKey: ""}
+			S3EngineEnvUseHTTP: "", S3EngineEnvBucket: "", S3EngineEnvRegion: "", S3EngineEnvAccessKey: "", S3EngineEnvSecretKey: "",
+			S3EngineEnvPathStyle: ""}
+	}
+	pathStyle := ""
+	if b.PathStyle && s3PathStyleSupported(v) {
+		pathStyle = "\n"
 	}
 	return map[string]string{S3EngineEnvBackend: "\n", S3EngineEnvHostName: b.HostName, S3EngineEnvPort: b.Port,
 		S3EngineEnvUseHTTP: b.UseHTTP, S3EngineEnvBucket: b.Bucket, S3EngineEnvRegion: b.Region,
-		S3EngineEnvAccessKey: b.AccessKey, S3EngineEnvSecretKey: b.SecretKey}
+		S3EngineEnvAccessKey: b.AccessKey, S3EngineEnvSecretKey: b.SecretKey, S3EngineEnvPathStyle: pathStyle}
 }
 
 // s3EngineEndpoint splits an S3 endpoint into MariaDB's s3_host_name, s3_port and s3_use_http:
@@ -127,6 +208,7 @@ func s3EngineBackendOf(p config.S3Provider) s3EngineBackend {
 	if b.HostName == "" {
 		return s3EngineBackend{Problem: fmt.Sprintf("S3 provider %q has no host", p.Name)}
 	}
+	b.PathStyle = !s3HostIsAWS(b.HostName)
 	for _, v := range []string{b.HostName, b.Port, b.Bucket, b.Region, b.AccessKey, b.SecretKey} {
 		if strings.ContainsAny(v, "\r\n") {
 			return s3EngineBackend{Problem: fmt.Sprintf("S3 provider %q has a value with a line break", p.Name)}

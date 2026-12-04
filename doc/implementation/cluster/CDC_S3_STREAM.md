@@ -139,34 +139,253 @@ its apply its SQL thread, and its state comes from the monitor's own checks on t
   position; the old reader sees it lost the stream and stops itself. It replaces refusing a second
   reader.
 
+## The init and the reload of an index (decided 04/12)
+
+Measured on a 214M-row S3 index (04/12): the source read is about 10 times faster than the
+writer; the reader applied one init checkpoint after the other, so one writer session (500-row
+statements, a round trip and a commit each, 21-36k rows/s, the target at 14% CPU). The decided
+model:
+
+**Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
+reader. The checkpoints keep splitting the rows per destination partition.
+
+**The source read never holds a half-read result set.** Inside the one snapshot, the init reads
+short range SELECTs: a table by ranges of its primary key, an index's query by ranges of its
+driving table's primary key (the range's upper key read on that key, then the query restricted to
+the range, pushed into the derived table). Each range is read whole, its result set closed, before
+its rows go into the stream; the next range is read only when the transport has room. A pause on
+the queue's cap then meets only `wait_timeout` (an idle transaction), never `net_write_timeout`
+(04/12: the source aborted the init's single streamed query after 60 s at the cap, and the
+restarted init emptied ~185M rows). An init restarted builds a new version again, never
+empties a table that serves.
+
+**Two control events in the stream.** The init-start is the `-schema` element (the snapshot GTID,
+the table, tagged when it is a reload); the init-end is the last init part, carrying the
+rows read on the source (`InitPart.Rows`). The "init done" state comes from the init-end received.
+The reader checks the rows it wrote against that count; another count pauses the index with the
+reason (a lost or skipped checkpoint never leaves an index short silently).
+
+**An interrupted init.** The publisher records the checkpoint its init started at (`State.InitFrom`);
+found set at a restart, the init was interrupted: its checkpoints, from there to the last one
+published, are marked stale in the transport (`stale.json` beside the checkpoints, local queue or
+S3 stream, its newest 16 ranges) before anything else runs, and the init is published again. The
+reader skips a stale checkpoint without applying it (before: an index restarted during its init
+applied 11 minutes of old parts before the new init emptied its table).
+
+**Load mode.** Between init-start and init-end the reader applies up to N init checkpoints at once
+(N = `replication-plugin-threads`; 1 switches it off), insert only, unordered, then the next N;
+the position is the highest checkpoint with every one before it applied. A process's first window,
+and the parts after a failed one, delete their keys first (a part in flight at a stop may be half
+there); every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
+PostgreSQL; the S3 plugin, whose init goes to InnoDB delta tables) writes concurrently into the
+table; a table-lock engine (Aria, MyISAM, the S3 work tables) writes one temporary table per
+writer, merged per partition at the window's end or the init-end. Each destination declares which
+(`ConcurrentInitLoader`).
+
+**Stream mode** after the init-end, as before: checkpoints in order, the partitions of one in
+parallel, the position in the same transaction as the rows.
+
+**The build and the reload of an index: versions (decided 04/12, replaces the shadow and the
+two-consumer model).** Every build of an index (its first, a reload, a reseed of its reader) makes a
+new **version** of it; the clients only ever read the front `<t>`, which reads one version whole.
+
+1. **The publisher splits per destination partition.** In each micro checkpoint it writes one CSV
+   per destination partition per table, from the index's `partition-column` and `partition-period`
+   (the partitioning code is shared: `splitByPartition` moves to the publisher, the reader no
+   longer splits, T2); an index not partitioned has one CSV.
+   **The publisher unpacks an index-mode delta** at the cut: it runs the index's query restricted
+   to the source keys that changed, on its own source, and publishes the resulting rows (per
+   destination partition) with the changed source keys (`SourceKeys`), each table's files tagged
+   with the index id they were computed for (the live definition and a version's new one when a
+   definition changed). The reader writes them as they are and needs no connection to the source:
+   an index-mode index travels through S3 like a table-mode one (the refusals of the denormalize
+   mode over S3 removed).
+2. **A version** is identified by a UUID (32 hex digits, no dashes), recorded in the index's state
+   with its snapshot GTID and its date. Its tables are one per destination partition,
+   `<t>_<p>_<uuid>` (an index not partitioned: `<t>_<uuid>`); a name over 64 characters shortens
+   `<t>`, never the UUID. A version's leftovers are found and dropped by its UUID only.
+3. **The front.** InnoDB, RocksDB, Aria: the native partitioned table `<t>`, assembled by `EXCHANGE
+   PARTITION` of the version's partition tables into an empty partitioned shadow `<t>_<uuid>`, which
+   becomes `<t>` at the switch. S3: a Spider front over the version's partition tables (never a
+   RENAME of an S3 table: it copies the objects, 54 s for 7.3M rows; never EXCHANGE on S3: it
+   crashes MariaDB 12.3). Every Spider front runs with `spider_direct_aggregate` off (a wrong SUM on
+   constant primary key lookups, 12.3.4).
+4. **Every stream object belongs to a version.** A stream's checkpoints, its `applied.json`, its
+   subscriber objects, its stale and takeover marks live under the version's path:
+   `publishers/<plugin>/<instance>/<cluster>/<index>/<uuid>/` on S3, `<name>.checkpoints/<uuid>/` on
+   the local queue. The live stream is the current version's path; no object is shared between two
+   versions, so nothing collides (checkpoint numbers, positions, marks are per version). A build is
+   written into the new version's path: one consistent snapshot read by ranged SELECTs (its init
+   parts), then the deltas of a second binlog cursor from the snapshot GTID; a version-start element
+   in the live stream announces it (UUID, tables). The reader loads it with N concurrent writers,
+   insert only, into the new version's partition tables, out of the binlog (index mode,
+   `sql_log_bin=0`), while the live version keeps serving and keeps receiving the live stream. The
+   same on S3 and on the local queue, whatever instance the publisher runs on: the publisher builds
+   a new version whenever an init is requested on a feed that has a position, it never needs to see
+   the destination; every reader takes versions (4.0 is not released: no capability negotiation, no
+   in-stream build). `replication-plugin-reload-shadow` false is the off-switch: the build goes in
+   place, as before versions. A failure or a restart drops the new version and builds it again from
+   scratch; the live version, its position and its state are untouched.
+5. **Catch-up and switch.** The reader applies the new version's deltas in order. A purged binlog at
+   the snapshot GTID restarts the reload, with a state. When the new version's applied GTID covers
+   the live applied GTID, the live apply pauses (one checkpoint), the front is rebuilt or repointed
+   and swapped in by **one `RENAME TABLE`** (every table of the index in the same statement), and the
+   reader moves to the new version's path: it is the live stream from then on. It writes the switch
+   into that path; the publisher then stops the old version's cursor (the new version's cursor is
+   the live one) and deletes the old path whole (a prefix delete). The old version's tables are kept
+   until the next successful checkpoint (a rollback by the same RENAME), then dropped. The first
+   build of an index needs no second cursor: the live stream starts at the snapshot GTID in the
+   first version's path. Tested on dev3 (04/12, a 2M-row index-mode index partitioned by day, under
+   a write load): the first build, a reload, a kill -9 during the init and right after the switch,
+   each checked by a full line diff of the index against its query on the source (0 lines apart),
+   the child's binlog unchanged.
+   **S3 versions (decided 04/12).** An S3 table is never renamed (a RENAME copies its objects) and
+   never exchanged. A version of an S3 index keeps its physical base `<t>_<uuid>` for its whole life:
+   its delta tables `cdc_<index>_<schema>_<t>_<uuid>_*`, its S3 tables, its Spider front made as
+   `<t>_<uuid>`. The switch renames the Spider fronts only (metadata): `<t>` to the old version's
+   name, `<t>_<uuid>` to `<t>`. The base of each table is the core's (`IndexVersion.Base` in the
+   index's state, given to the destination: one source of truth), never a table of the plugin.
+   The rebuild of a partition never renames an S3 table either: it writes a new S3 table for the
+   partition (`<base>_<p>` and `<base>_<p>_g` in turn), recreates the front with that partition
+   reading it (metadata only, one RENAME of the front), then drops the S3 table it replaced; the
+   front's partition comments are where a partition's current S3 table is read from. Every Spider
+   front reads exact results: `spider_direct_aggregate=0` (a wrong SUM on constant primary key
+   lookups, wrong group keys on large GROUP BYs on 12.3.4, a crash on RapidSpace), in the spider
+   tag's fragment and set by the plugin at each front it makes; the parallel scan by connection
+   keys waits for its own decision.
+6. **`shadow-reload-engine`** (per index, beside `target-engine`): empty, the version is loaded in
+   the target engine; set, it is loaded in that engine (InnoDB for a fast concurrent load) and each
+   partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
+7. **Several streams into one table:** each stream owns its slice (its identity as a source column,
+   the first `RANGE` level), its own versions; the front combines the current version of each
+   stream; a stream's switch repoints only its slice, by one RENAME. Until it is built, a build into
+   a table another stream writes is refused with a state naming them.
+8. **Free space:** a build needs a second copy beside the live version: the free space of the
+   target's datadir is checked before it starts; short, the build waits with a state.
+9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
+   their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
+10. **A Spider front scans its partitions in parallel over DBU distinct connections.** Spider shares
+    one connection between servers of the same key (host, port, socket, user, password, SSL; the
+    server's name is not part of it) and `spider_casual_read` no longer splits it (MDEV-34849,
+    12.3): partitions on one key serialize. The front gets as many distinct connection keys as the
+    target server has DBU (a socket path or a loopback host per key, which one is measured on
+    RapidSpace), each a `SERVER` copied from the plugin's server row (no password in any statement),
+    the partitions mapped round robin (partition n to key n mod DBU), `spider_bgs_mode=1` in the
+    analytic profile. The servers carry the version in their name and are dropped with it. The
+    front is one interface of the version build (front kind: native, the partitioned table
+    assembled by EXCHANGE; spider, over the version's partition tables): if the RapidSpace test
+    shows the parallel scan, every per-table engine (InnoDB, RocksDB, Aria, S3) takes the Spider
+    front, a change of the kind only.
+11. **S3 tables are compressed:** every statement that moves a table to S3 sets
+    `COMPRESSION_ALGORITHM=zlib` (`dbhelper.EngineClause`, one place);
+    `replication-plugin-s3-compression` (zlib, none) is the off-switch.
+
+**The queue's bound is the concurrency, self-tuned.** The publisher creates at most N micro
+checkpoints ahead of the reader (not yet applied, in the queue); it cuts the next one only when the
+reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
+retention, no size cap to abort a build). N is the number of checkpoints in flight that saturates
+the receiving side, not a core count, and it tunes itself: it starts at `replication-plugin-threads`,
+rises while the applied rows/s keeps rising, steps back when it stops rising (or when the target's
+CPU, where replication-manager already measures it, is saturated), at most
+`replication-plugin-threads-max`. The reader publishes its N with its acknowledgement (`applied.json`),
+which the publisher reads. The same tuner (one implementation, T2) drives the publisher's network
+push when the transport is remote (an S3 bucket between two instances, a remote receiver): it
+uploads several checkpoints concurrently, the count raised while the pushed bytes/s keeps rising,
+stepped back when it stops, at most `replication-plugin-threads-max`; a reader treats a hole
+above the publisher's published mark as in flight, a hole below it as missing. Both current values
+are in the index's status. The decided model is "Concurrent uploads at the publisher" below.
+
+### Concurrent uploads at the publisher (decided 04/12)
+
+One checkpoint uploaded at a time leaves the publisher's network push at the speed of one upload's
+round trips. The publisher uploads up to N checkpoints at once:
+
+1. **N, self-tuned.** N starts at `replication-plugin-threads` and is moved by the same tuner as the
+   reader's load window (`tuner.go`, T2) on the bytes/s uploaded, measured over a window of 2 s at
+   least in which the publisher had to wait for a free upload (a window where it never waited
+   measures the source, not the upload, and moves nothing); at most `replication-plugin-threads-max`
+   (0: 4 x threads). `replication-plugin-threads-max` 1 is the off-switch: one upload at a time and
+   no mark, the stream as before. N is in the status (`pushInFlight`).
+2. **Numbers are given in order, uploads end in any order.** The capture gives each checkpoint the
+   next sequence when it cuts it, as before, and hands it to a free upload. A checkpoint becomes
+   visible when its upload ends, so a later one can be visible before an earlier one.
+3. **What is committed is gap-free.** The publisher saves its State (its sequence and GTID) and
+   tells its local reader (the published sequence and delay) only up to the highest checkpoint
+   with every earlier one uploaded. A State never names a checkpoint whose predecessor may be
+   missing.
+4. **The published mark.** The publisher writes `published.json` (`wire.PublishedMark`: the highest
+   checkpoint with every earlier one uploaded) in the stream's path, at most about once a second
+   while it moves, and once when the publisher starts (before its first upload). A reader that
+   finds its next checkpoint absent and a later one present:
+   - next above the mark: in flight, it waits;
+   - next at or below the mark: missing, `checkpoint N missing, needs reseed`, as before;
+   - no mark in the path (a publisher before this, or the off-switch): missing, as before.
+   A reader that never applied one starts at the first checkpoint waiting only when it is at or
+   below the mark (with a mark), so it never starts past a checkpoint still uploading.
+5. **A failed upload** stops the publisher as before: the uploads in flight are waited for, those
+   below the failed one are committed, and the plugin exits with the upload's error.
+6. **Restart.** The publisher takes the highest of its State's sequence and its reader's position
+   (its local applied file, the S3 applied marker); the checkpoints present above it are kept only
+   while they follow each other: every one after the first gap is deleted (an upload that ended
+   after a crash cut its predecessor). The capture then starts again from the State's GTID and
+   numbers after the last one kept, so the gap-free run is published again on top of itself
+   (the overlap applied twice is the same table, crash case 1).
+7. **Every other write into the stream waits for the uploads.** Before a version's start or abort
+   element is followed by its path's removal, before `current.json` or a switch mark is written,
+   before the live capture moves to a version's path, before stale ranges are marked, before the
+   stream is cleared, and before the State records anything but a position (an init's start or end,
+   a version, the stream), the publisher waits for every upload in flight and commits them. A
+   version's own path (its init parts and its second cursor) has its own uploads and mark, waited
+   for before its cursor starts and before its switch is read.
+
+### Versions: what is built (04/12)
+
+- **Reader** (`cluster/replplugin/cdc/version.go`): `startVersion` (a version of an in-stream build),
+  `applyVersionElement` (a version built beside the live stream), `partLoadTables` (a table per
+  partition, in the index's `shadow-reload-engine`), `assembleVersion` (each partition's table moved
+  to the target engine, its rows checked inside its range, `EXCHANGE ... WITHOUT VALIDATION`; a part
+  applied again after its partition was attached is copied into it, never exchanged),
+  `applyVersions` (a turn of at most 10 s per version, the live apply held at most 30 s once the
+  version reached the end of its path, the switch when its GTID covers the live one),
+  `switchVersions` (one RENAME per schema), `moveStream` (the reader moves to the version's path),
+  `recoverSwitches` (a stop between the RENAME and the position), `dropOldVersions`,
+  `spaceForVersion` (WARN0378). The applied file holds `versions` per destination table and
+  `stream`, the path it reads.
+- **Publisher** (`versionbuild.go`): `versionBuildsBeside`, `runVersionBuild` (one UUID for every
+  table of the build, the inits into the version's path, then `runVersionCursor`, a second canal
+  from the first snapshot's GTID, replica id + 100000), `moveTo` (the live capture repointed to the
+  version's path from the second cursor's last checkpoint, `current.json` rewritten, the old path
+  deleted), `abortStaleVersions` (a stop: aborted, or recorded when its switch mark is there),
+  `takeRebuildRequest` (repman's "Reload index" keeps the position: `<toml>.rebuild`),
+  `liveIndexesReplaced` (a changed definition computed in both until the switch). The State holds
+  `stream`, `versions` and `liveIndexes`.
+- **Split and unpack at the publisher**: `newInitSplit` (an init part per destination partition,
+  `TableFiles.Partition`), `unpackAtCut` and `splitUnpacked` (an index-mode delta's rows and
+  SourceKeys, tagged `TableFiles.Index`); the reader filters by index (`versionTables`) and needs no
+  source.
+- **In flight** (`tuner.go`): the load window's size, raised while the applied rows/s rise, at most
+  `replication-plugin-threads-max`; told to the publisher by `inflight.json` in the stream's path
+  (`overInFlight` holds its `Create`); the publisher's concurrent uploads (`push.go`, the same tuner).
+- **repman**: subscriber objects under the version a reader reads, the publisher listing the readers
+  of `current.json`'s version; WARN0378; the index status's `versions`, `versionNote`,
+  `versionWaiting`, `inFlight`; `replication-plugin-s3-compression`, `replication-plugin-threads-max`,
+  the index key `shadow-reload-engine` (GUI: Reload engine).
+- **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
+  must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
+  plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
+  Spider front's connection keys; several streams into one table (refused); the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+- **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
+  check a full line diff of the index against its query on the source): the first build, a reload,
+  a changed definition (the live version updated during the build), two versions in flight, a
+  kill -9 during the init and right after the switch, the publisher's split and unpack, a version
+  loaded in Aria and moved to InnoDB; the child's binlog unchanged by every build.
+
 ## The reseed of a reader (decided)
 
-A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already
-read) never touches the live destination table while it reseeds:
-
-- the fresh copy is loaded into `<table>_reseed`, next to the live table, which keeps serving its
-  old data the whole time;
-- after the load, the reader replays the stream from the checkpoint the copy was taken at (the
-  recorded start checkpoint) into `<table>_reseed`, until it has caught up;
-- then the two are swapped atomically.
-
-Open, proposed:
-
-- **The swap:** one statement, `RENAME TABLE t TO t_old, t_reseed TO t`, so a client never sees
-  the table missing. That is the existing `dbhelper.SwapTables` (the ColumnStore conversion's
-  swap), to reuse (T2). Then `t_old` is dropped at once, or kept until the next checkpoint applied
-  to `t` succeeds (proposed: kept until then, so a failure right after the swap can swap back).
-- **A failed or interrupted reseed** drops `<table>_reseed` and leaves the live table, its
-  position and its stopped-following state as they were: nothing half done.
-- **Across engines**, to check before it is built:
-  - a table-mode index's destination (InnoDB): a multi-table `RENAME TABLE` is atomic;
-  - a query-mode (denormalized) index: the same, its table being one table of the destination;
-  - the S3 engine: the destination is a partitioned S3 table maintained by `EXCHANGE PARTITION`;
-    whether `RENAME TABLE` of an S3 table is cheap (metadata only) or rewrites its objects is not
-    verified;
-  - the DuckDB engine: whether its tables take a `RENAME TABLE` in the same statement as an InnoDB
-    one, and atomically, is not verified;
-  - `RENAME TABLE` between engines is not needed: `t` and `t_reseed` always have the same engine.
+A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already read)
+builds a new version of each of its indexes, as above: the live version keeps serving its old data
+the whole time, the new one is caught up from its snapshot GTID, then switched in by one RENAME.
+Nothing is ever loaded into, nor emptied from, the table clients read.
 
 ## Open
 
@@ -200,19 +419,58 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
   (`cdc_<index>_<schema>_<table>_replace`, `_delete`, `_applied`, in `replication_manager_schema`)
   with the position in that transaction; a rebuild then copies the partition (S3) or the whole
   table (packed Aria) into a writable work copy, applies the delta, packs it and swaps it in
-  (`EXCHANGE PARTITION`, or `RENAME TABLE`), and empties the delta after the swap. A work copy left
+  with `RENAME TABLE`, and empties the delta after the swap. A work copy left
   by a crash is dropped and redone; the live table is untouched until the one-statement swap (the
-  `_reseed` rule).
+  version rule).
   - The shared rebuild path is in the public core (`cdc.Rebuilder`, `rebuild.go`): the scheduling
     (archive interval, partition rows, the open partition deferred), the changed partitions, the
     table-mode and index-mode rebuild drivers and the delta accounting, around the
     `RebuildPartitionStatements` / `RebuildIndexPartitionStatements` statements and the partition
-    pool, behind a `Packer` (`PackEngine`: the engine the work table is moved to before the swap).
+    pool, behind a `Packer` (`PackEngine`: the engine a partition's next table is moved to;
+    `Repoint`: the front's partition made to read it).
   - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses `target_engine S3`;
     an S3 index goes to the enterprise plugin `repl-mariadb-s3-cdc` (`IndexEngineDestination`),
     which refuses to run without the enterprise plan; the engine list shows it disabled with
     "requires the enterprise plan" when the seat lacks it.
   - **Packed Aria** (designed, not built): whole tables only, as checked in CDC_CORE.md.
+
+### One table per partition, a Spider front (S3, 2026-12-04)
+
+MariaDB 12.3.4 crashed the child three times (SIGSEGV in `ha_s3::discover_check_version`, 03-04/12)
+whenever a partitioned S3 table was opened while another session exchanged one of its partitions or
+moved a work table to S3: the rebuild's own copy out of a partition, or any reader, monitoring's
+`information_schema` queries included. A lock in the plugin cannot cover the other readers. The
+maintainer's decision: no partitioned S3 table any more.
+
+- **Each partition is a plain S3 table** `<t>_<p>` (`dbhelper.PartitionTableName`, the name a
+  PostgreSQL target gives its partitions too), made empty when the partition is made
+  (`PartitionTableStatements`: made under its own name from the rows-to-put delta, its partitioning
+  and the index mode's order column removed, moved to S3). A rebuild never renames an S3 table
+  (04/12): it copies the table the front's partition reads into the partition's other table
+  (`<t>_<p>` and `<t>_<p>_g` in turn, `cdc.NextPartTable`), applies the delta, moves it to S3 under
+  its own name, has the plugin make the front again with that partition reading it
+  (`Packer.Repoint`, one at a time, one RENAME of the front), then drops the table it replaced and
+  empties the delta (`RebuildPartitionStatements`, `RebuildIndexPartitionStatements`: build, then
+  after). A stop before the repoint leaves the front on the old table (the next rebuild drops the
+  half-made one first); after it, on the new one (the next rebuild writes into the other name).
+- **The destination `<t>` is the front:** a Spider table of the same `RANGE` partitioning whose
+  every partition reads `<t>_<p>` on the same server (`SpiderFrontStatements`), so a query still
+  reads one table and is pruned to its partitions; Spider can scan partitions in parallel
+  (`spider_bgs_mode`). A view `UNION ALL` of the tables was rejected: MariaDB materializes such a
+  view into a temporary table before any `GROUP BY` (every row of the index). The front is made
+  again (metadata only, from an empty InnoDB table LIKE the delta, `RENAME` swap) at every `-schema`
+  element and whenever the core adds partitions; a partition added by the core reads the empty table
+  `<t>_empty` until then. A front of the former layout (a partitioned S3 table) is dropped and
+  replaced at the next `-schema` element (an init: its rows are reloaded).
+- **The link:** a Spider server per schema (`repman_spider_<checksum>`, `EnsureSpiderLink`) to a local
+  account of the same name, `@localhost` through the server's socket, `SELECT` on the schema only, its
+  password drawn by the plugin at each `-schema` element and kept only in the server's `mysql.servers`,
+  never returned nor logged (F10). A socket-only `unix_socket` account was tried first: Spider's client
+  is refused by it on 12.3.4.
+- **The target needs Spider:** the db tag `spider` (the engines bundle fetches `mariadb-plugin-spider` of
+  the server's release; its fragment sets `spider_same_server_link`, needed to read tables of the same
+  server). The plugin refuses a target without it, with the reason.
+- **The live view** `<t>_live` is unchanged: it reads the front and the delta.
 
 ## Crash recovery
 
@@ -314,17 +572,17 @@ Per destination:
   table, a first transaction deletes the staged keys from the destination and inserts the staged
   rows; a second one empties the staging. On a non-transactional destination such as DuckDB, the
   first step can be cut halfway: some keys deleted, some rows inserted.
-- The S3 rebuild of a partition (`rebuildIndex`): the partition is copied to an InnoDB work table
-  `<t>_w_<p>`, its delta applied, the work table converted to S3, swapped in with
-  `EXCHANGE PARTITION`, then the work table dropped and the partition's delta emptied. A crash can
-  come at any of these steps.
+- The S3 rebuild of a partition (`rebuildIndex`): the table the front reads for the partition is
+  copied into the partition's other table, its delta applied, that table converted to S3, the front
+  made again reading it, then the table it replaced dropped and the partition's delta emptied. A
+  crash can come at any of these steps.
 
 **At restart.**
 - The staging merge: the staging still holds every key and row it held, as it is emptied only
   after the destination was written.
-- The S3 rebuild: the partition holds either its old S3 data or the new one, never a mix (the
-  exchange is one statement); the delta is still there until its last step; a work table may be
-  left behind.
+- The S3 rebuild: the front reads either the old table or the new one, never a mix (the repoint is
+  one RENAME of the front); the delta is still there until its last step; the other table may be
+  left behind (dropped first by the next rebuild, or by the repointed one's).
 
 **How it recovers.**
 - The staging merge: the next merge deletes the same keys and inserts the same rows again, so a
@@ -336,9 +594,8 @@ Per destination:
 
 **Open.**
 - Neither move is crash-tested.
-- Whether a work table left by a crash is dropped before the next rebuild of its partition is to
-  check: the rebuild runs its first statement again on an error, which drops it only if that
-  statement is the work table's drop.
+- A partition's next table left by a crash is dropped by the first statement of its next rebuild
+  (the same name: the front still reads the other one).
 
 ### Proposals, open (awaiting Stéphane)
 

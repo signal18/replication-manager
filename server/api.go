@@ -12,6 +12,7 @@ import (
 	"crypto/md5"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -174,6 +175,42 @@ func (repman *ReplicationManager) isAdminUser(username string) bool {
 		}
 	}
 	return false
+}
+
+// isAPIUser reports whether username is an API user, a local account: a password stored in
+// repman on a cluster where it is loaded (cluster.IsLocalOnlyAccount, the auth model of
+// doc/implementation/security/API_CREDENTIAL_AUTH_MODEL.md). It signs in with that password
+// only, never through Cloud18. Every other account is a Cloud18 (SSO) user, validated by
+// Cloud18 only. Grants and roles play no part. The registering user (cloud18-gitlab-user) is
+// the model's one exception: an SSO account, never local, even if a list names it with a
+// password.
+func (repman *ReplicationManager) isAPIUser(username string) bool {
+	if username == "" || (repman.Conf.Cloud18GitUser != "" && username == repman.Conf.Cloud18GitUser) {
+		return false
+	}
+	for _, cl := range repman.clustersSnapshot() {
+		if cl.IsLocalOnlyAccount(username) {
+			return true
+		}
+	}
+	return false
+}
+
+// isInstanceAdminSession reports whether a session's claims (GetJWTClaims, ParseWebSocketJWT)
+// are the instance's own admin: a local login as `admin` whose password is the admin entry of
+// the instance's list (api-credentials). A cluster section's own `admin` account with another
+// password logs in on its clusters, never as the instance's admin on the instance-wide gates
+// (host terminal, global settings, git import). Never an API token.
+func (repman *ReplicationManager) isInstanceAdminSession(claims map[string]string) bool {
+	if claims == nil || claims["User"] != "admin" || claims["AuthType"] != "Local" {
+		return false
+	}
+	want, ok := config.APIUserListPassword(repman.Conf.DecryptedAPIUserList(), "admin")
+	if !ok || want == "" {
+		return false
+	}
+	got := repman.Conf.GetDecryptedPassword("api-credentials", claims["Password"])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 func (repman *ReplicationManager) SharedirHandler(folder string) http.Handler {
@@ -492,6 +529,7 @@ func (repman *ReplicationManager) apiserver() {
 	repman.apiDatabaseProtectedHandler(router)
 	repman.apiClusterUnprotectedHandler(router)
 	repman.apiClusterProtectedHandler(router)
+	repman.apiMonitorRowHandlers(router)
 	// the volume snapshot routes (#2443) on the HTTPS API too, as in http.go
 	repman.apiVolumeSnapshotProtectedHandler(router)
 	// User-issued API tokens (issue #1835): the HTTPS API router is built here,
@@ -661,11 +699,6 @@ func (repman *ReplicationManager) IsValidClusterACL(r *http.Request, cluster *cl
 	if mycutinfo, ok := jwtUserInfo(r); ok {
 		meuser := mycutinfo["Name"].(string)
 		mepwd, _ := mycutinfo["Password"].(string)
-		// a local login authenticated its account on the clusters of its scope only
-		// (api_session_scope.go): the same name may hold another password elsewhere
-		if !repman.sessionScope(mycutinfo).Covers(cluster.Name) {
-			return false, meuser
-		}
 		_, ok := mycutinfo["profile"]
 
 		if ok {
@@ -759,12 +792,6 @@ func (repman *ReplicationManager) GetUserInfoMap(token *jwt.Token) (map[string]s
 	}
 	UserInfoMap["User"] = mycutinfo["Name"].(string)
 	UserInfoMap["AuthType"] = "Local"
-	if s := repman.sessionScope(mycutinfo); s.Scoped {
-		UserInfoMap["SessionScope"] = sessionScopeClusters
-		UserInfoMap["SessionClusters"] = strings.Join(s.Clusters, ",")
-	} else if len(s.Excluded) > 0 {
-		UserInfoMap["SessionExcluded"] = strings.Join(s.Excluded, ",")
-	}
 	return UserInfoMap, nil
 }
 
@@ -923,14 +950,14 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 	resetAuthTry := func() {
 		repman.UserAuthTry.Store(user.Username, authTry{User: user.Username, Try: 0, Time: time.Now()})
 	}
-	// Cloud18 logins only (Cloud18LoginRequired, #2262): a local account other than the admin
-	// accounts and `system` is refused, whatever its password; the person signs in with Cloud18.
-	// Every refusal there is one answer, admin accounts included: never an oracle of the local
-	// password or of which accounts are admin accounts.
+	// Cloud18 logins only (Cloud18LoginRequired, #2262): the login page goes to Cloud18; API
+	// users (a password stored in repman) and `system` sign in with their password through the
+	// admin zone. Every refusal there is one answer: never an oracle of the local password or of
+	// which accounts are API users.
 	cloud18Only := repman.Conf.Cloud18LoginRequired()
 	invalid := "Error logging in: Invalid credentials"
 	if cloud18Only {
-		invalid += ". This replication-manager takes Cloud18 logins only: sign in with Cloud18 (local accounts other than admin accounts sign in through the admin zone only)"
+		invalid += ". This replication-manager takes Cloud18 logins only: sign in with Cloud18 (accounts with a local password sign in through the admin zone only)"
 	}
 	authFail := func() {
 		repman.logSecurityEvent("api_auth_failure", user.Username, r.RemoteAddr, "API authentication failure: invalid credentials")
@@ -938,27 +965,23 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 	}
 
 	// tryLocalAuth validates credentials against cluster ACLs and returns
-	// the matching userInfo struct, or (nil, false) on failure. The password authenticates
-	// the account on the clusters where it is the account's password, and only there: the
-	// session carries them (scope "clusters", api_session_scope.go), unless the account and
-	// password are the instance's (api-credentials of the server configuration).
-	var sessionScope sessionScopeClaims
+	// the matching userInfo struct, or (nil, false) on failure.
 	tryLocalAuth := func() (interface{}, bool) {
 		// the instance's Cloud18 identity signs in with Cloud18 only (cluster.IsCloud18Identity)
 		if repman.Conf.Cloud18GitUser != "" && user.Username == repman.Conf.Cloud18GitUser {
 			return nil, false
 		}
-		var matched []string
 		for _, cl := range repman.clustersSnapshot() {
 			if cl.IsValidACL(user.Username, user.Password, r.URL.Path, cluster.AuthMethodSubmittedPassword) {
-				matched = append(matched, cl.Name)
+				ui := struct {
+					Name     string
+					Role     string
+					Password string
+				}{user.Username, "Member", repman.Conf.GetEncryptedString(user.Password)}
+				return ui, true
 			}
 		}
-		if len(matched) == 0 {
-			return nil, false
-		}
-		sessionScope = repman.localSessionScope(user.Username, user.Password, matched)
-		return localSessionInfo{user.Username, "Member", repman.Conf.GetEncryptedString(user.Password), sessionScope}, true
+		return nil, false
 	}
 
 	sendToken := func(tokenString string, upgradeID string) {
@@ -1008,31 +1031,24 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 
 	// ── Cloud18 ───────────────────────────────────────────────────────────────
 
-	// Admin users always authenticate via local credentials only; no SSO. EXCEPTION:
-	// the registering SSO user (Cloud18GitUser) is granted global-admin-show (it's the
-	// owner), but its credential is a GitLab/SSO password, NOT a local one — so forcing
-	// it down the local-only path makes it fail local auth and 401, breaking SSO login
-	// for the registering user (and every peer connection that uses it). Let it fall
-	// through to the SSO path below.
-	if repman.isAdminUser(user.Username) && user.Username != repman.Conf.Cloud18GitUser {
+	// An API user (a password stored in repman, admin included) authenticates with that
+	// password only, never through Cloud18. Every other account is a Cloud18 user and goes
+	// to the Cloud18 path below, whatever grant or role it holds: the login never reads
+	// grants or roles. The registering user (Cloud18GitUser) is a Cloud18 user (isAPIUser).
+	if repman.isAPIUser(user.Username) {
 		userInfo, ok := tryLocalAuth()
 		if !ok {
 			authFail()
 			return
 		}
 		resetAuthTry()
-		// the instance's meet account is the instance's: never for a login scoped to some clusters
-		meetUserID := ""
-		if sessionScope.Scope == "" {
-			meetUserID = repman.instanceMeetUser()
-		}
+		meetUserID := repman.instanceMeetUser()
 		finalInfo := struct {
 			Name       string
 			Role       string
 			Password   string
 			MeetUserID string `json:"meet_user_id"`
-			sessionScopeClaims
-		}{user.Username, "Member", repman.Conf.GetEncryptedString(user.Password), meetUserID, sessionScope}
+		}{user.Username, "Member", repman.Conf.GetEncryptedString(user.Password), meetUserID}
 		_ = userInfo // replaced by finalInfo with MeetUserID
 		tokenString, err := repman.issueJWT(finalInfo, "")
 		if err != nil {
@@ -1131,19 +1147,8 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlInfo, "Meet token is retrieved")
 	}
 
-	// An SSO login without an email is no SSO identity: its session would be a Local one named
-	// after the account, instance-wide (api_session_scope.go). The Cloud18 login is by email: the
-	// address the realm just authenticated is the identity when GitLab gave none; else refused.
-	if email == "" {
-		email = ssoLoginEmail(user.Username)
-	}
-	if email == "" {
-		repman.logSecurityEvent("api_auth_failure", user.Username, r.RemoteAddr, "API login refused: the SSO login gave no email, no SSO session can be issued")
-		http.Error(w, invalid, http.StatusUnauthorized)
-		return
-	}
 	var ssoUserInfo interface{}
-	{
+	if email != "" {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlInfo, "Switch from gitlab user to email: %s", email)
 		ssoUserInfo = struct {
 			Name        string
@@ -1155,6 +1160,14 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 			MeetUserID  string `json:"meet_user_id"`
 			Cloud18     string `json:"cloud18,omitempty"`
 		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf)}
+	} else {
+		ssoUserInfo = struct {
+			Name        string
+			DisplayName string `json:"display_name"`
+			Role        string
+			Password    string
+			MeetUserID  string `json:"meet_user_id"`
+		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), meetUserID}
 	}
 
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlDbg, "LoginHandler: meet userID %s", meetUserID)
@@ -1206,7 +1219,12 @@ func (repman *ReplicationManager) autologinHandler(w http.ResponseWriter, r *htt
 		return
 	}
 	password := repman.resolveUserPassword(username)
-	userInfo := repman.passwordSessionInfo(username, password)
+
+	userInfo := struct {
+		Name     string
+		Role     string
+		Password string
+	}{username, "Member", repman.Conf.GetEncryptedString(password)}
 
 	jti, err := newUpgradeID()
 	if err != nil {
@@ -1283,7 +1301,12 @@ func (repman *ReplicationManager) dashboardTokenHandler(w http.ResponseWriter, r
 		return
 	}
 	password := repman.resolveUserPassword(username)
-	userInfo := repman.passwordSessionInfo(username, password)
+
+	userInfo := struct {
+		Name     string
+		Role     string
+		Password string
+	}{username, "Member", repman.Conf.GetEncryptedString(password)}
 
 	dashJTI, err := newUpgradeID()
 	if err != nil {
@@ -1449,15 +1472,6 @@ func (repman *ReplicationManager) handlerMuxWhoAmI(w http.ResponseWriter, r *htt
 		username = user["Name"]
 	}
 	clusterGrants, clusterRoles := repman.resolveUserClusterGrantsAndRoles(username)
-	// a scoped login (or a token created from one) is nobody outside its clusters
-	if scope := repman.requestLoginScope(r); scope.Limited() {
-		for name := range clusterGrants {
-			if !scope.Covers(name) {
-				delete(clusterGrants, name)
-				delete(clusterRoles, name)
-			}
-		}
-	}
 	if clusterGrants != nil {
 		if res, err = sjson.SetBytes(res, "grants", clusterGrants); err != nil {
 			log.Errorf("handlerMuxWhoAmI sjson grants error: %v", err)
@@ -1761,9 +1775,7 @@ func (repman *ReplicationManager) handlerMuxPeerClusters(w http.ResponseWriter, 
 		return
 	}
 
-	// the peers' clusters are listed for a login covering the instance only: a login scoped to
-	// some clusters (api_session_scope.go) never speaks for the account on other instances
-	if repman.Conf.Cloud18DisablePeers || !repman.requestUnrestricted(r) {
+	if repman.Conf.Cloud18DisablePeers {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte("[]"))
 		return
@@ -2210,15 +2222,11 @@ func (repman *ReplicationManager) handlerMuxClusterRename(w http.ResponseWriter,
 		return
 	}
 
-	oldName := mycluster.Name
 	err := mycluster.RenameCluster(vars["newClusterName"])
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// the old name no longer names this cluster: the logins and tokens bound to it let go
-	// (api_session_scope.go)
-	repman.markClusterDeleted(oldName)
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Cluster renamed successfully"))
@@ -2493,7 +2501,7 @@ func (repman *ReplicationManager) DynamicPeerHandler(w http.ResponseWriter, r *h
 			w.WriteHeader(status)
 			w.Write(body)
 			return
-		} else if repman.mayLoginPeersAsInstance(r, uinfomap) {
+		} else if repman.isAdminUser(uinfomap["User"]) && repman.Conf.Cloud18GitUser != "" {
 			// Local admin on a registered instance: peers don't know our local 'admin'
 			// identity, so authenticate AS the registered user (Cloud18GitUser): with its
 			// realm token (#2327), which a peer verifies by itself, the password only for a
@@ -2667,7 +2675,7 @@ func (repman *ReplicationManager) handlerTerminal(w http.ResponseWriter, r *http
 
 	if vars["clusterName"] == "" {
 		// the shell on the repman host: the local admin account only
-		if uinfomap["User"] != "admin" || uinfomap["AuthType"] != "Local" || uinfomap["SessionScope"] != "" {
+		if !repman.isInstanceAdminSession(uinfomap) {
 			session.SafeWriteMessage(websocket.TextMessage, []byte("No valid ACL\n"))
 			return
 		}
@@ -2685,8 +2693,7 @@ func (repman *ReplicationManager) handlerTerminal(w http.ResponseWriter, r *http
 			method = "oidc"
 		}
 
-		if !userInfoMapScope(uinfomap).Covers(mycluster.Name) ||
-			!mycluster.IsValidACL(uinfomap["User"], uinfomap["Password"], path, method) {
+		if !mycluster.IsValidACL(uinfomap["User"], uinfomap["Password"], path, method) {
 			session.SafeWriteMessage(websocket.TextMessage, []byte("No valid ACL\n"))
 			return
 		}
@@ -2912,7 +2919,7 @@ func (repman *ReplicationManager) handlerMuxSendEmail(w http.ResponseWriter, r *
 			return
 		}
 
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		if !mycluster.IsValidACL(uinfomap["User"], uinfomap["Password"], r.URL.Path, "oidc") {
 			http.Error(w, "No valid ACL", http.StatusInternalServerError)
 			return
 		}
@@ -2927,9 +2934,6 @@ func (repman *ReplicationManager) handlerMuxSendEmail(w http.ResponseWriter, r *
 	} else {
 		if uinfomap["User"] != "admin" && uinfomap["User"] != repman.Conf.Cloud18GitUser {
 			http.Error(w, "No valid ACL", http.StatusInternalServerError)
-			return
-		}
-		if !repman.requireUnrestricted(w, r, "the instance's mail test") {
 			return
 		}
 

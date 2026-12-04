@@ -1031,6 +1031,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxApps)),
 	))
+	router.Handle("/api/clusters/{clusterName}/topology/derived-apps", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDerivedApps)),
+	))
 	router.Handle("/api/clusters/{clusterName}/users/route-viewers", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxRouteViewers)),
@@ -1592,8 +1596,8 @@ func (repman *ReplicationManager) handlerMuxSlaveIndex(w http.ResponseWriter, r 
 		return
 	}
 
-	// the request's identity on this cluster: a scoped login or an API token only within its scope
-	if _, ok := repman.requestACLUser(r, mycluster); !ok {
+	uname := repman.GetUserFromRequest(r)
+	if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -1652,8 +1656,8 @@ func (repman *ReplicationManager) handlerMuxSlaveAttributeByIndex(w http.Respons
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		// the request's identity on this cluster: a scoped login or an API token only within its scope
-		if _, ok := repman.requestACLUser(r, mycluster); !ok {
+		uname := repman.GetUserFromRequest(r)
+		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
 			http.Error(w, "No Valid ACL", http.StatusInternalServerError)
 			return
 		}
@@ -3688,6 +3692,10 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerAlertDisable()
 	case "scheduler-rotate-passwords":
 		mycluster.SwitchSchedulerRotatePasswords()
+	case "monitor-app-product":
+		mycluster.SwitchMonitorAppProduct()
+	case "prov-app-ipv6-forward":
+		mycluster.SwitchProvAppIPv6Forward()
 	case "graphite-metrics":
 		mycluster.SwitchGraphiteMetrics()
 	case "graphite-embedded":
@@ -3786,12 +3794,16 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		}
 	case "prov-app-dynamic-resource":
 		mycluster.Conf.ProvAppDynamicResource = !mycluster.Conf.ProvAppDynamicResource
+	case "app-config-in-section":
+		mycluster.Conf.AppConfigInSection = !mycluster.Conf.AppConfigInSection
 	case "replication-use-ssl":
 		mycluster.Conf.ReplicationSSL = !mycluster.Conf.ReplicationSSL
 	case "prov-db-docker-run-args-limit":
 		mycluster.Conf.ProvDBDockerRunArgsLimit = !mycluster.Conf.ProvDBDockerRunArgsLimit
 	case "prov-db-docker-engines-bundle":
 		mycluster.Conf.ProvDbDockerEnginesBundle = !mycluster.Conf.ProvDbDockerEnginesBundle
+	case "prov-db-columnstore-threads":
+		mycluster.Conf.ProvDbColumnstoreThreads = !mycluster.Conf.ProvDbColumnstoreThreads
 	case "prov-orchestrator-deployment-upgrade-on-start":
 		mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart = !mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart
 	case "prov-db-upgrade-major-reprov":
@@ -4064,6 +4076,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 	default:
 		return errors.New("setting not found")
 	}
+	// the configurator renders the servers' config files from its own copy of the settings
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
 }
@@ -5102,6 +5116,11 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			return fmt.Errorf("prov-app-dynamic-resource must be true or false")
 		}
 		mycluster.Conf.ProvAppDynamicResource = *isactive
+	case "app-config-in-section":
+		if isactive == nil {
+			return fmt.Errorf("app-config-in-section must be true or false")
+		}
+		mycluster.Conf.AppConfigInSection = *isactive
 	case "prov-db-dynamic-resource":
 		if isactive == nil {
 			return fmt.Errorf("prov-db-dynamic-resource must be true or false")
@@ -5293,6 +5312,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		}
 	case "backup-streaming-bucket":
 		mycluster.SetBackupStreamingBucket(value)
+	case "prov-db-http-proxy":
+		if err := mycluster.SetProvDBHttpProxy(value); err != nil {
+			return err
+		}
+	case "prov-db-no-proxy":
+		if err := mycluster.SetProvDBNoProxy(value); err != nil {
+			return err
+		}
 	case "prov-db-s3-provider":
 		if err := mycluster.SetProvDbS3Provider(value); err != nil {
 			return err
@@ -5450,6 +5477,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-rebuild-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 1 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 1 to 64 partitions at once", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
+			return err
+		}
 	case "replication-plugin-subscriber-timeout", "replication-plugin-stall-timeout":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {
@@ -5460,21 +5495,25 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		} else {
 			mycluster.Conf.ReplicationPluginSubscriberTimeout = val
 		}
-	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval":
+	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval", "replication-plugin-merge-interval-max":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {
 			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 or more", name, value)
 		}
-		checkpoint, merge := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval
-		if name == "replication-plugin-checkpoint-interval" {
+		checkpoint, merge, mergeMax := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval, mycluster.Conf.ReplicationPluginMergeIntervalMax
+		switch name {
+		case "replication-plugin-checkpoint-interval":
 			if val == 0 {
 				return fmt.Errorf("invalid value for %s: a checkpoint lasts 1 second or more", name)
 			}
 			checkpoint = val
-		} else {
+		case "replication-plugin-merge-interval":
 			merge = val
+		default:
+			// 0: the default maximum (3600 s); equal to the merge interval: the self-tuning off
+			mergeMax = val
 		}
-		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge); err != nil {
+		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge, mergeMax); err != nil {
 			return err
 		}
 	case "delay-stat-rotate":
@@ -6354,6 +6393,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if applyIsActive(mycluster.Conf.SchedulerRotatePasswords, isactive) != mycluster.Conf.SchedulerRotatePasswords {
 			mycluster.SwitchSchedulerRotatePasswords()
 		}
+	case "monitor-app-product":
+		mycluster.Conf.MonitorAppProduct = applyIsActive(mycluster.Conf.MonitorAppProduct, isactive)
+	case "prov-app-ipv6-forward":
+		mycluster.Conf.ProvAppIPv6Forward = applyIsActive(mycluster.Conf.ProvAppIPv6Forward, isactive)
 	case "graphite-metrics":
 		mycluster.Conf.GraphiteMetrics = applyIsActive(mycluster.Conf.GraphiteMetrics, isactive)
 	case "graphite-embedded":
@@ -6899,7 +6942,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	if trackedSecretSnapshotChanged(trackedSecretsBefore, mycluster.TrackedSecretCompareSnapshot()) {
 		mycluster.MarkSecretVersionStoreDirty()
 	}
-
+	// the configurator renders the servers' config files from its own copy of the settings
+	// (prov-db-memory-shared-pct, prov-db-memory-threaded-pct, every prov-db-* it reads): a
+	// change reaches the next rendered cnf, not only the next start of replication-manager
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
 }
@@ -12878,9 +12924,6 @@ func (repman *ReplicationManager) handlerMuxSetServerActiveStatus(w http.Respons
 		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
-	if !repman.requireUnrestricted(w, r, "the active/standby switch") {
-		return
-	}
 	if err := repman.toggleServerActiveStatus(); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -12912,13 +12955,9 @@ func (repman *ReplicationManager) handlerMuxFetchDynamicClustersFromGit(w http.R
 		return
 	}
 
-	// the instance's admin in an interactive login covering the instance: never an API token
 	claims, err := repman.GetJWTClaims(r)
-	if err != nil || claims["User"] != "admin" || claims["AuthType"] != "Local" {
+	if err != nil || !repman.isInstanceAdminSession(claims) {
 		http.Error(w, `{"error":"administrator access required"}`, http.StatusForbidden)
-		return
-	}
-	if !repman.requireUnrestricted(w, r, "the cluster import from git") {
 		return
 	}
 

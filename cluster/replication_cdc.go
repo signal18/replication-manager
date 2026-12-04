@@ -57,11 +57,18 @@ import (
 // and the TOMLs hold (replication-plugin-destination = "duckdb", plugin = "duckdb") stay valid,
 // as aliases: no key rewritten (T16), no TOML renamed.
 const (
-	ReplicationPluginMariaDBDuckDBCDC      = "repl-mariadb-duckdb-cdc"
-	ReplicationPluginMariaDBColumnStoreCDC = "repl-mariadb-columnstore-cdc"
-	ReplicationPluginMariaDBMariaDBCDC     = "repl-mariadb-mariadb-cdc"
-	ReplicationPluginMariaDBS3CDC          = "repl-mariadb-s3-cdc"
-	ReplicationPluginPostgreSQLMariaDBCDC  = "repl-postgresql-mariadb-cdc"
+	ReplicationPluginMariaDBDuckDBCDC        = "repl-mariadb-duckdb-cdc"
+	ReplicationPluginMariaDBColumnStoreCDC   = "repl-mariadb-columnstore-cdc"
+	ReplicationPluginMariaDBMariaDBCDC       = "repl-mariadb-mariadb-cdc"
+	ReplicationPluginMariaDBS3CDC            = "repl-mariadb-s3-cdc"
+	ReplicationPluginPostgreSQLMariaDBCDC    = "repl-postgresql-mariadb-cdc"
+	ReplicationPluginMariaDBPostgreSQLCDC    = "repl-mariadb-postgresql-cdc"
+	ReplicationPluginMariaDBManticoreCDC     = "repl-mariadb-manticore-cdc"
+	ReplicationPluginMariaDBValkeyCDC        = "repl-mariadb-valkey-cdc"
+	ReplicationPluginMariaDBMemcachedCDC     = "repl-mariadb-memcached-cdc"
+	ReplicationPluginMariaDBElasticsearchCDC = "repl-mariadb-elasticsearch-cdc"
+	ReplicationPluginMariaDBKafkaCDC         = "repl-mariadb-kafka-cdc"
+	ReplicationPluginMariaDBRabbitMQCDC      = "repl-mariadb-rabbitmq-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -106,12 +113,40 @@ var cdcPlugins = []cdcPluginDef{
 	// the enterprise DuckDB plugin: a destination of its own in table mode (a DuckDB child), and the
 	// apply of the DuckDB engine of the MariaDB destination's indexes, declared here for its
 	// binaries delivered before their manifest said so
-	withApplyProvider(cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-		ReplicationPluginMariaDBMariaDBCDC, "duckdb"),
+	enterpriseOnly(withApplyProvider(cdcDef(ReplicationPluginMariaDBDuckDBCDC, "duckdb", "DuckDB", "duckdb", []string{"MariaDB"}, []string{"DuckDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
+		ReplicationPluginMariaDBMariaDBCDC, "duckdb")),
 	cdcDef(ReplicationPluginMariaDBColumnStoreCDC, "columnstore", "ColumnStore", "columnstore", []string{"MariaDB"}, []string{"ColumnStore"}, CDCTopologyCopy, CDCTopologyDenormalize),
 	cdcDef(ReplicationPluginMariaDBMariaDBCDC, "innodb", "MariaDB CDC", "mariadb", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize),
-	cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration),
+	// the S3 destination: an enterprise plugin of the signer's source (its manifest says so too)
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBS3CDC, "s3", "S3 partitions", "s3", []string{"MariaDB"}, []string{"MariaDB"}, CDCTopologyCopy, CDCTopologyDenormalize)),
+	// the PostgreSQL capture (CDC_SOURCES.md): an enterprise plugin, built only from the private
+	// plugin set; known here so that a build without it refuses the feed with its tier
+	enterpriseOnly(cdcDef(ReplicationPluginPostgreSQLMariaDBCDC, "postgresql", "PostgreSQL", "postgresql", []string{"PostgreSQL"}, []string{"MariaDB"}, CDCTopologyMigration)),
+	// a PostgreSQL child of a MariaDB parent (CDC_POSTGRESQL_DESTINATION.md): one plugin, two
+	// editions, the public one copying tables (its binary replplugin-postgres), the enterprise one
+	// adding the index mode (its manifest: edition enterprise)
+	cdcDef(ReplicationPluginMariaDBPostgreSQLCDC, "postgres", "PostgreSQL CDC", "postgresql", []string{"MariaDB"}, []string{"PostgreSQL"}, CDCTopologyCopy, CDCTopologyDenormalize),
+	// an index written into a Manticore app of the child (target-app), its real-time table
+	cdcDef(ReplicationPluginMariaDBManticoreCDC, "manticore", "Manticore", "manticore", []string{"MariaDB"}, []string{"Manticore"}, CDCTopologyDenormalize),
+	// an index written as keys into a Valkey/Redis app, or a Memcached app or several (target-app),
+	// one key per row (CDC_CORE.md "Valkey and Memcached destinations")
+	// Valkey: an enterprise plugin, the signer's source/repl-mariadb-valkey-cdc
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBValkeyCDC, "valkey", "Valkey", "valkey", []string{"MariaDB"}, []string{"Valkey"}, CDCTopologyDenormalize)),
+	cdcDef(ReplicationPluginMariaDBMemcachedCDC, "memcached", "Memcached", "memcached", []string{"MariaDB"}, []string{"Memcached"}, CDCTopologyDenormalize),
+	// an index written into an Elasticsearch app (one document per row, _bulk) or as messages on a
+	// Kafka app's topic (one transaction per checkpoint), target-app (CDC_CORE.md "Elasticsearch
+	// destination", "Kafka destination")
+	cdcDef(ReplicationPluginMariaDBElasticsearchCDC, "elasticsearch", "Elasticsearch", "elasticsearch", []string{"MariaDB"}, []string{"Elasticsearch"}, CDCTopologyDenormalize),
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize)),
+	// an index published to a RabbitMQ app's exchange (CDC_CORE.md "RabbitMQ destination")
+	cdcDef(ReplicationPluginMariaDBRabbitMQCDC, "rabbitmq", "RabbitMQ", "rabbitmq", []string{"MariaDB"}, []string{"RabbitMQ"}, CDCTopologyDenormalize),
+}
+
+// enterpriseOnly marks a known plugin of the enterprise tier, whatever its binary's manifest says
+// or when no binary is installed (a public build): replPluginAllowed refuses it without the plan.
+func enterpriseOnly(d cdcPluginDef) cdcPluginDef {
+	d.manifest.Tier = config.ConstArchiveTierEnterprise
+	return d
 }
 
 // withApplyProvider declares d the apply of engines of plugin's destination.
@@ -125,11 +160,12 @@ func withApplyProvider(d cdcPluginDef, plugin string, engines ...string) cdcPlug
 type KnownChildDestination struct{ Name, Short, Label string }
 
 // KnownChildDestinations are the CDC destinations of a MariaDB parent's analytic child (the
-// ColumnStore child, a topology of its own, and the PostgreSQL migration are not among them).
+// ColumnStore child, a topology of its own, the PostgreSQL migration and the PostgreSQL child, a
+// kind of its own, are not among them).
 func KnownChildDestinations() []KnownChildDestination {
 	var out []KnownChildDestination
 	for _, d := range cdcPlugins {
-		if d.short == "columnstore" || d.short == "postgresql" {
+		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || config.IsAppIndexEngine(d.short) {
 			continue
 		}
 		out = append(out, KnownChildDestination{Name: d.name, Short: d.short, Label: d.manifest.Label})
@@ -277,7 +313,9 @@ func (cluster *Cluster) cdcManifestOf(plugin string) ReplicationManifest {
 	if p := bm.ApplyProvider; p != nil && strings.TrimSpace(p.Plugin) != "" && len(p.Engines) > 0 {
 		m.ApplyProvider = &ReplicationApplyProvider{Plugin: CanonicalReplicationPluginName(p.Plugin), Engines: append([]string(nil), p.Engines...)}
 	}
-	m.Tier = wm.Tier // the tier the supervisor enforces (replPluginAllowed)
+	if m.Tier != config.ConstArchiveTierEnterprise {
+		m.Tier = wm.Tier // the tier the supervisor enforces (replPluginAllowed); a known enterprise plugin stays one
+	}
 	for _, a := range bm.Actions {
 		for _, b := range cdcBinaryActions {
 			if a == b && !m.Can(a) {
@@ -580,6 +618,18 @@ func yesNo(b bool) sql.NullString {
 	return cdcNull("No")
 }
 
+// cdcStoppedByOperatorPrefix starts the state of a link stopped by its stop action (enabled =
+// false in its TOML): replicationRow shows it as a stopped replica, never as an error.
+const cdcStoppedByOperatorPrefix = "stopped by operator"
+
+// cdcStoppedByOperator is that state with the stop's time, the TOML's last write.
+func cdcStoppedByOperator(path string) string {
+	if fi, err := os.Stat(path); err == nil {
+		return cdcStoppedByOperatorPrefix + " at " + fi.ModTime().UTC().Format(time.RFC3339)
+	}
+	return cdcStoppedByOperatorPrefix
+}
+
 // cdcRow is the feed as a status row, from the supervisor's last status line.
 func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	ss := dbhelper.SlaveStatus{
@@ -595,8 +645,10 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	st, stop, running := f.cluster.replPluginRuntime(f.path)
 	switch {
 	case !f.cfg.Enabled:
+		// stopped on purpose (the link's stop action: enabled = false), not an error: the row is
+		// a stopped replica, its reason the stop and its time
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
-		ss.SlaveSQLRunningState = cdcNull("disabled")
+		ss.SlaveSQLRunningState = cdcNull(cdcStoppedByOperator(f.path))
 	case stop != nil:
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
 		ss.LastIOError = cdcNull(stop.Reason)
@@ -604,6 +656,11 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 	case !running || st == nil:
 		ss.SlaveIORunning, ss.SlaveSQLRunning = cdcNull("No"), cdcNull("No")
 		ss.SlaveSQLRunningState = cdcNull("not started")
+		if why, needs, _ := replFeedNeedsInit(f.path); needs {
+			// a capture source waiting for a new initial load (ERR00140): the row says why
+			ss.LastIOError = cdcNull(why)
+			ss.SlaveSQLRunningState = cdcNull("waiting for a new initial load")
+		}
 	default:
 		capturing := st.State == wire.StateRunning || st.State == wire.StateStarting
 		ss.SlaveIORunning = yesNo(capturing)
@@ -611,6 +668,14 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 		ss.LastIOError = cdcNull(st.Error)
 		ss.LastSQLError = cdcNull(st.ApplyError)
 		ss.SlaveSQLRunningState = cdcNull(st.Description)
+	}
+	if len(f.cfg.Indexes) > 0 && ss.LastIOError.String == "" && ss.LastSQLError.String == "" {
+		// an index feed waits on its child's master (its position and work tables): the row's
+		// state says so while it is down
+		if why := f.cluster.childMasterDownReason(); why != "" {
+			ss.LastIOError = cdcNull(why)
+			ss.SlaveSQLRunningState = cdcNull("waiting for the child master")
+		}
 	}
 	if st != nil {
 		ss.SecondsBehindMaster = sql.NullInt64{Int64: st.LagSeconds, Valid: running && stop == nil}

@@ -75,7 +75,7 @@ func buildLocalCheckKey(appHost string, route config.Route) string {
 func (app *App) GetMonitoringStatus() string {
 	cluster := app.ClusterGroup
 	routes := app.GetAppConfig().Deployment.Routes
-	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition}
+	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck, ErrAppCheckSlow, ErrAppTemplateDrift, ErrAppConfigFileConflict}
 	errStates := make(map[string]state.State)
 
 	// Live resize (prov-app-dynamic-resource): a failed one stays visible until one goes through.
@@ -87,6 +87,15 @@ func (app *App) GetMonitoringStatus() string {
 	// one renders, the provisioning and the definition refresh cannot run before.
 	if msg := app.getServiceDefinitionError(); msg != "" {
 		errStates[ErrAppServiceDefinition] = state.State{ErrType: "ERROR", ErrKey: ErrAppServiceDefinition, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppServiceDefinition], app.GetId(), msg), ServerUrl: app.Host}
+	}
+
+	// The app's configuration (APP_CONFIG_SECTION.md): its template moved on (drift), its old
+	// file says something else than its entry. States of the config domain.
+	if msg := app.getTemplateDrift(); msg != "" {
+		errStates[ErrAppTemplateDrift] = state.State{ErrType: "WARN", ErrKey: ErrAppTemplateDrift, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppTemplateDrift], app.GetId(), msg), ServerUrl: app.Host}
+	}
+	if msg := cluster.appFileConflict(app.Name); msg != "" {
+		errStates[ErrAppConfigFileConflict] = state.State{ErrType: "WARN", ErrKey: ErrAppConfigFileConflict, ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppConfigFileConflict], app.GetId(), app.Name, msg), ServerUrl: app.Host}
 	}
 
 	// Database auto-create (#1870): a refused provision stays visible until one goes through.
@@ -143,13 +152,23 @@ func (app *App) GetMonitoringStatus() string {
 		// answers the expected status in time, https-cert also when its certificate is
 		// valid and not about to expire (else AppWarning).
 		app.ResetAppErrConsecutiveCntExcept("app-port") // routes gone: their debounce counters go with them
-		res := app.runCheck("app-port", noRouteCheckSig(app.AppConfig, app.GetHost()), appCheckInterval(app.AppConfig), time.Now(), func() appCheckResult {
+		_, product := app.appProductMonitorFor()
+		sig := noRouteCheckSig(app.AppConfig, app.GetHost()) + "|product=" + strconv.FormatBool(product)
+		res := app.runCheck("app-port", sig, appCheckInterval(app.AppConfig), time.Now(), func() appCheckResult {
 			errKey, err := app.probeNoRoute(time.Duration(cluster.Conf.Timeout) * time.Second)
 			return appCheckResult{err: err, errKey: errKey}
 		})
 		app.keepCheckResults(map[string]bool{"app-port": true})
 		if res.err != nil {
-			debouncedRecordAppErr("app-port", []state.State{{ErrType: "WARN", ErrKey: res.errKey, ErrDesc: app.noRouteProbeErrDesc(res.errKey, res.err), ServerUrl: app.Host}}, res.err)
+			desc := app.noRouteProbeErrDesc(res.errKey, res.err)
+			if ago, busy := app.productAnsweredRecently(time.Now()); busy && res.errKey == ErrAppProductCheck {
+				// the product answered a few checks ago: a busy app (a load, a merge) whose check
+				// timed out, a warning with the probe's error, never Failed (APPERR022)
+				app.ResetAppErrConsecutiveCnt("app-port")
+				errStates[ErrAppCheckSlow] = app.checkSlowState(ago, desc)
+			} else {
+				debouncedRecordAppErr("app-port", []state.State{{ErrType: "WARN", ErrKey: res.errKey, ErrDesc: desc, ServerUrl: app.Host}}, res.err)
+			}
 		} else {
 			app.ResetAppErrConsecutiveCnt("app-port")
 		}
@@ -161,14 +180,16 @@ func (app *App) GetMonitoringStatus() string {
 			}
 		}
 		app.SetRouteStatuses(nil)
-		if _, certOnly := errStates[ErrAppCertificate]; certOnly && len(errStates) == 1 {
-			// the service answers, its certificate needs an operator: a warning (#2209)
-			return stateAppWarning
+		// the product plugin's findings (persistence, replication, memory...): states of their
+		// own domain; one of the HA view makes a running app warn, never fail
+		var productHA bool
+		if product {
+			productHA = app.recordProductFindings(app.GetProductStatus())
+		} else {
+			app.recordProductFindings(nil)
+			app.setProductStatus(nil)
 		}
-		if len(errStates) > 0 {
-			return stateFailed
-		}
-		return stateAppRunning
+		return noRouteAppState(errStates, productHA)
 	}
 
 	// Run each unique local endpoint check exactly once.
@@ -329,6 +350,30 @@ func (app *App) GetMonitoringStatus() string {
 		}
 	}
 
+	// An app with routes whose app-monitor-mode names a product (rabbitmq: its management UI is
+	// a route) gets its product check too, on the app's interval: its values and findings, never a
+	// second state machine. A failed product check warns (APPERR013, debounced like the routes'):
+	// the routes say whether the app answers, the plugin what the product reports.
+	if m, product := app.appProductMonitorFor(); product {
+		checkKeys["product"] = true
+		res := app.runCheck("product", "product="+m.Product(), appCheckInterval(app.AppConfig), now, func() appCheckResult {
+			return appCheckResult{err: app.probeProduct(m, time.Duration(cluster.Conf.Timeout)*time.Second), errKey: ErrAppProductCheck}
+		})
+		if res.err != nil {
+			debouncedRecordAppErr("product", []state.State{{ErrType: "WARN", ErrKey: ErrAppProductCheck, ErrDesc: app.noRouteProbeErrDesc(ErrAppProductCheck, res.err), ServerUrl: app.Host}}, res.err)
+			if primaryStatus == stateAppRunning {
+				primaryStatus = stateAppWarning
+			}
+		} else {
+			app.ResetAppErrConsecutiveCnt("product")
+		}
+		if app.recordProductFindings(app.GetProductStatus()) && primaryStatus == stateAppRunning {
+			primaryStatus = stateAppWarning
+		}
+	} else {
+		app.recordProductFindings(nil)
+		app.setProductStatus(nil)
+	}
 	for _, key := range appErrKeys {
 		if st, ok := errStates[key]; ok {
 			app.RecordAppError(key, st)
@@ -337,6 +382,7 @@ func (app *App) GetMonitoringStatus() string {
 		}
 	}
 	app.SetRouteStatuses(routeStatuses)
+
 	app.keepCheckResults(checkKeys)
 
 	return primaryStatus
@@ -557,4 +603,27 @@ func (app *App) CheckPrimaryRoute() {
 	if assignedFirstAsPrimary {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "No primary route defined for app %s, setting first route as primary", app.Name)
 	}
+}
+
+// noRouteAppState: the state of an app without a route, from the result of this tick's probe
+// only: the probe's own failure (confirmed by its debounce) fails the app; every other open state
+// of the app (a slow check of a busy app, a certificate to renew, a refused live resize or service
+// definition, a gateway conflict) is a fact about a running app, a warning, as a finding of the
+// product's HA view; a fact of the config domain (template drift, file conflict) leaves its state
+// alone (T3/T4). A state recorded at any earlier time never fails a probe that answers now.
+func noRouteAppState(errStates map[string]state.State, productHA bool) string {
+	warn := productHA
+	for key := range errStates {
+		switch key {
+		case ErrAppProductCheck, ErrAppTCPConnectFailed, ErrAppPingFailed, ErrAppConnectFailed, ErrAppUnexpectedStatus:
+			return stateFailed
+		case ErrAppTemplateDrift, ErrAppConfigFileConflict:
+		default:
+			warn = true
+		}
+	}
+	if warn {
+		return stateAppWarning
+	}
+	return stateAppRunning
 }

@@ -5,11 +5,13 @@
 package cdc
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,6 +42,10 @@ const (
 	// 2026-12-02). Still bounded in memory (T18), the transport's bound pausing the stream.
 	consolidatedInitPartRows  = 500000
 	consolidatedInitPartBytes = 128 << 20
+	// rowInitPartRows, rowInitPartBytes: the parts of an init into a row engine (InnoDB, Aria),
+	// each one LOAD DATA LOCAL where the target allows it (bulkLoadMinRows)
+	rowInitPartRows  = 100000
+	rowInitPartBytes = 64 << 20
 )
 
 // initPartLimits are the rows and bytes of one init part into engine.
@@ -47,7 +53,7 @@ func initPartLimits(engine string) (rows int64, bytes int) {
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return consolidatedInitPartRows, consolidatedInitPartBytes
 	}
-	return initPartRows, initPartBytes
+	return rowInitPartRows, rowInitPartBytes
 }
 
 // rowSource is where an init's rows come from.
@@ -72,7 +78,13 @@ type selectSource struct {
 	cols, key     []string
 	step          int
 	query         string
-	partColumn    string
+	// drive: index mode, the query's driving table (its first), whose primary key the ranges
+	// follow; nil: the query read in one statement
+	drive      *sourceTable
+	partColumn string
+	// minOf: index mode, the source table column the partition column comes from: the init's
+	// earliest value is read there (a lower bound of the query's: its index, never the join)
+	minOf *field
 }
 
 func (s *selectSource) open(ctx context.Context) (string, string, error) {
@@ -89,7 +101,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	}
 	from := ""
 	if s.partColumn != "" {
-		if s.query != "" {
+		if s.minOf != nil {
+			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.minOf.schema, s.minOf.orgTable, s.minOf.orgName)
+		} else if s.query != "" {
 			from, q, err = dbhelper.SelectMinOfQuery(ctx, s.conn, s.query, s.partColumn)
 		} else {
 			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.schema, s.table, s.partColumn)
@@ -101,15 +115,14 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	return gtid, from, nil
 }
 
+// each reads the snapshot range by range, each range read whole into memory (bounded by the
+// range step) and its result set closed before its rows go to fn: fn may wait for room in the
+// transport (the backpressure) for as long as it needs, the source then holds an idle
+// transaction (wait_timeout), never a half-read result set it cannot send (net_write_timeout:
+// a 60 s pause at the queue's cap had the source abort the init's query, 04/12).
 func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) error {
 	if s.query != "" {
-		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		_, err = scanEach(rows, nil, fn)
-		return err
+		return s.eachIndexRange(ctx, fn)
 	}
 	keyPos := make([]int, len(s.key))
 	for i, k := range s.key {
@@ -129,20 +142,85 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		var last []interface{}
-		n, err := scanEach(rows, &last, fn)
-		rows.Close()
+		buf, err := readAll(rows)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w (%s)", err, q)
 		}
-		if n < s.step {
+		for _, r := range buf {
+			if err := fn(r); err != nil {
+				return err
+			}
+		}
+		if len(buf) < s.step {
 			return nil
 		}
+		last := buf[len(buf)-1]
 		after = make([]interface{}, len(keyPos))
 		for i, p := range keyPos {
 			after[i] = last[p]
 		}
 	}
+}
+
+// eachIndexRange reads an index's query by ranges of its driving table's primary key (the
+// query's first table, whose key columns the result holds): the range's upper key read on
+// that table's key (step rows), then the query restricted to the range, read whole. A query
+// whose driving table has no key is read in one statement, as before.
+func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}) error) error {
+	if s.drive == nil || len(s.drive.pk) == 0 || len(s.drive.cols) != len(s.drive.pk) || s.step <= 0 {
+		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		_, err = scanEach(rows, nil, fn)
+		return err
+	}
+	var after []interface{}
+	for {
+		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, after, upTo)
+		if err != nil {
+			return err
+		}
+		rows, err := s.conn.QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		buf, err := readAll(rows)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		for _, r := range buf {
+			if err := fn(r); err != nil {
+				return err
+			}
+		}
+		if upTo == nil {
+			return nil // the last range, open above
+		}
+		after = make([]interface{}, len(upTo))
+		for i, v := range upTo {
+			if b, ok := v.([]byte); ok {
+				v = append([]byte(nil), b...)
+			}
+			after[i] = v
+		}
+	}
+}
+
+// readAll reads rows whole (text values, nil a NULL) and closes them.
+func readAll(rows *sql.Rows) ([][]interface{}, error) {
+	defer rows.Close()
+	var out [][]interface{}
+	_, err := scanEach(rows, nil, func(r []interface{}) error {
+		out = append(out, r)
+		return nil
+	})
+	return out, err
 }
 
 func (s *selectSource) close() {
@@ -312,6 +390,7 @@ type initJob struct {
 	key    string // wire.InitKey
 	elem   wire.SchemaElement
 	keyPos []int
+	doc    *docIDKey // the index's document id, appended to each row; nil: none
 	src    rowSource
 	backup bool
 	// progress: the rows read so far against the source's estimate, in the status line
@@ -323,6 +402,8 @@ type initJob struct {
 	// partRows, partBytes: the bounds of one part (initPartLimits of the index's engine)
 	partRows  int64
 	partBytes int
+	// version: the UUID of the version this init builds, drawn at its start when empty
+	version string
 }
 
 // progress is the job's line of the status (wire.InitProgress).
@@ -396,11 +477,18 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 	if err != nil {
 		return nil, err
 	}
-	ss := &selectSource{db: src, query: meta.idx.SQL}
+	ss := &selectSource{db: src, query: meta.idx.SQL, step: meta.idx.RangeStep}
+	if ss.step <= 0 {
+		ss.step = defaultRangeStep
+	}
+	if len(meta.tables) > 0 {
+		ss.drive = &meta.tables[0]
+	}
 	if meta.part != nil {
 		ss.partColumn = meta.part.column
+		ss.minOf = meta.partitionOrigin()
 	}
-	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name}
+	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}
 	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
@@ -448,6 +536,17 @@ func indexSchemaElement(ctx context.Context, src *sqlx.DB, meta *indexMeta) (wir
 			return e, fmt.Errorf("index %s: column %s: no MariaDB type for its result type %d, cast it in the query", idx.Name, f.name, f.typ)
 		}
 		e.Columns = append(e.Columns, c)
+	}
+	if meta.doc != nil {
+		var key []string
+		for _, p := range meta.doc.pos {
+			key = append(key, meta.columns[p])
+		}
+		if why := docIDRefusal(e.Columns, key); why != "" {
+			return e, fmt.Errorf("index %s: %s", idx.Name, why)
+		}
+		e.Columns = append(e.Columns, docIDColumn())
+		e.Indexes = append(e.Indexes, []string{wire.DocIDColumn})
 	}
 	if meta.part != nil {
 		// the partition column is in meta.key already (addPartitionKey): in the PRIMARY KEY
@@ -501,13 +600,53 @@ func expressionType(f field) string {
 type initPart struct {
 	rows, keys []byte
 	n          int64
+	size       int // the bytes counted without holding them (a part's total over its partitions)
 }
 
 func (p *initPart) full(rows int64, bytes int) bool {
 	if rows <= 0 || bytes <= 0 {
 		rows, bytes = initPartRows, initPartBytes
 	}
-	return p.n >= rows || len(p.rows)+len(p.keys) >= bytes
+	return p.n >= rows || len(p.rows)+len(p.keys)+p.size >= bytes
+}
+
+// initSplit routes an init's rows to their destination partition: the partition column's place in
+// a row and the destination's first period (the one the reader makes it from: firstValue), the
+// same routing as the reader's (partitioning.route). nil: the destination is not partitioned.
+type initSplit struct {
+	p     *partitioning
+	pos   int
+	first int64
+}
+
+// newInitSplit is the split of the init of e (from: the earliest value it holds), nil when its
+// destination is not partitioned.
+func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
+	if e.PartitionColumn == "" {
+		return nil, nil
+	}
+	p, err := newPartitioning(wire.Index{Name: e.Index, PartitionColumn: e.PartitionColumn, PartitionPeriod: e.PartitionPeriod})
+	if err != nil || p == nil {
+		return nil, err
+	}
+	pos := slices.IndexFunc(e.Columns, func(c wire.Column) bool { return strings.EqualFold(c.Name, e.PartitionColumn) })
+	if pos < 0 {
+		return nil, fmt.Errorf("init of %s.%s: no column %s to partition by", e.Schema, e.Table, e.PartitionColumn)
+	}
+	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
+}
+
+// of is the partition of a row (one TSV line), "" when not partitioned.
+func (s *initSplit) of(line []byte) string {
+	if s == nil {
+		return ""
+	}
+	fields := wire.DecodeTSV(bytes.TrimSuffix(line, []byte{'\n'}))
+	var v interface{}
+	if s.pos < len(fields) && fields[s.pos] != nil {
+		v = fields[s.pos]
+	}
+	return s.p.route(v, s.first)
 }
 
 // runInit publishes an init through the transport: its -schema element (the GTID and the
@@ -524,38 +663,76 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		return "", err
 	}
 	elem := j.elem
-	elem.GTID, elem.PartitionFrom = gtid, from
+	// every init builds a new version of its destination table (version.go)
+	elem.GTID, elem.PartitionFrom, elem.Version = gtid, from, j.version
+	if elem.Version == "" {
+		elem.Version = NewVersionUUID()
+	}
 	if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
 		return "", err
 	}
-	part := &initPart{}
+	// a partitioned destination: the rows split per destination partition here, one file each,
+	// the reader writing each into its partition's table (CDC_S3_STREAM.md, decided 1)
+	split, err := newInitSplit(elem, from)
+	if err != nil {
+		return "", err
+	}
+	parts := map[string]*initPart{}
+	var total initPart // the part's rows and bytes, every partition counted
 	n := 0
 	flush := func(last bool) error {
 		n++
 		m := wire.Manifest{Init: &wire.InitPart{Index: elem.Index, Schema: elem.Schema, Table: elem.Table, Part: n, Last: last, GTID: gtid}}
-		files := map[string][]byte{}
-		if part.n > 0 {
-			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: part.n, InsertRows: part.n,
-				Deletes: fmt.Sprintf("init-%d.deletes.tsv", n), Inserts: fmt.Sprintf("init-%d.inserts.tsv", n)}
-			files[t.Deletes], files[t.Inserts] = part.keys, part.rows
-			m.Tables = []wire.TableFiles{t}
+		if last {
+			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
-		part = &initPart{}
+		files := map[string][]byte{}
+		for _, name := range slices.Sorted(maps.Keys(parts)) {
+			pp := parts[name]
+			suffix := ""
+			if name != "" {
+				suffix = "." + name
+			}
+			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: pp.n, InsertRows: pp.n, Partition: name,
+				Deletes: fmt.Sprintf("init-%d%s.deletes.tsv", n, suffix), Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
+			files[t.Deletes], files[t.Inserts] = pp.keys, pp.rows
+			m.Tables = append(m.Tables, t)
+		}
+		parts, total = map[string]*initPart{}, initPart{}
 		return publish(m, files)
 	}
+	want := len(elem.Columns)
+	if j.doc != nil {
+		want-- // the document id, appended to each row
+	}
 	err = j.src.each(ctx, func(r []interface{}) error {
-		if len(r) != len(elem.Columns) {
-			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), len(elem.Columns), elem.Schema, elem.Table)
+		if len(r) != want {
+			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), want, elem.Schema, elem.Table)
 		}
 		k := make([]interface{}, len(j.keyPos))
 		for i, p := range j.keyPos {
 			k[i] = r[p]
 		}
+		if j.doc != nil {
+			var err error
+			if r, err = j.doc.appendTo(r); err != nil {
+				return err
+			}
+		}
 		j.rows.Add(1)
-		part.rows = wire.EncodeTSV(part.rows, r)
-		part.keys = wire.EncodeTSV(part.keys, k)
-		part.n++
-		if part.full(j.partRows, j.partBytes) {
+		line := wire.EncodeTSV(nil, r)
+		key := wire.EncodeTSV(nil, k)
+		name := split.of(line)
+		pp := parts[name]
+		if pp == nil {
+			pp = &initPart{}
+			parts[name] = pp
+		}
+		pp.rows, pp.keys = append(pp.rows, line...), append(pp.keys, key...)
+		pp.n++
+		total.n++
+		total.size += len(line) + len(key)
+		if total.full(j.partRows, j.partBytes) {
 			return flush(false)
 		}
 		return nil
@@ -645,6 +822,16 @@ func startGTID(ctx context.Context, src *sqlx.DB, cfg wire.Config, jobs []*initJ
 // starts at the State's GTID, which no init's GTID precedes (a backup older than it is refused:
 // the transactions between the two would be lost).
 func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta, copies []*tableCopy) error {
+	jobs, err := c.pendingInits(ctx, src, metas, copies)
+	if err != nil || len(jobs) == 0 {
+		return err
+	}
+	return c.runInitJobs(ctx, src, jobs)
+}
+
+// pendingInits are the inits of metas and copies not published whole yet (an index no longer
+// configured forgotten from the State).
+func (c *capture) pendingInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta, copies []*tableCopy) ([]*initJob, error) {
 	c.mu.Lock()
 	known := map[string]bool{}
 	for _, m := range metas {
@@ -660,10 +847,12 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 	}
 	published := maps.Clone(c.state.Inits)
 	c.mu.Unlock()
-	jobs, err := initJobs(ctx, src, metas, copies, published)
-	if err != nil || len(jobs) == 0 {
-		return err
-	}
+	return initJobs(ctx, src, metas, copies, published)
+}
+
+// runInitJobs publishes jobs into the live stream, one after the other, before the binlog is read.
+func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob) error {
+	var err error
 	c.mu.Lock()
 	// the initial copy's start and end, in the State: what the stream's status shows
 	c.state.InitStartedAt, c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339), ""
@@ -704,7 +893,16 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 		gtid, err := runInit(ctx, j, before, func(m wire.Manifest, files map[string][]byte) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			return c.publishLocked(m, files)
+			if err := c.publishLocked(m, files); err != nil {
+				return err
+			}
+			if m.Schema == nil {
+				return nil
+			}
+			// the init-start published: a restart from now on finds the init interrupted and
+			// marks its checkpoints stale (markInterruptedInit)
+			c.state.InitFrom = c.state.Seq
+			return wire.WriteState(c.statePath, c.state)
 		})
 		if err != nil {
 			return err
@@ -714,6 +912,7 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 			c.state.Inits = map[string]string{}
 		}
 		c.state.Inits[j.key] = gtid
+		c.state.InitFrom = 0
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
 		err = wire.WriteState(c.statePath, c.state)
 		c.mu.Unlock()
@@ -730,6 +929,27 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 	}
 	c.describe("")
 	return nil
+}
+
+// markInterruptedInit: an init whose publishing a stop interrupted (State.InitFrom set) left
+// its checkpoints in the stream, from its init-start to the last one published (lastSeq), not
+// all applied yet; it is published again from its -schema element. Its checkpoints are marked
+// stale in the transport before anything else runs, so the reader skips them instead of
+// applying parts the new init replaces (an index's restart in the middle of its init applied
+// 11 minutes of old parts before the new init emptied the table, 04/12). Only the
+// interrupted init's checkpoints: an init in progress is published alone (the inits run before
+// the binlog is read), so nothing else lies in that range.
+func markInterruptedInit(tr Transport, state *wire.State, statePath string, lastSeq int64) error {
+	if state.InitFrom <= 0 {
+		return nil
+	}
+	if lastSeq >= state.InitFrom {
+		if err := tr.MarkStale(wire.SeqRange{From: state.InitFrom, To: lastSeq}); err != nil {
+			return fmt.Errorf("the checkpoints %d to %d of an interrupted init, marked stale: %w", state.InitFrom, lastSeq, err)
+		}
+	}
+	state.InitFrom = 0
+	return wire.WriteState(statePath, *state)
 }
 
 // describe sets the status's description.

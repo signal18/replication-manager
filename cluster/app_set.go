@@ -25,8 +25,10 @@ import (
 
 func (app *App) SetID() {
 	cluster := app.ClusterGroup
+	// name and port, as a proxy's id (prx_set.go): two apps on one host, on two ports,
+	// are two apps and had one id
 	app.Id = "ap" + strconv.FormatUint(
-		crc64.Checksum([]byte(cluster.Name+app.Name), cluster.crcTable),
+		crc64.Checksum([]byte(cluster.Name+app.Name+":"+app.Port), cluster.crcTable),
 		10)
 }
 
@@ -404,12 +406,26 @@ func (app *App) SetSetting(key, value string) error {
 	case "app-monitor-mode":
 		// How an app without a route is probed: port (TCP connect to app-port), ping
 		// (ICMP echo to the host, for a process that listens on nothing, #1919), or http /
-		// https (a GET that must answer app-monitor-expect-status, #2209).
+		// https (a GET that must answer app-monitor-expect-status, #2209), or the name of a
+		// product monitor plugin (redis, memcached..., monitor_app.go).
 		mode := strings.ToLower(strings.TrimSpace(value))
-		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" {
-			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https or https-cert", value)
+		_, product := appProductMonitorByName(mode)
+		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && mode != AppMonitorModeRDBMS && !product {
+			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert, rdbms or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
+		}
+		if mode == AppMonitorModeRDBMS && app.ClusterGroup != nil && app.ClusterGroup.engineServerOfApp(app) == nil {
+			// rdbms: the app's monitor is its database server; an app that is not one has none
+			return fmt.Errorf("app-monitor-mode rdbms: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", app.Name)
 		}
 		app.AppConfig.AppMonitorMode = mode
+	case "app-ipv6-forward-ports":
+		// the ports an IPv4-only image is reached on from IPv6 (app_ipv6_forward.go); applied
+		// by the app's next reprovision
+		ports, err := ParseAppIPv6ForwardPorts(value)
+		if err != nil {
+			return err
+		}
+		app.AppConfig.AppIPv6ForwardPorts = strings.Join(ports, " ")
 	case "app-monitor-path":
 		path := strings.TrimSpace(value)
 		if path != "" && !strings.HasPrefix(path, "/") {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -49,6 +50,7 @@ import (
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
 	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
+	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
@@ -225,25 +227,28 @@ type ServerMonitor struct {
 	heartbeatEnforceFailed       bool
 	heartbeatEnforceFailedPeriod float64
 
-	ReplicationHealth        string                      `json:"replicationHealth"`
-	EventStatus              []dbhelper.Event            `json:"eventStatus"`
-	FullProcessList          []dbhelper.Processlist      `json:"-"`
-	Variables                *config.StringsMap          `json:"-"`
-	GraphiteHost             published[string]           `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
-	PrevVariables            *config.StringsMap          `json:"-"`
-	SensitiveVariables       *config.StringsMap          `json:"-"`
-	VariablesMap             *config.VariablesMap        `json:"-"`
-	EngineInnoDB             *config.StringsMap          `json:"engineInnodb"`
-	ErrorLog                 s18log.HttpLog              `json:"-"`
-	SqlErrorLog              s18log.HttpLog              `json:"-"`
-	AuditLog                 s18log.HttpLog              `json:"-"`
-	SlowLog                  s18log.SlowLog              `json:"-"`
-	Status                   *config.StringsMap          `json:"-"`
-	PrevStatus               *config.StringsMap          `json:"-"`
-	PFSQueries               *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries
-	PFSInstruments           *config.StringsMap          `json:"pfsInstruments"`
-	SlowPFSQueries           *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries from slow
-	DictTables               *dbhelper.TablesMap         `json:"-"`
+	ReplicationHealth  string                  `json:"replicationHealth"`
+	EventStatus        []dbhelper.Event        `json:"eventStatus"`
+	FullProcessList    []dbhelper.Processlist  `json:"-"`
+	Variables          *config.StringsMap      `json:"-"`
+	GraphiteHost       published[string]       `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
+	PrevVariables      *config.StringsMap      `json:"-"`
+	SensitiveVariables *config.StringsMap      `json:"-"`
+	VariablesMap       *config.VariablesMap    `json:"-"`
+	EngineInnoDB       *config.StringsMap      `json:"engineInnodb"`
+	ErrorLog           s18log.HttpLog          `json:"-"`
+	SqlErrorLog        s18log.HttpLog          `json:"-"`
+	AuditLog           s18log.HttpLog          `json:"-"`
+	SlowLog            s18log.SlowLog          `json:"-"`
+	Status             *config.StringsMap      `json:"-"`
+	PrevStatus         *config.StringsMap      `json:"-"`
+	PFSQueries         *dbhelper.PFSQueriesMap `json:"-"` //PFS queries
+	PFSInstruments     *config.StringsMap      `json:"pfsInstruments"`
+	SlowPFSQueries     *dbhelper.PFSQueriesMap `json:"-"` //PFS queries from slow
+	DictTables         *dbhelper.TablesMap     `json:"-"`
+	// ColumnstoreDown: why ColumnStore serves no query at its last probe (checkColumnstoreEngine),
+	// "" when it answers or is not there: ERR00142 while set
+	ColumnstoreDown          string                      `json:"columnstoreDown,omitempty"`
 	Tables                   []dbhelper.Table            `json:"-"`
 	Disks                    []dbhelper.Disk             `json:"-"`
 	Plugins                  *dbhelper.PluginsMap        `json:"-"`
@@ -359,6 +364,9 @@ type ServerMonitor struct {
 	snapshotsRunning            atomic.Int32
 	binlogCopyRunning           atomic.Int32
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
+	logTailersMu                sync.Mutex                         // guards the four log tailers while they are swapped or stopped
+	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
+	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
@@ -429,21 +437,26 @@ type SlaveVariables struct {
 type serverList []*ServerMonitor
 
 const (
-	stateFailed       string = "Failed"
-	stateMaster       string = "Master"
-	stateSlave        string = "Slave"
-	stateSlaveErr     string = "SlaveErr"
-	stateSlaveLate    string = "SlaveLate"
-	stateMaintenance  string = "Maintenance"
-	stateUnconn       string = "StandAlone"
-	stateErrorAuth    string = "ErrorAuth"
-	stateSuspect      string = "Suspect"
-	stateShard        string = "Shard"
-	stateProv         string = "Provision"
-	stateMasterAlone  string = "MasterAlone"
-	stateRelay        string = "Relay"
-	stateRelayErr     string = "RelayErr"
-	stateRelayLate    string = "RelayLate"
+	stateFailed      string = "Failed"
+	stateMaster      string = "Master"
+	stateSlave       string = "Slave"
+	stateSlaveErr    string = "SlaveErr"
+	stateSlaveLate   string = "SlaveLate"
+	stateMaintenance string = "Maintenance"
+	stateUnconn      string = "StandAlone"
+	stateErrorAuth   string = "ErrorAuth"
+	stateSuspect     string = "Suspect"
+	stateShard       string = "Shard"
+	stateProv        string = "Provision"
+	stateMasterAlone string = "MasterAlone"
+	stateRelay       string = "Relay"
+	stateRelayErr    string = "RelayErr"
+	stateRelayLate   string = "RelayLate"
+	// an index link of a CDC child (cdc:index-<index>) in its child's servers table: a replica row
+	// of its own, an index, not a server (replicationLinkState)
+	stateSlaveIdx     string = "SlaveIdx"
+	stateSlaveIdxErr  string = "SlaveIdxErr"
+	stateSlaveIdxLate string = "SlaveIdxLate"
 	stateWsrep        string = "Wsrep"
 	stateWsrepDonor   string = "WsrepDonor"
 	stateWsrepLate    string = "WsrepUnsync"
@@ -488,7 +501,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 		// ran its MySQL query at start: column "engine" does not exist)
 		server.DBVersion.Flavor = "PostgreSQL"
 	}
-	server.ServiceName = cluster.Name + "/svc/" + server.Name
 	server.IsGroupReplicationSlave = false
 	server.IsGroupReplicationMaster = false
 	server.JobResults = config.NewTasksMap()
@@ -505,6 +517,10 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	} else {
 		server.SourceClusterName = cluster.Name
 	}
+	// The orchestrator service is the owning cluster's: a child's server that the parent
+	// monitors (AddChildServers) is the child's service, never the parent's service of the same
+	// short name (dev3: the child's db1 carried dev3/svc/db1, the parent master's service).
+	server.ServiceName = server.SourceClusterName + "/svc/" + server.Name
 
 	if server.Domain != "" {
 		// server.Domain comes from GetDomain()/GetDomainHeadCluster()
@@ -578,11 +594,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 
 	server.InitLogTailers()
 
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
-
 	// Prevent child cluster as prefered
 	if server.SourceClusterName == cluster.Name {
 		server.SetIgnored(cluster.IsInIgnoredHosts(server))
@@ -630,10 +641,13 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	return server, err
 }
 
+// InitLogTailers (re)starts the four fetched-DB-log tailers, their watchers and
+// fresh ring buffers. Tailers already running are stopped first, so a second call
+// (ForgetInstance re-arms them on emptied files) never leaves the old ones behind.
 func (server *ServerMonitor) InitLogTailers() {
 	cluster := server.ClusterGroup
 
-	server.startLogTailers()
+	server.StopLogTailers()
 	server.ErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorErrorLogLength)
 	server.SlowLog = s18log.NewSlowLog(cluster.Conf.MonitorLongQueryLogLength)
 	server.SqlErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorSqlErrorLogLength)
@@ -645,6 +659,7 @@ func (server *ServerMonitor) InitLogTailers() {
 		sz = cluster.Conf.MonitorBinlogEventLogLength
 	}
 	server.BinlogEventLog = s18log.NewBinlogEventLog(sz)
+	server.startLogTailers()
 }
 
 // startLogTailers opens tail.Tail instances for the four fetched DB log
@@ -653,6 +668,11 @@ func (server *ServerMonitor) InitLogTailers() {
 // location change).
 func (server *ServerMonitor) startLogTailers() {
 	cluster := server.ClusterGroup
+	if server.released.Load() {
+		return // the monitor left its cluster: nothing may follow its files any more
+	}
+	server.logTailersMu.Lock()
+	defer server.logTailersMu.Unlock()
 
 	var err error
 	server.ErrorLogTailer, err = server.NewLogTailer("error")
@@ -671,6 +691,20 @@ func (server *ServerMonitor) startLogTailers() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cannot open sql error log tailer for %s: %s", server.URL, err)
 	}
+	// each watcher reads the tailer it is given until that tailer stops (its Lines
+	// channel closes): stopping the tailer is what ends the watcher
+	if server.ErrorLogTailer != nil {
+		go server.errorLogWatch(server.ErrorLogTailer)
+	}
+	if server.SlowLogTailer != nil {
+		go server.slowLogWatch(server.SlowLogTailer)
+	}
+	if server.AuditLogTailer != nil {
+		go server.auditLogWatch(server.AuditLogTailer)
+	}
+	if server.SqlErrorLogTailer != nil {
+		go server.sqlErrorLogWatch(server.SqlErrorLogTailer)
+	}
 }
 
 // RestartLogTailers stops the currently running fetched-DB-log tailers and
@@ -683,20 +717,8 @@ func (server *ServerMonitor) startLogTailers() {
 // not a switch to a different path, so without this the tailers would keep
 // reading the stale legacy/backup-backed file until repman restarts.
 func (server *ServerMonitor) RestartLogTailers() {
-	for _, t := range []*tail.Tail{server.ErrorLogTailer, server.SlowLogTailer, server.AuditLogTailer, server.SqlErrorLogTailer} {
-		if t == nil {
-			continue
-		}
-		t.Stop()
-		t.Cleanup()
-	}
-
+	server.StopLogTailers()
 	server.startLogTailers()
-
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
 }
 
 // NewLogTailer opens a tailer on the canonical path for one fetched DB log
@@ -852,6 +874,10 @@ func (cluster *Cluster) IsActiveStagingServer(server *ServerMonitor) bool {
 func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	cluster := server.ClusterGroup
 	defer wg.Done()
+	// the phase CheckLate reads when this check outlives its deadline: only the connect (bounded
+	// by db-servers-connect-timeout) counts a failure, a late collection never does
+	server.monitorPhase.Store(serverPhaseConnect)
+	defer server.monitorPhase.Store(serverPhaseIdle)
 
 	if cluster.vmaster != nil {
 		if cluster.vmaster.ServerID == server.ServerID {
@@ -868,11 +894,16 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		conn, connPort, err = server.getNewDBConnPort()
 		server.MonitorPort = connPort
 	case "agent":
+		// bounded like a connect: the agent check is the ping of this check type
+		agentClient := &http.Client{Timeout: time.Duration(cluster.Conf.Timeout) * time.Second}
 		var resp *http.Response
-		resp, err = http.Get("http://" + server.Host + ":10001/check/")
-		if resp.StatusCode != 200 {
-			// if 404, consider server down or agent killed. Don't initiate anything
-			err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+		resp, err = agentClient.Get("http://" + server.Host + ":10001/check/")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				// if 404, consider server down or agent killed. Don't initiate anything
+				err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+			}
 		}
 	}
 
@@ -988,7 +1019,8 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		return
 	}
 
-	// From here we have a new connection
+	// From here we have a new connection: what follows is the collection
+	server.monitorPhase.Store(serverPhaseCollect)
 
 	// Down-to-up transition: server.State here still reflects the previous
 	// tick (nothing below has mutated it yet), so IsDown() correctly means
@@ -1840,6 +1872,7 @@ func (server *ServerMonitor) Refresh() error {
 	if server.HasHighNumberSlowQueries() {
 		cluster.SetState("WARN0088", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["WARN0088"], server.URL), ServerUrl: server.URL, ErrFrom: "MON"})
 	}
+	server.setColumnstoreDownState()
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {
 		if cluster.StateMachine.GetHeartbeats()%60 == 0 {
@@ -1850,6 +1883,7 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
 				server.checkEnginesBundle()
+				server.checkColumnstoreEngine()
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
 			server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
@@ -2758,7 +2792,7 @@ func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
 		return nil
 	}
 
-	srvname := cluster.Name + "/svc/" + server.Name
+	srvname := server.ServiceName
 
 	svc := cluster.OpenSVCConnect()
 	agents, err := svc.GetServiceNodeFromState(srvname)

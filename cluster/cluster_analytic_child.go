@@ -167,23 +167,31 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		}
 	}
 	cfg := wire.Config{
-		Plugin:          plugin,
-		Enabled:         false, // not started before its tables are made
-		Mode:            "csv",
-		ServerID:        columnstorePluginServerID(cluster.Name + "/" + plugin),
-		Source:          wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
-		Target:          wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()},
-		Rules:           rules,
-		BatchTimeoutMs:  cluster.replPluginCheckpointMs(),
-		StartGTID:       gtid,
-		MaxPendingMB:    1024,
-		BatchMB:         64,
-		SourceChannel:   channel,
-		Destination:     plugin,
-		SourceCluster:   parent.Name,
-		MergeIntervalMs: cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		Indexes:         nil, // each index its own process (writeReplPluginIndexes)
-		Threads:         cluster.Conf.ReplicationPluginThreads,
+		Plugin:   plugin,
+		Enabled:  false, // not started before its tables are made
+		Mode:     "csv",
+		ServerID: columnstorePluginServerID(cluster.Name + "/" + plugin),
+		// the source's user is the parent's, like its password (replPluginSourcePass): a
+		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
+		Source:              wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
+		Target:              cluster.replPluginTargetEndpoint(target),
+		Rules:               rules,
+		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
+		StartGTID:           gtid,
+		MaxPendingMB:        1024,
+		BatchMB:             64,
+		SourceChannel:       channel,
+		Destination:         plugin,
+		SourceCluster:       parent.Name,
+		MergeIntervalMs:     cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs:  cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		Indexes:             nil, // each index its own process (writeReplPluginIndexes)
+		Threads:             cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
+		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
@@ -404,28 +412,56 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
 }
 
+// SetReplicationPluginRebuildThreads sets replication-plugin-rebuild-threads (the partitions a
+// destination rebuilds at once: the S3 archive) and writes it into the child's plugin TOMLs.
+func (cluster *Cluster) SetReplicationPluginRebuildThreads(n int) error {
+	cluster.Conf.ReplicationPluginRebuildThreads = n
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RebuildThreads = n })
+}
+
 // replPluginMergeIntervalMax: a merge interval of one day at most (the staging grows on the
 // child's disk until its merge, F3)
 const replPluginMergeIntervalMax = 86400
 
-// SetReplicationPluginIntervals sets replication-plugin-checkpoint-interval and
-// replication-plugin-merge-interval (seconds, negative refused) and writes them into the
-// plugin TOMLs of the child: each plugin restarts with them. A merge interval set back to 0
-// merges what the staging holds first (the CDC core).
-func (cluster *Cluster) SetReplicationPluginIntervals(checkpoint, merge int) error {
-	if checkpoint < 0 || merge < 0 {
+// SetReplicationPluginIntervals sets replication-plugin-checkpoint-interval,
+// replication-plugin-merge-interval and replication-plugin-merge-interval-max (seconds, negative
+// refused, a day at most) and writes them into the plugin TOMLs of the child: each plugin restarts
+// with them. A merge interval set back to 0 merges what the staging holds first (the CDC core).
+// The index TOMLs are written again from the indexes (writeReplPluginIndexes): an index keeps its
+// own merge-interval and merge-interval-max, and a column store its 60 s when the child's is 0.
+func (cluster *Cluster) SetReplicationPluginIntervals(checkpoint, merge, mergeMax int) error {
+	if checkpoint < 0 || merge < 0 || mergeMax < 0 {
 		return fmt.Errorf("an interval is a number of seconds, 0 or more")
 	}
-	if merge > replPluginMergeIntervalMax {
+	if merge > replPluginMergeIntervalMax || mergeMax > replPluginMergeIntervalMax {
 		return fmt.Errorf("a merge interval of %d s at most: the staging grows on the child's disk until its merge", replPluginMergeIntervalMax)
 	}
-	cluster.Conf.ReplicationPluginCheckpointInterval, cluster.Conf.ReplicationPluginMergeInterval = checkpoint, merge
+	cluster.Conf.ReplicationPluginCheckpointInterval, cluster.Conf.ReplicationPluginMergeInterval, cluster.Conf.ReplicationPluginMergeIntervalMax = checkpoint, merge, mergeMax
 	paths := []string{cluster.columnstorePluginPath()}
 	if cluster.HasAnalyticChild() {
-		paths = append(paths, cluster.analyticPluginPaths()...)
+		paths = append(paths, cluster.analyticPluginPath())
 	}
-	return rewriteReplPluginConfigs(paths, func(cfg *wire.Config) {
+	if err := rewriteReplPluginConfigs(paths, func(cfg *wire.Config) {
 		cfg.BatchTimeoutMs = cluster.replPluginCheckpointMs()
 		cfg.MergeIntervalMs = merge * 1000
-	})
+		cfg.MergeIntervalMaxMs = mergeMax * 1000
+	}); err != nil {
+		return err
+	}
+	return cluster.writeReplPluginIndexes()
+}
+
+// replPluginTargetEndpoint is the endpoint of a CDC destination server of this cluster: its
+// address and the cluster's database user; a PostgreSQL server (host:port/database) with its
+// kind and database, so the plugin opens it with the PostgreSQL driver
+// (repl-mariadb-postgresql-cdc).
+func (cluster *Cluster) replPluginTargetEndpoint(target *ServerMonitor) wire.Endpoint {
+	e := wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()}
+	if target.IsPostgreSQLHost() {
+		e.Kind, e.Database = wire.EndpointKindPostgreSQL, target.PostgressDB
+	}
+	return e
 }

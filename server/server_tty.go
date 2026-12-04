@@ -133,7 +133,7 @@ func (repman *ReplicationManager) SetSessionValuesFromNode(session *tty.Session,
 	session.Host = node.Host
 	mycluster := node.ClusterGroup
 	session.Orchestrator = mycluster.GetOrchestrator()
-	session.ServiceName = mycluster.Name + "/svc/" + node.Name
+	session.ServiceName = node.ServiceName // the owning cluster's service (a child's server seen from its parent)
 	session.ServiceContainerName = defaultServerServiceContainer
 	if wa := node.GetWorkingAgent(); wa != "" {
 		session.ServiceAgentName = wa

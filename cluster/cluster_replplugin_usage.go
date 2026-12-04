@@ -12,7 +12,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/s3helper"
 )
@@ -91,7 +90,6 @@ func (cluster *Cluster) countReplStream(side, path string) *ReplicationStreamUsa
 		return u
 	}
 	prefix := strings.Trim(st.Prefix, "/") + "/"
-	skip := prefix + wire.S3SubscribersDir + "/"
 	var token *string
 	for u.Objects < replStreamUsageMaxObjects {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -103,7 +101,7 @@ func (cluster *Cluster) countReplStream(side, path string) *ReplicationStreamUsa
 		}
 		for _, o := range out.Contents {
 			key := aws.ToString(o.Key)
-			if strings.HasPrefix(key, skip) || !strings.HasSuffix(key, ".tar.gz") {
+			if isReplSubscriberKey(prefix, key) || !strings.HasSuffix(key, ".tar.gz") {
 				continue
 			}
 			u.Objects++

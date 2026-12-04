@@ -131,6 +131,9 @@ var tests = []string{
 	// testCDCFeedPostgres is not in this list either: it needs a PostgreSQL source cluster
 	// (REPMAN_REGTEST_CDC_SOURCE_CLUSTER) and the capture plugin. Run it by name on the MariaDB
 	// cluster: /api/clusters/<cluster>/tests/actions/run/testCDCFeedPostgres
+	// testAnalyticChildPostgres is not in this list either: it provisions a PostgreSQL child (one
+	// server, active-passive) fed by repl-mariadb-postgresql-cdc. Run it by name on the MariaDB
+	// cluster: /api/clusters/<cluster>/tests/actions/run/testAnalyticChildPostgres
 	// testProxySQLPostgresRouting is not in this list either: it needs a
 	// PostgreSQL cluster behind a ProxySQL and switches the master over twice.
 	// Run it by name: /api/clusters/<cluster>/tests/actions/run/testProxySQLPostgresRouting
@@ -211,6 +214,7 @@ var tests = []string{
 	"testMaintenancePersistReload",
 	"testAppWarningDebounceAndRecovery",
 	"testAppMonitorHTTP",
+	"testAppMonitorProduct",
 	"testAppCheckInterval",
 	"testAppConditionalVariablesOpenSVC",
 	"testAppConditionalProxiesOpenSVC",
@@ -229,6 +233,7 @@ var tests = []string{
 	"testAnalyticChildCDC",
 	"testAnalyticChildDenormalize",
 	"testAnalyticChildTableMode",
+	"testAnalyticChildIndexFollowsMaster",
 	"testProvisionReplicationUser",
 }
 
@@ -383,6 +388,7 @@ var testTargets = map[string][]TestTarget{
 	"testJobsRoundTrip":                                                        {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes}}},
 	// its own local web service: any cluster
 	"testAppMonitorHTTP": anyCluster,
+	"testAppMonitorProduct": anyCluster,
 	"testAppCheckInterval": anyCluster,
 	// #2282: provision a two-agent app (OpenSVC v3); the proxies one also needs two proxies on two app agents
 	"testAppConditionalVariablesOpenSVC":                                       {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
@@ -413,6 +419,7 @@ var testTargets = map[string][]TestTarget{
 	"testAnalyticChildCDC":                                                     anyCluster,
 	"testAnalyticChildDenormalize":                                             anyCluster,
 	"testAnalyticChildTableMode":                                               anyCluster,
+	"testAnalyticChildIndexFollowsMaster":                                      anyCluster,
 
 	// #2227: a real rotation on MariaDB and MySQL, the versioned file on. Its variant with a vault
 	// entry, testCredentialVersionsRotationVault, is run by name on a cluster whose config enables

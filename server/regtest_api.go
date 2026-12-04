@@ -57,8 +57,11 @@ func (repman *ReplicationManager) regtestAPITokenOf(cl *cluster.Cluster, name st
 	if !ok || u.IsExternal || u.Password == "" {
 		return "", errors.New("no local API user " + name + " with a password")
 	}
-	// scoped like a login (api_session_scope.go)
-	return repman.issueJWT(repman.passwordSessionInfo(u.User, u.Password), "")
+	return repman.issueJWT(struct {
+		Name     string
+		Role     string
+		Password string
+	}{u.User, "Member", repman.Conf.GetEncryptedString(u.Password)}, "")
 }
 
 // regtestAPIAddress is the host:port the regtest reaches the API on: the bind

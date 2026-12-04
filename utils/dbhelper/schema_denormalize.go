@@ -165,6 +165,9 @@ func keysIn(alias string, cols []string, keys [][]interface{}) (string, []interf
 
 // TruncateTable empties schema.table (TRUNCATE TABLE: an init of a denormalized table).
 func TruncateTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return pgSimpleTableStatement(ctx, conn, "TRUNCATE TABLE", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
@@ -176,9 +179,12 @@ func TruncateTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (
 
 // CDCPosition is the last checkpoint a CDC reader committed on its target, read in
 // schema.table (the CDC's position table, made when missing: one row per reader, the reader's
-// name its key); 0 and "" when none. MariaDB and MySQL only: the CDC refuses a PostgreSQL target
-// before any of its SQL (the engine checks), so this function has no PostgreSQL side.
+// name its key); 0 and "" when none. PostgreSQL: the same table in the schema of that name of the
+// target's database (a PostgreSQL CDC destination keeps its position there, with its rows).
 func CDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader string) (int64, string, string, error) {
+	if IsPostgresConn(conn) {
+		return cdcPositionPostgres(ctx, conn, schema, table, reader)
+	}
 	quoted, err := quotedTable(schema, table)
 	if err != nil {
 		return 0, "", "", err
@@ -200,9 +206,12 @@ func CDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader str
 }
 
 // SaveCDCPosition records reader's last checkpoint in schema.table, in the transaction open on
-// conn, the one of the rows it applied (the table made by CDCPosition at start). MariaDB and
-// MySQL only, as CDCPosition.
+// conn, the one of the rows it applied (the table made by CDCPosition at start). PostgreSQL: an
+// INSERT ... ON CONFLICT on the reader.
 func SaveCDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader string, seq int64, gtid string) (string, error) {
+	if IsPostgresConn(conn) {
+		return saveCDCPositionPostgres(ctx, conn, schema, table, reader, seq, gtid)
+	}
 	quoted, err := quotedTable(schema, table)
 	if err != nil {
 		return "", err
@@ -214,8 +223,22 @@ func SaveCDCPosition(ctx context.Context, conn *sqlx.Conn, schema, table, reader
 
 // DeleteCDCPosition drops reader's row of the CDC's position table schema.table (a reset of its
 // stream: it starts again from the new initial load); nothing when the table or the row is not
-// there. MariaDB and MySQL only, as CDCPosition.
-func DeleteCDCPosition(ctx context.Context, db sqlx.ExtContext, schema, table, reader string) (string, error) {
+// there. PostgreSQL: the same, the table found by to_regclass.
+func DeleteCDCPosition(ctx context.Context, db RebindQueryExecer, schema, table, reader string) (string, error) {
+	if IsPostgresConn(db) {
+		quoted, err := pgTable(schema, table)
+		if err != nil {
+			return "", err
+		}
+		var exists bool
+		check := "SELECT to_regclass($1) IS NOT NULL"
+		if err := db.QueryRowxContext(ctx, check, quoted).Scan(&exists); err != nil || !exists {
+			return check, err
+		}
+		query := "DELETE FROM " + quoted + " WHERE reader = $1"
+		_, err = db.ExecContext(ctx, query, reader)
+		return query, err
+	}
 	quoted, err := quotedTable(schema, table)
 	if err != nil {
 		return "", err

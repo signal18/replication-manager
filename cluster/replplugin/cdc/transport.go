@@ -44,6 +44,11 @@ type Transport interface {
 	PendingBytes() int64
 	// Clear drops every checkpoint waiting: those of an initial load that did not finish
 	Clear() error
+	// MarkStale adds r to the ranges of checkpoints the reader skips (wire.StaleMarker): an
+	// init run interrupted, published again after them
+	MarkStale(r wire.SeqRange) error
+	// Stale is the ranges the reader skips, none when no marker was written
+	Stale() ([]wire.SeqRange, error)
 }
 
 // CheckpointStream is one checkpoint being written into a transport.
@@ -87,6 +92,18 @@ func publish(tr Transport, m wire.Manifest, files map[string][]byte) error {
 
 // publishSized is publish, with the size of the checkpoint written.
 func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
+	n, err := publishTo(tr, m, files)
+	if err != nil {
+		return 0, err
+	}
+	streamBytes.Add(n)
+	publishedSeq.Store(m.Seq)
+	return n, nil
+}
+
+// publishTo writes one checkpoint into tr and returns its size, without the live stream's counters
+// (a version's sub-stream has its own numbers).
+func publishTo(tr Transport, m wire.Manifest, files map[string][]byte) (int64, error) {
 	if m.SourceTime == 0 {
 		m.SourceTime = time.Now().Unix() // an init part: the time it was read
 	}
@@ -102,8 +119,6 @@ func publishSized(tr Transport, m wire.Manifest, files map[string][]byte) (int64
 	if err := w.Close(); err != nil {
 		return 0, err
 	}
-	streamBytes.Add(cw.n)
-	publishedSeq.Store(m.Seq)
 	return cw.n, nil
 }
 
@@ -188,8 +203,9 @@ func decodeCheckpoint(r io.Reader) (wire.Manifest, map[string][]byte, error) {
 	if err := json.Unmarshal(mb, &m); err != nil {
 		return m, nil, err
 	}
-	// wire 1 wrote the same checkpoints (replication-manager applied them): kept after an upgrade
-	if m.Wire != 1 && m.Wire != wire.WireVersion {
+	// wires 1 and 2 wrote the same checkpoints: kept after an upgrade, so a running index does not
+	// restart its init
+	if m.Wire != 1 && m.Wire != 2 && m.Wire != wire.WireVersion {
 		return m, nil, fmt.Errorf("checkpoint of wire %d, this plugin wire %d", m.Wire, wire.WireVersion)
 	}
 	return m, files, nil
@@ -207,7 +223,7 @@ type diskQueue struct {
 func (w *diskQueue) waitRoom() {
 	for waited := false; ; waited = true {
 		p := wire.PendingBytes(w.dir)
-		if p <= w.maxPending {
+		if p <= w.maxPending && !w.overInFlight() {
 			if waited && w.paused != nil {
 				w.paused(0) // room again: the pause ends
 			}
@@ -218,6 +234,21 @@ func (w *diskQueue) waitRoom() {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// overInFlight: the checkpoints not applied reach the count its reader takes in flight (its
+// InFlightMark; none written: no bound but the bytes).
+func (w *diskQueue) overInFlight() bool {
+	var f wire.InFlight
+	if found, err := w.Mark(wire.InFlightMark, &f); err != nil || !found || f.N <= 0 {
+		return false
+	}
+	return len(pendingCheckpoints(w.dir, 0)) >= f.N
+}
+
+// SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
+func (w *diskQueue) SetInFlight(n int) error {
+	return w.PutMark(wire.InFlightMark, wire.InFlight{N: n, At: time.Now().UTC().Format(time.RFC3339)})
 }
 
 type diskStream struct {
@@ -272,6 +303,40 @@ func (w *diskQueue) Clear() error {
 		}
 	}
 	return nil
+}
+
+func (w *diskQueue) MarkStale(r wire.SeqRange) error {
+	ranges, err := w.Stale()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(w.dir, 0750); err != nil {
+		return err
+	}
+	b, err := json.Marshal(wire.AddStaleRange(ranges, r))
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(w.dir, wire.StaleMarker)
+	if err := os.WriteFile(path+".tmp", b, 0640); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+func (w *diskQueue) Stale() ([]wire.SeqRange, error) {
+	b, err := os.ReadFile(filepath.Join(w.dir, wire.StaleMarker))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ranges []wire.SeqRange
+	if err := json.Unmarshal(b, &ranges); err != nil {
+		return nil, fmt.Errorf("%s: %w", wire.StaleMarker, err)
+	}
+	return ranges, nil
 }
 
 // pendingCheckpoints are the seqs of the checkpoint files of dir after after, in order.

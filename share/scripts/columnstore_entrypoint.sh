@@ -202,6 +202,45 @@ configure_memory() {
 	fi
 }
 
+# ColumnStore counts its cores in the cgroup SystemConfig/CGroup names (configure_memory sets
+# "."): /sys/fs/cgroup/<CGroup>/cpuset.cpus on cgroup v2. A container's own cgroup leaves that
+# file empty (only cpuset.cpus.effective is filled), which ColumnStore counts as ONE core:
+# PrimProc then sizes its thread pool to 2 * 1 threads (log: "FairThreadPool started 2
+# thread/-s") and a 16-core server scanned with 2 (a test child, 03/12: every ColumnStore query
+# at about 2 cores whatever the other thread settings). PrimitiveServers/NumCores overrides the
+# count (primproc.cpp): set to the container's CPU quota (cpu.max), or to the cores it may run
+# on (cpuset.cpus.effective) without a quota. Only when ColumnStore would miscount, only when
+# NumCores is not set already (a value set by hand is the client's, F1), logged as the command
+# that reproduces it (F11).
+configure_cores() {
+	local cg="${CS_CGROUP_ROOT:-/sys/fs/cgroup}"
+	[ -r $cg/cgroup.controllers ] || return 0 # cgroup v1: cpuset.cpus is filled
+	local group cpus
+	group="$(mcsGetConfig SystemConfig CGroup 2>/dev/null || true)"
+	if [ -z "$group" ] || [ "$group" = "just_no_group_use_local" ]; then
+		return 0 # no group: ColumnStore counts the cores of /proc
+	fi
+	cpus="$(cat "$cg/$group/cpuset.cpus" 2>/dev/null || true)"
+	[ -z "$cpus" ] || return 0 # a cpuset set: ColumnStore counts it right
+	if [ -n "$(mcsGetConfig PrimitiveServers NumCores 2>/dev/null || true)" ]; then
+		log "Columnstore.xml PrimitiveServers/NumCores kept (set already)"
+		return 0
+	fi
+	local n="" quota period
+	read -r quota period _ <"$cg/cpu.max" 2>/dev/null || true
+	if [[ "${quota:-}" =~ ^[0-9]+$ && "${period:-}" =~ ^[0-9]+$ && "$period" -gt 0 ]]; then
+		n=$(((quota + period - 1) / period))
+	else
+		n="$(nproc 2>/dev/null || true)"
+	fi
+	[[ "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]] || { log "PrimitiveServers/NumCores not set: no CPU quota nor core count"; return 0; }
+	if gosu mysql /usr/bin/mcsSetConfig PrimitiveServers NumCores "$n"; then
+		log "Columnstore.xml PrimitiveServers/NumCores = $n (cgroup v2 cpuset.cpus empty: ColumnStore would count 1 core): mcsSetConfig PrimitiveServers NumCores $n"
+	else
+		log "could not set PrimitiveServers/NumCores"
+	fi
+}
+
 # The Columnstore.xml settings replication-manager's configurator renders (the enginemcs
 # ruleset of the moduleset, file /etc/mysql/columnstore/Columnstore.settings): one
 # "<Section> <Key> <Value>" per line, today the memory of the columnstore share of
@@ -212,9 +251,59 @@ configure_memory() {
 # start, before the processes read it. A value 0 keeps ColumnStore's own; no file (a server
 # without the mcs tag, or an older replication-manager), nothing changes.
 CS_SETTINGS=/etc/mysql/columnstore/Columnstore.settings
+CS_THREADS=/docker-entrypoint-initdb.d/columnstore_threads.settings
+# what replication-manager set from it, on the ColumnStore volume (Columnstore.xml's lifetime)
+CS_THREADS_MARK="${CS_THREADS_MARK:-/var/lib/columnstore/local/replication-manager.threads}"
 apply_settings() {
+	# the thread settings for the server's cores (replication-manager, prov-db-columnstore-threads):
+	# set and recorded on the ColumnStore volume; the switch off, the keys replication-manager set
+	# are removed (only those still holding its value); then the moduleset's settings, which may
+	# override them
+	if [ -r "$CS_THREADS" ]; then
+		apply_settings_file "$CS_THREADS"
+		record_repman_threads
+	elif [ -r "$CS_THREADS_MARK" ]; then
+		remove_repman_threads
+	fi
+	[ -r "$CS_SETTINGS" ] && apply_settings_file "$CS_SETTINGS"
+	return 0
+}
+
+# record_repman_threads lists in $CS_THREADS_MARK the keys and values replication-manager set from
+# $CS_THREADS: what it may remove later, never more.
+record_repman_threads() {
 	local section key value
-	[ -r "$CS_SETTINGS" ] || return 0
+	mkdir -p "$(dirname "$CS_THREADS_MARK")"
+	while read -r section key value _; do
+		case "$section" in '' | '#'*) continue ;; esac
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		echo "$section $key $value"
+	done <"$CS_THREADS" >"$CS_THREADS_MARK.tmp" && mv "$CS_THREADS_MARK.tmp" "$CS_THREADS_MARK"
+}
+
+# remove_repman_threads removes from Columnstore.xml each key of $CS_THREADS_MARK that still holds
+# replication-manager's value (a value changed since is the client's: kept, F1), each removal
+# logged as the command that reproduces it (F11); the record is then deleted.
+remove_repman_threads() {
+	local section key value cur
+	while read -r section key value _; do
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		cur="$(mcsGetConfig "$section" "$key" 2>/dev/null)"
+		if [ "$cur" != "$value" ]; then
+			log "Columnstore.xml $section/$key kept: $cur is not the value replication-manager set ($value)"
+			continue
+		fi
+		if gosu mysql /usr/bin/mcsSetConfig -x "$section" "$key" "$value"; then
+			log "Columnstore.xml $section/$key removed (replication-manager's $value, prov-db-columnstore-threads off): mcsSetConfig -x $section $key $value"
+		else
+			log "could not remove Columnstore.xml $section/$key"
+		fi
+	done <"$CS_THREADS_MARK"
+	rm -f "$CS_THREADS_MARK"
+}
+
+apply_settings_file() {
+	local section key value
 	while read -r section key value _; do
 		case "$section" in
 			'' | '#'*) continue ;;
@@ -232,7 +321,7 @@ apply_settings() {
 		else
 			log "could not set Columnstore.xml $section/$key"
 		fi
-	done <"$CS_SETTINGS"
+	done <"$1"
 }
 
 # CMAPI reverse-resolves every node name (gethostbyaddr: the primary detection, the
@@ -535,6 +624,7 @@ case "${1:-}" in
 		prepare_volume
 		configure_cmapi
 		configure_memory
+		configure_cores
 		apply_settings
 		bound_logs
 		log "starting the node $(hostname -f 2>/dev/null || hostname)"

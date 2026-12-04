@@ -27,6 +27,8 @@ export const settingsService = {
   clearAppSetting,
   resetAppFromTemplate,
   previewResetAppTemplateImpact,
+  applyAppTemplate,
+  clearAppTemplateOverride,
   getAppTemplateContent,
   saveAppTemplateContent,
   deleteAppTemplateContent,
@@ -126,6 +128,16 @@ function createLocalAppTemplateCopy(clusterName, templateName, localTemplateName
 	return getApi(baseURL).post(`clusters/${clusterName}/templates/apps/${templateName}/content/actions/create-local-copy`, {
 		localTemplateName
 	})
+}
+
+// apply the app's own template: the reset with the overrides kept, then the refresh of the service
+function applyAppTemplate(clusterName, appId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/settings/actions/apply-template`)
+}
+
+// forget an override: the next reset takes the template's value
+function clearAppTemplateOverride(clusterName, appId, key, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/settings/actions/template-override/clear/${encodeURIComponent(key)}`)
 }
 
 function saveAppAsTemplate( clusterName, appId, template, baseURL) {

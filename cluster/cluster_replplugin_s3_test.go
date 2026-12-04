@@ -162,8 +162,8 @@ func TestPushReplStreamCap(t *testing.T) {
 	}
 }
 
-// The indexes and their streams (CDC_S3_STREAM.md): the destination reads its table-mode
-// indexes, or all when it names none; the publisher captures all for its table pattern and each
+// The indexes and their streams (CDC_S3_STREAM.md): the destination reads its indexes (table mode,
+// and index mode: its publisher unpacks it), or all when it names none; the publisher captures all for its table pattern and each
 // index a subscriber declares, with that index's tables only; each stream end has its TOML.
 func TestReplicationIndexStreams(t *testing.T) {
 	dst := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir()}}
@@ -173,14 +173,15 @@ func TestReplicationIndexStreams(t *testing.T) {
 	for _, e := range []config.ReplicationPluginIndex{
 		{Name: "orders", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh_innodb"},
 		{Name: "stock", Mode: "table", Tables: []string{"app.stock"}, SlaveSchema: "dwh_duckdb", Destination: "duckdb"},
-		{Name: "report", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh_innodb", SlaveTable: "report"}, // index mode: not through S3
+		{Name: "report", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh_innodb", SlaveTable: "report"}, // index mode: unpacked by its publisher
 	} {
 		if err := dst.Conf.PutReplicationPluginIndex(e); err != nil {
 			t.Fatal(err)
 		}
 	}
 	names, defs := dst.replFeedIndexes()
-	if len(names) != 2 || names[0] != "orders" || names[1] != "stock" || defs["orders"].Schema != "dwh_innodb" || defs["orders"].Tables[0] != "app.orders" {
+	if len(names) != 3 || names[0] != "orders" || names[1] != "report" || names[2] != "stock" || defs["orders"].Schema != "dwh_innodb" || defs["orders"].Tables[0] != "app.orders" ||
+		defs["report"].SQL == "" || defs["report"].TableMode() || defs["report"].Table != "report" {
 		t.Fatalf("the destination's streams: %v %+v", names, defs)
 	}
 	if p := dst.replStreamTOML("feed", "orders"); filepath.Base(p) != "feed-orders.toml" {
@@ -195,11 +196,12 @@ func TestReplicationIndexStreams(t *testing.T) {
 		{Cluster: "dwh", URI: "u", Stream: "orders", Index: defs["orders"]},
 		{Cluster: "dwh", URI: "u", Stream: "stock", Index: defs["stock"]},
 		{Cluster: "other", URI: "v", Stream: "orders", Index: &wire.Index{Name: "orders", Mode: "table", Tables: []string{"app.x"}}}, // the first one's definition wins
-		{Cluster: "bad", URI: "w", Stream: "q", Index: &wire.Index{Name: "q", SQL: "SELECT 1"}},                                      // index mode: refused
+		{Cluster: "idx", URI: "w", Stream: "q", Index: &wire.Index{Name: "q", SQL: "SELECT 1"}},                                      // index mode: unpacked here
+		{Cluster: "bad", URI: "w", Stream: "e", Index: &wire.Index{Name: "e"}},                                                       // no query, no table: refused
 		{Cluster: "old", URI: "z", Stream: "all"},
 	}
 	pub, pdefs := src.replPublishIndexes(subs)
-	if len(pub) != 3 || pub[0] != "all" || pub[1] != "orders" || pub[2] != "stock" {
+	if len(pub) != 4 || pub[0] != "all" || pub[1] != "orders" || pub[2] != "q" || pub[3] != "stock" {
 		t.Fatalf("the published streams: %v", pub)
 	}
 	if pdefs["orders"].Tables[0] != "app.orders" || pdefs["orders"].Init != "select" || pdefs["all"] != nil {

@@ -7,7 +7,9 @@ package dbhelper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -182,7 +184,7 @@ func TestCDCPosition(t *testing.T) {
 }
 
 // A fresh seed drops the CDC's own tables only: the prefix matched literally (cdc\_%), the other
-// tables of the schema kept; PostgreSQL refused.
+// tables of the schema kept; on PostgreSQL the same in its catalog.
 func TestDropTablesWithPrefix(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -197,8 +199,11 @@ func TestDropTablesWithPrefix(t *testing.T) {
 	if err != nil || len(done) != 2 {
 		t.Fatalf("%v %v", done, err)
 	}
-	if _, err := DropTablesWithPrefix(context.Background(), x, postgres17, "replication_manager_schema", "cdc_"); !errors.Is(err, ErrNoStorageEngine) {
-		t.Fatal("PostgreSQL must be refused")
+	// PostgreSQL (a CDC destination): its catalog, its quoting
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE $2")).WithArgs("replication_manager_schema", `cdc\_%`).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("cdc_position"))
+	mock.ExpectExec(regexp.QuoteMeta(`DROP TABLE IF EXISTS "replication_manager_schema"."cdc_position"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	if done, err := DropTablesWithPrefix(context.Background(), x, postgres17, "replication_manager_schema", "cdc_"); err != nil || len(done) != 1 {
+		t.Fatalf("PostgreSQL: %v %v", done, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -289,3 +294,56 @@ func TestDeleteRowsJoinTable(t *testing.T) {
 	}
 }
 
+
+// TableHasRows: one row read at most, an empty table is no error.
+func TestTableHasRows(t *testing.T) {
+	conn, mock := stagingConn(t)
+	ctx := context.Background()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`sales` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	if has, _, err := TableHasRows(ctx, conn, "dwh", "sales"); err != nil || has {
+		t.Fatalf("empty: %v %v", has, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`sales` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	if has, _, err := TableHasRows(ctx, conn, "dwh", "sales"); err != nil || !has {
+		t.Fatalf("filled: %v %v", has, err)
+	}
+}
+
+// An OR list of keys is a tree as deep as its keys in DuckDB's optimizer: 1000 keys in one DELETE
+// overflowed the server's connection thread stack and killed MariaDB (12.3.4, ha_duckdb). Whatever
+// the caller's batch, one statement names DeleteRowsByKeyOrMax keys at most.
+func TestDeleteRowsByKeyBoundsItsOrList(t *testing.T) {
+	var ors []int
+	raw, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+		if !strings.HasPrefix(actual, "DELETE FROM `dwh`.`sales` WHERE ") {
+			return fmt.Errorf("unexpected %q", actual)
+		}
+		ors = append(ors, strings.Count(actual, " OR ")+1)
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := sqlx.NewDb(raw, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 2*DeleteRowsByKeyOrMax + 50
+	keys := make([][]interface{}, n)
+	for i := range keys {
+		keys[i] = []interface{}{int64(i), int64(i % 7)}
+	}
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("DELETE").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	if q, err := DeleteRowsByKey(context.Background(), conn, "dwh", "sales", []string{"a", "b"}, keys); err != nil {
+		t.Fatalf("%v (%s)", err, q)
+	}
+	if len(ors) != 3 || ors[0] != DeleteRowsByKeyOrMax || ors[1] != DeleteRowsByKeyOrMax || ors[2] != 50 {
+		t.Fatalf("keys per statement %v, want %d, %d, 50", ors, DeleteRowsByKeyOrMax, DeleteRowsByKeyOrMax)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

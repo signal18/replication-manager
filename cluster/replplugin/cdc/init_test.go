@@ -5,6 +5,7 @@
 package cdc
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"database/sql"
@@ -347,7 +348,7 @@ func TestRunInitStream(t *testing.T) {
 	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
 		t.Fatal("column store part bounds")
 	}
-	if r, b := initPartLimits("InnoDB"); r != initPartRows || b != initPartBytes {
+	if r, b := initPartLimits("InnoDB"); r != rowInitPartRows || b != rowInitPartBytes {
 		t.Fatal("row engine part bounds")
 	}
 }
@@ -869,10 +870,16 @@ func TestPartitionListenerAndClosed(t *testing.T) {
 		t.Fatal("a day period is closed once it ended")
 	}
 	ip := &partitioning{column: "id", period: "1m", step: 1000000, ahead: 1}
-	ipt := &partitionedTable{p: ip, top: 2500000}
+	ipt := &partitionedTable{p: ip, top: 2500000, written: true}
 	ic := ipt.closed(time.Now())
 	if !ic("p00000000000000") || !ic("p00000001000000") || ic("p00000002000000") {
 		t.Fatal("an id range is closed below the step of the highest id")
+	}
+	// nothing written since the plugin started (an init's rows already in place): the ranges
+	// below the last partition are closed, not none (the archive of a 212M-row init never ran)
+	fresh := (&partitionedTable{p: &partitioning{column: "w", period: "25", step: 25}, last: 725}).closed(time.Now())
+	if !fresh("p00000000000000") || !fresh("p00000000000700") || fresh("p00000000000725") {
+		t.Fatal("an id range with nothing written since the start is closed below its last partition")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -938,11 +945,19 @@ func TestPartitionRanges(t *testing.T) {
 // may have left half or whole); the next parts go without: the init emptied the table.
 func TestInitPartDeletes(t *testing.T) {
 	a := &applier{}
-	if !a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") {
-		t.Fatal("first part with deletes, the next ones without")
+	if !a.initPartDeletes("i@1|dwh.t") || !a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("the parts delete their keys until one is applied whole")
+	}
+	a.initPartsApplied("i@1|dwh.t")
+	if a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("the next parts without")
 	}
 	if !a.initPartDeletes("j@1|dwh.u") {
 		t.Fatal("each table's first part deletes")
+	}
+	a.initPartFailed("i@1|dwh.t")
+	if !a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("a part failed: the parts applied again delete first")
 	}
 	if b := (&applier{}); !b.initPartDeletes("i@1|dwh.t") {
 		t.Fatal("a new process deletes on its first part again")
@@ -963,7 +978,6 @@ func TestPrunePaused(t *testing.T) {
 	}
 }
 
-
 // An index's id: its definition, and its generation when it has one (added again after a removal:
 // a new id, its init runs again); no generation keeps the ids of before.
 func TestIndexIDGeneration(t *testing.T) {
@@ -974,5 +988,79 @@ func TestIndexIDGeneration(t *testing.T) {
 	idx.Generation = 2
 	if g1 == plain || indexID(idx) == g1 || indexID(wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}) != plain {
 		t.Fatal("generation in the id")
+	}
+}
+
+// The partition column of an index comes from a source table: the init's earliest value is
+// read on that table (its index), never on the whole query.
+func TestPartitionOrigin(t *testing.T) {
+	m := &indexMeta{part: &partitioning{column: "ol_w_id"}, fields: []field{{name: "amount"}, {name: "ol_w_id", schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}}
+	if f := m.partitionOrigin(); f == nil || f.orgTable != "order_line1" || f.orgName != "ol_w_id" {
+		t.Fatalf("%+v", f)
+	}
+	m.part.column = "amount"
+	if f := m.partitionOrigin(); f != nil {
+		t.Fatalf("an expression has no origin: %+v", f)
+	}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT @@gtid_current_pos").WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-5"))
+	mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(`ol_w_id`) FROM `s`.`order_line1`")).WillReturnRows(sqlmock.NewRows([]string{"m"}).AddRow("1"))
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), query: "SELECT big join", partColumn: "ol_w_id", minOf: &field{schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}
+	if _, from, err := s.open(context.Background()); err != nil || from != "1" {
+		t.Fatalf("%q %v", from, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSplitRowsKeepsLinesAligned: an init part split for parallel workers keeps every row with
+// its key, each line once, in slices as even as the lines allow.
+func TestSplitRowsKeepsLinesAligned(t *testing.T) {
+	var rows, keys []byte
+	for i := 0; i < 10; i++ {
+		rows = append(rows, []byte(fmt.Sprintf("r%d\tx\n", i))...)
+		keys = append(keys, []byte(fmt.Sprintf("k%d\n", i))...)
+	}
+	g := &partRows{rows: rows, keys: keys, n: 10}
+	out := splitRows(g, 3)
+	if len(out) != 3 {
+		t.Fatalf("slices: %d, want 3", len(out))
+	}
+	var n int64
+	var allRows, allKeys []byte
+	for i := 1; i <= 3; i++ {
+		s := out[fmt.Sprintf("#%d", i)]
+		if s == nil {
+			t.Fatalf("slice #%d missing", i)
+		}
+		if got := int64(bytes.Count(s.rows, []byte{'\n'})); got != s.n || int64(bytes.Count(s.keys, []byte{'\n'})) != s.n {
+			t.Fatalf("slice #%d: %d rows counted, %d lines", i, s.n, got)
+		}
+		for r := s.rows; len(r) > 0; {
+			var line, k []byte
+			line, r = cutLine(r)
+			k, s.keys = cutLine(s.keys)
+			if line[1] != k[1] {
+				t.Fatalf("row %q with key %q", line, k)
+			}
+		}
+		n += s.n
+		allRows = append(allRows, out[fmt.Sprintf("#%d", i)].rows...)
+		_ = allKeys
+	}
+	if n != 10 || !bytes.Equal(allRows, rows) {
+		t.Fatalf("rows lost or reordered: %d, %q", n, allRows)
+	}
+	if one := splitRows(g, 1); len(one) != 1 || one["#1"] != g {
+		t.Fatalf("one thread: %v", one)
+	}
+	if few := splitRows(&partRows{rows: []byte("a\n"), keys: []byte("a\n"), n: 1}, 4); len(few) != 1 {
+		t.Fatalf("fewer rows than threads: %d slices", len(few))
 	}
 }

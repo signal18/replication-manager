@@ -645,13 +645,7 @@ func (cluster *Cluster) isDynamicResizeDailyWindowNow() bool {
 // cluster's service of the same name. A server with no source cluster known is this
 // cluster's own (the rule of the PostgreSQL election, cluster_fail_postgres.go).
 func (cluster *Cluster) resizeServers() []*ServerMonitor {
-	own := make([]*ServerMonitor, 0, len(cluster.Servers))
-	for _, s := range cluster.Servers {
-		if s != nil && (s.SourceClusterName == "" || s.SourceClusterName == cluster.Name) {
-			own = append(own, s)
-		}
-	}
-	return own
+	return cluster.ownServers()
 }
 
 // anyServerRunningJobs reports whether a dbjob (backup, optimize, reseed, ...) is executing on

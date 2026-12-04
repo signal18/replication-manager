@@ -154,6 +154,9 @@ func GetTableForeignKeyNames(db *sqlx.DB, myver *version.Version, schema, table 
 // DropTableConn drops schema.table on a pinned connection (its session settings apply:
 // FOREIGN_KEY_CHECKS=0 during a restore).
 func DropTableConn(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return pgSimpleTableStatement(ctx, conn, "DROP TABLE", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
@@ -251,9 +254,19 @@ func AddChannelReplicateWildIgnoreTable(ctx context.Context, db *sqlx.DB, myver 
 	return merged, q1 + "; " + q2 + "; " + q3, err
 }
 
-// DeleteRowsByKey deletes, in one statement, the rows of schema.table whose key columns
-// hold one of keys (a NULL key part matched with IS NULL): the deletes of a replication
-// plugin's checkpoint (#2015).
+// DeleteRowsByKeyOrMax is the most keys one DELETE of DeleteRowsByKey names. Its WHERE is an OR
+// of one conjunction per key, a tree as deep as the keys: DuckDB's optimizer recurses on it
+// (ConstantOrNullSimplification), on the server's connection thread and its thread_stack (292 KB
+// by default): an OR of 1000 keys overflowed that stack and killed the server without even its
+// "got signal" trace (a test child 03/12, MariaDB 12.3.4 with ha_duckdb; 400 keys passed). The
+// bound is the statement's, whatever the caller's batch: more keys are more statements.
+const DeleteRowsByKeyOrMax = 100
+
+// DeleteRowsByKey deletes the rows of schema.table whose key columns hold one of keys (a NULL key
+// part matched with IS NULL): the deletes of a replication plugin's checkpoint (#2015). One
+// statement per DeleteRowsByKeyOrMax keys, on conn (in its transaction when one is open); the
+// query returned is the last one sent. MariaDB and MySQL only: a CDC destination is one of them
+// (PostgreSQL has no CDC destination).
 func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
 	if len(keys) == 0 || len(keyColumns) == 0 {
 		return "", nil
@@ -262,26 +275,32 @@ func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string,
 	if err != nil {
 		return "", err
 	}
-	var ors []string
-	var args []interface{}
-	for _, k := range keys {
-		if len(k) != len(keyColumns) {
-			return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
-		}
-		parts := make([]string, len(keyColumns))
-		for i, c := range keyColumns {
-			if k[i] == nil {
-				parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
-				continue
+	var query string
+	for start := 0; start < len(keys); start += DeleteRowsByKeyOrMax {
+		end := min(start+DeleteRowsByKeyOrMax, len(keys))
+		var ors []string
+		var args []interface{}
+		for _, k := range keys[start:end] {
+			if len(k) != len(keyColumns) {
+				return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
 			}
-			parts[i] = QuoteMySQLIdentifier(c) + " = ?"
-			args = append(args, k[i])
+			parts := make([]string, len(keyColumns))
+			for i, c := range keyColumns {
+				if k[i] == nil {
+					parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
+					continue
+				}
+				parts[i] = QuoteMySQLIdentifier(c) + " = ?"
+				args = append(args, k[i])
+			}
+			ors = append(ors, "("+strings.Join(parts, " AND ")+")")
 		}
-		ors = append(ors, "("+strings.Join(parts, " AND ")+")")
+		query = "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			return query, err
+		}
 	}
-	query := "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
-	_, err = conn.ExecContext(ctx, query, args...)
-	return query, err
+	return query, nil
 }
 
 // LoadDataLocal loads rows in LOAD DATA's default format (tab-separated, \N for NULL,
@@ -298,6 +317,36 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 	query := "LOAD DATA LOCAL INFILE 'Reader::" + name + "' INTO TABLE " + quoted + " CHARACTER SET binary"
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
+}
+
+// SessionWarnings are the warnings and notes of the last statement run on conn (MariaDB and MySQL:
+// SHOW WARNINGS, at most limit of them, "Level Code: Message"), so a LOAD DATA LOCAL that turned a
+// value into another (a value the column refuses becomes its zero, a warning only) is seen. The
+// statement run is returned (F11). PostgreSQL: none, an early return: its COPY and INSERT fail on a
+// value the column refuses, they never convert it with a warning.
+func SessionWarnings(ctx context.Context, conn *sqlx.Conn, limit int) ([]string, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", nil
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	query := fmt.Sprintf("SHOW WARNINGS LIMIT %d", limit)
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var level, message string
+		var code int64
+		if err := rows.Scan(&level, &code, &message); err != nil {
+			return out, query, err
+		}
+		out = append(out, fmt.Sprintf("%s %d: %s", level, code, message))
+	}
+	return out, query, rows.Err()
 }
 
 // deleteByKeyJoinMin: from this many keys, DeleteRowsByKeyJoin deletes through a join rather than an
@@ -350,6 +399,29 @@ func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table str
 		return q, err
 	}
 	return DeleteRowsJoinTable(ctx, conn, schema, table, schema, "replication_manager_delete_keys", keyColumns, true)
+}
+
+// DeleteRowsByKeyIn deletes, in one statement, the rows of schema.table whose key columns equal
+// one of keys, as one IN list of tuples (`(c1, c2) IN ((?, ?), ...)`; a NULL key part never
+// matches): the delete of an engine that deletes row by row through a join or an OR list but takes
+// an IN list in one pass (DuckDB: 5000 keys in 0.4 s, where a join with a keys table ran for
+// minutes). The caller keeps the list under the server's in_predicate_conversion_threshold, past
+// which the IN list becomes a join again. MariaDB and MySQL only (a CDC destination).
+func DeleteRowsByKeyIn(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
+	if len(keys) == 0 || len(keyColumns) == 0 {
+		return "", nil
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	where, args, err := keysIn(quoted, keyColumns, keys)
+	if err != nil {
+		return "", err
+	}
+	query := "DELETE FROM " + quoted + " WHERE " + where
+	_, err = conn.ExecContext(ctx, query, args...)
+	return query, err
 }
 
 // DeleteRowsJoinTable deletes, in one statement, the rows of schema.table whose cols equal a row of

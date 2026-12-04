@@ -496,3 +496,98 @@ echo "dml=$(proc_pids DMLProc) wes=$(proc_pids WriteEngineServer)"; proc_alive D
 		t.Fatalf("%v %q", err, out)
 	}
 }
+
+// ColumnStore's thread keys: the entrypoint records what replication-manager set from its thread
+// file; with the file gone (prov-db-columnstore-threads off) it removes only the keys that still
+// hold replication-manager's value, each logged with its command; a key the client changed stays.
+func TestColumnstoreEntrypointRepmanThreads(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	threads := filepath.Join(dir, "threads.settings")
+	os.WriteFile(threads, []byte("# test\nDBBC NumThreads 16\nRowAggregation RowAggrThreads 16\nRowAggregation RowAggrBuckets 64\n"), 0644)
+	script := `eval "$(sed -n '/^log()/p;/^apply_settings()/,/^}/p;/^apply_settings_file()/,/^}/p;/^record_repman_threads()/,/^}/p;/^remove_repman_threads()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+store="$DIR/xml"; : >"$store"
+mcsGetConfig() { grep "^$1/$2=" "$store" | cut -d= -f2; }
+mcsSetConfig() { if [ "$1" = -x ]; then grep -v "^$2/$3=" "$store" >"$store.n"; mv "$store.n" "$store"; else grep -v "^$1/$2=" "$store" >"$store.n"; echo "$1/$2=$3" >>"$store.n"; mv "$store.n" "$store"; fi; }
+gosu() { shift; local c; c="$(basename "$1")"; shift; "$c" "$@"; }
+CS_SETTINGS="$DIR/none" CS_THREADS="$DIR/threads.settings" CS_THREADS_MARK="$DIR/mark"
+apply_settings >/dev/null
+echo "set: $(sort "$store" | tr '\n' ' ')"
+mcsSetConfig RowAggregation RowAggrBuckets 128   # the client's own value since
+CS_THREADS="$DIR/gone"
+apply_settings | sed 's/^.*columnstore-entrypoint: //'
+echo "left: $(sort "$store" | tr '\n' ' ') mark=$( [ -e "$DIR/mark" ] && echo yes || echo no)"`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	got := string(out)
+	for _, want := range []string{
+		"set: DBBC/NumThreads=16 RowAggregation/RowAggrBuckets=64 RowAggregation/RowAggrThreads=16",
+		"Columnstore.xml DBBC/NumThreads removed (replication-manager's 16, prov-db-columnstore-threads off): mcsSetConfig -x DBBC NumThreads 16",
+		"Columnstore.xml RowAggregation/RowAggrBuckets kept: 128 is not the value replication-manager set (64)",
+		"left: RowAggregation/RowAggrBuckets=128  mark=no",
+	} {
+		if err != nil || !strings.Contains(got, want) {
+			t.Fatalf("%v: want %q in\n%s", err, want, got)
+		}
+	}
+}
+
+// The jobs launcher's TERM handler, as PID 1 of the jobs container: it stops the job in flight
+// and exits, never signals PID 1 (itself: the handler re-entered until bash overflowed its stack).
+func TestDbjobsLauncherSigtermHandler(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	script := `eval "$(sed -n '/^function sigterm_handler()/,/^}/p' ../share/scripts/dbjobs_launcher_with_sigterm.sh)"
+kill() { echo "kill $*"; }
+job_pid=4242 LAUNCHER_PID=1
+( sigterm_handler ); echo "exit=$?"
+job_pid="" LAUNCHER_PID=77
+( sigterm_handler ); echo "exit=$?"`
+	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "kill -TERM 4242\nexit=0\nkill -TERM 1\nexit=0" {
+		t.Fatalf("%v %q", err, out)
+	}
+}
+
+// ColumnStore's core count on cgroup v2: the container's own cgroup has an empty cpuset.cpus,
+// which ColumnStore counts as one core (2 PrimProc threads on a 16-core server). The entrypoint
+// sets PrimitiveServers/NumCores to the CPU quota then, and only then: a filled cpuset, no
+// CGroup, or a NumCores already set are left alone.
+func TestColumnstoreEntrypointNumCores(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	script := `eval "$(sed -n '/^log()/p;/^configure_cores()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh)"
+store="$DIR/xml"; : >"$store"
+mcsGetConfig() { grep "^$1/$2=" "$store" | cut -d= -f2; }
+mcsSetConfig() { grep -v "^$1/$2=" "$store" >"$store.n"; echo "$1/$2=$3" >>"$store.n"; mv "$store.n" "$store"; }
+gosu() { shift; local c; c="$(basename "$1")"; shift; "$c" "$@"; }
+export CS_CGROUP_ROOT="$DIR/cg"; mkdir -p "$DIR/cg"
+: >"$DIR/cg/cgroup.controllers"; : >"$DIR/cg/cpuset.cpus"; echo "1600000 100000" >"$DIR/cg/cpu.max"
+configure_cores >/dev/null; echo "no group: $(cat "$store")"
+mcsSetConfig SystemConfig CGroup .
+configure_cores | sed 's/^.*columnstore-entrypoint: //'
+echo "quota: $(grep NumCores "$store")"
+configure_cores | sed 's/^.*columnstore-entrypoint: //'
+grep -v NumCores "$store" >"$store.n"; mv "$store.n" "$store"; echo "0-7" >"$DIR/cg/cpuset.cpus"
+configure_cores; echo "cpuset: $(grep -c NumCores "$store")"`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "DIR="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	got := string(out)
+	for _, want := range []string{
+		"no group: \n",
+		"Columnstore.xml PrimitiveServers/NumCores = 16 (cgroup v2 cpuset.cpus empty: ColumnStore would count 1 core): mcsSetConfig PrimitiveServers NumCores 16",
+		"quota: PrimitiveServers/NumCores=16",
+		"Columnstore.xml PrimitiveServers/NumCores kept (set already)",
+		"cpuset: 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s (%v)", want, got, err)
+		}
+	}
+}

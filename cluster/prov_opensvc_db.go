@@ -52,12 +52,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 
 	// Unprovision if already in OpenSVC
 	var idsrv string
-	mysrv, err := svc.GetServiceFromName(cluster.Name + "/svc/" + s.Name)
+	mysrv, err := svc.GetServiceFromName(s.ServiceName)
 	if err == nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", cluster.Name+"/svc/"+s.Name, mysrv.Svc_id)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", s.ServiceName, mysrv.Svc_id)
 		idsrv = mysrv.Svc_id
 	} else {
-		idsrv, err = svc.CreateService(cluster.Name+"/svc/"+s.Name, "MariaDB")
+		idsrv, err = svc.CreateService(s.ServiceName, "MariaDB")
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC service %s", err)
 			return err
@@ -79,12 +79,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 	}
 
 	// create template && bootstrap
-	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, cluster.Name+"/svc/"+s.Name, agent.Node_name)
+	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.ServiceName, agent.Node_name)
 	if err != nil {
 		return err
 	}
-	idtemplate, _ := svc.CreateTemplate(cluster.Name+"/svc/"+s.Name, string(res))
-	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, cluster.Name+"/svc/"+s.Name)
+	idtemplate, _ := svc.CreateTemplate(s.ServiceName, string(res))
+	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, s.ServiceName)
 	err = cluster.OpenSVCWaitDequeue(svc, idaction)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
@@ -150,7 +150,17 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc
 	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
 	time.Sleep(time.Duration(delay) * time.Second)
 
-	return svc.ProvisionServiceV3(cluster.Name, s.ServiceName)
+	if err := svc.ProvisionServiceV3(cluster.Name, s.ServiceName); err != nil {
+		return err
+	}
+	if cluster.dbFailoverPlacement() {
+		// A failover service is left stopped by its provision, and its orchestrator does not
+		// start it while the instance with the volume is in warn (the DRBD peer still
+		// syncing): started here, as an app's after its provision (pg-dwh, RapidSpace
+		// 2026-12-02: provisioned, stopped, "Timeout waiting for database to be connected")
+		return cluster.openSVCStartOrRecoverV3(svc, s.ServiceName)
+	}
+	return nil
 }
 
 // OpenSVCUpdateDatabaseTemplate regenerates the service config for a single
@@ -339,7 +349,7 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseServiceConfig(s *ServerMonitor, for
 func (cluster *Cluster) OpenSVCStopDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -460,7 +470,7 @@ func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collecto
 func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -636,21 +646,21 @@ func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor)
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		node, err := cluster.OpenSVCFoundDatabaseAgent(server)
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", cluster.Name+"/svc/"+server.Name, err)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", server.ServiceName, err)
 			opErr = errors.Join(opErr, err)
 		} else {
 			for _, service := range node.Svc {
-				if cluster.Name+"/svc/"+server.Name == service.Svc_name {
+				if server.ServiceName == service.Svc_name {
 					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 						continue
 					}
 
 					err = cluster.OpenSVCWaitDequeue(svc, idaction)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 					}
 				}
@@ -828,6 +838,10 @@ func (server *ServerMonitor) OpenSVCGetDBContainerEnvironment() string {
 	// a new ColumnStore server joins the primary's cluster at its first start (#2021)
 	if primary := server.ClusterGroup.columnstorePrimary(); primary != nil && primary.URL != server.URL && primary.Host != "" {
 		env += " COLUMNSTORE_PRIMARY=" + primary.Host
+	}
+	// the declared HTTP proxy of an IPv6-only infrastructure (prov-db-http-proxy)
+	if agent, err := server.ClusterGroup.GetDatabaseAgent(server); err == nil {
+		env += server.ClusterGroup.dbProxyEnvironment(agent.HostName)
 	}
 	return env
 }

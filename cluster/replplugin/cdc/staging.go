@@ -31,12 +31,16 @@ import (
 // mergeKeysBatch: the keys of one DELETE of a merge
 const mergeKeysBatch = 1000
 
-// merged is the last merge of the staging, <name>.merged.json.
+// merged is the last merge of the staging, <name>.merged.json: the checkpoint and GTID it holds up
+// to, when it ended (the next merge is due a merge period after it), how long the last merge that
+// had something to merge took, and the moving average of those durations (wire.MergeAvgMs), kept
+// here so that a restart of the plugin keeps its self-tuned period.
 type merged struct {
 	Seq    int64     `json:"seq"`
 	GTID   string    `json:"gtid"`
 	At     time.Time `json:"at"`
 	TookMs int64     `json:"tookMs"`
+	AvgMs  int64     `json:"avgMs,omitempty"`
 }
 
 // StagingNames are the rows and keys tables of the destination schema.table of index in the
@@ -201,7 +205,14 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	}
 	// the source keys tables of a set-based staging, each with its columns; for a column store,
 	// their copies in its engine made before the transaction (a DDL commits)
-	sourceKeys, err := stagedSourceKeys(ctx, conn, reader, index, schema, table)
+	engine, q, err := dbhelper.TableEngineConn(ctx, reader, nil, schema, table)
+	if err != nil {
+		return fmt.Errorf("the engine of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	// DuckDB takes the staged keys as one IN list of tuples: one pass, where an OR list is a
+	// recursion as deep as its keys in its optimizer (DeleteRowsByKeyOrMax)
+	inList := strings.EqualFold(engine, "DuckDB")
+	sourceKeys, err := stagedSourceKeys(ctx, conn, reader, index, schema, table, engine)
 	if err != nil {
 		return err
 	}
@@ -213,8 +224,7 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 		return err
 	}
 	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, keys, keyColumns, mergeKeysBatch, func(batch [][]interface{}) error {
-		_, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, keyColumns, batch)
-		return err
+		return deleteStagedKeys(ctx, conn, schema, table, keyColumns, batch, inList)
 	}); err != nil {
 		return rollback(fmt.Errorf("delete of the staged keys: %w (%s)", err, q))
 	}
@@ -238,6 +248,12 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	}
 	// the destination holds the staging: purged in one transaction (a rows table emptied
 	// without its keys table would delete those rows at the next merge)
+	return purgeStaging(ctx, conn, keys, rows, sourceKeys)
+}
+
+// purgeStaging empties the staging of one destination table in one transaction: its keys, its
+// rows and its source keys tables.
+func purgeStaging(ctx context.Context, conn *sqlx.Conn, keys, rows string, sourceKeys []stagedSourceKey) error {
 	if _, err := conn.ExecContext(ctx, "START TRANSACTION"); err != nil {
 		return err
 	}
@@ -247,11 +263,67 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	}
 	for _, t := range purge {
 		if _, err := dbhelper.DeleteAllRows(ctx, conn, wire.CDCSchema, t); err != nil {
-			return rollback(err)
+			rollbackFresh(conn)
+			return err
 		}
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
+	_, err := conn.ExecContext(ctx, "COMMIT")
 	return err
+}
+
+// dropStaged empties what the staging holds for schema.table, never merged: a version switched in
+// holds every change staged (the live position it covers), merged it would put older rows back.
+func dropStaged(ctx context.Context, conn, reader *sqlx.Conn, schema, table string) error {
+	index := IndexOfDest(schema, table)
+	rows, keys := StagingNames(index, schema, table)
+	keyColumns, _, err := dbhelper.GetColumnNamesConn(ctx, reader, wire.CDCSchema, keys)
+	if err != nil || len(keyColumns) == 0 {
+		return err // nothing staged for it
+	}
+	engine, q, err := dbhelper.TableEngineConn(ctx, reader, nil, schema, table)
+	if err != nil {
+		return fmt.Errorf("the engine of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	sourceKeys, err := stagedSourceKeys(ctx, conn, reader, index, schema, table, engine)
+	if err != nil {
+		return err
+	}
+	return purgeStaging(ctx, conn, keys, rows, sourceKeys)
+}
+
+// deleteStagedKeys deletes from schema.table the rows of one batch of staged keys: by an IN list
+// of tuples when inList (DuckDB), the keys with a NULL part, which an IN list never matches, by
+// DeleteRowsByKey (IS NULL); by DeleteRowsByKey otherwise.
+func deleteStagedKeys(ctx context.Context, conn *sqlx.Conn, schema, table string, cols []string, batch [][]interface{}, inList bool) error {
+	if !inList {
+		_, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, cols, batch)
+		return err
+	}
+	var plain, withNull [][]interface{}
+	for _, k := range batch {
+		if hasNullPart(k) {
+			withNull = append(withNull, k)
+		} else {
+			plain = append(plain, k)
+		}
+	}
+	if len(plain) > 0 {
+		if _, err := deleteKeysIn(ctx, conn, schema, table, cols, plain); err != nil {
+			return err
+		}
+	}
+	_, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, cols, withNull)
+	return err
+}
+
+// hasNullPart: a key with a NULL part.
+func hasNullPart(k []interface{}) bool {
+	for _, v := range k {
+		if v == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // stagedSourceKey is a source keys table of a staging (SourceKeysTable), its columns, and for a
@@ -260,23 +332,22 @@ type stagedSourceKey struct {
 	table    string
 	cols     []string
 	destKeys string
+	// inList: delete by IN lists of the staged keys (DuckDB: a join of its own deletes row by
+	// row, an IN list in one pass)
+	inList bool
 }
 
 // stagedSourceKeys lists the source keys tables of the staging of the destination schema.table of
 // index. For a column store destination (ApplyConsolidated) it makes, when missing, each one's copy
 // in the destination's engine: a ColumnStore join with an InnoDB table needs its cross-engine
 // credentials (CAL0002), a join of two ColumnStore tables does not.
-func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schema, table string) ([]stagedSourceKey, error) {
+func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schema, table, engine string) ([]stagedSourceKey, error) {
 	names, q, err := dbhelper.ListTablesWithPrefix(ctx, reader, wire.CDCSchema, SourceKeysPrefix(index, schema, table))
 	if err != nil {
 		return nil, fmt.Errorf("the staged source keys: %w (%s)", err, q)
 	}
 	if len(names) == 0 {
 		return nil, nil
-	}
-	engine, q, err := dbhelper.TableEngineConn(ctx, reader, nil, schema, table)
-	if err != nil {
-		return nil, fmt.Errorf("the engine of %s.%s: %w (%s)", schema, table, err, q)
 	}
 	var out []stagedSourceKey
 	for _, n := range names {
@@ -285,7 +356,9 @@ func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schem
 			return nil, fmt.Errorf("the columns of %s: %w (%s)", n, err, q)
 		}
 		sk := stagedSourceKey{table: n, cols: cols}
-		if EngineApplyOf(engine) == ApplyConsolidated {
+		if strings.EqualFold(engine, "DuckDB") {
+			sk.inList = true
+		} else if EngineApplyOf(engine) == ApplyConsolidated {
 			sk.destKeys = destKeysTable(index, schema, table, cols)
 			if q, err := dbhelper.CreateEngineKeysTable(ctx, conn, wire.CDCSchema, sk.destKeys, schema, table, engine, cols); err != nil {
 				// no copy: the explicit keys of the fallback
@@ -303,6 +376,15 @@ func stagedSourceKeys(ctx context.Context, conn, reader *sqlx.Conn, index, schem
 // engine refuses falls back to explicit keys, mergeKeysBatch at a time (the halving of an IN list
 // the column store refuses, error 1178).
 func (sk stagedSourceKey) deleteFrom(ctx context.Context, conn, reader *sqlx.Conn, schema, table string) error {
+	if sk.inList {
+		if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, consolidatedKeysBatch, func(batch [][]interface{}) error {
+			_, err := deleteKeysIn(ctx, conn, schema, table, sk.cols, batch)
+			return err
+		}); err != nil {
+			return fmt.Errorf("delete of the staged keys of %s: %w (%s)", sk.table, err, q)
+		}
+		return nil
+	}
 	if sk.destKeys == "" {
 		if _, err := dbhelper.DeleteRowsJoinTable(ctx, conn, schema, table, wire.CDCSchema, sk.table, sk.cols, false); err == nil {
 			return nil
@@ -319,16 +401,11 @@ func (sk stagedSourceKey) deleteFrom(ctx context.Context, conn, reader *sqlx.Con
 		}
 		_ = q
 	}
-	meta := &indexMeta{}
-	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, mergeKeysBatch, func(batch [][]interface{}) error {
-		_, _, err := meta.selectKeysCapped(dbhelper.KeyCondition{Columns: sk.cols, Keys: batch}, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
-			q, err := dbhelper.DeleteRowsByKey(ctx, conn, schema, table, c.Columns, c.Keys)
-			return nil, q, err
-		})
+	if q, err := dbhelper.ForEachKeyBatch(ctx, reader, wire.CDCSchema, sk.table, sk.cols, consolidatedKeysBatch, func(batch [][]interface{}) error {
+		_, err := deleteKeysIn(ctx, conn, schema, table, sk.cols, batch)
 		return err
 	}); err != nil {
 		return fmt.Errorf("delete of the staged keys of %s: %w (%s)", sk.table, err, q)
 	}
 	return nil
 }
-

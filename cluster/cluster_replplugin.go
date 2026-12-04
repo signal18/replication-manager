@@ -365,6 +365,32 @@ func (cluster *Cluster) replPluginSourcePass(c wire.Config) string {
 	return cluster.GetDbPass()
 }
 
+// replPluginTargetPass is the password of a plugin's target: an app's product password (its
+// VALKEY_PASSWORD secret...) when the target is a product app of the cluster (an index's
+// target-app), else the cluster's database password. An engine app is a database server of the
+// cluster (a PostgreSQL child's server deployed from its template): its password is the
+// cluster's database credential, never its template's generated secret (with it, the PostgreSQL
+// CDC apply was refused at every retry after a restart).
+func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && a.AppConfig != nil && cluster.engineServerOfApp(a) == nil && strings.EqualFold(a.productHost(), c.Target.Host) &&
+			// the endpoint a CDC index writes into (cdcEndpoint: RabbitMQ's AMQP port is not the app's)
+			(atoiPort(a.GetPort()) == c.Target.Port || a.cdcEndpoint("rabbitmq").Port == c.Target.Port) {
+			return a.appProductPassword()
+		}
+	}
+	return cluster.GetDbPass()
+}
+
+// replPluginStatePass is the password of a plugin's state target (the child's database, a
+// stream's mirror): the cluster's database password; "" without one.
+func (cluster *Cluster) replPluginStatePass(c wire.Config) string {
+	if c.StateTarget == nil || c.StateTarget.Host == "" {
+		return ""
+	}
+	return cluster.GetDbPass()
+}
+
 // verifiedReplPlugin is the plugin's binary, its signature checked like the log plugins'
 // (when the key is there, a valid signature).
 func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
@@ -391,7 +417,8 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		wire.EnvWireVersion + "=" + strconv.Itoa(wire.WireVersion),
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
-		wire.EnvTargetPassword + "=" + cluster.GetDbPass(),
+		wire.EnvTargetPassword + "=" + cluster.replPluginTargetPass(c),
+		wire.EnvStatePassword + "=" + cluster.replPluginStatePass(c),
 	}
 	if cluster.Conf.EnterprisePluginsPlan() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")
@@ -492,11 +519,16 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 // replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
 // enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
+	known := defaultCDCManifest(plugin).Tier == config.ConstArchiveTierEnterprise
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
+		if known {
+			// a public build: the enterprise plugin set is not installed
+			return fmt.Errorf("plugin %s is an enterprise plugin, not installed on this replication-manager: it ships with the enterprise plugin set and needs an enterprise plan (partner, support or developer) (%v)", plugin, err)
+		}
 		return err
 	}
-	if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
+	if (known || m.Tier == config.ConstArchiveTierEnterprise) && !cluster.Conf.EnterprisePluginsPlan() {
 		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
 	}
 	return nil
@@ -616,6 +648,10 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s ran on its target %s:%d: %s", name, cluster.Name, r.cfg.Target.Host, r.cfg.Target.Port, q)
 		})
 		cluster.SetState("CINF0017", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0017"], name, cluster.Name, st.State, st.GTID, st.AppliedSeq, st.AppliedGTID, st.PendingMB, st.LagSeconds, st.Inserts, st.Updates, st.Deletes, st.Skipped, detail), ErrFrom: "REPL"})
+		if len(st.DocIDCollisions) > 0 {
+			// two keys of an index under one document id: a state, never silent (CDC_CORE.md)
+			cluster.SetState("WARN0376", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0376"], name, cluster.Name, strings.Join(st.DocIDCollisions, "; ")), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
 		if st.LastDDL != "" {
 			// the destination keeps the old structure: a state, not a log line (F7)
 			cluster.SetState("WARN0341", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0341"], name, cluster.Name, st.LastDDL, r.cfg.Target.Host), ErrFrom: "REPL"})
@@ -630,9 +666,25 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 				at = "never"
 			}
 			cluster.SetState("CINF0030", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0030"], name, cluster.Name, st.MergedSeq, st.MergedGTID, at, st.MergeTookMs, st.AppliedSeq-st.MergedSeq, next), ErrFrom: "REPL"})
-			// the merge is a throughput fact of the child, not its HA: the workload domain (T3)
-			if late := cdcMergeLate(st.NextMergeAt, time.Duration(r.cfg.MergeIntervalMs)*time.Millisecond, time.Now()); late > 0 {
-				cluster.WorkloadStateMachine.AddState("WARN0353@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0353", ErrDesc: fmt.Sprintf(clusterError["WARN0353"], name, cluster.Name, late, time.Duration(r.cfg.MergeIntervalMs)*time.Millisecond, at), ErrFrom: "REPL"})
+			// the merge is a throughput fact of the child, not its HA: the workload domain (T3);
+			// late against the period the plugin waits (self-tuned: MergePeriodMs)
+			period := time.Duration(r.cfg.MergeIntervalMs) * time.Millisecond
+			if st.MergePeriodMs > 0 {
+				period = time.Duration(st.MergePeriodMs) * time.Millisecond
+			}
+			if late := cdcMergeLate(st.NextMergeAt, period, time.Now()); late > 0 {
+				cluster.WorkloadStateMachine.AddState("WARN0353@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0353", ErrDesc: fmt.Sprintf(clusterError["WARN0353"], name, cluster.Name, late, period, at), ErrFrom: "REPL"})
+			}
+			// the merges cannot keep up at the maximum: on the target server, where the staging
+			// grows (T3: server level, workload domain); the plugin computes it from its moving
+			// average, so it does not flap with one slow merge
+			// a version's build waits for free space on its target (a second copy): on that server
+			if st.VersionWaiting != "" {
+				cluster.WorkloadStateMachine.AddState("WARN0378@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0378", ErrDesc: fmt.Sprintf(clusterError["WARN0378"], name, cluster.Name, st.VersionWaiting), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
+			if st.MergeBehind {
+				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
+					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			}
 		}
 	}
@@ -640,6 +692,19 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 	for path, err := range errs {
 		cluster.SetState("WARN0242", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0242"], filepath.Base(path), cluster.Name, "its TOML does not parse: "+err.Error(), time.Duration(0)), ErrFrom: "REPL"})
 	}
+}
+
+// replPluginIndexNames names the indexes of plugin cfg, comma separated: an index's own process
+// holds one; the child's own plugin (no index) is named by def.
+func replPluginIndexNames(cfg wire.Config, def string) string {
+	var names []string
+	for _, i := range cfg.Indexes {
+		names = append(names, i.Name)
+	}
+	if len(names) == 0 {
+		return def
+	}
+	return strings.Join(names, ", ")
 }
 
 // cdcMergeLate is how late the merge due at next (RFC 3339) is at now, once it is due since more

@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"fmt"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
@@ -32,6 +33,16 @@ type CDCIndexStatus struct {
 	LastMerge  string `json:"lastMerge,omitempty"`
 	NextMerge  string `json:"nextMerge,omitempty"`
 	WaitingMB  int64  `json:"waitingMb"`
+	// the self-tuned merge period (CDC_CORE.md): MergeEveryMax, the longest period in seconds (its
+	// own merge-interval-max or the child's, resolved; equal to MergeEvery: the self-tuning off);
+	// from its running process, MergePeriodMs the period the next merge waits from the end of the
+	// last one, LastMergeTookMs and MergeAvgMs the last merge's duration and the moving average of
+	// the durations, MergeBehind the merges cannot keep up at the maximum (WARN0375)
+	MergeEveryMax   int   `json:"mergeEveryMax"`
+	MergePeriodMs   int64 `json:"mergePeriodMs,omitempty"`
+	LastMergeTookMs int64 `json:"lastMergeTookMs,omitempty"`
+	MergeAvgMs      int64 `json:"mergeAvgMs,omitempty"`
+	MergeBehind     bool  `json:"mergeBehind,omitempty"`
 	// Init: the first fill's rows read against the source's estimate (approximate), its start and end
 	Init *wire.InitProgress `json:"initProgress,omitempty"`
 	// WorkTables: the CDC tables of the destination (replication_manager_schema), made at the
@@ -46,6 +57,14 @@ type CDCIndexStatus struct {
 	AppliedGTID   string `json:"appliedGtid,omitempty"`
 	SourceUser    string `json:"sourceUser,omitempty"`
 	SourceUserIs  string `json:"sourceUserIs,omitempty"`
+	// Versions: the versions of the index's destination table (current, building, old: UUID,
+	// snapshot GTID, date); VersionNote the last version dropped or aborted, VersionWaiting what a
+	// build waits for (free space)
+	Versions       []wire.IndexVersions `json:"versions,omitempty"`
+	VersionNote    string               `json:"versionNote,omitempty"`
+	VersionWaiting string               `json:"versionWaiting,omitempty"`
+	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now
+	InFlight int `json:"inFlight,omitempty"`
 }
 
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
@@ -69,6 +88,9 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 		feed := feeds[idx.Name]
 		s := CDCIndexStatus{ReplicationPluginIndex: idx, Destination: idx.SlaveSchema + "." + idx.SlaveTable,
 			WorkTables: wire.CDCWorkTables(idx.Name, idx.SlaveSchema, idx.SlaveTable), State: "stopped", MergeEvery: cluster.indexMergeInterval(idx)}
+		if s.MergeEvery > 0 {
+			s.MergeEveryMax = cluster.indexMergeIntervalMax(idx)
+		}
 		s.Plugin, s.ApplyPlugin = cluster.analyticIndexLink(idx)
 		if feed != nil {
 			s.SourceCluster, s.SourceHost, s.SourceUser = feed.Config.SourceCluster, feed.Config.Source.Host, feed.Config.Source.User
@@ -80,11 +102,32 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				f := indexStateOf(idx.Name, feed.Status)
 				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
+				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
+				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight
 			}
+		}
+		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {
+			// an index waits on its child's master (its position and work tables live there):
+			// the status says so, never a bare "waiting"
+			s.Error = cluster.childMasterDownReason()
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// childMasterDownReason says why a CDC index or feed of this (child) cluster cannot start or go on
+// when its master is missing or down: its position and its CDC work tables live on that master;
+// "" when the master is up.
+func (cluster *Cluster) childMasterDownReason() string {
+	m := cluster.GetMaster()
+	if m == nil {
+		return fmt.Sprintf("child master of %s unknown: the index's position and work tables live on it; it starts once the cluster has a master", cluster.Name)
+	}
+	if m.IsDown() {
+		return fmt.Sprintf("child master %s is down (%s): the index's position and work tables live on it; it starts once the master is back", m.URL, m.State)
+	}
+	return ""
 }
 
 // cdcSourceUserIs names which repman user the feed's source user is: the monitoring user
@@ -107,6 +150,8 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	var s CDCIndexStatus
 	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
+	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
+	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight
 	s.State = "waiting"
 	for i := range st.Inits {
 		if st.Inits[i].Index == name {

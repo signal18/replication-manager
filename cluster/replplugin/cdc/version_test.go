@@ -1,0 +1,307 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cdc
+
+import (
+	"context"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+)
+
+const (
+	uuidA = "0123456789abcdef0123456789abcdef"
+	uuidB = "fedcba9876543210fedcba9876543210"
+)
+
+// A version's names keep the partition and the UUID whole, the table's name cut to 64 characters.
+func TestVersionNames(t *testing.T) {
+	if n := versionTableName("t", uuidA); n != "t_"+uuidA {
+		t.Fatal(n)
+	}
+	if n := versionPartTableName("t", "p20261204", uuidA); n != "t_p20261204_"+uuidA {
+		t.Fatal(n)
+	}
+	long := strings.Repeat("x", 60)
+	n := versionPartTableName(long, "p00000010000000", uuidA)
+	if len(n) != 63 || !strings.HasSuffix(n, "_p00000010000000_"+uuidA) {
+		t.Fatal(n, len(n))
+	}
+	u := NewVersionUUID()
+	if len(u) != 32 || strings.Trim(u, "0123456789abcdef") != "" || u == NewVersionUUID() {
+		t.Fatal(u)
+	}
+}
+
+// A build starts a version: a build a stop left is dropped by its UUID, a front made before
+// versions adopted as the current version, the new version recorded with the publisher's UUID.
+func TestStartVersion(t *testing.T) {
+	_, conn, mock := mockConn(t)
+	a := &applier{dest: InnoDB{}}
+	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": {Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidB, Table: "t_" + uuidB}}}}
+	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WithArgs("dwh", "_"+uuidB, "_"+uuidB).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidB).AddRow("t_p1_" + uuidB))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	vt, err := a.startVersion(context.Background(), conn, wire.SchemaElement{Index: "i@1", Schema: "dwh", Table: "t", GTID: "0-1-9", Version: uuidA}, done)
+	if err != nil || vt != "t_"+uuidA {
+		t.Fatal(vt, err)
+	}
+	vs := done.Versions["dwh.t"]
+	if vs.Building.UUID != uuidA || vs.Building.GTID != "0-1-9" || vs.Current == nil || vs.Current.Table != "t" || len(vs.Current.UUID) != 32 {
+		t.Fatalf("%+v %+v", vs.Building, vs.Current)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The init-end exchanges each partition's load table holding rows into the version, and drops
+// every load table; an empty one (exchanged already by a run a stop cut) is never exchanged again.
+func TestAssembleVersion(t *testing.T) {
+	_, conn, mock := mockConn(t)
+	a := &applier{dest: InnoDB{}}
+	v := &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}
+	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA).AddRow("t_p2_" + uuidA))
+	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1").AddRow("p2").AddRow("p3"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
+		AddRow("p1", "RANGE COLUMNS", "`id`", "10").AddRow("p2", "RANGE COLUMNS", "`id`", "20").AddRow("p3", "RANGE COLUMNS", "`id`", "30"))
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_" + uuidA + "` EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_" + uuidA + "` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p2_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p2_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+		t.Fatal(err)
+	}
+	// a part applied again after its partition was attached: copied into it, never exchanged
+	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA))
+	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `dwh`.`t_" + uuidA + "` SELECT * FROM `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+		t.Fatal(err)
+	}
+	// switched already: the version's table gone, nothing to assemble
+	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}))
+	if err := a.assembleVersion(context.Background(), conn, "dwh", "t", v, wire.Index{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The switch is one RENAME: the front to the current version's own name, the new version to the
+// front; the old one kept for a rollback, dropped once a live checkpoint after the switch applied.
+// A stop after the RENAME, before the position: the switch found done and only recorded.
+func TestSwitchVersion(t *testing.T) {
+	db, conn, mock := mockConn(t)
+	a := &applier{dest: InnoDB{}}
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"}, Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("RENAME TABLE `dwh`.`t` TO `dwh`.`t_" + uuidB + "`, `dwh`.`t_" + uuidA + "` TO `dwh`.`t`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := a.switchVersion(context.Background(), conn, vs, 7); err != nil {
+		t.Fatal(err)
+	}
+	if vs.Building != nil || vs.Current.UUID != uuidA || vs.Current.Table != "t" || vs.Old != "t_"+uuidB || vs.OldAfterSeq != 7 {
+		t.Fatalf("%+v", vs)
+	}
+	done := &wire.Applied{Seq: 7, Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
+	if dropped, err := a.dropOldVersions(context.Background(), db, done); err != nil || dropped {
+		t.Fatal("kept until a checkpoint after the switch", dropped, err)
+	}
+	done.Seq = 8
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_" + uuidB + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if dropped, err := a.dropOldVersions(context.Background(), db, done); err != nil || !dropped || vs.Old != "" {
+		t.Fatal(dropped, err, vs.Old)
+	}
+	// a stop after the RENAME: the version's table gone, the previous one under its own name
+	vs = &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"}, Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	if err := a.switchVersion(context.Background(), conn, vs, 9); err != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB {
+		t.Fatalf("%v %+v", err, vs)
+	}
+	// the first version: no front to move
+	vs = &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("RENAME TABLE `dwh`.`t_" + uuidA + "` TO `dwh`.`t`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := a.switchVersion(context.Background(), conn, vs, 3); err != nil || vs.Old != "" || vs.Current.UUID != uuidA {
+		t.Fatalf("%v %+v", err, vs)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Versions are off for a destination making its own tables, a staging, and when switched off.
+func TestVersioned(t *testing.T) {
+	_, conn, _ := mockConn(t)
+	a := &applier{dest: InnoDB{}}
+	if !a.versioned(conn, wire.Index{}) {
+		t.Fatal("InnoDB: versions")
+	}
+	if a.versioned(conn, wire.Index{TargetEngine: "ColumnStore"}) {
+		t.Fatal("ColumnStore: in place")
+	}
+	a.cfg.ColumnstoreVersions = true
+	if !a.versioned(conn, wire.Index{TargetEngine: "ColumnStore"}) {
+		t.Fatal("ColumnStore with replication-plugin-columnstore-versions: versions")
+	}
+	a.cfg.ColumnstoreVersions = false
+	a.staged = true
+	if !a.versioned(conn, wire.Index{}) {
+		t.Fatal("a staging: versions too (its staging dropped at the switch)")
+	}
+	a.staged, a.cfg.NoShadow = false, true
+	if a.versioned(conn, wire.Index{}) {
+		t.Fatal("switched off")
+	}
+}
+
+// A stop between a version's RENAME and its position: at the start the version is recorded
+// switched (its table gone, the one it replaced under its own name) and its path made the live
+// stream, its publisher told; a version still on the target is left to its build.
+func TestRecoverSwitches(t *testing.T) {
+	db, _, mock := mockConn(t)
+	dir := t.TempDir()
+	root := &diskQueue{dir: dir}
+	a := &applier{dest: InnoDB{}, tr: root, root: root, cfg: wire.Config{Indexes: []wire.Index{{Name: "i", Schema: "dwh", Table: "t"}}}}
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"},
+		Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA, Sub: true, InitDone: true, Seq: 7, Applied: "0-1-20", Index: "i@1", GTID: "0-1-3"}}
+	done := &wire.Applied{Seq: 5, Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
+	n := func(v int) *sqlmock.Rows { return sqlmock.NewRows([]string{"n"}).AddRow(v) }
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
+	applied := filepath.Join(dir, "a.applied.json")
+	changed, err := a.recoverSwitches(context.Background(), db, done, applied)
+	if err != nil || !changed || vs.Building != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB {
+		t.Fatalf("%v %v %+v", changed, err, vs)
+	}
+	if done.Stream != uuidA || done.Seq != 7 || done.GTID != "0-1-20" || done.Inits[wire.InitKey("i@1", "dwh", "t")] != "0-1-3" {
+		t.Fatalf("the reader moved to the version's path: %+v", done)
+	}
+	var sw versionSwitched
+	sub, _ := versionSub(root, uuidA)
+	if found, err := sub.(SubStreamer).Mark(VersionSwitchedMark, &sw); err != nil || !found || sw.GTID != "0-1-20" || sw.Seq != 7 {
+		t.Fatal("its publisher told", found, err, sw)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// On PostgreSQL a version's table leaves its partitions' names and its partitioning's room in 63,
+// and the switch renames the partitions' tables with their table, the old ones first.
+func TestPostgresVersionSwitch(t *testing.T) {
+	long := strings.Repeat("o", 40)
+	if n := versionTableNameFor(long, uuidA, true); len(n)+16 > 63 || !strings.HasSuffix(n, "_"+uuidA) {
+		t.Fatal(n, len(n))
+	}
+	if versionTableNameFor("orders", uuidA, true) != "orders_"+uuidA {
+		t.Fatal("a short name is kept")
+	}
+	raw, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := sqlx.NewDb(raw, "postgres").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	parts := func(rel ...string) *sqlmock.Rows {
+		r := sqlmock.NewRows([]string{"relname", "bound"})
+		for _, n := range rel {
+			r.AddRow(n, "FOR VALUES FROM ('2026-12-01') TO ('2026-12-02')")
+		}
+		return r
+	}
+	mock.ExpectQuery("pg_inherits").WithArgs("dwh", "t").WillReturnRows(parts("t_p1"))
+	mock.ExpectQuery("pg_inherits").WithArgs("dwh", "t_"+uuidA).WillReturnRows(parts("t_" + uuidA + "_p1"))
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"}, Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	r, err := pgSwitchRenames(context.Background(), conn, vs, "t_"+uuidB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"t_p1>t_" + uuidB + "_p1", "t>t_" + uuidB, "t_" + uuidA + "_p1>t_p1", "t_" + uuidA + ">t"}
+	if len(r) != len(want) {
+		t.Fatal(r)
+	}
+	for i, w := range want {
+		if r[i].From+">"+r[i].To != w {
+			t.Fatalf("%d: %v, want %s", i, r[i], w)
+		}
+	}
+}
+
+// A version's own table resolves to its index (IndexOfDest), from the state's versions or from
+// a version started since; a table of no version stays the whole pattern's.
+func TestIndexOfVersionTable(t *testing.T) {
+	u1, u2 := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	setVersionIndexes(map[string]*wire.IndexVersions{"a.ev": {Schema: "a", Table: "ev", Current: &wire.IndexVersion{UUID: u1, Index: "orders@x"}}})
+	if got := IndexOfDest("a", "ev_"+u1); got != "orders" {
+		t.Fatal(got)
+	}
+	addVersionIndex(u2, "orders@y")
+	if got := IndexOfDest("a", "ev_"+u2); got != "orders" {
+		t.Fatal(got)
+	}
+	if got := IndexOfDest("a", "ev_other"); got != wire.StreamAll {
+		t.Fatal(got)
+	}
+}
+
+// A VersionKeeper's version leaves its partitions' tables room in 64.
+func TestKeeperVersionTableName(t *testing.T) {
+	n := versionTableNameMax(strings.Repeat("x", 60), uuidA, keeperVersionTableMax)
+	if len(n+"_p00000010000000_g") > 64 || !strings.HasSuffix(n, "_"+uuidA) {
+		t.Fatal(n, len(n))
+	}
+}
+
+// keeperDest: a destination that makes its own tables and keeps its versions' objects (S3).
+type keeperDest struct{ Destination }
+
+func (keeperDest) CreateFromSchema(context.Context, *sqlx.Conn, wire.SchemaElement) error {
+	return nil
+}
+func (keeperDest) SetVersionBase(func(string, string) string) {}
+func (keeperDest) DropVersion(context.Context, *sqlx.Conn, string, string, string) error {
+	return nil
+}
+func (keeperDest) Switched(context.Context, *sqlx.Conn, string, string, string) error { return nil }
+
+// A destination that makes its own tables builds in the live stream, unless it keeps its
+// versions' objects (a VersionKeeper: S3), which builds beside like the core's tables.
+func TestKeeperBuildsBeside(t *testing.T) {
+	c := &capture{root: &diskQueue{dir: t.TempDir()}}
+	c.state.GTID = "0-1-5"
+	jobs := []*initJob{{elem: wire.SchemaElement{Index: "x"}}}
+	if c.versionBuildsBeside(&applier{dest: struct {
+		Destination
+		SchemaCreator
+	}{}}, jobs) {
+		t.Fatal("a SchemaCreator builds in the stream")
+	}
+	if !c.versionBuildsBeside(&applier{dest: keeperDest{}}, jobs) {
+		t.Fatal("a VersionKeeper builds beside")
+	}
+}

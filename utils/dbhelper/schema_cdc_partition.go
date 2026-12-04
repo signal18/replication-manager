@@ -17,8 +17,8 @@ import (
 // partitioned by RANGE on a time column, its partitions named and bounded by the CDC core
 // (one per period), the next ones added ahead of time. RANGE COLUMNS on a DATE, DATETIME or
 // integer column; RANGE (UNIX_TIMESTAMP(col)) on a TIMESTAMP column, which RANGE COLUMNS does not take.
-// MariaDB and MySQL only (T23): the CDC core writes a MariaDB target; a PostgreSQL server is
-// never a destination of these statements (a PostgreSQL destination partitions its own way).
+// Each function answers for a PostgreSQL target too (T23, schema_cdc_postgres.go): declarative
+// RANGE partitions, one table per partition (<table>_<partition>), chosen by the connection.
 
 // RangePartition is one partition: its name and the value it holds less than, a date or a
 // datetime literal ('2026-12-01', '2026-12-01 00:00:00'), or an integer (an id range).
@@ -85,6 +85,9 @@ func PartitionTable(ctx context.Context, conn *sqlx.Conn, schema, table, clause 
 
 // AddRangePartitions adds parts after the last partition of schema.table.
 func AddRangePartitions(ctx context.Context, conn *sqlx.Conn, schema, table string, unixTimestamp bool, parts []RangePartition) (string, error) {
+	if IsPostgresConn(conn) {
+		return addRangePartitionsPostgres(ctx, conn, schema, table, unixTimestamp, parts)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
@@ -101,6 +104,9 @@ func AddRangePartitions(ctx context.Context, conn *sqlx.Conn, schema, table stri
 // GetPartitionNames lists the partitions of schema.table in their order; none for a table
 // that is not partitioned.
 func GetPartitionNames(ctx context.Context, conn *sqlx.Conn, schema, table string) ([]string, string, error) {
+	if IsPostgresConn(conn) {
+		return getPartitionNamesPostgres(ctx, conn, schema, table)
+	}
 	query := "SELECT PARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
 	var out []string
 	err := conn.SelectContext(ctx, &out, query, schema, table)
@@ -110,6 +116,9 @@ func GetPartitionNames(ctx context.Context, conn *sqlx.Conn, schema, table strin
 // GetColumnDataType is the DATA_TYPE of schema.table.column (date, datetime, timestamp...),
 // "" when there is no such column.
 func GetColumnDataType(ctx context.Context, conn *sqlx.Conn, schema, table, column string) (string, string, error) {
+	if IsPostgresConn(conn) {
+		return getColumnDataTypePostgres(ctx, conn, schema, table, column)
+	}
 	query := "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?"
 	var out []string
 	if err := conn.SelectContext(ctx, &out, query, schema, table, column); err != nil {
@@ -124,6 +133,9 @@ func GetColumnDataType(ctx context.Context, conn *sqlx.Conn, schema, table, colu
 // CreateTableFromColumnsIndexed creates schema.table on conn as CreateTableFromColumns, with a
 // secondary index on each of indexes; the schema created when missing.
 func CreateTableFromColumnsIndexed(ctx context.Context, conn *sqlx.Conn, schema, table string, cols []ColumnDef, key []string, indexes [][]string) (string, error) {
+	if IsPostgresConn(conn) {
+		return createTableFromColumnsIndexedPostgres(ctx, conn, schema, table, cols, key, indexes)
+	}
 	q, err := CreateTableFromColumnsIndexedSQL(schema, table, cols, key, indexes)
 	if err != nil {
 		return q, err
@@ -138,9 +150,11 @@ func CreateTableFromColumnsIndexed(ctx context.Context, conn *sqlx.Conn, schema,
 }
 
 // DropPartitions drops the partitions names of schema.table, their rows with them: the purge
-// of a CDC destination's oldest periods. MariaDB and MySQL only, as the rest of this file: a
-// PostgreSQL destination drops its own partitions (DROP TABLE of a partition), never through it.
+// of a CDC destination's oldest periods. PostgreSQL: DROP TABLE of each partition's table.
 func DropPartitions(ctx context.Context, conn *sqlx.Conn, schema, table string, names []string) (string, error) {
+	if IsPostgresConn(conn) {
+		return dropPartitionsPostgres(ctx, conn, schema, table, names)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err

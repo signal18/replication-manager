@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -23,7 +24,9 @@ import (
 // (postgres when unset); the capture plugin (replplugin-postgresql) is installed. It checks:
 //  1. the initial load of a table of varied types (bigint identity, numeric, timestamptz, jsonb,
 //     an array, uuid, bytea, an enum, boolean, text), its rows equal on MariaDB;
-//  2. inserts, updates (one of the key), deletes on PostgreSQL, equal on MariaDB;
+//  2. inserts, updates (one of the key), deletes on PostgreSQL, equal on MariaDB; a TRUNCATE
+//     with rows before and after it in its transaction; the plugin killed (SIGKILL) three times
+//     while the source writes, resumed with nothing lost nor applied twice;
 //  3. the feed switched off, rows written on PostgreSQL, switched on again: the catch-up from
 //     the slot;
 //  4. the slot's retained WAL reported (CINF0040's numbers in the status), the slot the feed's;
@@ -193,6 +196,61 @@ func (regtest *RegTest) TestCDCFeedPostgres(cl *cluster.Cluster, conf string, te
 		return fail("%s", err)
 	}
 	step("inserts, updates (one of the key) and deletes equal on MariaDB after %s", time.Since(start).Round(time.Second))
+
+	// 2b. a TRUNCATE inside a transaction, rows written after it in the same transaction and
+	// in the next: the destination emptied, then those rows only
+	tx, err := pg.Conn.DB.Begin()
+	if err != nil {
+		return fail("truncate: %s", err)
+	}
+	for _, q := range []string{
+		"INSERT INTO " + cdcPgSchema + "." + cdcPgTable + " (amount, created, uid, payload, mood, flag) VALUES (1, now(), gen_random_uuid(), '\\x03', 'ok', true)",
+		"TRUNCATE " + cdcPgSchema + "." + cdcPgTable,
+		"INSERT INTO " + cdcPgSchema + "." + cdcPgTable + " (amount, created, uid, payload, mood, flag) SELECT g, now(), gen_random_uuid(), '\\x04', 'sad', false FROM generate_series(1, 20) g",
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			tx.Rollback()
+			return fail("truncate: %s: %s", q, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail("truncate: %s", err)
+	}
+	if err := pgExec("INSERT INTO " + cdcPgSchema + "." + cdcPgTable + " (amount, created, uid, payload, mood, flag) SELECT g, now(), gen_random_uuid(), '\\x05', 'happy', true FROM generate_series(1, 180) g"); err != nil {
+		return fail("truncate: %s", err)
+	}
+	start = time.Now()
+	if err := same("truncate", 2*time.Minute); err != nil {
+		return fail("%s", err)
+	}
+	step("TRUNCATE then 200 inserts equal on MariaDB after %s", time.Since(start).Round(time.Second))
+
+	// 2c. the plugin killed (SIGKILL) three times while the source writes: it resumes from its
+	// stored position, nothing lost, nothing applied twice
+	writes := make(chan error, 1)
+	go func() {
+		for i := 0; i < 300; i++ {
+			if err := pgExec("INSERT INTO "+cdcPgSchema+"."+cdcPgTable+" (amount, created, uid, payload, mood, flag) VALUES ("+fmt.Sprint(i)+", now(), gen_random_uuid(), '\\x06', 'ok', false)",
+				"UPDATE "+cdcPgSchema+"."+cdcPgTable+" SET amount = amount + 1 WHERE id % 7 = "+fmt.Sprint(i%7)); err != nil {
+				writes <- err
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		writes <- nil
+	}()
+	for k := 0; k < 3; k++ {
+		time.Sleep(3 * time.Second)
+		exec.Command("pkill", "-KILL", "-f", "config "+cl.ReplicationFeedPath()).Run()
+	}
+	if err := <-writes; err != nil {
+		return fail("writes during the kills: %s", err)
+	}
+	start = time.Now()
+	if err := same("after three SIGKILL", 3*time.Minute); err != nil {
+		return fail("%s", err)
+	}
+	step("three SIGKILL of the plugin during 300 inserts and 300 updates: equal on MariaDB after %s", time.Since(start).Round(time.Second))
 
 	// 3. stopped, written, started: the catch-up from the slot
 	switchFeed := func() error {

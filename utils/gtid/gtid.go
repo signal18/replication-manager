@@ -419,3 +419,43 @@ func (gl List) MergeByIdentity(glcomp List) List {
 	}
 	return merged
 }
+
+// TransactionsBehind is how many transactions the position applied is behind the position
+// read, domain by domain (a domain's sequence numbers count its transactions), summed over the
+// domains both hold; a domain only one of them holds, or a position that is not a MariaDB GTID
+// list (a PostgreSQL LSN), counts nothing. A link's lag in transactions.
+func TransactionsBehind(read, applied string) int64 {
+	have := map[uint64]uint64{}
+	for _, g := range parseLoose(applied) {
+		if g.SeqNo > have[g.DomainID] {
+			have[g.DomainID] = g.SeqNo
+		}
+	}
+	var n int64
+	for _, g := range parseLoose(read) {
+		if a, ok := have[g.DomainID]; ok && g.SeqNo > a {
+			n += int64(g.SeqNo - a)
+		}
+	}
+	return n
+}
+
+// parseLoose reads a MariaDB GTID list, skipping what is not domain-server-seq (NewGtid panics
+// on it).
+func parseLoose(s string) []Gtid {
+	var out []Gtid
+	for _, e := range strings.Split(s, ",") {
+		f := strings.Split(strings.TrimSpace(e), "-")
+		if len(f) != 3 {
+			continue
+		}
+		d, err1 := strconv.ParseUint(f[0], 10, 32)
+		sv, err2 := strconv.ParseUint(f[1], 10, 32)
+		q, err3 := strconv.ParseUint(f[2], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil {
+			continue
+		}
+		out = append(out, Gtid{DomainID: d, ServerID: sv, SeqNo: q})
+	}
+	return out
+}

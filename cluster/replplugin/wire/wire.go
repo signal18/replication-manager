@@ -26,7 +26,11 @@ import (
 // WireVersion is the version of this contract; a plugin built for another one is refused.
 // 2: the plugin applies its checkpoints itself (the CDC core, cluster/replplugin/cdc), its
 // status says what it applied and merged; a plugin of wire 1 only captured.
-const WireVersion = 2
+// 3 (release 4.0.1): the index apply is set-based, column stores accumulate (merge interval 60 s
+// by default, 0 refused), the init loads in bulk and reports its progress, apply providers and
+// editions; a replication-manager of another release refuses a plugin built for this one, and
+// the reverse.
+const WireVersion = 3
 
 // BinaryPrefix names a replication plugin binary of the first releases: replplugin-<plugin>.
 // Not "plugin-": the log plugin loader takes every plugin-* it finds. A binary named after its
@@ -38,7 +42,9 @@ const BinaryPrefix = "replplugin-"
 const (
 	EnvSourcePassword = "REPMAN_REPLPLUGIN_SOURCE_PASSWORD"
 	EnvTargetPassword = "REPMAN_REPLPLUGIN_TARGET_PASSWORD"
-	EnvWireVersion    = "REPMAN_REPLPLUGIN_WIRE_VERSION"
+	// EnvStatePassword: the password of Config.StateTarget (the child's database), when set
+	EnvStatePassword = "REPMAN_REPLPLUGIN_STATE_PASSWORD"
+	EnvWireVersion   = "REPMAN_REPLPLUGIN_WIRE_VERSION"
 )
 
 // The environment of a plugin for the replication interface (REPLICATION_INTERFACE.md
@@ -62,7 +68,13 @@ type Endpoint struct {
 	// Database: the database a source of another engine is read from (a PostgreSQL source
 	// streams one database); "" for a MariaDB source, which carries every schema
 	Database string `toml:"database" json:"database,omitempty"`
+	// Kind: the engine of the endpoint when it is not MariaDB or MySQL: "postgresql" (a
+	// PostgreSQL destination, repl-mariadb-postgresql-cdc); "" the MySQL protocol
+	Kind string `toml:"kind,omitempty" json:"kind,omitempty"`
 }
+
+// EndpointKindPostgreSQL is the Kind of a PostgreSQL endpoint.
+const EndpointKindPostgreSQL = "postgresql"
 
 // Rule selects the tables a plugin carries: a schema and its tables ("*" or empty: every
 // table of the schema).
@@ -77,12 +89,53 @@ type Config struct {
 	Enabled bool   `toml:"enabled" json:"enabled"`
 	Mode    string `toml:"mode" json:"mode"` // columnstore: "sql"
 	// ServerID: the plugin's binlog client id on the source, unique among its replicas
-	ServerID       uint32   `toml:"server_id" json:"serverId"`
-	Source         Endpoint `toml:"source" json:"source"`
-	Target         Endpoint `toml:"target" json:"target"`
-	Rules          []Rule   `toml:"rule" json:"rules"`
-	BatchSize      int      `toml:"batch_size" json:"batchSize"`
-	BatchTimeoutMs int      `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
+	ServerID uint32   `toml:"server_id" json:"serverId"`
+	Source   Endpoint `toml:"source" json:"source"`
+	Target   Endpoint `toml:"target" json:"target"`
+	// StateTarget: where a stream destination (Kafka, RabbitMQ) whose target is an app keeps the
+	// CDC's own state of its index (the mirror of its documents, their reverse keys, the outbox of a
+	// checkpoint): the child's database, the target of the child's own feed; its password in
+	// EnvStatePassword. Empty: the target itself (a changelog on the child's database)
+	StateTarget *Endpoint `toml:"state_target,omitempty" json:"stateTarget,omitempty"`
+	// TargetMembers: every server of a key-value destination spread over several (a cluster of
+	// memcache: Target and the other masters), the keys placed by consistent hashing over them
+	// (TargetHash); empty, Target alone
+	TargetMembers []Endpoint `toml:"target_members,omitempty" json:"targetMembers,omitempty"`
+	// TargetTTL: the seconds a key written into a key-value destination (Valkey, Memcached) lives;
+	// 0, it never expires
+	TargetTTL int `toml:"target_ttl,omitzero" json:"targetTtl,omitempty"`
+	// TargetHash: how the keys of a key-value destination are placed over TargetMembers:
+	// "ketama" (the default: the MD5 ring of libmemcached's ketama); TargetVnodes, the points of
+	// each member on the ring (0: 160)
+	TargetHash   string `toml:"target_hash,omitempty" json:"targetHash,omitempty"`
+	TargetVnodes int    `toml:"target_vnodes,omitzero" json:"targetVnodes,omitempty"`
+	// TargetMemoryMB: the memory of the app the index is written into (its plan), 0 unknown; a
+	// destination sizes its write buffers from it (Manticore: the RT table's rt_mem_limit)
+	TargetMemoryMB int `toml:"target_memory_mb,omitzero" json:"targetMemoryMb,omitempty"`
+	// TargetFormat: the shape of the stored row, for every destination (the capability table,
+	// DestinationFormats): TargetFormatColumns (the row in columns or document fields: SQL,
+	// Elasticsearch, Manticore), or a value encoded by the CDC core's one encoder (cdc/encoding.go):
+	// TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro (Valkey, Memcached, Kafka); "" the
+	// destination's default
+	TargetFormat string `toml:"target_format,omitempty" json:"targetFormat,omitempty"`
+	// TargetPayload: what each written value is, for every destination: TargetPayloadRow (the
+	// default, also ""), the row itself; TargetPayloadEvent, the change event around it
+	// (op, id, table, gtid, ts, row)
+	TargetPayload string `toml:"target_payload,omitempty" json:"targetPayload,omitempty"`
+	// TargetName: the object a destination writes an index into when it is not the slave table:
+	// the Elasticsearch index, the Kafka topic, the RabbitMQ exchange; "" the slave table
+	// (lowercased for Elasticsearch; the exchange repman-cdc for RabbitMQ)
+	TargetName string `toml:"target_name,omitempty" json:"targetName,omitempty"`
+	// TargetRoutingKey: RabbitMQ, the routing key of each message: TargetRoutingKeyTable (the
+	// default, also "") the slave table, TargetRoutingKeyID the document id
+	TargetRoutingKey string `toml:"target_routing_key,omitempty" json:"targetRoutingKey,omitempty"`
+	// TargetSchemaRegistry: Kafka with target_format avro, the URL of a Confluent schema registry:
+	// the schema registered there (subject <topic>-value), each value in Confluent's wire format;
+	// "" the schema published on <topic>-schema and each value an Avro single-object encoding
+	TargetSchemaRegistry string `toml:"target_schema_registry,omitempty" json:"targetSchemaRegistry,omitempty"`
+	Rules                []Rule `toml:"rule" json:"rules"`
+	BatchSize            int    `toml:"batch_size" json:"batchSize"`
+	BatchTimeoutMs       int    `toml:"batch_timeout_ms" json:"batchTimeoutMs"`
 	// StartGTID: where the plugin starts when it has no State yet (a ColumnStore child:
 	// the GTID of its seed)
 	StartGTID string `toml:"start_gtid" json:"startGtid"`
@@ -110,6 +163,10 @@ type Config struct {
 	// MergeIntervalMs: 0, each checkpoint applied to the destination; more, each checkpoint
 	// applied to an InnoDB staging on the target, merged into the destination at this period
 	MergeIntervalMs int `toml:"merge_interval_ms" json:"mergeIntervalMs"`
+	// MergeIntervalMaxMs: the longest merge period the self-tuning may reach (MergePeriodMs: at
+	// least MergeSelfTuneFactor times the average merge duration); 0, MergeIntervalMaxDefault
+	// seconds; equal to MergeIntervalMs, the self-tuning off
+	MergeIntervalMaxMs int `toml:"merge_interval_max_ms" json:"mergeIntervalMaxMs,omitempty"`
 	// Indexes: the denormalize mode (CDC_CORE.md "Denormalize"), one index per denormalized
 	// table kept up to date from its denormalizing query; none: copy mode only
 	Indexes []Index `toml:"index" json:"indexes,omitempty"`
@@ -122,6 +179,24 @@ type Config struct {
 	SourceOptions map[string]string `toml:"source_options" json:"sourceOptions,omitempty"`
 	// Threads: the workers that apply an init's rows, one partition each at a time; 0: 2
 	Threads int `toml:"threads" json:"threads,omitempty"`
+	// RebuildThreads: the partitions a destination rebuilds at once (PartitionMaintainer: the S3
+	// archive), its own setting (replication-plugin-rebuild-threads), never Threads: raising the
+	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
+	// S3 engine does not survive; 0: one
+	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
+	// ThreadsMax: the most micro checkpoints in flight the reader's self-tuning reaches
+	// (replication-plugin-threads-max); 0: 4 x threads
+	ThreadsMax int `toml:"threads_max,omitzero" json:"threadsMax,omitempty"`
+	// NoShadow: a build empties the live table and loads it in place (replication-plugin-reload-shadow
+	// false); by default every build loads a new version of the index beside the live one, switched
+	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
+	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
+	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
+	// off until tested on a ColumnStore server): off, it builds in place
+	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`
+	// S3Compression: the COMPRESSION_ALGORITHM of the tables moved to S3 (replication-plugin-s3-compression):
+	// zlib (empty) or none
+	S3Compression string `toml:"s3_compression,omitempty" json:"s3Compression,omitempty"`
 	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
 	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
 	// checkpoint's manifest is mapped as it is read (MapManifestSchemas). A DDL's statement text is
@@ -136,6 +211,121 @@ type Config struct {
 	// S3: where the stream lives with TransportS3; the keys come in the environment
 	// (EnvS3AccessKey...) and are renewed by InputS3Credentials frames, never in this file
 	S3 S3Stream `toml:"s3" json:"s3,omitempty"`
+}
+
+// The values of Config.TargetFormat (the shape of the stored row) and Config.TargetPayload.
+const (
+	TargetFormatColumns = "columns" // the row written into columns (fields of a document)
+	TargetFormatJSON    = "json"
+	TargetFormatMsgpack = "msgpack"
+	TargetFormatAvro    = "avro"
+	TargetPayloadRow    = "row"
+	TargetPayloadEvent  = "event"
+)
+
+// The kinds of destination of the capability table (DestinationKindOf).
+const (
+	DestinationKindSQL           = "sql" // InnoDB, Aria, ColumnStore, DuckDB, S3, PostgreSQL...
+	DestinationKindValkey        = "valkey"
+	DestinationKindMemcached     = "memcached"
+	DestinationKindKafka         = "kafka"
+	DestinationKindElasticsearch = "elasticsearch"
+	DestinationKindManticore     = "manticore"
+	DestinationKindRabbitMQ      = "rabbitmq"
+)
+
+// The values of Config.TargetRoutingKey (RabbitMQ): the routing key of each message.
+const (
+	TargetRoutingKeyTable = "table" // the slave table (the default, also "")
+	TargetRoutingKeyID    = "id"    // the document id
+)
+
+// DestinationFormats is the capability table of the CDC core, the one place that says which
+// target_format a kind of destination writes (Allowed, the default first) and which target_payload
+// it takes. Planned: formats of the decided design not built yet, refused with that reason (a SQL
+// table of two columns, the document id and the encoded value; a Valkey hash per document).
+type DestinationFormats struct {
+	Allowed  []string
+	Planned  []string
+	Payloads []string
+}
+
+var destinationFormats = map[string]DestinationFormats{
+	DestinationKindSQL:           {Allowed: []string{TargetFormatColumns, TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindValkey:        {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro, TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindMemcached:     {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindKafka:         {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindRabbitMQ:      {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindElasticsearch: {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
+	DestinationKindManticore:     {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow}},
+}
+
+// DestinationKindOf is the kind of destination of an index's target engine ("" InnoDB): a product
+// of its own (valkey or redis, memcached, kafka, elasticsearch, manticore), else a SQL engine.
+func DestinationKindOf(engine string) string {
+	switch e := strings.ToLower(strings.TrimSpace(engine)); e {
+	case "valkey", "redis":
+		return DestinationKindValkey
+	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore, DestinationKindRabbitMQ:
+		return e
+	}
+	return DestinationKindSQL
+}
+
+// FormatsOf is the capability table's line of a kind of destination.
+func FormatsOf(kind string) DestinationFormats { return destinationFormats[kind] }
+
+// ResolveTargetFormat is the format a destination of kind writes for a target_format value: its
+// default for "", the value when the table allows it, else an error listing the allowed ones.
+func ResolveTargetFormat(kind, v string) (string, error) {
+	caps, ok := destinationFormats[kind]
+	if !ok {
+		return "", fmt.Errorf("target-format: unknown destination kind %q", kind)
+	}
+	f := strings.ToLower(strings.TrimSpace(v))
+	if f == "" {
+		return caps.Allowed[0], nil
+	}
+	for _, a := range caps.Allowed {
+		if f == a {
+			return f, nil
+		}
+	}
+	for _, p := range caps.Planned {
+		if f == p {
+			return "", fmt.Errorf("target-format %q on a %s destination is not built yet: %s", v, kind, strings.Join(caps.Allowed, ", "))
+		}
+	}
+	return "", fmt.Errorf("target-format %q on a %s destination: one of %s", v, kind, strings.Join(caps.Allowed, ", "))
+}
+
+// RefuseStoreEngine says why an index's target engine cannot hold the key-value shape (a SQL
+// destination with target_format json, msgpack or avro) or the changelog (target_payload event):
+// both need a primary key and transactions; "" when it can.
+func RefuseStoreEngine(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", "innodb", "aria", "rocksdb", "myrocks", "tidesdb", "postgresql":
+		return ""
+	}
+	return fmt.Sprintf("target-engine %s: the key-value shape and the changelog need a keyed, transactional engine (InnoDB, Aria, RocksDB, TidesDB, PostgreSQL)", engine)
+}
+
+// ResolveTargetPayload is the payload a destination of kind writes for a target_payload value
+// ("" row), or an error listing the ones it takes.
+func ResolveTargetPayload(kind, v string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(v))
+	if p == "" {
+		p = TargetPayloadRow
+	}
+	if p != TargetPayloadRow && p != TargetPayloadEvent {
+		return "", fmt.Errorf("target-payload %q: row (the default) or event", v)
+	}
+	for _, a := range destinationFormats[kind].Payloads {
+		if a == p {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("target-payload %q on a %s destination is not built yet: %s", v, kind, strings.Join(destinationFormats[kind].Payloads, ", "))
 }
 
 // S3Stream is a stream's place in a bucket. EnsureBucket: the bucket is made when missing (a
@@ -268,8 +458,22 @@ type Index struct {
 	// TargetEngine: the destination table's engine on its target (InnoDB, Aria, S3, DuckDB,
 	// as the destination takes them), "" the destination's default; Engine is its alias
 	TargetEngine string `toml:"target_engine" json:"targetEngine,omitempty"`
-	Engine       string `toml:"engine" json:"-"`
+	// ShadowReloadEngine: the engine a new version is loaded in, each table moved to the target
+	// engine before the switch (shadow-reload-engine); empty, the target engine
+	ShadowReloadEngine string `toml:"shadow_reload_engine,omitempty" json:"shadowReloadEngine,omitempty"`
+	Engine             string `toml:"engine" json:"-"`
+	// DocID: the index mode's rows carry a document id (DocIDColumn), a 64-bit number computed
+	// from the row's primary key, the same in every destination (CDC_CORE.md, "The document id of
+	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's
+	// id: turning it on or off is a new index, filled again by its init.
+	DocID *bool `toml:"doc_id,omitempty" json:"docId,omitempty"`
 }
+
+// DocIDColumn is the column of an index's document id, the last of its destination table.
+const DocIDColumn = "replication_manager_doc_id"
+
+// DocIDOn: the index carries a document id (index mode only: a table copy keeps its own key).
+func (i Index) DocIDOn() bool { return i.DocID != nil && *i.DocID && !i.TableMode() }
 
 // TargetEngineName is the index's target_engine, or its alias engine.
 func (i Index) TargetEngineName() string {
@@ -289,6 +493,48 @@ const (
 
 // TableMode: the index copies tables as they are.
 func (i Index) TableMode() bool { return strings.EqualFold(i.Mode, IndexModeTable) }
+
+// IndexStream: the link keeps denormalized indexes only (index mode, no rules' copy). An index is
+// a stream, not replicated (CDC_CORE.md "An index is a stream, a copy is replicated"): its apply
+// writes out of the target's binary log (sql_log_bin=0), and each server of the child that keeps
+// the index does it through its own link, its own reader and position. A copy of the source's
+// tables (the rules, or an index in table mode) keeps the binary log on: the target's replicas
+// follow the copy by their replication, whatever the source's engine (a PostgreSQL source too).
+func (c *Config) IndexStream() bool {
+	if len(c.Indexes) == 0 || len(c.Rules) > 0 {
+		return false
+	}
+	for _, idx := range c.Indexes {
+		if idx.TableMode() {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckModes refuses a link that mixes a copy (rules, or an index in table mode) with an index in
+// index mode: the link's sessions set sql_log_bin once, when they open, from the link's mode
+// (IndexStream), and a checkpoint is applied in one transaction, inside which MariaDB refuses to
+// change sql_log_bin. replication-manager writes each index its own link (one index per TOML) and
+// the rules' copy in the child's own TOML, so only a link written by hand can mix them.
+func (c *Config) CheckModes() error {
+	var copies, indexes []string
+	if len(c.Rules) > 0 {
+		copies = append(copies, "the rules' copy")
+	}
+	for _, idx := range c.Indexes {
+		if idx.TableMode() {
+			copies = append(copies, "index "+idx.Name+" (table mode)")
+		} else {
+			indexes = append(indexes, "index "+idx.Name)
+		}
+	}
+	if len(copies) > 0 && len(indexes) > 0 {
+		return fmt.Errorf("%s and %s in one link: a copy is applied with the binary log on (the target's replicas follow it), an index out of it (each server keeps its own); give each its own link",
+			strings.Join(copies, ", "), strings.Join(indexes, ", "))
+	}
+	return nil
+}
 
 // MergedPath is the file the plugin records the last merge of its staging in.
 func MergedPath(configPath string) string {
@@ -378,11 +624,22 @@ type Status struct {
 	Inserts    int64  `json:"inserts"`    // rows, since the plugin started
 	Updates    int64  `json:"updates"`
 	Deletes    int64  `json:"deletes"`
-	Skipped    int64  `json:"skipped"` // rows of tables no rule selects
+	Truncates  int64  `json:"truncates,omitempty"` // tables emptied by a capture source's TRUNCATE
+	Skipped    int64  `json:"skipped"`             // rows of tables no rule selects
 	// Packed: rows of an index's source tables, recorded in a micro_checkpoint_pack
 	Packed int64 `json:"packed,omitempty"`
 	// IndexesReady: the indexes whose init is done
 	IndexesReady []string `json:"indexesReady,omitempty"`
+	// Versions: the versions of each destination table (current, building, old), as the apply
+	// recorded them; VersionNote: the last version dropped or aborted, with the reason
+	Versions    []IndexVersions `json:"versions,omitempty"`
+	VersionNote string          `json:"versionNote,omitempty"`
+	// VersionWaiting: a version's build waits for free space on the target, with the reason
+	// (WARN0378), "" none
+	VersionWaiting string `json:"versionWaiting,omitempty"`
+	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now: what it loads
+	// at once, and what its publisher may cut ahead of it
+	InFlight int `json:"inFlight,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -391,6 +648,10 @@ type Status struct {
 	// LastDDL: the last DDL read on the source since the plugin started, which no checkpoint
 	// carries: the destination keeps the table's old structure
 	LastDDL string `json:"lastDdl,omitempty"`
+	// DocIDCollisions: the document id collisions found since the plugin started (two rows of
+	// different keys with one id), newest last, at most MaxDocIDCollisions: each names the index,
+	// the id and the keys
+	DocIDCollisions []string `json:"docIdCollisions,omitempty"`
 	// the apply: the last checkpoint applied (to the destination, or to the staging with a
 	// merge interval) and its GTID, the error it retries, the checkpoints waiting
 	AppliedSeq  int64  `json:"appliedSeq"`
@@ -404,6 +665,13 @@ type Status struct {
 	MergedAt    string `json:"mergedAt,omitempty"`
 	MergeTookMs int64  `json:"mergeTookMs,omitempty"`
 	NextMergeAt string `json:"nextMergeAt,omitempty"`
+	// the self-tuning of the merge period (MergePeriodMs): the moving average of the merge
+	// durations, the period the next merge waits (from the end of the last one), the maximum it
+	// may reach, and whether the merges cannot keep up at that maximum (the staging grows)
+	MergeAvgMs         int64 `json:"mergeAvgMs,omitempty"`
+	MergePeriodMs      int64 `json:"mergePeriodMs,omitempty"`
+	MergeIntervalMaxMs int64 `json:"mergeIntervalMaxMs,omitempty"`
+	MergeBehind        bool  `json:"mergeBehind,omitempty"`
 	// a capture source (Config.SourceKind): its kind, what it makes the source server keep
 	// for the feed (a PostgreSQL slot's retained WAL) and its bound, and a warning about the
 	// source's settings ("" none)
@@ -450,6 +718,9 @@ type Status struct {
 // MaxSourceStatements bounds Status.SourceStatements.
 const MaxSourceStatements = 20
 
+// MaxDocIDCollisions bounds Status.DocIDCollisions (F4).
+const MaxDocIDCollisions = 10
+
 // CreateResult is one line of a plugin run with -create: a table of its rules, made the
 // destination's on the target (Created), or left as it is with the Reason.
 type CreateResult struct {
@@ -482,6 +753,11 @@ type PluginManifest struct {
 	// SingleServer: the destination is written out of the binlog, a child of it has one
 	// database (its replicas would not receive the destination's tables)
 	SingleServer bool `json:"singleServer,omitempty"`
+	// Edition: "public" or "enterprise", the build of a plugin that has both (one name, the
+	// enterprise edition built with the enterprise build tag and signed); "" a plugin of one
+	// build. The edition alone says what it applies: the public one table mode, the enterprise
+	// one table and index mode (no list of modes)
+	Edition string `json:"edition,omitempty"`
 	// The replication manifest (REPLICATION_INTERFACE.md "The manifest"), in the same file and
 	// read by replication-manager into its own type: "type" ("cdc"), "source" and "target"
 	// (the engines), "topologies" ([{name, transport, consistency}]), "actions" (beyond status,
@@ -522,9 +798,27 @@ type State struct {
 	PublishedBytes      int64    `json:"publishedBytes,omitempty"`
 	Reason              string   `json:"reason,omitempty"`
 	Owned               []string `json:"owned,omitempty"`
+	// SourceEpoch: the source's lineage at GTID, for a capture source whose positions restart on
+	// a new line after a failover (PostgreSQL: the timeline); a resume on another epoch checks
+	// that the position is not past the fork before it streams
+	SourceEpoch string `json:"sourceEpoch,omitempty"`
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
 	// publishes again only the others
 	Inits map[string]string `json:"inits,omitempty"`
+	// InitFrom: the checkpoint the init in progress started at (its -schema element, the
+	// init-start), 0 when no init is in progress; found set at start, the init was
+	// interrupted: its checkpoints, from InitFrom on, are marked stale for the reader
+	// (StaleMarker) and the init is published again
+	InitFrom int64 `json:"initFrom,omitempty"`
+	// Versions: the versions this capture is building beside the live stream (InitKey -> UUID),
+	// each in its own sub-stream; found at a start, they are aborted and built again
+	Versions map[string]string `json:"versions,omitempty"`
+	// Stream: the version whose path the live stream is published in (<stream>/<uuid>/), "" the
+	// stream's root (published before versions)
+	Stream string `json:"stream,omitempty"`
+	// LiveIndexes: the definitions of the indexes the live stream's versions were built from; an
+	// index whose definition changed since is computed in both until its new version is switched in
+	LiveIndexes []Index `json:"liveIndexes,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
@@ -621,7 +915,79 @@ type Applied struct {
 	// Paused: the indexes paused (their id), with the reason (a DDL the destination does not
 	// map): their parts are not applied until a rebuild
 	Paused map[string]string `json:"paused,omitempty"`
+	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
+	// manifest: the link's delay after a restart, before its next checkpoint is applied
+	SourceTime int64 `json:"sourceTime,omitempty"`
+	// Versions: per destination table (VersionKey: lower schema.table), its versions: the one
+	// clients read, the one being built, the previous one kept for a rollback
+	Versions map[string]*IndexVersions `json:"versions,omitempty"`
+	// Stream: the version whose path this reader reads as its live stream (<stream>/<uuid>/), ""
+	// the stream's root (a stream published before versions)
+	Stream string `json:"stream,omitempty"`
 }
+
+// InFlightMark is the mark, in a stream's path, of the micro checkpoints in flight its reader
+// takes (InFlight): its publisher cuts no checkpoint past that many not applied.
+const InFlightMark = "inflight.json"
+
+// InFlight is the content of InFlightMark.
+type InFlight struct {
+	N  int    `json:"n"`
+	At string `json:"at"`
+}
+
+// StreamCurrentMark is the mark, at a stream's root, naming the version whose path is the live
+// stream (StreamCurrent): where a new reader starts.
+const StreamCurrentMark = "current.json"
+
+// StreamCurrent is the content of StreamCurrentMark.
+type StreamCurrent struct {
+	UUID string `json:"uuid"`
+	At   string `json:"at"`
+}
+
+// IndexVersion is one build of an index's destination table (CDC_S3_STREAM.md, "The build and
+// the reload of an index: versions"): its UUID (32 hex digits), the snapshot GTID its init read,
+// when it was made (RFC 3339) and its table (<t>_<uuid>, the front's source once switched in).
+type IndexVersion struct {
+	UUID  string `json:"uuid"`
+	GTID  string `json:"gtid,omitempty"`
+	At    string `json:"at"`
+	Table string `json:"table"`
+	// Index: the index id that built it
+	Index string `json:"index,omitempty"`
+	// Sub: loaded from its own sub-stream (a reload beside the live stream); Seq and Applied: the
+	// sub-stream's position (the last checkpoint applied, its GTID); InitDone: its init-end
+	// applied, the catch-up deltas follow
+	Sub      bool   `json:"sub,omitempty"`
+	Seq      int64  `json:"seq,omitempty"`
+	Applied  string `json:"applied,omitempty"`
+	InitDone bool   `json:"initDone,omitempty"`
+	// Waiting: the reason its load waits (its target short of free space for a second copy)
+	Waiting string `json:"waiting,omitempty"`
+	// Base: the physical name of the version's objects when its destination keeps them under it
+	// for the version's life (S3: its deltas, its S3 tables; only its front is renamed at the
+	// switch); "" for a destination whose version's table is renamed to the front
+	Base string `json:"base,omitempty"`
+}
+
+// IndexVersions are the versions of one destination table: Current is what the front <Table>
+// reads (nil: a table made before versions, or none yet), Building the version being loaded and
+// caught up, Old the table of the version switched out, kept until a live checkpoint after
+// OldAfterSeq is applied (a rollback is the same RENAME), then dropped.
+type IndexVersions struct {
+	Schema      string        `json:"schema"`
+	Table       string        `json:"table"`
+	Current     *IndexVersion `json:"current,omitempty"`
+	Building    *IndexVersion `json:"building,omitempty"`
+	Old         string        `json:"old,omitempty"`
+	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+	// OldBase: the physical base of the version switched out (Old), its objects dropped with it
+	OldBase string `json:"oldBase,omitempty"`
+}
+
+// VersionKey is the key of a destination table's versions in Applied.Versions.
+func VersionKey(schema, table string) string { return strings.ToLower(schema + "." + table) }
 
 // InitProgress is the init of one destination table of an index: the index's name, the table,
 // the rows read from the source and published, the source's estimate of the total (0 unknown),
@@ -683,6 +1049,26 @@ func CheckpointDir(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".checkpoints"
 }
 
+// ReadAppliedFile reads a reader's position file (AppliedPath); none yet is the zero position.
+func ReadAppliedFile(path string) (Applied, error) {
+	var a Applied
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	return a, json.Unmarshal(b, &a)
+}
+
+// RebuildRequestPath is the request, beside a plugin's TOML, to build its indexes again as new
+// versions beside the live stream (replication-manager's index reload): the plugin takes it at
+// its start, its position kept.
+func RebuildRequestPath(configPath string) string {
+	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".rebuild"
+}
+
 // AppliedPath is the file replication-manager records the applied checkpoints in.
 func AppliedPath(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".applied.json"
@@ -729,6 +1115,28 @@ type Manifest struct {
 	// DDL: a DDL read on a source table of an index, its own element between two micro
 	// checkpoints (none mixes rows from before and after it)
 	DDL *DDLElement `json:"ddl,omitempty"`
+	// Version: in the live stream, a version of an index built beside it (a reload while the
+	// stream has a position): its start (its sub-stream opened) or its abort (its tables dropped)
+	Version *VersionElement `json:"version,omitempty"`
+}
+
+// The operations of a VersionElement.
+const (
+	VersionStart = "start"
+	VersionAbort = "abort"
+)
+
+// VersionElement announces, in the live stream, a version built in its own sub-stream
+// (<stream>/v-<uuid>/): its init parts, then the deltas of a second binlog cursor from its
+// snapshot GTID. The reader loads and catches it up beside the live version, then switches it in.
+// An abort (the second cursor failed: its binlog purged) drops it, with the reason.
+type VersionElement struct {
+	Op     string `json:"op"`
+	UUID   string `json:"uuid"`
+	Index  string `json:"index"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // DDLElement is a DDL of the source on tables of an index: its statement, the schema it ran
@@ -766,6 +1174,9 @@ type SchemaElement struct {
 	PartitionFrom   string `json:"partitionFrom,omitempty"`
 	GTID            string `json:"gtid"`
 	Source          string `json:"source"` // select, backup
+	// Version: the UUID of the index version this init builds (32 hex digits); empty from a
+	// publisher before versions: the reader draws one
+	Version string `json:"version,omitempty"`
 }
 
 // InitPart is one checkpoint of an init's row stream, after its schema element; the last
@@ -778,6 +1189,46 @@ type InitPart struct {
 	Part   int    `json:"part"`
 	Last   bool   `json:"last,omitempty"`
 	GTID   string `json:"gtid"` // the source position the init's rows hold (the snapshot's, the backup's)
+	// Rows: on the last part (the init-end), the rows the init read on the source, every part
+	// counted; the reader checks it against the rows it wrote. 0 from a publisher before it.
+	Rows int64 `json:"rows,omitempty"`
+}
+
+// StaleMarker is the file (the local queue) or the object (an S3 stream), beside the
+// checkpoints, that lists the ranges of checkpoints the reader skips: the checkpoints of an
+// init run a publisher's restart interrupted, published again after them (CDC_S3_STREAM.md,
+// "The init and the reload of an index").
+const StaleMarker = "stale.json"
+
+// MaxStaleRanges bounds the ranges a stale marker keeps (T18): the newest ones.
+const MaxStaleRanges = 16
+
+// SeqRange is the checkpoints From to To, both included.
+type SeqRange struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+// Contains: seq is in r.
+func (r SeqRange) Contains(seq int64) bool { return seq >= r.From && seq <= r.To }
+
+// AddStaleRange is ranges with r added, the newest MaxStaleRanges kept.
+func AddStaleRange(ranges []SeqRange, r SeqRange) []SeqRange {
+	out := append(append([]SeqRange{}, ranges...), r)
+	if len(out) > MaxStaleRanges {
+		out = append([]SeqRange{}, out[len(out)-MaxStaleRanges:]...)
+	}
+	return out
+}
+
+// InStaleRanges: seq is in one of ranges.
+func InStaleRanges(ranges []SeqRange, seq int64) bool {
+	for _, r := range ranges {
+		if r.Contains(seq) {
+			return true
+		}
+	}
+	return false
 }
 
 // Column is a destination column: its name, its MariaDB type, its charset and collation
@@ -813,12 +1264,23 @@ type TableFiles struct {
 	DeleteRows int64    `json:"deleteRows"`
 	Inserts    string   `json:"inserts,omitempty"`
 	InsertRows int64    `json:"insertRows"`
+	// Truncate: the source emptied the table during the period (a capture source's TRUNCATE):
+	// the destination table is emptied first, in the checkpoint's transaction, then the deletes
+	// and inserts that followed it are applied (a checkpoint applied twice gives the same table)
+	Truncate bool `json:"truncate,omitempty"`
 	// SourceKeys: an index's micro checkpoint for a destination that deletes by source key
 	// (cdc.SourceKeyDeleter): per source table, the keys that changed, for the rows they reach to
 	// be deleted when older than Seq; no Deletes then, Inserts the rows re-queried after the change
 	SourceKeys []SourceKeyFile `json:"sourceKeys,omitempty"`
 	// Seq: the checkpoint the rows and keys come from (their order)
 	Seq int64 `json:"seq,omitempty"`
+	// Partition: the destination partition every row of these files goes to, split by the
+	// publisher (one file per partition of a partitioned destination); "" not split
+	Partition string `json:"partition,omitempty"`
+	// Index: the index id these rows were computed for, by the publisher's unpack of an
+	// index-mode delta (the live definition's, or a version's new one): a reader applies only those
+	// of the indexes it holds
+	Index string `json:"index,omitempty"`
 }
 
 // SourceKeyFile is one source table's changed keys: the destination columns that hold its key
@@ -1012,6 +1474,9 @@ func MapManifestSchemas(man *Manifest, m map[string]string) {
 	}
 	if man.DDL != nil {
 		man.DDL.Schema = mapped(man.DDL.Schema, "")
+	}
+	if man.Version != nil {
+		man.Version.Schema = mapped(man.Version.Schema, man.Version.Table)
 	}
 }
 

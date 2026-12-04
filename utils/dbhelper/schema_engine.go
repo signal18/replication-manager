@@ -108,7 +108,7 @@ func AlterTableEngine(db *sqlx.DB, myver *version.Version, schema, table, engine
 	if err != nil {
 		return "", err
 	}
-	query := "ALTER TABLE " + quoted + " ENGINE=" + engine
+	query := "ALTER TABLE " + quoted + " " + EngineClause(engine)
 	_, err = db.Exec(query)
 	return query, err
 }

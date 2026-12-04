@@ -389,6 +389,20 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
       )
     },
     {
+      clusterSetting: 'prov-db-columnstore-threads',
+      key: 'ColumnStore Threads From Cores',
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbColumnstoreThreads}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-columnstore-threads?'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-columnstore-threads' }))
+          }
+        />
+      )
+    },
+    {
       clusterSetting: 'prov-docker-daemon-private',
       key: 'Provisioning Private Docker Daemon',
       value: (

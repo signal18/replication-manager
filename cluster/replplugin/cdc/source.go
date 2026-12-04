@@ -164,6 +164,20 @@ func (s *Sink) Update(t *SinkTable, old, r []interface{}) error {
 	return err
 }
 
+// Truncate empties a table in the current transaction (the source's TRUNCATE): the changes of
+// the period before it are void, the destination table is emptied when the checkpoint is
+// applied, then the changes after it.
+func (s *Sink) Truncate(t *SinkTable) error {
+	var err error
+	s.change(t, func(b *tableBuf) {
+		b.truncate()
+		s.c.st.Truncates++
+		s.c.rows++
+		err = s.c.addRowEvent(0)
+	})
+	return err
+}
+
 // Commit ends the current transaction at the source position pos, committed at ts: a period
 // due closes here.
 func (s *Sink) Commit(pos string, ts time.Time) error {
@@ -173,7 +187,8 @@ func (s *Sink) Commit(pos string, ts time.Time) error {
 	c.inTx, c.txSize = false, 0
 	c.gtid = pos
 	if !ts.IsZero() {
-		c.lastTS = uint32(ts.Unix())
+		// the period's first transaction too: the link's delay counts from it (lagSeconds)
+		c.noteTS(uint32(ts.Unix()))
 	}
 	if c.flushDue {
 		return c.flushLocked()
@@ -186,6 +201,11 @@ func (s *Sink) Load(t *SinkTable, r []interface{}) error {
 	c := s.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.firstTS == 0 {
+		// the load is the source as of its snapshot, taken now: the link's delay counts from
+		// here until its checkpoints are applied (else 0 while the load is applied)
+		c.firstTS = uint32(time.Now().Unix())
+	}
 	b := c.buf(t.t)
 	b.loads = append(b.loads, row(r))
 	c.st.Inserts++
@@ -226,6 +246,22 @@ func (s *Sink) SetOwned(owned []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.Owned = append([]string(nil), owned...)
+	return wire.WriteState(c.statePath, c.state)
+}
+
+// SourceEpoch is the source's lineage at Position (State.SourceEpoch).
+func (s *Sink) SourceEpoch() string { return s.State().SourceEpoch }
+
+// SetSourceEpoch records the source's lineage the positions are now captured on (a PostgreSQL
+// timeline), in the State.
+func (s *Sink) SetSourceEpoch(epoch string) error {
+	c := s.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state.SourceEpoch == epoch {
+		return nil
+	}
+	c.state.SourceEpoch = epoch
 	return wire.WriteState(c.statePath, c.state)
 }
 

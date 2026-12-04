@@ -99,6 +99,31 @@ This is the only image change, and it is generic: the values come from the modul
 key and value are checked against `[A-Za-z0-9_]` / `[A-Za-z0-9%._-]` (nothing of the file reaches
 a shell); a value 0 keeps ColumnStore's own; no file, nothing changes.
 
+**The split (03/12).** The columnstore share is one third the block cache and two thirds the
+joins and aggregations (`HashJoin/TotalUmMemory`, also `columnstore_um_mem_limit`): ColumnStore's
+own dedicated-host ratio left a 4.3 GB aggregation ceiling on a 16-DBU server, and a GROUP BY of
+21M customers on a 212M-row index failed (MCS-2003) while the block cache was not the limit. The
+comment line of the collector's `db_cnf_columnstore_settings` still says 2/3 and 1/3: only the
+values come from replication-manager, the comment changes at the next ruleset edit (T21).
+
+**Threads (`prov-db-columnstore-threads`, off by default).** ColumnStore sizes `DBBC/NumThreads`,
+`RowAggregation/RowAggrThreads` and `RowAggrBuckets` from the cores it sees, the host's in a
+container (128 on a 16-core slot of RapidSpace): its cube queries used about 2 of the server's 16
+cores. replication-manager writes `columnstore_threads.settings` beside the entrypoint in the
+service's init directory (`/docker-entrypoint-initdb.d/`): those three keys for
+`prov-db-cpu-cores` (buckets 4 per core), set with `mcsSetConfig` at each start before
+`Columnstore.settings` (which may override them), and recorded on the ColumnStore volume
+(`/var/lib/columnstore/local/replication-manager.threads`). Off: the file is removed, and at the
+next start the entrypoint removes from Columnstore.xml each recorded key that still holds
+replication-manager's value (`mcsSetConfig -x`, logged as that command, F11); a key changed since
+is the client's and stays (F1).
+No moduleset change: the file is replication-manager's own, like the entrypoint.
+Measured on the 16-core test child (212M rows, links paused): with the threads capped at 16,
+ColumnStore still used 2.1 cores (3 busy PrimProc threads, no disk read in its cgroup) and its
+cubes ran ~50% slower than with its own 128-core sizing (warehouse x district 62 s against 40 s,
+rollup 250 s against 157 s). ColumnStore's scan is few-threaded whatever these settings; the merge
+index (staging and merge interval) is the answer. So the switch is off by default.
+
 Absolute values: `NumBlocksPct` takes a value with a unit since MCOL-1847 (`primproc.cpp`: a
 trailing letter makes it an absolute, `Config::fromText`), `TotalUmMemory` an absolute unless it
 holds `%` (`resourcemanager.cpp`). Both read in ColumnStore's sources (stable-23.10, the branch

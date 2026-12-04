@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,27 +20,35 @@ import (
 // The shared rebuild path of the read-only destination engines (CDC_S3_STREAM.md, destination
 // engines): a checkpoint lands in the InnoDB delta tables of its index, in the CDC's schema
 // (cdc_<index>_<schema>_<table>_replace, _delete, _applied: DeltaNames), its position in the same
-// transaction; a rebuild then
-// copies a partition into a writable work table <t>_w_<p>, applies its delta, packs it into the
-// destination's engine (the Packer) and swaps it in with EXCHANGE PARTITION, the work table
-// dropped and the delta emptied after the swap. A work table left by a crash is dropped and
-// redone by the next rebuild (its first statement); the live partition is untouched until the
-// swap. The public MariaDB destination registers no packer: the S3 packer is the enterprise
+// transaction. Each partition of the destination is a plain table of its own, <t>_<p>
+// (PartTable, dbhelper.PartitionTableName), and the destination <t> the front over them (the S3
+// packer's: a Spider table of the same partitioning, each partition reading its table by the
+// COMMENT). A rebuild never renames a packed table (an S3 table's RENAME copies its objects): it
+// writes the partition's next table (NextPartTable: <t>_<p> and <t>_<p>_g in turn) from the table
+// the front reads, applies the delta, packs it under its own name (the Packer), has the packer
+// point the front's partition at it (Repoint: the front made again, metadata only, one RENAME of
+// the front), then drops the table it replaced and empties the delta. No EXCHANGE PARTITION and no
+// partitioned table of the packed engine: MariaDB 12.3's S3 engine crashed the server whenever a
+// partitioned S3 table was opened during an exchange (ha_s3::discover_check_version, 03-04/12). A
+// next table left by a crash is dropped by the next rebuild (its first statement); the table the
+// front reads is untouched until the repoint. The public MariaDB destination registers no packer: the S3 packer is the enterprise
 // plugin's (repl-mariadb-s3-cdc), packed Aria is designed (whole tables only: a job on the child's host).
 
 const (
-	// the work table's name: <t>_w_<p>, beside the destination (EXCHANGE PARTITION)
-	workInfix = "_w_"
 	// rebuildDeadline: one partition's rebuild at most
 	rebuildDeadline = 30 * time.Minute
 	// countEvery: the partitions' deltas counted against the partition rows at most this often
 	countEvery = time.Minute
 )
 
-// Packer packs a rebuilt work table into the destination's read-only engine.
+// Packer packs a rebuilt partition into the destination's read-only engine and points the
+// destination's front at it.
 type Packer interface {
-	// PackEngine is the engine the work table is moved to before the swap (S3)
+	// PackEngine is the engine a partition's next table is moved to before the front reads it (S3)
 	PackEngine() string
+	// Repoint makes the front schema.table read partition from the table next (one at a time:
+	// the Rebuilder serializes them, each one reads the front's other partitions afresh)
+	Repoint(ctx context.Context, conn *sqlx.Conn, schema, table, partition, next string) error
 }
 
 // Rebuilder schedules and runs the rebuilds of a read-only destination's partitions.
@@ -59,6 +68,14 @@ type Rebuilder struct {
 	mu       sync.Mutex
 	archived map[string]time.Time // per destination table, its last rebuild round
 	counted  map[string]time.Time // per destination table, its deltas last counted
+	seqKeyed map[string]bool      // per destination table, its delta's order index checked
+	// ddlMu: one engine DDL at a time across the partition jobs (the pack, the repoint, a drop of a
+	// table that may be packed, the copy out of a packed table: engineDDL). MariaDB 12.3's S3
+	// engine crashed the server (SIGSEGV in ha_s3::discover_check_version) when the partitioned S3
+	// table of the former layout was opened during an exchange (a test child 03-04/12); the
+	// statements that open a packed table stay one at a time as a margin. The deltas applied to the
+	// work tables still run in parallel.
+	ddlMu sync.Mutex
 }
 
 // NewRebuilder is a Rebuilder with its bookkeeping.
@@ -100,8 +117,8 @@ func deltaOf(t PartitionedDest) (replace, del, applied string) {
 	if index == "" {
 		index = IndexOfDest(t.Schema, t.Table)
 	}
-	r, d := DeltaNames(index, t.Schema, t.Table)
-	return r, d, AppliedName(index, t.Schema, t.Table)
+	r, d := DeltaNames(index, t.Schema, t.BaseName())
+	return r, d, AppliedName(index, t.Schema, t.BaseName())
 }
 
 // Maintain rebuilds, when due, every partition of each destination that has a delta:
@@ -168,10 +185,15 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 			errs = append(errs, fmt.Sprintf("%s: %s", k, err))
 			continue
 		}
+		reads, q, err := dbhelper.FrontPartitionTables(ctx, conn, t.Schema, t.Table)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s (%s)", k, err, q))
+			continue
+		}
 		jobs := map[string]func(context.Context) error{}
 		for _, p := range parts {
-			p := p
-			jobs[p] = func(ctx context.Context) error { return d.rebuild(ctx, w, t, p, key) }
+			p, read := p, reads[p]
+			jobs[p] = func(ctx context.Context) error { return d.rebuild(ctx, w, t, p, read, key) }
 		}
 		failed := w.Run(ctx, rebuildDeadline, jobs)
 		for p, e := range failed {
@@ -197,6 +219,23 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 // When due by rows only, the partitions whose rows to put reached archive-partition-rows.
 func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w PartitionWork, t PartitionedDest, srcs []dbhelper.SourceKey, all bool) error {
 	r, del, applied := deltaOf(t)
+	// a delta made before its order was indexed gets the index once per process (online): the
+	// MAX below reads it, a full scan of the delta otherwise
+	k := t.Schema + "." + t.Table
+	d.mu.Lock()
+	keyed := d.seqKeyed[k]
+	d.mu.Unlock()
+	if !keyed {
+		if q, err := dbhelper.EnsureDeltaSeqKey(ctx, conn, wire.CDCSchema, r); err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		d.mu.Lock()
+		if d.seqKeyed == nil {
+			d.seqKeyed = map[string]bool{}
+		}
+		d.seqKeyed[k] = true
+		d.mu.Unlock()
+	}
 	upTo, q, err := dbhelper.IndexDeltaMaxSeq(ctx, conn, wire.CDCSchema, r, del)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
@@ -220,6 +259,10 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 			}
 		}
 	}
+	reads, q, err := dbhelper.FrontPartitionTables(ctx, conn, t.Schema, t.Table)
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, q)
+	}
 	jobs := map[string]func(context.Context) error{}
 	for _, p := range names {
 		if d.DeferOpen && !t.Closed(p) {
@@ -237,7 +280,11 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 				if dirty || wm >= upTo {
 					break
 				}
-				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, t.Table, p, wire.CDCSchema, del, sk, wm)
+				part, err := currentPartTable(t, reads, p)
+				if err != nil {
+					return err
+				}
+				q, err := dbhelper.IndexPartitionTouchedSQL(t.Schema, part, wire.CDCSchema, del, sk, wm)
 				if err != nil {
 					return err
 				}
@@ -255,8 +302,8 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 			dirty = n >= d.PartitionRows
 		}
 		if dirty {
-			p, from := p, wm
-			jobs[p] = func(ctx context.Context) error { return d.rebuildIndex(ctx, w, t, p, srcs, from, upTo) }
+			p, from, cur := p, wm, reads[p]
+			jobs[p] = func(ctx context.Context) error { return d.rebuildIndex(ctx, w, t, p, cur, srcs, from, upTo) }
 			continue
 		}
 		if all && wm < upTo {
@@ -296,25 +343,46 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 }
 
 // rebuildIndex rebuilds one partition of an index-mode destination
-// (dbhelper.RebuildIndexPartitionStatements) on a session of its own.
-func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, srcs []dbhelper.SourceKey, from, upTo int64) error {
+// (dbhelper.RebuildIndexPartitionStatements) on a session of its own; read is the table the front
+// read it from at the round's start ("" for its base's).
+func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, srcs []dbhelper.SourceKey, from, upTo int64) error {
 	r, del, applied := deltaOf(t)
-	work, err := WorkTable(t.Table, partition)
+	cur, next, err := partGeneration(t, partition, read)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, applied, work, d.Packer.PackEngine(), srcs, from, upTo)
+	build, after, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, cur, next, partition, wire.CDCSchema, r, del, applied, d.Packer.PackEngine(), srcs, from, upTo)
 	if err != nil {
 		return err
 	}
-	conn, err := w.Session(ctx)
+	return d.runRebuild(ctx, w, t, partition, next, build, after)
+}
+
+// runRebuild runs a partition's rebuild on a session of its own: build (its next table made and
+// packed), the front pointed at next (Packer.Repoint, one at a time), after (the table it replaced
+// dropped, the delta emptied). A failure in build drops next (the front still reads the table it
+// read, the delta kept); a failure after the repoint leaves the rest to the next run.
+func (d *Rebuilder) runRebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, next string, build, after []string) error {
+	conn, err := rebuildSession(ctx, w, t.Schema)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	for _, q := range stmts {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			conn.ExecContext(context.Background(), stmts[0])
+	for _, q := range build {
+		if _, err := d.exec(ctx, conn, q); err != nil {
+			d.exec(context.Background(), conn, build[0])
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+	}
+	d.ddlMu.Lock()
+	err = d.Packer.Repoint(ctx, conn, t.Schema, t.Table, partition, next)
+	d.ddlMu.Unlock()
+	if err != nil {
+		d.exec(context.Background(), conn, build[0])
+		return fmt.Errorf("the front's partition %s to %s: %w", partition, next, err)
+	}
+	for _, q := range after {
+		if _, err := d.exec(ctx, conn, q); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 	}
@@ -360,38 +428,100 @@ func (d *Rebuilder) changedPartitions(ctx context.Context, conn *sqlx.Conn, t Pa
 	return out, nil
 }
 
-// workTable is the work table of a partition: <t>_w_<p>, within MariaDB's 64 characters.
-func WorkTable(table, partition string) (string, error) {
-	n := table + workInfix + partition
+// PartTable is the table holding a partition of the destination table: <t>_<p>
+// (dbhelper.PartitionTableName).
+func PartTable(table, partition string) (string, error) {
+	return dbhelper.PartitionTableName(table, partition)
+}
+
+// genSuffix: the second name a partition's table takes in turn (NextPartTable)
+const genSuffix = "_g"
+
+// NextPartTable is the table a partition's rebuild writes, beside the one the front reads (cur):
+// <t>_<p> and <t>_<p>_g in turn, within MariaDB's 64 characters.
+func NextPartTable(table, partition, cur string) (string, error) {
+	part, err := PartTable(table, partition)
+	if err != nil {
+		return "", err
+	}
+	if cur != part {
+		return part, nil
+	}
+	n := part + genSuffix
 	if len(n) > 64 {
-		return "", fmt.Errorf("the work table %s is longer than 64 characters: shorten the destination table's name", n)
+		return "", fmt.Errorf("the table %s is longer than 64 characters: shorten the destination table's name", n)
 	}
 	return n, nil
 }
 
-// rebuild rebuilds one partition from its delta (dbhelper.RebuildPartitionStatements) on a
-// session of its own.
-func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, key []string) error {
+// currentPartTable is the table the front reads partition p from (reads: the front's), its
+// base's <t>_<p> when the front names none.
+func currentPartTable(t PartitionedDest, reads map[string]string, p string) (string, error) {
+	if r := reads[p]; r != "" {
+		return r, nil
+	}
+	return PartTable(t.BaseName(), p)
+}
+
+// partGeneration is the table a partition is read from (read, or its base's) and the one its
+// rebuild writes.
+func partGeneration(t PartitionedDest, partition, read string) (cur, next string, err error) {
+	if cur, err = currentPartTable(t, map[string]string{partition: read}, partition); err != nil {
+		return
+	}
+	next, err = NextPartTable(t.BaseName(), partition, cur)
+	return
+}
+
+// rebuild rebuilds one partition from its delta (dbhelper.RebuildPartitionStatements); read is
+// the table the front read it from at the round's start ("" for its base's).
+func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, key []string) error {
 	r, del, _ := deltaOf(t)
-	work, err := WorkTable(t.Table, partition)
+	cur, next, err := partGeneration(t, partition, read)
 	if err != nil {
 		return err
 	}
-	stmts, err := dbhelper.RebuildPartitionStatements(t.Schema, t.Table, partition, wire.CDCSchema, r, del, work, d.Packer.PackEngine(), key)
+	build, after, err := dbhelper.RebuildPartitionStatements(t.Schema, cur, next, partition, wire.CDCSchema, r, del, d.Packer.PackEngine(), key)
 	if err != nil {
 		return err
 	}
+	return d.runRebuild(ctx, w, t, partition, next, build, after)
+}
+
+// rebuildSession is a session of w for a rebuild of a table of schema, with schema as its default
+// database: MariaDB 12.3 refuses a multi-table DELETE by alias ("DELETE w FROM db.t AS w JOIN
+// ...", the delta applied to the work table) with error 1046 "No database selected" in a session
+// without one, however qualified its tables are.
+func rebuildSession(ctx context.Context, w PartitionWork, schema string) (*sqlx.Conn, error) {
 	conn, err := w.Session(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer conn.Close()
-	for _, q := range stmts {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			// the work table dropped, the partition's packed data and its delta kept
-			conn.ExecContext(context.Background(), stmts[0])
-			return fmt.Errorf("%w (%s)", err, q)
-		}
+	q := "USE " + dbhelper.QuoteMySQLIdentifier(schema)
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("%w (%s)", err, q)
 	}
-	return nil
+	return conn, nil
+}
+
+// engineDDL: a rebuild statement that changes a table's engine, renames or drops a table (a
+// partition's table that may be packed), or copies a partition's packed table into its next table
+// ("INSERT INTO <next> SELECT ... FROM <t>_<p>", the only INSERT that reads no delta):
+// run one at a time (Rebuilder.ddlMu). The partitioned S3 table of the former layout crashed
+// MariaDB 12.3 when opened during an exchange (ha_s3::discover_check_version, 03-04/12); the
+// statements that open a packed table stay serialized as a margin.
+func engineDDL(q string) bool {
+	u := strings.ToUpper(q)
+	return strings.Contains(u, " ENGINE=") || strings.HasPrefix(u, "RENAME TABLE") || strings.HasPrefix(u, "DROP TABLE") ||
+		(strings.HasPrefix(u, "INSERT INTO") && !strings.Contains(u, "`"+strings.ToUpper(wire.CDCSchema)+"`."))
+}
+
+// exec runs a rebuild statement on conn, an engine DDL under ddlMu.
+func (d *Rebuilder) exec(ctx context.Context, conn *sqlx.Conn, q string) (sql.Result, error) {
+	if engineDDL(q) {
+		d.ddlMu.Lock()
+		defer d.ddlMu.Unlock()
+	}
+	return conn.ExecContext(ctx, q)
 }

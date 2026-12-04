@@ -284,6 +284,9 @@ func (u *unsupportedOrchestrator) UpgradeDatabaseService(*ServerMonitor) error {
 func (u *unsupportedOrchestrator) DatabaseServiceDefinition(*ServerMonitor) ([]byte, error) {
 	return nil, notSupported("DatabaseServiceDefinition", u.orch)
 }
+func (u *unsupportedOrchestrator) RenderDatabaseServiceDefinition(*ServerMonitor) error {
+	return notSupported("RenderDatabaseServiceDefinition", u.orch)
+}
 func (u *unsupportedOrchestrator) DatabaseServiceImage(*ServerMonitor) (string, error) {
 	return "", notSupported("DatabaseServiceImage", u.orch)
 }
@@ -354,6 +357,12 @@ func (u *unsupportedOrchestrator) AbortAppService(*App) error {
 }
 func (u *unsupportedOrchestrator) ClearAppInstanceState(*App, string) error {
 	return notSupported("ClearAppInstanceState", u.orch)
+}
+func (u *unsupportedOrchestrator) ReloadAppService(*App) error {
+	return notSupported("ReloadAppService", u.orch)
+}
+func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
+	return nil, notSupported("AppInstanceNodes", u.orch)
 }
 
 func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {

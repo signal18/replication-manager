@@ -23,19 +23,19 @@ func TestAnalyticEngineMemory(t *testing.T) {
 		innodbPct, csPct, dkPct   int
 	}{
 		// the default split at 16 GB, all engines: InnoDB 15%, ColumnStore 20%, DuckDB 10%
-		{"16G all engines", "16G", defaultSharedPct, []string{"innodb", "mcs", "duckdb", "s3"}, "2432", "2048", "1024", "1536", 15, 20, 10},
+		{"16G all engines", "16G", defaultSharedPct, []string{"innodb", "mcs", "duckdb", "s3"}, "2432", "1024", "2048", "1536", 15, 20, 10},
 		// no analytic engine: InnoDB keeps its 45%, nothing for the others
 		{"16G InnoDB only", "16G", defaultSharedPct, []string{"innodb", "s3"}, "7296", "0", "0", "0", 45, 0, 0},
 		// DuckDB alone: InnoDB 35%
 		{"16G DuckDB only", "16G", defaultSharedPct, []string{"duckdb"}, "5632", "0", "0", "1536", 35, 0, 10},
 		// ColumnStore alone: InnoDB 25%
-		{"16G ColumnStore only", "16G", defaultSharedPct, []string{"mcs"}, "4096", "2048", "1024", "0", 25, 20, 0},
+		{"16G ColumnStore only", "16G", defaultSharedPct, []string{"mcs"}, "4096", "1024", "2048", "0", 25, 20, 0},
 		// shares that do not fit in InnoDB's: scaled down together, InnoDB kept at 10% at least
-		{"over-configured", "16G", "innodb:45,columnstore:40,duckdb:20,fscache:20", []string{"mcs", "duckdb"}, "1792", "2432", "1152", "1792", 11, 23, 11},
+		{"over-configured", "16G", "innodb:45,columnstore:40,duckdb:20,fscache:20", []string{"mcs", "duckdb"}, "1792", "1152", "2432", "1792", 11, 23, 11},
 		// a setting written before the analytic shares: nothing for them, InnoDB unchanged
 		{"older setting", "16G", "threads:10,innodb:45,fscache:20", []string{"mcs", "duckdb"}, "7296", "0", "0", "0", 45, 0, 0},
 		// a small node: each loaded engine at least the engine floor
-		{"2G all engines", "2G", defaultSharedPct, []string{"mcs", "duckdb"}, "256", "256", "128", "128", 15, 20, 10},
+		{"2G all engines", "2G", defaultSharedPct, []string{"mcs", "duckdb"}, "256", "128", "256", "128", 15, 20, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Configurator{}
@@ -141,5 +141,37 @@ func TestWriteColumnstoreEntrypoint(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, columnstoreEntrypointName))
 	if !strings.HasPrefix(string(b), "#!/bin/bash") || !strings.Contains(string(b), "install_from_bundle") {
 		t.Fatal("not the ColumnStore entrypoint")
+	}
+}
+
+// ColumnStore's threads follow the server's cores (prov-db-cpu-cores), not the host's it sees in a
+// container; the file is written beside the entrypoint, and removed when the switch is off.
+func TestColumnstoreThreads(t *testing.T) {
+	c := &Configurator{}
+	c.ClusterConfig.ProvCores = "16"
+	// off by default: ColumnStore keeps its own sizing (capped, it ran slower on a test child)
+	if got := c.ColumnstoreThreadSettings(); got != nil {
+		t.Fatalf("switch off by default: %v", got)
+	}
+	c.ClusterConfig.ProvDbColumnstoreThreads = true
+	want := "DBBC NumThreads 16,RowAggregation RowAggrThreads 16,RowAggregation RowAggrBuckets 64"
+	if got := strings.Join(c.ColumnstoreThreadSettings(), ","); got != want {
+		t.Fatalf("%s", got)
+	}
+	dir := t.TempDir()
+	c.writeColumnstoreThreads(dir)
+	b, err := os.ReadFile(filepath.Join(dir, columnstoreThreadsName))
+	if err != nil || !strings.Contains(string(b), "RowAggregation RowAggrThreads 16\n") {
+		t.Fatalf("%q %v", b, err)
+	}
+	c.ClusterConfig.ProvDbColumnstoreThreads = false
+	c.writeColumnstoreThreads(dir)
+	if _, err := os.Stat(filepath.Join(dir, columnstoreThreadsName)); !os.IsNotExist(err) {
+		t.Fatalf("switch off: the file stays (%v)", err)
+	}
+	c.ClusterConfig.ProvCores = "0.5"
+	c.ClusterConfig.ProvDbColumnstoreThreads = true
+	if got := c.ColumnstoreThreadSettings()[0]; got != "DBBC NumThreads 1" {
+		t.Fatalf("under one core: %s", got)
 	}
 }

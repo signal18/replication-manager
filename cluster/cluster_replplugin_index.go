@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -39,6 +40,9 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
+	if idx.MergeInterval != nil && *idx.MergeInterval == 0 && IsConsolidatedIndexEngine(idx.TargetEngine) {
+		return fmt.Errorf("index %s: merge-interval 0 (each checkpoint applied) is refused on %s: a column store accumulates its changes in the staging and merges on an interval; leave it unset (%d s) or give 1 to 86400 seconds", idx.Name, idx.TargetEngine, ConsolidatedMergeIntervalDefault)
+	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
@@ -46,6 +50,13 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 		// the S3 destination keeps closed partitions in S3 and rebuilds the ones a delta touches: its
 		// plugin refuses an unpartitioned table at its start, a refusal no one saw (dev4-dwh 01/12)
 		return fmt.Errorf("index %s: an S3 index is partitioned: give partition-column and partition-period", idx.Name)
+	}
+	if dest := cluster.analyticIndexDest(idx); defaultCDCManifest(dest).Tier == config.ConstArchiveTierEnterprise {
+		// an enterprise destination (Kafka, Valkey): refused now, with the tier, rather than a
+		// plugin that never starts
+		if err := cluster.replPluginAllowed(dest); err != nil {
+			return fmt.Errorf("index %s: %w", idx.Name, err)
+		}
 	}
 	cluster.indexPluginTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
@@ -134,9 +145,69 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 // index's destination, "" when unknown (a TOML left by an older removal): then no work table is
 // dropped, its name being unknown.
 func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) error {
+	return cluster.purgeReplPluginIndexFiles(path, name, schema, table, false)
+}
+
+// ReloadReplicationPluginIndex reloads one index from its source (the API's
+// replication-plugin-index-actions/reload, an index link's "Reload index"): what a removal purges
+// (purgeReplPluginIndex: its process held, its state, applied and merged files and checkpoints, its
+// position on the master, its CDC work tables) with its definition and its TOML kept, so its
+// process starts again with no position and runs its init, which empties its table and fills it
+// again from its source. The link is kept (T27); the master's WARN0352 says the index is reloading
+// until its link runs again.
+func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
+	if cluster.ReplicationPluginIndexesPinned() {
+		return ErrReplPluginIndexesPinned
+	}
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.Name != name {
+			continue
+		}
+		path := cluster.analyticIndexPath(name)
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("index %s has no process yet (%s): nothing to reload", name, path)
+		}
+		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && cluster.Conf.ReplicationPluginReloadShadow {
+			// versions (CDC_S3_STREAM.md): the process keeps its position and builds the index
+			// again as a new version beside the live one, switched in once caught up; the live
+			// version keeps serving and receiving the stream meanwhile
+			release := cluster.holdReplPluginAt(path)
+			err := os.WriteFile(wire.RebuildRequestPath(path), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0640)
+			release()
+			if err != nil {
+				return fmt.Errorf("index %s: the reload request: %w", name, err)
+			}
+			if m := cluster.GetMaster(); m != nil {
+				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpRebuild, LinkByOperator)
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, a new version of %s.%s is built beside the live one and switched in once caught up", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+			return nil
+		}
+		if err := cluster.purgeReplPluginIndexFiles(path, name, e.SlaveSchema, e.SlaveTable, true); err != nil {
+			return err
+		}
+		if m := cluster.GetMaster(); m != nil {
+			m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, LinkByOperator)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, its next init empties %s.%s and fills it again", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+		return nil
+	}
+	return fmt.Errorf("no index %s", name)
+}
+
+// purgeReplPluginIndexFiles purges an index's process files, position and work tables (see
+// purgeReplPluginIndex); keepTOML keeps its TOML (a reload: the index stays, its process restarts).
+func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table string, keepTOML bool) error {
 	release := cluster.holdReplPluginAt(path)
 	defer release()
-	for _, f := range []string{path, wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)} {
+	// read before its TOML goes: an index's position and work tables were written out of the
+	// binlog, so their removal is too (replicated, it fails on a replica without them)
+	stream := replPluginStreamAt(path)
+	files := []string{wire.StatePath(path), wire.AppliedPath(path), wire.MergedPath(path)}
+	if !keepTOML {
+		files = append(files, path)
+	}
+	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -144,14 +215,29 @@ func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) e
 	if err := os.RemoveAll(wire.CheckpointDir(path)); err != nil {
 		return err
 	}
+	if keepTOML {
+		// a reload: the process starts again with no position, so with the State an index's
+		// process starts with (written with its TOML, writeReplPluginIndexes): no State
+		// read as one waiting for a seed's restore on its stdin, and the index sat "waiting"
+		// with 0 rows forever (a Manticore and a Memcached index, 03/12)
+		if err := wire.WriteState(wire.StatePath(path), wire.State{RestoreDone: true}); err != nil {
+			return err
+		}
+	}
 	m := cluster.GetMaster()
 	if m == nil || m.Conn == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s of %s removed: no master, its position and work tables stay on the target until the next seed", name, cluster.Name)
 		return nil
 	}
 	ctx := context.Background()
+	conn, done, err := m.cdcTargetConn(stream)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Index %s of %s removed: no session out of the binlog on %s: %s", name, cluster.Name, m.URL, err)
+		return err
+	}
+	defer done()
 	reader := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	q, err := dbhelper.DeleteCDCPosition(ctx, m.Conn, wire.CDCSchema, wire.CDCPositionTable, reader)
+	q, err := dbhelper.DeleteCDCPosition(ctx, conn, wire.CDCSchema, wire.CDCPositionTable, reader)
 	cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: its position %s not dropped on %s: %s", name, cluster.Name, reader, m.URL, err)
 	if err != nil {
 		return err
@@ -162,14 +248,14 @@ func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) e
 	var dropped []string
 	for _, t := range wire.CDCWorkTables(name, schema, table) {
 		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
-		if _, err := m.Conn.ExecContext(ctx, q); err != nil {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
 			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
 			return err
 		}
 		dropped = append(dropped, q)
 	}
 	for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
-		qs, err := dbhelper.DropTablesWithPrefix(ctx, m.Conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
+		qs, err := dbhelper.DropTablesWithPrefix(ctx, conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
 		dropped = append(dropped, qs...)
 		if err != nil {
 			cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
@@ -178,6 +264,34 @@ func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) e
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
 	return nil
+}
+
+// replPluginStreamAt: the link of the TOML at path keeps an index (wire.Config.IndexStream), whose
+// writes on its target are out of the binlog; an unreadable TOML counts as one (a statement out of
+// the binlog at worst leaves a row on a replica, a replicated one stops a replica without the table).
+func replPluginStreamAt(path string) bool {
+	var c wire.Config
+	if _, err := toml.DecodeFile(path, &c); err != nil {
+		return true
+	}
+	return c.IndexStream()
+}
+
+// cdcTargetConn is what replication-manager's own statements on a CDC link's target run on: for an
+// index (stream), a session out of the binlog (GetConnNoBinlog), like the link's own writes; for a
+// copy, the server's pool, the binlog on like the copy. done releases the session.
+func (server *ServerMonitor) cdcTargetConn(stream bool) (dbhelper.RebindQueryExecer, func(), error) {
+	if !stream {
+		return server.Conn, func() {}, nil
+	}
+	nb, err := server.GetConnNoBinlog(server.Conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if nb == nil {
+		return nil, nil, fmt.Errorf("no connection to %s", server.URL)
+	}
+	return nb.Conn, func() { nb.Close() }, nil
 }
 
 // replPluginIndexDestPrefix names the TOML of an index destination other than the child's own:
@@ -228,6 +342,20 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 	engine = strings.ToLower(strings.TrimSpace(engine))
 	if engine == "s3" {
 		return ReplicationPluginMariaDBS3CDC
+	}
+	switch engine {
+	case "manticore":
+		return ReplicationPluginMariaDBManticoreCDC
+	case "valkey", "redis":
+		return ReplicationPluginMariaDBValkeyCDC
+	case "memcached":
+		return ReplicationPluginMariaDBMemcachedCDC
+	case "elasticsearch":
+		return ReplicationPluginMariaDBElasticsearchCDC
+	case "kafka":
+		return ReplicationPluginMariaDBKafkaCDC
+	case "rabbitmq":
+		return ReplicationPluginMariaDBRabbitMQCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
@@ -317,7 +445,7 @@ func (cluster *Cluster) replPluginIndexes(parent string) []wire.Index {
 func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPluginIndex) wire.Index {
 	idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
 		Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
-		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation}
+		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, ShadowReloadEngine: e.ShadowReloadEngine, Generation: e.Generation, DocID: e.DocID}
 	if strings.EqualFold(e.Init, wire.InitBackup) {
 		idx.BackupDir = cluster.replPluginBackupDir(parent)
 	}
@@ -391,7 +519,73 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.Rules, cfg.StartGTID, cfg.SourceChannel = nil, "", ""
 		cfg.Indexes = []wire.Index{cluster.replPluginIndexOf(base.SourceCluster, e)}
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
+		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
 		cfg.Enabled = true
+		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
+		// stopped when the indexes are written again (another index added, a restart): T27, a
+		// rewrite re-enabled a stopped DuckDB index whose apply crashed its server (dm-dwh 03/12)
+		var old wire.Config
+		_, oldErr := toml.DecodeFile(path, &old)
+		if oldErr == nil && !old.Enabled && len(old.Indexes) > 0 {
+			cfg.Enabled = false
+		}
+		// the source an index reads is the one followReplPluginSource keeps (the source cluster's
+		// master after a switchover or a failover); the child's own TOML, off in index mode, is
+		// never followed and still names the master of the seed. Taken from it, every index TOML
+		// went back to the old master at the next index put, and every index plugin restarted
+		// twice (back to the old master, then followed again)
+		if oldErr == nil && old.SourceCluster == cfg.SourceCluster && old.Source.Host != "" {
+			cfg.Source.Host, cfg.Source.Port = old.Source.Host, old.Source.Port
+		}
+		// the CDC core's settings, the same for every destination (the plugin checks them against
+		// its line of the capability table, wire.DestinationFormats)
+		cfg.TargetFormat, cfg.TargetPayload = e.TargetFormat, e.TargetPayload
+		cfg.TargetName, cfg.TargetSchemaRegistry, cfg.TargetRoutingKey = e.TargetName, e.TargetSchemaRegistry, e.TargetRoutingKey
+		if f, _ := wire.ResolveTargetFormat(wire.DestinationKindSQL, e.TargetFormat); wire.DestinationKindOf(e.TargetEngine) == wire.DestinationKindSQL &&
+			(f != wire.TargetFormatColumns || strings.EqualFold(e.TargetPayload, wire.TargetPayloadEvent)) {
+			// the key-value shape or the changelog: applied at once, no staging
+			cfg.MergeIntervalMs, cfg.MergeIntervalMaxMs = 0, 0
+		}
+		cfg.StateTarget = nil
+		if kind := wire.DestinationKindOf(e.TargetEngine); e.TargetApp != "" && (kind == wire.DestinationKindKafka || kind == wire.DestinationKindRabbitMQ) {
+			// a stream into an app keeps the CDC's own state of the index (its mirror, reverse keys,
+			// outbox) in the child's database: the target of the child's own feed
+			st := base.Target
+			cfg.StateTarget = &st
+		}
+		if e.TargetApp != "" {
+			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka): its endpoint, no InnoDB staging
+			// there (no merge); several apps (a cluster of memcache): the first is the target,
+			// all of them the members the keys are spread over
+			var members []wire.Endpoint
+			missing := ""
+			memMB := 0
+			for _, name := range config.IndexTargetApps(e.TargetApp) {
+				app := cluster.indexTargetApp(name)
+				if app == nil {
+					missing = name
+					break
+				}
+				members = append(members, app.cdcEndpoint(e.TargetEngine))
+				if memMB == 0 {
+					if mb, err := config.ParseUnitMeasurementToInt("M,bytes", cluster.GetAppMemory(app.AppConfig), false); err == nil {
+						memMB = int(mb)
+					}
+				}
+			}
+			cfg.TargetMemoryMB = memMB
+			if missing != "" || len(members) == 0 {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, missing, cluster.Name)
+				continue
+			}
+			cfg.Target = members[0]
+			cfg.TargetMembers = nil
+			if len(members) > 1 {
+				cfg.TargetMembers = members
+			}
+			cfg.TargetTTL, cfg.TargetHash, cfg.TargetVnodes = e.TargetTTL, e.TargetHash, e.TargetVnodes
+			cfg.MergeIntervalMs, cfg.MergeIntervalMaxMs = 0, 0
+		}
 		if sp := wire.StatePath(path); !fileExists(sp) {
 			if err := os.MkdirAll(filepath.Dir(sp), 0755); err != nil {
 				return err
@@ -427,6 +621,20 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 	return nil
 }
 
+// indexTargetApp is the app an index's target-app names: by its name (memcache1, as the user
+// knows it) or its id (ap<n>); nil when the cluster has none.
+func (cluster *Cluster) indexTargetApp(name string) *App {
+	if a := cluster.GetAppFromName(name); a != nil {
+		return a
+	}
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && strings.EqualFold(a.Name, name) {
+			return a
+		}
+	}
+	return nil
+}
+
 // indexMergeInterval is the merge interval of index e, in seconds: its own (merge-interval), else
 // the child's (replication-plugin-merge-interval), capped at 86400.
 func (cluster *Cluster) indexMergeInterval(e config.ReplicationPluginIndex) int {
@@ -435,12 +643,48 @@ func (cluster *Cluster) indexMergeInterval(e config.ReplicationPluginIndex) int 
 		v = *e.MergeInterval
 	}
 	if v < 0 {
-		return 0
+		v = 0
+	}
+	// a column store never applies each checkpoint: it accumulates in the staging and merges
+	// every ConsolidatedMergeIntervalDefault seconds at least (the child's 0, live, is a row
+	// engine's default)
+	if v == 0 && IsConsolidatedIndexEngine(e.TargetEngine) {
+		return ConsolidatedMergeIntervalDefault
 	}
 	if v > 86400 {
 		return 86400
 	}
 	return v
+}
+
+// indexMergeIntervalMax is the maximum merge period of index e, in seconds, the self-tuning's bound
+// (wire.MergePeriodMs): its own (merge-interval-max), else the child's
+// (replication-plugin-merge-interval-max); 0 gives wire.MergeIntervalMaxDefault, at most 86400,
+// never below the index's merge interval (equal to it: the self-tuning off).
+func (cluster *Cluster) indexMergeIntervalMax(e config.ReplicationPluginIndex) int {
+	v := cluster.Conf.ReplicationPluginMergeIntervalMax
+	if e.MergeIntervalMax != nil {
+		v = *e.MergeIntervalMax
+	}
+	return int(wire.MergeIntervalMaxMs(cluster.indexMergeInterval(e)*1000, v*1000) / 1000)
+}
+
+// ConsolidatedMergeIntervalDefault: the merge interval, in seconds, of an index on a column store
+// (ColumnStore, DuckDB, S3) when none is set: its checkpoints accumulate in the staging, where the
+// changes of one key collapse into its last row, and merge once a minute. Applied each checkpoint,
+// a TPC-C payment rewrote a customer's ~300 order lines on the column store each time: the apply
+// fell behind the source (a test child, 2026-12-02).
+const ConsolidatedMergeIntervalDefault = 60
+
+// IsConsolidatedIndexEngine: an index engine that takes its changes in bulk only (ColumnStore,
+// DuckDB, S3): it merges from the staging on an interval, never per checkpoint. Row engines
+// (InnoDB, Aria, RocksDB, TidesDB) apply directly unless an interval is set.
+func IsConsolidatedIndexEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "columnstore", "duckdb", "s3":
+		return true
+	}
+	return false
 }
 
 // rewriteReplPluginConfigs applies change to each plugin TOML of paths that exists and writes it

@@ -81,6 +81,7 @@ type Monitor interface {
 	GetServiceName() string      // placement: its orchestrator service, its agent
 	GetAgent() string
 	ProvisionSections() map[string]map[string]string // its service sections for the orchestrator
+	Row(c *Cluster) MonitorRow   // its row in cluster c's servers table (monitor_row.go)
 }
 
 // The capabilities, each asked by a type assertion.
@@ -178,6 +179,67 @@ of one cluster), and the liveness channel. The liveness question (websocket or h
 answered by this same connection: the per-tick read of the remote API is the heartbeat; a
 websocket would only lower the delay, so it is not needed first.
 
+## The row of a monitored object (decided 03/12)
+
+The servers table and the cards show one row per monitored object and one per replication link, each
+described by the back end in one shape, `MonitorRow`; the GUI renders it with no per-kind branch.
+- **Where it is built:** each kind describes itself once, `Row(c *Cluster) MonitorRow` on the `Monitor` interface, as seen from cluster c (a child's master is a Slave in its parent's table)
+  (`ServerMonitor`, `CDCLink`, `App`, from their existing fields); each link describes itself once,
+  `Row()` on `Replication` (its own row, its state by `replicationLinkState`). `cluster.MonitorRows()`
+  orders them: the master, the links into it, the links out of it (a child's master, a CDC link), its
+  replicas, then the apps, each followed by the links into it. Served at
+  `GET /api/clusters/{clusterName}/topology/rows` (Swagger, the read ACL rule of `topology/servers`).
+- **Fields:** `id`, `name`, `kind`; `product` and `flavor` (the logo: mariadb, mysql, postgresql,
+  redis/valkey, memcached, manticore; a link: the product it writes into, its target's: an index into
+  a MariaDB table is MariaDB's, whatever its engine (InnoDB, ColumnStore, DuckDB, S3)); `role`
+  (Master, Slave, Relay, StandAlone, as the server states name them) and `roleSuffix` (VMaster, Idx
+  for an index link, Cdc for a CDC link into an app or another instance, ""); `state` (running, late,
+  error, failed, suspect, maintenance); `parentId` (the row it hangs from: a link's target, a child
+  master's or CDC link's source master; "" at the top); `source` (cluster and server it replicates
+  from); `io`, `sql`, `delay`, `position` (its link's, or the server's first channel); `actions`
+  (ids, each one existing endpoint with its ACL rule: stop-slave, start-slave, cdc-link start/stop/
+  reset-stream, open-instance, status...).
+- **Rendered by:** one icon map (product/flavor to logo, the Simple Icons already in the dashboard;
+  none for a product without an official mark there); the badge = role, suffix, its colour from
+  `state` through the existing badge colour function (ServerStatus), which also colours the └→ of a
+  row with a `parentId`, in the signal slot after the logo; the menu from `actions`. The cards read
+  the same rows. The row is a view: each object keeps its one state and its own JSON.
+- **Coded (03/12):** `cluster/monitor_row.go` (`MonitorRow`, `Row` of `ServerMonitor`, `CDCLink`,
+  `App`, `replicationRow`, `MonitorRows`), `server/api_monitor_row.go`; GUI `DBServers/index.jsx`
+  (the table), `DBServerGrid` (the cards), `RowCells.jsx` (logo, signal slot, badge), `RowMenu.jsx`
+  (a server's menu, an app's, else `RowActionMenu.jsx` from `actions`), the icon map in
+  `components/Icons/DBFlavourIcon` (official marks: the icon sets' for MariaDB, MySQL, PostgreSQL,
+  Redis, and Simple Icons' Elasticsearch, Apache Kafka and RabbitMQ marks drawn at 24 px; in `ProductMarks.jsx`:
+  Valkey and Manticore from their projects (SVG), Memcached (selfh.st's icon, CC BY 4.0); every mark
+  monochrome in the theme colour, at the weight of the MariaDB seal). A badge with a
+  suffix and a long state (SLAVE_ERROR-Idx) is set smaller, on two lines if it must. The actions a link
+  row adds, each with its endpoint, Swagger and ACL rule (T6): `POST .../servers/{server}/
+  replication-link-actions/{link}/{stop|start|skip-event|reset-positions}` (db-replication: one link
+  by its name through its plugin's verbs; a stop or a reset records WARN0352, a failure WARN0373),
+  `POST .../replication-plugin-index-actions/reload/{index}` (cluster-replication: the index's
+  position, checkpoints and work tables purged, its definition kept, its next init empties and
+  refills its table, WARN0352 while it reloads), and an app's `POST .../apps/{app}/actions/reload`
+  (app-config: its template's APP_RELOAD_COMMAND through the orchestrator's `ReloadAppService`,
+  OpenSVC's task#reload, the step a live resize ends with; disabled in the menu without one).
+- **A link stopped by its operator (03/12):** a CDC link whose stop action switched it off
+  (`enabled = false`) reports `Slave_SQL_Running_State` "stopped by operator at <time>" (the TOML's
+  last write) and no error; its row is a stopped replica, as a native channel stopped by hand:
+  SLAVE (or SLAVE-Idx) with IO/SQL No, `signalStopped` carrying the reason, its └→ red with the
+  reason as its title. SLAVE_ERROR stays for a real capture or apply error (a last error set).
+- **An app's state comes from this tick's probe (03/12):** an app without a route fails only on
+  its own probe's failure, confirmed by its debounce (APPERR013 for a product check, APPERR003 a
+  port, APPERR009 a ping, APPERR001/002 an http check). Its other open states never fail it: a
+  certificate to renew, a refused live resize or service definition, a database provision refused, a
+  gateway conflict make it a warning; the config facts (template drift APPERR019, file conflict
+  APPERR020) leave its state alone. Before, any of them failed the app and, recorded once (at a
+  restart) and kept until their own action went through, held it Failed while its product answered.
+  A busy app: a product check that fails (or a check that outlives its tick, `CheckLate`) within
+  `appProductGraceChecks` (5) check intervals of the product's last answer (`monitor.lastOk`) is
+  APPERR022, a warning with the probe's error, never a failed observation; past it the failure
+  counts as before. A failed check carries `lastOk` over. Every open state of an app is served in
+  its API view (`states`: key, type, desc) and listed in its page (States, above Monitor); the
+  alert of a state change carries their texts.
+
 ## The other families, later steps
 
 - **monitor_proxy**: today's `DatabaseProxy` family (MaxScale, ProxySQL, HAProxy, the Spider shard
@@ -214,6 +276,106 @@ websocket would only lower the delay, so it is not needed first.
 Each family keeps its own copy of the same state, failure and maintenance bookkeeping, its own
 provisioning section builder and its own check loop: one implementation per concern is the
 interface's base, the family's own work its plugin.
+
+## One scheduler: the cluster tick (as built)
+
+*DEPLOY_VS_MONITOR_MODEL.md section 4.7 and step 7a, as built in `cluster/monitor_subscription.go`.*
+
+There used to be two monitoring loops: the cluster tick pinged the servers under `cluster.Lock()`
+and refreshed the proxies one after the other, and an app batch (`maybeRefreshAppsAsync`) ran
+next to it, single-flight, waited for at most `timeout` + 1 s. Now there is one: **every member
+subscribes to its cluster's monitor, and the tick is the only scheduler.**
+
+**The subscription.**
+
+```go
+type Checker interface { GetId() string; Check(wg *sync.WaitGroup) } // the part of Monitor the tick runs
+
+type MonitorSubscription struct {
+	Member   string        // server/<id>, proxy/<id>, app/<id>
+	Monitor  Checker       // the object monitor; a proxy through its proxyChecker
+	Interval time.Duration // 0 = every tick (servers, proxies); an app: its shortest check interval
+	Deadline time.Duration // 0 = monitorSubscriptionDeadline(timeout) = db-servers-connect-timeout + 1 s
+	Source   string        // an rdbms-mode app: server/<id>, whose result it takes; no ping of its own
+}
+func (cluster *Cluster) Subscribe(s MonitorSubscription) error
+func (cluster *Cluster) Unsubscribe(member string)
+func (cluster *Cluster) MarkDue(member string) bool // checked at the next tick whatever its interval, once
+func ServerMember(*ServerMonitor) string; func ProxyMember(DatabaseProxy) string; func AppMember(*App) string
+```
+
+`MarkDue` is for an action waiting on the state of what it just stopped or started: one tick,
+not the app's 60 s interval. Idempotent, the mark used by the next check that starts (never a
+second check in flight); an rdbms-mode app follows its server, so the server is the one marked.
+
+The registry has its own mutex, never the cluster's. `syncMonitorSubscriptions` (first thing in
+`TopologyDiscover`) keeps it in step with `cluster.Servers`, `cluster.Proxies` and `cluster.Apps`.
+Those lists are the truth (F5): a member created or loaded is subscribed at the next tick, a
+member dropped is unsubscribed and its app findings leave the aggregate, and an app's interval and
+rdbms source are refreshed.
+
+**The tick.**
+
+| Phase | Where | What | Waited? |
+|---|---|---|---|
+| servers | `TopologyDiscover` → `pingServers` | the ignored servers, then the others, one goroutine each, **without the cluster lock**; the lock is taken after, for the topology | each at most its deadline |
+| proxies | phase 2, `refreshProxies` | one goroutine per proxy (they were sequential), `proxyChecker.Check` = `Refresh` + `applyProxyRefresh` + `FetchStats` | each at most its deadline |
+| apps | phase 2, `startAppChecks` | the due apps, one goroutine each; each publishes its findings when it ends (`publishAppCheck`) | **no** |
+| failover | end of the tick, `CheckFailed` | unchanged, never behind an app | |
+
+**Due rule** (`subscriptionDue`):
+- a member is due when it has never run, when its interval is 0, when a failure is pending
+  (`CheckPending`: an app with a failed check, a fail count, or a debounce below its threshold; it
+  is then checked at every tick, as before), or when its interval has elapsed (`appCheckSlack`);
+- a `Source` member is due once its source has ended a check since its own last run.
+
+Inside an app, `runCheck` still keeps each check on its own interval.
+
+**Deadline** (F2, T18):
+- A check runs in its own goroutine. A watcher closes `settled` at its end or at its deadline,
+  whichever comes first, and the phase waits on `settled` only.
+- A member still running is skipped at the next tick (single-flight, counted). A caller that finds
+  it within its deadline (a provisioning's `TopologyDiscover` next to the tick's) waits for it like
+  one of its own.
+- Past its deadline, the member's `CheckLate` is called once per tick for as long as the check runs:
+  - **an app**: a failed check (`applyFailedObservation`, Suspect then Failed at MaxFail, the
+    transition alerted from `commitStateTransitionAlert`, the one place);
+  - **a proxy**: a failed refresh (`applyProxyRefresh`, the same path as a failed `Refresh`);
+  - **a database server**: **no failure counted.** Only a failed connect counts. The connect is
+    bounded by `db-servers-connect-timeout` (`connectBounded`, and the `agent` check type's HTTP
+    client), so it counts itself. A slow collection on a busy master would otherwise end in a false
+    failover. WARN0377 (HA view, the server) says the check is still `connecting` or `collecting`
+    (`ServerMonitor.monitorPhase`), set at every tick while it runs.
+- The observation of a member is applied under its own mutex (`App.stateApplyMu`,
+  `proxyChecker.applyMu`), so a late check and `CheckLate` never interleave. `CheckLate` runs on
+  the tick and only *tries* that mutex: a check holding it (an app's orchestrator call, a
+  proxy's change-state script) is applying its own observation, and the tick never waits on it.
+- **The race left on purpose (F8):** a server's collection past its deadline goes on while the
+  topology reads that server. Before, the same case froze the whole monitor, and this only happens
+  when the collection outlives the deadline. Moving the collection into locals, published under the
+  server's lock, is the follow-up that removes it.
+
+**What was removed:** `maybeRefreshAppsAsync`, `appRefreshInProgress`, the `appsDone` wait and
+`appRefreshTickWait` (now `monitorSubscriptionDeadline`), and the sequential loop of
+`refreshProxies`.
+
+**What stays:**
+- `publishedAppErrStates` is read by `EmitAppErrors` as before, now rebuilt from each app's last
+  check.
+- `AppRefreshLast*`: the oldest check in flight, the last end, the longest duration, the app count.
+  `AppRefreshSkippedCount` is the number of apps still checking at this tick.
+- APPERR007 fires on a stuck check only. "Stale" has no meaning once apps run on their interval.
+
+**Tests:** `cluster/monitor_subscription_test.go`:
+- a hung server bounded by its deadline and not waited for again;
+- a hung app that never delays the servers or the failover detection;
+- unsubscribe stops the calls;
+- the interval;
+- an rdbms app reads its server's result;
+- no goroutine leak over 200 ticks;
+- a late proxy counts its failures.
+
+The app-side tests are in `cluster/cluster_app_refresh_test.go`.
 
 ## The path, every step building and passing its tests
 
@@ -292,6 +454,13 @@ interface's base, the family's own work its plugin.
    `ExternalServer` and the disguised rows are removed; the cluster's JSON lists `childServers` and
    `cdcLinks`. The GUI shows the CDC info section in the card and in the table's expanded row (the
    same table component).
+   **Link rows (03/12):** a child's master shows, right under it, one replica row per replication
+   running into it from a parent (a native channel: SLAVE; a CDC index link: SLAVE-Idx), and the
+   parent's table shows its children's masters under its master as SLAVE rows: built by the back end
+   as rows of the servers table, see "The row of a monitored object". Each replication's JSON
+   carries its state (`replicationLinkState`): Slave, SlaveLate, SlaveErr; SlaveIdx, SlaveIdxLate,
+   SlaveIdxErr for an index link (named as Relay, RelayLate, RelayErr). The external replica of an
+   index link (`cdc:index-<index>`) is named by its index (it read `all`).
    **Done (30/11), 2.3:** the remote read (`cluster/monitor_cdc_remote.go`). For each subscriber link,
    repman reads the destination's replication-manager at its public API address (`APIPublicURL` of the
    subscriber object): the remote cluster's servers and states (`topology/servers`), its open states
@@ -321,3 +490,226 @@ interface's base, the family's own work its plugin.
 4. **Apps move behind it** (`Routes`), then the non-RDBMS monitor plugins (Sphinx first).
 
 Nothing is big-bang: each step leaves the tree building, the unit tests and the regtests green.
+
+### Apps behind the Monitor interface: product monitor plugins for Redis (Valkey) and Memcached
+
+A cache provisioned as an app (the `valkey` and `memcached` templates) keeps its provisioning on the
+app path, and becomes **one monitored object** through the `Monitor` interface: the app answers
+`Monitor` (kind `monitor_app`), and a **product monitor plugin** chosen by the app's configuration
+does its check. There is no second monitor next to the app: the product check **replaces** the
+app's no-route probe, so the app keeps a single state.
+
+#### 1. The App answers Monitor (kind monitor_app)
+
+**Coded (02/12, `cluster/monitor_app.go`, `monitor_app_redis.go`, `monitor_app_memcached.go`).**
+
+- `var _ Monitor = (*App)(nil)`, `Kind()` = `monitor_app`, the missing methods added as thin
+  accessors over the App's own fields (`GetVersion`, `Role`, `StatusValues`, `VariableValues`,
+  `Check` = `Refresh`). Same approach as step 1 of monitor_rdbms: no move of App's fields onto
+  `MonitorBase` while the 3.1 backports run. `ProvisionSections` answers nil: an app's service is
+  rendered from its template (`OpenSVCProvisionAppV3`), not from a section map yet.
+- **A product-monitored app is a MASTER in its own right** (decided 02/12, Stéphane). `Role()` is
+  `primary` for every app a product monitor plugin checks, Valkey/Redis and Memcached alike;
+  `StatusValues()` are the plugin's values. Several Memcached masters in one cluster are normal.
+- **Its Replicator capability = the replication-plugin links that target it.** `*App` has the
+  methods of `Replicator`; `App.CanReplicate()` is true when a product plugin checks the app, and
+  callers ask `ReplicatorOf(m)` (the type assertion, then `CanReplicate` when the kind has it).
+  `ReplicationLinks()` holds the CDC / replication-plugin links from a parent cluster into the
+  app, shown as its replication rows like a database master's links from its parent: the feeds whose
+  target (or member, a cluster of memcache) is the app's endpoint (`cdcFeedsOfApp`: the Manticore,
+  Valkey and Memcached destinations, CDC_CORE.md).
+  A product's own replication (a Redis `role:slave`, `master_link_status`, its offsets) is
+  product information in the Monitor panel (and APPERR015 when such a link is down), never a
+  replication row: an app never replicates another app. No `Failover`: an app is never elected.
+- **Shown with the servers.** Each tick `refreshMonitoredApps` lists the product-monitored apps as
+  `cluster.MonitoredApps` (`AppMonitorRow`: the app's id, its state in the servers' words,
+  Master, or Failed / Suspect / Maintenance as the app's own, its replication rows, its product
+  version, its Monitor status, shown ignored). The servers table and the cards show them as rows
+  of the same table (no new column; the expanded row shows the Monitor panel; the name links to
+  the app page; no server menu). The app keeps its one state: the row is a view of it.
+  `cluster.Topology` is not derived from apps (it drives the database failover).
+
+#### Future work: a Redis cluster, a cluster of memcache, and their CDC destinations
+
+Design items, not coded.
+
+- **Redis with replicas is a Redis cluster**: a repman cluster of Redis/Valkey servers with its own
+  monitor plugin and topology (master, replicas, their links from `INFO replication`, a failover
+  designed then, if ever), never an app replicating another app.
+- **A cluster of memcache**: a repman cluster made of Memcached masters, each its own MASTER row,
+  with its own monitor. Memcached has no replication: several masters are the cluster.
+- **The CDC destination of these clusters**: one replication-plugin link from a parent cluster
+  targets the Redis cluster or the cluster of memcache (Redis and Memcached are CDC destinations,
+  like the DuckDB and Manticore ones). For a cluster of memcache the link spreads the keys across
+  the masters by **consistent hashing, a parameter of the link**: the hash function, the ring and
+  its virtual nodes, the members (the cluster's memcache masters). Each master shows, as its
+  replication rows, the link rows of the keys it receives (copy = the link reads the parent,
+  apply = the writes into this master). A Redis cluster takes the same link, its own sharding
+  (Redis Cluster slots, or the same consistent hashing over standalone masters) a parameter too.
+
+#### 2. How a product plugin attaches to an app
+
+- **The key**: the existing `app-monitor-mode` (how an app without a route is probed: `port`,
+  `ping`, `http`, `https`, `https-cert`) takes two more values, `redis` and `memcached` (T2, T19:
+  one key for one concept, no new "product" key). The templates set it:
+  `app-monitor-mode = "redis"` in `valkey`, `"memcached"` in `memcached`.
+- **The registry**: `cluster/monitor_app.go` holds `AppProductMonitor` (in-process, as monitor_cdc
+  and monitor_sphinx; out-of-process with the other non-RDBMS plugins once the monitor wire exists)
+  and a map product name -> plugin:
+  ```go
+  type AppProductMonitor interface {
+      Product() string                                     // "redis", "memcached"
+      Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
+  }
+  type AppProductTarget struct{ Host, Port, Password string; Timeout time.Duration }
+  type AppProductStatus struct {
+      Version  string; Role string
+      Values   map[string]string   // a fixed list of keys per product (bounded)
+      Links    []AppProductLink    // Redis replicas / master link
+      Findings []AppProductFinding // key, severity, domain, text (become states)
+  }
+  ```
+- **Where it runs**: in `probeNoRoute` (`app_chk_ping.go`), the branch of the mode; so it runs on
+  the check interval of the app (#2362), in the app's own goroutine of the apps batch, with the
+  cluster timeout as deadline (F2: a hanging cache costs its timeout, never the monitor's tick).
+  A failed connection or AUTH is the app's failure exactly as a failed port probe is today: the
+  same debounce, the same Suspect / Failed / AppRunning states.
+- **The credential**: read at check time from the app's secret values (`appSecretValues`: the
+  `VALKEY_PASSWORD` / `requirepass` key, or the app's random password when the template uses it),
+  never stored on the status, never logged (F10): an AUTH error is reported as "authentication
+  refused", without the value.
+
+#### 3. monitor_redis (Valkey and Redis)
+
+A minimal RESP client (`AUTH`, `PING`, `INFO`), no new dependency, every read under a deadline.
+- version (`redis_version` / `valkey_version`), mode, uptime;
+- memory: `used_memory` against `maxmemory`, `maxmemory_policy`, `evicted_keys`, `expired_keys`;
+- hit ratio from `keyspace_hits` / `keyspace_misses`, `connected_clients`, `blocked_clients`,
+  `rejected_connections`, `instantaneous_ops_per_sec`;
+- persistence: `rdb_last_save_time`, `rdb_last_bgsave_status`, `aof_enabled`,
+  `aof_last_write_status`, `aof_last_bgrewrite_status`;
+- role and replication: `role`; on a replica `master_host`, `master_port`, `master_link_status`,
+  the offset lag (`master_repl_offset` minus `slave_repl_offset`); on a master each
+  `slaveN` line. Shown as replication links (IO = the link, SQL = applied offset).
+
+#### 4. monitor_memcached
+
+The text protocol `version` and `stats`: `curr_items`, `bytes` against `limit_maxbytes`,
+`evictions`, the hit ratio from `get_hits` / `get_misses`, `curr_connections` against `max_connections`,
+`rejected_connections` / `listen_disabled_num`, uptime. Its own small client (gomemcache in go.mod
+does not expose `stats`).
+
+#### 4b. monitor_elasticsearch, monitor_kafka and monitor_rabbitmq (coded 04/12)
+
+Three more product plugins, one file each, nothing added to the mechanism (`cluster/monitor_app_elasticsearch.go`,
+`cluster/monitor_app_kafka.go`, `cluster/monitor_app_rabbitmq.go`), for the `elasticsearch`, `kafka` and `rabbitmq` app templates (CDC destinations,
+CDC_CORE.md):
+- **elasticsearch**: HTTP on the app's port, basic authentication as `elastic` with the app's
+  `ELASTIC_PASSWORD` secret (added to `appProductPasswordKeys`, never logged): `GET /` (version, cluster
+  name), `_cluster/health` (the colour, nodes, active and unassigned shards), `_cat/indices` (per index
+  its documents, store bytes and health). Values: the totals over the visible indices (a hidden one,
+  starting with `.`, left out) and the 16 largest by documents (F4); each answer read up to 4 MiB.
+  The health colour is a state of the app, `APPERR021` (HA view): yellow a WARNING (replica shards
+  unassigned), red an ERROR (a primary unassigned).
+- **kafka**: the Kafka protocol with franz-go (pure Go, the client of the Kafka CDC destination, T2):
+  `Metadata` (brokers, controller, cluster id, every topic, each partition's leader and ISR),
+  `ListOffsets` latest of the user topics (the first 32 by name, F4) summed per topic, `ApiVersions`
+  for the release. A partition without a leader is `APPERR021` ERROR, one with fewer in-sync replicas
+  than replicas a WARNING. PLAINTEXT, as the template's listener on the cluster network.
+- **rabbitmq** (`cluster/monitor_app_rabbitmq.go`): the management HTTP API on the app's port (15672), as
+  `RABBITMQ_DEFAULT_USER` (`appProductUser`, the app's variable, new field `AppProductTarget.User`) with
+  `RABBITMQ_DEFAULT_PASS`: `/api/overview` (version, connections, channels, exchanges, queues, consumers,
+  messages ready and unacknowledged, publish and deliver rates), `/api/nodes` (running, memory and disk
+  alarms, memory, file descriptors), `/api/queues` (sorted and paged by the server, the 32 largest kept).
+  A node not running, or a memory or disk alarm (publishers blocked), is `APPERR021` ERROR.
+- **An app with routes** (rabbitmq: its management UI is a route) gets its product check too
+  (`app_chk.go`): the routes give the app's state, the plugin its values and findings, on the app's
+  interval; a failed product check is `APPERR013` WARN (debounced like the routes), never Failed.
+  Before, a product plugin ran only for an app without a route.
+- All three under the check's context deadline (F2); `documents`, `store_bytes`, `end_offsets` go to the
+  graphs through the fixed metric key list.
+
+#### 5. States (T3), alerts (T5), bounds (F4/T18)
+
+Every state is **server level** (`ServerUrl` = the app host), new keys in `config.ClusterError`:
+
+| State | Severity | Domain |
+|---|---|---|
+| connection / AUTH refused (the existing app failure) | WARN then Failed by debounce, as today | HA (the app's state) |
+| persistence failing (bgsave or AOF write `err`) | ERROR: the dataset is not saved | HA |
+| replica link down (`master_link_status:down`) | WARN | HA |
+| memory at 90% of maxmemory with evictions rising / memcached evicting | WARN | workload |
+| no maxmemory set (a cache that can grow to the node's memory) | WARN | config |
+| connections rejected | WARN | workload |
+| the product's health (Elasticsearch yellow / red, a Kafka partition under-replicated / offline, a RabbitMQ node down or alarm), APPERR021 | WARN / ERROR | HA |
+
+Alerts come from the state machines' transitions (T5), debounced as the app's checks are. Stats are
+a fixed key list per product, replaced each check, never appended (F4); the graphs get the same
+fixed gauges through the existing bounded metrics queue (T18), nothing new to bound.
+
+#### 6. GUI, API (T6)
+
+No new endpoint: the app JSON gains a `monitor` object (kind, product, version, role, values, links,
+last check), read by the app page. The app page's Overview shows a **Monitor** panel (version, role,
+memory bar used/max, hit ratio, ops/s, clients, persistence, replication links). If an action is
+added later (e.g. a Redis `BGSAVE`), it ships with Swagger and its ACL rule.
+
+#### 7. Off switch (T14)
+
+Per app: `app-monitor-mode = port` brings back the plain TCP probe. Per cluster:
+`monitor-app-product` (default true) turns every product plugin off, the apps then probed by port.
+
+#### How it is coded
+
+- `AppProductMonitor{Product(); Check(ctx, AppProductTarget)}` and its registry
+  (`registerAppProductMonitor` in each plugin file's `init`, `appProductMonitorByName`,
+  `AppProductMonitorNames`). A new product (Manticore: `monitor_app_manticore.go`,
+  `app-monitor-mode = "manticore"`) adds one file and nothing else.
+- `AppProductTarget{Host, Port, Password, Timeout, Prev}`: `Prev` is the app's previous status, for
+  the counters read as deltas (evictions, rejected connections, ops/s of memcached).
+- `AppProductStatus{Kind, Product, Flavor, Version, Role, Values, Counters, Links, Findings, Error,
+  CheckedAt}` on `App.MonitorStatus` (JSON `monitor`, also in `AppAPIView`), replaced whole at each
+  check, never mutated once published.
+- `probeNoRoute` (app_chk_ping.go) runs the plugin when `appProductMonitorFor` finds one; the
+  check's signature carries `product=true|false` so turning the cluster switch re-runs it at once.
+  `GetMonitoringStatus` (app_chk.go) turns the findings into the app's states
+  (`recordProductFindings`): an HA finding makes a running app `AppWarning`, never `Failed`.
+- `EmitAppErrors` (cluster_app.go) sends each app state to its domain's state machine
+  (`appProductStateDomain`): APPERR016/018 to the workload machine, APPERR017 to the config machine,
+  every other app state to the HA view, as before.
+- The password: `appProductPassword` reads `VALKEY_PASSWORD`, `REDIS_PASSWORD`, `REQUIREPASS` or
+  `MEMCACHED_PASSWORD` from `appSecretValues` at each check; every error and finding text goes
+  through `maskSecret` (F10).
+- Bounds: one INFO reply at most 1 MiB, 512 memcached stat lines, 32 links; the check runs under the
+  cluster timeout in the app's own goroutine of the apps batch (F2). Graph values: a fixed list
+  (`appProductMetricKeys`) on the cluster's bounded metrics queue (T18), as `app.<name>.<key>`.
+- Off switches: `app-monitor-mode` per app (GUI: app Overview, "Monitor mode"), and
+  `monitor-app-product` per cluster (default true; GUI: Settings, Monitoring, "App Product
+  Monitors"; `switch` and `set` API cases in api_cluster.go).
+
+#### 8. Tests and validation
+
+Unit tests: the RESP and memcached parsers on recorded INFO / stats outputs (master, replica, link
+down, AOF error, maxmemory 0), the findings mapping, the secret never in an error. On dev3: a small
+test cluster, one Valkey and one Memcached app provisioned through repman; the panel, the stats; the
+app stopped (state opens), started (state closes). A regtest only if the framework provisions apps
+(checked before writing one).
+
+**Done (02/12).** Unit tests in `cluster/monitor_app_test.go` (the parsers, the findings, a fake
+RESP server with AUTH: a wrong password never in the error, the domains, APPERR013 recorded, the
+off switch, the full app-host rule). Regtest `testAppMonitorProduct` (any cluster): a monitor-only
+app in mode redis on an in-process RESP server, through the monitoring loop: running with its
+status and APPERR017, Failed with APPERR013 when the server stops answering, recovery, then
+`monitor-app-product` off. On dev3 (OpenSVC), cluster `dev3-cache`: `valkey1` (failover, drbd),
+and `memcached1` provisioned from the templates through the API (a `valkey2` replica of valkey1
+was tried then removed: the app-replica model was dropped for the Redis cluster above). Seen: the
+Monitor panel; APPERR017 in the config states; valkey1 and memcached1 shown as MASTER in the
+servers table; an app stopped: Failed with APPERR013, started: back. APPERR015 was seen live on
+the replica while it existed. Not triggered live (unit-tested only): APPERR014
+(a failing save) and APPERR016/018 (memory full, refused connections).
+
+Found and fixed on the way: APPERR013 was not in the app's list of check keys (a stopped cache
+was Failed with no state saying why); a monitor-only app with a full app-host was checked on its
+cluster address; and, older than this work, a monitor-only app on an OpenSVC cluster went Failed
+with APPERR012 (its service definition was hashed and refused for its missing image),
+`RefreshAppTemplateMD5` now skips it.

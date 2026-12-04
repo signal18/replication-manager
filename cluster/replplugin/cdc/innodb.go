@@ -6,8 +6,12 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -19,8 +23,10 @@ import (
 // tables stay InnoDB, partitioned when the index says so (each row goes to its partition by
 // MariaDB's own routing, the partitions made ahead by the core); each checkpoint is
 // applied in one transaction that also records its position on the target (Positioner), so a
-// crash never applies a checkpoint twice nor loses one. The apply runs with the binlog on: the
-// target's own replicas follow the tables.
+// crash never applies a checkpoint twice nor loses one. A copy (the rules, an index in table mode)
+// is applied with the binary log on: the target's replicas follow the tables by their replication.
+// An index (index mode) is a stream, not replicated: its link writes out of the binary log
+// (wire.Config.IndexStream, TargetDB), each server that keeps it does so through its own link.
 type InnoDB struct{}
 
 func (InnoDB) Name() string            { return "innodb" }
@@ -82,7 +88,7 @@ const (
 	// interval, then the merge deletes the changed keys and bulk-loads the rows (ColumnStore, DuckDB)
 	ApplyConsolidated
 	// ApplyConsolidatedByPartition: the same staging, the merge rebuilds the partition touched (or
-	// the whole table) and swaps it in with EXCHANGE PARTITION (S3, the path of repl-mariadb-s3-cdc)
+	// the whole table) and swaps its own table in with RENAME TABLE (S3, the path of repl-mariadb-s3-cdc)
 	ApplyConsolidatedByPartition
 )
 
@@ -103,6 +109,17 @@ func EngineApplyOf(engine string) EngineApply {
 // columns only (no key, ColumnStore's types: dbhelper.ReplaceWithColumnstoreTable).
 func IsColumnstoreEngine(engine string) bool {
 	return strings.EqualFold(engine, "Columnstore")
+}
+
+// LoadsInitConcurrently is ConcurrentInitLoader: the parts of an init into an InnoDB or a
+// RocksDB table (row locks) are written at once; Aria, TidesDB and ColumnStore keep one part at a
+// time.
+func (InnoDB) LoadsInitConcurrently(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", "innodb", "rocksdb":
+		return true
+	}
+	return false
 }
 
 // AppliesSourceKeys is SourceKeyApplier: an index's micro checkpoint is applied set-based, by
@@ -128,12 +145,49 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applySourceKeyDeletes(ctx, conn, schema, table, t, files, EngineApplyOf(engine) == ApplyConsolidated); err != nil {
 			return q, err
 		}
-		t.SourceKeys = nil
+		t.SourceKeys = nil // the engine read above: ApplySourceKeys' delete without a second read
 	}
 	if EngineApplyOf(engine) == ApplyConsolidated {
 		return ApplyDeleteThenLoad(ctx, conn, schema, table, t, files, name, keys)
 	}
+	// a large part (an init's, a bulk change) into a row engine: one LOAD DATA LOCAL when the
+	// target allows it, the INSERTs when it refuses (local_infile off: a hardened target)
+	if t.InsertRows >= bulkLoadMinRows && t.Inserts != "" && !localInfileRefused.Load() {
+		q, err := applyDeleteThenLoadRow(ctx, conn, schema, table, t, files, name, keys)
+		if err == nil || !isLocalInfileRefused(err) {
+			return q, err
+		}
+		localInfileRefused.Store(true)
+	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
+}
+
+// bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one
+// statement) rather than multi-row INSERTs of insertRowsBatch rows: a 210M-row InnoDB init
+// inserted 10000 rows/s.
+const bulkLoadMinRows = 5000
+
+// localInfileRefused: the target refused LOAD DATA LOCAL once; this process inserts from then on.
+var localInfileRefused atomic.Bool
+
+// isLocalInfileRefused: the server refuses LOAD DATA LOCAL (local_infile off: 1148 on MariaDB,
+// 3948 on MySQL, 4166 its client-side form).
+func isLocalInfileRefused(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && (me.Number == 1148 || me.Number == 3948 || me.Number == 4166)
+}
+
+// applyDeleteThenLoadRow is ApplyDeleteThenLoad for a row engine: the keys deleted through a join
+// (one lookup each), the rows loaded with one LOAD DATA LOCAL.
+func applyDeleteThenLoadRow(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
+	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
+		return q, err
+	}
+	q, err := dbhelper.LoadDataLocal(ctx, conn, schema, table, name, files[t.Inserts])
+	if err != nil {
+		return q, fmt.Errorf("load into %s.%s: %w", schema, table, err)
+	}
+	return "", nil
 }
 
 func (InnoDB) Truncate(ctx context.Context, conn *sqlx.Conn, schema, table string) error {

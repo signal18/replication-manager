@@ -1100,6 +1100,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 	// extension: the official entrypoint runs *.sh files of that directory at the first start.
 	if configurator.HaveDBTag("mcs") {
 		writeColumnstoreEntrypoint(filepath.Join(Datadir, "init", "init"), configurator.Logger)
+		configurator.writeColumnstoreThreads(filepath.Join(Datadir, "init", "init"))
 	}
 
 	// Ensure preserved file-path variables have their referenced files in the tarball.
@@ -1419,6 +1420,10 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 				configurator.Logger.Warnf("Config %s: root password shorter than %d characters, %d line(s) commented out (%s): check that none was a value equal to it by chance (#1960)", fpath, shortRootPasswordLen, len(stripped), strings.Join(stripped, ", "))
 			}
 			configurator.Logger.Infof("Config %s: root password removed from %s (#1960)", fpath, strings.Join(stripped, ", "))
+		}
+		var refused []string
+		if content, refused = FilterOptimizerSwitch(content, dbVersionOf(TemplateEnv)); len(refused) > 0 {
+			configurator.Logger.Infof("Config %s: optimizer_switch flags %s left out, %s refuses them", fpath, strings.Join(refused, ", "), TemplateEnv[DBVersionEnv])
 		}
 
 		outFile, err := os.Create(fpath)

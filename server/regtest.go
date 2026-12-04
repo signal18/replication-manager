@@ -450,6 +450,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testAnalyticChildTableMode" {
 			res = regtest.TestAnalyticChildTableMode(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testAnalyticChildIndexFollowsMaster" {
+			res = regtest.TestAnalyticChildIndexFollowsMaster(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testRollingReprovReseed" {
 			res = regtest.TestRollingReprovReseed(cl, test.ConfigFile, &test)
 		}
@@ -579,6 +582,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testCDCFeedPostgres" {
 			res = regtest.TestCDCFeedPostgres(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testAnalyticChildPostgres" {
+			res = regtest.TestAnalyticChildPostgres(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testProxySQLPostgresRouting" {
 			res = regtest.TestProxySQLPostgresRouting(cl, test.ConfigFile, &test)
 		}
@@ -590,6 +596,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		}
 		if test.Name == "testAppMonitorHTTP" {
 			res = regtest.TestAppMonitorHTTP(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testAppMonitorProduct" {
+			res = regtest.TestAppMonitorProduct(cl, test.ConfigFile, &test)
 		}
 		if test.Name == "testAppCheckInterval" {
 			res = regtest.TestAppCheckInterval(cl, test.ConfigFile, &test)

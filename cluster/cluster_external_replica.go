@@ -19,6 +19,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -208,13 +209,14 @@ func (cluster *Cluster) cdcInfoOf(s ReplicationStreamStatus, e ExternalReplica) 
 // linkChannel is the channel name a link between two clusters shows (the external replica's name
 // and row, WARN0368): a native channel its own name as it is ("" for the default one); a CDC link the
 // index stream it carries, all (the default stream) or the index's name (feed-<index>,
-// publish-<index>). The servers' own replication rows keep their real channel name (the actions
-// use it).
+// publish-<index>, and index-<index> for an index of a child of this instance: without it, every
+// index of a child read "all"). The servers' own replication rows keep their real channel name
+// (the actions use it).
 func linkChannel(row dbhelper.SlaveStatus) string {
 	name := row.ConnectionName.String
 	if row.Kind == string(ReplicationKindCDC) || strings.HasPrefix(name, cdcLinkPrefix) {
 		link := strings.TrimPrefix(name, cdcLinkPrefix)
-		for _, side := range []string{"feed-", "publish-"} {
+		for _, side := range []string{"feed-", "publish-", replPluginIndexDestPrefix} {
 			if strings.HasPrefix(link, side) {
 				return strings.TrimPrefix(link, side)
 			}
@@ -523,11 +525,25 @@ func (cluster *Cluster) listReplSubscribers() ([]wire.S3Subscriber, error) {
 		if CheckReplicationStreamName(stream) != nil || stream == "" {
 			continue
 		}
-		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(st.Bucket), Prefix: aws.String(root + stream + "/" + wire.S3SubscribersDir + "/"), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
-		if err != nil {
-			return nil, err
+		// the readers of the stream's current version (its path named in current.json), and those
+		// still at the stream's own folder (a stream published before versions)
+		folders := []string{root + stream + "/"}
+		if g, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(st.Bucket), Key: aws.String(root + stream + "/" + wire.StreamCurrentMark)}); err == nil {
+			var cur wire.StreamCurrent
+			if json.NewDecoder(io.LimitReader(g.Body, 4<<10)).Decode(&cur) == nil && CheckReplicationStreamName(cur.UUID) == nil && cur.UUID != "" {
+				folders = append(folders, root+stream+"/"+cur.UUID+"/")
+			}
+			g.Body.Close()
 		}
-		for _, o := range out.Contents {
+		var contents []s3types.Object
+		for _, f := range folders {
+			out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(st.Bucket), Prefix: aws.String(f + wire.S3SubscribersDir + "/"), MaxKeys: aws.Int32(replStreamMaxSubscribers)})
+			if err != nil {
+				return nil, err
+			}
+			contents = append(contents, out.Contents...)
+		}
+		for _, o := range contents {
 			if len(subs) >= replStreamMaxSubscribers {
 				return subs, nil
 			}
@@ -664,7 +680,13 @@ func (cluster *Cluster) writeReplSubscriber(path string, sub wire.S3Subscriber) 
 	if err != nil {
 		return err
 	}
-	key := strings.Trim(cfg.S3.Prefix, "/") + "/" + wire.S3SubscribersDir + "/" + sub.URI + "/" + sub.Cluster
+	// under the version this reader reads (its feed's applied position), the stream's own folder
+	// before its first version
+	dir := strings.Trim(cfg.S3.Prefix, "/")
+	if a, err := wire.ReadAppliedFile(wire.AppliedPath(path)); err == nil && a.Stream != "" {
+		dir += "/" + a.Stream
+	}
+	key := dir + "/" + wire.S3SubscribersDir + "/" + sub.URI + "/" + sub.Cluster
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err = client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(cfg.S3.Bucket), Key: aws.String(key), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))})

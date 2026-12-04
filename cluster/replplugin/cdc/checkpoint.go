@@ -35,6 +35,9 @@ type tableBuf struct {
 	list    []row // keyless: the inserted rows
 	dels    []row // keyless: the deleted rows' key values
 	loads   []row // the restore's rows: into a table the restore created, nothing to delete
+	// truncated: the source emptied the table in this period; what is buffered after it is
+	// applied once the destination table is emptied (wire.TableFiles.Truncate)
+	truncated bool
 }
 
 func newTableBuf(t *schema.Table) *tableBuf {
@@ -97,8 +100,19 @@ func (b *tableBuf) remove(r row) {
 	b.deletes[k] = kv
 }
 
+// truncate: the source emptied the table; every change buffered before it is void, the
+// destination is emptied before the changes that follow are applied.
+func (b *tableBuf) truncate() {
+	b.truncated = true
+	b.inserts, b.order, b.deletes, b.delOrd = map[string]row{}, nil, map[string]row{}, nil
+	b.dels, b.loads = nil, nil
+	if b.list != nil {
+		b.list = []row{}
+	}
+}
+
 func (b *tableBuf) empty() bool {
-	return len(b.inserts) == 0 && len(b.deletes) == 0 && len(b.list) == 0 && len(b.dels) == 0 && len(b.loads) == 0
+	return !b.truncated && len(b.inserts) == 0 && len(b.deletes) == 0 && len(b.list) == 0 && len(b.dels) == 0 && len(b.loads) == 0
 }
 
 // files renders the table's two files: the keys to delete (those of the loaded rows
@@ -173,7 +187,7 @@ func renderTables(bufs map[string]*tableBuf) ([]wire.TableFiles, map[string][]by
 			continue
 		}
 		dels, ins, ndel, nins := b.files()
-		tf := wire.TableFiles{Schema: b.t.Schema, Table: b.t.Name, KeyColumns: b.keyNames(), DeleteRows: ndel, InsertRows: nins}
+		tf := wire.TableFiles{Schema: b.t.Schema, Table: b.t.Name, KeyColumns: b.keyNames(), DeleteRows: ndel, InsertRows: nins, Truncate: b.truncated}
 		if ndel > 0 {
 			tf.Deletes = fmt.Sprintf("%d.deletes.tsv", i)
 			files[tf.Deletes] = dels

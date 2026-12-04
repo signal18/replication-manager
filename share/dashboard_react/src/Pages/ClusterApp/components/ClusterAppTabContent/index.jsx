@@ -17,6 +17,9 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
   const appHost = selectedApp?.host
 
   const appRouteStatus = selectedApp?.routeStatus
+  const appMonitor = selectedApp?.monitor
+  const appTemplateDrift = selectedApp?.templateDrift
+  const appStates = selectedApp?.states
 
   const overviewComponent = useMemo(() => {
     return (
@@ -29,9 +32,12 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
         config={config}
         user={user}
         routeStatus={appRouteStatus}
+        monitor={appMonitor}
+        templateDrift={appTemplateDrift}
+        states={appStates}
       />
     )
-  }, [clusterName, appId, appName, appHost, appConfig, config, user, appRouteStatus])
+  }, [clusterName, appId, appName, appHost, appConfig, config, user, appRouteStatus, appMonitor, appTemplateDrift])
 
   const storagesComponent = useMemo(() => {
     return (

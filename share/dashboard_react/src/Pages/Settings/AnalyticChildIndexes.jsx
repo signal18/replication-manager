@@ -31,10 +31,22 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
+// the target engines written into an app of the cluster (target-app), not into the child's database
+const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq']
+// the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
+// its default first; the payloads it takes
+const FORMATS = { sql: ['columns', 'json', 'msgpack', 'avro'], valkey: ['json', 'msgpack', 'avro', 'columns'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
+const EVENT_KINDS = ['sql', 'valkey', 'memcached', 'kafka', 'rabbitmq', 'elasticsearch']
+const kindOf = (form) => {
+  const e = engineOf(form)
+  if (e === 'redis') return 'valkey'
+  return FORMATS[e] ? e : 'sql'
+}
+const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
-  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '' } : null
-  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', mergeInterval: '' })
+  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
+  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const tableMode = form.mode === 'table'
@@ -51,6 +63,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
     (!partitioned || (IDENT.test(form.partitionColumn) && !!form.partitionPeriod)) &&
     /^[0-9]*$/.test(String(form.partitionPurgeAfterDays ?? '')) &&
     (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
+    (String(form.mergeIntervalMax ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeIntervalMax)) && parseInt(form.mergeIntervalMax, 10) <= 86400)) &&
     !(idRange && purge > 0)
   const save = async () => {
     setSaving(true)
@@ -66,7 +79,21 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       partitionsAhead: int(form.partitionsAhead),
       partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays),
       // empty: the child's replication-plugin-merge-interval
-      mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval)
+      mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval),
+      // empty: the child's replication-plugin-merge-interval-max
+      mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax),
+      // a table copy keeps its own key: no document id
+      docId: tableMode ? undefined : form.docId === 'on',
+      targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
+      // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
+      targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
+      targetVnodes: engineOf(form) === 'memcached' && String(form.targetVnodes ?? '') !== '' ? int(form.targetVnodes) : undefined,
+      // the CDC core's settings: empty, the destination's default (columns or json, row)
+      targetFormat: FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : undefined,
+      targetPayload: EVENT_KINDS.includes(kindOf(form)) && form.targetPayload === 'event' ? 'event' : undefined,
+      targetName: ['elasticsearch', 'kafka', 'rabbitmq'].includes(engineOf(form)) && form.targetName ? form.targetName : undefined,
+      targetRoutingKey: engineOf(form) === 'rabbitmq' && form.targetRoutingKey === 'id' ? 'id' : undefined,
+      targetSchemaRegistry: engineOf(form) === 'kafka' && form.targetFormat === 'avro' && form.targetSchemaRegistry ? form.targetSchemaRegistry : undefined
     })
     setSaving(false)
   }
@@ -161,6 +188,58 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
               </FormControl>
+              <FormControl>
+                <FormLabel>Reload engine</FormLabel>
+                <Input value={form.shadowReloadEngine || ''} onChange={set('shadowReloadEngine')} placeholder='the target engine' />
+                <FormHelperText>Empty: a new version (a build, a reload) is loaded in the target engine. Set (InnoDB): loaded in it, then each table moved to the target engine before the switch.</FormHelperText>
+              </FormControl>
+              {APP_ENGINES.includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>Target app</FormLabel>
+                  <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder={engineOf(form) === 'memcached' ? 'memcached1, memcached2' : engineOf(form) + '1'} />
+                  <FormHelperText>{engineOf(form) === 'manticore'
+                    ? 'The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.'
+                    : engineOf(form) === 'elasticsearch'
+                    ? 'The Elasticsearch app of this cluster (template elasticsearch, its ELASTIC_PASSWORD secret) the index is written into: one document per row, _id the document id.'
+                    : engineOf(form) === 'kafka'
+                    ? 'The Kafka app of this cluster (template kafka, an enterprise plugin) the index is written into: one message per document changed, key the document id, a tombstone on a delete.'
+                    : engineOf(form) === 'rabbitmq'
+                    ? 'The RabbitMQ app of this cluster (template rabbitmq) the index is published to: one persistent message per document changed on the exchange, a delete with an empty body and the header rm-op delete.'
+                    : engineOf(form) === 'memcached'
+                      ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
+                      : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>
+                </FormControl>
+              )}
+              {['valkey', 'redis', 'memcached'].includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>Key TTL (seconds)</FormLabel>
+                  <Input value={form.targetTtl ?? ''} onChange={set('targetTtl')} placeholder='0 (no expiry)' />
+                  <FormHelperText>How long each key lives; empty or 0: it never expires. On Memcached, which may evict a key, a TTL bounds how long a row deleted while its reverse key was evicted can stay.</FormHelperText>
+                </FormControl>
+              )}
+              {['elasticsearch', 'kafka', 'rabbitmq'].includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>{engineOf(form) === 'kafka' ? 'Topic' : engineOf(form) === 'rabbitmq' ? 'Exchange' : 'Elasticsearch index'}</FormLabel>
+                  <Input value={form.targetName || ''} onChange={set('targetName')} placeholder={engineOf(form) === 'rabbitmq' ? 'repman-cdc' : String(form.slaveTable || '').toLowerCase() || 'the slave table'} />
+                  <FormHelperText>{engineOf(form) === 'rabbitmq' ? 'Empty: repman-cdc (a durable topic exchange, declared when missing).' : 'Empty: the slave table (lowercased).'} Lowercase letters, digits, . _ -</FormHelperText>
+                </FormControl>
+              )}
+              {engineOf(form) === 'rabbitmq' && (
+                <FormControl>
+                  <FormLabel>Routing key</FormLabel>
+                  <Select value={form.targetRoutingKey === 'id' ? 'id' : 'table'} onChange={set('targetRoutingKey')}>
+                    <option value='table'>table (the slave table)</option>
+                    <option value='id'>id (the document id)</option>
+                  </Select>
+                </FormControl>
+              )}
+              {engineOf(form) === 'memcached' && (
+                <FormControl>
+                  <FormLabel>Ring points per app</FormLabel>
+                  <Input value={form.targetVnodes ?? ''} onChange={set('targetVnodes')} placeholder='160' />
+                  <FormHelperText>The consistent hashing (ketama) of several Memcached apps: the points of each app on the ring. Empty: 160.</FormHelperText>
+                </FormControl>
+              )}
               {tableMode ? (
                 <FormControl>
                   <FormLabel>Range step</FormLabel>
@@ -176,10 +255,51 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               )}
               <FormControl>
                 <FormLabel>Merge interval</FormLabel>
-                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder="the child's" />
+                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
                 <FormHelperText>Seconds between two merges of this index's InnoDB staging into its table, up to 86400. 0: every checkpoint applied directly (live). Empty: the child's Merge Interval. A column store (DuckDB, S3) deletes by scanning: merging it hourly (3600) costs far less, while the other indexes stay live.</FormHelperText>
               </FormControl>
+              <FormControl>
+                <FormLabel>Merge interval max</FormLabel>
+                <Input value={form.mergeIntervalMax} onChange={set('mergeIntervalMax')} placeholder="the child's (3600)" />
+                <FormHelperText>The longest merge period, up to 86400 seconds. The period self-tunes to twice the average merge duration when merges take longer than the merge interval, up to this; above it the staging grows (WARN0375). Equal to the merge interval: self-tuning off. Empty: the child's Merge Interval Max.</FormHelperText>
+              </FormControl>
+              {!tableMode && (
+                <FormControl>
+                  <FormLabel>Document id</FormLabel>
+                  <Select value={form.docId} onChange={set('docId')}>
+                    <option value='on'>on</option>
+                    <option value='off'>off</option>
+                  </Select>
+                  <FormHelperText>Each row carries replication_manager_doc_id, its primary key as one 64-bit number (one integer key as is, else the first 64 bits of the MD5 of the key: CONV(LEFT(MD5(CONCAT_WS('|', key...)),16),16,10)), the same in every engine, to match rows across engines and with Manticore. Collisions are detected (WARN0376). Changing it fills the index again.</FormHelperText>
+                </FormControl>
+              )}
             </Flex>
+            {FORMATS[kindOf(form)].length > 1 || EVENT_KINDS.includes(kindOf(form)) ? (
+              <Flex gap='3'>
+                <FormControl>
+                  <FormLabel>Format</FormLabel>
+                  <Select value={FORMATS[kindOf(form)].includes(form.targetFormat) ? form.targetFormat : FORMATS[kindOf(form)][0]} onChange={set('targetFormat')} isDisabled={FORMATS[kindOf(form)].length < 2}>
+                    {FORMATS[kindOf(form)].map((f) => (<option key={f} value={f}>{f}</option>))}
+                  </Select>
+                  <FormHelperText>The shape of the stored value: {FORMATS[kindOf(form)].join(', ')} (the first is the default). json is the public format; msgpack and avro come with the enterprise plugins. On a database: columns, or a key-value table (json, msgpack, avro); Valkey columns: a hash per row.</FormHelperText>
+                </FormControl>
+                <FormControl>
+                  <FormLabel>Payload</FormLabel>
+                  <Select value={form.targetPayload === 'event' ? 'event' : 'row'} onChange={set('targetPayload')} isDisabled={!EVENT_KINDS.includes(kindOf(form))}>
+                    <option value='row'>row</option>
+                    <option value='event'>event</option>
+                  </Select>
+                  <FormHelperText>row: the row itself (default). event: {'{op, id, table, gtid, ts, row}'}; on a database, a changelog table (one row per change).</FormHelperText>
+                </FormControl>
+                {engineOf(form) === 'kafka' && form.targetFormat === 'avro' && (
+                  <FormControl>
+                    <FormLabel>Schema registry</FormLabel>
+                    <Input value={form.targetSchemaRegistry || ''} onChange={set('targetSchemaRegistry')} placeholder='http://registry:8081' />
+                    <FormHelperText>Empty: the schema on the topic &lt;topic&gt;-schema, each value an Avro single-object encoding.</FormHelperText>
+                  </FormControl>
+                )}
+              </Flex>
+            ) : null}
           </Stack>
         </ModalBody>
         <ModalFooter gap='2'>
@@ -243,6 +363,7 @@ function AnalyticChildIndexes({ clusterName, readOnly }) {
             {idx.mode === 'table' ? `${(idx.tables || []).join(', ')} → ${idx.slaveSchema}${idx.slaveTable ? '.' + idx.slaveTable : ''}` : `${idx.slaveSchema}.${idx.slaveTable}`}
             {idx.partitionColumn ? ` (by ${idx.partitionPeriod} of ${idx.partitionColumn}${idx.partitionPurgeAfterDays ? `, purged after ${idx.partitionPurgeAfterDays} days` : ''})` : ''}
           </Text>
+          {idx.docId && <Badge>doc id</Badge>}
           {(list.ready || []).includes(idx.name) ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>}
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setEditing(idx)}>Edit</RMButton>
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setRemoveName(idx.name)}>Remove</RMButton>

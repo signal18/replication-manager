@@ -4,8 +4,10 @@ import { gtidstring } from '../../../../utility/common'
 
 // a server's replications are one list: its native channels, then the CDC feeds writing into it
 // (kind 'cdc'); the channel columns read the channels, the feed block the feeds
-export const channelsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind !== 'cdc')
-export const feedsOf = (rowData) => (rowData?.replications || []).filter((r) => r.kind === 'cdc')
+// a list from the API, or none: an answer that is not a list (an error's text) is read as empty
+export const listOf = (x) => (Array.isArray(x) ? x : [])
+export const channelsOf = (rowData) => listOf(rowData?.replications).filter((r) => r?.kind !== 'cdc')
+export const feedsOf = (rowData) => listOf(rowData?.replications).filter((r) => r?.kind === 'cdc')
 // linksOf: every replication of a server, its native channels then its plugin feeds, one block
 // each in the grid (a replication is a replication)
 export const linksOf = (rowData) => [...channelsOf(rowData), ...feedsOf(rowData)]
@@ -70,18 +72,6 @@ export const getUsingGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return `${hasMariadbGtid ? 'Using GTID' : ''} ${hasMariadbGtid && hasMysqlGtid ? '/' : ''} ${hasMysqlGtid ? 'Executed GTID Set' : ''}`
 }
 
-// The one GTID column of the servers table: a replica shows where it is (its slave
-// position), any other server what it has written (its current GTID); without GTID, the
-// binary log file:position the same way. The grid card keeps both, current and slave.
-export const getServerGtid = (rowData, hasMariadbGtid, hasMysqlGtid) => {
-  if (!hasMariadbGtid && !hasMysqlGtid) {
-    return `${getCurrentGtid(rowData, false, false)}:${getSlaveGtid(rowData, false, false)}`
-  }
-  return rowData.isSlave
-    ? getSlaveGtid(rowData, hasMariadbGtid, hasMysqlGtid)
-    : getCurrentGtid(rowData, hasMariadbGtid, hasMysqlGtid)
-}
-
 export const getCurrentGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
   return hasMariadbGtid ? 'Current GTID' : !hasMariadbGtid && !hasMysqlGtid ? 'File' : ''
 }
@@ -91,56 +81,74 @@ export const getSlaveGtidHeader = (hasMariadbGtid, hasMysqlGtid) => {
 }
 
 export const getDelay = (rowData) => {
-  return linksOf(rowData).length > 0 && linksOf(rowData)[0].secondsBehindMaster.Int64
+  return linksOf(rowData).length > 0 && linksOf(rowData)[0]?.secondsBehindMaster?.Int64
 }
 
 export const getFailCount = (rowData) => {
-  return `${rowData.failCount}/${rowData.failSuspectHeartbeat}`
+  return `${rowData?.failCount}/${rowData?.failSuspectHeartbeat}`
 }
 
 export const getVersion = (rowData) => {
-  return `${rowData.dbVersion.flavor} ${rowData.dbVersion.major} ${rowData.dbVersion.minor} ${rowData.dbVersion.release}`
+  const v = rowData?.dbVersion
+  return v ? `${v.flavor} ${v.major} ${v.minor} ${v.release}` : ''
 }
 
-// host:port of a server, with the port repman monitors it on when that is another
-// one: db-servers-monitor-extra-port, MariaDB extra_port (#2150)
-// The servers table names a server by its host alone: the port says nothing more, except
-// when two servers of the cluster share a host. The card keeps host:port.
-export const getServerTableName = (rowData, servers) => {
-  const shared = (servers || []).filter((s) => s?.host === rowData?.host).length > 1
-  if (shared || !rowData?.port) return getServerDisplayName(rowData)
-  return rowData?.monitorPort && rowData.monitorPort !== rowData.port
-    ? `${rowData.host} (monitored on :${rowData.monitorPort})`
-    : rowData?.host
+// fallbackRows: the rows of the servers table built from the servers and the apps when the back
+// end's rows (topology/rows) are unavailable (a replication-manager without the route, an error):
+// each server and app as its own row, in the row shape (MonitorRow), without the link rows. A
+// degraded view, said in the panel; the back end's rowRoleState read in reverse.
+const splitState = (st) => {
+  const m = /^(Slave|Relay)(Late|Err)$/.exec(st || '')
+  if (m) return [m[1], m[2] === 'Late' ? 'late' : 'error']
+  if (st === 'Failed' || st === 'Suspect' || st === 'Maintenance') return ['', st.toLowerCase()]
+  return [st || '', 'running']
 }
-
-export const getServerDisplayName = (rowData) =>
-  rowData?.monitorPort && rowData.monitorPort !== rowData.port
-    ? `${rowData.host}:${rowData.port} (monitored on :${rowData.monitorPort})`
-    : rowData?.port ? `${rowData?.host}:${rowData?.port}` : rowData?.host
-
-// isLinkMarked: the signal after the engine logo: a replication link between two clusters
-// (parent and child), whatever its plugin; the back end's crossClusterLink, nothing derived here
-export const isLinkMarked = (row) => !!row?.crossClusterLink
-
-// linkStoppedWarning: the open WARN0368 of row (a server of this cluster whose link to its
-// parent cluster stopped), from the cluster's alerts; undefined when none
-export const linkStoppedWarning = (row, alerts) =>
-  row?.url ? (alerts?.warnings || []).find((w) => w?.number === `WARN0368@${row.url}`) : undefined
-
-// isLinkStopped: the signal turns red and blinks while the back end says the link stopped: the
-// external replica's SlaveErr (the parent's side, the state of any stopped replica), or WARN0368
-// on the child's master. Nothing computed here
-export const isLinkStopped = (row, alerts) =>
-  isLinkMarked(row) && (row.state === 'SlaveErr' || !!row.parentLinkStopped || !!linkStoppedWarning(row, alerts))
-
-// linkStoppedText: what the signal's title and the card say about a stopped link
-export const linkStoppedText = (row, alerts) => {
-  if (!isLinkStopped(row, alerts)) return ''
-  const w = linkStoppedWarning(row, alerts)
-  if (w) return w.desc
-  // a child cluster's master: its own cluster's WARN0368, as the back end set it on the server
-  if (row.parentLinkStopped) return row.parentLinkStopped
-  const e = row.external
-  return `Replication of ${e?.server || row.name} from this cluster stopped${e?.lastError ? `: ${e.lastError}` : ''}`
+export const fallbackRows = (servers, apps) => {
+  const list = listOf(servers)
+  const mariadb = list.some((s) => s?.haveMariadbGtid)
+  const mysql = !mariadb && list.some((s) => s?.haveMysqlGtid)
+  const positionKind = mariadb ? 'gtid' : mysql ? 'mysql-gtid' : 'file'
+  const rows = list.map((s) => {
+    const [role, state] = splitState(s?.state)
+    const link = linksOf(s)[0]
+    const shared = list.filter((o) => o?.host === s?.host).length > 1
+    return {
+      id: s.id,
+      name: shared || !s.port ? `${s.host}:${s.port}` : s.host,
+      title: s.port ? `${s.host}:${s.port}` : s.host,
+      kind: 'monitor_rdbms',
+      objectId: s.id,
+      product: String(s.dbVersion?.flavor || '').toLowerCase(),
+      flavor: String(s.dbVersion?.flavor || '').toLowerCase(),
+      role,
+      roleSuffix: s.isVirtualMaster ? 'VMaster' : '',
+      state,
+      io: link?.slaveIoRunning?.String || '',
+      sql: link?.slaveSqlRunning?.String || '',
+      delay: link ? link.secondsBehindMaster?.Int64 : undefined,
+      position: mariadb ? (s.isSlave ? getSlaveGtid(s, true, false) : getCurrentGtid(s, true, false)).replace(/,\r\n/g, ',') : mysql ? '' : `${getCurrentGtid(s, false, false)}:${getSlaveGtid(s, false, false)}`,
+      positionKind,
+      usingGtid: mysql ? s.gtidExecuted : link?.usingGtid?.String || '',
+      signal: !!s.crossClusterLink,
+      signalStopped: s.parentLinkStopped || '',
+      failCount: getFailCount(s),
+      maintenance: !!s.isMaintenance,
+      configDiff: !!s.hasConfigDiff,
+      preferred: !!s.prefered,
+      ignored: !!s.ignored,
+      readOnly: s.readOnly === 'ON',
+      ignoredRO: !!s.ignoredRO,
+      eventScheduler: !!s.eventScheduler,
+      semiSyncMaster: !!s.semiSyncMasterStatus,
+      semiSyncSlave: !!s.semiSyncSlaveStatus,
+      actions: ['server']
+    }
+  })
+  const appRows = listOf(apps)
+    .filter((a) => a?.monitor)
+    .map((a) => {
+      const [role, state] = splitState(a.state === 'Failed' || a.state === 'Suspect' || a.state === 'Maintenance' ? a.state : 'Master')
+      return { id: a.id, name: a.host || a.name, title: a.host ? `${a.host}:${a.port}` : a.name, kind: 'monitor_app', objectId: a.id, product: String(a.monitor?.product || '').toLowerCase(), flavor: String(a.monitor?.flavor || '').toLowerCase(), role, state, failCount: `${a.failCount ?? 0}/0`, ignored: true, monitor: a.monitor, actions: ['app'] }
+    })
+  return [...rows, ...appRows]
 }

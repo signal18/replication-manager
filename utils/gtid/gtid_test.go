@@ -183,3 +183,21 @@ func TestNewMySQLListConsumers(t *testing.T) {
 		})
 	}
 }
+
+func TestTransactionsBehind(t *testing.T) {
+	for _, c := range []struct {
+		read, applied string
+		want          int64
+	}{
+		{"0-17963328-1004338", "0-17963328-1000477", 3861},
+		{"0-1-10,1-2-50", "0-1-4,1-3-45", 11},
+		{"0-1-10", "0-1-10", 0},
+		{"0-1-10", "0-1-12", 0},
+		{"0-1-10", "", 0},
+		{"master.00000001000000920000009F:1690680", "0-1-1", 0},
+	} {
+		if got := TransactionsBehind(c.read, c.applied); got != c.want {
+			t.Errorf("TransactionsBehind(%q, %q) = %d, want %d", c.read, c.applied, got, c.want)
+		}
+	}
+}

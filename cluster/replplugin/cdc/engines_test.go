@@ -174,3 +174,30 @@ func TestInnoDBDestinationColumnstore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The end of an init is a position: the last part of an index's init records the snapshot's
+// position in a Positioner destination, so a restart or a failover of the destination before
+// the first checkpoint resumes from it (an empty position table after a 212M-row init, 02/12).
+func TestInitEndRecordsThePosition(t *testing.T) {
+	idx := wire.Index{Name: "sales", SQL: "SELECT 1", Schema: "dwh", Table: "sales"}
+	a := &applier{dest: InnoDB{}, path: "/tmp/index-sales.toml", cfg: wire.Config{Indexes: []wire.Index{idx}}}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sdb := sqlx.NewDb(db, "sqlmock")
+	mock.ExpectExec(regexp.QuoteMeta("SET SESSION sql_mode")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `replication_manager_schema`.`cdc_position` (`reader`, `seq`, `gtid`)")).WithArgs("index-sales", int64(3), "0-1-42").WillReturnResult(sqlmock.NewResult(0, 1))
+	m := wire.Manifest{Seq: 3, Init: &wire.InitPart{Index: indexID(idx), Schema: "dwh", Table: "sales", Last: true, GTID: "0-1-42"}}
+	done := &wire.Applied{}
+	if err := a.applyInitPart(context.Background(), sdb, m, nil, done); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if done.Inits[wire.InitKey(indexID(idx), "dwh", "sales")] != "0-1-42" {
+		t.Fatalf("the init is not recorded done: %v", done.Inits)
+	}
+}

@@ -1181,7 +1181,14 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		trackposList[i].IgnoredErrantTrx = sl.HasErrantTransactions()
 		trackposList[i].IgnoredBlocker = sl.HasBlockerIssue()
 		trackposList[i].IgnoredDataDivergence = sl.IsDataDiverge
-		//Need comment//
+		// An ignored server (the ignore list, a child cluster's server added to this one,
+		// a server its monitor plugin rules out) takes no part in the election at any step:
+		// its position is not read, so it never sets the highest position the cluster's own
+		// replicas are compared with. A child's master ahead of the parent's replicas made
+		// every own replica "behind" and the failover found no candidate (ERR00032).
+		if trackposList[i].Ignoredconf {
+			continue
+		}
 		if sl.IsRelay {
 			cluster.SetState("ERR00036", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00036"], sl.URL), ErrFrom: "CHECK", ServerUrl: sl.URL})
 			continue
@@ -1321,16 +1328,6 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 				return p.Indice
 			}
 		}
-		//send one with maxseq but also ignored
-		for _, p := range trackposList {
-			if p.Seq == maxseq && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && p.Ignoredconf {
-				if forcingLog {
-					cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlInfo, "Ignored server is the most up to date ")
-				}
-				return p.Indice
-			}
-
-		}
 
 		data, _ := json.MarshalIndent(trackposList, "", "\t")
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModWriterElection, config.LvlDbg, "Election matrice maxseq >0: %s ", data)
@@ -1369,15 +1366,6 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		//send one with maxpos
 		for _, p := range trackposList {
 			if p.Pos == maxpos && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && !p.Ignoredconf {
-				return p.Indice
-			}
-		}
-		//send one with maxpos and ignored
-		for _, p := range trackposList {
-			if p.Pos == maxpos && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && p.Ignoredconf {
-				if forcingLog {
-					cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlInfo, "Ignored server is the most up to date ")
-				}
 				return p.Indice
 			}
 		}

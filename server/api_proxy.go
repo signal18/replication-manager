@@ -41,6 +41,10 @@ func (repman *ReplicationManager) apiProxyProtectedHandler(router *mux.Router) {
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxProxyStart)),
 	))
+	router.Handle("/api/clusters/{clusterName}/proxies/{proxyName}/actions/restart", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxProxyRestart)),
+	)).Methods("POST")
 	router.Handle("/api/clusters/{clusterName}/proxies/{proxyName}/actions/abort", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxProxyAbort)),
@@ -83,8 +87,8 @@ func (repman *ReplicationManager) handlerMuxProxy(w http.ResponseWriter, r *http
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		// the request's identity on this cluster: a scoped login or an API token only within its scope
-		if _, ok := repman.requestACLUser(r, mycluster); !ok {
+		uname := repman.GetUserFromRequest(r)
+		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
 			http.Error(w, "No Valid ACL", 500)
 			return
 		}
@@ -183,6 +187,42 @@ func (repman *ReplicationManager) handlerMuxProxyStop(w http.ResponseWriter, r *
 		http.Error(w, "Cluster Not Found", 500)
 		return
 	}
+}
+
+// @Summary Restart Proxy Service
+// @Description Restarts the proxy through the cluster action workflow, in the background: stopped and waited down in its monitor state, its service definition refreshed where the orchestrator has one (the client's prov-proxy-action-script replaces that step when set), started and waited up. Steps in the maintenance log; CINF0043 while it runs, ERR00143 when a step stopped it. Needs the proxy start and stop grants.
+// @Tags Proxies
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param proxyName path string true "Proxy Name"
+// @Success 200 {object} map[string]string "Proxy restart started"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "Cluster Not Found" "Proxy Not Found"
+// @Router /api/clusters/{clusterName}/proxies/{proxyName}/actions/restart [post]
+func (repman *ReplicationManager) handlerMuxProxyRestart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Content-Type", "application/json")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Cluster Not Found"})
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "No valid ACL"})
+		return
+	}
+	prx := mycluster.GetProxyFromName(vars["proxyName"])
+	if prx == nil {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Proxy Not Found"})
+		return
+	}
+	go mycluster.RunAction(cluster.DeployAction{Kind: cluster.ActionRestart}, []cluster.ActionMember{mycluster.ProxyActionMember(prx)})
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": "Proxy restart started", "proxy": prx.GetName()})
 }
 
 func (repman *ReplicationManager) handlerMuxProxyAbort(w http.ResponseWriter, r *http.Request) {
