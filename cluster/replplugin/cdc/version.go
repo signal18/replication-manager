@@ -96,8 +96,8 @@ func (a *applier) versioned(conn *sqlx.Conn, idx wire.Index) bool {
 	if a.cfg.NoShadow || conn == nil {
 		return false
 	}
-	if _, ok := a.dest.(SchemaCreator); ok {
-		return false
+	if _, ok := a.dest.(SchemaCreator); ok && a.keeper() == nil {
+		return false // a destination making its own tables builds in place unless it keeps versions
 	}
 	if _, ok := a.dest.(TableMaker); ok {
 		return false
@@ -170,7 +170,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	if len(uuid) != 32 || strings.Trim(uuid, "0123456789abcdef") != "" || (vs.Current != nil && vs.Current.UUID == uuid) {
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
 	}
-	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, uuid, pg), Index: e.Index}
+	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, uuid, pg || a.keeper() != nil), Index: e.Index}
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
 	}
@@ -185,6 +185,16 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+uuid)
 	if err != nil {
 		return fmt.Errorf("the tables of version %s: %w (%s)", uuid, err, q)
+	}
+	if k := a.keeper(); k != nil {
+		// the version's own objects (deltas, partitions' tables) under its base, before its front
+		for _, t := range tables {
+			if strings.HasSuffix(t, "_"+uuid) {
+				if err := k.DropVersion(ctx, conn, schema, t, t); err != nil {
+					return fmt.Errorf("version %s: %w", uuid, err)
+				}
+			}
+		}
 	}
 	for _, t := range tables {
 		q, err := dropTable(ctx, conn, schema, t)
@@ -394,23 +404,63 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		old := ""
 		if vs.Current != nil {
-			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg)
+			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg || a.keeper() != nil)
 		}
 		for _, t := range []string{vs.Table, v.Table, old} {
 			delete(a.parts, strings.ToLower(vs.Schema+"."+t))
 		}
+		k := a.keeper()
 		if old != "" {
 			if vs.Old != "" && vs.Old != old {
 				// a version switched out before and not dropped yet: two rollbacks are never kept
-				if q, err := dropTable(ctx, conn, vs.Schema, vs.Old); err != nil {
-					return fmt.Errorf("%w (%s)", err, q)
+				if err := a.dropOld(ctx, conn, vs); err != nil {
+					return err
 				}
 			}
-			vs.Old, vs.OldAfterSeq = old, seq
+			vs.Old, vs.OldAfterSeq, vs.OldBase = old, seq, ""
+			if k != nil {
+				vs.OldBase = vs.Table // a version before versions kept its objects under the front's name
+				if vs.Current.Base != "" {
+					vs.OldBase = vs.Current.Base
+				}
+			}
+		}
+		if k != nil {
+			v.Base = v.Table // its objects keep its name: only its front is renamed
 		}
 		v.Table = vs.Table
 		vs.Current, vs.Building = v, nil
+		if k != nil {
+			if err := k.Switched(ctx, conn, vs.Schema, vs.Table, v.Base); err != nil {
+				return err
+			}
+		}
 	}
+	a.mu.Lock()
+	for _, vs := range vss {
+		if vs.Current != nil && vs.Current.Base != "" {
+			if a.bases == nil {
+				a.bases = map[string]string{}
+			}
+			a.bases[wire.VersionKey(vs.Schema, vs.Table)] = vs.Current.Base
+		}
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+// dropOld drops the version vs switched out: its front, and with a VersionKeeper its objects.
+func (a *applier) dropOld(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVersions) error {
+	if k := a.keeper(); k != nil && vs.OldBase != "" {
+		if err := k.DropVersion(ctx, conn, vs.Schema, vs.Old, vs.OldBase); err != nil {
+			return fmt.Errorf("the version %s.%s switched out: %w", vs.Schema, vs.Old, err)
+		}
+	}
+	q, err := dropTable(ctx, conn, vs.Schema, vs.Old)
+	if err != nil {
+		return fmt.Errorf("the version %s.%s switched out: %w (%s)", vs.Schema, vs.Old, err, q)
+	}
+	a.ranOnTarget(q, 0)
 	return nil
 }
 
@@ -426,13 +476,12 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 		if err != nil {
 			return changed, err
 		}
-		q, err := dropTable(ctx, conn, vs.Schema, vs.Old)
+		err = a.dropOld(ctx, conn, vs)
 		closeConn(conn)
 		if err != nil {
-			return changed, fmt.Errorf("the version %s.%s switched out: %w (%s)", vs.Schema, vs.Old, err, q)
+			return changed, err
 		}
-		a.ranOnTarget(q, 0)
-		vs.Old, vs.OldAfterSeq = "", 0
+		vs.Old, vs.OldAfterSeq, vs.OldBase = "", 0, ""
 		changed = true
 	}
 	return changed, nil
@@ -486,7 +535,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 			}
 		}
-		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
+		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn) || a.keeper() != nil)}
 		// a second copy beside the live one: room for it on the target, else the build waits
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
@@ -812,7 +861,7 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			}
 			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
-				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableNameFor(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableNameFor(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn) || a.keeper() != nil))
 				has = !has
 			}
 			if err != nil {
@@ -966,4 +1015,49 @@ func pgSwitchRenames(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVersion
 		out = append(out, dbhelper.TableRename{From: v.Table + "_" + p, To: vs.Table + "_" + p})
 	}
 	return append(out, dbhelper.TableRename{From: v.Table, To: vs.Table}), nil
+}
+
+// VersionKeeper is a destination whose versions keep their objects under their own physical base
+// for their whole life (S3: an S3 table is never renamed): the switch renames its fronts only.
+// The core gives it each table's base (SetVersionBase) and has it drop a version's objects.
+type VersionKeeper interface {
+	// SetVersionBase gives the destination the physical base of a table (schema, the table its
+	// rows are written to): the current version's base for a front, the name itself otherwise
+	SetVersionBase(base func(schema, table string) string)
+	// DropVersion drops the objects of the version of schema.table whose base is base, its front
+	// excepted (the core's): its deltas, its partitions' tables, its views
+	DropVersion(ctx context.Context, conn *sqlx.Conn, schema, table, base string) error
+	// Switched: the front schema.table reads the version of base from now on (its live view made
+	// again over that version's delta)
+	Switched(ctx context.Context, conn *sqlx.Conn, schema, table, base string) error
+}
+
+// keeper is the destination as a VersionKeeper, nil when it is not one.
+func (a *applier) keeper() VersionKeeper {
+	k, _ := a.dest.(VersionKeeper)
+	return k
+}
+
+// baseOf is the physical base of schema.table: its current version's base when its destination
+// keeps one, the name itself otherwise (a version's own table, a table before versions).
+func (a *applier) baseOf(schema, table string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if b := a.bases[wire.VersionKey(schema, table)]; b != "" {
+		return b
+	}
+	return table
+}
+
+// setBases records the physical bases of the current versions (the resolver's map).
+func (a *applier) setBases(done *wire.Applied) {
+	m := map[string]string{}
+	for k, vs := range done.Versions {
+		if vs.Current != nil && vs.Current.Base != "" {
+			m[k] = vs.Current.Base
+		}
+	}
+	a.mu.Lock()
+	a.bases = m
+	a.mu.Unlock()
 }

@@ -587,12 +587,23 @@ type PartitionWork struct {
 type PartitionedDest struct {
 	Index         wire.Index
 	Schema, Table string
+	// Base: the physical base of the destination's objects (a version's <t>_<uuid>: its deltas,
+	// its partitions' tables), Table when "" (BaseName)
+	Base string
 	// Closed says whether a partition's range is over at Now (its period ended, or for an id
 	// range a later partition holds rows): the one being written is not closed
 	Closed func(name string) bool
 	// Range is a partition's range as literals of its column, from (inclusive, "" for the first
 	// partition, which takes every lower value) to (exclusive); false for a name of another form
 	Range func(name string) (from, to string, ok bool)
+}
+
+// BaseName is the physical base of the destination's objects: Base, or Table.
+func (t PartitionedDest) BaseName() string {
+	if t.Base != "" {
+		return t.Base
+	}
+	return t.Table
 }
 
 // closed is whether a partition's range is over at now: a time period that ended, or an id

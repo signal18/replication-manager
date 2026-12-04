@@ -102,6 +102,9 @@ type applier struct {
 	// appliers; nil until the first use
 	inflight     *tuner
 	toldInFlight int
+	// bases: the physical base of each destination table whose current version keeps one
+	// (VersionKeeper: baseOf)
+	bases map[string]string
 	// holdLiveUntil: the live apply holds until then, a version about to be switched in catching
 	// up with it (applyVersions); zero: no hold
 	holdLiveUntil time.Time
@@ -420,6 +423,10 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(err)
 			return
 		}
+	}
+	a.setBases(&done)
+	if k := a.keeper(); k != nil {
+		k.SetVersionBase(a.baseOf)
 	}
 	a.mu.Lock()
 	a.done = done

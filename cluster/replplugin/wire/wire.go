@@ -965,6 +965,10 @@ type IndexVersion struct {
 	InitDone bool   `json:"initDone,omitempty"`
 	// Waiting: the reason its load waits (its target short of free space for a second copy)
 	Waiting string `json:"waiting,omitempty"`
+	// Base: the physical name of the version's objects when its destination keeps them under it
+	// for the version's life (S3: its deltas, its S3 tables; only its front is renamed at the
+	// switch); "" for a destination whose version's table is renamed to the front
+	Base string `json:"base,omitempty"`
 }
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
@@ -978,6 +982,8 @@ type IndexVersions struct {
 	Building    *IndexVersion `json:"building,omitempty"`
 	Old         string        `json:"old,omitempty"`
 	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+	// OldBase: the physical base of the version switched out (Old), its objects dropped with it
+	OldBase string `json:"oldBase,omitempty"`
 }
 
 // VersionKey is the key of a destination table's versions in Applied.Versions.

@@ -113,8 +113,8 @@ func deltaOf(t PartitionedDest) (replace, del, applied string) {
 	if index == "" {
 		index = IndexOfDest(t.Schema, t.Table)
 	}
-	r, d := DeltaNames(index, t.Schema, t.Table)
-	return r, d, AppliedName(index, t.Schema, t.Table)
+	r, d := DeltaNames(index, t.Schema, t.BaseName())
+	return r, d, AppliedName(index, t.Schema, t.BaseName())
 }
 
 // Maintain rebuilds, when due, every partition of each destination that has a delta:
@@ -267,7 +267,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 				if dirty || wm >= upTo {
 					break
 				}
-				part, err := PartTable(t.Table, p)
+				part, err := PartTable(t.BaseName(), p)
 				if err != nil {
 					return err
 				}
@@ -333,7 +333,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 // (dbhelper.RebuildIndexPartitionStatements) on a session of its own.
 func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, srcs []dbhelper.SourceKey, from, upTo int64) error {
 	r, del, applied := deltaOf(t)
-	work, part, old, err := partNames(t.Table, partition)
+	work, part, old, err := partNames(t.BaseName(), partition)
 	if err != nil {
 		return err
 	}
@@ -435,7 +435,7 @@ func WorkTable(table, partition string) (string, error) {
 // session of its own.
 func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition string, key []string) error {
 	r, del, _ := deltaOf(t)
-	work, part, old, err := partNames(t.Table, partition)
+	work, part, old, err := partNames(t.BaseName(), partition)
 	if err != nil {
 		return err
 	}
