@@ -95,6 +95,8 @@ func BenchmarkInitPublisher(b *testing.B) {
 	threads, _ := strconv.Atoi(envOr("CDC_BENCH_THREADS", "1"))
 	sourceReaders = threads
 	initPartMB, _ = strconv.Atoi(envOr("CDC_BENCH_PART_MB", "1024"))
+	// one session: CDC_BENCH_SPOOL_MB > 0 reads it by one streamed SELECT (spool_max_mb), 0 by ranges
+	spoolMaxMB, _ = strconv.Atoi(envOr("CDC_BENCH_SPOOL_MB", "0"))
 	if err := initSpool(filepath.Join(b.TempDir(), "bench.spool")); err != nil {
 		b.Fatal(err)
 	}

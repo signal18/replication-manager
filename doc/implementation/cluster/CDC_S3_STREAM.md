@@ -493,6 +493,14 @@ the in-flight tuner settling at 11-13. Decided:
     version aborted, the reason in the index status's version note), the queued parts removed, and
     it is built again after `versionRetry`. 0 is the off-switch: one session reads by ranges, as
     before. Ranges stay to split the work between parallel readers.
+    Measured on dev3 (04/12, sales_idx: 24M rows, 16 columns, one source session): the publisher
+    alone (`BenchmarkInitPublisher`, `CDC_BENCH_SPOOL_MB`), by ranges 2,387 range statements, 2 min
+    05 s, 192,665 rows/s; streamed one statement, 1 min 37 s, 247,947 rows/s (+29%; its read and
+    encoding on one goroutine, 82.5 s). End to end with `replication-plugin-threads` 1 the build is
+    bound by its one writer (3 min 48 s by ranges, 4 min 09 s streamed: the write of the parts 132 s
+    and 150 s). The streamed build's index against its query on the source, a full line diff:
+    24,000,000 lines, 0 apart. The filesystem reserve is real: the bench's first run spooled under
+    the container's `/tmp`, 1.4 GB free of 196 GB, and failed at once with the reason.
 8. **The document id check runs after the switch (04/12).** The count of rows and distinct
    document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
    24M rows. It now runs once the table serves (its version switched in), in the background, one
