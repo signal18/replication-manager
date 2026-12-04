@@ -1241,6 +1241,9 @@ type TableFiles struct {
 	SourceKeys []SourceKeyFile `json:"sourceKeys,omitempty"`
 	// Seq: the checkpoint the rows and keys come from (their order)
 	Seq int64 `json:"seq,omitempty"`
+	// Partition: the destination partition every row of these files goes to, split by the
+	// publisher (one file per partition of a partitioned destination); "" not split
+	Partition string `json:"partition,omitempty"`
 }
 
 // SourceKeyFile is one source table's changed keys: the destination columns that hold its key

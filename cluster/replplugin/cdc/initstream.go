@@ -5,11 +5,13 @@
 package cdc
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -598,13 +600,53 @@ func expressionType(f field) string {
 type initPart struct {
 	rows, keys []byte
 	n          int64
+	size       int // the bytes counted without holding them (a part's total over its partitions)
 }
 
 func (p *initPart) full(rows int64, bytes int) bool {
 	if rows <= 0 || bytes <= 0 {
 		rows, bytes = initPartRows, initPartBytes
 	}
-	return p.n >= rows || len(p.rows)+len(p.keys) >= bytes
+	return p.n >= rows || len(p.rows)+len(p.keys)+p.size >= bytes
+}
+
+// initSplit routes an init's rows to their destination partition: the partition column's place in
+// a row and the destination's first period (the one the reader makes it from: firstValue), the
+// same routing as the reader's (partitioning.route). nil: the destination is not partitioned.
+type initSplit struct {
+	p     *partitioning
+	pos   int
+	first int64
+}
+
+// newInitSplit is the split of the init of e (from: the earliest value it holds), nil when its
+// destination is not partitioned.
+func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
+	if e.PartitionColumn == "" {
+		return nil, nil
+	}
+	p, err := newPartitioning(wire.Index{Name: e.Index, PartitionColumn: e.PartitionColumn, PartitionPeriod: e.PartitionPeriod})
+	if err != nil || p == nil {
+		return nil, err
+	}
+	pos := slices.IndexFunc(e.Columns, func(c wire.Column) bool { return strings.EqualFold(c.Name, e.PartitionColumn) })
+	if pos < 0 {
+		return nil, fmt.Errorf("init of %s.%s: no column %s to partition by", e.Schema, e.Table, e.PartitionColumn)
+	}
+	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
+}
+
+// of is the partition of a row (one TSV line), "" when not partitioned.
+func (s *initSplit) of(line []byte) string {
+	if s == nil {
+		return ""
+	}
+	fields := wire.DecodeTSV(bytes.TrimSuffix(line, []byte{'\n'}))
+	var v interface{}
+	if s.pos < len(fields) && fields[s.pos] != nil {
+		v = fields[s.pos]
+	}
+	return s.p.route(v, s.first)
 }
 
 // runInit publishes an init through the transport: its -schema element (the GTID and the
@@ -629,7 +671,14 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
 		return "", err
 	}
-	part := &initPart{}
+	// a partitioned destination: the rows split per destination partition here, one file each,
+	// the reader writing each into its partition's table (CDC_S3_STREAM.md, decided 1)
+	split, err := newInitSplit(elem, from)
+	if err != nil {
+		return "", err
+	}
+	parts := map[string]*initPart{}
+	var total initPart // the part's rows and bytes, every partition counted
 	n := 0
 	flush := func(last bool) error {
 		n++
@@ -638,13 +687,18 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
 		files := map[string][]byte{}
-		if part.n > 0 {
-			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: part.n, InsertRows: part.n,
-				Deletes: fmt.Sprintf("init-%d.deletes.tsv", n), Inserts: fmt.Sprintf("init-%d.inserts.tsv", n)}
-			files[t.Deletes], files[t.Inserts] = part.keys, part.rows
-			m.Tables = []wire.TableFiles{t}
+		for _, name := range slices.Sorted(maps.Keys(parts)) {
+			pp := parts[name]
+			suffix := ""
+			if name != "" {
+				suffix = "." + name
+			}
+			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: pp.n, InsertRows: pp.n, Partition: name,
+				Deletes: fmt.Sprintf("init-%d%s.deletes.tsv", n, suffix), Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
+			files[t.Deletes], files[t.Inserts] = pp.keys, pp.rows
+			m.Tables = append(m.Tables, t)
 		}
-		part = &initPart{}
+		parts, total = map[string]*initPart{}, initPart{}
 		return publish(m, files)
 	}
 	want := len(elem.Columns)
@@ -666,10 +720,19 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			}
 		}
 		j.rows.Add(1)
-		part.rows = wire.EncodeTSV(part.rows, r)
-		part.keys = wire.EncodeTSV(part.keys, k)
-		part.n++
-		if part.full(j.partRows, j.partBytes) {
+		line := wire.EncodeTSV(nil, r)
+		key := wire.EncodeTSV(nil, k)
+		name := split.of(line)
+		pp := parts[name]
+		if pp == nil {
+			pp = &initPart{}
+			parts[name] = pp
+		}
+		pp.rows, pp.keys = append(pp.rows, line...), append(pp.keys, key...)
+		pp.n++
+		total.n++
+		total.size += len(line) + len(key)
+		if total.full(j.partRows, j.partBytes) {
 			return flush(false)
 		}
 		return nil

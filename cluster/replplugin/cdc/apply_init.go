@@ -521,7 +521,12 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 	pt, err := a.partitioned(ctx, conn, idx, t.Schema, t.Table)
 	if err == nil && pt != nil {
 		var q string
-		top, ok := pt.latest(files[t.Inserts])
+		top, ok := int64(0), false
+		for _, tf := range m.Tables {
+			if tt, tok := pt.latest(files[tf.Inserts]); tok && (!ok || tt > top) {
+				top, ok = tt, true
+			}
+		}
 		if q, err = pt.ensure(ctx, conn, time.Now().UTC(), top, ok); err != nil {
 			err = fmt.Errorf("%w (%s)", err, q)
 		}
@@ -541,7 +546,7 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 			closeConn(c)
 		}
 	}
-	groups, skipped := splitByPartition(files[t.Inserts], files[t.Deletes], pt, time.Now().UTC())
+	groups, skipped := initGroups(m.Tables, files, pt, time.Now().UTC())
 	if pt == nil {
 		// a table not partitioned: one group, one worker, unless the destination's writes
 		// of an init's rows are independent (InitRowsSplitter): the part's rows then split
@@ -852,6 +857,44 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 		g.n++
 	}
 	return out, skipped
+}
+
+// initGroups are an init part's rows by destination partition: the publisher's files as they are,
+// one per partition (TableFiles.Partition), the rows past the purge horizon left out (counted); a
+// part from a publisher before it, one file, split here (splitByPartition).
+func initGroups(tables []wire.TableFiles, files map[string][]byte, pt *partitionedTable, now time.Time) (map[string]*partRows, int64) {
+	if len(tables) == 1 && tables[0].Partition == "" {
+		return splitByPartition(files[tables[0].Inserts], files[tables[0].Deletes], pt, now)
+	}
+	out := map[string]*partRows{}
+	var skipped int64
+	for _, t := range tables {
+		rows, keys := files[t.Inserts], files[t.Deletes]
+		if len(rows) == 0 {
+			continue
+		}
+		if pt != nil {
+			if _, on := pt.p.keptFrom(now); on {
+				// the purge horizon: each row looked at (a row older is never written)
+				g, n := splitByPartition(rows, keys, pt, now)
+				skipped += n
+				for name, r := range g {
+					out[name] = mergeRows(out[name], r)
+				}
+				continue
+			}
+		}
+		out[t.Partition] = mergeRows(out[t.Partition], &partRows{rows: rows, keys: keys, n: int64(bytes.Count(rows, []byte{'\n'}))})
+	}
+	return out, skipped
+}
+
+// mergeRows is a's rows and keys followed by b's (a nil: b).
+func mergeRows(a, b *partRows) *partRows {
+	if a == nil {
+		return b
+	}
+	return &partRows{rows: append(append([]byte(nil), a.rows...), b.rows...), keys: append(append([]byte(nil), a.keys...), b.keys...), n: a.n + b.n}
 }
 
 // splitRows splits a group's rows and their keys (line i of one is line i of the other) into

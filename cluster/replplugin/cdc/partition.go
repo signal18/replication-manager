@@ -334,6 +334,22 @@ type partitionedTable struct {
 // horizon.
 func partitionTable(ctx context.Context, conn *sqlx.Conn, p *partitioning, schema, table, from string) (string, error) {
 	now := time.Now().UTC()
+	start := p.firstValue(from, now)
+	unix, q, err := partitionKind(ctx, conn, p, schema, table)
+	if err != nil {
+		return q, err
+	}
+	parts, err := p.plan(start, p.horizon(now, start))
+	if err != nil {
+		return "", err
+	}
+	return dbhelper.PartitionTableByRange(ctx, conn, schema, table, p.column, unix, parts)
+}
+
+// firstValue is where a destination made for an init whose earliest value is from starts (its
+// first partition is the period of it): from, none the current period (0 for an integer range), a
+// time never past now. The publisher splits an init's rows from it as the reader partitions.
+func (p *partitioning) firstValue(from string, now time.Time) int64 {
 	start, ok := p.value(from)
 	if !ok {
 		start = 0
@@ -344,15 +360,7 @@ func partitionTable(ctx context.Context, conn *sqlx.Conn, p *partitioning, schem
 	if !p.integer() && start > dayOrdinal(now) {
 		start = dayOrdinal(now)
 	}
-	unix, q, err := partitionKind(ctx, conn, p, schema, table)
-	if err != nil {
-		return q, err
-	}
-	parts, err := p.plan(start, p.horizon(now, start))
-	if err != nil {
-		return "", err
-	}
-	return dbhelper.PartitionTableByRange(ctx, conn, schema, table, p.column, unix, parts)
+	return start
 }
 
 // partitionKind: the column's type decides the partitioning (RANGE COLUMNS on a DATE, DATETIME
