@@ -585,6 +585,7 @@ const (
 	linkOpResetPositions  = "positions reset"
 	linkOpChangeSource    = "repointed"
 	linkOpReload          = "reloaded from its source (its table emptied and filled again)"
+	linkOpRebuild         = "restarted to build a new version of its index beside the live one (the live one keeps serving and receiving the stream, switched in once caught up)"
 )
 
 // The reasons callers give (the action that changed the link), as WARN0352 shows them.

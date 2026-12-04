@@ -285,10 +285,9 @@ type replStreamDeleteAPI interface {
 }
 
 // deleteReplStreamObjects deletes every object under the stream's prefix but its subscribers'
-// (prefix/subscribers/...): the checkpoints, the manifest, the applied and reset markers. Returns
-// how many were deleted.
+// (prefix/subscribers/..., prefix/<version>/subscribers/...): the checkpoints of every version,
+// the manifest, the applied, current and reset markers. Returns how many were deleted.
 func deleteReplStreamObjects(client replStreamDeleteAPI, bucket, prefix string) (int, error) {
-	keep := prefix + wire.S3SubscribersDir + "/"
 	deleted := 0
 	var token *string
 	for {
@@ -300,7 +299,7 @@ func deleteReplStreamObjects(client replStreamDeleteAPI, bucket, prefix string) 
 		}
 		var objs []s3types.ObjectIdentifier
 		for _, o := range out.Contents {
-			if k := aws.ToString(o.Key); !strings.HasPrefix(k, keep) {
+			if k := aws.ToString(o.Key); !isReplSubscriberKey(prefix, k) {
 				objs = append(objs, s3types.ObjectIdentifier{Key: o.Key})
 			}
 		}
@@ -321,4 +320,16 @@ func deleteReplStreamObjects(client replStreamDeleteAPI, bucket, prefix string) 
 		}
 		token = out.NextContinuationToken
 	}
+}
+
+// isReplSubscriberKey says whether key, under a stream's prefix, is a subscriber object: in the
+// stream's subscribers folder, or in one of its versions' (CDC_S3_STREAM.md: every stream object
+// under its version's path).
+func isReplSubscriberKey(prefix, key string) bool {
+	rest := strings.TrimPrefix(key, prefix)
+	if strings.HasPrefix(rest, wire.S3SubscribersDir+"/") {
+		return true
+	}
+	_, after, ok := strings.Cut(rest, "/")
+	return ok && strings.HasPrefix(after, wire.S3SubscribersDir+"/")
 }

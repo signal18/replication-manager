@@ -997,17 +997,7 @@ func (a *applier) indexNames() map[string]bool {
 	return out
 }
 
-func readApplied(path string) (wire.Applied, error) {
-	var a wire.Applied
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return a, nil
-	}
-	if err != nil {
-		return a, err
-	}
-	return a, json.Unmarshal(b, &a)
-}
+func readApplied(path string) (wire.Applied, error) { return wire.ReadAppliedFile(path) }
 
 func writeApplied(path string, a wire.Applied) error {
 	b, err := json.Marshal(a)

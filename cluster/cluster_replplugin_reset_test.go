@@ -106,3 +106,20 @@ func TestReplStreamAccountState(t *testing.T) {
 		t.Fatal("a link switched off is not stopped by the account check")
 	}
 }
+
+// A stream's subscriber objects, in its own folder or under one of its versions, are kept by a
+// reset and left out of its usage; every other object is not one.
+func TestIsReplSubscriberKey(t *testing.T) {
+	p := "publishers/innodb/u/c/all/"
+	for k, want := range map[string]bool{
+		p + "subscribers/uri/cl":                                   true,
+		p + "0123456789abcdef0123456789abcdef/subscribers/uri/cl":  true,
+		p + "0123456789abcdef0123456789abcdef/000000000001.tar.gz": false,
+		p + "current.json":                                         false,
+		p + "000000000001.tar.gz":                                  false,
+	} {
+		if isReplSubscriberKey(p, k) != want {
+			t.Errorf("%s: want %v", k, want)
+		}
+	}
+}

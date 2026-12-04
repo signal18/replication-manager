@@ -1016,6 +1016,19 @@ func CheckpointDir(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".checkpoints"
 }
 
+// ReadAppliedFile reads a reader's position file (AppliedPath); none yet is the zero position.
+func ReadAppliedFile(path string) (Applied, error) {
+	var a Applied
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	return a, json.Unmarshal(b, &a)
+}
+
 // RebuildRequestPath is the request, beside a plugin's TOML, to build its indexes again as new
 // versions beside the live stream (replication-manager's index reload): the plugin takes it at
 // its start, its position kept.

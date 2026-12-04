@@ -178,7 +178,7 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 				return fmt.Errorf("index %s: the reload request: %w", name, err)
 			}
 			if m := cluster.GetMaster(); m != nil {
-				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, LinkByOperator)
+				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpRebuild, LinkByOperator)
 			}
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, a new version of %s.%s is built beside the live one and switched in once caught up", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
 			return nil
