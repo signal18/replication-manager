@@ -684,6 +684,7 @@ type Cluster struct {
 	ariaPackAt          time.Time                         `json:"-"` // the last look for pending packs (cluster_replplugin_pack.go)
 	ariaPackRunning     atomic.Bool                       `json:"-"`
 	targetSpaceAt       time.Time                         `json:"-"` // the last write of the plugins' target space (cluster_replplugin_pack.go)
+	spiderGlobalsAt     time.Time                         `json:"-"` // the last check of the Spider fronts' globals (cluster_replplugin_pack.go)
 	parallelViewRunning atomic.Bool                       `json:"-"`
 	parallelViewWhy     atomic.Pointer[map[string]string] `json:"-"`
 	replStreamKeys      sync.Map                          `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)

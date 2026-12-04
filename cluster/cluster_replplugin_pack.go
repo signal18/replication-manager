@@ -102,3 +102,48 @@ func (cluster *Cluster) writeTargetSpace() {
 		os.Rename(tmp, path)
 	}
 }
+
+// spiderGlobalsEvery: how often the child's master is checked for the Spider fronts' globals
+const spiderGlobalsEvery = time.Minute
+
+// keepSpiderFrontGlobals sets SpiderFrontGlobals again on the child's master when a restart lost
+// them (they are set when a front is made; a restart takes the configuration's values back, a
+// full read of a front then spooled to tmpdir again): at most every spiderGlobalsEvery, only
+// when an index of the cluster reads through Spider fronts and the Spider engine is loaded.
+func (cluster *Cluster) keepSpiderFrontGlobals() {
+	if time.Since(cluster.spiderGlobalsAt) < spiderGlobalsEvery || !cluster.hasSpiderFronts() {
+		return
+	}
+	cluster.spiderGlobalsAt = time.Now()
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil || m.IsDown() || m.IsPostgreSQLHost() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := m.Conn.Connx(ctx)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if ok, _, err := dbhelper.SpiderFrontGlobalsSet(ctx, conn); err != nil || ok {
+		return // set, or no Spider engine loaded (its variables unknown)
+	}
+	if q, err := dbhelper.SpiderFrontGlobals(ctx, conn); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Spider fronts of %s: their globals not set on %s: %s (%s)", cluster.Name, m.URL, err, q)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider fronts of %s: spider_quick_mode 1 and spider_direct_aggregate off set again on %s (lost at a restart)", cluster.Name, m.URL)
+}
+
+// hasSpiderFronts: an index of the cluster is read through Spider fronts (S3, packed Aria, a
+// slice, parallel views).
+func (cluster *Cluster) hasSpiderFronts() bool {
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		eng := strings.ToLower(strings.TrimSpace(e.TargetEngine))
+		if e.Slice > 0 || len(e.Views) > 0 || eng == "s3" || eng == wire.EngineAriaPacked {
+			return true
+		}
+	}
+	return false
+}

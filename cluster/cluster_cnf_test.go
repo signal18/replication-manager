@@ -438,6 +438,13 @@ func TestClusterPreservedVarsReachServers(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "tmpdir=./.system/tmp") {
 		t.Fatalf("%v\n%s", err, b)
 	}
+	// a second pass (the monitor reads the preserved variables again) keeps it the cluster's
+	if err := s.ReadPreservedVariables(); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := s.VariablesMap.CheckAndGet("tmpdir"); !ok || v.PreservedSource != "cluster-level" {
+		t.Fatalf("%+v", v)
+	}
 	if err := cl.WritePreservedVarsCnfContent("[mysqld]\n"); err != nil {
 		t.Fatal(err)
 	}

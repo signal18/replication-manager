@@ -878,6 +878,15 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 		server.VariablesMap = config.NewVariablesMap()
 	}
 
+	// the cluster file's values of a previous merge released first (a value the cluster file no
+	// longer holds is no longer preserved; the merge below sets the others again): kept, the next
+	// pass would take them for server-specific ones
+	server.VariablesMap.Range(func(k, v any) bool {
+		if varState, ok := v.(*config.VariableState); ok && varState.PreservedSource == "cluster-level" {
+			varState.Preserved, varState.PreservedSource, varState.PreservedPriority = nil, "", 0
+		}
+		return true
+	})
 	// PRIORITY 1: Load server-specific 01_preserved.cnf (highest priority)
 	server.VariablesMap.LoadFromConfigFile(filepath.Join(server.Datadir, "01_preserved.cnf"), "preserved")
 
@@ -899,15 +908,17 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 		return true
 	})
 
-	// PRIORITY 2: Load cluster-level preserved variables (can be overridden by server-specific)
-	// This replaces the old ProvDBConfigPreserveVars mechanism. A value the cluster file no longer
-	// holds is released first (taken out of the cluster file: no longer preserved).
+	// the file's cluster-level values released too: the merge below sets those the cluster file
+	// still holds
 	server.VariablesMap.Range(func(k, v any) bool {
 		if varState, ok := v.(*config.VariableState); ok && varState.PreservedSource == "cluster-level" {
 			varState.Preserved, varState.PreservedSource, varState.PreservedPriority = nil, "", 0
 		}
 		return true
 	})
+
+	// PRIORITY 2: Load cluster-level preserved variables (can be overridden by server-specific)
+	// This replaces the old ProvDBConfigPreserveVars mechanism.
 	cluster.preservedVarsMutex.RLock()
 	for varName, value := range cluster.preservedVars {
 		// Check if this server is excluded from this cluster-level preserved variable

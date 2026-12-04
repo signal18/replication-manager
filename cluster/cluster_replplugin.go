@@ -175,6 +175,7 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		cluster.syncSharedFronts()       // the fronts of the tables several indexes fill (cluster_replplugin_front.go)
 		cluster.dispatchAriaPacks()      // the packs packed Aria indexes wait for (cluster_replplugin_pack.go)
 		cluster.writeTargetSpace()       // the datadir's free space for the plugins' version builds (cluster_replplugin_pack.go)
+		cluster.keepSpiderFrontGlobals() // the Spider fronts' globals, set again after a restart (cluster_replplugin_pack.go)
 		cluster.syncParallelViews()      // the indexes' generated parallel views (cluster_replplugin_views.go)
 	}
 	cfgs, mods, errs := cluster.readReplPluginConfigs()

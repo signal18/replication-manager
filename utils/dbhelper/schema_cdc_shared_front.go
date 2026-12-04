@@ -617,6 +617,17 @@ func SpiderFrontGlobals(ctx context.Context, conn *sqlx.Conn) (string, error) {
 	return q, err
 }
 
+// SpiderFrontGlobalsSet says whether conn's server runs with SpiderFrontGlobals' values (they are
+// lost at a restart unless its configuration sets them).
+func SpiderFrontGlobalsSet(ctx context.Context, conn *sqlx.Conn) (bool, string, error) {
+	q := "SELECT CAST(@@spider_quick_mode AS CHAR), CAST(@@spider_direct_aggregate AS CHAR)"
+	var quick, agg string
+	if err := conn.QueryRowContext(ctx, q).Scan(&quick, &agg); err != nil {
+		return false, q, err
+	}
+	return quick == "1" && (agg == "0" || strings.EqualFold(agg, "OFF")), q, nil
+}
+
 // RotateSpiderLink gives connection key k of schema's Spider link a new password (CDC_S3_STREAM.md,
 // "Spider link passwords"): under the named lock of every Spider table of schema that reads
 // through it (lockWait seconds each, released at the end), its account and its server are made
