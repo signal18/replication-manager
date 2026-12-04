@@ -678,6 +678,10 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			// the merges cannot keep up at the maximum: on the target server, where the staging
 			// grows (T3: server level, workload domain); the plugin computes it from its moving
 			// average, so it does not flap with one slow merge
+			// a version's build waits for free space on its target (a second copy): on that server
+			if st.VersionWaiting != "" {
+				cluster.WorkloadStateMachine.AddState("WARN0378@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0378", ErrDesc: fmt.Sprintf(clusterError["WARN0378"], name, cluster.Name, st.VersionWaiting), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
 			if st.MergeBehind {
 				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
 					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})

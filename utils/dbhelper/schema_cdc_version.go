@@ -305,3 +305,40 @@ func TableExists(ctx context.Context, conn *sqlx.Conn, schema, table string) (bo
 	err := conn.QueryRowxContext(ctx, query, schema, table).Scan(&n)
 	return n > 0, query, err
 }
+
+// DatadirFreeBytes is the free space of the filesystem holding the server's datadir, from
+// information_schema.DISKS (the disks plugin: the longest mount path the datadir is under, its
+// Available in KiB); known false when the server cannot tell (the plugin not loaded). PostgreSQL:
+// known false, its SQL tells no free space of its data directory (T23).
+func DatadirFreeBytes(ctx context.Context, conn *sqlx.Conn) (int64, bool, string, error) {
+	if IsPostgresConn(conn) {
+		return 0, false, "", nil
+	}
+	var datadir string
+	q := "SELECT @@datadir"
+	if err := conn.QueryRowxContext(ctx, q).Scan(&datadir); err != nil {
+		return 0, false, q, err
+	}
+	q = "SELECT Path, Available FROM information_schema.DISKS"
+	rows, err := conn.QueryxContext(ctx, q)
+	if err != nil {
+		if strings.Contains(err.Error(), "1109") || strings.Contains(err.Error(), "Unknown table") {
+			return 0, false, q, nil
+		}
+		return 0, false, q, err
+	}
+	defer rows.Close()
+	best, free := -1, int64(0)
+	for rows.Next() {
+		var path string
+		var avail int64
+		if err := rows.Scan(&path, &avail); err != nil {
+			return 0, false, q, err
+		}
+		p := strings.TrimSuffix(path, "/") + "/"
+		if strings.HasPrefix(strings.TrimSuffix(datadir, "/")+"/", p) && len(p) > best {
+			best, free = len(p), avail*1024
+		}
+	}
+	return free, best >= 0, q, rows.Err()
+}

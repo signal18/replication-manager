@@ -96,6 +96,7 @@ type applier struct {
 	// versionNote: the last abort of a version's build, for the status; versionAppliers: the
 	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
 	versionNote     string
+	versionWaiting  string
 	versionAppliers map[string]*applier
 	// holdLiveUntil: the live apply holds until then, a version about to be switched in catching
 	// up with it (applyVersions); zero: no hold
@@ -136,7 +137,7 @@ func (a *applier) fill(st *wire.Status) {
 			st.PublishedSeq = a.done.Seq
 		}
 	}
-	st.Versions, st.VersionNote = a.versions, a.versionNote
+	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
 	st.DocIDCollisions = append([]string(nil), a.collisions...)
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal

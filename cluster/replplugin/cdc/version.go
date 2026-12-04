@@ -410,6 +410,8 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			}
 		}
 		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableName(e.Table, strings.ToLower(e.UUID))}
+		// a second copy beside the live one: room for it on the target, else the build waits
+		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
 		if b := vs.Building; b != nil && strings.EqualFold(b.UUID, e.UUID) {
 			if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
@@ -438,7 +440,13 @@ func (a *applier) setVersionNote(s string) {
 // version's path, the live stream from then on (moveStream); the switch is written into that path
 // for its publisher, which stops the old cursor and deletes the old path.
 func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) error {
+	waiting := ""
+	defer func() { a.setVersionWaiting(waiting) }()
 	for _, uuid := range buildingUUIDs(done) {
+		if why := a.versionRoom(ctx, db, done, uuid); why != "" {
+			waiting = fmt.Sprintf("version %s: %s", uuid, why)
+			continue
+		}
 		sub, err := a.streamAt(uuid)
 		if err != nil {
 			return err
@@ -779,4 +787,57 @@ func (a *applier) adoptStream(done *wire.Applied, appliedPath string) error {
 	a.tr = tr
 	a.mu.Unlock()
 	return nil
+}
+
+// spaceForVersion: the target's room for a second copy of schema.table (a new version beside the
+// live one): "" when it has it, or when it cannot tell (no live table yet, the datadir's free
+// space unknown); else the reason the build waits.
+func (a *applier) spaceForVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn, schema, table string) string {
+	tables, _, err := dbhelper.GetTablesByEngine(db, nil, "", schema, table)
+	if err != nil {
+		return ""
+	}
+	var size int64
+	for _, t := range tables {
+		size += t.Bytes
+	}
+	if size == 0 {
+		return ""
+	}
+	free, known, _, err := dbhelper.DatadirFreeBytes(ctx, conn)
+	if err != nil || !known {
+		return ""
+	}
+	if need := size + size/10; free < need {
+		return fmt.Sprintf("its target needs %d MB free for a second copy of %s.%s, %d MB free", need>>20, schema, table, free>>20)
+	}
+	return ""
+}
+
+// versionRoom checks again, each turn, the versions of uuid that wait for free space; "" when
+// none waits any more.
+func (a *applier) versionRoom(ctx context.Context, db *sqlx.DB, done *wire.Applied, uuid string) string {
+	why := ""
+	for _, vs := range versionsOf(done, uuid) {
+		if vs.Building.Waiting == "" {
+			continue
+		}
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return vs.Building.Waiting
+		}
+		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, vs.Schema, vs.Table)
+		closeConn(conn)
+		if vs.Building.Waiting != "" {
+			why = vs.Building.Waiting
+		}
+	}
+	return why
+}
+
+// setVersionWaiting records what a version's build waits for, for the status ("" none).
+func (a *applier) setVersionWaiting(s string) {
+	a.mu.Lock()
+	a.versionWaiting = s
+	a.mu.Unlock()
 }

@@ -6,6 +6,7 @@ package dbhelper
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -169,5 +170,26 @@ func TestEngineClauseS3Compression(t *testing.T) {
 	stmts, err := RebuildPartitionStatements("dwh", "t_p1", "t_p1_old", "p1", "rms", "t_replace", "t_delete", "t_w_p1", "S3", []string{"id"})
 	if err != nil || !strings.Contains(strings.Join(stmts, ";"), "ENGINE=S3 COMPRESSION_ALGORITHM=zlib") {
 		t.Fatal(stmts, err)
+	}
+}
+
+// The datadir's free space: the longest mount it is under; unknown without the disks plugin, and
+// on PostgreSQL.
+func TestDatadirFreeBytes(t *testing.T) {
+	ctx := context.Background()
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@datadir")).WillReturnRows(sqlmock.NewRows([]string{"d"}).AddRow("/var/lib/mysql/"))
+	mock.ExpectQuery("information_schema.DISKS").WillReturnRows(sqlmock.NewRows([]string{"Path", "Available"}).AddRow("/", 10).AddRow("/var/lib/mysql", 2048).AddRow("/var/lib/mysql/.system/tmp", 5))
+	if free, ok, _, err := DatadirFreeBytes(ctx, conn); err != nil || !ok || free != 2048*1024 {
+		t.Fatal(free, ok, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@datadir")).WillReturnRows(sqlmock.NewRows([]string{"d"}).AddRow("/var/lib/mysql/"))
+	mock.ExpectQuery("information_schema.DISKS").WillReturnError(errors.New("Error 1109: Unknown table 'DISKS' in information_schema"))
+	if _, ok, _, err := DatadirFreeBytes(ctx, conn); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	pconn, _ := versionConn(t, "postgres")
+	if _, ok, _, err := DatadirFreeBytes(ctx, pconn); err != nil || ok {
+		t.Fatal(ok, err)
 	}
 }

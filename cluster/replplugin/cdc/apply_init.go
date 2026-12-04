@@ -143,6 +143,11 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 				return fmt.Errorf("index %s: %s.%s exists on the target with other columns (%s): it is never dropped, rename or drop it", idx.Name, e.Schema, e.Table, strings.Join(existing, ","))
 			}
 		}
+		if why := a.spaceForVersion(ctx, db, conn, e.Schema, e.Table); why != "" {
+			a.setVersionWaiting(fmt.Sprintf("index %s: %s", idx.Name, why))
+			return fmt.Errorf("index %s: a new version waits for free space: %s", idx.Name, why)
+		}
+		a.setVersionWaiting("")
 		vt, err := a.startVersion(ctx, conn, e, done)
 		if err != nil {
 			return fmt.Errorf("index %s: %w", idx.Name, err)

@@ -628,6 +628,9 @@ type Status struct {
 	// recorded them; VersionNote: the last version dropped or aborted, with the reason
 	Versions    []IndexVersions `json:"versions,omitempty"`
 	VersionNote string          `json:"versionNote,omitempty"`
+	// VersionWaiting: a version's build waits for free space on the target, with the reason
+	// (WARN0378), "" none
+	VersionWaiting string `json:"versionWaiting,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -941,6 +944,8 @@ type IndexVersion struct {
 	Seq      int64  `json:"seq,omitempty"`
 	Applied  string `json:"applied,omitempty"`
 	InitDone bool   `json:"initDone,omitempty"`
+	// Waiting: the reason its load waits (its target short of free space for a second copy)
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
