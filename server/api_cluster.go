@@ -3897,8 +3897,13 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		// the S3 stream's capture start and stop, its TOML follows it (syncReplicationPublish)
 		mycluster.Conf.ReplicationPluginPublishEnabled = !mycluster.Conf.ReplicationPluginPublishEnabled
 	case "replication-plugin-load-pk-order":
-		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
+		// one writer at a time per load table of a version; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
+			return err
+		}
+	case "replication-plugin-load-pk-rebuild":
+		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {
 			return err
 		}
 	case "replication-plugin-feed-create-source-objects":

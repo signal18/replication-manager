@@ -77,9 +77,6 @@ func TestAssembleVersion(t *testing.T) {
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1").AddRow("p2").AddRow("p3"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
-	// an InnoDB load table rebuilt in primary-key order before its exchange
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WithArgs("dwh", "t_p1_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
-	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_" + uuidA + "` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 		AddRow("p1", "RANGE COLUMNS", "`id`", "10").AddRow("p2", "RANGE COLUMNS", "`id`", "20").AddRow("p3", "RANGE COLUMNS", "`id`", "30"))
@@ -115,10 +112,11 @@ func TestAssembleVersion(t *testing.T) {
 }
 
 // A load table is rebuilt in primary-key order only when its engine, read on the server, keeps its
-// rows in that order (InnoDB), and never with replication-plugin-load-pk-order off (no_pk_order).
+// rows in that order (InnoDB), and only with replication-plugin-load-pk-rebuild on (pk_rebuild; by
+// default the assembly rebuilds nothing, TestAssembleVersion).
 func TestRebuildInKeyOrder(t *testing.T) {
 	_, conn, mock := mockConn(t)
-	a := &applier{dest: InnoDB{}}
+	a := &applier{dest: InnoDB{}, cfg: wire.Config{PkRebuild: true}}
 	engine := regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")
 	mock.ExpectQuery(engine).WithArgs("dwh", "t_p1_u").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -136,14 +134,15 @@ func TestRebuildInKeyOrder(t *testing.T) {
 	if !rebuiltInKeyOrder("innodb") || rebuiltInKeyOrder("Aria") || rebuiltInKeyOrder("") {
 		t.Fatal("only InnoDB is rebuilt")
 	}
-	// off: the assembly looks at no engine and rebuilds nothing
-	a.cfg.NoPkOrder = true
+	// on: the assembly rebuilds an InnoDB load table before its range check and its exchange
 	v := &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA))
 	mock.ExpectQuery(engine).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(engine).WithArgs("dwh", "t_p1_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_" + uuidA + "` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(engine).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).AddRow("p1", "RANGE COLUMNS", "`id`", "10"))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
@@ -154,6 +153,32 @@ func TestRebuildInKeyOrder(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// One writer at a time per load table: two writers of one table take turns, two tables are
+// written at once.
+func TestLockLoadTable(t *testing.T) {
+	a := &applier{}
+	unlock := a.lockLoadTable("dwh.T_p1_u")
+	got := make(chan bool, 1)
+	go func() {
+		u := a.lockLoadTable("dwh.t_p1_u") // the same table, any case
+		got <- true
+		u()
+	}()
+	other := a.lockLoadTable("dwh.t_p2_u") // another table: not held
+	other()
+	select {
+	case <-got:
+		t.Fatal("a second writer of one load table did not wait for the first")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(time.Second):
+		t.Fatal("the second writer never got its turn")
 	}
 }
 

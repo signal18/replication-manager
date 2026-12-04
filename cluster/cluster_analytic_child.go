@@ -193,6 +193,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
 		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
+		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
@@ -415,9 +416,9 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
 }
 
-// SwitchReplicationPluginLoadPkOrder switches replication-plugin-load-pk-order (a version's InnoDB
-// load tables rebuilt in primary-key order before their exchange) and writes it into the plugin
-// TOMLs of the child (no_pk_order): each plugin restarts with it.
+// SwitchReplicationPluginLoadPkOrder switches replication-plugin-load-pk-order (one writer at a
+// time per load table of a version) and writes it into the plugin TOMLs of the child
+// (no_pk_order): each plugin restarts with it.
 func (cluster *Cluster) SwitchReplicationPluginLoadPkOrder() error {
 	cluster.Conf.ReplicationPluginLoadPkOrder = !cluster.Conf.ReplicationPluginLoadPkOrder
 	if !cluster.HasAnalyticChild() {
@@ -425,6 +426,18 @@ func (cluster *Cluster) SwitchReplicationPluginLoadPkOrder() error {
 	}
 	off := !cluster.Conf.ReplicationPluginLoadPkOrder
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoPkOrder = off })
+}
+
+// SwitchReplicationPluginLoadPkRebuild switches replication-plugin-load-pk-rebuild (a version's
+// InnoDB load tables rebuilt in primary-key order before their exchange) and writes it into the
+// plugin TOMLs of the child (pk_rebuild): each plugin restarts with it.
+func (cluster *Cluster) SwitchReplicationPluginLoadPkRebuild() error {
+	cluster.Conf.ReplicationPluginLoadPkRebuild = !cluster.Conf.ReplicationPluginLoadPkRebuild
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	on := cluster.Conf.ReplicationPluginLoadPkRebuild
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.PkRebuild = on })
 }
 
 // SetReplicationPluginRestoreBatchGB sets replication-plugin-restore-batch-gb (the size of one part

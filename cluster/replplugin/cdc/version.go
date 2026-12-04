@@ -356,9 +356,9 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 				a.ranOnTarget(q, 0)
 			}
 		}
-		if !l.attached && !dbhelper.IsPostgresConn(c) && !a.cfg.NoPkOrder {
-			// loaded by several sessions at once, its pages are out of key order: rebuilt in
-			// primary-key order before the exchange (a cold scan reads it with read-ahead)
+		if !l.attached && !dbhelper.IsPostgresConn(c) && a.cfg.PkRebuild {
+			// the optional rebuild (replication-plugin-load-pk-rebuild): the table rewritten in
+			// primary-key order before the exchange
 			if err := a.rebuildInKeyOrder(ctx, c, schema, l.lt); err != nil {
 				return fmt.Errorf("partition %s: %w", l.p, err)
 			}
@@ -373,7 +373,13 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 		}
 		return nil
 	}
-	if err := onSessions(ctx, a, db, conn, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+	// a rebuild of a 1.6 GB table took over 10 minutes with 16 at once on a test host's disks:
+	// with it, no deadline per table (an ALTER cut by one keeps running on the server)
+	prepDeadline := initPartDeadline
+	if a.cfg.PkRebuild {
+		prepDeadline = 0
+	}
+	if err := onSessions(ctx, a, db, conn, prepDeadline, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
 		return prepare(ctx, c, l)
 	}); err != nil {
 		return err
@@ -410,21 +416,23 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 	}
 	done()
 	// the load tables dropped at once (empty, or holding what the exchange left: nothing)
-	return onSessions(ctx, a, db, conn, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+	return onSessions(ctx, a, db, conn, initPartDeadline, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
 		if q, err := dropTable(ctx, c, schema, l.lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 		a.mu.Lock()
 		delete(a.loadTables, strings.ToLower(schema+"."+l.lt))
 		a.mu.Unlock()
+		loadTableWriters.Delete(strings.ToLower(schema + "." + l.lt))
 		return nil
 	})
 }
 
 // rebuildInKeyOrder rebuilds a version's load table in primary-key order when its engine stores
-// its rows in that order and a concurrent load scatters them (InnoDB: its clustered index; a
-// cold scan of a partition loaded by several sessions read every page alone, 16.2 s, 2.85 s once
-// rebuilt, a test host 04/12). Not rebuilt: RocksDB (an LSM tree, its files sorted by key, merged by
+// its rows in that order (InnoDB: its clustered index; a cold scan of a partition loaded by
+// several sessions read every page alone, 16.2 s, 2.85 s once rebuilt, a test host 04/12). The
+// optional path (replication-plugin-load-pk-rebuild): one writer per load table (writeInitPart)
+// keeps the pages contiguous without this second write. Not rebuilt: RocksDB (an LSM tree, its files sorted by key, merged by
 // its compaction whatever the load order), Aria, MyISAM, S3 (a heap file scanned in file order,
 // its key a separate index: a full scan gains nothing from a copy), ColumnStore, DuckDB (columnar).
 // The engine is read on the server (F5), never assumed from the index's settings.
@@ -453,8 +461,8 @@ func rebuiltInKeyOrder(engine string) bool {
 }
 
 // onSessions runs fn for each item, on threads sessions of db at once (each its own, its errors
-// all said), or on conn one at a time when db is nil.
-func onSessions[T any](ctx context.Context, a *applier, db *sqlx.DB, conn *sqlx.Conn, items []T, name func(T) string, fn func(context.Context, *sqlx.Conn, T) error) error {
+// all said, each under deadline: 0 none), or on conn one at a time when db is nil.
+func onSessions[T any](ctx context.Context, a *applier, db *sqlx.DB, conn *sqlx.Conn, deadline time.Duration, items []T, name func(T) string, fn func(context.Context, *sqlx.Conn, T) error) error {
 	if db == nil {
 		for _, it := range items {
 			if err := fn(ctx, conn, it); err != nil {
@@ -475,7 +483,7 @@ func onSessions[T any](ctx context.Context, a *applier, db *sqlx.DB, conn *sqlx.
 			return fn(ctx, c, it)
 		}
 	}
-	return partitionErrors(runPartitions(ctx, a.cfg.Threads, initPartDeadline, jobs))
+	return partitionErrors(runPartitions(ctx, a.cfg.Threads, deadline, jobs))
 }
 
 // isSyntaxError: MariaDB's error 1064 (a statement the server does not parse).

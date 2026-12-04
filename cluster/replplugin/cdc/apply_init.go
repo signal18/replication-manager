@@ -690,10 +690,13 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 	}
-	if targets != nil && a.loadsConcurrently(m) {
+	if targets != nil && a.loadsConcurrently(m) && a.cfg.NoPkOrder {
 		// a partition's rows of a large part in slices loaded at once into its load table (a row-lock
 		// engine: disjoint keys, no wait on each other): a gigabyte in one partition was one LOAD
-		// DATA, one target core, for 75 s (04/12)
+		// DATA, one target core, for 75 s (04/12). Only with replication-plugin-load-pk-order off:
+		// several writers into one InnoDB table interleave their pages, and a cold scan of it
+		// read every page alone (no read-ahead); by default a load table has one writer at a time
+		// (writeInitPart), the parallelism is the partitions'
 		groups, targets = sliceGroups(groups, targets, threadsOf(a.cfg.Threads))
 	}
 	a.countPurgeSkipped(skipped)
@@ -718,6 +721,11 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 			table := t.Table
 			if lt := w.targets[name]; lt != "" {
 				table = lt
+				if !a.cfg.NoPkOrder {
+					// one writer at a time per load table: its rows land on contiguous pages
+					unlock := a.lockLoadTable(t.Schema + "." + lt)
+					defer unlock()
+				}
 			}
 			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
 			keys := g.keys
@@ -746,6 +754,20 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 	initRowsWritten.Add(n)
 	return n, nil
 }
+
+// lockLoadTable takes the writer's turn on a version's load table (schema.table): the parts of a
+// load window written at once never write one partition's table together, so each part's rows of
+// a partition are appended in one run of pages. The returned func gives the turn back.
+func (a *applier) lockLoadTable(name string) func() {
+	m, _ := loadTableWriters.LoadOrStore(strings.ToLower(name), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// loadTableWriters: a mutex per load table (lockLoadTable), bounded by the load tables of the
+// builds this process ran (a few hundred names at most)
+var loadTableWriters sync.Map
 
 // initRowsWritten: the init rows this process wrote (a bench's measure)
 var initRowsWritten atomic.Int64
@@ -784,7 +806,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		if err == nil {
 			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
 		}
-		if err == nil && !a.cfg.NoPkOrder && !dbhelper.IsPostgresConn(conn) {
+		if err == nil && a.cfg.PkRebuild && !dbhelper.IsPostgresConn(conn) {
 			// a version not partitioned was loaded into its table itself, by several sessions:
 			// rebuilt in primary-key order as each partition's table is (assembleVersion)
 			if p, _ := newPartitioning(idx); p == nil {
