@@ -129,6 +129,10 @@ The change only ranks. It stops, repoints and resets no channel. The regtest sto
 through `ReplicationLink().StopCopyEvents(LinkByTest)` and shuts the primary down on a disposable test cluster; its
 cleanup starts the threads again and resets or removes nothing.
 
+This describes the election change only. The statements that failover, switchover, rejoin and reseed send for a
+MySQL or Percona replica's managed channel name that channel (`FOR CHANNEL`) since #2453, so promotion removes
+only the managed channel: see `REPLICATION_INTERFACE.md`, "The managed link's channel on MySQL and Percona".
+
 ## Test
 
 Unit: `go test ./utils/gtid/` and `go test ./cluster/ -run 'FailedPrimaryGTID|IsReplicatingFromFailedMaster|LiveGTID'`.
