@@ -475,6 +475,11 @@ func ProbeParallelView(ctx context.Context, conn *sqlx.Conn, schema string, v Pa
 	if err != nil {
 		return nil, nil, "", err
 	}
+	// the probes' temporary tables are made in the index's schema (as the function's are)
+	use := "USE " + QuoteMySQLIdentifier(schema)
+	if _, err := conn.ExecContext(ctx, use); err != nil {
+		return nil, nil, use, err
+	}
 	partial, qq, err := probeColumns(ctx, conn, "cdc_view_probe_p", q)
 	if err != nil {
 		return nil, nil, qq, err
