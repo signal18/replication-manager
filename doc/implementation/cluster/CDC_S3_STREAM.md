@@ -679,6 +679,61 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   kill -9 during the init and right after the switch, the publisher's split and unpack, a version
   loaded in Aria and moved to InnoDB; the child's binlog unchanged by every build.
 
+### Generated parallel views of an index (decided 04/12)
+
+Validated by hand on a 214M-row partitioned index (04/12): one GROUP BY per partition sent through
+spider_bg_direct_sql on distinct connection keys into a temporary table, merged, returned as JSON
+and turned back into rows by JSON_TABLE, gives the native result exactly and about 10 times faster
+than the same GROUP BY on the native InnoDB table (one thread). repman generates these objects for an
+index, on the child's master:
+
+1. **Where the definitions come from: the index's own option `views`** (`replication-plugin-index`
+   key `views`, a list), each a named aggregate query over the index's destination table:
+   `name` (letters, digits, `_`: the objects `v_<name>`, `f_<name>`, `p_<name>`), `group` (the
+   group items, each a column or an `expression AS alias`), `measures` (each `COUNT(*)`,
+   `COUNT(expr)`, `SUM(expr)`, `MIN(expr)`, `MAX(expr)` or `AVG(expr)` `AS alias`), `where` (an
+   optional condition). No default list: a group or a measure names the index's columns, which
+   only the operator knows (the bench's six cubes are its schema's); an empty list is the off-switch
+   (T14). Refused at the put, with the reason: `COUNT(DISTINCT)` and any other aggregate (not
+   mergeable from per-partition partials), a name twice, an alias twice, a table-mode index. GUI:
+   the index form's Parallel Views (JSON); API: the index put (its grant), Swagger with the index's
+   model.
+2. **The connection keys:** the target's DBU keys (`frontKeys`), each a Spider server of its own
+   account (`dbhelper.EnsureSpiderLinkKeys`, as the shared front: an account per key is a distinct
+   connection key, Spider never shares their connections; their passwords drawn on the target, never
+   in a statement we log nor returned, F10).
+3. **The jobs:** one per partition of the index's table (a native partitioned table:
+   `FROM <t> PARTITION (<p>)`; an S3 index: the S3 table its front's partition reads now; not
+   partitioned: one job), `SELECT <n>, ROW_NUMBER() OVER (), <group expressions>, <partials> FROM
+   ... [WHERE ...] GROUP BY <group expressions>`, job n through key n mod keys, in
+   `replication_manager_schema.cdc_view_jobs` (schema, view, n, query, server). repman rewrites a
+   view's jobs when the table's partitions (or an S3 partition's table) change, every 15 s; the
+   function reads them at each call, so a new partition needs no new function.
+4. **The function `f_<name>()`** (DEFINER, `sql_log_bin` untouched: the child's replicas get the
+   objects): `CREATE TEMPORARY TABLE` (InnoDB, primary key `(part, rn)`: `sql_require_primary_key`,
+   group values may be NULL), its columns typed from a probe of the job's query on the target
+   (`CREATE TEMPORARY TABLE ... AS <query> LIMIT 0`, `SHOW CREATE TABLE`: the exact types,
+   DECIMAL kept), `SELECT spider_bg_direct_sql(query, '<temp>', server) FROM cdc_view_jobs WHERE
+   ...` (all jobs at once, the background calls waited for), then the merge: `GROUP BY` the group
+   columns over the partials, `COUNT` and `SUM` summed (a count cast back to an integer), `MIN` of
+   the minimums, `MAX` of the maximums, `AVG` as `SUM(sums)/SUM(counts)` (exact for DECIMAL and
+   integers; a DOUBLE sum depends on the order, as the native one), returned as `JSON_ARRAYAGG` built
+   in the final SELECT.
+5. **The view `v_<name>`** `AS SELECT jt.* FROM (SELECT f_<name>() AS js LIMIT 1) d, JSON_TABLE(d.js,
+   '$[*]' COLUMNS (...)) jt`, each column typed as the merge's result (from a second probe, DECIMAL
+   exact). The `LIMIT 1` derived table is required: without it an `ORDER BY` on the view makes
+   MariaDB call the function twice.
+6. **Large results: the procedure `p_<name>()`** (`CALL`), the same jobs and merge returning its
+   rows as a result set, no JSON: the form for a result over what one JSON value may hold
+   (`max_allowed_packet`, about 10M rows of a few columns). The view is for results that fit.
+7. **State and logs:** a failure is WARN0380 on the child cluster, with the view and the reason
+   (the index is untouched: the views are read-side objects); every statement repman runs is logged
+   (F11), the jobs' queries included. The function's comment carries the definition's checksum: a
+   changed definition makes the objects again, an unchanged one is left alone.
+8. **Tests:** unit tests of the parse and refusals, the jobs, the statements; on dev3 (sales_idx,
+   24M rows) each view and procedure against the same GROUP BY on the native table, a full line
+   diff.
+
 ## The reseed of a reader (decided)
 
 A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already read)
