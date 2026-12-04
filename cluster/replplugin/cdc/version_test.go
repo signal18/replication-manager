@@ -276,3 +276,32 @@ func TestKeeperVersionTableName(t *testing.T) {
 		t.Fatal(n, len(n))
 	}
 }
+
+// keeperDest: a destination that makes its own tables and keeps its versions' objects (S3).
+type keeperDest struct{ Destination }
+
+func (keeperDest) CreateFromSchema(context.Context, *sqlx.Conn, wire.SchemaElement) error {
+	return nil
+}
+func (keeperDest) SetVersionBase(func(string, string) string) {}
+func (keeperDest) DropVersion(context.Context, *sqlx.Conn, string, string, string) error {
+	return nil
+}
+func (keeperDest) Switched(context.Context, *sqlx.Conn, string, string, string) error { return nil }
+
+// A destination that makes its own tables builds in the live stream, unless it keeps its
+// versions' objects (a VersionKeeper: S3), which builds beside like the core's tables.
+func TestKeeperBuildsBeside(t *testing.T) {
+	c := &capture{root: &diskQueue{dir: t.TempDir()}}
+	c.state.GTID = "0-1-5"
+	jobs := []*initJob{{elem: wire.SchemaElement{Index: "x"}}}
+	if c.versionBuildsBeside(&applier{dest: struct {
+		Destination
+		SchemaCreator
+	}{}}, jobs) {
+		t.Fatal("a SchemaCreator builds in the stream")
+	}
+	if !c.versionBuildsBeside(&applier{dest: keeperDest{}}, jobs) {
+		t.Fatal("a VersionKeeper builds beside")
+	}
+}

@@ -48,8 +48,8 @@ type repointReq struct {
 
 // versionBuildsBeside says whether this feed builds its pending inits as a version beside the live
 // stream: a feed with a position, versions not switched off; with its reader in this process, a
-// destination whose tables the core makes and switches itself, a PostgreSQL one included (the S3,
-// DuckDB and ColumnStore destinations build in the live stream until their versions are built). A publisher whose reader
+// destination whose tables the core makes and switches itself, a PostgreSQL one and a
+// VersionKeeper (S3) included (the DuckDB and ColumnStore destinations build in the live stream). A publisher whose reader
 // is on another instance always builds beside: every reader takes versions.
 func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 	if len(jobs) == 0 || c.cfg.NoShadow || c.state.GTID == "" || c.root == nil {
@@ -61,9 +61,11 @@ func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 	if c.cfg.Role == wire.RoleCapture || ap == nil {
 		return true
 	}
-	switch ap.dest.(type) {
-	case SchemaCreator, TableMaker, StoreTarget:
-		return false
+	if _, keeps := ap.dest.(VersionKeeper); !keeps {
+		switch ap.dest.(type) {
+		case SchemaCreator, TableMaker, StoreTarget:
+			return false
+		}
 	}
 	for _, j := range jobs {
 		if idx, ok := ap.indexByID(j.elem.Index); ok && IsColumnstoreEngine(idx.TargetEngineName()) && !c.cfg.ColumnstoreVersions {
