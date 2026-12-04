@@ -767,7 +767,11 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 			if err != nil {
 				return err
 			}
-			err = a.switchVersion(ctx, conn, done.Versions[wire.VersionKey(in.Schema, in.Table)], m.Seq)
+			vs := done.Versions[wire.VersionKey(in.Schema, in.Table)]
+			err = a.switchVersion(ctx, conn, vs, m.Seq)
+			if err == nil {
+				err = a.dropStagedOf(ctx, db, conn, []*wire.IndexVersions{vs})
+			}
 			closeConn(conn)
 			if err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)

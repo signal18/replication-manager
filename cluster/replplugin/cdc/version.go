@@ -69,7 +69,7 @@ func versionPartTableName(table, partition, uuid string) string {
 // versioned says whether the builds of idx's destination make versions: a SQL target whose tables
 // the core makes and switches itself, versions not switched off.
 func (a *applier) versioned(conn *sqlx.Conn, idx wire.Index) bool {
-	if a.cfg.NoShadow || a.staged || conn == nil || dbhelper.IsPostgresConn(conn) {
+	if a.cfg.NoShadow || conn == nil || dbhelper.IsPostgresConn(conn) {
 		return false
 	}
 	if _, ok := a.dest.(SchemaCreator); ok {
@@ -555,6 +555,9 @@ func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.App
 		}
 		seq, gtid := b.Seq, b.Applied
 		err = a.switchVersions(ctx, conn, vss, seq)
+		if err == nil {
+			err = a.dropStagedOf(ctx, db, conn, vss)
+		}
 		closeConn(conn)
 		if err != nil {
 			return err
@@ -881,4 +884,23 @@ func (a *applier) setVersionWaiting(s string) {
 	a.mu.Lock()
 	a.versionWaiting = s
 	a.mu.Unlock()
+}
+
+// dropStagedOf: a staged destination (a merge interval, a non-transactional engine) drops what its
+// staging holds for the tables switched to a new version: the version holds every change staged.
+func (a *applier) dropStagedOf(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn, vss []*wire.IndexVersions) error {
+	if !a.staged {
+		return nil
+	}
+	reader, err := a.session(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeConn(reader)
+	for _, vs := range vss {
+		if err := dropStaged(ctx, conn, reader, vs.Schema, vs.Table); err != nil {
+			return fmt.Errorf("the staging of %s.%s, switched to a new version: %w", vs.Schema, vs.Table, err)
+		}
+	}
+	return nil
 }

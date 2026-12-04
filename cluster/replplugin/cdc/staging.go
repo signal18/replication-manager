@@ -248,6 +248,12 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	}
 	// the destination holds the staging: purged in one transaction (a rows table emptied
 	// without its keys table would delete those rows at the next merge)
+	return purgeStaging(ctx, conn, keys, rows, sourceKeys)
+}
+
+// purgeStaging empties the staging of one destination table in one transaction: its keys, its
+// rows and its source keys tables.
+func purgeStaging(ctx context.Context, conn *sqlx.Conn, keys, rows string, sourceKeys []stagedSourceKey) error {
 	if _, err := conn.ExecContext(ctx, "START TRANSACTION"); err != nil {
 		return err
 	}
@@ -257,11 +263,32 @@ func mergeTable(ctx context.Context, conn, reader *sqlx.Conn, schema, table stri
 	}
 	for _, t := range purge {
 		if _, err := dbhelper.DeleteAllRows(ctx, conn, wire.CDCSchema, t); err != nil {
-			return rollback(err)
+			rollbackFresh(conn)
+			return err
 		}
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
+	_, err := conn.ExecContext(ctx, "COMMIT")
 	return err
+}
+
+// dropStaged empties what the staging holds for schema.table, never merged: a version switched in
+// holds every change staged (the live position it covers), merged it would put older rows back.
+func dropStaged(ctx context.Context, conn, reader *sqlx.Conn, schema, table string) error {
+	index := IndexOfDest(schema, table)
+	rows, keys := StagingNames(index, schema, table)
+	keyColumns, _, err := dbhelper.GetColumnNamesConn(ctx, reader, wire.CDCSchema, keys)
+	if err != nil || len(keyColumns) == 0 {
+		return err // nothing staged for it
+	}
+	engine, q, err := dbhelper.TableEngineConn(ctx, reader, nil, schema, table)
+	if err != nil {
+		return fmt.Errorf("the engine of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	sourceKeys, err := stagedSourceKeys(ctx, conn, reader, index, schema, table, engine)
+	if err != nil {
+		return err
+	}
+	return purgeStaging(ctx, conn, keys, rows, sourceKeys)
 }
 
 // deleteStagedKeys deletes from schema.table the rows of one batch of staged keys: by an IN list

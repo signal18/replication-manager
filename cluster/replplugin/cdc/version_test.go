@@ -157,8 +157,8 @@ func TestVersioned(t *testing.T) {
 		t.Fatal("ColumnStore: in place")
 	}
 	a.staged = true
-	if a.versioned(conn, wire.Index{}) {
-		t.Fatal("a staging: in place")
+	if !a.versioned(conn, wire.Index{}) {
+		t.Fatal("a staging: versions too (its staging dropped at the switch)")
 	}
 	a.staged, a.cfg.NoShadow = false, true
 	if a.versioned(conn, wire.Index{}) {
