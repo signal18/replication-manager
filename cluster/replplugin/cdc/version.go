@@ -52,14 +52,38 @@ func versionName(table, partition, uuid string) string {
 	if partition != "" {
 		tail = "_" + partition + tail
 	}
-	if len(table)+len(tail) > 64 {
-		table = table[:max(1, 64-len(tail))]
+	if len(table)+len(tail) > 63 {
+		table = table[:max(1, 63-len(tail))] // 63: PostgreSQL's identifiers, MariaDB's 64
 	}
 	return table + tail
 }
 
 // versionTableName is the table of a version of table: <table>_<uuid>.
 func versionTableName(table, uuid string) string { return versionName(table, "", uuid) }
+
+// pgVersionTableMax: on PostgreSQL a version's table names its partitions' tables
+// <table>_<uuid>_<partition> (the longest partition name, p + 14 digits) and its partitioning
+// goes through <table>_<uuid>__unpartitioned: its own name is cut to leave them room in 63.
+const pgVersionTableMax = 63 - 1 - 15
+
+// versionTableNameFor is versionTableName on the target's kind: shorter on PostgreSQL.
+func versionTableNameFor(table, uuid string, pg bool) string {
+	if pg && len(table)+33 > pgVersionTableMax {
+		table = table[:max(1, pgVersionTableMax-33)]
+	}
+	return versionTableName(table, uuid)
+}
+
+// dropTable drops schema.table when it exists, on either kind of target.
+func dropTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if dbhelper.IsPostgresConn(conn) {
+		if has, q, err := dbhelper.TableExists(ctx, conn, schema, table); err != nil || !has {
+			return q, err
+		}
+		return dbhelper.DropTableConn(ctx, conn, schema, table)
+	}
+	return dbhelper.DropTable(ctx, conn, nil, schema, table)
+}
 
 // versionPartTableName is the table partition p of a version of table is loaded into.
 func versionPartTableName(table, partition, uuid string) string {
@@ -69,7 +93,7 @@ func versionPartTableName(table, partition, uuid string) string {
 // versioned says whether the builds of idx's destination make versions: a SQL target whose tables
 // the core makes and switches itself, versions not switched off.
 func (a *applier) versioned(conn *sqlx.Conn, idx wire.Index) bool {
-	if a.cfg.NoShadow || conn == nil || dbhelper.IsPostgresConn(conn) {
+	if a.cfg.NoShadow || conn == nil {
 		return false
 	}
 	if _, ok := a.dest.(SchemaCreator); ok {
@@ -141,11 +165,12 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 			vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 		}
 	}
+	pg := dbhelper.IsPostgresConn(conn)
 	uuid := strings.ToLower(e.Version)
 	if len(uuid) != 32 || strings.Trim(uuid, "0123456789abcdef") != "" || (vs.Current != nil && vs.Current.UUID == uuid) {
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
 	}
-	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableName(e.Table, uuid), Index: e.Index}
+	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, uuid, pg), Index: e.Index}
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
 	}
@@ -162,7 +187,7 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 		return fmt.Errorf("the tables of version %s: %w (%s)", uuid, err, q)
 	}
 	for _, t := range tables {
-		q, err := dbhelper.DropTable(ctx, conn, nil, schema, t)
+		q, err := dropTable(ctx, conn, schema, t)
 		if err != nil {
 			return fmt.Errorf("version %s: %w (%s)", uuid, err, q)
 		}
@@ -202,7 +227,7 @@ func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, idx wire.Inde
 			}
 			// loaded in the index's shadow-reload-engine, moved to the target engine before its
 			// exchange (assembleVersion)
-			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" {
+			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(conn) {
 				if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, t, load, nil); err != nil {
 					return nil, fmt.Errorf("the load table of partition %s to %s: %w (%s)", name, load, err, q)
 				}
@@ -254,7 +279,7 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 		if has {
 			// a load table in the index's shadow-reload-engine: to the target engine first, a
 			// partition at a time (one table of the target engine for the exchange, a small copy)
-			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" {
+			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(conn) {
 				if target == "" {
 					target = "InnoDB"
 				}
@@ -286,7 +311,7 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 			}
 			a.ranOnTarget(q, 0)
 		}
-		if q, err := dbhelper.DropTable(ctx, conn, nil, schema, lt); err != nil {
+		if q, err := dropTable(ctx, conn, schema, lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 		delete(a.loadTables, strings.ToLower(schema+"."+lt))
@@ -313,6 +338,7 @@ func (a *applier) switchVersion(ctx context.Context, conn *sqlx.Conn, vs *wire.I
 func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wire.IndexVersions, seq int64) error {
 	renames := map[string][]dbhelper.TableRename{}
 	var schemas []string
+	pg := dbhelper.IsPostgresConn(conn)
 	for _, vs := range vss {
 		v := vs.Building
 		if v == nil {
@@ -324,7 +350,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		old := ""
 		if vs.Current != nil {
-			old = versionTableName(vs.Table, vs.Current.UUID)
+			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg)
 		}
 		if !has {
 			if vs.Current != nil {
@@ -338,6 +364,16 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		if _, ok := renames[vs.Schema]; !ok {
 			schemas = append(schemas, vs.Schema)
+		}
+		if pg {
+			// PostgreSQL's partitions are tables of their own, named after their table
+			// (<table>_<partition>): renamed with it, the old ones first, in the one transaction
+			r, err := pgSwitchRenames(ctx, conn, vs, old)
+			if err != nil {
+				return err
+			}
+			renames[vs.Schema] = append(renames[vs.Schema], r...)
+			continue
 		}
 		if vs.Current != nil {
 			renames[vs.Schema] = append(renames[vs.Schema], dbhelper.TableRename{From: vs.Table, To: old})
@@ -358,7 +394,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		old := ""
 		if vs.Current != nil {
-			old = versionTableName(vs.Table, vs.Current.UUID)
+			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg)
 		}
 		for _, t := range []string{vs.Table, v.Table, old} {
 			delete(a.parts, strings.ToLower(vs.Schema+"."+t))
@@ -366,7 +402,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		if old != "" {
 			if vs.Old != "" && vs.Old != old {
 				// a version switched out before and not dropped yet: two rollbacks are never kept
-				if q, err := dbhelper.DropTable(ctx, conn, nil, vs.Schema, vs.Old); err != nil {
+				if q, err := dropTable(ctx, conn, vs.Schema, vs.Old); err != nil {
 					return fmt.Errorf("%w (%s)", err, q)
 				}
 			}
@@ -390,7 +426,7 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 		if err != nil {
 			return changed, err
 		}
-		q, err := dbhelper.DropTable(ctx, conn, nil, vs.Schema, vs.Old)
+		q, err := dropTable(ctx, conn, vs.Schema, vs.Old)
 		closeConn(conn)
 		if err != nil {
 			return changed, fmt.Errorf("the version %s.%s switched out: %w (%s)", vs.Schema, vs.Old, err, q)
@@ -450,7 +486,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 			}
 		}
-		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableName(e.Table, strings.ToLower(e.UUID))}
+		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
 		// a second copy beside the live one: room for it on the target, else the build waits
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
@@ -776,7 +812,7 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			}
 			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
-				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableName(vs.Table, vs.Current.UUID))
+				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableNameFor(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
 				has = !has
 			}
 			if err != nil {
@@ -903,4 +939,31 @@ func (a *applier) dropStagedOf(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn
 		}
 	}
 	return nil
+}
+
+// pgSwitchRenames are the renames of a switch on PostgreSQL: the front's partitions to the old
+// version's names (<old>_<partition>) and the front to old, then the new version's partitions to the
+// front's names (<table>_<partition>) and the new version to the front, in this order (no name taken
+// twice in the transaction).
+func pgSwitchRenames(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVersions, old string) ([]dbhelper.TableRename, error) {
+	var out []dbhelper.TableRename
+	v := vs.Building
+	if vs.Current != nil {
+		parts, q, err := dbhelper.GetPartitionNames(ctx, conn, vs.Schema, vs.Table)
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		for _, p := range parts {
+			out = append(out, dbhelper.TableRename{From: vs.Table + "_" + p, To: old + "_" + p})
+		}
+		out = append(out, dbhelper.TableRename{From: vs.Table, To: old})
+	}
+	parts, q, err := dbhelper.GetPartitionNames(ctx, conn, vs.Schema, v.Table)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	for _, p := range parts {
+		out = append(out, dbhelper.TableRename{From: v.Table + "_" + p, To: vs.Table + "_" + p})
+	}
+	return append(out, dbhelper.TableRename{From: v.Table, To: vs.Table}), nil
 }

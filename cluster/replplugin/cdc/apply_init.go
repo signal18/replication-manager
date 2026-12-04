@@ -247,6 +247,9 @@ func (a *applier) toTargetEngine(ctx context.Context, conn *sqlx.Conn, idx wire.
 	if p, _ := newPartitioning(idx); p != nil {
 		return nil // each partition's table moved before its exchange (assembleVersion)
 	}
+	if dbhelper.IsPostgresConn(conn) {
+		return nil // no storage engine
+	}
 	if has, q, err := dbhelper.TableExists(ctx, conn, schema, v.Table); err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	} else if !has {

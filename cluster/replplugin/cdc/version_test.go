@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
@@ -30,7 +31,7 @@ func TestVersionNames(t *testing.T) {
 	}
 	long := strings.Repeat("x", 60)
 	n := versionPartTableName(long, "p00000010000000", uuidA)
-	if len(n) != 64 || !strings.HasSuffix(n, "_p00000010000000_"+uuidA) {
+	if len(n) != 63 || !strings.HasSuffix(n, "_p00000010000000_"+uuidA) {
 		t.Fatal(n, len(n))
 	}
 	u := NewVersionUUID()
@@ -198,5 +199,50 @@ func TestRecoverSwitches(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// On PostgreSQL a version's table leaves its partitions' names and its partitioning's room in 63,
+// and the switch renames the partitions' tables with their table, the old ones first.
+func TestPostgresVersionSwitch(t *testing.T) {
+	long := strings.Repeat("o", 40)
+	if n := versionTableNameFor(long, uuidA, true); len(n)+16 > 63 || !strings.HasSuffix(n, "_"+uuidA) {
+		t.Fatal(n, len(n))
+	}
+	if versionTableNameFor("orders", uuidA, true) != "orders_"+uuidA {
+		t.Fatal("a short name is kept")
+	}
+	raw, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := sqlx.NewDb(raw, "postgres").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	parts := func(rel ...string) *sqlmock.Rows {
+		r := sqlmock.NewRows([]string{"relname", "bound"})
+		for _, n := range rel {
+			r.AddRow(n, "FOR VALUES FROM ('2026-12-01') TO ('2026-12-02')")
+		}
+		return r
+	}
+	mock.ExpectQuery("pg_inherits").WithArgs("dwh", "t").WillReturnRows(parts("t_p1"))
+	mock.ExpectQuery("pg_inherits").WithArgs("dwh", "t_"+uuidA).WillReturnRows(parts("t_" + uuidA + "_p1"))
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"}, Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	r, err := pgSwitchRenames(context.Background(), conn, vs, "t_"+uuidB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"t_p1>t_" + uuidB + "_p1", "t>t_" + uuidB, "t_" + uuidA + "_p1>t_p1", "t_" + uuidA + ">t"}
+	if len(r) != len(want) {
+		t.Fatal(r)
+	}
+	for i, w := range want {
+		if r[i].From+">"+r[i].To != w {
+			t.Fatalf("%d: %v, want %s", i, r[i], w)
+		}
 	}
 }
