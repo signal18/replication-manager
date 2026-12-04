@@ -218,9 +218,17 @@ built beside it; the clients then switch to it at once, never to a mix of old an
   Spider front over the new partition tables, then RENAMEs the front. A full double copy on disk
   during the reload is expected: the free space is checked before it starts, a state raised when
   short.
-- *Several streams into one table.* A table written by more than one stream (several readers or
-  indexes into one `schema.table`) is never swapped whole: a reload into it is refused with a state
-  naming the streams. A rebuild of a shared Spider front is Stéphane's call, not built.
+- *Several streams into one table* (several readers or indexes writing one `schema.table`,
+  decided 04/12): the table's partitioning gets the stream's identity as a source column, its
+  first RANGE level, and the table is stored as one table per (stream, partition) behind a Spider
+  front, for every engine (as the S3 destination already is), so each stream's slice is
+  independent. A stream's reload loads its own new partition tables and catches them up to its
+  live position; then the front is rebuilt over that stream's new tables and the other streams'
+  current ones and swapped in by one `RENAME TABLE` (atomic for readers); the stream's old tables
+  are dropped. A table written by one stream keeps the shadow with native partitioning and one
+  RENAME. Until this is built, a reload into a table written by several streams is refused with a
+  state naming them. Spider rule: `spider_direct_aggregate` off (a wrong SUM on constant primary
+  key lookups, MariaDB 12.3.4).
 - *DuckDB and ColumnStore* have no MariaDB partitions: their index is loaded into the shadow
   directly and swapped by `RENAME TABLE` (ColumnStore takes it; DuckDB's engine to be verified on a
   test child before it is relied on).
