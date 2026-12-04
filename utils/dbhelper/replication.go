@@ -25,6 +25,27 @@ import (
 	"github.com/signal18/replication-manager/utils/version"
 )
 
+// mysqlNamesChannel is whether a MySQL/Percona replication statement or function of ONE link
+// must name its channel. A named channel always does. The default channel ("") does from 5.7.6,
+// where channels exist: its name is the empty string, and a statement without FOR CHANNEL acts
+// on EVERY channel (STOP, START, RESET) or is refused when the server has several (CHANGE
+// REPLICATION SOURCE, SOURCE_POS_WAIT). Before 5.7.6 the server has one link only: no clause.
+// MariaDB and PostgreSQL have no FOR CHANNEL: false.
+func mysqlNamesChannel(Channel string, myver *version.Version) bool {
+	return myver.IsMySQLOrPercona() && (Channel != "" || myver.GreaterEqual("5.7.6"))
+}
+
+// mysqlChannelClause is the FOR CHANNEL clause that confines a MySQL/Percona statement to one
+// link, the default one ("") included: the clause then carries the empty channel name. The
+// statements that must act on every channel (allChannelsStopStatement,
+// allChannelsResetStatement) are the only ones without it.
+func mysqlChannelClause(Channel string, myver *version.Version) string {
+	if !mysqlNamesChannel(Channel, myver) {
+		return ""
+	}
+	return " FOR CHANNEL '" + Channel + "'"
+}
+
 func ChangeReplicationPassword(db *sqlx.DB, opt ChangeMasterOpt, myver *version.Version) (string, error) {
 	_, err := StopSlave(db, opt.Channel, myver)
 	if err != nil {
@@ -172,9 +193,8 @@ func ChangeMaster(db *sqlx.DB, opt ChangeMasterOpt, myver *version.Version) (str
 				cm += ", " + masterOrSource + "_RETRY_COUNT=" + opt.RetryCount
 			}
 		}
-		if myver.IsMySQLOrPercona() && opt.Channel != "" {
-			cm += " FOR CHANNEL '" + opt.Channel + "'"
-		}
+		// opt.Channel is the channel of the statement, "" the default one: named as any other
+		cm += mysqlChannelClause(opt.Channel, myver)
 	}
 	var err error
 	if myver.IsPostgreSQL() {
@@ -466,6 +486,11 @@ func CheckReplicationAccount(db *sqlx.DB, pass string, user string, host string,
 	return true, stmt, nil
 }
 
+// getSlaveStatusRaw reads the status of ONE channel. MySQL/Percona (5.7.6+) name it, the default
+// one ("") included (SHOW REPLICA STATUS with the FOR CHANNEL clause): the statement without it
+// lists every channel and its first row, whichever channel that is, is not the channel asked
+// for. A channel the server does not have is an error (a named one, 3074) or no row
+// (sql.ErrNoRows, the default one), never another channel's row.
 func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (SlaveStatus, string, error) {
 	db.MapperFunc(strings.Title)
 	var err error
@@ -473,21 +498,33 @@ func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (Sla
 	ss := SlaveStatus{}
 	rs := ReplicaStatus{}
 	query := ""
-	if Channel == "" {
+	if mysqlNamesChannel(Channel, myver) {
+		// Validate channel name before using in SHOW commands (cannot be parameterized)
+		if err := ValidateChannel(Channel); err != nil {
+			return ss, query, fmt.Errorf("invalid channel name: %w", err)
+		}
+		query = "SHOW SLAVE STATUS"
 		if myver.IsMySQLOrPerconaGreater84() {
 			query = "SHOW REPLICA STATUS"
+		}
+		query += mysqlChannelClause(Channel, myver)
+		if myver.IsMySQLOrPerconaGreater84() {
 			err = udb.Get(&rs, query)
 		} else {
-			query = "SHOW SLAVE STATUS"
-			if myver.IsPostgreSQL() {
-				/*		query = `select
-							received_lsn ,subname "Connection_name",
-							pg_walfile_name(received_lsn) as "Master_Log_File",
-							(SELECT file_offset  FROM pg_walfile_name_offset(received_lsn)) as "Master_Log_Pos" ,
-							CASE WHEN latest_end_lsn = received_lsn   THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master"
-						from pg_catalog.pg_stat_subscription`
-				*/
-				query = `SELECT
+			err = udb.Get(&ss, query)
+		}
+	} else if Channel == "" {
+		// MariaDB and PostgreSQL (MySQL before 5.7.6 has the one link only)
+		query = "SHOW SLAVE STATUS"
+		if myver.IsPostgreSQL() {
+			/*		query = `select
+						received_lsn ,subname "Connection_name",
+						pg_walfile_name(received_lsn) as "Master_Log_File",
+						(SELECT file_offset  FROM pg_walfile_name_offset(received_lsn)) as "Master_Log_Pos" ,
+						CASE WHEN latest_end_lsn = received_lsn   THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master"
+					from pg_catalog.pg_stat_subscription`
+			*/
+			query = `SELECT
 								ss.subname as "Connection_name",
 								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[2],'host=') as "Master_Host",
 								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[4],'port=') as "Master_Port",
@@ -516,14 +553,13 @@ func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (Sla
 										ON ss.subname =s.subname
 								) ON ros.external_id='pg_' || ss.subid::text ,
 								(SELECT count(*) as nbrep FROM pg_stat_subscription) AS sqt `
-				if postgresInRecovery(db) {
-					// a physical standby: WAL receiver, not subscriptions
-					query = postgresStandbyStatusQuery
-				}
+			if postgresInRecovery(db) {
+				// a physical standby: WAL receiver, not subscriptions
+				query = postgresStandbyStatusQuery
 			}
-
-			err = udb.Get(&ss, query)
 		}
+
+		err = udb.Get(&ss, query)
 
 	} else {
 		// Validate channel name before using in SHOW commands (cannot be parameterized)
@@ -534,14 +570,6 @@ func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (Sla
 		if myver.IsMariaDB() {
 			query = "SHOW SLAVE '" + EscapeSingleQuotes(Channel) + "' STATUS"
 			err = udb.Get(&ss, query)
-		} else if myver.IsMySQLOrPercona() {
-			if myver.GreaterEqual("8.4") {
-				query = "SHOW REPLICA STATUS"
-				err = udb.Get(&rs, query)
-			} else {
-				query = "SHOW SLAVE STATUS FOR CHANNEL '" + EscapeSingleQuotes(Channel) + "'"
-				err = udb.Get(&ss, query)
-			}
 		}
 	}
 
@@ -803,6 +831,11 @@ func InstallSemiSync(db *sqlx.DB, myver *version.Version) (string, error) {
 	return logs, nil
 }
 
+// ResetAllSlaves is the replication bootstrap's wipe: an explicit request, not the reset of one
+// link (ResetSlave). MariaDB: every connection (SHOW ALL SLAVES STATUS). MySQL/Percona: the
+// first channel the server lists (firstListedChannelStatus). When that is the default channel
+// the wipe is EVERY channel, asked for as such (allChannelsStopStatement,
+// allChannelsResetStatement: no FOR CHANNEL); when it is a named channel, that channel only.
 func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 
 	ss := []SlaveStatus{}
@@ -813,7 +846,7 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 		ss, logs, err = GetAllSlavesStatus(db, myver)
 	} else {
 		var s SlaveStatus
-		s, logs, err = GetSlaveStatus(db, "", myver)
+		s, logs, err = firstListedChannelStatus(db, myver)
 		ss = append(ss, s)
 	}
 	if err != nil {
@@ -828,6 +861,19 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 			return logs, err
 		}
 
+		if myver.IsMySQLOrPercona() && src.ConnectionName.String == "" {
+			// the default channel is listed first: the wipe of every channel, explicitly
+			log = allChannelsStopStatement(myver)
+			_, _ = db.Exec(log) // a failed stop is not fatal to the wipe, as before
+			logs += "\n" + log
+			log = allChannelsResetStatement(myver)
+			_, err = db.Exec(log)
+			logs += "\n" + log
+			if err != nil {
+				return logs, err
+			}
+			continue
+		}
 		if myver.IsMySQLOrPercona() {
 			log, _ = StopSlave(db, src.ConnectionName.String, myver)
 			logs += "\n" + log
@@ -839,6 +885,54 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 		}
 	}
 	return logs, err
+}
+
+// firstListedChannelStatus reads the first channel the server lists: SHOW REPLICA STATUS without
+// FOR CHANNEL lists every channel, and its first row is whichever channel the server puts first.
+// It is not the status of a channel (GetSlaveStatus is): ResetAllSlaves' read, which acts on
+// that first link. Other engines: their default read.
+func firstListedChannelStatus(db *sqlx.DB, myver *version.Version) (SlaveStatus, string, error) {
+	if !myver.IsMySQLOrPercona() {
+		return GetSlaveStatus(db, "", myver)
+	}
+	db.MapperFunc(strings.Title)
+	udb := db.Unsafe()
+	ss := SlaveStatus{}
+	rs := ReplicaStatus{}
+	var err error
+	query := "SHOW SLAVE STATUS"
+	if myver.IsMySQLOrPerconaGreater84() {
+		query = "SHOW REPLICA STATUS"
+		err = udb.Get(&rs, query)
+		ss.ImportFromReplicaStatus(&rs)
+	} else {
+		err = udb.Get(&ss, query)
+	}
+	if ss.ChannelName.Valid && ss.ChannelName.String != "" {
+		ss.ConnectionName.String = ss.ChannelName.String
+		ss.ConnectionName.Valid = true
+	}
+	ss.MaskSecrets()
+	return ss, query, err
+}
+
+// allChannelsStopStatement is STOP REPLICA with no FOR CHANNEL: on MySQL/Percona it stops EVERY
+// channel. Only the explicit all-channel wipe (ResetAllSlaves) asks for it, a single link
+// (StopSlave) names its channel, the default one ("") included.
+func allChannelsStopStatement(myver *version.Version) string {
+	if myver.IsMySQLOrPerconaGreater84() {
+		return "STOP REPLICA"
+	}
+	return "STOP SLAVE"
+}
+
+// allChannelsResetStatement is RESET REPLICA ALL with no FOR CHANNEL: on MySQL/Percona it deletes
+// EVERY channel (#2093). See allChannelsStopStatement.
+func allChannelsResetStatement(myver *version.Version) string {
+	if myver.IsMySQLOrPerconaGreater84() {
+		return "RESET REPLICA ALL"
+	}
+	return "RESET SLAVE ALL"
 }
 
 func GetMasterStatus(db *sqlx.DB, myver *version.Version) (MasterStatus, string, error) {
@@ -920,9 +1014,8 @@ func StopSlave(db *sqlx.DB, Channel string, myver *version.Version) (string, err
 		if myver.IsMariaDB() && Channel != "" {
 			cmd += " '" + Channel + "'"
 		}
-		if myver.IsMySQLOrPercona() && Channel != "" {
-			cmd += " FOR CHANNEL '" + Channel + "'"
-		}
+		// one link, the default channel ("") too: never STOP without a channel (every channel)
+		cmd += mysqlChannelClause(Channel, myver)
 	}
 	if myver.IsPostgreSQL() {
 		return cmd, PostgresExecReadWrite(db, cmd) // a subscriber keeps a read-only default
@@ -940,9 +1033,7 @@ func StopSlaveIOThread(db *sqlx.DB, Channel string, myver *version.Version) (str
 	if myver.IsMariaDB() && Channel != "" {
 		cmd = "STOP SLAVE '" + Channel + "'  IO_THREAD"
 	}
-	if myver.IsMySQLOrPercona() && Channel != "" {
-		cmd += " FOR CHANNEL '" + Channel + "'"
-	}
+	cmd += mysqlChannelClause(Channel, myver)
 	_, err := db.Exec(cmd)
 	return cmd, err
 }
@@ -956,9 +1047,7 @@ func StopSlaveSQLThread(db *sqlx.DB, Channel string, myver *version.Version) (st
 	if myver.IsMariaDB() && Channel != "" {
 		cmd = "STOP SLAVE '" + Channel + "' SQL_THREAD"
 	}
-	if myver.IsMySQLOrPercona() && Channel != "" {
-		cmd += " FOR CHANNEL '" + Channel + "'"
-	}
+	cmd += mysqlChannelClause(Channel, myver)
 	_, err := db.Exec(cmd)
 	return cmd, err
 }
@@ -981,9 +1070,7 @@ func startSlaveThreadStatement(thread string, Channel string, myver *version.Ver
 	if myver.IsMariaDB() && Channel != "" {
 		cmd = "START SLAVE '" + Channel + "' " + thread
 	}
-	if myver.IsMySQLOrPercona() && Channel != "" {
-		cmd += " FOR CHANNEL '" + Channel + "'"
-	}
+	cmd += mysqlChannelClause(Channel, myver)
 	return cmd, nil
 }
 
@@ -1290,9 +1377,8 @@ func StartSlave(db *sqlx.DB, Channel string, myver *version.Version) (string, er
 		if myver.IsMariaDB() && Channel != "" {
 			cmd += " '" + Channel + "'"
 		}
-		if myver.IsMySQLOrPercona() && Channel != "" {
-			cmd += " FOR CHANNEL '" + Channel + "'"
-		}
+		// one link, the default channel ("") too: never START without a channel (every channel)
+		cmd += mysqlChannelClause(Channel, myver)
 	}
 	var err error
 	if myver.IsPostgreSQL() {
@@ -1314,8 +1400,9 @@ func ResetSlave(db *sqlx.DB, all bool, Channel string, myver *version.Version) (
 
 // ResetSlaveStatement is the statement ResetSlave runs. all=false clears the channel's
 // positions and relay logs and keeps the link; all=true also deletes the link's definition.
-// A named channel is always named, ALL or not: MySQL's RESET REPLICA without FOR CHANNEL
-// resets every channel (#2093). PostgreSQL: dropping the subscription is the only reset
+// MySQL/Percona name the channel, ALL or not, the default one ("") included: RESET REPLICA
+// without FOR CHANNEL resets every channel (#2093), which is the explicit wipe of ResetAllSlaves
+// only (allChannelsResetStatement). PostgreSQL: dropping the subscription is the only reset
 // (all is not used): its callers decide whether that is wanted.
 func ResetSlaveStatement(all bool, Channel string, myver *version.Version) string {
 	if myver.IsPostgreSQL() {
@@ -1334,9 +1421,7 @@ func ResetSlaveStatement(all bool, Channel string, myver *version.Version) strin
 	if all {
 		stmt += " ALL"
 	}
-	if myver.IsMySQLOrPercona() && Channel != "" {
-		stmt += " FOR CHANNEL '" + Channel + "'"
-	}
+	stmt += mysqlChannelClause(Channel, myver)
 	return stmt
 }
 
@@ -1500,7 +1585,9 @@ func MasterPosWaitReached(db *sqlx.DB, myver *version.Version, log string, pos s
 	}
 	query := "SELECT " + funcname + "(?, ?, ?)"
 	args := []interface{}{log, pos, timeout}
-	if channel != "" {
+	// the 3-argument form is refused by a server with several channels (3079): MySQL/Percona
+	// name the channel, the default one ("") included
+	if channel != "" || mysqlNamesChannel(channel, myver) {
 		query = "SELECT " + funcname + "(?, ?, ?, ?)"
 		args = append(args, channel)
 	}
@@ -1519,7 +1606,7 @@ func MasterPosWait(db *sqlx.DB, myver *version.Version, log string, pos string, 
 		funcname = "SOURCE_POS_WAIT"
 	}
 
-	if channel == "" {
+	if channel == "" && !mysqlNamesChannel(channel, myver) {
 		query := "SELECT " + funcname + "(?, ?, ?)"
 		_, err := db.Exec(query, log, pos, timeout)
 		return query + "(" + log + "-" + pos + "-" + strconv.Itoa(timeout) + ")", err
