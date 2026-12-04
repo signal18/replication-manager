@@ -243,11 +243,18 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    target's datadir is checked before it starts; short, the build waits with a state.
 9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
    their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
-10. **A Spider front has one server per partition:** each partition's `COMMENT` names a `SERVER` of
-    its own (`CREATE SERVER` copied from the plugin's server row, so no password ever appears in a
-    statement); partitions sharing one server share its connection and serialize, so a concurrent
-    partition scan (`spider_bgs_mode=1`) needs one each. The servers carry the partition and the
-    version in their name and are dropped with their version.
+10. **A Spider front scans its partitions in parallel over DBU distinct connections.** Spider shares
+    one connection between servers of the same key (host, port, socket, user, password, SSL; the
+    server's name is not part of it) and `spider_casual_read` no longer splits it (MDEV-34849,
+    12.3): partitions on one key serialize. The front gets as many distinct connection keys as the
+    target server has DBU (a socket path or a loopback host per key, which one is measured on
+    RapidSpace), each a `SERVER` copied from the plugin's server row (no password in any statement),
+    the partitions mapped round robin (partition n to key n mod DBU), `spider_bgs_mode=1` in the
+    analytic profile. The servers carry the version in their name and are dropped with it. The
+    front is one interface of the version build (front kind: native, the partitioned table
+    assembled by EXCHANGE; spider, over the version's partition tables): if the RapidSpace test
+    shows the parallel scan, every per-table engine (InnoDB, RocksDB, Aria, S3) takes the Spider
+    front, a change of the kind only.
 11. **S3 tables are compressed:** every statement that moves a table to S3 sets
     `COMPRESSION_ALGORITHM=zlib` (`dbhelper.EngineClause`, one place);
     `replication-plugin-s3-compression` (zlib, none) is the off-switch.
