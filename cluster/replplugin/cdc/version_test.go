@@ -440,3 +440,31 @@ func TestTargetSpaceFallback(t *testing.T) {
 		t.Fatal("a stale report used")
 	}
 }
+
+// A first build (in the live stream, no version before it) whose switch a stop cut between its
+// RENAME and its position: its table gone, the front there, it is recorded switched at the start,
+// never dropped as interrupted (a packed Aria test child dropped the tables its front read, 04/12).
+func TestRecoverFirstBuildSwitch(t *testing.T) {
+	db, _, mock := mockConn(t)
+	dir := t.TempDir()
+	root := &diskQueue{dir: dir}
+	a := &applier{dest: InnoDB{}, tr: root, root: root, cfg: wire.Config{Indexes: []wire.Index{{Name: "i", Schema: "dwh", Table: "t"}}}}
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA, Index: "i@1", GTID: "0-1-3"}}
+	done := &wire.Applied{Seq: 5, Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
+	n := func(v int) *sqlmock.Rows { return sqlmock.NewRows([]string{"n"}).AddRow(v) }
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t").WillReturnRows(n(1))
+	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
+	applied := filepath.Join(dir, "a.applied.json")
+	changed, err := a.recoverSwitches(context.Background(), db, done, applied)
+	if err != nil || !changed || vs.Building != nil || vs.Current == nil || vs.Current.UUID != uuidA {
+		t.Fatalf("%v %v %+v", changed, err, vs)
+	}
+	if done.Stream != "" {
+		t.Fatalf("a first build in the live stream keeps the stream: %+v", done)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

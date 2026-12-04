@@ -1065,7 +1065,15 @@ func versionsList(m map[string]*wire.IndexVersions) []wire.IndexVersions {
 // switched and its path made the live stream; found at a start, before any checkpoint is applied.
 func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) (bool, error) {
 	changed := false
-	for _, uuid := range buildingUUIDs(done) {
+	// every building version, a first build in the live stream included (buildingUUIDs: beside it)
+	var uuids []string
+	for _, vs := range done.Versions {
+		if b := vs.Building; b != nil && !slices.Contains(uuids, b.UUID) {
+			uuids = append(uuids, b.UUID)
+		}
+	}
+	slices.Sort(uuids)
+	for _, uuid := range uuids {
 		vss := versionsOf(done, uuid)
 		cut := true
 		conn, err := a.session(ctx, db)
@@ -1073,13 +1081,21 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			return changed, err
 		}
 		for _, vs := range vss {
-			if !vs.Building.InitDone || vs.Current == nil {
+			// a version built beside the live stream is switched once caught up (InitDone); one
+			// built in the live stream (a first build) at its init-end, in the same checkpoint
+			if vs.Building.Sub && !vs.Building.InitDone {
 				cut = false
 				break
 			}
 			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
-				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+				if vs.Current != nil {
+					// the version it replaced is under its own name
+					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+				} else {
+					// a first build: the front holds its table (renamed into place)
+					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, vs.Table)
+				}
 				has = !has
 			}
 			if err != nil {
@@ -1092,14 +1108,18 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			closeConn(conn)
 			continue
 		}
-		seq, gtid := vss[0].Building.Seq, vss[0].Building.Applied
+		seq, gtid, sub := vss[0].Building.Seq, vss[0].Building.Applied, vss[0].Building.Sub
 		err = a.switchVersions(ctx, conn, vss, seq)
 		closeConn(conn)
 		if err != nil {
 			return changed, err
 		}
-		if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
-			return changed, err
+		if sub {
+			if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
+				return changed, err
+			}
+		} else if err := writeApplied(appliedPath, *done); err != nil {
+			return changed, err // built in the live stream: the stream stays where it is
 		}
 		changed = true
 	}
