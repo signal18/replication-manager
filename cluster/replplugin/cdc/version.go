@@ -544,8 +544,12 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		v.Table = vs.Table
 		vs.Current, vs.Building = v, nil
 		if k != nil {
+			// the front is switched already (the RENAME ran): a failure of the destination's own
+			// follow-up (its live view, a shared front's repoint) is reported, never a failed
+			// checkpoint, whose retry would write the version's parts again into the switched front
+			// under the previous base's names (a packed Aria test child, 04/12)
 			if err := k.Switched(ctx, conn, vs.Schema, vs.Table, v.Base); err != nil {
-				return err
+				fmt.Fprintf(os.Stderr, "version %s of %s.%s switched in, its destination's follow-up failed (made again at the next switch or start): %v\n", v.UUID, vs.Schema, vs.Table, err)
 			}
 		}
 	}
