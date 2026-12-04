@@ -320,9 +320,33 @@ Server 8.4.11 (one switchover each, the standard `testSwitchoverReadOnlyNoRplChe
 `START`, `RESET` and `CHANGE` repman sent carried `FOR CHANNEL ''` and the positional wait ran in its
 four-argument form); MariaDB 11.8.9 (the same regtest: `STOP SLAVE`, `RESET SLAVE ALL`,
 `CHANGE MASTER TO ... MASTER_USE_GTID=SLAVE_POS`, `START SLAVE`, no channel clause). **Not run:**
-the bootstrap cleanup itself against a server (it is covered by unit tests on a mocked connection that check the
-statements sent), MySQL 5.7, Percona Server 8.0, group replication, `STOP`, `START`, `RESET` or `CHANGE` against an absent or
-unconfigured default channel, the failover, rejoin and reseed regtests, the complete bootstrap workflow.
+MySQL 5.7, Percona Server 8.0, group replication, `STOP`, `START`, `RESET` or `CHANGE` against an absent or
+unconfigured default channel (other than the two cleanup statements on the source, below), the failover,
+rejoin and reseed regtests, the complete bootstrap workflow.
+
+**Verified at runtime for the bootstrap cleanup (source head `0eda3cba6`, MySQL 8.4.13, a disposable two-node
+Docker lab, one run per scenario, through the operator API `replication/cleanup`; recorded in the pull
+request):** the test replica had its managed channel and an independent channel `external_test`. Managed
+default channel `''`: `STOP REPLICA` stopped every channel, `RESET REPLICA ALL FOR CHANNEL ''` removed the
+managed channel, `external_test` stayed defined and stopped. Managed named channel `managed_test`: the same,
+with `RESET REPLICA ALL FOR CHANNEL 'managed_test'`; no statement named the default channel and none was
+reset in its place. Each node received `RESET BINARY LOGS AND GTIDS`, `STOP REPLICA`, then that reset, and no
+unqualified `RESET ... ALL`; repman sent no `START` or `CHANGE` afterwards (read for 24 to 43 seconds).
+Limits of this run:
+
+- The independent channel was defined but never connected to its source (a source accepts one connection per
+  replica identity, so it could not stream from the managed channel's source; it was pointed at a closed
+  port). Its receiver was `CONNECTING` and its applier running before the cleanup, both `OFF` after. This
+  shows that the definition is kept and the threads are stopped, not that independent replication runs or
+  resumes; the channel was not restarted.
+- `RESET BINARY LOGS AND GTIDS` cleared the server-wide GTID execution state on both nodes while the data
+  rows remained.
+- The source has no channel: resetting the named channel there returned error 3074 (resetting the default
+  channel returned none). The cleanup does not propagate the error of the removal, so the HTTP 200 of the API
+  does not show that every statement succeeded; the state of the replica was read back instead.
+- No GTID election, switchover, failover, rejoin or reseed test was run at this head. The cleanup was not run
+  on MySQL 8.0, Percona Server or MariaDB (unit tests on a mocked connection only), nor was the multi-tier
+  bootstrap.
 
 ## Where the code is today (steps 1, 2, 2b, 3 and 4, coded and tested)
 
