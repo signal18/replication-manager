@@ -597,15 +597,21 @@ func SyncSharedFrontViewPostgres(ctx context.Context, conn RebindExecConn, schem
 	return err == nil, q, err
 }
 
-// SpiderDirectAggregateOff sets spider_direct_aggregate off on conn's server, for exact results from
-// every Spider front (a wrong SUM on constant primary key lookups, wrong group keys on large GROUP BYs,
-// MariaDB 12.3.4): 0 where it is a number (12.x), OFF where it is a boolean (11.x).
-func SpiderDirectAggregateOff(ctx context.Context, conn *sqlx.Conn) (string, error) {
+// SpiderFrontGlobals sets, on conn's server, what every Spider front of the CDC needs:
+// spider_direct_aggregate off for exact results (a wrong SUM on constant primary key lookups, wrong
+// group keys on large GROUP BYs, MariaDB 12.3.4): 0 where it is a number (12.x), OFF where it is a
+// boolean (11.x); spider_quick_mode 1, a large remote result fetched page by page in memory, never
+// spooled into a temporary table (mode 3, the default: a full scan of a 24M-row front filled a
+// 256 MB tmpfs tmpdir and MariaDB 11.8.9 crashed on the ENOSPC, a test child 04/12).
+func SpiderFrontGlobals(ctx context.Context, conn *sqlx.Conn) (string, error) {
 	q, err := SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "0")
 	if err != nil {
 		q, err = SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "OFF")
 	}
-	return q, err
+	if err != nil {
+		return q, err
+	}
+	return SetGlobalVariable(ctx, conn, "spider_quick_mode", "1")
 }
 
 // RotateSpiderLink gives connection key k of schema's Spider link a new password (CDC_S3_STREAM.md,

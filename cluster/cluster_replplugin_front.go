@@ -244,7 +244,7 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 		return fmt.Sprintf("the Spider link: %v (%s)", err, q)
 	}
 	// exact results from every Spider front (a wrong SUM, wrong group keys on 12.3.4)
-	if q, err := dbhelper.SpiderDirectAggregateOff(ctx, conn); err != nil {
+	if q, err := dbhelper.SpiderFrontGlobals(ctx, conn); err != nil {
 		return fmt.Sprintf("%v (%s)", err, q)
 	}
 	ddl, q, err := dbhelper.GetTableDefinition(ctx, conn, g.schema, like)

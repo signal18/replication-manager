@@ -921,6 +921,19 @@ CREATE TABLE` opens the Spider handler and asks its statistics. Decided and buil
   replaced; a shared front is repointed before its slice drops a table; a parallel view's jobs read
   plain tables (a missing one fails the call, it never crashes).
 
+### A full read of a Spider front never spools to tmpdir (04/12)
+
+Two more crashes of the test child (19:19:11 and 19:35:55 UTC), both on a full read of a 24M-row
+packed Aria front (its live view, then the front alone): "Disk got full writing '.(temporary)'",
+then signal 11. Spider spools a large remote result into a temporary table (`spider_quick_mode` 3,
+its default); the container's tmpdir is `/tmp`, a 256 MB tmpfs; MariaDB 11.8.9 crashes on that
+ENOSPC. A COUNT over the same front (no rows returned) ran in 11.7 s. Decided and built: every
+front the CDC makes sets `spider_quick_mode` 1 with `spider_direct_aggregate`
+(`dbhelper.SpiderFrontGlobals`): a large result fetched page by page in memory. Open for Stéphane:
+the database's tmpdir on the datadir volume (`.system/tmp`, a dataset of its own) instead of the
+tmpfs, a provisioning template change; the spider tag's fragment (the collector's moduleset, T21)
+setting `spider_quick_mode` 1 as well.
+
 ### information_schema never asks a Spider table its statistics (04/12)
 
 A reload crashed MariaDB 12.3.4 four times on RapidSpace (SIGSEGV in `spider_db_set_names_internal`
