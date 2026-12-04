@@ -2124,6 +2124,10 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ProvOrchestrator {
 		cl.SetProvOrchestrator(cForm.Orchestrator)
 	}
+	// on OpenSVC with the ZFS storage template, the split path layout (never on an existing cluster)
+	if cl.SplitPathAtCreation() {
+		cl.Save()
+	}
 
 	// Cluster will auto set service when plan is not empty
 	if cForm.Plan != "" && !selfService {

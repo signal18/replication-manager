@@ -185,7 +185,7 @@ Three MCP tools take the same request (`db_image`, `db_count`, `dbu` per databas
   fallback) before the status read: one retired instance still listed for sale held every
   quote past the proxy's 30 s, and no quote at all reached the assistant. Sorted creatable
   first, cheapest first.
-- `cloud18-create-cluster`: the plan with its quote, and with `confirm=true` the creation.
+- `cloud18-create-cluster`: the plan with its quote, and with `confirm=true` the creation. A cluster created on OpenSVC with the ZFS storage template (`prov-db-disk-fs` zfs) gets the split path layout: an inherited `nosplitpath` db tag is dropped at its creation (`Cluster.SplitPathAtCreation`, an INFO event says why), never on an existing cluster.
 
 **APU quoted = APU applied.** `prov-proxy-apu` is per proxy: each app holds 1 APU, the
 proxies share the rest equally, rounded down, at least 1 each (`proxyAPUOf`).
