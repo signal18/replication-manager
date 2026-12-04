@@ -203,25 +203,35 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    RENAME of an S3 table: it copies the objects, 54 s for 7.3M rows; never EXCHANGE on S3: it
    crashes MariaDB 12.3). Every Spider front runs with `spider_direct_aggregate` off (a wrong SUM on
    constant primary key lookups, 12.3.4).
-4. **The build is a version sub-stream.** The publisher reads one consistent snapshot (its GTID),
-   by ranged SELECTs, and publishes the init parts into the version's own sub-stream
-   (`<stream>/v-<uuid>/`, the local queue or S3), announced in the live stream by a version-start
-   element (UUID, snapshot GTID). The reader loads them with N concurrent writers, insert only, into
-   the new version's partition tables, out of the binlog (index mode, `sql_log_bin=0`). The live
-   version keeps serving and keeps receiving the live stream without interruption. A failure or a
-   restart drops the new version and builds it again from scratch; the live version, its position
-   and its state are untouched.
-5. **Catch-up and switch.** For a reload (the stream has a live position), a second binlog cursor on
-   the publisher reads from the snapshot GTID into the version's sub-stream, after its init parts;
-   the reader applies those deltas in order to the new version. A purged binlog at the snapshot GTID
-   restarts the reload, with a state. When the version's applied GTID covers the live applied GTID,
-   the live apply pauses (one checkpoint), the front is rebuilt or repointed and swapped in by **one
-   `RENAME TABLE`**, and from then on the live apply skips every checkpoint the version already
-   holds (its GTID within the version's): one position again. The reader then writes the switch in
-   the sub-stream; the publisher stops its second cursor and deletes the sub-stream. The old
-   version's tables are kept until the next successful live checkpoint (a rollback by the same
-   RENAME), then dropped. The first build of an index needs no second cursor: the live stream starts
-   at the snapshot GTID and waits behind the version-start until the version is switched in.
+4. **Every stream object belongs to a version.** A stream's checkpoints, its `applied.json`, its
+   subscriber objects, its stale and takeover marks live under the version's path:
+   `publishers/<plugin>/<instance>/<cluster>/<index>/<uuid>/` on S3, `<name>.checkpoints/<uuid>/` on
+   the local queue. The live stream is the current version's path; no object is shared between two
+   versions, so nothing collides (checkpoint numbers, positions, marks are per version). A build is
+   written into the new version's path: one consistent snapshot read by ranged SELECTs (its init
+   parts), then the deltas of a second binlog cursor from the snapshot GTID; a version-start element
+   in the live stream announces it (UUID, tables). The reader loads it with N concurrent writers,
+   insert only, into the new version's partition tables, out of the binlog (index mode,
+   `sql_log_bin=0`), while the live version keeps serving and keeps receiving the live stream. The
+   same on S3 and on the local queue, whatever instance the publisher runs on: the publisher builds
+   a new version whenever an init is requested on a feed that has a position, it never needs to see
+   the destination; every reader takes versions (4.0 is not released: no capability negotiation, no
+   in-stream build). `replication-plugin-reload-shadow` false is the off-switch: the build goes in
+   place, as before versions. A failure or a restart drops the new version and builds it again from
+   scratch; the live version, its position and its state are untouched.
+5. **Catch-up and switch.** The reader applies the new version's deltas in order. A purged binlog at
+   the snapshot GTID restarts the reload, with a state. When the new version's applied GTID covers
+   the live applied GTID, the live apply pauses (one checkpoint), the front is rebuilt or repointed
+   and swapped in by **one `RENAME TABLE`** (every table of the index in the same statement), and the
+   reader moves to the new version's path: it is the live stream from then on. It writes the switch
+   into that path; the publisher then stops the old version's cursor (the new version's cursor is
+   the live one) and deletes the old path whole (a prefix delete). The old version's tables are kept
+   until the next successful checkpoint (a rollback by the same RENAME), then dropped. The first
+   build of an index needs no second cursor: the live stream starts at the snapshot GTID in the
+   first version's path. Tested on dev3 (04/12, a 2M-row index-mode index partitioned by day, under
+   a write load): the first build, a reload, a kill -9 during the init and right after the switch,
+   each checked by a full line diff of the index against its query on the source (0 lines apart),
+   the child's binlog unchanged.
 6. **`shadow-reload-engine`** (per index, beside `target-engine`): empty, the version is loaded in
    the target engine; set, it is loaded in that engine (InnoDB for a fast concurrent load) and each
    partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
@@ -233,6 +243,14 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    target's datadir is checked before it starts; short, the build waits with a state.
 9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
    their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
+10. **A Spider front has one server per partition:** each partition's `COMMENT` names a `SERVER` of
+    its own (`CREATE SERVER` copied from the plugin's server row, so no password ever appears in a
+    statement); partitions sharing one server share its connection and serialize, so a concurrent
+    partition scan (`spider_bgs_mode=1`) needs one each. The servers carry the partition and the
+    version in their name and are dropped with their version.
+11. **S3 tables are compressed:** every statement that moves a table to S3 sets
+    `COMPRESSION_ALGORITHM=zlib` (`dbhelper.EngineClause`, one place);
+    `replication-plugin-s3-compression` (zlib, none) is the off-switch.
 
 **The queue's bound is the concurrency, self-tuned.** The publisher creates at most N micro
 checkpoints ahead of the reader (not yet applied, in the queue); it cuts the next one only when the
