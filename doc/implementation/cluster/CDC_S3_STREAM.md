@@ -927,12 +927,15 @@ Two more crashes of the test child (19:19:11 and 19:35:55 UTC), both on a full r
 packed Aria front (its live view, then the front alone): "Disk got full writing '.(temporary)'",
 then signal 11. Spider spools a large remote result into a temporary table (`spider_quick_mode` 3,
 its default); the container's tmpdir is `/tmp`, a 256 MB tmpfs; MariaDB 11.8.9 crashes on that
-ENOSPC. A COUNT over the same front (no rows returned) ran in 11.7 s. Decided and built: every
-front the CDC makes sets `spider_quick_mode` 1 with `spider_direct_aggregate`
-(`dbhelper.SpiderFrontGlobals`): a large result fetched page by page in memory. Open for Stéphane:
-the database's tmpdir on the datadir volume (`.system/tmp`, a dataset of its own) instead of the
-tmpfs, a provisioning template change; the spider tag's fragment (the collector's moduleset, T21)
-setting `spider_quick_mode` 1 as well.
+ENOSPC. A COUNT over the same front (no rows returned) ran in 11.7 s. Decided: the database's
+tmpdir on the datadir volume (`.system/tmp`, a dataset of its own), never the tmpfs: the
+provisioning template (the nosplitpath variant of default_path.cnf, the collector's ruleset), and
+on the test child the cluster's preserved variables (`tmpdir = ./.system/tmp`, which reached no
+server before a fix: a known variable never took the cluster file's value). `spider_quick_mode` 1
+was tried and reverted: it holds the remote result in memory, and the same full read had the server
+OOM-killed (20:29:00 UTC, anon-rss 16.7 GB in its 16 GB container); `spider_quick_mode` stays 3,
+its spool on the data volume. repman keeps `spider_direct_aggregate` off after a restart (compared
+every minute, set only when it differs, each SET logged).
 
 ### information_schema never asks a Spider table its statistics (04/12)
 

@@ -136,7 +136,7 @@ func (cluster *Cluster) keepSpiderFrontGlobals() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Spider fronts of %s: their globals not set on %s: %s (%s)", cluster.Name, m.URL, err, q)
 		return
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider fronts of %s: spider_quick_mode = 1 and spider_direct_aggregate off set on %s, which ran other values (a restart; the configuration sets them once the spider tag carries them): %s", cluster.Name, m.URL, q)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Spider fronts of %s: spider_direct_aggregate off set on %s, which ran another value (a restart; the configuration sets it once the spider tag carries it): %s", cluster.Name, m.URL, q)
 }
 
 // hasSpiderFronts: an index of the cluster is read through Spider fronts (S3, packed Aria, a

@@ -600,32 +600,27 @@ func SyncSharedFrontViewPostgres(ctx context.Context, conn RebindExecConn, schem
 // SpiderFrontGlobals sets, on conn's server, what every Spider front of the CDC needs:
 // spider_direct_aggregate off for exact results (a wrong SUM on constant primary key lookups, wrong
 // group keys on large GROUP BYs, MariaDB 12.3.4): 0 where it is a number (12.x), OFF where it is a
-// boolean (11.x); spider_quick_mode 1, a large remote result fetched page by page in memory, never
-// spooled into a temporary table (mode 3, the default: a full scan of a 24M-row front filled a
-// 256 MB tmpfs tmpdir and MariaDB 11.8.9 crashed on the ENOSPC, a test child 04/12).
+// boolean (11.x). spider_quick_mode stays 3 (its default: a large remote result spooled into a
+// temporary table past its buffer): mode 1 held a 24M-row full read in memory and the server was
+// OOM-killed (16.7 GB in a 16 GB container, a test child 04/12); the spool needs a tmpdir on the
+// data volume, never a small tmpfs (it filled one and MariaDB 11.8.9 crashed on the ENOSPC).
 func SpiderFrontGlobals(ctx context.Context, conn *sqlx.Conn) (string, error) {
 	q, err := SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "0")
 	if err != nil {
 		q, err = SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "OFF")
 	}
-	if err != nil {
-		return q, err
-	}
-	// an integer variable: a bound string is refused (1232), the constant is written as such
-	q = "SET GLOBAL spider_quick_mode = 1"
-	_, err = conn.ExecContext(ctx, q)
 	return q, err
 }
 
 // SpiderFrontGlobalsSet says whether conn's server runs with SpiderFrontGlobals' values (they are
 // lost at a restart unless its configuration sets them).
 func SpiderFrontGlobalsSet(ctx context.Context, conn *sqlx.Conn) (bool, string, error) {
-	q := "SELECT CAST(@@spider_quick_mode AS CHAR), CAST(@@spider_direct_aggregate AS CHAR)"
-	var quick, agg string
-	if err := conn.QueryRowContext(ctx, q).Scan(&quick, &agg); err != nil {
+	q := "SELECT CAST(@@spider_direct_aggregate AS CHAR)"
+	var agg string
+	if err := conn.QueryRowContext(ctx, q).Scan(&agg); err != nil {
 		return false, q, err
 	}
-	return quick == "1" && (agg == "0" || strings.EqualFold(agg, "OFF")), q, nil
+	return agg == "0" || strings.EqualFold(agg, "OFF"), q, nil
 }
 
 // RotateSpiderLink gives connection key k of schema's Spider link a new password (CDC_S3_STREAM.md,
