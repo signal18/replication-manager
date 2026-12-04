@@ -97,7 +97,10 @@ type applier struct {
 	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
 	versionNote     string
 	versionAppliers map[string]*applier
-	versions        []wire.IndexVersions
+	// holdLiveUntil: the live apply holds until then, a version about to be switched in catching
+	// up with it (applyVersions); zero: no hold
+	holdLiveUntil time.Time
+	versions      []wire.IndexVersions
 }
 
 // fill puts what the apply did into a status line.
@@ -442,7 +445,12 @@ func (a *applier) runOnce(ctx context.Context) {
 				continue
 			}
 		}
-		failed, stop := a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
+		var failed error
+		var stop bool
+		if a.holdLiveUntil.IsZero() || time.Now().After(a.holdLiveUntil) {
+			a.holdLiveUntil = time.Time{}
+			failed, stop = a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
+		}
 		if stop {
 			return
 		}

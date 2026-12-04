@@ -365,6 +365,10 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 // again: the live version keeps receiving the stream during a build.
 const versionTurn = 10 * time.Second
 
+// versionHold bounds how long the live apply holds for a version that reached the end of its path
+// to catch up with the live position before its switch.
+const versionHold = 30 * time.Second
+
 // applyVersionElement takes a version element of the live stream: a start opens the build of a
 // version from its sub-stream (a build of the same table in progress is dropped, its sub-stream
 // is its publisher's), an abort drops it with the reason.
@@ -487,8 +491,15 @@ func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.App
 			continue
 		}
 		if caught, err := gtidContains(b.Applied, done.GTID); err != nil || !caught {
+			// the version applied everything its path holds and still lags the live position (the
+			// two cursors cut their checkpoints apart): the live apply holds a moment, at most
+			// versionHold, so the version reaches it, instead of chasing it checkpoint after checkpoint
+			if err == nil && len(sub.Pending(b.Seq)) == 0 && a.holdLiveUntil.IsZero() {
+				a.holdLiveUntil = time.Now().Add(versionHold)
+			}
 			continue
 		}
+		a.holdLiveUntil = time.Time{}
 		conn, err := a.session(ctx, db)
 		if err != nil {
 			return err
