@@ -194,15 +194,44 @@ func TestAllChannelRequestsStayAllChannel(t *testing.T) {
 			t.Errorf("%s StopAllExtraSourceSlaves: %v", label, err)
 		}
 
+		// the bootstrap's wipe of every channel: STOP and RESET ALL with no channel at all,
+		// whichever channel SHOW lists first, and the record of the stops dropped
+		for name, listed := range map[string][]string{"default first": {"", "ext"}, "named first": {"ext", ""}} {
+			server, mock = singleLinkServer(t, sv.v, "")
+			rows(server)
+			server.recordLinkChange("", linkOpStop, LinkByTest)
+			server.recordLinkChange("ext", linkOpStop, LinkByTest)
+			shown := sqlmock.NewRows([]string{"Channel_Name"})
+			for _, ch := range listed {
+				shown.AddRow(ch)
+			}
+			mock.ExpectQuery("SHOW " + sv.verb + " STATUS").WillReturnRows(shown)
+			mock.ExpectExec("STOP " + sv.verb).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("RESET " + sv.verb + " ALL").WillReturnResult(sqlmock.NewResult(0, 0))
+			if _, err := server.removeEveryChannel(LinkByTest); err != nil {
+				t.Errorf("%s removeEveryChannel (%s): %v", label, name, err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("%s removeEveryChannel (%s): %v", label, name, err)
+			}
+			if n := len(server.linkChanges); n != 0 {
+				t.Errorf("%s removeEveryChannel (%s): %d link change records left for removed channels", label, name, n)
+			}
+		}
+
+		// the bootstrap's stop of every channel: one STOP with no channel, recorded on each
+		// channel of the monitor's last status
 		server, mock = singleLinkServer(t, sv.v, "")
-		mock.ExpectQuery("SHOW " + sv.verb + " STATUS").WillReturnRows(sqlmock.NewRows([]string{"Channel_Name"}).AddRow(""))
+		rows(server)
 		mock.ExpectExec("STOP " + sv.verb).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec("RESET " + sv.verb + " ALL").WillReturnResult(sqlmock.NewResult(0, 0))
-		if _, err := server.removeEveryChannel(LinkByTest); err != nil {
-			t.Errorf("%s removeEveryChannel: %v", label, err)
+		if _, err := server.stopEveryChannel(LinkByTest); err != nil {
+			t.Errorf("%s stopEveryChannel: %v", label, err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("%s removeEveryChannel: %v", label, err)
+			t.Errorf("%s stopEveryChannel: %v", label, err)
+		}
+		if n := len(server.linkChanges); n != 2 {
+			t.Errorf("%s stopEveryChannel: %d link changes recorded, want 2 (\"\" and ext)", label, n)
 		}
 	}
 }

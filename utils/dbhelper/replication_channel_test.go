@@ -219,45 +219,94 @@ func TestMySQLPositionWaitNamesTheChannel(t *testing.T) {
 	}
 }
 
-// ResetAllSlaves is the explicit all-channel wipe, and stays so. With the default channel listed
-// first it sends STOP and RESET ALL WITHOUT FOR CHANNEL (every channel), the statements the
-// single-link helpers no longer send for ""; with a named channel first it wipes that channel
-// only, named. Its read of the first channel is the unqualified SHOW (every channel listed), not
-// the status of the default channel.
+// ResetAllSlaves is the explicit all-channel wipe: on MySQL/Percona it sends STOP and RESET ALL
+// WITHOUT FOR CHANNEL (every channel), the statements the single-link helpers no longer send for
+// "", and the outcome does not depend on which channel SHOW lists first. The SHOW (every channel
+// listed) only tells whether there is a channel to wipe: none is sql.ErrNoRows and no statement.
 func TestMySQLResetAllSlavesStaysAllChannel(t *testing.T) {
+	orders := []struct {
+		name     string
+		channels []string
+	}{
+		{"default listed first", []string{"", "ext"}},
+		{"named listed first", []string{"ext", ""}},
+		{"several named, none default", []string{"ext", "other"}},
+		{"the default channel only", []string{""}},
+		{"one named channel only", []string{"ext"}},
+	}
 	for _, c := range channelCases {
-		// the default channel first: every channel
-		db, mock := exactMock(t)
-		mock.ExpectQuery("SHOW " + c.verb + " STATUS").WillReturnRows(sqlmock.NewRows([]string{"Channel_Name"}).AddRow(""))
-		mock.ExpectExec("STOP " + c.verb).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec("RESET " + c.verb + " ALL").WillReturnResult(sqlmock.NewResult(0, 0))
-		logs, err := ResetAllSlaves(db, c.v)
-		if err != nil {
-			t.Errorf("%s default first: %v", c.v.ToString(), err)
-		}
-		if strings.Contains(logs, "FOR CHANNEL") {
-			t.Errorf("%s default first: the all-channel wipe names a channel: %q", c.v.ToString(), logs)
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("%s default first: %v", c.v.ToString(), err)
+		for _, order := range orders {
+			label := c.v.Flavor + " " + c.v.ToString() + ", " + order.name
+			db, mock := exactMock(t)
+			rows := sqlmock.NewRows([]string{"Channel_Name"})
+			for _, ch := range order.channels {
+				rows.AddRow(ch)
+			}
+			mock.ExpectQuery("SHOW " + c.verb + " STATUS").WillReturnRows(rows)
+			mock.ExpectExec("STOP " + c.verb).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("RESET " + c.verb + " ALL").WillReturnResult(sqlmock.NewResult(0, 0))
+			logs, err := ResetAllSlaves(db, c.v)
+			if err != nil {
+				t.Errorf("%s: %v", label, err)
+			}
+			if strings.Contains(logs, "FOR CHANNEL") {
+				t.Errorf("%s: the all-channel wipe names a channel: %q", label, logs)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("%s: %v", label, err)
+			}
 		}
 
-		// a named channel first: that channel only
-		db, mock = exactMock(t)
-		mock.ExpectQuery("SHOW " + c.verb + " STATUS").WillReturnRows(sqlmock.NewRows([]string{"Channel_Name"}).AddRow("ext"))
-		mock.ExpectExec("STOP " + c.verb + " FOR CHANNEL 'ext'").WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec("RESET " + c.verb + " ALL FOR CHANNEL 'ext'").WillReturnResult(sqlmock.NewResult(0, 0))
-		if _, err := ResetAllSlaves(db, c.v); err != nil {
-			t.Errorf("%s named first: %v", c.v.ToString(), err)
+		// no channel at all: the missing-channel result, no STOP or RESET sent
+		db, mock := exactMock(t)
+		mock.ExpectQuery("SHOW " + c.verb + " STATUS").WillReturnRows(sqlmock.NewRows([]string{"Channel_Name"}))
+		logs, err := ResetAllSlaves(db, c.v)
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("%s, no channel: want sql.ErrNoRows, got %v", c.v.ToString(), err)
+		}
+		if strings.Contains(logs, "STOP") || strings.Contains(logs, "RESET") {
+			t.Errorf("%s, no channel: a statement was sent: %q", c.v.ToString(), logs)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("%s named first: %v", c.v.ToString(), err)
+			t.Errorf("%s, no channel: %v", c.v.ToString(), err)
+		}
+
+		// a failed read is returned, nothing is sent
+		db, mock = exactMock(t)
+		readErr := errors.New("read refused")
+		mock.ExpectQuery("SHOW " + c.verb + " STATUS").WillReturnError(readErr)
+		if logs, err := ResetAllSlaves(db, c.v); !errors.Is(err, readErr) || strings.Contains(logs, "RESET") {
+			t.Errorf("%s, failed read: %q, %v", c.v.ToString(), logs, err)
 		}
 
 		// the two requests differ: one link "" names its channel, the wipe does not
 		if single, all := ResetSlaveStatement(true, "", c.v), allChannelsResetStatement(c.v); c.nameDef && single == all {
 			t.Errorf("%s: the single-link RESET ALL of \"\" and the all-channel one are both %q", c.v.ToString(), single)
 		}
+	}
+}
+
+// StopAllSlaves is the explicit stop of every channel: STOP ALL SLAVES on MariaDB, and on
+// MySQL/Percona (which have no such statement) STOP without FOR CHANNEL.
+func TestStopAllSlavesStopsEveryChannel(t *testing.T) {
+	for _, c := range channelCases {
+		db, mock := exactMock(t)
+		want := "STOP " + c.verb
+		mock.ExpectExec(want).WillReturnResult(sqlmock.NewResult(0, 0))
+		if got, err := StopAllSlaves(db, c.v); err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", c.v.ToString(), got, err, want)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("%s: %v", c.v.ToString(), err)
+		}
+	}
+	db, mock := exactMock(t)
+	mock.ExpectExec("STOP ALL SLAVES").WillReturnResult(sqlmock.NewResult(0, 0))
+	if got, err := StopAllSlaves(db, &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}); err != nil || got != "STOP ALL SLAVES" {
+		t.Errorf("MariaDB: got %q, %v", got, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
 	}
 }
 
