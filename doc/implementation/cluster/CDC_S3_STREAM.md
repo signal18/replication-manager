@@ -139,6 +139,66 @@ its apply its SQL thread, and its state comes from the monitor's own checks on t
   position; the old reader sees it lost the stream and stops itself. It replaces refusing a second
   reader.
 
+## The init and the reload of an index (decided 04/12)
+
+Measured on a 214M-row S3 index (04/12): the source read is about 10 times faster than the
+writer; the reader applied one init checkpoint after the other, so one writer session (500-row
+statements, a round trip and a commit each, 21-36k rows/s, the target at 14% CPU). The decided
+model:
+
+**Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
+reader. The checkpoints keep splitting the rows per destination partition.
+
+**Two control events in the stream.** The init-start is the `-schema` element (the snapshot GTID,
+the table, and the shadow it loads on a reload); the init-end is the last init part, carrying the
+rows read on the source (`InitPart.Rows`). The "init done" state comes from the init-end received.
+The reader checks the rows it wrote against that count; another count pauses the index with the
+reason (a lost or skipped checkpoint never leaves an index short silently).
+
+**An interrupted init.** The publisher records the checkpoint its init started at (`State.InitFrom`);
+found set at a restart, the init was interrupted: its checkpoints, from there to the last one
+published, are marked stale in the transport (`stale.json` beside the checkpoints, local queue or
+S3 stream, its newest 16 ranges) before anything else runs, and the init is published again. The
+reader skips a stale checkpoint without applying it (before: an index restarted during its init
+applied 11 minutes of old parts before the new init emptied its table).
+
+**Load mode.** Between init-start and init-end the reader applies up to N init checkpoints at once
+(N = `replication-plugin-threads`; 1 switches it off), insert only, unordered, then the next N;
+the position is the highest checkpoint with every one before it applied. A process's first window,
+and the parts after a failed one, delete their keys first (a part in flight at a stop may be half
+there); every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
+PostgreSQL; the S3 plugin, whose init goes to InnoDB delta tables) writes concurrently into the
+table; a table-lock engine (Aria, MyISAM, the S3 work tables) writes one temporary table per
+writer, merged per partition at the window's end or the init-end. Each destination declares which
+(`ConcurrentInitLoader`).
+
+**Stream mode** after the init-end, as before: checkpoints in order, the partitions of one in
+parallel, the position in the same transaction as the rows.
+
+**The reload.** The live index keeps serving queries and keeps receiving the stream, without
+interruption, while a shadow (`<table>_reseed`, or the engine's equivalent) is loaded:
+
+- *Publisher.* The init query runs **concurrently** with the binlog read: the stream carries the
+  live changes (checkpoints for the live table, as always) and the init parts tagged for the
+  shadow, interleaved. The init-start is published in the same critical section as the snapshot's
+  GTID is read (no checkpoint can be cut between them), so every change after the snapshot is in a
+  checkpoint after the init-start. A reload from a changed index definition computes both
+  definitions until the swap: the old one for the live table, the new one for the shadow (the
+  capture reads the tables of both).
+- *Receiver.* Two consumers, two positions: the live position (every live change in order, the
+  shadow's parts skipped) and the shadow position (the init parts in load mode, then, after the
+  init-end, the live changes from the init-start on, in order, those the snapshot already holds
+  skipped). A checkpoint is deleted only once both consumers have applied it. What the shadow holds
+  back is bounded by the stream's cap: past it, the reload is aborted with a state (the shadow
+  dropped, the live table and its position untouched), never the live apply paused.
+- *At the init-end.* The init's rows are checked against the source count, the secondary indexes
+  built, the shadow catches up in order to the live position; then a short pause of the live apply,
+  the final catch-up, the atomic swap (`RENAME TABLE`, the Spider front, the engine's own swap), the
+  old table dropped, and one position again. A double copy on disk during the reload is expected:
+  the free space is checked before it starts, a state raised when short.
+- *A failure or a restart* of the reload drops the shadow and starts the reload again; the live
+  table, its position and its state stay as they were.
+
 ## The reseed of a reader (decided)
 
 A reader that needs a reseed (its next checkpoint is gone, or it is new on a stream already
