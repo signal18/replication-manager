@@ -177,10 +177,13 @@ The purpose is a **migration** with a way back, not multi-master.
    must be passive (a change captured there that the feed did not apply) stops the feed with a
    state, never merges.
 4. **Loop prevention**, mandatory: a change applied by a feed is never captured back.
-   - MariaDB destination: the apply session of a reverse-capable feed runs with `sql_log_bin=0`
-     (`dbhelper.SessionNoBinlogMixed` exists), or its transactions carry a marker the capture
-     skips; the InnoDB destination today applies with the binlog on (for the destination's own
-     replicas), so the reverse feed needs one of the two, decided at its design.
+   - MariaDB destination: an index (index mode) is applied with `sql_log_bin=0` since 04/12
+     (CDC_CORE.md "An index is a stream, a copy is replicated"), so it is never captured back.
+     A migration feed is a copy (table or full mode), which keeps the binlog on so the
+     destination's own replicas follow it: `sql_log_bin=0` cannot be its loop prevention. Its
+     reverse feed needs another way, none of which exists today (the capture skips no
+     transaction by a marker, nor by server id): a marker its transactions carry that the
+     capture skips, or a server id filter, decided at its design.
    - PostgreSQL destination: the apply session sets a replication origin
      (`pg_replication_origin_session_setup`), and the capture asks pgoutput for `origin = none`
      (PostgreSQL 16+). go-pq-cdc's `StartOptions` has no origin option today: the capture would

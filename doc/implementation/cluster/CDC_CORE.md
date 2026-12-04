@@ -98,7 +98,8 @@ The two things:
    `Session()` names the statements its sessions run first. An engine without row-level update
    or delete takes an UPDATE or DELETE statement whole only when the session's binlog format is
    not ROW: `dbhelper.SessionNoBinlogMixed`, `sql_log_bin=0` and `binlog_format=MIXED`. Such a
-   copy is not binlogged, so its child has one database (manifest `singleServer`).
+   copy is not binlogged whatever its mode, so its child has one database (manifest
+   `singleServer`). Every other MariaDB destination follows the link's mode (next section).
 
 ## The stream and its transport (the seam)
 
@@ -261,6 +262,36 @@ on a table filled from empty (an Aria index, dev4-dwh 30/11: `w_id` estimated at
 10,000 rows. The last part of an init runs `ANALYZE TABLE` on the destination: its statistics are
 then measured, for the apply's queries and the user's. The status line carries each init's rows read
 against the source's estimate (`inits`), the index list API each index's state.
+
+## An index is a stream, a copy is replicated (decided 04/12)
+
+Whether an apply writes the target's binary log depends on the link's mode, never on the
+destination engine:
+
+- **Index mode** (a query, the denormalized index): the index is a **stream, not replicated**. Every
+  connection of the link to a MariaDB or MySQL target opens with `sql_log_bin=0`
+  (`wire.Config.IndexStream`; `endpointDB` puts `dbhelper.SessionNoBinlogVariable` in the driver's
+  DSN, which runs `SET sql_log_bin=0` at each connect, so the apply sessions, the `-create`, the
+  key-value and changelog stores and a stream's mirror are all covered by one place). Nothing of the
+  index reaches the child's binlog nor its replicas. Several servers of the child (its master and
+  its slaves) can each keep the same index, each through its own link: its own reader, its own
+  position. Before, the InnoDB, Aria, RocksDB and ColumnStore apply wrote every index row into the
+  child's binlog (a child's binlog full of 500-row REPLACEs, 1 GB every 3 to 4 minutes).
+- **Copy, table or full mode** (the rules, an index in table mode: the source's tables as they
+  are, the child a real copy of the data): the apply **keeps the binary log on**, so the child's
+  slaves follow the copy by their own replication. This holds for every source: a PostgreSQL
+  source copied into MariaDB applies with the binlog on. A PostgreSQL destination writes its WAL
+  as any session (the CDC sets no `session_replication_role` nor anything that skips replicas):
+  its standbys follow.
+- **One mode per link**: the sessions set `sql_log_bin` once, when they open, and a checkpoint is
+  applied in one transaction, inside which MariaDB refuses to change `sql_log_bin`. A link mixing a
+  copy and an index-mode index is refused at the plugin's start with the reason
+  (`wire.Config.CheckModes`). replication-manager never writes one: each index has its own TOML (one
+  index each, next section), the rules' copy is in the child's own TOML.
+- The DuckDB apply provider writes out of the binlog in every mode (its engine refuses row
+  events, `dbhelper.SessionNoBinlogMixed`), hence its `singleServer` child.
+- `sql_log_bin` needs SUPER or BINLOG ADMIN on the target: without it every connection of an index's
+  link fails with the server's error, said in the link's status.
 
 ## One process per index (decided 01/12)
 
