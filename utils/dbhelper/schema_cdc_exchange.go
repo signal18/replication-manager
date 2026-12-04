@@ -99,8 +99,16 @@ func AlterEngine(ctx context.Context, conn *sqlx.Conn, schema, table, engine str
 	return query, err
 }
 
-// PartitionHasRows says whether the partition of schema.table holds a row.
+// PartitionHasRows says whether the partition of schema.table holds a row; PostgreSQL: its
+// partition's table <table>_<partition>.
 func PartitionHasRows(ctx context.Context, conn *sqlx.Conn, schema, table, partition string) (bool, string, error) {
+	if IsPostgresConn(conn) {
+		pt, err := PartitionTableName(table, partition)
+		if err != nil {
+			return false, "", err
+		}
+		return TableHasRows(ctx, conn, schema, pt)
+	}
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return false, "", err

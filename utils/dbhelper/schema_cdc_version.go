@@ -342,3 +342,33 @@ func DatadirFreeBytes(ctx context.Context, conn *sqlx.Conn) (int64, bool, string
 	}
 	return free, best >= 0, q, rows.Err()
 }
+
+// CopyRowsInto writes every row of schema.from into schema.into, a row of the same key replaced
+// (MariaDB: REPLACE INTO ... SELECT; PostgreSQL: INSERT ... ON CONFLICT DO NOTHING, the rows being
+// the same): the rows of a load table put again into a partition already attached.
+func CopyRowsInto(ctx context.Context, conn *sqlx.Conn, schema, into, from string) (string, error) {
+	if IsPostgresConn(conn) {
+		i, err := pgTable(schema, into)
+		if err != nil {
+			return "", err
+		}
+		f, err := pgTable(schema, from)
+		if err != nil {
+			return "", err
+		}
+		query := "INSERT INTO " + i + " SELECT * FROM " + f + " ON CONFLICT DO NOTHING"
+		_, err = conn.ExecContext(ctx, query)
+		return query, err
+	}
+	i, err := quotedTable(schema, into)
+	if err != nil {
+		return "", err
+	}
+	f, err := quotedTable(schema, from)
+	if err != nil {
+		return "", err
+	}
+	query := "REPLACE INTO " + i + " SELECT * FROM " + f
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}

@@ -411,7 +411,14 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		a.initPartsApplied(key)
 	}
 	if in.Last {
-		return a.finishInit(ctx, db, idx, m, done)
+		if err := a.finishInit(ctx, db, idx, m, done); err != nil {
+			if w != nil {
+				// the part is applied again: its rows counted once, its keys deleted first
+				a.initRowsAdd(key, -w.rows())
+				a.initPartFailed(key)
+			}
+			return err
+		}
 	}
 	return nil
 }
@@ -540,6 +547,15 @@ type initWrite struct {
 	// targets: per partition group, the table it is written into (a version's load table), its
 	// own table when absent
 	targets map[string]string
+}
+
+// rows is the rows of a prepared part, every group counted.
+func (w *initWrite) rows() int64 {
+	var n int64
+	for _, g := range w.groups {
+		n += g.n
+	}
+	return n
 }
 
 // prepareInitPart makes the partitions an init part's rows need and splits its rows by

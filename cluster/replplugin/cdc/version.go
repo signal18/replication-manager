@@ -234,7 +234,23 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
+		attached := false
 		if has {
+			// rows of a part applied again after its partition was attached (a stop or a failure
+			// at the init-end): copied into the partition, never exchanged with it (the partition
+			// would go to the load table)
+			var q string
+			if attached, q, err = dbhelper.PartitionHasRows(ctx, conn, schema, v.Table, p); err != nil {
+				return fmt.Errorf("%w (%s)", err, q)
+			}
+		}
+		if has && attached {
+			q, err := dbhelper.CopyRowsInto(ctx, conn, schema, v.Table, lt)
+			if err != nil {
+				return fmt.Errorf("partition %s of %s.%s: %w (%s)", p, schema, v.Table, err, q)
+			}
+			a.ranOnTarget(q, 0)
+		} else if has {
 			q, err := dbhelper.ExchangePartition(ctx, conn, schema, v.Table, p, lt, false)
 			if err != nil && isSyntaxError(err) {
 				// a server before WITHOUT VALIDATION (MariaDB 11.4): the rows checked by the server

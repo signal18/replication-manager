@@ -193,3 +193,33 @@ func TestDatadirFreeBytes(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 }
+
+// A partition's rows and the copy of a load table into an attached partition, both engines.
+func TestPartitionRowsAndCopy(t *testing.T) {
+	ctx := context.Background()
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_u` PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	if has, _, err := PartitionHasRows(ctx, conn, "dwh", "t_u", "p1"); err != nil || !has {
+		t.Fatal(has, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p2`)")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	if has, _, err := PartitionHasRows(ctx, conn, "dwh", "t_u", "p2"); err != nil || has {
+		t.Fatal(has, err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO `dwh`.`t_u` SELECT * FROM `dwh`.`t_p1_u`")).WillReturnResult(sqlmock.NewResult(0, 3))
+	if _, err := CopyRowsInto(ctx, conn, "dwh", "t_u", "t_p1_u"); err != nil {
+		t.Fatal(err)
+	}
+	pconn, pmock := versionConn(t, "postgres")
+	pmock.ExpectQuery(regexp.QuoteMeta(`"dwh"."t_u_p1"`)).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	if has, _, err := PartitionHasRows(ctx, pconn, "dwh", "t_u", "p1"); err != nil || !has {
+		t.Fatal(has, err)
+	}
+	pmock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "dwh"."t_u" SELECT * FROM "dwh"."t_p1_u" ON CONFLICT DO NOTHING`)).WillReturnResult(sqlmock.NewResult(0, 3))
+	if _, err := CopyRowsInto(ctx, pconn, "dwh", "t_u", "t_p1_u"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
