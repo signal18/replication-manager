@@ -493,7 +493,9 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 				part[k] = v
 			}
 		}
-		for k, v := range map[string]int{"max-keys-per-batch": e.MaxKeysPerBatch, "range-step": e.RangeStep, "partitions-ahead": e.PartitionsAhead, "partition-purge-after-days": e.PartitionPurgeAfterDays} {
+		// slice: the table the index fills (<t>_s<slice>) and its query; lost at a restart, two
+		// sliced indexes became two indexes of one table (dev3, 04/12)
+		for k, v := range map[string]int{"max-keys-per-batch": e.MaxKeysPerBatch, "range-step": e.RangeStep, "partitions-ahead": e.PartitionsAhead, "partition-purge-after-days": e.PartitionPurgeAfterDays, "slice": e.Slice} {
 			if v > 0 {
 				part[k] = int64(v)
 			}

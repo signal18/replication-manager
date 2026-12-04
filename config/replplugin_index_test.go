@@ -139,7 +139,7 @@ func TestReplicationPluginIndexPartitionPeriods(t *testing.T) {
 func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 	conf := &Config{}
 	sixty := 60
-	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", MergeInterval: &sixty, PartitionColumn: "w", PartitionPeriod: "25"}); err != nil {
+	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", MergeInterval: &sixty, PartitionColumn: "w", PartitionPeriod: "25", Slice: 3}); err != nil {
 		t.Fatal(err)
 	}
 	gen := conf.ReplicationPluginIndexes[0].Generation
@@ -160,7 +160,7 @@ func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 		t.Fatalf("%v %+v", err, back)
 	}
 	b := back.C.Indexes[0]
-	if gen == 0 || b.Generation != gen || b.MergeInterval == nil || *b.MergeInterval != 60 || b.PartitionPeriod != "25" {
+	if gen == 0 || b.Generation != gen || b.MergeInterval == nil || *b.MergeInterval != 60 || b.PartitionPeriod != "25" || b.Slice != 3 {
 		t.Fatalf("generation %d -> %d, merge %v, period %q\n%s", gen, b.Generation, b.MergeInterval, b.PartitionPeriod, out)
 	}
 }
