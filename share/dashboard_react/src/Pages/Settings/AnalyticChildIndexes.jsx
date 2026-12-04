@@ -189,6 +189,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               <FormControl>
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
+                {engineOf(form) === 'aria-packed' && (
+                  <FormHelperText>Packed Aria (enterprise): each partition an Aria table packed by aria_pack, read-only and compressed, behind a Spider front; a changed partition is rebuilt from its delta and packed again by the database jobs (task ariapack). Partitioned indexes only.</FormHelperText>
+                )}
               </FormControl>
               <FormControl>
                 <FormLabel>Reload engine</FormLabel>
@@ -263,7 +266,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               )}
               <FormControl>
                 <FormLabel>Merge interval</FormLabel>
-                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
+                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3', 'aria-packed'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
                 <FormHelperText>Seconds between two merges of this index's InnoDB staging into its table, up to 86400. 0: every checkpoint applied directly (live). Empty: the child's Merge Interval. A column store (DuckDB, S3) deletes by scanning: merging it hourly (3600) costs far less, while the other indexes stay live.</FormHelperText>
               </FormControl>
               <FormControl>

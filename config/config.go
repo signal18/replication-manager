@@ -1961,6 +1961,7 @@ const (
 	ConstTaskAuditLog           TaskName = "auditlog"
 	ConstTaskZFS                TaskName = "zfssnapback"
 	ConstTaskOptimize           TaskName = "optimize"
+	ConstTaskAriaPack           TaskName = "ariapack" // the jobs container packs the Aria tables of the pending CDC pack requests (aria_pack, aria_chk -rq on closed files)
 	ConstTaskMariadbUpgrade     TaskName = "mariadbupgrade" // the jobs container runs mariadb-upgrade (mysql_upgrade) --upgrade-system-tables, #2022
 	ConstTaskReseedXB           TaskName = "reseedxtrabackup"
 	ConstTaskReseedMB           TaskName = "reseedmariabackup"
@@ -2029,6 +2030,8 @@ var TaskRegistry = map[TaskName]TaskDef{
 	ConstTaskZFS:       {Name: ConstTaskZFS, Capability: TaskCapRemoteOnly},
 	// the upgrade tool of the server's own release: the database image's, in its jobs container
 	ConstTaskMariadbUpgrade:     {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
+	// aria_pack and aria_chk on the closed table files: next to the datadir, in the jobs container
+	ConstTaskAriaPack: {Name: ConstTaskAriaPack, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsCheck:          {Name: ConstTaskJobsCheck, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsUpgrade:        {Name: ConstTaskJobsUpgrade, Capability: TaskCapRemoteOnly},
 	ConstTaskPrintCurrentConfig: {Name: ConstTaskPrintCurrentConfig, Capability: TaskCapRemoteOnly},

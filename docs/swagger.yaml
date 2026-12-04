@@ -14214,6 +14214,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -17953,6 +17954,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -18524,6 +18526,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup

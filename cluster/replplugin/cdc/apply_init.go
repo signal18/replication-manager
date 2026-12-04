@@ -835,6 +835,12 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				docIDCheckDue(idx)
 			}
 		}
+		if v != nil {
+			// packed before it is read (a VersionPacker: packed Aria)
+			if err := a.packVersion(ctx, db, idx, in.Schema, loaded); err != nil {
+				return fmt.Errorf("index %s: the pack of version %s: %w", idx.Name, v.UUID, err)
+			}
+		}
 		if v != nil && v.Sub {
 			// a version loaded beside the live stream: caught up from its snapshot by the deltas
 			// that follow in its sub-stream, switched in once it reaches the live position
@@ -1379,6 +1385,32 @@ func (a *applier) maintainPartitions(ctx context.Context, db *sqlx.DB, done *wir
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// packVersion hands the version table schema.table of idx to a VersionPacker destination (its
+// closed partitions rebuilt and packed before the version is read); nothing for another one.
+func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, schema, table string) error {
+	p, ok := a.dest.(VersionPacker)
+	if !ok || db == nil || idx.PartitionColumn == "" {
+		return nil
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeConn(conn)
+	pt, err := a.partitioned(ctx, conn, idx, schema, table)
+	if err != nil || pt == nil {
+		return err
+	}
+	now := time.Now().UTC()
+	w := PartitionWork{Now: now,
+		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
+		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
+			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), deadline, jobs)
+		},
+		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
+	return p.PackVersion(ctx, w)
 }
 
 // maintainDestination hands the partitioned destinations whose init is done to a

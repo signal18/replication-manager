@@ -157,7 +157,7 @@ type Config struct {
 	// session (one streamed SELECT) waits for its uploads (repman's replication-plugin-spool-max-gb,
 	// in MB here); past it, or past the reserve of its filesystem, the build fails with the reason.
 	// 0: no streamed read, one session reads by ranges and pauses between them
-	SpoolMaxMB int `toml:"spool_max_mb" json:"spoolMaxMb"`
+	SpoolMaxMB int `toml:"spool_max_mb,omitzero" json:"spoolMaxMb,omitempty"`
 	// SourceChannel: the target's native replication channel from the same source, which
 	// ignores the tables this plugin carries (replicate_ignore_table), "" when none
 	SourceChannel string `toml:"source_channel" json:"sourceChannel"`
@@ -481,8 +481,13 @@ type Index struct {
 	// its version switch) repoints the shared front's partitions of its slice too
 	// (dbhelper.RepointSharedFrontSlice) before dropping a table the front may read. "" and 0: none
 	SharedTable string `toml:"shared_table,omitempty" json:"sharedTable,omitempty"`
-	Slice       int    `toml:"slice,omitempty" json:"slice,omitempty"`
+	Slice       int    `toml:"slice,omitzero" json:"slice,omitempty"`
 }
+
+// EngineAriaPacked is the target engine of packed Aria: per-partition Aria tables packed by
+// aria_pack (read-only, compressed) behind a Spider front, written by the S3 destination's
+// per-partition path (CDC_S3_STREAM.md, "Packed Aria, per partition")
+const EngineAriaPacked = "aria-packed"
 
 // DocIDColumn is the column of an index's document id, the last of its destination table.
 const DocIDColumn = "replication_manager_doc_id"

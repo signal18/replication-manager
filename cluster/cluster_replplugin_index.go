@@ -65,6 +65,14 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
+	if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), wire.EngineAriaPacked) {
+		// packed Aria's partitions are read through a Spider front
+		front := idx
+		front.TargetEngine = "spider"
+		if err := cluster.indexEngineTag(front); err != nil {
+			return err
+		}
+	}
 	if cluster.analyticIndexDest(idx) == ReplicationPluginMariaDBS3CDC && (strings.TrimSpace(idx.PartitionColumn) == "" || strings.TrimSpace(idx.PartitionPeriod) == "") {
 		// the S3 destination keeps closed partitions in S3 and rebuilds the ones a delta touches: its
 		// plugin refuses an unpartitioned table at its start, a refusal no one saw (dev4-dwh 01/12)
@@ -95,6 +103,9 @@ func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
 		return // the plugin is missing: its own state says so
 	}
 	for _, tag := range m.Tags {
+		if tag == "s3" && strings.EqualFold(strings.TrimSpace(idx.TargetEngine), wire.EngineAriaPacked) {
+			continue // packed Aria goes through the S3 destination without the S3 engine
+		}
 		if !cluster.Configurator.HaveDBTag(tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s for its destination %s", idx.Name, tag, m.Name)
 			cluster.AddDBTag(tag, true)
@@ -359,7 +370,8 @@ func (cluster *Cluster) analyticIndexLink(e config.ReplicationPluginIndex) (link
 // DuckDB), whose index stays a link of the MariaDB destination.
 func (cluster *Cluster) IndexEngineDestination(engine string) string {
 	engine = strings.ToLower(strings.TrimSpace(engine))
-	if engine == "s3" {
+	if engine == "s3" || engine == wire.EngineAriaPacked {
+		// packed Aria: the S3 destination's per-partition path, packed by the database jobs
 		return ReplicationPluginMariaDBS3CDC
 	}
 	switch engine {
@@ -710,7 +722,7 @@ const ConsolidatedMergeIntervalDefault = 60
 // (InnoDB, Aria, RocksDB, TidesDB) apply directly unless an interval is set.
 func IsConsolidatedIndexEngine(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "columnstore", "duckdb", "s3":
+	case "columnstore", "duckdb", "s3", wire.EngineAriaPacked:
 		return true
 	}
 	return false

@@ -271,13 +271,13 @@ type ChildEngine struct {
 }
 
 // childEngines are the engines of the MariaDB child, in the order the user sees them: InnoDB,
-// Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3, packed Aria. The child's engines are its own: an engine that
+// Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3, packed Aria (through the S3 destination). The child's engines are its own: an engine that
 // is not built in is enabled when the child's own tag loads it (the engines bundle on the image
 // the child runs, the parent's: EnginesBundleLoads; the child gets the tag of each index's engine
 // at its creation), or when the parent's master already has it loaded (an image that carries it);
 // for DuckDB and S3, also when the enterprise plugin that writes them is on this instance and the
 // seat's plan grants it: S3's own destination, DuckDB's apply provider (the DuckDB index stays a link
-// of the MariaDB destination). Packed Aria is designed, not available yet.
+// of the MariaDB destination). Packed Aria is the S3 destination's, its Spider front loaded by the spider tag.
 func childEngines(parent *cluster.Cluster) []ChildEngine {
 	m := parent.GetMaster()
 	loaded := func(plugin, tag string, builtin bool) (bool, string) {
@@ -321,6 +321,9 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		{"columnstore", "ColumnStore (columnar)", "Columnstore", "Columnstore", "mcs", false, false, false},
 		{"duckdb", "DuckDB (columnar)", "DuckDB", "DUCKDB", "duckdb", false, false, true},
 		{"s3", "S3 (rebuilt by partition)", "S3", "S3", "s3", false, true, true},
+		// the S3 destination's per-partition path, each partition an Aria table packed by the
+		// database jobs (aria_pack), read through a Spider front
+		{"aria-packed", "Aria, packed (rebuilt by partition, read-only)", "aria-packed", "SPIDER", "spider", false, true, true},
 	} {
 		ok, why := true, ""
 		if e.enterprise {
@@ -331,7 +334,7 @@ func childEngines(parent *cluster.Cluster) []ChildEngine {
 		}
 		out = append(out, ChildEngine{Value: e.value, Label: e.label, TargetEngine: e.engine, Partitionable: e.partitionable, Enabled: ok, Reason: why})
 	}
-	return append(out, ChildEngine{Value: "aria-packed", Label: "Aria, packed (read-only, whole table)", TargetEngine: "Aria", Reason: "not available yet: its rebuild path is designed (CDC_CORE.md)"})
+	return out
 }
 
 // tag2engine: the engine a child engine's tag loads (myrocks loads rocksdb, mcs ColumnStore).
@@ -369,7 +372,7 @@ func childEngineTags(conf *config.Config, image string, indexes []config.Replica
 
 // childIndexEngines: the target engines an index of the MariaDB child may name (childEngines),
 // lower case; "" is InnoDB.
-var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "columnstore": true, "duckdb": true, "s3": true}
+var childIndexEngines = map[string]bool{"": true, "innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "columnstore": true, "duckdb": true, "s3": true, "aria-packed": true}
 
 // childColumnStores: the engines that partition themselves (no partition option).
 var childColumnStores = map[string]bool{"columnstore": true, "duckdb": true}
@@ -471,7 +474,7 @@ func childModeOf(parent *cluster.Cluster, plan *ChildPlan, req ChildRequest) err
 }
 
 // childIndexEngineOf checks an index's engine on the MariaDB child: one of childEngines (plain
-// MyISAM and the not yet available packed Aria refused), its plugin granted (DuckDB and S3, routed
+// MyISAM refused), its plugin granted (DuckDB and S3, routed
 // behind the scenes), no partition option on a column store; the engine's limits in the plan's
 // notes.
 func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.ReplicationPluginIndex) error {
@@ -484,7 +487,7 @@ func childIndexEngineOf(parent *cluster.Cluster, plan *ChildPlan, idx config.Rep
 		return nil
 	}
 	if !childIndexEngines[engine] {
-		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB or S3", idx.Name, idx.TargetEngine)
+		return fmt.Errorf("index %s: target engine %s: the MariaDB child writes InnoDB, Aria, TidesDB, RocksDB, ColumnStore, DuckDB, S3 or aria-packed", idx.Name, idx.TargetEngine)
 	}
 	if childColumnStores[engine] && idx.PartitionColumn != "" {
 		return fmt.Errorf("index %s: %s partitions itself: no partition option", idx.Name, idx.TargetEngine)

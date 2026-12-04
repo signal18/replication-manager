@@ -571,6 +571,14 @@ type PartitionMaintainer interface {
 	MaintainPartitions(ctx context.Context, w PartitionWork) error
 }
 
+// VersionPacker, optional on a PartitionMaintainer, packs a version before it is read: at the
+// version's init-end, before its catch-up and its switch, the core hands it the version's table (w
+// holds that one table) and the destination rebuilds and packs every closed partition (packed
+// Aria: "packed before the switch", CDC_S3_STREAM.md). The open partition stays in the delta.
+type VersionPacker interface {
+	PackVersion(ctx context.Context, w PartitionWork) error
+}
+
 // PartitionWork is what a PartitionMaintainer gets: the partitioned destination tables whose
 // init is done, a session on the target, and the core's pool.
 type PartitionWork struct {

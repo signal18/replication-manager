@@ -176,7 +176,7 @@ readonly JOBS_MODE="$_JOBS_MODE"
 # Job types
 readonly -a JOBS=(
     "xtrabackup" "mariabackup" "errorlog" "slowquery"
-    "auditlog" "sqlerrorlog" "zfssnapback" "optimize" "mariadbupgrade"
+    "auditlog" "sqlerrorlog" "zfssnapback" "optimize" "mariadbupgrade" "ariapack"
     "reseedxtrabackup" "reseedmariabackup"
     "flashbackxtrabackup" "flashbackmariabackup"
     "stop" "restart" "start" "mysqldump"
@@ -1218,6 +1218,51 @@ run_mariadb_upgrade() {
     } >"$LOG_DIR/$job.out"
 }
 
+# run_aria_pack: packed Aria (CDC_S3_STREAM.md, "Packed Aria, per partition"). Every pending
+# request of replication_manager_schema.cdc_pack_requests (a table a CDC rebuild built, read by no
+# one yet) is packed on its closed files: FLUSH TABLES (no lock held: a FLUSH ... WITH READ LOCK held
+# during the pack leaves a stale page cache, errors 176/1034), aria_pack then aria_chk -rq on
+# $DATADIR/<schema>/<table>, the files given back to the datadir's owner, FLUSH TABLES again (the
+# server reads the packed files), and the request marked done or failed with the commands'
+# output. The job fails when one request failed (ariapack.rc).
+run_aria_pack() {
+    local job="$1" pack chk rc=0 owner id s t f out r
+    pack=$(command -v aria_pack || echo "$CLIENT_BASEDIR/aria_pack")
+    chk=$(command -v aria_chk || echo "$CLIENT_BASEDIR/aria_chk")
+    owner=$(db_owner mysql:mysql)
+    : >"$LOG_DIR/$job.process.out"
+    while read -r id s t; do
+        [[ -z "$id" ]] && continue
+        if [[ ! "$s" =~ ^[A-Za-z0-9_]+$ || ! "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+            out="refused: $s.$t is not a name of letters, digits and _"
+            r=1
+        else
+            f="$DATADIR/$s/$t"
+            $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+            out=$( { echo "$ $pack $f"; "$pack" "$f" </dev/null; r1=$?; [ $r1 -eq 0 ] && { echo "$ $chk -rq $f"; "$chk" -rq "$f" </dev/null; }; } 2>&1 )
+            r=$?
+            [[ $r -eq 0 ]] && grep -q "^\$ $chk" <<<"$out" || r=1
+            chown "$owner" "$f".MA? 2>/dev/null
+            $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+        fi
+        echo "$out" >>"$LOG_DIR/$job.process.out"
+        local st=done
+        [[ $r -ne 0 ]] && { st=failed; rc=1; }
+        out=$(tail -c 4000 <<<"$out" | sed "s/'/''/g; s/\\\\/\\\\\\\\/g")
+        $BINARY_CLIENT -e "set sql_log_bin=0; UPDATE replication_manager_schema.cdc_pack_requests SET state='$st', result='$out', ended_at=NOW() WHERE id=$id AND state='pending'" </dev/null
+    done < <(echo "SELECT id, table_schema, table_name FROM replication_manager_schema.cdc_pack_requests WHERE state='pending' ORDER BY id" | $BINARY_CLIENT -N 2>>"$LOG_DIR/$job.process.out")
+    echo "$rc" >"$LOG_DIR/$job.rc"
+    {
+        echo "aria_pack of the pending CDC pack requests ended with $rc"
+        tail -n 20 "$LOG_DIR/$job.process.out"
+    } >"$LOG_DIR/$job.out"
+}
+
+# aria_pack_succeeded: every request of the last ariapack run was packed
+aria_pack_succeeded() {
+    [[ "$(cat "$LOG_DIR/ariapack.rc" 2>/dev/null)" == "0" ]]
+}
+
 # mariadb_upgrade_succeeded: the upgrade tool ended with 0
 mariadb_upgrade_succeeded() {
     [[ "$(cat "$LOG_DIR/mariadbupgrade.rc" 2>/dev/null)" == "0" ]]
@@ -1255,6 +1300,11 @@ doneJob() {
     fi
 
     if [[ "$job" == "mariadbupgrade" ]] && ! mariadb_upgrade_succeeded; then
+        jobstate=5
+        done=0
+    fi
+
+    if [[ "$job" == "ariapack" ]] && ! aria_pack_succeeded; then
         jobstate=5
         done=0
     fi
@@ -3142,6 +3192,9 @@ for job in "${JOBS[@]}"; do
         mariadbupgrade)
             run_mariadb_upgrade "$job"
             ;;
+        ariapack)
+            run_aria_pack "$job"
+            ;;
         restart)
             systemctl restart mysql
             journalctl -u mysql >"$LOG_DIR/$job.process.out"
@@ -3172,6 +3225,11 @@ for job in "${JOBS[@]}"; do
                 ;;
             mariadbupgrade)
                 if ! mariadb_upgrade_succeeded; then
+                    api_job_result="error"
+                fi
+                ;;
+            ariapack)
+                if ! aria_pack_succeeded; then
                     api_job_result="error"
                 fi
                 ;;

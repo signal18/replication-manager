@@ -1,0 +1,70 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
+)
+
+// The packs of packed Aria (CDC_S3_STREAM.md, "Packed Aria, per partition"): the destination records
+// a request per table to pack in replication_manager_schema.cdc_pack_requests on the child's master;
+// replication-manager, seeing one pending, dispatches the database jobs task ariapack there (the
+// dbjobs script packs every pending table next to the datadir and records each request's end).
+// Checked at most every packDispatchEvery, on a goroutine of its own (the tick never waits).
+
+// ariaPackCookie: the wait cookie of the ariapack task (API jobs mode)
+const ariaPackCookie = "cookie_waitariapack"
+
+// packDispatchEvery: how often the pending pack requests are looked for
+const packDispatchEvery = 10 * time.Second
+
+// dispatchAriaPacks dispatches the ariapack task on the child's master when a pack request waits
+// and the cluster has a packed Aria index.
+func (cluster *Cluster) dispatchAriaPacks() {
+	if time.Since(cluster.ariaPackAt) < packDispatchEvery || !cluster.hasAriaPackedIndex() {
+		return
+	}
+	cluster.ariaPackAt = time.Now()
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil || m.IsDown() || m.IsPostgreSQLHost() || !cluster.ariaPackRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer cluster.ariaPackRunning.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		n, q, err := dbhelper.CountPendingPackRequests(ctx, m.Conn, wire.CDCSchema)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Packed Aria of %s: the pending pack requests not read on %s: %s (%s)", cluster.Name, m.URL, err, q)
+			return
+		}
+		if n == 0 {
+			return
+		}
+		if _, err := m.JobInsertTask(string(config.ConstTaskAriaPack), "0", cluster.Conf.MonitorAddress); err != nil {
+			if !strings.Contains(err.Error(), "already in progress") {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Packed Aria of %s: the ariapack task not dispatched on %s: %s", cluster.Name, m.URL, err)
+			}
+			return
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Packed Aria of %s: %d tables to pack, the database jobs task ariapack dispatched on %s", cluster.Name, n, m.URL)
+	}()
+}
+
+// hasAriaPackedIndex: an index of the cluster is packed Aria.
+func (cluster *Cluster) hasAriaPackedIndex() bool {
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if strings.EqualFold(strings.TrimSpace(e.TargetEngine), wire.EngineAriaPacked) {
+			return true
+		}
+	}
+	return false
+}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,71 @@ type Packer interface {
 	// Repoint makes the front schema.table read partition from the table next (one at a time:
 	// the Rebuilder serializes them, each one reads the front's other partitions afresh)
 	Repoint(ctx context.Context, conn *sqlx.Conn, schema, table, partition, next string) error
+}
+
+// Sealer, optional on a Packer, seals the next tables a rebuild round built before any of them is
+// read (packed Aria: aria_pack on their closed files, by the database jobs): called once per round
+// with every table the round built, after their build and before their repoint, so a round of N
+// partitions waits for one pack, not N (CDC_S3_STREAM.md, "Packed Aria, per partition"). An error
+// fails every partition of the round: their next tables dropped, the front unchanged, the delta kept.
+type Sealer interface {
+	// Seals: the destination seals its rebuilds (false: each partition repointed once built)
+	Seals() bool
+	Seal(ctx context.Context, conn *sqlx.Conn, schema string, tables []string) error
+}
+
+// builtPart is a partition whose next table a sealed round built: what its repoint needs.
+type builtPart struct {
+	partition, next string
+	drop            string   // the statement that drops next (the build's first)
+	after           []string // run after the repoint
+}
+
+// sealRound collects the partitions a round built when the Packer is a Sealer (nil otherwise: each
+// partition repointed as soon as it is built).
+type sealRound struct {
+	mu    sync.Mutex
+	built []builtPart
+}
+
+func (d *Rebuilder) newRound() *sealRound {
+	if s, ok := d.Packer.(Sealer); ok && s.Seals() {
+		return &sealRound{}
+	}
+	return nil
+}
+
+// finishRound seals the partitions round built, then repoints each and runs its after statements,
+// one at a time; the failed ones by partition.
+func (d *Rebuilder) finishRound(ctx context.Context, w PartitionWork, t PartitionedDest, round *sealRound) map[string]error {
+	failed := map[string]error{}
+	if round == nil || len(round.built) == 0 {
+		return failed
+	}
+	conn, err := rebuildSession(ctx, w, t.Schema)
+	if err == nil {
+		defer conn.Close()
+		tables := make([]string, len(round.built))
+		for i, b := range round.built {
+			tables[i] = b.next
+		}
+		err = d.Packer.(Sealer).Seal(ctx, conn, t.Schema, tables)
+	}
+	if err != nil {
+		for _, b := range round.built {
+			if conn != nil {
+				d.exec(context.Background(), conn, b.drop)
+			}
+			failed[b.partition] = fmt.Errorf("the seal of its next table %s: %w", b.next, err)
+		}
+		return failed
+	}
+	for _, b := range round.built {
+		if err := d.repointAfter(ctx, conn, t, b); err != nil {
+			failed[b.partition] = err
+		}
+	}
+	return failed
 }
 
 // Rebuilder schedules and runs the rebuilds of a read-only destination's partitions.
@@ -127,6 +193,16 @@ func deltaOf(t PartitionedDest) (replace, del, applied string) {
 // default), a partition whose range is still open (the one being written) keeps its delta in the
 // InnoDB delta tables until it closes.
 func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
+	return d.maintain(ctx, w, false)
+}
+
+// PackAll rebuilds now every closed partition of w's tables that has a delta, whatever the
+// interval (a version packed before it is read: VersionPacker).
+func (d *Rebuilder) PackAll(ctx context.Context, w PartitionWork) error {
+	return d.maintain(ctx, w, true)
+}
+
+func (d *Rebuilder) maintain(ctx context.Context, w PartitionWork, force bool) error {
 	conn, err := w.Session(ctx)
 	if err != nil {
 		return err
@@ -143,7 +219,7 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 		}
 		counted := d.counted[k]
 		d.mu.Unlock()
-		byTime := w.Now.Sub(last) >= d.ArchiveInterval
+		byTime := force || w.Now.Sub(last) >= d.ArchiveInterval
 		byRows := w.Now.Sub(counted) >= countEvery
 		if !byTime && !byRows {
 			continue
@@ -191,11 +267,16 @@ func (d *Rebuilder) Maintain(ctx context.Context, w PartitionWork) error {
 			continue
 		}
 		jobs := map[string]func(context.Context) error{}
+		round := d.newRound()
 		for _, p := range parts {
 			p, read := p, reads[p]
-			jobs[p] = func(ctx context.Context) error { return d.rebuild(ctx, w, t, p, read, key) }
+			jobs[p] = func(ctx context.Context) error { return d.rebuild(ctx, w, t, p, read, key, round) }
 		}
 		failed := w.Run(ctx, rebuildDeadline, jobs)
+		if failed == nil {
+			failed = map[string]error{}
+		}
+		maps.Copy(failed, d.finishRound(ctx, w, t, round))
 		for p, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s partition %s: %s (its packed data and its delta kept for the next run)", k, p, e))
 		}
@@ -264,6 +345,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 		return fmt.Errorf("%w (%s)", err, q)
 	}
 	jobs := map[string]func(context.Context) error{}
+	round := d.newRound()
 	for _, p := range names {
 		if d.DeferOpen && !t.Closed(p) {
 			continue
@@ -303,7 +385,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 		}
 		if dirty {
 			p, from, cur := p, wm, reads[p]
-			jobs[p] = func(ctx context.Context) error { return d.rebuildIndex(ctx, w, t, p, cur, srcs, from, upTo) }
+			jobs[p] = func(ctx context.Context) error { return d.rebuildIndex(ctx, w, t, p, cur, srcs, from, upTo, round) }
 			continue
 		}
 		if all && wm < upTo {
@@ -314,6 +396,10 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 		}
 	}
 	failed := w.Run(ctx, rebuildDeadline, jobs)
+	if failed == nil {
+		failed = map[string]error{}
+	}
+	maps.Copy(failed, d.finishRound(ctx, w, t, round))
 	var errs []string
 	for p, e := range failed {
 		errs = append(errs, fmt.Sprintf("partition %s: %s (its packed data and its delta kept for the next run)", p, e))
@@ -345,7 +431,7 @@ func (d *Rebuilder) MaintainIndex(ctx context.Context, conn *sqlx.Conn, w Partit
 // rebuildIndex rebuilds one partition of an index-mode destination
 // (dbhelper.RebuildIndexPartitionStatements) on a session of its own; read is the table the front
 // read it from at the round's start ("" for its base's).
-func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, srcs []dbhelper.SourceKey, from, upTo int64) error {
+func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, srcs []dbhelper.SourceKey, from, upTo int64, round *sealRound) error {
 	r, del, applied := deltaOf(t)
 	cur, next, err := partGeneration(t, partition, read)
 	if err != nil {
@@ -355,14 +441,14 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 	if err != nil {
 		return err
 	}
-	return d.runRebuild(ctx, w, t, partition, next, build, after)
+	return d.runRebuild(ctx, w, t, partition, next, build, after, round)
 }
 
 // runRebuild runs a partition's rebuild on a session of its own: build (its next table made and
 // packed), the front pointed at next (Packer.Repoint, one at a time), after (the table it replaced
 // dropped, the delta emptied). A failure in build drops next (the front still reads the table it
 // read, the delta kept); a failure after the repoint leaves the rest to the next run.
-func (d *Rebuilder) runRebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, next string, build, after []string) error {
+func (d *Rebuilder) runRebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, next string, build, after []string, round *sealRound) error {
 	conn, err := rebuildSession(ctx, w, t.Schema)
 	if err != nil {
 		return err
@@ -374,14 +460,29 @@ func (d *Rebuilder) runRebuild(ctx context.Context, w PartitionWork, t Partition
 			return fmt.Errorf("%w (%s)", err, q)
 		}
 	}
+	b := builtPart{partition: partition, next: next, drop: build[0], after: after}
+	if round != nil {
+		// sealed with the round's other partitions, then repointed (finishRound)
+		round.mu.Lock()
+		round.built = append(round.built, b)
+		round.mu.Unlock()
+		return nil
+	}
+	return d.repointAfter(ctx, conn, t, b)
+}
+
+// repointAfter points the front's partition at its next table (Packer.Repoint, one at a time),
+// then runs its after statements (the table it replaced dropped, the delta emptied). A failed
+// repoint drops next (the front still reads the table it read, the delta kept).
+func (d *Rebuilder) repointAfter(ctx context.Context, conn *sqlx.Conn, t PartitionedDest, b builtPart) error {
 	d.ddlMu.Lock()
-	err = d.Packer.Repoint(ctx, conn, t.Schema, t.Table, partition, next)
+	err := d.Packer.Repoint(ctx, conn, t.Schema, t.Table, b.partition, b.next)
 	d.ddlMu.Unlock()
 	if err != nil {
-		d.exec(context.Background(), conn, build[0])
-		return fmt.Errorf("the front's partition %s to %s: %w", partition, next, err)
+		d.exec(context.Background(), conn, b.drop)
+		return fmt.Errorf("the front's partition %s to %s: %w", b.partition, b.next, err)
 	}
-	for _, q := range after {
+	for _, q := range b.after {
 		if _, err := d.exec(ctx, conn, q); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
@@ -475,7 +576,7 @@ func partGeneration(t PartitionedDest, partition, read string) (cur, next string
 
 // rebuild rebuilds one partition from its delta (dbhelper.RebuildPartitionStatements); read is
 // the table the front read it from at the round's start ("" for its base's).
-func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, key []string) error {
+func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedDest, partition, read string, key []string, round *sealRound) error {
 	r, del, _ := deltaOf(t)
 	cur, next, err := partGeneration(t, partition, read)
 	if err != nil {
@@ -485,7 +586,7 @@ func (d *Rebuilder) rebuild(ctx context.Context, w PartitionWork, t PartitionedD
 	if err != nil {
 		return err
 	}
-	return d.runRebuild(ctx, w, t, partition, next, build, after)
+	return d.runRebuild(ctx, w, t, partition, next, build, after, round)
 }
 
 // rebuildSession is a session of w for a rebuild of a table of schema, with schema as its default

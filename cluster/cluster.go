@@ -678,7 +678,14 @@ type Cluster struct {
 	// and why each front it could not make was not made (WARN0379), by schema.table
 	sharedFrontAt  time.Time         `json:"-"`
 	sharedFrontWhy map[string]string `json:"-"`
-	replStreamKeys sync.Map          `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
+	// parallelViewAt, parallelViewRunning, parallelViewWhy: the last check of the indexes' parallel
+	// views (cluster_replplugin_views.go), one at a time, and why each view failed (WARN0380)
+	parallelViewAt      time.Time                         `json:"-"`
+	ariaPackAt          time.Time                         `json:"-"` // the last look for pending packs (cluster_replplugin_pack.go)
+	ariaPackRunning     atomic.Bool                       `json:"-"`
+	parallelViewRunning atomic.Bool                       `json:"-"`
+	parallelViewWhy     atomic.Pointer[map[string]string] `json:"-"`
+	replStreamKeys      sync.Map                          `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
 	// ReplicationStreamsStatus: the S3 CDC stream ends of the cluster (ReplicationStreams), refreshed
 	// each tick: the GUI shows the publish as a replica of the master
 	ReplicationStreamsStatus []ReplicationStreamStatus `json:"replicationStreams"`
