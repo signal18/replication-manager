@@ -475,6 +475,13 @@ type Index struct {
 	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's
 	// id: turning it on or off is a new index, filled again by its init.
 	DocID *bool `toml:"doc_id,omitempty" json:"docId,omitempty"`
+	// SharedTable, Slice: an index that fills one slice of a table several indexes fill (its Table
+	// is the slice's own, <t>_s<slice>): the shared front <t> replication-manager makes and its
+	// slice id. A destination that changes what its slice's table reads (the S3 plugin's repoint,
+	// its version switch) repoints the shared front's partitions of its slice too
+	// (dbhelper.RepointSharedFrontSlice) before dropping a table the front may read. "" and 0: none
+	SharedTable string `toml:"shared_table,omitempty" json:"sharedTable,omitempty"`
+	Slice       int    `toml:"slice,omitempty" json:"slice,omitempty"`
 }
 
 // DocIDColumn is the column of an index's document id, the last of its destination table.

@@ -45,19 +45,21 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	}
 	if idx.Slice > 0 {
 		// a slice of a shared front: the MariaDB destination's row engines (InnoDB, Aria, RocksDB),
-		// whose slice tables the front reads by name; an S3 slice needs the S3 plugin's repoint of
-		// the shared front, a PostgreSQL target a front of its own (T23): not built yet
+		// whose slice tables the front reads by name; the S3 destination, whose S3 tables the front
+		// reads by partition (its plugin repoints them, CDC_S3_STREAM.md "S3 slices"); a PostgreSQL
+		// target, whose front is a view UNION ALL of the slices' tables
 		switch dest := cluster.analyticIndexDest(idx); dest {
-		case ReplicationPluginMariaDBMariaDBCDC:
+		case ReplicationPluginMariaDBMariaDBCDC, ReplicationPluginMariaDBS3CDC:
+			// the shared front is a Spider table: Spider loadable on the child, as an index engine is
+			// (its db tag added, WARN0369 until a rolling restart loads it), or refused saying why
+			front := idx
+			front.TargetEngine = "spider"
+			if err := cluster.indexEngineTag(front); err != nil {
+				return err
+			}
+		case ReplicationPluginMariaDBPostgreSQLCDC:
 		default:
-			return fmt.Errorf("index %s: a slice (several indexes into one table) goes through the MariaDB destination (InnoDB, Aria, RocksDB); %s takes none yet", idx.Name, dest)
-		}
-		// the shared front is a Spider table: Spider loadable on the child, as an index engine is
-		// (its db tag added, WARN0369 until a rolling restart loads it), or refused saying why
-		front := idx
-		front.TargetEngine = "spider"
-		if err := cluster.indexEngineTag(front); err != nil {
-			return err
+			return fmt.Errorf("index %s: a slice (several indexes into one table) goes through the MariaDB destination (InnoDB, Aria, RocksDB), the S3 destination or a PostgreSQL target; %s takes none", idx.Name, dest)
 		}
 	}
 	if err := cluster.indexEngineTag(idx); err != nil {
@@ -471,6 +473,7 @@ func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPlu
 		// cdc_source; every engine, version and switch of it is a single-stream index's on that
 		// table, the shared front <t> made by replication-manager (syncSharedFronts)
 		idx.Table = e.SliceTable()
+		idx.SharedTable, idx.Slice = e.SlaveTable, e.Slice
 		if q, err := config.SliceQuery(e.SQL, e.Slice); err == nil {
 			idx.SQL = q
 		}

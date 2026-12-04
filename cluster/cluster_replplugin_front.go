@@ -79,7 +79,10 @@ func (cluster *Cluster) syncSharedFronts() {
 		why := map[string]string{}
 		if groups := sharedFrontGroups(cluster.Conf.ReplicationPluginIndexList()); len(groups) > 0 {
 			if m := cluster.GetMaster(); m != nil && m.Conn != nil && !m.IsDown() { // else the master's own state says why
-				spider := cluster.ensureFrontSpider(m)
+				spider := ""
+				if !m.IsPostgreSQLHost() { // a PostgreSQL target's front is a view
+					spider = cluster.ensureFrontSpider(m)
+				}
 				for _, g := range groups {
 					if spider != "" {
 						why[g.schema+"."+g.table] = spider
@@ -140,28 +143,70 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 	}
 	defer conn.Close()
 	if dbhelper.IsPostgresConn(conn) {
-		return "a PostgreSQL target has no Spider front (several indexes into one table: MariaDB targets only)"
+		// a PostgreSQL target: a view UNION ALL of the slices' tables (PostgreSQL appends them,
+		// never materializes), made again when a slice is added or removed
+		var tables []string
+		for _, e := range g.slices {
+			ok, q, err := dbhelper.TableExists(ctx, conn, g.schema, e.SliceTable())
+			if err != nil {
+				return fmt.Sprintf("%v (%s)", err, q)
+			}
+			if ok {
+				tables = append(tables, e.SliceTable())
+			}
+		}
+		if len(tables) == 0 {
+			return ""
+		}
+		made, q, err := dbhelper.SyncSharedFrontViewPostgres(ctx, conn, g.schema, g.table, tables)
+		if err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
+		if made {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Shared front %s.%s of %s: %s", g.schema, g.table, cluster.Name, q)
+		}
+		return ""
 	}
 	// the slices whose table exists (made by its first build): a partition reading a missing table
 	// makes the whole front fail
-	var have []config.ReplicationPluginIndex
+	var want []dbhelper.FrontSlice
+	column, like := "", ""
 	for _, e := range g.slices {
 		ok, q, err := dbhelper.TableExists(ctx, conn, g.schema, e.SliceTable())
 		if err != nil {
 			return fmt.Sprintf("%v (%s)", err, q)
 		}
-		if ok {
-			have = append(have, e)
+		if !ok {
+			continue
 		}
+		// an S3 slice's table is its plugin's Spider front: its S3 tables read directly
+		fs, col, q, err := dbhelper.FrontSliceOf(ctx, conn, g.schema, e.SliceTable(), e.Slice)
+		if err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
+		if len(fs.Parts) > 0 {
+			if column != "" && !strings.EqualFold(column, col) {
+				return fmt.Sprintf("its S3 slices are partitioned on %s and %s: one partition column for one table", column, col)
+			}
+			column = col
+		} else if like == "" {
+			like = e.SliceTable() // a table of rows: the front's columns from it
+		}
+		want = append(want, fs)
 	}
-	if len(have) == 0 {
+	if len(want) == 0 {
 		return ""
 	}
-	keys := frontKeys(len(have), cluster.GetProvDbuFromConfigPerNode())
-	want := make([]dbhelper.FrontSlice, len(have))
-	for i, e := range have {
-		want[i] = dbhelper.FrontSlice{Slice: e.Slice, Table: e.SliceTable(), Server: dbhelper.SpiderLinkKeyName(g.schema, i%keys)}
+	if like == "" {
+		like = g.slices[0].SliceTable()
+		for _, e := range g.slices {
+			if e.Slice == want[0].Slice {
+				like = e.SliceTable()
+			}
+		}
 	}
+	keys := frontKeys(dbhelper.FrontPartitionCount(want), cluster.GetProvDbuFromConfigPerNode())
+	dbhelper.AssignFrontServers(g.schema, want, keys)
 	exists, q, err := dbhelper.TableExists(ctx, conn, g.schema, g.table)
 	if err != nil {
 		return fmt.Sprintf("%v (%s)", err, q)
@@ -179,7 +224,7 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 		if err != nil {
 			return fmt.Sprintf("%v (%s)", err, q)
 		}
-		if slices.Equal(dbhelper.SharedFrontSlices(d), want) {
+		if dbhelper.EqualFrontSlices(dbhelper.SharedFrontSlices(d), want) {
 			return ""
 		}
 	}
@@ -204,18 +249,15 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 			return fmt.Sprintf("%v (%s)", err, q)
 		}
 	}
-	like := have[0].SliceTable()
-	for _, e := range have {
-		if spider, _, err := dbhelper.IsSpiderTable(ctx, conn, g.schema, e.SliceTable()); err == nil && !spider {
-			like = e.SliceTable() // a table of rows (an S3 slice's table is a Spider front itself)
-			break
-		}
-	}
 	ddl, q, err := dbhelper.GetTableDefinition(ctx, conn, g.schema, like)
 	if err != nil {
 		return fmt.Sprintf("%v (%s)", err, q)
 	}
-	stmts, err := dbhelper.SharedFrontStatements(g.schema, g.table, g.table+"_fnew", g.table+"_fold", like, strings.Contains(ddl, "PARTITION BY"), dbhelper.PrimaryKeyOfDefinition(ddl), want, exists)
+	body, err := dbhelper.TableBodyOfDefinition(ddl)
+	if err != nil {
+		return fmt.Sprintf("%s.%s: %v", g.schema, like, err)
+	}
+	stmts, err := dbhelper.SharedFrontStatements(g.schema, g.table, g.table+"_fnew", g.table+"_fold", body, dbhelper.PrimaryKeyOfDefinition(ddl), column, want, exists)
 	if err != nil {
 		return err.Error()
 	}

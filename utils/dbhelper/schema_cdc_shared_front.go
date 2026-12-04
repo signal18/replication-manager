@@ -6,6 +6,7 @@ package dbhelper
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -76,19 +77,45 @@ func ReleaseNamedLock(ctx context.Context, conn *sqlx.Conn, name string) (string
 	return query, err
 }
 
-// FrontSlice is one slice of a shared front: its id, the table its partition reads, the Spider
-// server it reads it through.
+// FrontSlice is one slice of a shared front: its id, and either the table its one partition reads
+// with the Spider server it reads it through (a row engine's slice: its table read by name), or
+// the partitions of an S3 slice read directly (Parts: each S3 table its own front reads now, by
+// period; Spider over Spider is never made), then a catch-all reading Empty when its last period
+// partition is bounded (no row of the slice lies above it, but the next slice's partitions would
+// take them).
 type FrontSlice struct {
 	Slice  int
 	Table  string
 	Server string
+	Parts  []FrontSlicePart
+	// Empty, EmptyServer: the catch-all of a slice read by Parts (the slice front's empty table),
+	// "" when its last part is MAXVALUE
+	Empty, EmptyServer string
+}
+
+// FrontSlicePart is one period partition of a slice read by partition: its name in the slice's
+// own front, its bound there (a RANGE COLUMNS literal or MAXVALUE), the table it reads now.
+type FrontSlicePart struct {
+	Name, LessThan, Table, Server string
 }
 
 // slicePartition is the name of slice's partition in the shared front.
 func slicePartition(slice int) string { return "s" + strconv.Itoa(slice) }
 
-var slicePartitionName = regexp.MustCompile(`^s([0-9]+)$`)
+// slicePeriodPartition is the name of slice's period partition p in the shared front.
+func slicePeriodPartition(slice int, p string) string { return "s" + strconv.Itoa(slice) + "_" + p }
+
+// sliceCatchAll: the name of the catch-all of a slice read by partition
+const sliceCatchAll = "cdcmax"
+
+var slicePartitionName = regexp.MustCompile(`^s([0-9]+)(?:_(.+))?$`)
 var frontServerRe = regexp.MustCompile(`srv "([^"]+)"`)
+
+// rangeBound: a RANGE COLUMNS bound the CDC writes (a date, a datetime, an integer) or MAXVALUE
+var rangeBound = regexp.MustCompile(`^('[0-9: .-]{1,32}'|-?[0-9]{1,20}|MAXVALUE)$`)
+
+// frontBound: a shared front's partition bound, its slice first when it partitions on two columns
+var frontBound = regexp.MustCompile(`^([0-9]{1,5},)?('[0-9: .-]{1,32}'|-?[0-9]{1,20}|MAXVALUE)$`)
 
 // SharedFrontSlices are the slices the shared front's definition reads (SHOW CREATE TABLE, never
 // information_schema: schema_spider_safe.go), in its partitions' order.
@@ -100,16 +127,120 @@ func SharedFrontSlices(d SpiderDefinition) []FrontSlice {
 			continue
 		}
 		s, _ := strconv.Atoi(m[1])
-		fs := FrontSlice{Slice: s}
+		var table, server string
 		if t := frontTableRe.FindStringSubmatch(p.Comment); t != nil {
-			fs.Table = t[1]
+			table = t[1]
 		}
 		if v := frontServerRe.FindStringSubmatch(p.Comment); v != nil {
-			fs.Server = v[1]
+			server = v[1]
 		}
-		out = append(out, fs)
+		if m[2] == "" { // the slice whole
+			out = append(out, FrontSlice{Slice: s, Table: table, Server: server})
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1].Slice != s || out[len(out)-1].Table != "" {
+			out = append(out, FrontSlice{Slice: s})
+		}
+		fs := &out[len(out)-1]
+		if m[2] == sliceCatchAll {
+			fs.Empty, fs.EmptyServer = table, server
+			continue
+		}
+		bound := p.LessThan
+		if _, b, ok := strings.Cut(p.LessThan, ","); ok {
+			bound = strings.TrimSpace(b)
+		}
+		fs.Parts = append(fs.Parts, FrontSlicePart{Name: m[2], LessThan: bound, Table: table, Server: server})
 	}
 	return out
+}
+
+// EqualFrontSlices: a and b read the same tables through the same servers, partition by partition.
+func EqualFrontSlices(a, b []FrontSlice) bool {
+	return slices.EqualFunc(a, b, func(x, y FrontSlice) bool {
+		return x.Slice == y.Slice && x.Table == y.Table && x.Server == y.Server && x.Empty == y.Empty &&
+			x.EmptyServer == y.EmptyServer && slices.Equal(x.Parts, y.Parts)
+	})
+}
+
+// AssignFrontServers gives each partition of the shared front (in its order: the slices sorted,
+// each slice whole, or its parts then its catch-all) the connection key of its position modulo
+// keys (decided 10: partition n read through key n mod DBU), so its partitions are scanned at
+// once. The maker (replication-manager) and a slice's repoint (the S3 plugin) give the same.
+func AssignFrontServers(schema string, sl []FrontSlice, keys int) {
+	keys = max(keys, 1)
+	slices.SortFunc(sl, func(a, b FrontSlice) int { return a.Slice - b.Slice })
+	n := 0
+	next := func() string {
+		s := SpiderLinkKeyName(schema, n%keys)
+		n++
+		return s
+	}
+	for i := range sl {
+		if len(sl[i].Parts) == 0 {
+			sl[i].Server = next()
+			continue
+		}
+		for j := range sl[i].Parts {
+			sl[i].Parts[j].Server = next()
+		}
+		if sl[i].Empty != "" {
+			sl[i].EmptyServer = next()
+		}
+	}
+}
+
+// FrontPartitionCount is the count of partitions of a shared front over sl.
+func FrontPartitionCount(sl []FrontSlice) int {
+	n := 0
+	for _, s := range sl {
+		n += max(1, len(s.Parts))
+		if s.Empty != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// FrontSliceOf is how the shared front reads slice, whose table schema.table is: an S3 slice's
+// table is a Spider front itself, partitioned RANGE COLUMNS on one column: its partitions are read
+// directly (the S3 table each reads now), column returned; any other table (a row engine's, or a
+// front on an expression: RANGE (UNIX_TIMESTAMP()), which RANGE COLUMNS cannot take) is read
+// whole, by name. Servers are not given (AssignFrontServers). MariaDB only (Spider).
+func FrontSliceOf(ctx context.Context, conn *sqlx.Conn, schema, table string, slice int) (FrontSlice, string, string, error) {
+	fs := FrontSlice{Slice: slice, Table: table}
+	if IsPostgresConn(conn) {
+		return fs, "", "", fmt.Errorf("a PostgreSQL target has no Spider front")
+	}
+	spider, q, err := IsSpiderTable(ctx, conn, schema, table)
+	if err != nil || !spider {
+		return fs, "", q, err
+	}
+	d, q, err := GetSpiderDefinition(ctx, conn, schema, table)
+	if err != nil {
+		return fs, "", q, err
+	}
+	col := strings.Trim(d.Expression, "`")
+	if d.Method != "RANGE COLUMNS" || len(d.Parts) == 0 || !partitionName.MatchString(col) {
+		return fs, "", q, nil
+	}
+	var parts []FrontSlicePart
+	for _, p := range d.Parts {
+		t := frontTableRe.FindStringSubmatch(p.Comment)
+		if t == nil || !rangeBound.MatchString(p.LessThan) {
+			return fs, "", q, nil // a partition without its own table: read whole
+		}
+		parts = append(parts, FrontSlicePart{Name: p.Name, LessThan: p.LessThan, Table: t[1]})
+	}
+	fs.Table, fs.Parts = "", parts
+	if parts[len(parts)-1].LessThan != "MAXVALUE" {
+		if fs.Empty = d.Table; fs.Empty == "" {
+			if fs.Empty, err = EmptyTableName(table); err != nil {
+				return fs, "", q, err
+			}
+		}
+	}
+	return fs, col, q, nil
 }
 
 var createPrimaryKey = regexp.MustCompile("(?m)^\\s*PRIMARY KEY \\((.*)\\),?\\s*$")
@@ -145,13 +276,27 @@ func GetTableDefinition(ctx context.Context, q rowQueryer, schema, table string)
 	return ddl, query, err
 }
 
-// SharedFrontStatements make the shared front schema.table over slices (sorted by slice, each read
-// through its server), as next from like (a slice's table: the columns, their types, the indexes),
-// its primary key made (cdc_source, pk...) as the partitioning wants every unique key to hold
-// cdc_source, moved to Spider partitioned RANGE COLUMNS(cdc_source), then swapped in by one RENAME
-// with the front there (old, dropped after: a Spider table holds no rows, dropping it never touches
-// the tables it reads), or renamed to it when there is none (swap false). Metadata only.
-func SharedFrontStatements(schema, table, next, old, like string, likePartitioned bool, pk []string, slices_ []FrontSlice, swap bool) ([]string, error) {
+// TableBodyOfDefinition is the columns and keys of a SHOW CREATE TABLE text, "(...)" as written:
+// what a front is made from without CREATE TABLE ... LIKE (LIKE a Spider table, then a change of
+// its partitioning, would copy every row it reads).
+func TableBodyOfDefinition(ddl string) (string, error) {
+	start := strings.Index(ddl, " (\n")
+	end := strings.LastIndex(ddl, "\n) ENGINE=")
+	if start < 0 || end < start {
+		return "", fmt.Errorf("no column list in the definition")
+	}
+	return ddl[start+1 : end+2], nil
+}
+
+// SharedFrontStatements make the shared front schema.table over slices (sorted by slice), as next
+// from body (TableBodyOfDefinition of a slice's table or of the front: the columns, their types,
+// the indexes) made InnoDB and empty, its primary key made (cdc_source, pk...) as the partitioning
+// wants every unique key to hold cdc_source, moved to Spider partitioned RANGE COLUMNS(cdc_source)
+// (each slice whole) or RANGE COLUMNS(cdc_source, column) when a slice is read by partition (an S3
+// slice: one partition per slice and period), then swapped in by one RENAME with the front there
+// (old, dropped after: a Spider table holds no rows, dropping it never touches the tables it
+// reads), or renamed to it when there is none (swap false). Metadata only: no row is copied.
+func SharedFrontStatements(schema, table, next, old, body string, pk []string, column string, slices_ []FrontSlice, swap bool) ([]string, error) {
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return nil, err
@@ -164,16 +309,28 @@ func SharedFrontStatements(schema, table, next, old, like string, likePartitione
 	if err != nil {
 		return nil, err
 	}
-	l, err := quotedTable(schema, like)
-	if err != nil {
-		return nil, err
+	if !strings.HasPrefix(body, "(") || !strings.HasSuffix(body, ")") {
+		return nil, fmt.Errorf("%s.%s: no column list for its front", schema, table)
 	}
 	if len(slices_) == 0 {
 		return nil, fmt.Errorf("%s.%s: no slice for its front", schema, table)
 	}
+	byParts := false
+	for _, s := range slices_ {
+		byParts = byParts || len(s.Parts) > 0
+	}
+	if byParts && !partitionName.MatchString(column) {
+		return nil, fmt.Errorf("%s.%s: the partition column %q of its S3 slices is invalid", schema, table, column)
+	}
 	sorted := slices.Clone(slices_)
 	slices.SortFunc(sorted, func(a, b FrontSlice) int { return a.Slice - b.Slice })
-	parts := make([]string, len(sorted))
+	part := func(name, bound, table, server string) (string, error) {
+		if !partitionName.MatchString(name) || !partitionName.MatchString(table) || !partitionName.MatchString(server) || !frontBound.MatchString(bound) {
+			return "", fmt.Errorf("partition %q: table %q, server %q or bound %q invalid", name, table, server, bound)
+		}
+		return "PARTITION " + QuoteMySQLIdentifier(name) + " VALUES LESS THAN (" + bound + ") COMMENT='table \"" + table + "\", srv \"" + server + "\"'", nil
+	}
+	var parts []string
 	for i, s := range sorted {
 		if i > 0 && s.Slice == sorted[i-1].Slice {
 			return nil, fmt.Errorf("slice %d twice", s.Slice)
@@ -181,10 +338,34 @@ func SharedFrontStatements(schema, table, next, old, like string, likePartitione
 		if _, err := SliceTableName(table, s.Slice); err != nil {
 			return nil, err
 		}
-		if !partitionName.MatchString(s.Table) || !partitionName.MatchString(s.Server) {
-			return nil, fmt.Errorf("slice %d: table %q or server %q invalid", s.Slice, s.Table, s.Server)
+		id := strconv.Itoa(s.Slice)
+		add := func(name, bound, table, server string) error {
+			p, err := part(name, bound, table, server)
+			parts = append(parts, p)
+			return err
 		}
-		parts[i] = "PARTITION " + QuoteMySQLIdentifier(slicePartition(s.Slice)) + " VALUES LESS THAN (" + strconv.Itoa(s.Slice+1) + ") COMMENT='table \"" + s.Table + "\", srv \"" + s.Server + "\"'"
+		switch {
+		case !byParts:
+			err = add(slicePartition(s.Slice), strconv.Itoa(s.Slice+1), s.Table, s.Server)
+		case len(s.Parts) == 0:
+			err = add(slicePartition(s.Slice), id+",MAXVALUE", s.Table, s.Server)
+		default:
+			for _, p := range s.Parts {
+				if err == nil {
+					err = add(slicePeriodPartition(s.Slice, p.Name), id+","+p.LessThan, p.Table, p.Server)
+				}
+			}
+			if err == nil && s.Parts[len(s.Parts)-1].LessThan != "MAXVALUE" {
+				if s.Empty == "" {
+					err = fmt.Errorf("slice %d: its last partition is bounded and it has no empty table to read above it", s.Slice)
+				} else {
+					err = add(slicePeriodPartition(s.Slice, sliceCatchAll), id+",MAXVALUE", s.Empty, s.EmptyServer)
+				}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("slice %d: %w", s.Slice, err)
+		}
 	}
 	key := []string{QuoteMySQLIdentifier(SliceColumn)}
 	for _, c := range pk {
@@ -192,18 +373,108 @@ func SharedFrontStatements(schema, table, next, old, like string, likePartitione
 			key = append(key, QuoteMySQLIdentifier(c))
 		}
 	}
-	out := []string{
+	cols := QuoteMySQLIdentifier(SliceColumn)
+	if byParts {
+		cols += ", " + QuoteMySQLIdentifier(column)
+	}
+	first := frontServerRe.FindStringSubmatch(parts[0])[1]
+	return append([]string{
 		"DROP TABLE IF EXISTS " + n,
 		"DROP TABLE IF EXISTS " + o,
-		"CREATE TABLE " + n + " LIKE " + l,
+		"CREATE TABLE " + n + " " + body + " ENGINE=InnoDB",
+		"ALTER TABLE " + n + " DROP PRIMARY KEY, ADD PRIMARY KEY (" + strings.Join(key, ", ") + ")",
+		"ALTER TABLE " + n + " ENGINE=SPIDER COMMENT='wrapper \"mysql\", srv \"" + first + "\"' PARTITION BY RANGE COLUMNS(" + cols + ") (" + strings.Join(parts, ", ") + ")",
+	}, swapStatements(t, n, o, swap)...), nil
+}
+
+// RepointSharedFrontSlice makes the shared front schema.shared read slice as its table
+// schema.sliceTable reads it now (FrontSliceOf: an S3 slice's current S3 tables), every other
+// slice's partitions kept as the front's definition has them, under the front's named lock (the
+// maker, replication-manager, takes it too), waiting at most lockWait seconds. Called by a
+// destination that changes what its slice's table reads (an S3 rebuild's repoint, a version
+// switch, partitions added or dropped) before it drops a table the front may read. Nothing when the
+// front does not exist or is not a Spider table (replication-manager makes it), or reads the slice
+// that way already. The statements run are returned.
+func RepointSharedFrontSlice(ctx context.Context, conn *sqlx.Conn, schema, shared string, slice int, sliceTable string, lockWait int) ([]string, error) {
+	if IsPostgresConn(conn) {
+		return nil, fmt.Errorf("a PostgreSQL target has no Spider front")
 	}
-	if likePartitioned {
-		out = append(out, "ALTER TABLE "+n+" REMOVE PARTITIONING")
+	if spider, q, err := IsSpiderTable(ctx, conn, schema, shared); err != nil || !spider {
+		if err != nil {
+			err = fmt.Errorf("%w (%s)", err, q)
+		}
+		return nil, err
 	}
-	return append(append(out,
-		"ALTER TABLE "+n+" DROP PRIMARY KEY, ADD PRIMARY KEY ("+strings.Join(key, ", ")+")",
-		"ALTER TABLE "+n+" ENGINE=SPIDER COMMENT='wrapper \"mysql\", srv \""+sorted[0].Server+"\"' PARTITION BY RANGE COLUMNS("+QuoteMySQLIdentifier(SliceColumn)+") ("+strings.Join(parts, ", ")+")",
-	), swapStatements(t, n, o, swap)...), nil
+	lock := SharedFrontLockName(schema, shared)
+	got, q, err := GetNamedLock(ctx, conn, lock, lockWait)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	if !got {
+		return nil, fmt.Errorf("the named lock %s of the shared front %s.%s is held by another session past %d s", lock, schema, shared, lockWait)
+	}
+	defer ReleaseNamedLock(context.Background(), conn, lock)
+	ddl, q, err := GetTableDefinition(ctx, conn, schema, shared)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	d := parseSpiderDefinition(ddl)
+	cur := SharedFrontSlices(d)
+	fs, col, q, err := FrontSliceOf(ctx, conn, schema, sliceTable, slice)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	servers := map[string]bool{}
+	column := ""
+	if cols := strings.Split(d.Expression, ","); len(cols) == 2 {
+		column = strings.Trim(strings.TrimSpace(cols[1]), "`")
+	}
+	next := slices.Clone(cur)
+	found := false
+	for i, s := range next {
+		next[i].Parts = slices.Clone(s.Parts) // AssignFrontServers writes into them: cur kept as read
+		for _, v := range append([]string{s.Server, s.EmptyServer}, func() []string {
+			var o []string
+			for _, p := range s.Parts {
+				o = append(o, p.Server)
+			}
+			return o
+		}()...) {
+			if v != "" {
+				servers[v] = true
+			}
+		}
+		if s.Slice == slice {
+			next[i], found = fs, true
+		}
+	}
+	if !found {
+		return nil, nil // not a slice of this front (yet): replication-manager adds it
+	}
+	if len(fs.Parts) > 0 {
+		if column != "" && !strings.EqualFold(column, col) {
+			return nil, fmt.Errorf("slice %d is partitioned on %s, the shared front %s.%s on %s", slice, col, schema, shared, column)
+		}
+		column = col
+	}
+	AssignFrontServers(schema, next, len(servers))
+	if EqualFrontSlices(cur, next) {
+		return nil, nil
+	}
+	body, err := TableBodyOfDefinition(ddl)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := SharedFrontStatements(schema, shared, shared+"_fnew", shared+"_fold", body, PrimaryKeyOfDefinition(ddl), column, next, true)
+	if err != nil {
+		return nil, err
+	}
+	for i, s := range stmts {
+		if _, err := conn.ExecContext(ctx, s); err != nil {
+			return stmts[:i+1], fmt.Errorf("%w (%s)", err, s)
+		}
+	}
+	return stmts, nil
 }
 
 // swapStatements put next in place of table: one RENAME with the old one moved aside, then
@@ -242,4 +513,76 @@ func EnsureSpiderLinkKeys(ctx context.Context, conn *sqlx.Conn, schema string, k
 		servers = append(servers, SpiderLinkKeyName(schema, k))
 	}
 	return servers, strings.Join(ran, "; "), nil
+}
+
+// The shared front of a PostgreSQL target (CDC_S3_STREAM.md, "Several streams into one destination
+// table", PostgreSQL): a view UNION ALL of the slices' tables, never a declarative partitioned
+// table with the slices attached. PostgreSQL flattens a UNION ALL view into an Append of its
+// tables (no materialization, unlike MariaDB): each branch gets the query's conditions, scanned
+// in parallel (Parallel Append), each slice's own range partitions pruned in its branch. ATTACH
+// PARTITION would need the parent's key to hold cdc_source and each slice table's unique index to
+// match it (an index built on each slice), and takes a lock on the slice's table, which its own
+// plugin is writing, at each attach; a view is replaced in one transaction, metadata only, its
+// slice tables untouched. Its comment names the tables it reads (sharedFrontViewComment): what the
+// maker compares to decide whether to make it again.
+
+// sharedFrontViewComment is the comment of a shared front view over tables.
+func sharedFrontViewComment(tables []string) string {
+	return "cdc shared front: " + strings.Join(tables, ",")
+}
+
+// SharedFrontViewStatementsPostgres make the view schema.table over tables (the slices' tables, in
+// slice order), dropped and made again (one transaction: its readers see the old or the new one).
+func SharedFrontViewStatementsPostgres(schema, table string, tables []string) ([]string, error) {
+	v, err := pgTable(schema, table)
+	if err != nil {
+		return nil, err
+	}
+	if len(tables) == 0 {
+		return nil, fmt.Errorf("%s.%s: no slice for its front", schema, table)
+	}
+	sel := make([]string, len(tables))
+	for i, t := range tables {
+		qt, err := pgTable(schema, t)
+		if err != nil {
+			return nil, err
+		}
+		if !partitionName.MatchString(t) {
+			return nil, fmt.Errorf("slice table %q invalid", t)
+		}
+		sel[i] = "SELECT * FROM " + qt
+	}
+	return []string{
+		"DROP VIEW IF EXISTS " + v,
+		"CREATE VIEW " + v + " AS " + strings.Join(sel, " UNION ALL "),
+		"COMMENT ON VIEW " + v + " IS '" + sharedFrontViewComment(tables) + "'",
+	}, nil
+}
+
+// SyncSharedFrontViewPostgres makes the shared front view schema.table over tables when it does not
+// read them already (its comment); a table of that name that is not a view is never dropped (an
+// index that filled it alone): an error saying so. It returns whether it made it, and the
+// statements run. PostgreSQL only: a MariaDB target has the Spider front (SharedFrontStatements).
+func SyncSharedFrontViewPostgres(ctx context.Context, conn RebindExecConn, schema, table string, tables []string) (bool, string, error) {
+	if !IsPostgresConn(conn) {
+		return false, "", fmt.Errorf("a view front is a PostgreSQL target's: MariaDB has the Spider front")
+	}
+	query := "SELECT c.relkind::text, COALESCE(obj_description(c.oid, 'pg_class'), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2"
+	var kind, comment string
+	err := conn.QueryRowContext(ctx, query, schema, table).Scan(&kind, &comment)
+	switch {
+	case err == sql.ErrNoRows:
+	case err != nil:
+		return false, query, err
+	case kind != "v":
+		return false, query, fmt.Errorf("%s.%s exists and is not a shared front (a table an index filled alone before the slices): it is never dropped, rename or drop it and the front is made", schema, table)
+	case comment == sharedFrontViewComment(tables):
+		return false, query, nil
+	}
+	stmts, err := SharedFrontViewStatementsPostgres(schema, table, tables)
+	if err != nil {
+		return false, "", err
+	}
+	q, err := runPostgresTx(ctx, conn, stmts)
+	return err == nil, q, err
 }

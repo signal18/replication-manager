@@ -551,14 +551,41 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   `GET_LOCK('cdc_front:<schema>.<t>')`, one RENAME), `spider_direct_aggregate=0`, its Spider server
   the one the CDC fronts use; information_schema never asks it its statistics
   (`schema_spider_safe.go`).
-- **S3 slices without Spider over Spider:** an S3 slice's table is itself a Spider front over its S3
-  partition tables, and its rebuild repoints those partitions (and drops the S3 table replaced). The
-  shared front can read the S3 tables directly (`RANGE COLUMNS(cdc_source, <period>)`, a partition per
-  slice and period) only if the S3 plugin's repoint and its version switch rewrite the shared front's
-  partitions of their slice as well, under the same named lock, before the replaced S3 table is
-  dropped (else the shared front reads a dropped table until repman's next pass). That is a change
-  of the enterprise S3 plugin (`Packer.Repoint`, the VersionKeeper's switch), to be done with the
-  core's.
+- **S3 slices without Spider over Spider (built 04/12):** an S3 slice's table `<t>_s<slice>` is its
+  plugin's Spider front over its per-partition S3 tables. The shared front reads those S3 tables
+  directly: it is partitioned `RANGE COLUMNS(cdc_source, <period column>)`, a partition
+  `s<slice>_<p>` per slice and period reading the S3 table the slice's own front reads for `<p>` now,
+  then `s<slice>_cdcmax` `(slice, MAXVALUE)` reading the slice's empty table when its last period is
+  bounded (else the next slice's first partition would be where its later rows go); a row-engine
+  slice of the same table is one partition `(slice, MAXVALUE)` reading its table by name
+  (`dbhelper.FrontSliceOf`, `SharedFrontStatements`). A front on an expression (`RANGE
+  (UNIX_TIMESTAMP())`, a TIMESTAMP column) cannot go into `RANGE COLUMNS`: that slice is read whole,
+  through its own front. The partitions are mapped to the connection keys by position (partition n
+  to key n mod keys, `AssignFrontServers`), the same rule for repman and the plugin.
+  **The S3 plugin repoints its slice** (`repl-mariadb-s3-cdc`, `repointShared`): every time it makes
+  its own front again (a rebuild's `Repoint`, partitions added, a `-schema` element), when its
+  version is switched in (`Switched`), and before it drops the S3 tables of purged partitions
+  (`PartitionsDropped`), it calls `dbhelper.RepointSharedFrontSlice`: under
+  `GET_LOCK('cdc_front:<schema>.<t>')` (waiting up to 60 s: repman holds it for a few metadata
+  statements), it reads the shared front's definition, replaces its slice's partitions by what its
+  own front reads now, keeps every other slice's as written, and swaps the next front in by one
+  RENAME; the rebuild drops the replaced S3 table only after. The plugin learns that its table is a
+  slice from its index (`wire.Index.SharedTable`, `Slice`; `cdc.SharedFrontOf`). The front is made
+  from the columns of a slice's definition (`TableBodyOfDefinition`), never `CREATE TABLE ... LIKE`
+  a table that may be Spider: changing the partitioning of a Spider table copies every row it reads.
+  repman's pass every 15 s compares the same layout (`EqualFrontSlices`) and repairs a front a
+  plugin could not repoint.
+- **PostgreSQL target (built 04/12): a view, not partitions.** The shared front is `CREATE VIEW <t>
+  AS SELECT * FROM <t>_s1 UNION ALL SELECT * FROM <t>_s2 ...`, dropped and made again in one
+  transaction when a slice is added or removed, its comment naming the tables it reads (what repman
+  compares: `dbhelper.SyncSharedFrontViewPostgres`). Why a view: PostgreSQL flattens a UNION ALL
+  view into an Append of its tables (no materialization, unlike MariaDB), gives each branch the
+  query's conditions, scans them in parallel (Parallel Append) and prunes each slice's own range
+  partitions in its branch. A declarative parent with the slices attached (`ATTACH PARTITION`) would
+  need its key to hold `cdc_source` and each slice table's unique index to match it (an index built
+  on each slice), and takes a lock on a slice table its plugin is writing at each attach; a view is
+  metadata only, the slices' tables untouched. A table `<t>` that is not a view is never dropped
+  (WARN0379 says so).
 
 8. **Tests:** unit tests of the put's refusals, the front statements (one slice repointed, the others
    kept from the definition), the named lock; on dev3 two sources (dev3 and a second parent cluster)
@@ -572,9 +599,9 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   into a table when both have a slice, refuses one without, one whose slice another index of that
   table holds, a table copy with a slice, a query that does not start with a plain SELECT (no
   DISTINCT or other modifier: the slice's column goes first in its select list), each with the
-  reason; the cluster refuses a slice whose destination is not the MariaDB destination (an S3 slice
-  needs the S3 plugin's repoint of the shared front, a PostgreSQL target a front of its own: not
-  built yet).
+  reason; the cluster takes a slice through the MariaDB destination, the S3 destination (the S3
+  plugin repoints its slice's partitions of the shared front) or a PostgreSQL target (a view), and
+  refuses any other destination with the reason.
 - **repman names each slice's table** (`replPluginIndexOf`): the plugin gets `<t>_s<slice>` and the
   query `SELECT <slice> AS cdc_source, ...` (`config.SliceQuery`). No plugin change: every version,
   init, delta and switch of the slice is a single-stream index's on its own table.
@@ -599,9 +626,8 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   diff of the front against the slices' query on the source: 2,807,087 lines, 0 apart; a reload of
   slice 1 while slice 2 kept applying (the front readable throughout, slice 2's rows moving); a
   kill -9 of slice 1's plugin during its build (the version aborted, built again, switched); then a
-  full diff: 2,845,924 lines, 0 apart, no version table left. Not built: S3 slices (the S3 plugin's
-  repoint of the shared front), a PostgreSQL target's front; both refused at the put with the
-  reason.
+  full diff: 2,845,924 lines, 0 apart, no version table left. S3 slices and a PostgreSQL target's
+  view: "S3 slices without Spider over Spider" and "PostgreSQL target" above.
 
 ### Versions: what is built (04/12)
 
@@ -638,7 +664,7 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
 - **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
   must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
   plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
-  Spider front's connection keys of a single-stream front; S3 and PostgreSQL slices of a shared front; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+  Spider front's connection keys of a single-stream front; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
 - **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
   check a full line diff of the index against its query on the source): the first build, a reload,
   a changed definition (the live version updated during the build), two versions in flight, a
