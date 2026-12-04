@@ -475,6 +475,10 @@ the in-flight tuner settling at 11-13. Decided:
     4-core quota the whole load (no session waiting: each loads its own key range). A load table
     per part, merged at the init-end, was not needed: with the slices in one table the target is
     saturated on CPU, not on its B-tree; the merge would copy every row twice.
+    The next window's parts are read and decompressed while the current window writes
+    (`readAhead`, at most a window's count and loadWindowBytesMax of them), and each part of a
+    window is written as soon as it is prepared, the next one prepared meanwhile: the target no
+    longer idles between windows (20 s per window of four gigabyte parts end to end, dev3).
 8. **The document id check runs after the switch (04/12).** The count of rows and distinct
    document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
    24M rows. It now runs once the table serves (its version switched in), in the background, one

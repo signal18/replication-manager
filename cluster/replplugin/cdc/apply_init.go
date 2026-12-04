@@ -479,7 +479,7 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if m, files, err := readSeq(a.tr, rest[i]); err == nil {
+			if m, files, err := a.readCached(rest[i]); err == nil {
 				read[i] = &readCheckpoint{seq: rest[i], m: m, files: files}
 			}
 		}(i)
@@ -547,7 +547,14 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	withDeletes := a.initPartDeletes(key)
-	writes := make([]*initWrite, len(window))
+	// each part written as soon as it is prepared (its partitions and load tables made, one part
+	// at a time: metadata), the next one prepared meanwhile: the target idled while a whole window
+	// was prepared (04/12)
+	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
+	started := time.Now()
+	errs := make([]error, len(window))
+	rows := make([]int64, len(window))
+	var wg sync.WaitGroup
 	for i, c := range window {
 		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
 		c.m.Tables = intoTable(c.m.Tables, buildTable(done, c.m.Init.Schema, c.m.Init.Table))
@@ -558,16 +565,9 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 		}
 		w, err := a.prepareInitPart(ctx, db, idx, c.m, c.files, withDeletes, building(done, c.m.Init.Schema, c.m.Init.Table))
 		if err != nil {
-			return 0, fmt.Errorf("checkpoint %d: %w", c.seq, err) // nothing written yet
+			errs[i] = err // the parts after it not started: applied again with it
+			break
 		}
-		writes[i] = w
-	}
-	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
-	started := time.Now()
-	errs := make([]error, len(window))
-	rows := make([]int64, len(window))
-	var wg sync.WaitGroup
-	for i, w := range writes {
 		if w == nil {
 			continue
 		}
