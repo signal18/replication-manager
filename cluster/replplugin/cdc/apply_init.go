@@ -204,7 +204,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 					return fmt.Errorf("index %s: %s.%s to ColumnStore: %w (%s)", idx.Name, e.Schema, table, err, strings.Join(queries, "; "))
 				}
 			}
-		} else if engine != "" && !strings.EqualFold(engine, "InnoDB") {
+		} else if engine = loadEngine(idx, table != e.Table); engine != "" && !strings.EqualFold(engine, "InnoDB") {
 			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, table, engine, nil); err != nil {
 				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, table, engine, err, q)
 			}
@@ -216,6 +216,39 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		}
 	}
 	return a.schemaApplied(e, done)
+}
+
+// loadEngine is the engine a table of idx is made in: a version's (versioned) in the index's
+// shadow-reload-engine when set, moved to its target engine once loaded (toTargetEngine); else
+// the target engine.
+func loadEngine(idx wire.Index, versioned bool) string {
+	if versioned && strings.TrimSpace(idx.ShadowReloadEngine) != "" {
+		return idx.ShadowReloadEngine
+	}
+	return idx.TargetEngineName()
+}
+
+// toTargetEngine moves a version loaded in its shadow-reload-engine to the index's target engine,
+// once assembled, before its catch-up and its switch; nothing when it was loaded in it.
+func (a *applier) toTargetEngine(ctx context.Context, conn *sqlx.Conn, idx wire.Index, schema string, v *wire.IndexVersion) error {
+	load, target := loadEngine(idx, true), idx.TargetEngineName()
+	if target == "" {
+		target = "InnoDB"
+	}
+	if strings.EqualFold(load, target) || strings.TrimSpace(idx.ShadowReloadEngine) == "" {
+		return nil
+	}
+	if has, q, err := dbhelper.TableExists(ctx, conn, schema, v.Table); err != nil {
+		return fmt.Errorf("%w (%s)", err, q)
+	} else if !has {
+		return nil // switched already
+	}
+	q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, v.Table, target, nil)
+	if err != nil {
+		return fmt.Errorf("version %s of %s to %s: %w (%s)", v.UUID, schema, target, err, q)
+	}
+	a.ranOnTarget(q, 0)
+	return nil
 }
 
 // schemaColumnNames: the names of e's columns, in order.
@@ -429,7 +462,7 @@ func (a *applier) loadsConcurrently(m wire.Manifest) bool {
 		return false
 	}
 	idx, ok := a.indexByID(m.Init.Index)
-	return ok && l.LoadsInitConcurrently(idx.TargetEngineName())
+	return ok && l.LoadsInitConcurrently(loadEngine(idx, !a.cfg.NoShadow))
 }
 
 // applyInitWindow applies the init parts of a load window at once: prepared one at a time (the
@@ -636,6 +669,9 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 			return err
 		}
 		err = a.assembleVersion(ctx, conn, in.Schema, in.Table, v)
+		if err == nil {
+			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
+		}
 		if err == nil {
 			var has bool
 			var q string

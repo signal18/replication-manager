@@ -452,7 +452,10 @@ type Index struct {
 	// TargetEngine: the destination table's engine on its target (InnoDB, Aria, S3, DuckDB,
 	// as the destination takes them), "" the destination's default; Engine is its alias
 	TargetEngine string `toml:"target_engine" json:"targetEngine,omitempty"`
-	Engine       string `toml:"engine" json:"-"`
+	// ShadowReloadEngine: the engine a new version is loaded in, each table moved to the target
+	// engine before the switch (shadow-reload-engine); empty, the target engine
+	ShadowReloadEngine string `toml:"shadow_reload_engine,omitempty" json:"shadowReloadEngine,omitempty"`
+	Engine             string `toml:"engine" json:"-"`
 	// DocID: the index mode's rows carry a document id (DocIDColumn), a 64-bit number computed
 	// from the row's primary key, the same in every destination (CDC_CORE.md, "The document id of
 	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's

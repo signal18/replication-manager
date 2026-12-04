@@ -23,3 +23,12 @@ func TestLiveIndexesReplaced(t *testing.T) {
 		t.Fatal("no live definitions recorded: none")
 	}
 }
+
+// A version is made in the index's shadow-reload-engine when set, else in its target engine; a
+// table that is not a version always in the target engine.
+func TestLoadEngine(t *testing.T) {
+	idx := wire.Index{TargetEngine: "Aria", ShadowReloadEngine: "InnoDB"}
+	if loadEngine(idx, true) != "InnoDB" || loadEngine(idx, false) != "Aria" || loadEngine(wire.Index{TargetEngine: "Aria"}, true) != "Aria" {
+		t.Fatal(loadEngine(idx, true), loadEngine(idx, false))
+	}
+}

@@ -48,6 +48,10 @@ type ReplicationPluginIndex struct {
 	// TargetEngine: the destination table's engine, as the destination plugin takes them
 	// (InnoDB for repl-mariadb-mariadb-cdc); empty, the plugin's default
 	TargetEngine string `mapstructure:"target-engine" toml:"target-engine" json:"targetEngine,omitempty"`
+	// ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in
+	// before each of its tables is moved to target-engine, before its switch (InnoDB: a fast
+	// concurrent load for a target engine that loads slowly); empty, the target engine itself
+	ShadowReloadEngine string `mapstructure:"shadow-reload-engine" toml:"shadow-reload-engine" json:"shadowReloadEngine,omitempty"`
 	// Destination: the destination plugin this index goes through, as replication-plugin-destination
 	// names one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination
 	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
@@ -304,6 +308,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if strings.ContainsAny(idx.TargetEngine, "`./ ;") || len(idx.TargetEngine) > 64 {
 		return fmt.Errorf("index %s: target-engine %q: an engine name", idx.Name, idx.TargetEngine)
 	}
+	if strings.ContainsAny(idx.ShadowReloadEngine, "`./ ;") || len(idx.ShadowReloadEngine) > 64 {
+		return fmt.Errorf("index %s: shadow-reload-engine %q: an engine name", idx.Name, idx.ShadowReloadEngine)
+	}
 	if idx.MaxKeysPerBatch < 0 {
 		return fmt.Errorf("index %s: max-keys-per-batch is 0 (the default) or more", idx.Name)
 	}
@@ -384,7 +391,7 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 	var b strings.Builder
 	for _, e := range conf.ReplicationPluginIndexes {
 		part := map[string]interface{}{"name": e.Name, "slave-schema": e.SlaveSchema}
-		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "destination": e.Destination} {
+		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "shadow-reload-engine": e.ShadowReloadEngine, "destination": e.Destination} {
 			if v != "" {
 				part[k] = v
 			}

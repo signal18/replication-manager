@@ -445,7 +445,7 @@ func (cluster *Cluster) replPluginIndexes(parent string) []wire.Index {
 func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPluginIndex) wire.Index {
 	idx := wire.Index{Name: e.Name, SQL: e.SQL, Schema: e.SlaveSchema, Table: e.SlaveTable, MaxKeysPerBatch: e.MaxKeysPerBatch,
 		Mode: e.Mode, Tables: e.Tables, Init: e.Init, RangeStep: e.RangeStep, PartitionColumn: e.PartitionColumn,
-		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, Generation: e.Generation, DocID: e.DocID}
+		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, ShadowReloadEngine: e.ShadowReloadEngine, Generation: e.Generation, DocID: e.DocID}
 	if strings.EqualFold(e.Init, wire.InitBackup) {
 		idx.BackupDir = cluster.replPluginBackupDir(parent)
 	}

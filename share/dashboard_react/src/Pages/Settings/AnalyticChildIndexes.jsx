@@ -46,7 +46,7 @@ const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
   const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
-  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
+  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const tableMode = form.mode === 'table'
@@ -187,6 +187,11 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               <FormControl>
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Reload engine</FormLabel>
+                <Input value={form.shadowReloadEngine || ''} onChange={set('shadowReloadEngine')} placeholder='the target engine' />
+                <FormHelperText>Empty: a new version (a build, a reload) is loaded in the target engine. Set (InnoDB): loaded in it, then each table moved to the target engine before the switch.</FormHelperText>
               </FormControl>
               {APP_ENGINES.includes(engineOf(form)) && (
                 <FormControl>
