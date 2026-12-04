@@ -76,7 +76,10 @@ type selectSource struct {
 	cols, key     []string
 	step          int
 	query         string
-	partColumn    string
+	// drive: index mode, the query's driving table (its first), whose primary key the ranges
+	// follow; nil: the query read in one statement
+	drive      *sourceTable
+	partColumn string
 	// minOf: index mode, the source table column the partition column comes from: the init's
 	// earliest value is read there (a lower bound of the query's: its index, never the join)
 	minOf *field
@@ -110,15 +113,14 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	return gtid, from, nil
 }
 
+// each reads the snapshot range by range, each range read whole into memory (bounded by the
+// range step) and its result set closed before its rows go to fn: fn may wait for room in the
+// transport (the backpressure) for as long as it needs, the source then holds an idle
+// transaction (wait_timeout), never a half-read result set it cannot send (net_write_timeout:
+// a 60 s pause at the queue's cap had the source abort the init's query, 04/12).
 func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) error {
 	if s.query != "" {
-		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		_, err = scanEach(rows, nil, fn)
-		return err
+		return s.eachIndexRange(ctx, fn)
 	}
 	keyPos := make([]int, len(s.key))
 	for i, k := range s.key {
@@ -138,20 +140,85 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		var last []interface{}
-		n, err := scanEach(rows, &last, fn)
-		rows.Close()
+		buf, err := readAll(rows)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w (%s)", err, q)
 		}
-		if n < s.step {
+		for _, r := range buf {
+			if err := fn(r); err != nil {
+				return err
+			}
+		}
+		if len(buf) < s.step {
 			return nil
 		}
+		last := buf[len(buf)-1]
 		after = make([]interface{}, len(keyPos))
 		for i, p := range keyPos {
 			after[i] = last[p]
 		}
 	}
+}
+
+// eachIndexRange reads an index's query by ranges of its driving table's primary key (the
+// query's first table, whose key columns the result holds): the range's upper key read on
+// that table's key (step rows), then the query restricted to the range, read whole. A query
+// whose driving table has no key is read in one statement, as before.
+func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}) error) error {
+	if s.drive == nil || len(s.drive.pk) == 0 || len(s.drive.cols) != len(s.drive.pk) || s.step <= 0 {
+		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		_, err = scanEach(rows, nil, fn)
+		return err
+	}
+	var after []interface{}
+	for {
+		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, after, upTo)
+		if err != nil {
+			return err
+		}
+		rows, err := s.conn.QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		buf, err := readAll(rows)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		for _, r := range buf {
+			if err := fn(r); err != nil {
+				return err
+			}
+		}
+		if upTo == nil {
+			return nil // the last range, open above
+		}
+		after = make([]interface{}, len(upTo))
+		for i, v := range upTo {
+			if b, ok := v.([]byte); ok {
+				v = append([]byte(nil), b...)
+			}
+			after[i] = v
+		}
+	}
+}
+
+// readAll reads rows whole (text values, nil a NULL) and closes them.
+func readAll(rows *sql.Rows) ([][]interface{}, error) {
+	defer rows.Close()
+	var out [][]interface{}
+	_, err := scanEach(rows, nil, func(r []interface{}) error {
+		out = append(out, r)
+		return nil
+	})
+	return out, err
 }
 
 func (s *selectSource) close() {
@@ -406,7 +473,13 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 	if err != nil {
 		return nil, err
 	}
-	ss := &selectSource{db: src, query: meta.idx.SQL}
+	ss := &selectSource{db: src, query: meta.idx.SQL, step: meta.idx.RangeStep}
+	if ss.step <= 0 {
+		ss.step = defaultRangeStep
+	}
+	if len(meta.tables) > 0 {
+		ss.drive = &meta.tables[0]
+	}
 	if meta.part != nil {
 		ss.partColumn = meta.part.column
 		ss.minOf = meta.partitionOrigin()

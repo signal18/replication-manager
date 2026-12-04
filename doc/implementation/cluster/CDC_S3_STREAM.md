@@ -149,6 +149,16 @@ model:
 **Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
 reader. The checkpoints keep splitting the rows per destination partition.
 
+**The source read never holds a half-read result set.** Inside the one snapshot, the init reads
+short range SELECTs: a table by ranges of its primary key, an index's query by ranges of its
+driving table's primary key (the range's upper key read on that key, then the query restricted to
+the range, pushed into the derived table). Each range is read whole, its result set closed, before
+its rows go into the stream; the next range is read only when the transport has room. A pause on
+the queue's cap then meets only `wait_timeout` (an idle transaction), never `net_write_timeout`
+(04/12: the source aborted the init's single streamed query after 60 s at the cap, and the
+restarted init emptied ~185M rows). An init restarted resumes or restarts into the shadow, never
+empties a table that serves.
+
 **Two control events in the stream.** The init-start is the `-schema` element (the snapshot GTID,
 the table, and the shadow it loads on a reload); the init-end is the last init part, carrying the
 rows read on the source (`InitPart.Rows`). The "init done" state comes from the init-end received.

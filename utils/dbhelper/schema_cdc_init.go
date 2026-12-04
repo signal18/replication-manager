@@ -55,6 +55,109 @@ func SelectTableRange(ctx context.Context, conn *sqlx.Conn, schema, table string
 	return rows, query, err
 }
 
+// keysetCondition is the condition "the key columns cols (alias-qualified when alias is set) come
+// after the key after", written out (a > ? OR (a = ? AND b > ?)), which a server reads as a
+// range of the key; op ">" after, "<=" up to (a < ? OR (a = ? AND b <= ?)).
+func keysetCondition(alias string, cols []string, key []interface{}, op string) (string, []interface{}, error) {
+	if len(key) != len(cols) || len(cols) == 0 {
+		return "", nil, fmt.Errorf("a key of %d values for %d columns", len(key), len(cols))
+	}
+	strict, last := ">", ">"
+	if op == "<=" {
+		strict, last = "<", "<="
+	}
+	col := func(c string) string {
+		if alias == "" {
+			return QuoteMySQLIdentifier(c)
+		}
+		return alias + "." + QuoteMySQLIdentifier(c)
+	}
+	var ors []string
+	var args []interface{}
+	for i := range cols {
+		var ands []string
+		for j := 0; j < i; j++ {
+			ands = append(ands, col(cols[j])+" = ?")
+			args = append(args, key[j])
+		}
+		o := strict
+		if i == len(cols)-1 {
+			o = last
+		}
+		ands = append(ands, col(cols[i])+" "+o+" ?")
+		args = append(args, key[i])
+		ors = append(ors, "("+strings.Join(ands, " AND ")+")")
+	}
+	return "(" + strings.Join(ors, " OR ") + ")", args, nil
+}
+
+// SelectRangeUpperKey is the key of schema.table's row that closes a range of limit rows after
+// the key after (none: from the start), in key order; nil when fewer rows remain (the range is
+// the last one, open above). Read on an index of the key only, inside the caller's snapshot.
+// MariaDB and MySQL only (see above).
+func SelectRangeUpperKey(ctx context.Context, conn *sqlx.Conn, schema, table string, key []string, after []interface{}, limit int) ([]interface{}, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", fmt.Errorf("a CDC init range of a PostgreSQL source is not read here: its capture has its own initial load")
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(key) == 0 || limit <= 0 {
+		return nil, "", fmt.Errorf("a range of %s.%s needs its key and a limit", schema, table)
+	}
+	query := "SELECT " + quoteColumns(key) + " FROM " + quoted
+	var args []interface{}
+	if len(after) > 0 {
+		where, a, err := keysetCondition("", key, after, ">")
+		if err != nil {
+			return nil, "", err
+		}
+		query += " WHERE " + where
+		args = a
+	}
+	query += fmt.Sprintf(" ORDER BY %s LIMIT 1 OFFSET %d", quoteColumns(key), limit-1)
+	row, err := conn.QueryxContext(ctx, query, args...)
+	if err != nil {
+		return nil, query, err
+	}
+	defer row.Close()
+	if !row.Next() {
+		return nil, query, row.Err()
+	}
+	v, err := row.SliceScan()
+	return v, query, err
+}
+
+// RangeQuery is the denormalizing query sql restricted to the rows whose driving table's key,
+// held by the result columns cols, is after the key after (none: from the start) and up to the
+// key upTo (none: no upper bound): `SELECT * FROM (sql) AS d WHERE <after> AND <up to>`. The
+// condition is on the driving table's primary key, which MariaDB pushes into the derived table
+// (as RestrictedQuery's): each range reads its own rows of the join, never the whole of it.
+func RangeQuery(sql string, cols []string, after, upTo []interface{}) (string, []interface{}, error) {
+	var conds []string
+	var args []interface{}
+	if len(after) > 0 {
+		c, a, err := keysetCondition("d", cols, after, ">")
+		if err != nil {
+			return "", nil, err
+		}
+		conds, args = append(conds, c), append(args, a...)
+	}
+	if len(upTo) > 0 {
+		c, a, err := keysetCondition("d", cols, upTo, "<=")
+		if err != nil {
+			return "", nil, err
+		}
+		conds, args = append(conds, c), append(args, a...)
+	}
+	q := "SELECT * FROM (" + sql + ") AS d"
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	return q, args, nil
+}
+
 // SelectMinOfTable is the smallest value of column in schema.table, as text; "" when there is
 // none. Every identifier is quoted here.
 func SelectMinOfTable(ctx context.Context, conn *sqlx.Conn, schema, table, column string) (string, string, error) {
