@@ -476,6 +476,30 @@ maintainer's decision: no partitioned S3 table any more.
   server). The plugin refuses a target without it, with the reason.
 - **The live view** `<t>_live` is unchanged: it reads the front and the delta.
 
+### information_schema never asks a Spider table its statistics (04/12)
+
+A reload crashed MariaDB 12.3.4 four times on RapidSpace (SIGSEGV in `spider_db_set_names_internal`
+<- `spider_get_sts` <- `ha_spider::info` <- `get_all_tables`): the free-space check of a version
+(`spaceForVersion` -> `dbhelper.GetTablesByEngine`) ran a correlated `EXISTS` over
+`REFERENTIAL_CONSTRAINTS`, which made information_schema open every table of the schema, the S3
+plugin's Spider fronts included, and ask each its status. The rule since (`schema_spider_safe.go`):
+
+- a table's engine is read from its definition only (TABLES' schema, name, engine, type), the table
+  named;
+- statistics (DATA_LENGTH, INDEX_LENGTH, TABLE_ROWS, PARTITIONS, STATISTICS) are read only on a named
+  table that is not Spider, its schema and name bound; never a correlated subquery, never a read over
+  a schema that may hold a Spider table;
+- a Spider table's partitions come from its definition (SHOW CREATE TABLE: `FrontPartitionTables`,
+  and `GetRangeLayout`, `CheckPartitionRange`, `GetPartitionNames` on a Spider table), its size from
+  the tables it reads;
+- foreign keys from InnoDB's dictionary (`INNODB_SYS_FOREIGN`, MySQL 8 `INNODB_FOREIGN`), else per
+  named non-Spider table.
+
+Commits 42fd45e5b (GetTablesByEngine), dd55ca972 (the partition helpers), 322474745 (repman's schema
+monitor and the backup size estimate: with a Spider table on the server, per named non-Spider table;
+without one, one read as before). **322474745 is a candidate for a 3.1 backport**: clients shard with
+Spider, and a monitor that can crash the server it monitors breaks F2.
+
 ## Crash recovery
 
 Three cases, read from the code (`cluster/replplugin/cdc` and the destination plugins). Each says
