@@ -216,6 +216,9 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		}
 	}
 	if sc, ok := a.dest.(SchemaCreator); ok {
+		// a version's objects are made under its own table's name (a VersionKeeper)
+		e := e
+		e.Table = table
 		if err := sc.CreateFromSchema(ctx, conn, e); err != nil {
 			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
 		}
@@ -626,8 +629,9 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 		}
 	}
 	var targets map[string]string
-	if v != nil && pt != nil {
-		// a version: each partition into a table of its own, exchanged in at the init-end
+	if v != nil && pt != nil && a.keeper() == nil {
+		// a version: each partition into a table of its own, exchanged in at the init-end (a
+		// VersionKeeper loads its version's own objects through Apply)
 		if targets, err = a.partLoadTables(ctx, db, idx, t.Schema, v, in.Table, groups); err != nil {
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
@@ -696,7 +700,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		}
 	}
 	v := building(done, in.Schema, in.Table)
-	if v != nil {
+	if v != nil && a.keeper() == nil {
 		// a version: its partitions' tables exchanged into its table; a stop after the switch
 		// left the front holding it already (switchVersion records it)
 		conn, err := a.session(ctx, db)

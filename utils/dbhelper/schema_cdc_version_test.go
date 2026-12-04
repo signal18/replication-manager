@@ -223,3 +223,19 @@ func TestPartitionRowsAndCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A version's front reads the tables of its base, a partition the table given for it (its
+// current generation); the switch renames the front only.
+func TestSpiderFrontStatementsOf(t *testing.T) {
+	layout := RangeLayout{Method: "RANGE COLUMNS", Expression: "`id`", Parts: []RangePartition{{Name: "p0", LessThan: "100"}, {Name: "p1", LessThan: "200"}}}
+	got, err := SpiderFrontStatementsOf("a", "ev", "ev_u1", map[string]string{"p1": "ev_u1_p1_g2"}, "ev_fnew", "ev_fold", "rms", "cdc_x_replace", "srv_a", layout, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(got, "\n")
+	for _, want := range []string{"table \"ev_u1_empty\"", "COMMENT='table \"ev_u1_p0\"'", "COMMENT='table \"ev_u1_p1_g2\"'", "RENAME TABLE `a`.`ev` TO `a`.`ev_fold`, `a`.`ev_fnew` TO `a`.`ev`"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("missing %s in\n%s", want, all)
+		}
+	}
+}

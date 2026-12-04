@@ -231,6 +231,16 @@ func PartitionTableStatements(schema, part, work, deltaSchema, replace, engine s
 // whole front fail ("Remote table ... is not found", 12.3.4). Metadata only: no row is copied
 // (the work table is empty).
 func SpiderFrontStatements(schema, table, next, old, deltaSchema, replace, server string, layout RangeLayout, dropCols []string, swap bool) ([]string, error) {
+	return SpiderFrontStatementsOf(schema, table, table, nil, next, old, deltaSchema, replace, server, layout, dropCols, swap)
+}
+
+// SpiderFrontStatementsOf is SpiderFrontStatements over the tables of base (a version's physical
+// base, its partitions' tables <base>_<p> and its empty table <base>_empty), a partition reading
+// the table tables names for it when set (the current generation of its S3 table).
+func SpiderFrontStatementsOf(schema, table, base string, tables map[string]string, next, old, deltaSchema, replace, server string, layout RangeLayout, dropCols []string, swap bool) ([]string, error) {
+	if base == "" {
+		base = table
+	}
 	t, err := quotedTable(schema, table)
 	if err != nil {
 		return nil, err
@@ -258,9 +268,11 @@ func SpiderFrontStatements(schema, table, next, old, deltaSchema, replace, serve
 	}
 	parts := make([]string, len(layout.Parts))
 	for i, p := range layout.Parts {
-		pt, err := PartitionTableName(table, p.Name)
-		if err != nil {
-			return nil, err
+		pt := tables[p.Name]
+		if pt == "" {
+			if pt, err = PartitionTableName(base, p.Name); err != nil {
+				return nil, err
+			}
 		}
 		parts[i] = "PARTITION " + QuoteMySQLIdentifier(p.Name) + " VALUES LESS THAN (" + p.LessThan + ") COMMENT='table \"" + pt + "\"'"
 	}
@@ -276,7 +288,7 @@ func SpiderFrontStatements(schema, table, next, old, deltaSchema, replace, serve
 		}
 		out = append(out, "ALTER TABLE "+n+" "+strings.Join(drops, ", "))
 	}
-	empty, err := EmptyTableName(table)
+	empty, err := EmptyTableName(base)
 	if err != nil {
 		return nil, err
 	}
@@ -288,4 +300,42 @@ func SpiderFrontStatements(schema, table, next, old, deltaSchema, replace, serve
 		"RENAME TABLE "+t+" TO "+o+", "+n+" TO "+t,
 		"DROP TABLE "+o,
 	), nil
+}
+
+// FrontPartitionTables is the table each partition of the Spider front schema.table reads (its
+// COMMENT's table), by partition: where a partition's current S3 table is found.
+func FrontPartitionTables(ctx context.Context, conn *sqlx.Conn, schema, table string) (map[string]string, string, error) {
+	query := "SELECT PARTITION_NAME, PARTITION_COMMENT FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL"
+	rows, err := conn.QueryxContext(ctx, query, schema, table)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, comment string
+		if err := rows.Scan(&name, &comment); err != nil {
+			return nil, query, err
+		}
+		if m := frontTableRe.FindStringSubmatch(comment); m != nil {
+			out[name] = m[1]
+		}
+	}
+	return out, query, rows.Err()
+}
+
+var frontTableRe = regexp.MustCompile(`table "([^"]+)"`)
+
+// SetGlobalVariable sets the global variable name to value on conn (BuildSafeSetGlobal: the name
+// validated, the value bound). PostgreSQL: none of MariaDB's variables, an error.
+func SetGlobalVariable(ctx context.Context, conn *sqlx.Conn, name, value string) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("%s: a MariaDB variable, not on PostgreSQL", name)
+	}
+	query, err := BuildSafeSetGlobal(name, value)
+	if err != nil {
+		return "", err
+	}
+	_, err = conn.ExecContext(ctx, query, value)
+	return query, err
 }

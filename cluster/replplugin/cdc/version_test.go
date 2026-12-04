@@ -251,3 +251,28 @@ func TestPostgresVersionSwitch(t *testing.T) {
 		}
 	}
 }
+
+// A version's own table resolves to its index (IndexOfDest), from the state's versions or from
+// a version started since; a table of no version stays the whole pattern's.
+func TestIndexOfVersionTable(t *testing.T) {
+	u1, u2 := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	setVersionIndexes(map[string]*wire.IndexVersions{"a.ev": {Schema: "a", Table: "ev", Current: &wire.IndexVersion{UUID: u1, Index: "orders@x"}}})
+	if got := IndexOfDest("a", "ev_"+u1); got != "orders" {
+		t.Fatal(got)
+	}
+	addVersionIndex(u2, "orders@y")
+	if got := IndexOfDest("a", "ev_"+u2); got != "orders" {
+		t.Fatal(got)
+	}
+	if got := IndexOfDest("a", "ev_other"); got != wire.StreamAll {
+		t.Fatal(got)
+	}
+}
+
+// A VersionKeeper's version leaves its partitions' work and next tables room in 64.
+func TestKeeperVersionTableName(t *testing.T) {
+	n := versionTableNameMax(strings.Repeat("x", 60), uuidA, keeperVersionTableMax)
+	if len(n+"_w_p00000010000000") > 64 || len(n+"_p00000010000000_g") > 64 || !strings.HasSuffix(n, "_"+uuidA) {
+		t.Fatal(n, len(n))
+	}
+}

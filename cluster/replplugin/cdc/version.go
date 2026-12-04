@@ -66,10 +66,32 @@ func versionTableName(table, uuid string) string { return versionName(table, "",
 // goes through <table>_<uuid>__unpartitioned: its own name is cut to leave them room in 63.
 const pgVersionTableMax = 63 - 1 - 15
 
+// keeperVersionTableMax: a VersionKeeper's version names its objects after its base: the work
+// table of a partition <base>_w_<partition> and a partition's next S3 table <base>_<partition>_g
+// (the longest partition name, p + 14 digits) fit in MariaDB's 64.
+const keeperVersionTableMax = 64 - 3 - 15
+
 // versionTableNameFor is versionTableName on the target's kind: shorter on PostgreSQL.
 func versionTableNameFor(table, uuid string, pg bool) string {
-	if pg && len(table)+33 > pgVersionTableMax {
-		table = table[:max(1, pgVersionTableMax-33)]
+	return versionTableNameMax(table, uuid, map[bool]int{true: pgVersionTableMax}[pg])
+}
+
+// versionTableNameMax is versionTableName in limit characters at most (0: 63), its name part cut.
+func versionTableNameMax(table, uuid string, limit int) string {
+	if limit > 0 && len(table)+33 > limit {
+		table = table[:max(1, limit-33)]
+	}
+	return versionTableName(table, uuid)
+}
+
+// versionTable is the table of a version of table on this destination: shorter on PostgreSQL,
+// and for a VersionKeeper, whose objects are named after it.
+func (a *applier) versionTable(table, uuid string, pg bool) string {
+	switch {
+	case a.keeper() != nil:
+		return versionTableNameMax(table, uuid, keeperVersionTableMax)
+	case pg:
+		return versionTableNameMax(table, uuid, pgVersionTableMax)
 	}
 	return versionTableName(table, uuid)
 }
@@ -170,7 +192,8 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	if len(uuid) != 32 || strings.Trim(uuid, "0123456789abcdef") != "" || (vs.Current != nil && vs.Current.UUID == uuid) {
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
 	}
-	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, uuid, pg || a.keeper() != nil), Index: e.Index}
+	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, uuid, pg), Index: e.Index}
+	addVersionIndex(uuid, e.Index)
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
 	}
@@ -360,7 +383,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		old := ""
 		if vs.Current != nil {
-			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg)
+			old = a.versionTable(vs.Table, vs.Current.UUID, pg)
 		}
 		if !has {
 			if vs.Current != nil {
@@ -404,7 +427,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		old := ""
 		if vs.Current != nil {
-			old = versionTableNameFor(vs.Table, vs.Current.UUID, pg || a.keeper() != nil)
+			old = a.versionTable(vs.Table, vs.Current.UUID, pg)
 		}
 		for _, t := range []string{vs.Table, v.Table, old} {
 			delete(a.parts, strings.ToLower(vs.Schema+"."+t))
@@ -419,7 +442,8 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 			}
 			vs.Old, vs.OldAfterSeq, vs.OldBase = old, seq, ""
 			if k != nil {
-				vs.OldBase = vs.Table // a version before versions kept its objects under the front's name
+				addVersionIndex(vs.Current.UUID, v.Index) // the version switched out: same index
+				vs.OldBase = vs.Table                     // a version before versions kept its objects under the front's name
 				if vs.Current.Base != "" {
 					vs.OldBase = vs.Current.Base
 				}
@@ -535,7 +559,8 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 			}
 		}
-		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: versionTableNameFor(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn) || a.keeper() != nil)}
+		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
+		addVersionIndex(strings.ToLower(e.UUID), e.Index)
 		// a second copy beside the live one: room for it on the target, else the build waits
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
@@ -861,7 +886,7 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			}
 			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
-				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableNameFor(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn) || a.keeper() != nil))
+				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
 				has = !has
 			}
 			if err != nil {
@@ -1024,9 +1049,10 @@ type VersionKeeper interface {
 	// SetVersionBase gives the destination the physical base of a table (schema, the table its
 	// rows are written to): the current version's base for a front, the name itself otherwise
 	SetVersionBase(base func(schema, table string) string)
-	// DropVersion drops the objects of the version of schema.table whose base is base, its front
-	// excepted (the core's): its deltas, its partitions' tables, its views
-	DropVersion(ctx context.Context, conn *sqlx.Conn, schema, table, base string) error
+	// DropVersion drops the objects of the version whose front is schema.front and whose base is
+	// base, its front excepted (the core's, dropped after): its deltas, its partitions' tables,
+	// its views
+	DropVersion(ctx context.Context, conn *sqlx.Conn, schema, front, base string) error
 	// Switched: the front schema.table reads the version of base from now on (its live view made
 	// again over that version's delta)
 	Switched(ctx context.Context, conn *sqlx.Conn, schema, table, base string) error
@@ -1060,4 +1086,5 @@ func (a *applier) setBases(done *wire.Applied) {
 	a.mu.Lock()
 	a.bases = m
 	a.mu.Unlock()
+	setVersionIndexes(done.Versions)
 }
