@@ -23,8 +23,10 @@ import (
 // tables stay InnoDB, partitioned when the index says so (each row goes to its partition by
 // MariaDB's own routing, the partitions made ahead by the core); each checkpoint is
 // applied in one transaction that also records its position on the target (Positioner), so a
-// crash never applies a checkpoint twice nor loses one. The apply runs with the binlog on: the
-// target's own replicas follow the tables.
+// crash never applies a checkpoint twice nor loses one. A copy (the rules, an index in table mode)
+// is applied with the binary log on: the target's replicas follow the tables by their replication.
+// An index (index mode) is a stream, not replicated: its link writes out of the binary log
+// (wire.Config.IndexStream, TargetDB), each server that keeps it does so through its own link.
 type InnoDB struct{}
 
 func (InnoDB) Name() string            { return "innodb" }

@@ -25,7 +25,7 @@ import (
 // runs first: an engine without row-level update or delete takes an UPDATE or DELETE
 // statement whole only when the session's binlog format is not ROW (even with sql_log_bin=0,
 // it then fails with error 1031); the copy is not binlogged.
-var SessionNoBinlogMixed = []string{"SET SESSION sql_log_bin = 0", "SET SESSION binlog_format = 'MIXED'"}
+var SessionNoBinlogMixed = []string{SessionNoBinlog, "SET SESSION binlog_format = 'MIXED'"}
 
 // ConvertTableEngineConn moves schema.table to engine on conn, dropping the AUTO_INCREMENT of
 // autoInc (an engine that refuses the attribute, error 1164: the values come from the source): one

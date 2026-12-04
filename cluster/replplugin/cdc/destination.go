@@ -28,8 +28,9 @@ type Destination interface {
 	Refuse(d TableDesc) string
 	// Create turns d's table, as the source describes it on the target, into the destination's
 	Create(ctx context.Context, conn *sqlx.Conn, d TableDesc) error
-	// Session is what each apply session runs first (a destination written out of the
-	// binlog: dbhelper.SessionNoBinlogMixed)
+	// Session is what each apply session runs first (a destination that must write out of the
+	// binlog whatever the mode, its engine refusing row events: dbhelper.SessionNoBinlogMixed). An
+	// index's link is out of the binlog anyway, set by the core on every connection (TargetDB)
 	Session() []string
 	// Apply applies one table of a checkpoint to schema.table on conn: its keys deleted, then
 	// its rows loaded; a checkpoint applied twice gives the same table. keys, when not nil, is

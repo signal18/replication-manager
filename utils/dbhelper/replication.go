@@ -1153,7 +1153,16 @@ func SetSlaveParallelMode(db *sqlx.DB, mode string, Channel string, myver *versi
 // Percona; it needs SUPER or BINLOG ADMIN). A statement for a client session that repman does
 // not hold itself, a mariadb client's --init-command (the flashback replay of a rejoin).
 // PostgreSQL has no binary log: no PostgreSQL caller uses it.
-const SessionNoBinlog = "SET SESSION sql_log_bin=0"
+const SessionNoBinlog = "SET SESSION " + SessionNoBinlogVariable + "=" + SessionNoBinlogValue
+
+// SessionNoBinlogVariable and SessionNoBinlogValue are SessionNoBinlog as the session variable a
+// driver sets on every connection it opens (a DSN parameter of go-sql-driver/mysql, which runs
+// SET sql_log_bin=0 at each connect): a whole pool out of the binary log, the CDC apply of an
+// index (cluster/replplugin/cdc endpointDB).
+const (
+	SessionNoBinlogVariable = "sql_log_bin"
+	SessionNoBinlogValue    = "0"
+)
 
 func SetGTIDSlavePos(db *sqlx.DB, gtid string) (string, error) {
 	query := "SET GLOBAL gtid_slave_pos = ?"

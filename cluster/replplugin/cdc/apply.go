@@ -211,30 +211,29 @@ func closeConn(c *sqlx.Conn) {
 	}
 }
 
-// TargetDB opens the plugin's target with the password of its environment.
+// TargetDB opens the plugin's target with the password of its environment; every connection of
+// an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword))
+	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
 }
 
 // SourceDB opens the plugin's source with the password of its environment (the denormalize
 // mode's queries).
 func SourceDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Source, os.Getenv(wire.EnvSourcePassword))
+	return endpointDB(cfg.Source, os.Getenv(wire.EnvSourcePassword), false)
 }
 
-func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
+// endpointDB opens e. noBinlog (a MariaDB or MySQL endpoint, the target of an index's link): every
+// connection of the pool runs dbhelper.SessionNoBinlog when it opens, the driver's DSN parameter,
+// so no write of the link reaches the target's binary log, whichever path opens the connection
+// (the apply sessions, the create, the key-value and changelog stores, a stream's mirror). It needs
+// SUPER or BINLOG ADMIN: refused, every connection fails with the server's error. A PostgreSQL
+// endpoint has no binary log: noBinlog changes nothing, its writes go to the WAL as any other.
+func endpointDB(e wire.Endpoint, password string, noBinlog bool) (*sqlx.DB, error) {
 	if e.Kind == wire.EndpointKindPostgreSQL {
 		return postgresDB(e, password)
 	}
-	mc := mysql.NewConfig()
-	mc.User = e.User
-	mc.Passwd = password
-	mc.Net = "tcp"
-	mc.Addr = fmt.Sprintf("%s:%d", e.Host, e.Port)
-	mc.Timeout = 10 * time.Second
-	mc.AllowNativePasswords = true
-	mc.ParseTime = false
-	db, err := sqlx.Open("mysql", mc.FormatDSN())
+	db, err := sqlx.Open("mysql", mysqlConfig(e, password, noBinlog).FormatDSN())
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +242,22 @@ func endpointDB(e wire.Endpoint, password string) (*sqlx.DB, error) {
 	// after a cancellation, maybe a transaction
 	db.SetMaxIdleConns(0)
 	return db, nil
+}
+
+// mysqlConfig is the driver's configuration of a MariaDB or MySQL endpoint (endpointDB).
+func mysqlConfig(e wire.Endpoint, password string, noBinlog bool) *mysql.Config {
+	mc := mysql.NewConfig()
+	mc.User = e.User
+	mc.Passwd = password
+	mc.Net = "tcp"
+	mc.Addr = fmt.Sprintf("%s:%d", e.Host, e.Port)
+	mc.Timeout = 10 * time.Second
+	mc.AllowNativePasswords = true
+	mc.ParseTime = false
+	if noBinlog {
+		mc.Params = map[string]string{dbhelper.SessionNoBinlogVariable: dbhelper.SessionNoBinlogValue}
+	}
+	return mc
 }
 
 // session opens a connection to the target with the destination's session set; nil, and no

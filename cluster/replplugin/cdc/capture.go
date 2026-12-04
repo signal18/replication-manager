@@ -664,6 +664,10 @@ func MainSource(dest Destination, src Source) {
 	if err := checkRoleTransport(cfg, src != nil); err != nil {
 		fail(nil, err)
 	}
+	// a copy and an index never share a link: the binary log is on for one, off for the other
+	if err := cfg.CheckModes(); err != nil {
+		fail(nil, err)
+	}
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}

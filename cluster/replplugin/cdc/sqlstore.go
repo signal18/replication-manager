@@ -67,7 +67,7 @@ func ShapedDestination(dest Destination, cfg wire.Config) (Destination, error) {
 		return NewStream(&changelogPublisher{format: f}), nil
 	}
 	return newKeyValue("sql", func(cfg wire.Config, password string) (kvStore, error) {
-		db, err := endpointDB(cfg.Target, password)
+		db, err := endpointDB(cfg.Target, password, cfg.IndexStream())
 		if err != nil {
 			return nil, err
 		}
@@ -525,7 +525,7 @@ func (c *changelogPublisher) Open(cfg wire.Config, password string) error {
 	if c.db != nil {
 		c.db.Close()
 	}
-	db, err := endpointDB(cfg.Target, password)
+	db, err := endpointDB(cfg.Target, password, cfg.IndexStream())
 	if err != nil {
 		return err
 	}

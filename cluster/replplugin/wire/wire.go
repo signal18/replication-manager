@@ -481,6 +481,48 @@ const (
 // TableMode: the index copies tables as they are.
 func (i Index) TableMode() bool { return strings.EqualFold(i.Mode, IndexModeTable) }
 
+// IndexStream: the link keeps denormalized indexes only (index mode, no rules' copy). An index is
+// a stream, not replicated (CDC_CORE.md "An index is a stream, a copy is replicated"): its apply
+// writes out of the target's binary log (sql_log_bin=0), and each server of the child that keeps
+// the index does it through its own link, its own reader and position. A copy of the source's
+// tables (the rules, or an index in table mode) keeps the binary log on: the target's replicas
+// follow the copy by their replication, whatever the source's engine (a PostgreSQL source too).
+func (c *Config) IndexStream() bool {
+	if len(c.Indexes) == 0 || len(c.Rules) > 0 {
+		return false
+	}
+	for _, idx := range c.Indexes {
+		if idx.TableMode() {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckModes refuses a link that mixes a copy (rules, or an index in table mode) with an index in
+// index mode: the link's sessions set sql_log_bin once, when they open, from the link's mode
+// (IndexStream), and a checkpoint is applied in one transaction, inside which MariaDB refuses to
+// change sql_log_bin. replication-manager writes each index its own link (one index per TOML) and
+// the rules' copy in the child's own TOML, so only a link written by hand can mix them.
+func (c *Config) CheckModes() error {
+	var copies, indexes []string
+	if len(c.Rules) > 0 {
+		copies = append(copies, "the rules' copy")
+	}
+	for _, idx := range c.Indexes {
+		if idx.TableMode() {
+			copies = append(copies, "index "+idx.Name+" (table mode)")
+		} else {
+			indexes = append(indexes, "index "+idx.Name)
+		}
+	}
+	if len(copies) > 0 && len(indexes) > 0 {
+		return fmt.Errorf("%s and %s in one link: a copy is applied with the binary log on (the target's replicas follow it), an index out of it (each server keeps its own); give each its own link",
+			strings.Join(copies, ", "), strings.Join(indexes, ", "))
+	}
+	return nil
+}
+
 // MergedPath is the file the plugin records the last merge of its staging in.
 func MergedPath(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".merged.json"

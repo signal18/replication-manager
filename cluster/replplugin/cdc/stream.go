@@ -213,7 +213,7 @@ func (s *Stream) OpenStore(cfg wire.Config, password string) error {
 	if s.mirror != nil {
 		s.mirror.Close()
 	}
-	db, err := endpointDB(state, statePass)
+	db, err := endpointDB(state, statePass, cfg.IndexStream())
 	if err != nil {
 		return err
 	}
