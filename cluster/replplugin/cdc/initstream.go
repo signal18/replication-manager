@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,6 +85,32 @@ type selectSource struct {
 	// minOf: index mode, the source table column the partition column comes from: the init's
 	// earliest value is read there (a lower bound of the query's: its index, never the join)
 	minOf *field
+	// readers: the sessions reading the ranges at once, each on a snapshot opened at the same
+	// point of the binary log (openReaders); none: conn reads them one after the other
+	readers []*sqlx.Conn
+}
+
+// sourceReaders is how many sessions an init reads its source with (replication-plugin-threads,
+// at most maxSourceReaders), set at the plugin's start; 1 or less: one session
+var sourceReaders int
+
+// maxSourceReaders: the most sessions an init reads its source with
+const maxSourceReaders = 16
+
+// sourceReadNote: why the last init read its source with one session although more were asked
+// (the source refused the lock step: its BACKUP privilege), "" none; in the status
+var sourceReadNote atomic.Value
+
+// lastSourceReaders: the sessions the last init read its source with, for the status
+var lastSourceReaders atomic.Int64
+
+// rangeable: the ranges of this source can be read apart (a table by its key, a query with a
+// driving table keyed): its readers can share them.
+func (s *selectSource) rangeable() bool {
+	if s.query == "" {
+		return len(s.key) > 0 && s.step > 0
+	}
+	return s.drive != nil && len(s.drive.pk) > 0 && len(s.drive.cols) == len(s.drive.pk) && s.step > 0
 }
 
 func (s *selectSource) open(ctx context.Context) (string, string, error) {
@@ -91,14 +118,25 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	if s.conn, err = s.db.Connx(ctx); err != nil {
 		return "", "", err
 	}
-	gtid, q, err := dbhelper.SelectGTIDCurrentPos(ctx, s.conn)
-	if err != nil {
-		return "", "", fmt.Errorf("%w (%s)", err, q)
+	var gtid string
+	if sourceReaders > 1 && s.rangeable() {
+		gtid, err = s.openReaders(ctx, min(sourceReaders, maxSourceReaders))
+		if err != nil {
+			return "", "", err
+		}
 	}
-	// REPEATABLE READ for this session, then the snapshot: one snapshot whatever the server's default
-	if q, err := dbhelper.StartConsistentSnapshot(ctx, s.conn); err != nil {
-		return "", "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
+	if len(s.readers) == 0 {
+		lastSourceReaders.Store(1)
+		var q string
+		if gtid, q, err = dbhelper.SelectGTIDCurrentPos(ctx, s.conn); err != nil {
+			return "", "", fmt.Errorf("%w (%s)", err, q)
+		}
+		// REPEATABLE READ for this session, then the snapshot: one snapshot whatever the server's default
+		if q, err := dbhelper.StartConsistentSnapshot(ctx, s.conn); err != nil {
+			return "", "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
+		}
 	}
+	var q string
 	from := ""
 	if s.partColumn != "" {
 		if s.minOf != nil {
@@ -121,6 +159,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 // transaction (wait_timeout), never a half-read result set it cannot send (net_write_timeout:
 // a 60 s pause at the queue's cap had the source abort the init's query, 04/12).
 func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) error {
+	if len(s.readers) > 0 {
+		return s.eachParallel(ctx, fn)
+	}
 	if s.query != "" {
 		return s.eachIndexRange(ctx, fn)
 	}
@@ -206,6 +247,128 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 	})
 }
 
+// keyRange is one range of a source read by its readers: the keys after after, up to upTo (nil:
+// open above, the last one).
+type keyRange struct {
+	after, upTo []interface{}
+}
+
+// eachParallel reads the source's ranges with its readers at once: conn gives the ranges' bounds
+// (the key range-step rows on, SelectRangeUpperKey), each reader takes the next range, reads it
+// whole on its own snapshot (all opened at one point: openReaders) and hands its rows over; fn gets
+// them one range at a time, in the order they are read (an init's rows go in any order). At most
+// one range per reader is held read and not yet encoded (T18).
+func (s *selectSource) eachParallel(parent context.Context, fn func([]interface{}) error) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	schema, table, key := s.schema, s.table, s.key
+	if s.query != "" {
+		schema, table, key = s.drive.schema, s.drive.table, s.drive.pk
+	}
+	ranges := make(chan keyRange, len(s.readers))
+	read := make(chan rangeRead, len(s.readers))
+	var wg sync.WaitGroup
+	var boundErr error
+	wg.Add(1)
+	go func() { // the bounds, on conn
+		defer wg.Done()
+		defer close(ranges)
+		var after []interface{}
+		for {
+			upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, schema, table, key, after, s.step)
+			if err != nil {
+				boundErr = fmt.Errorf("%w (%s)", err, q)
+				cancel()
+				return
+			}
+			select {
+			case ranges <- keyRange{after: after, upTo: upTo}:
+			case <-ctx.Done():
+				return
+			}
+			if upTo == nil {
+				return
+			}
+			after = make([]interface{}, len(upTo))
+			for i, v := range upTo {
+				if b, ok := v.([]byte); ok {
+					v = append([]byte(nil), b...)
+				}
+				after[i] = v
+			}
+		}
+	}()
+	var readers sync.WaitGroup
+	for _, c := range s.readers {
+		readers.Add(1)
+		go func(c *sqlx.Conn) {
+			defer readers.Done()
+			for r := range ranges {
+				buf, err := s.readRange(ctx, c, r)
+				select {
+				case read <- rangeRead{buf: buf, err: err}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	go func() { readers.Wait(); close(read) }()
+	var err error
+	for r := range read {
+		if err == nil && r.err != nil {
+			err = r.err
+		}
+		if err == nil {
+			err = deliver(r.buf, fn)
+		}
+		if err != nil {
+			cancel() // the readers and the bounds stop; what they still send is drained
+		}
+	}
+	wg.Wait()
+	if err == nil {
+		err = boundErr
+	}
+	if err == nil {
+		err = parent.Err() // stopped from outside: not read whole
+	}
+	return err
+}
+
+// readRange reads range r whole on c: a table's rows after its bound (range-step of them, the
+// same as the bounds counted), or the index's query restricted to the range of its driving table.
+func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) ([][]interface{}, error) {
+	defer timeStage(stageSourceRead)()
+	if s.query == "" {
+		rows, q, err := dbhelper.SelectTableRange(ctx, c, s.schema, s.table, s.cols, s.key, r.after, s.step)
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		buf, err := readAll(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		return buf, nil
+	}
+	query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, r.after, r.upTo)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	buf, err := readAll(rows)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	return buf, nil
+}
+
 // rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its
 // result set closed: T18 bounds them to this many ranges of range_step rows)
 const rangePrefetch = 2
@@ -287,10 +450,65 @@ func readAll(rows *sql.Rows) ([][]interface{}, error) {
 }
 
 func (s *selectSource) close() {
-	if s.conn != nil {
-		s.conn.ExecContext(context.Background(), "ROLLBACK")
-		s.conn.Close()
+	for _, c := range append([]*sqlx.Conn{s.conn}, s.readers...) {
+		if c != nil {
+			c.ExecContext(context.Background(), "ROLLBACK")
+			c.Close()
+		}
 	}
+	s.readers = nil
+}
+
+// openReaders opens n reading sessions and conn (its ranges' bounds, the earliest partition value)
+// on one point of the binary log (CDC_S3_STREAM.md, "The load speed of a build", 9): on a session
+// of its own, BACKUP STAGE START and BLOCK_COMMIT (commits wait, milliseconds), a REPEATABLE READ
+// snapshot opened on each, the GTID read, BACKUP STAGE END. A source that refuses the lock step
+// (its BACKUP privilege, a MySQL server) is read by conn alone, the reason in the status.
+func (s *selectSource) openReaders(ctx context.Context, n int) (string, error) {
+	ctl, err := s.db.Connx(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer ctl.Close()
+	if q, err := dbhelper.BackupStage(ctx, ctl, "START"); err != nil {
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %v (%s): grant the BACKUP privilege to the source user", n, err, q))
+		return "", nil
+	}
+	defer dbhelper.BackupStage(context.Background(), ctl, "END")
+	if q, err := dbhelper.BackupStage(ctx, ctl, "BLOCK_COMMIT"); err != nil {
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %v (%s)", n, err, q))
+		return "", nil
+	}
+	conns := []*sqlx.Conn{s.conn}
+	for i := 0; i < n; i++ {
+		c, err := s.db.Connx(ctx)
+		if err != nil {
+			for _, c := range conns[1:] {
+				c.Close()
+			}
+			return "", err
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		if q, err := dbhelper.StartConsistentSnapshot(ctx, c); err != nil {
+			for _, c := range conns[1:] {
+				c.Close()
+			}
+			return "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
+		}
+	}
+	gtid, q, err := dbhelper.SelectGTIDCurrentPos(ctx, ctl)
+	if err != nil {
+		for _, c := range conns[1:] {
+			c.Close()
+		}
+		return "", fmt.Errorf("%w (%s)", err, q)
+	}
+	s.readers = conns[1:]
+	sourceReadNote.Store("")
+	lastSourceReaders.Store(int64(len(s.readers)))
+	return gtid, nil
 }
 
 // scanEach gives each row of rows to fn as text values (nil a NULL); last, when not nil, gets

@@ -1097,3 +1097,75 @@ func TestSplitRowsKeepsLinesAligned(t *testing.T) {
 		t.Fatalf("fewer rows than threads: %d slices", len(few))
 	}
 }
+
+// The init read by several sessions: under BACKUP STAGE BLOCK_COMMIT each opens its snapshot, the
+// GTID read once, the commit block lifted; conn gives the ranges' bounds, the readers read them at
+// once, every row given once. A source refusing the lock step is read by one session, the reason
+// kept for the status.
+func TestSelectSourceParallelReaders(t *testing.T) {
+	defer func(n int) { sourceReaders = n }(sourceReaders)
+	sourceReaders = 2
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.MatchExpectationsInOrder(false)
+	ok := sqlmock.NewResult(0, 0)
+	mock.ExpectExec("BACKUP STAGE START").WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE BLOCK_COMMIT").WillReturnResult(ok)
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(ok)
+		mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(ok)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-90"))
+	mock.ExpectExec("BACKUP STAGE END").WillReturnResult(ok)
+	// the bounds: 2 rows on, three ranges
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` ORDER BY `id` LIMIT 1 OFFSET 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("2"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("4"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// the ranges, each read by a reader
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` ORDER BY `id` LIMIT 2")).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("1", "a").AddRow("2", "b"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` WHERE (`id` > ?) ORDER BY `id` LIMIT 2")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("3", "c").AddRow("4", "d"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` WHERE (`id` > ?) ORDER BY `id` LIMIT 2")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("5", "e"))
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("ROLLBACK").WillReturnResult(ok)
+	}
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), schema: "logs", table: "access", cols: []string{"id", "ts"}, key: []string{"id"}, step: 2}
+	gtid, _, err := s.open(context.Background())
+	if err != nil || gtid != "0-1-90" || len(s.readers) != 2 {
+		t.Fatal(gtid, len(s.readers), err)
+	}
+	var rows []string
+	if err := s.each(context.Background(), func(r []interface{}) error {
+		rows = append(rows, string(r[0].([]byte))+string(r[1].([]byte)))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	slices.Sort(rows)
+	if strings.Join(rows, " ") != "1a 2b 3c 4d 5e" {
+		t.Fatal(rows)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	// the lock step refused: one session, the reason kept
+	db2, mock2, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	mock2.ExpectExec("BACKUP STAGE START").WillReturnError(errors.New("Access denied; you need the RELOAD or BACKUP privilege"))
+	mock2.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-91"))
+	mock2.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(ok)
+	mock2.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(ok)
+	s = &selectSource{db: sqlx.NewDb(db2, "mysql"), schema: "logs", table: "access", cols: []string{"id", "ts"}, key: []string{"id"}, step: 2}
+	if gtid, _, err := s.open(context.Background()); err != nil || gtid != "0-1-91" || len(s.readers) != 0 {
+		t.Fatal(gtid, err)
+	}
+	if n, _ := sourceReadNote.Load().(string); !strings.Contains(n, "BACKUP privilege") {
+		t.Fatalf("note %q", n)
+	}
+}

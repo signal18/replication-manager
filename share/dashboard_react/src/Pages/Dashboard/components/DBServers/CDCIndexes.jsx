@@ -122,6 +122,14 @@ export const cdcIndexRows = (s) => {
     ...(s.reloadRequired
       ? [{ key: 'Reload required', value: <Text as='span' fontSize='sm' color='orange.500'>{s.reloadRequired}</Text> }]
       : []),
+    ...(s.sourceReaders
+      ? [
+          {
+            key: 'Source readers',
+            value: <Text as='span' fontSize='sm' color={s.sourceReadNote ? 'orange.500' : undefined}>{`${s.sourceReaders} session(s) at one point of the binary log${s.sourceReadNote ? `: ${s.sourceReadNote}` : ''}`}</Text>
+          }
+        ]
+      : []),
     ...(s.stages && s.stages.length
       ? [
           {

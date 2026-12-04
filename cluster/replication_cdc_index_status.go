@@ -72,6 +72,10 @@ type CDCIndexStatus struct {
 	// ReloadRequired: why its build was dropped and built again from scratch (a version a stop of
 	// its reader interrupted), until a new version starts; "" none
 	ReloadRequired string `json:"reloadRequired,omitempty"`
+	// SourceReaders, SourceReadNote: the sessions its last init read the source with, and why one
+	// only when more were asked
+	SourceReaders  int    `json:"sourceReaders,omitempty"`
+	SourceReadNote string `json:"sourceReadNote,omitempty"`
 }
 
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
@@ -112,6 +116,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
 				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
 				s.Stages, s.ReloadRequired = f.Stages, f.ReloadRequired
+				s.SourceReaders, s.SourceReadNote = f.SourceReaders, f.SourceReadNote
 			}
 		}
 		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {
@@ -161,6 +166,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
 	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight, st.PushInFlight
 	s.Stages, s.ReloadRequired = st.Stages, st.ReloadRequired[name]
+	s.SourceReaders, s.SourceReadNote = st.SourceReaders, st.SourceReadNote
 	s.State = "waiting"
 	for i := range st.Inits {
 		if st.Inits[i].Index == name {

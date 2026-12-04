@@ -584,6 +584,10 @@ func (c *capture) statusLocked(state, errText string) {
 		c.st.PushInFlight = c.push.N()
 	}
 	c.st.Stages = stages.times()
+	c.st.SourceReaders = int(lastSourceReaders.Load())
+	if n, ok := sourceReadNote.Load().(string); ok {
+		c.st.SourceReadNote = n
+	}
 	// kept in the State: the size of the last checkpoint and of every one published, across restarts
 	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes
 	if p := publishedSeq.Load(); p > 0 {
@@ -767,6 +771,8 @@ func MainSource(dest Destination, src Source) {
 	dbhelper.SetS3Compression(cfg.S3Compression)
 	// the size of an init's parts (restore_batch_mb): a part is cut by bytes, never by rows
 	initPartMB = cfg.RestoreBatchMB
+	// the sessions an init reads its source with (replication-plugin-threads)
+	sourceReaders = min(threadsOf(cfg.Threads), maxSourceReaders)
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}

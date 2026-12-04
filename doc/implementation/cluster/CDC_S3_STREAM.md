@@ -146,8 +146,9 @@ writer; the reader applied one init checkpoint after the other, so one writer se
 statements, a round trip and a commit each, 21-36k rows/s, the target at 14% CPU). The decided
 model:
 
-**Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
-reader. The snapshot is REPEATABLE READ, set for the init's session only, never the server's setting
+**Source side.** One init query, one consistent snapshot, one GTID. Read by several sessions at
+once since 04/12 (Stéphane): the lock step opens their snapshots at one point of the binary log
+("The load speed of a build", 9). The snapshot is REPEATABLE READ, set for the init's session only, never the server's setting
 (`dbhelper.StartConsistentSnapshot`; PostgreSQL: `BEGIN ISOLATION LEVEL REPEATABLE READ`): a source
 whose default is READ COMMITTED ignored `WITH CONSISTENT SNAPSHOT`, every range read as of its own
 statement (dev3, 04/12; the delta from the GTID made it converge, but it was not one snapshot). The
@@ -429,6 +430,20 @@ the in-flight tuner settling at 11-13. Decided:
    the exchanges stay one after the other (each takes the version table's exclusive metadata lock:
    run at once they only queue on it), then the load tables are dropped at once. The status times
    the assembly, its exchanges and the ANALYZE (`init-end assembly`, `exchanges`, `analyze`).
+9. **The source is read by several sessions (Stéphane, 04/12).** One REPEATABLE READ session read
+   ~160k rows/s with one source core on the large host, the build's last serial stage. The init
+   now opens `replication-plugin-threads` reading sessions (at most 16) on one point of the binary
+   log: on a session of its own, `BACKUP STAGE START` and `BACKUP STAGE BLOCK_COMMIT` (commits wait,
+   for milliseconds), each reader's REPEATABLE READ snapshot opened, the GTID read once, `BACKUP
+   STAGE END` (`openReaders`, `dbhelper.BackupStage`). One more session gives the ranges' bounds
+   (the key range-step rows on, `SelectRangeUpperKey`); each reader takes the next range, reads it
+   whole on its snapshot and hands its rows to the one part builder, at most one range per reader
+   read ahead (T18). One GTID for the version. A source that refuses the lock step (the BACKUP
+   privilege, RELOAD before 10.5; a MySQL source, which has no commit block of the kind) is read by
+   one session, the reason in the status (`sourceReadNote`, the index status's Source readers). A
+   query with no keyed driving table is read in one statement, as before. PostgreSQL: one exported
+   snapshot shared by the readers (`dbhelper.ExportSnapshot`, `StartSnapshotAt`: `pg_export_snapshot`,
+   `SET TRANSACTION SNAPSHOT`), for its capture's own initial load (T23).
 8. **The document id check runs after the switch (04/12).** The count of rows and distinct
    document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
    24M rows. It now runs once the table serves (its version switched in), in the background, one

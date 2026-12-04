@@ -645,6 +645,10 @@ type Status struct {
 	InFlight int `json:"inFlight,omitempty"`
 	// PushInFlight: the checkpoint uploads the publisher's self-tuning runs at once now
 	PushInFlight int `json:"pushInFlight,omitempty"`
+	// SourceReaders: the sessions the last init read its source with; SourceReadNote: why one only
+	// when more were asked (the source refused the lock step: its BACKUP privilege), "" none
+	SourceReaders  int    `json:"sourceReaders,omitempty"`
+	SourceReadNote string `json:"sourceReadNote,omitempty"`
 	// Stages: the time each stage of a build took since the plugin started (busy time summed over
 	// the goroutines running it, and its count): where a build's time goes (CDC_S3_STREAM.md, "The
 	// load speed of a build")
