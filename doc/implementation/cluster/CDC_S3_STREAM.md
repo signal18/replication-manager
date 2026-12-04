@@ -580,7 +580,14 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   slices) is never dropped: WARN0379 says so, as any failure of the front, with its reason.
 - **Tests:** unit tests of the put's refusals and the slice query (`config`), the front statements,
   the definition read back, the primary key parse, the names (`dbhelper`), the groups and the keys
-  (`cluster`); the dev3 run is in the results below.
+  (`cluster`). On dev3 (04/12, under a write load): two indexes of one query split by customer,
+  slices 1 and 2, into one table; the shared front made by repman (two connection keys); a full line
+  diff of the front against the slices' query on the source: 2,807,087 lines, 0 apart; a reload of
+  slice 1 while slice 2 kept applying (the front readable throughout, slice 2's rows moving); a
+  kill -9 of slice 1's plugin during its build (the version aborted, built again, switched); then a
+  full diff: 2,845,924 lines, 0 apart, no version table left. Not built: S3 slices (the S3 plugin's
+  repoint of the shared front), a PostgreSQL target's front; both refused at the put with the
+  reason.
 
 ### Versions: what is built (04/12)
 
