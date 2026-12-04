@@ -268,8 +268,9 @@ func (server *ServerMonitor) StopAllExtraSourceSlaves(reason string) (string, er
 	return sql, lasterror
 }
 
-// stopEveryChannel is STOP ALL SLAVES (MariaDB): every channel the server has, whatever the
-// monitor's last status. Recorded on the channels of that status.
+// stopEveryChannel is STOP ALL SLAVES (MariaDB), STOP REPLICA without a channel (MySQL/Percona):
+// every channel the server has, whatever the monitor's last status. Recorded on the channels of
+// that status.
 func (server *ServerMonitor) stopEveryChannel(reason string) (string, error) {
 	logs, err := dbhelper.StopAllSlaves(server.Conn, server.DBVersion)
 	if err == nil {
@@ -282,9 +283,16 @@ func (server *ServerMonitor) stopEveryChannel(reason string) (string, error) {
 
 // removeEveryChannel is the replication bootstrap's wipe of every channel (RESET SLAVE ALL
 // on each): an explicit operator request, which sets up the whole topology again; reason is not
-// used, the bootstrap logs itself.
+// used, the bootstrap logs itself. The channels of the monitor's last status no longer exist: the
+// record of their stop is dropped, as Remove drops it.
 func (server *ServerMonitor) removeEveryChannel(reason string) (string, error) {
-	return dbhelper.ResetAllSlaves(server.Conn, server.DBVersion)
+	logs, err := dbhelper.ResetAllSlaves(server.Conn, server.DBVersion)
+	if err == nil {
+		for _, rep := range server.NativeReplications() {
+			server.clearLinkChange(rep.Name())
+		}
+	}
+	return logs, err
 }
 
 // readNativeLinks reads every channel of the server from the server itself: SHOW ALL SLAVES

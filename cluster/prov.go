@@ -923,7 +923,8 @@ func (cluster *Cluster) BootstrapReplicationCleanup(ftwrl bool) error {
 		if cluster.Conf.Verbose {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stop all slaves or stop slave %s ", server.URL)
 		}
-		if server.DBVersion.IsMariaDB() {
+		if server.DBVersion.IsMariaDB() || server.DBVersion.IsMySQLOrPercona() {
+			// the cleanup is bootstrap-wide: every channel, not the managed link only
 			logs, err = server.stopEveryChannel(LinkByBootstrap)
 		} else {
 			logs, err = server.ReplicationLink().Stop(LinkByBootstrap)
@@ -940,7 +941,12 @@ func (cluster *Cluster) BootstrapReplicationCleanup(ftwrl bool) error {
 
 		// reset all replication if go to master-slave
 		if !cluster.Conf.MultiTierSlave && !cluster.Conf.MultiMaster && !cluster.Conf.MultiMasterRing && !cluster.Conf.MultiMasterGrouprep && !cluster.Conf.MultiMasterWsrep {
-			server.ReplicationLink().Remove(LinkByBootstrap)
+			if server.DBVersion.IsMySQLOrPercona() {
+				// every channel is removed, not the managed link only
+				server.removeEveryChannel(LinkByBootstrap)
+			} else {
+				server.ReplicationLink().Remove(LinkByBootstrap)
+			}
 		}
 
 	}

@@ -831,12 +831,13 @@ func InstallSemiSync(db *sqlx.DB, myver *version.Version) (string, error) {
 	return logs, nil
 }
 
-// ResetAllSlaves is the replication bootstrap's wipe: an explicit request, not the reset of one
-// link (ResetSlave). MariaDB: every connection (SHOW ALL SLAVES STATUS). MySQL/Percona: the
-// first channel the server lists (firstListedChannelStatus). When that is the default channel
-// the wipe is EVERY channel, asked for as such (allChannelsStopStatement,
-// allChannelsResetStatement: no FOR CHANNEL); when it is a named channel, that channel only.
+// ResetAllSlaves is the replication bootstrap's wipe: an explicit request for EVERY channel, not
+// the reset of one link (ResetSlave). MariaDB: every connection of SHOW ALL SLAVES STATUS.
+// MySQL/Percona: resetEveryChannel. Other engines: their default read.
 func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
+	if myver.IsMySQLOrPercona() {
+		return resetEveryChannel(db, myver)
+	}
 
 	ss := []SlaveStatus{}
 	var err error
@@ -846,7 +847,7 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 		ss, logs, err = GetAllSlavesStatus(db, myver)
 	} else {
 		var s SlaveStatus
-		s, logs, err = firstListedChannelStatus(db, myver)
+		s, logs, err = GetSlaveStatus(db, "", myver)
 		ss = append(ss, s)
 	}
 	if err != nil {
@@ -861,23 +862,6 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 			return logs, err
 		}
 
-		if myver.IsMySQLOrPercona() && src.ConnectionName.String == "" {
-			// the default channel is listed first: the wipe of every channel, explicitly
-			log = allChannelsStopStatement(myver)
-			_, _ = db.Exec(log) // a failed stop is not fatal to the wipe, as before
-			logs += "\n" + log
-			log = allChannelsResetStatement(myver)
-			_, err = db.Exec(log)
-			logs += "\n" + log
-			if err != nil {
-				return logs, err
-			}
-			continue
-		}
-		if myver.IsMySQLOrPercona() {
-			log, _ = StopSlave(db, src.ConnectionName.String, myver)
-			logs += "\n" + log
-		}
 		log, err = ResetSlave(db, true, src.ConnectionName.String, myver)
 		logs += "\n" + log
 		if err != nil {
@@ -887,33 +871,25 @@ func ResetAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
 	return logs, err
 }
 
-// firstListedChannelStatus reads the first channel the server lists: SHOW REPLICA STATUS without
-// FOR CHANNEL lists every channel, and its first row is whichever channel the server puts first.
-// It is not the status of a channel (GetSlaveStatus is): ResetAllSlaves' read, which acts on
-// that first link. Other engines: their default read.
-func firstListedChannelStatus(db *sqlx.DB, myver *version.Version) (SlaveStatus, string, error) {
-	if !myver.IsMySQLOrPercona() {
-		return GetSlaveStatus(db, "", myver)
+// resetEveryChannel is ResetAllSlaves on MySQL/Percona: STOP and RESET ALL without FOR CHANNEL,
+// which act on EVERY channel the server has, whichever channel SHOW lists first or whether the
+// default channel is among them. The SHOW only tells whether there is a channel to wipe: none is
+// sql.ErrNoRows and no statement, as it always was.
+func resetEveryChannel(db *sqlx.DB, myver *version.Version) (string, error) {
+	channels, logs, err := GetChannelSlaveStatus(db, myver)
+	if err != nil {
+		return logs, err
 	}
-	db.MapperFunc(strings.Title)
-	udb := db.Unsafe()
-	ss := SlaveStatus{}
-	rs := ReplicaStatus{}
-	var err error
-	query := "SHOW SLAVE STATUS"
-	if myver.IsMySQLOrPerconaGreater84() {
-		query = "SHOW REPLICA STATUS"
-		err = udb.Get(&rs, query)
-		ss.ImportFromReplicaStatus(&rs)
-	} else {
-		err = udb.Get(&ss, query)
+	if len(channels) == 0 {
+		return logs, sql.ErrNoRows
 	}
-	if ss.ChannelName.Valid && ss.ChannelName.String != "" {
-		ss.ConnectionName.String = ss.ChannelName.String
-		ss.ConnectionName.Valid = true
-	}
-	ss.MaskSecrets()
-	return ss, query, err
+	stop := allChannelsStopStatement(myver)
+	_, _ = db.Exec(stop) // a failed stop is not fatal to the wipe, as before
+	logs += "\n" + stop
+	reset := allChannelsResetStatement(myver)
+	_, err = db.Exec(reset)
+	logs += "\n" + reset
+	return logs, err
 }
 
 // allChannelsStopStatement is STOP REPLICA with no FOR CHANNEL: on MySQL/Percona it stops EVERY
@@ -1342,9 +1318,15 @@ func SetSlaveGTIDModeStrict(db *sqlx.DB, myver *version.Version) (string, error)
 	return stmt, nil
 }
 
+// StopAllSlaves stops EVERY channel: STOP ALL SLAVES on MariaDB; MySQL/Percona have no such
+// statement, their STOP without FOR CHANNEL stops every channel (allChannelsStopStatement).
 func StopAllSlaves(db *sqlx.DB, myver *version.Version) (string, error) {
-	_, err := db.Exec("STOP ALL SLAVES")
-	return "STOP ALL SLAVES", err
+	stmt := "STOP ALL SLAVES"
+	if myver.IsMySQLOrPercona() {
+		stmt = allChannelsStopStatement(myver)
+	}
+	_, err := db.Exec(stmt)
+	return stmt, err
 }
 
 func SkipBinlogEvent(db *sqlx.DB, Channel string, myver *version.Version) (string, error) {
