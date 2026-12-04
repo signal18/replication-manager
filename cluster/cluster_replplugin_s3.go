@@ -154,12 +154,15 @@ func (cluster *Cluster) replFeedIndexes() ([]string, map[string]*wire.Index) {
 	defs := map[string]*wire.Index{}
 	var names []string
 	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
-		if !e.TableMode() {
-			continue
-		}
 		names = append(names, e.Name)
-		defs[e.Name] = &wire.Index{Name: e.Name, Mode: "table", Schema: e.SlaveSchema, Table: e.SlaveTable, Tables: e.Tables, Init: "select",
+		d := &wire.Index{Name: e.Name, Mode: "table", Schema: e.SlaveSchema, Table: e.SlaveTable, Tables: e.Tables, Init: "select",
 			PartitionColumn: e.PartitionColumn, PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, TargetEngine: e.TargetEngine}
+		if !e.TableMode() {
+			// an index of a query: its publisher unpacks it at each cut (rows and changed source
+			// keys), the reader needs no source (CDC_S3_STREAM.md, decided 1)
+			d.Mode, d.SQL, d.Tables, d.DocID, d.Generation = "", e.SQL, nil, e.DocID, e.Generation
+		}
+		defs[e.Name] = d
 	}
 	if len(names) == 0 {
 		return []string{config.ReplicationStreamAll}, defs
@@ -181,7 +184,7 @@ func (cluster *Cluster) replPublishIndexes(subs []wire.S3Subscriber) ([]string, 
 		if s.Index == nil || s.Stream == "" || s.Stream == config.ReplicationStreamAll || defs[s.Stream] != nil {
 			continue
 		}
-		if CheckReplicationStreamName(s.Stream) != nil || !strings.EqualFold(s.Index.Mode, "table") || len(s.Index.Tables) == 0 {
+		if CheckReplicationStreamName(s.Stream) != nil || (s.Index.TableMode() && len(s.Index.Tables) == 0) || (!s.Index.TableMode() && strings.TrimSpace(s.Index.SQL) == "") {
 			continue
 		}
 		d := *s.Index
@@ -333,17 +336,6 @@ func replStreamIndexes(patterns string, tables []string) []wire.Index {
 	return out
 }
 
-// replStreamDenormalized refuses the denormalize mode on an end of an S3 stream: its unpack
-// queries the source at the apply, which the other instance can not reach; "" when none.
-func (cluster *Cluster) replStreamDenormalized() string {
-	for _, idx := range cluster.Conf.ReplicationPluginIndexes {
-		if !strings.EqualFold(idx.Mode, "table") {
-			return "index " + idx.Name + " is in the denormalize mode: its unpack queries the source at the apply, it does not travel through S3 (table mode only); remove it, or denormalize on a CDC child of the destination"
-		}
-	}
-	return ""
-}
-
 // replPublishConfig is the publish TOML from the settings; ok false when there is none or it
 // can not run now (the state says why).
 func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.Config, replStreamKeys, bool) {
@@ -356,9 +348,6 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 	}
 	if cluster.isPostgresCluster() {
 		return refuse("the S3 stream publishes a MariaDB binlog")
-	}
-	if why := cluster.replStreamDenormalized(); why != "" {
-		return refuse(why)
 	}
 	m := cluster.GetMaster()
 	if m == nil {
@@ -409,9 +398,6 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 	}
 	if strings.TrimSpace(cluster.Conf.ReplicationPluginFeedSourceCluster) != "" {
 		return refuse("replication-plugin-feed-source-cluster and replication-plugin-feed-s3-provider are both set: one feed source")
-	}
-	if why := cluster.replStreamDenormalized(); why != "" {
-		return refuse(why)
 	}
 	tm := cluster.GetMaster()
 	if tm == nil {

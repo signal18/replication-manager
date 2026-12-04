@@ -1244,6 +1244,10 @@ type TableFiles struct {
 	// Partition: the destination partition every row of these files goes to, split by the
 	// publisher (one file per partition of a partitioned destination); "" not split
 	Partition string `json:"partition,omitempty"`
+	// Index: the index id these rows were computed for, by the publisher's unpack of an
+	// index-mode delta (the live definition's, or a version's new one): a reader applies only those
+	// of the indexes it holds
+	Index string `json:"index,omitempty"`
 }
 
 // SourceKeyFile is one source table's changed keys: the destination columns that hold its key

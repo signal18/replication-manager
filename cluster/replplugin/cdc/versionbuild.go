@@ -377,7 +377,7 @@ func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid 
 	c2 := &capture{cfg: c.cfg, statePath: wire.StatePath(strings.TrimSuffix(c.statePath, ".state.json") + "." + uuid + ".toml"),
 		state: wire.State{GTID: gtid, Seq: seq, RestoreDone: true}, bufs: map[string]*tableBuf{}, keyErrs: map[string]bool{}, gtid: gtid, opened: time.Now(),
 		maxSize: c.maxSize, maxAge: c.maxAge, packs: map[string]*packBuf{}, packTables: c.packTables, copies: c.copies, copyOrder: c.copyOrder,
-		rowKeys: c.rowKeys, txCap: c.txCap, w: w, versionOf: uuid}
+		rowKeys: c.rowKeys, txCap: c.txCap, w: w, versionOf: uuid, initSrc: c.initSrc, unpackMetas: c.metas}
 	c.mu.Unlock()
 	defer os.Remove(c2.statePath)
 	var id uint32

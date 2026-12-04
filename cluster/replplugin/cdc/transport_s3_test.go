@@ -338,7 +338,7 @@ func TestCheckRoleTransport(t *testing.T) {
 		{wire.Config{Transport: "ftp"}, false},
 		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Indexes: []wire.Index{table}}, true},
 		{wire.Config{Role: wire.RoleApply, Transport: wire.TransportS3, Indexes: []wire.Index{table}}, true},
-		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Indexes: []wire.Index{index}}, false},
+		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Indexes: []wire.Index{index}}, true}, // unpacked by the publisher
 		{wire.Config{Role: wire.RoleCapture, Transport: wire.TransportS3, Rules: []wire.Rule{{Schema: "s"}}}, false},
 		{wire.Config{Role: "both", Transport: wire.TransportS3}, false},
 	} {

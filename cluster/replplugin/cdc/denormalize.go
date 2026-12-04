@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/client"
 	gmysql "github.com/go-mysql-org/go-mysql/mysql"
@@ -736,4 +739,63 @@ func isMadeByRestore(err error) bool {
 func isNoSuchTable(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1146
+}
+
+// unpackAtCut is the index-mode delta of a checkpoint (seq, its packs and their files) unpacked by
+// the publisher: for each index it computes, the rows its query gives for the changed source keys
+// (re-read now) and those keys (SourceKeys: the rows they reach are deleted first), the rows split
+// per destination partition, every table tagged with its index id.
+func (c *capture) unpackAtCut(seq int64, packs []wire.PackTable, files map[string][]byte) ([]wire.TableFiles, map[string][]byte, error) {
+	m := wire.Manifest{Seq: seq, Packs: packs}
+	var out []wire.TableFiles
+	outFiles := map[string][]byte{}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	for _, meta := range c.unpackMetas {
+		tables, f, err := unpackBySourceKey(ctx, c.initSrc, meta, m, files)
+		if err != nil {
+			return nil, nil, err
+		}
+		id := indexID(meta.idx)
+		for _, t := range tables {
+			t.Index = id
+			split, sf := splitUnpacked(meta, t, f)
+			out = append(out, split...)
+			for k, v := range sf {
+				outFiles[k] = v
+			}
+		}
+	}
+	return out, outFiles, nil
+}
+
+// splitUnpacked splits an unpacked table's rows per destination partition (its index partitioned):
+// its source keys first, alone (deleted before any row of the checkpoint is written), then one
+// table of rows per partition. Not partitioned: the table as it is.
+func splitUnpacked(meta *indexMeta, t wire.TableFiles, files map[string][]byte) ([]wire.TableFiles, map[string][]byte) {
+	pos := -1
+	if meta.part != nil {
+		pos = slices.IndexFunc(meta.columns, func(c string) bool { return strings.EqualFold(c, meta.part.column) })
+	}
+	rows := files[t.Inserts]
+	if pos < 0 || len(rows) == 0 {
+		return []wire.TableFiles{t}, files
+	}
+	keysOnly := t
+	keysOnly.Inserts, keysOnly.InsertRows = "", 0
+	out := []wire.TableFiles{keysOnly}
+	outFiles := map[string][]byte{}
+	for _, sk := range t.SourceKeys {
+		outFiles[sk.Keys] = files[sk.Keys]
+	}
+	pt := &partitionedTable{p: meta.part, pos: pos}
+	groups, _ := splitByPartition(rows, nil, pt, time.Time{})
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[name]
+		p := wire.TableFiles{Schema: t.Schema, Table: t.Table, KeyColumns: t.KeyColumns, Seq: t.Seq, Index: t.Index, Partition: name,
+			Inserts: t.Inserts + "." + name, InsertRows: g.n}
+		outFiles[p.Inserts] = g.rows
+		out = append(out, p)
+	}
+	return out, outFiles
 }

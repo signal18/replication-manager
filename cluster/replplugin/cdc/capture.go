@@ -107,6 +107,9 @@ type capture struct {
 	root    Transport
 	metas   []*indexMeta
 	repoint chan repointReq
+	// unpackMetas: the indexes whose delta this capture unpacks at each cut (the live and, for a
+	// changed definition, the new one; a version's cursor: the new one)
+	unpackMetas []*indexMeta
 }
 
 // noteTS records the source time of a transaction captured: the last one's, and the period's
@@ -409,6 +412,21 @@ func (c *capture) flushLocked() error {
 	packs, packFiles := renderPacks(c.packs)
 	for k, v := range packFiles {
 		files[k] = v
+	}
+	if len(packs) > 0 && c.initSrc != nil && len(c.unpackMetas) > 0 {
+		// the index-mode delta unpacked here, at the cut: the reader writes rows, it needs no
+		// source (CDC_S3_STREAM.md, decided 1)
+		ut, uf, err := c.unpackAtCut(c.state.Seq+1, packs, files)
+		if err != nil {
+			return err
+		}
+		for k := range packFiles {
+			delete(files, k)
+		}
+		for k, v := range uf {
+			files[k] = v
+		}
+		tables, packs = append(tables, ut...), nil
 	}
 	if len(tables) == 0 && len(packs) == 0 {
 		c.firstTS = 0
@@ -820,6 +838,7 @@ func MainSource(dest Destination, src Source) {
 				}
 			}
 		}
+		c.unpackMetas = ap.indexes
 		if o, ok := dest.(ColumnOrderer); ok {
 			for _, m := range ap.indexes {
 				o.SetColumnOrder(m.idx.Table, m.columns)

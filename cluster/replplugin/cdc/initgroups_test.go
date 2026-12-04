@@ -42,3 +42,26 @@ func TestInitSplitMatchesReader(t *testing.T) {
 		t.Fatalf("%v %d", groups, skipped)
 	}
 }
+
+// The publisher's unpacked rows split per partition: the source keys first, alone, then one table
+// of rows per partition, every one tagged with the index; not partitioned: as it is.
+func TestSplitUnpacked(t *testing.T) {
+	p, _ := newPartitioning(wire.Index{Name: "i", PartitionColumn: "ts", PartitionPeriod: "day"})
+	meta := &indexMeta{columns: []string{"id", "ts"}, part: p}
+	tf := wire.TableFiles{Schema: "dwh", Table: "t", Index: "i@1", Seq: 4, Inserts: "r", InsertRows: 3,
+		SourceKeys: []wire.SourceKeyFile{{Table: "s.o", Columns: []string{"id"}, Keys: "k"}}}
+	files := map[string][]byte{"r": []byte("1\t2026-12-01 01:00:00\n2\t2026-12-02 00:00:00\n3\t2026-12-01 02:00:00\n"), "k": []byte("1\n2\n3\n")}
+	out, f := splitUnpacked(meta, tf, files)
+	if len(out) != 3 || out[0].Inserts != "" || len(out[0].SourceKeys) != 1 || string(f["k"]) != "1\n2\n3\n" {
+		t.Fatalf("%+v", out)
+	}
+	if out[1].Partition != "p20261201" || out[1].InsertRows != 2 || out[2].Partition != "p20261202" || out[1].Index != "i@1" || len(out[1].SourceKeys) != 0 {
+		t.Fatalf("%+v", out)
+	}
+	if string(f[out[2].Inserts]) != "2\t2026-12-02 00:00:00\n" {
+		t.Fatal(string(f[out[2].Inserts]))
+	}
+	if out, _ := splitUnpacked(&indexMeta{columns: []string{"id"}}, tf, files); len(out) != 1 || out[0].Inserts != "r" {
+		t.Fatalf("not partitioned: %+v", out)
+	}
+}

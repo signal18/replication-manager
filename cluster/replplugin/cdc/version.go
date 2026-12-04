@@ -665,11 +665,17 @@ func (a *applier) versionApplier(sub Transport, uuid string, save func(wire.Appl
 // versionTables: the tables of a delta; for the applier of a version's path, the tables of that
 // version only, each written into its version's table.
 func (a *applier) versionTables(m wire.Manifest, done *wire.Applied) []wire.TableFiles {
-	if a.versionUUID == "" {
-		return m.Tables
-	}
 	out := make([]wire.TableFiles, 0, len(m.Tables))
 	for _, t := range m.Tables {
+		// rows the publisher computed for an index: only those of an index this applier holds,
+		// its init done and not paused (the live definition's or a version's new one)
+		if t.Index != "" && (!slices.Contains(done.Indexes, t.Index) || done.Paused[t.Index] != "") {
+			continue
+		}
+		if a.versionUUID == "" {
+			out = append(out, t)
+			continue
+		}
 		if b := building(done, t.Schema, t.Table); b != nil && b.UUID == a.versionUUID {
 			t.Table = b.Table
 			out = append(out, t)

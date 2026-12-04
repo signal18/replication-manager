@@ -43,11 +43,6 @@ func checkRoleTransport(cfg wire.Config, ownSource bool) error {
 		if ownSource {
 			return fmt.Errorf("the S3 transport carries a MariaDB binlog capture only")
 		}
-		for _, idx := range cfg.Indexes {
-			if !idx.TableMode() {
-				return fmt.Errorf("index %s: the denormalize mode does not travel through S3 (its unpack queries the source at the apply): use the table mode", idx.Name)
-			}
-		}
 		if cfg.Role == wire.RoleCapture && len(cfg.Rules) > 0 {
 			return fmt.Errorf("the rules' copy needs a seed restore on this side: an S3 stream carries table-mode indexes only")
 		}

@@ -609,6 +609,15 @@ func (a *applier) save(appliedPath string, done wire.Applied) error {
 	return writeApplied(appliedPath, done)
 }
 
+// appliesSourceKeys: the destination deletes the rows of a table's SourceKeys itself.
+func appliesSourceKeys(dest Destination) bool {
+	if sk, ok := dest.(SourceKeyDeleter); ok && sk.DeletesBySourceKey() {
+		return true
+	}
+	sa, ok := dest.(SourceKeyApplier)
+	return ok && sa.AppliesSourceKeys()
+}
+
 // copyApplied is a deep copy of a position (its maps and lists), what a transaction aborted
 // restores.
 func copyApplied(a wire.Applied) wire.Applied {
@@ -824,6 +833,18 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 		}
 		if t.Truncate && t.DeleteRows == 0 && t.InsertRows == 0 && len(t.SourceKeys) == 0 {
 			continue // emptied, nothing written after it in the period
+		}
+		if len(t.SourceKeys) > 0 && !appliesSourceKeys(a.dest) {
+			// the rows the changed source keys reach, deleted first (a destination that does not
+			// take them itself: the publisher's unpack)
+			var q string
+			var err error
+			if t, q, err = ApplySourceKeys(ctx, conn, t.Schema, t.Table, t, files); err != nil {
+				if transactional {
+					conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+				return "", fmt.Errorf("%w (%s)", err, q)
+			}
 		}
 		if q, err := a.dest.Apply(ctx, conn, t.Schema, t.Table, t, files, name(t), nil); err != nil {
 			if transactional {
