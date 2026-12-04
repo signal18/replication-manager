@@ -98,9 +98,15 @@ type capture struct {
 	rowKeys map[string][]string
 	// inits: the inits of this run, their progress in the status line (set under mu)
 	inits []*initJob
-	// versionOf: the UUID of the version this capture is the second cursor of (its sub-stream),
-	// "" for the live capture
+	// versionOf: the UUID of the version this capture is the second cursor of (its path), "" for
+	// the live capture
 	versionOf string
+	// root: the stream's root, whose version paths hold the live stream (w) and the versions
+	// being built; metas: the indexes resolved on the source (their inits built again); repoint:
+	// a version switched in, the live capture moved to its path (runBinlog)
+	root    Transport
+	metas   []*indexMeta
+	repoint chan repointReq
 }
 
 // noteTS records the source time of a transaction captured: the last one's, and the period's
@@ -750,6 +756,17 @@ func MainSource(dest Destination, src Source) {
 		runApplyOnly(cfg, dest, *configPath, statePath, state, s3q)
 		return
 	}
+	// the live stream: the path of the publisher's current version under the stream's root (the
+	// root itself for a stream published before versions)
+	root, rootQ := tr, s3q
+	if state.Stream != "" {
+		if tr, err = versionSub(root, state.Stream); err != nil {
+			fail(nil, err)
+		}
+		if q, ok := tr.(*S3Queue); ok {
+			s3q = q
+		}
+	}
 	state.Seq = nextSeqBase(state.Seq, wire.AppliedPath(*configPath), tr)
 	if s3q != nil {
 		// the apply is on another replication-manager: its applied marker in the bucket
@@ -768,12 +785,13 @@ func MainSource(dest Destination, src Source) {
 		cfg.Rules = wire.RulesOf(state.Tables)
 	}
 
-	ap := &applier{dest: dest, cfg: cfg, path: *configPath, tr: tr, fresh: !state.RestoreDone && state.Seq == 0}
+	ap := &applier{dest: dest, cfg: cfg, path: *configPath, tr: tr, root: root, fresh: !state.RestoreDone && state.Seq == 0}
 	if r, ok := dest.(CollisionReporter); ok {
 		r.SetCollisionReport(ap.addDocIDCollisions)
 	}
 	c := &capture{cfg: cfg, statePath: statePath, state: state, bufs: map[string]*tableBuf{}, keyErrs: map[string]bool{}, gtid: state.GTID, opened: time.Now(), ap: ap,
-		maxSize: sizeBytes(cfg.BatchMB), maxAge: time.Duration(cfg.BatchTimeoutMs) * time.Millisecond, packs: map[string]*packBuf{}}
+		maxSize: sizeBytes(cfg.BatchMB), maxAge: time.Duration(cfg.BatchTimeoutMs) * time.Millisecond, packs: map[string]*packBuf{},
+		root: root, repoint: make(chan repointReq)}
 	if len(cfg.Indexes) > 0 {
 		// the indexes resolved on the source: the denormalize mode's source tables packed,
 		// the table mode's copied
@@ -810,7 +828,7 @@ func MainSource(dest Destination, src Source) {
 			c.copies[k] = append(c.copies[k], tc)
 			c.copyOrder = append(c.copyOrder, tc)
 		}
-		c.initSrc = src
+		c.initSrc, c.metas = src, ap.indexes
 		c.rowKeys = map[string][]string{}
 		for _, m := range ap.indexes {
 			for _, t := range m.tables {
@@ -828,7 +846,7 @@ func MainSource(dest Destination, src Source) {
 	c.w = tr
 	if cfg.Role == wire.RoleCapture {
 		// the apply is the other end of the stream: what this capture publishes, for it
-		if err := s3q.PutStreamManifest(wire.S3StreamManifest{Cluster: cfg.SourceCluster, Indexes: cfg.Indexes}); err != nil {
+		if err := rootQ.PutStreamManifest(wire.S3StreamManifest{Cluster: cfg.SourceCluster, Indexes: cfg.Indexes}); err != nil {
 			fail(c, err)
 		}
 		c.ap = nil
@@ -864,6 +882,33 @@ func MainSource(dest Destination, src Source) {
 		return
 	}
 	runBinlog(c, ap, cfg, state, sig, tick, ticker)
+}
+
+// moveTo makes the path of a version switched in the live stream: the period dropped (its rows
+// are read again from req's position), the State at req's checkpoint and position, the path named
+// current at the stream's root, the old path deleted; a new binlog reader returned, not started.
+func (c *capture) moveTo(req repointReq) (*canal.Canal, error) {
+	c.mu.Lock()
+	c.bufs, c.packs, c.rows, c.size, c.inTx, c.flushDue, c.firstTS = map[string]*tableBuf{}, map[string]*packBuf{}, 0, 0, false, false, 0
+	c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = req.w, req.uuid, req.seq, req.gtid, req.gtid
+	err := wire.WriteState(c.statePath, c.state)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.markCurrent(req.uuid); err != nil {
+		return nil, err
+	}
+	c.removeStream(req.old)
+	cc, err := newSourceCanal(c.cfg, c.cfg.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.c = cc
+	c.mu.Unlock()
+	cc.SetEventHandler(c)
+	return cc, nil
 }
 
 // newSourceCanal is a binlog reader of cfg's source with the replica id serverID (0: canal's
@@ -950,6 +995,16 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 		if err != nil {
 			fail(c, err)
 		}
+		// a feed from nothing: its first version's path is the live stream, its inits that version
+		fresh := c.state.Stream == ""
+		if err := c.openStream(); err != nil {
+			fail(c, err)
+		}
+		if fresh && c.state.Stream != "" {
+			for _, j := range jobs {
+				j.version = c.state.Stream
+			}
+		}
 		if c.versionBuildsBeside(ap, jobs) {
 			// a feed with a position: the live stream goes on, the new versions are built
 			// beside it (versionbuild.go)
@@ -978,6 +1033,23 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 	}
 	for {
 		select {
+		case req := <-c.repoint:
+			// a version switched in: the live capture goes on in its path, from what its second
+			// cursor published last; the old path deleted
+			cc.Close()
+			<-done
+			var err error
+			cc, err = c.moveTo(req)
+			if err == nil {
+				d := make(chan error, 1)
+				gs, _ := mysql.ParseGTIDSet(mysql.MariaDBFlavor, req.gtid)
+				go func(cc *canal.Canal) { d <- cc.StartFromGTID(gs) }(cc)
+				done = d
+			}
+			req.done <- err
+			if err != nil {
+				fail(c, err)
+			}
 		case <-ticker.C:
 			tick()
 		case <-sig:

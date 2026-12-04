@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -257,56 +258,82 @@ func isSyntaxError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "1064")
 }
 
-// switchVersion makes the building version the one clients read, by one RENAME TABLE: the front
-// (the current version) to <t>_<its uuid>, the new version's table to <t>. A building version whose
-// table is gone and whose predecessor is under its own name was switched by a run a stop cut
-// before its position was recorded: only recorded now. seq: the checkpoint of the switch; the old
-// version is dropped once a live checkpoint after it is applied (dropOldVersions).
+// switchVersion switches one destination table to its building version (switchVersions).
 func (a *applier) switchVersion(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVersions, seq int64) error {
-	v := vs.Building
-	if v == nil {
-		return nil
-	}
-	has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, v.Table)
-	if err != nil {
-		return fmt.Errorf("%w (%s)", err, q)
-	}
-	old := ""
-	if vs.Current != nil {
-		old = versionTableName(vs.Table, vs.Current.UUID)
-	}
-	if has {
-		var renames []dbhelper.TableRename
-		if vs.Current != nil {
-			renames = append(renames, dbhelper.TableRename{From: vs.Table, To: old})
+	return a.switchVersions(ctx, conn, []*wire.IndexVersions{vs}, seq)
+}
+
+// switchVersions makes the building versions of vss the ones clients read, by one RENAME TABLE per
+// schema (every table of a version at once): each front (its current version) to <t>_<its uuid>,
+// each new version's table to <t>. A building version whose table is gone and whose predecessor is
+// under its own name was switched by a run a stop cut before its position was recorded: only
+// recorded now. seq: the checkpoint of the switch; the old versions are dropped once a live
+// checkpoint after it is applied (dropOldVersions).
+func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wire.IndexVersions, seq int64) error {
+	renames := map[string][]dbhelper.TableRename{}
+	var schemas []string
+	for _, vs := range vss {
+		v := vs.Building
+		if v == nil {
+			continue
 		}
-		renames = append(renames, dbhelper.TableRename{From: v.Table, To: vs.Table})
-		q, err := dbhelper.RenameTables(ctx, conn, vs.Schema, renames)
+		has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, v.Table)
 		if err != nil {
-			return fmt.Errorf("the switch of %s.%s to version %s: %w (%s)", vs.Schema, vs.Table, v.UUID, err, q)
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		old := ""
+		if vs.Current != nil {
+			old = versionTableName(vs.Table, vs.Current.UUID)
+		}
+		if !has {
+			if vs.Current != nil {
+				if gone, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, old); err != nil {
+					return fmt.Errorf("%w (%s)", err, q)
+				} else if !gone {
+					return fmt.Errorf("version %s of %s.%s: its table %s is missing and the front was not switched: the index is built again at its next reload", v.UUID, vs.Schema, vs.Table, v.Table)
+				}
+			}
+			continue
+		}
+		if _, ok := renames[vs.Schema]; !ok {
+			schemas = append(schemas, vs.Schema)
+		}
+		if vs.Current != nil {
+			renames[vs.Schema] = append(renames[vs.Schema], dbhelper.TableRename{From: vs.Table, To: old})
+		}
+		renames[vs.Schema] = append(renames[vs.Schema], dbhelper.TableRename{From: v.Table, To: vs.Table})
+	}
+	for _, schema := range schemas {
+		q, err := dbhelper.RenameTables(ctx, conn, schema, renames[schema])
+		if err != nil {
+			return fmt.Errorf("the switch of %s to its new version: %w (%s)", schema, err, q)
 		}
 		a.ranOnTarget(q, 0)
-	} else if vs.Current != nil {
-		if gone, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, old); err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
-		} else if !gone {
-			return fmt.Errorf("version %s of %s.%s: its table %s is missing and the front was not switched: the index is built again at its next reload", v.UUID, vs.Schema, vs.Table, v.Table)
+	}
+	for _, vs := range vss {
+		v := vs.Building
+		if v == nil {
+			continue
 		}
-	}
-	for _, t := range []string{vs.Table, v.Table, old} {
-		delete(a.parts, strings.ToLower(vs.Schema+"."+t))
-	}
-	if old != "" {
-		if vs.Old != "" && vs.Old != old {
-			// a version switched out before and not dropped yet: two rollbacks are never kept
-			if q, err := dbhelper.DropTable(ctx, conn, nil, vs.Schema, vs.Old); err != nil {
-				return fmt.Errorf("%w (%s)", err, q)
+		old := ""
+		if vs.Current != nil {
+			old = versionTableName(vs.Table, vs.Current.UUID)
+		}
+		for _, t := range []string{vs.Table, v.Table, old} {
+			delete(a.parts, strings.ToLower(vs.Schema+"."+t))
+		}
+		if old != "" {
+			if vs.Old != "" && vs.Old != old {
+				// a version switched out before and not dropped yet: two rollbacks are never kept
+				if q, err := dbhelper.DropTable(ctx, conn, nil, vs.Schema, vs.Old); err != nil {
+					return fmt.Errorf("%w (%s)", err, q)
+				}
 			}
+			vs.Old, vs.OldAfterSeq = old, seq
 		}
-		vs.Old, vs.OldAfterSeq = old, seq
+		v.Table = vs.Table
+		vs.Current, vs.Building = v, nil
 	}
-	v.Table = vs.Table
-	vs.Current, vs.Building = v, nil
 	return nil
 }
 
@@ -399,165 +426,231 @@ func (a *applier) setVersionNote(s string) {
 	a.mu.Unlock()
 }
 
-// applyVersions gives each version built from a sub-stream its turn: its checkpoints applied to
-// the version's tables (versionApplier) for at most versionTurn, its position kept in the live
-// one's versions. A version whose init is done and whose applied GTID covers the live position is
-// switched in: the live apply stands still between its rounds (one goroutine), the front swapped
-// by one RENAME, the live apply then skips what the version holds (SkipUntil), and the switch is
-// written into the sub-stream for its publisher, which stops its cursor and removes it.
+// applyVersions gives each version built beside the live stream its turn: the checkpoints of its
+// own path applied to its tables (versionApplier) for at most versionTurn, its position kept in
+// the live position's versions. A version whose init is done (every table of it) and whose
+// applied GTID covers the live position is switched in: the live apply stands still between its
+// rounds (one goroutine), its tables swapped in by one RENAME, and the reader moves to the
+// version's path, the live stream from then on (moveStream); the switch is written into that path
+// for its publisher, which stops the old cursor and deletes the old path.
 func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) error {
-	for _, vs := range done.Versions {
-		b := vs.Building
-		if b == nil || !b.Sub {
-			continue
-		}
-		sub, err := versionSub(a.tr, b.UUID)
+	for _, uuid := range buildingUUIDs(done) {
+		sub, err := a.streamAt(uuid)
 		if err != nil {
 			return err
 		}
-		va := a.versionAppliers[b.UUID]
+		va := a.versionAppliers[uuid]
 		if va == nil {
-			va = a.versionApplier(sub, vs, func(v wire.Applied) error {
-				if cur := vs.Building; cur != nil && cur.UUID == b.UUID {
-					cur.Seq, cur.Applied = v.Seq, v.GTID
+			va = a.versionApplier(sub, uuid, func(v wire.Applied) error {
+				for _, vs := range versionsOf(done, uuid) {
+					vs.Building.Seq, vs.Building.Applied = v.Seq, v.GTID
 				}
 				return writeApplied(appliedPath, *done)
 			})
 			if a.versionAppliers == nil {
 				a.versionAppliers = map[string]*applier{}
 			}
-			a.versionAppliers[b.UUID] = va
+			a.versionAppliers[uuid] = va
 		}
 		va.deadline = time.Now().Add(versionTurn)
-		vdone := versionDone(vs, done)
+		vdone := versionDone(done, uuid)
 		failed, stop := va.applyPending(ctx, db, &vdone, "", nil, false)
 		if stop {
 			return ctx.Err()
 		}
-		if why := vdone.Paused[b.Index]; why != "" {
-			// its init short of the source's rows: the version dropped, the live one untouched
-			if err := a.abandonVersion(ctx, db, vs, why); err != nil {
-				return err
+		for _, vs := range versionsOf(done, uuid) {
+			if why := vdone.Paused[vs.Building.Index]; why != "" {
+				// its init short of the source's rows: the version dropped, the live one untouched
+				if err := a.abandonVersion(ctx, db, uuid, done, why); err != nil {
+					return err
+				}
+				if err := writeApplied(appliedPath, *done); err != nil {
+					return err
+				}
+				failed = nil
+				break
 			}
-			if err := writeApplied(appliedPath, *done); err != nil {
-				return err
-			}
-			continue
 		}
 		if failed != nil {
-			return fmt.Errorf("version %s of %s.%s: %w", b.UUID, vs.Schema, vs.Table, failed)
+			return fmt.Errorf("version %s: %w", uuid, failed)
 		}
-		b = vs.Building
-		if b == nil || !b.InitDone {
+		vss := versionsOf(done, uuid)
+		if len(vss) == 0 {
 			continue
 		}
-		caught, err := gtidContains(b.Applied, done.GTID)
-		if err != nil || !caught {
+		ready := true
+		for _, vs := range vss {
+			ready = ready && vs.Building.InitDone
+		}
+		b := vss[0].Building
+		if !ready {
+			continue
+		}
+		if caught, err := gtidContains(b.Applied, done.GTID); err != nil || !caught {
 			continue
 		}
 		conn, err := a.session(ctx, db)
 		if err != nil {
 			return err
 		}
-		until := b.Applied
-		err = a.switchVersion(ctx, conn, vs, done.Seq)
+		seq, gtid := b.Seq, b.Applied
+		err = a.switchVersions(ctx, conn, vss, seq)
 		closeConn(conn)
 		if err != nil {
 			return err
 		}
-		vs.SkipUntil = until
-		delete(a.versionAppliers, b.UUID)
-		if err := writeApplied(appliedPath, *done); err != nil {
+		if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
 			return err
 		}
-		if ss, ok := sub.(SubStreamer); ok {
-			if err := ss.PutMark(VersionSwitchedMark, versionSwitched{UUID: b.UUID, GTID: until, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
-				return fmt.Errorf("version %s switched in, its publisher not told: %w", b.UUID, err)
+	}
+	return nil
+}
+
+// buildingUUIDs are the versions being built beside the live stream, in order.
+func buildingUUIDs(done *wire.Applied) []string {
+	var out []string
+	for _, vs := range done.Versions {
+		if b := vs.Building; b != nil && b.Sub && !slices.Contains(out, b.UUID) {
+			out = append(out, b.UUID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// versionsOf are the destination tables whose building version is uuid.
+func versionsOf(done *wire.Applied, uuid string) []*wire.IndexVersions {
+	var out []*wire.IndexVersions
+	for _, k := range slices.Sorted(maps.Keys(done.Versions)) {
+		if vs := done.Versions[k]; vs.Building != nil && vs.Building.UUID == uuid {
+			out = append(out, vs)
+		}
+	}
+	return out
+}
+
+// streamAt is the stream of version uuid (its path under the stream's root), the root itself for
+// "" (a stream published before versions).
+func (a *applier) streamAt(uuid string) (Transport, error) {
+	if a.root == nil {
+		a.root = a.tr
+	}
+	if uuid == "" {
+		return a.root, nil
+	}
+	return versionSub(a.root, uuid)
+}
+
+// moveStream makes the path of version uuid the live stream of this reader, at its position (seq,
+// gtid: what the version applied there), the version's inits the live ones, and tells its
+// publisher (the switched mark in that path).
+func (a *applier) moveStream(done *wire.Applied, uuid string, seq int64, gtid, appliedPath string) error {
+	tr, err := a.streamAt(uuid)
+	if err != nil {
+		return err
+	}
+	for _, vs := range done.Versions {
+		c := vs.Current
+		if c == nil || c.UUID != uuid {
+			continue
+		}
+		suffix := "|" + vs.Schema + "." + vs.Table
+		for k := range done.Inits {
+			if strings.HasSuffix(k, suffix) {
+				delete(done.Inits, k) // the previous index id's: its version is switched out
 			}
+		}
+		if done.Inits == nil {
+			done.Inits = map[string]string{}
+		}
+		done.Inits[wire.InitKey(c.Index, vs.Schema, vs.Table)] = c.GTID
+		if idx, ok := a.indexByID(c.Index); ok && !idx.TableMode() && !slices.Contains(done.Indexes, c.Index) {
+			done.Indexes = append(done.Indexes, c.Index)
+		}
+	}
+	done.Stream, done.Seq, done.GTID = uuid, seq, gtid
+	delete(a.versionAppliers, uuid)
+	if err := writeApplied(appliedPath, *done); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.tr, a.firstTimes = tr, nil
+	a.mu.Unlock()
+	if ss, ok := tr.(SubStreamer); ok {
+		if err := ss.PutMark(VersionSwitchedMark, versionSwitched{UUID: uuid, GTID: gtid, Seq: seq, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+			return fmt.Errorf("version %s switched in, its publisher not told: %w", uuid, err)
 		}
 	}
 	return nil
 }
 
-// abandonVersion drops the building version of vs with the reason, the live version untouched.
-func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, vs *wire.IndexVersions, why string) error {
-	b := vs.Building
-	if b == nil {
-		return nil
+// abandonVersion drops the building version uuid (every table of it) with the reason, the live
+// version untouched.
+func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, uuid string, done *wire.Applied, why string) error {
+	for _, vs := range versionsOf(done, uuid) {
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return err
+		}
+		err = a.dropVersionTables(ctx, conn, vs.Schema, uuid)
+		closeConn(conn)
+		if err != nil {
+			return err
+		}
+		vs.Building = nil
 	}
-	conn, err := a.session(ctx, db)
-	if err != nil {
-		return err
-	}
-	err = a.dropVersionTables(ctx, conn, vs.Schema, b.UUID)
-	closeConn(conn)
-	if err != nil {
-		return err
-	}
-	delete(a.versionAppliers, b.UUID)
-	vs.Building = nil
-	a.setVersionNote(fmt.Sprintf("version %s of %s.%s dropped: %s", b.UUID, vs.Schema, vs.Table, why))
+	delete(a.versionAppliers, uuid)
+	a.setVersionNote(fmt.Sprintf("version %s dropped: %s", uuid, why))
 	return nil
 }
 
-// versionDone is the position a version's applier starts its turn from: its sub-stream's, its
-// init's record once its init is done (the catch-up deltas are routed by it), the live versions
+// versionDone is the position a version's applier starts its turn from: its path's, the inits of
+// its tables whose init is done (the catch-up deltas are routed by them), the live versions
 // shared (the applier of the version records its build in them).
-func versionDone(vs *wire.IndexVersions, done *wire.Applied) wire.Applied {
-	b := vs.Building
-	v := wire.Applied{Seq: b.Seq, GTID: b.Applied, Versions: done.Versions}
-	if b.InitDone {
-		v.Inits = map[string]string{wire.InitKey(b.Index, vs.Schema, vs.Table): b.GTID}
-		v.Indexes = []string{b.Index}
+func versionDone(done *wire.Applied, uuid string) wire.Applied {
+	v := wire.Applied{Versions: done.Versions, Stream: uuid}
+	for _, vs := range versionsOf(done, uuid) {
+		b := vs.Building
+		v.Seq, v.GTID = b.Seq, b.Applied
+		if b.InitDone {
+			if v.Inits == nil {
+				v.Inits = map[string]string{}
+			}
+			v.Inits[wire.InitKey(b.Index, vs.Schema, vs.Table)] = b.GTID
+			if !slices.Contains(v.Indexes, b.Index) {
+				v.Indexes = append(v.Indexes, b.Index)
+			}
+		}
 	}
 	return v
 }
 
-// versionApplier is the applier of a version's sub-stream: the live applier's destination,
+// versionApplier is the applier of a version's path: the live applier's destination,
 // configuration and source, its own transport, no position in the destination (the live one's),
 // its turn bounded.
-func (a *applier) versionApplier(sub Transport, vs *wire.IndexVersions, save func(wire.Applied) error) *applier {
+func (a *applier) versionApplier(sub Transport, uuid string, save func(wire.Applied) error) *applier {
 	if a.parts == nil {
 		a.parts = map[string]*partitionedTable{}
 	}
 	if a.loadTables == nil {
 		a.loadTables = map[string]bool{}
 	}
-	return &applier{dest: a.dest, cfg: a.cfg, path: a.path, tr: sub, src: a.src, indexes: a.indexes, copies: a.copies,
-		parts: a.parts, loadTables: a.loadTables, version: vs, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn)}
+	return &applier{dest: a.dest, cfg: a.cfg, path: a.path, tr: sub, root: a.root, src: a.src, indexes: a.indexes, copies: a.copies,
+		parts: a.parts, loadTables: a.loadTables, versionUUID: uuid, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn)}
 }
 
-// versionTables: the tables of a delta, for the applier of a version's sub-stream its version's
-// table; for the live apply, without a table whose version switched in from a sub-stream holds
-// this checkpoint already (its GTID within the switch's), until a checkpoint passes it.
+// versionTables: the tables of a delta; for the applier of a version's path, the tables of that
+// version only, each written into its version's table.
 func (a *applier) versionTables(m wire.Manifest, done *wire.Applied) []wire.TableFiles {
-	if a.version != nil {
-		b := a.version.Building
-		if b == nil {
-			return nil
-		}
-		out := make([]wire.TableFiles, 0, len(m.Tables))
-		for _, t := range m.Tables {
-			if strings.EqualFold(t.Schema, a.version.Schema) && strings.EqualFold(t.Table, a.version.Table) {
-				t.Table = b.Table
-				out = append(out, t)
-			}
-		}
-		return out
-	}
-	if len(done.Versions) == 0 {
+	if a.versionUUID == "" {
 		return m.Tables
 	}
 	out := make([]wire.TableFiles, 0, len(m.Tables))
 	for _, t := range m.Tables {
-		vs := done.Versions[wire.VersionKey(t.Schema, t.Table)]
-		if vs != nil && vs.SkipUntil != "" && m.GTID != "" {
-			if within, err := gtidContains(vs.SkipUntil, m.GTID); err == nil && within {
-				continue
-			}
-			vs.SkipUntil = "" // a checkpoint past the switch: the live apply writes the version again
+		if b := building(done, t.Schema, t.Table); b != nil && b.UUID == a.versionUUID {
+			t.Table = b.Table
+			out = append(out, t)
 		}
-		out = append(out, t)
 	}
 	return out
 }
@@ -584,41 +677,77 @@ func versionsList(m map[string]*wire.IndexVersions) []wire.IndexVersions {
 }
 
 // recoverSwitches: a version whose switch a stop cut between its RENAME and the position that
-// records it (its table gone, the version it replaced under its own name) is recorded switched,
-// the live apply skipping what it holds; found at a start, before any checkpoint is applied.
-func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.Applied) (bool, error) {
+// records it (its tables gone, the versions they replaced under their own names) is recorded
+// switched and its path made the live stream; found at a start, before any checkpoint is applied.
+func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) (bool, error) {
 	changed := false
-	for _, vs := range done.Versions {
-		b := vs.Building
-		if b == nil || !b.Sub || !b.InitDone {
-			continue
-		}
+	for _, uuid := range buildingUUIDs(done) {
+		vss := versionsOf(done, uuid)
+		cut := true
 		conn, err := a.session(ctx, db)
 		if err != nil {
 			return changed, err
 		}
-		has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, b.Table)
-		if err == nil && !has && vs.Current != nil {
-			var old bool
-			old, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableName(vs.Table, vs.Current.UUID))
-			if err == nil && old {
-				until := b.Applied
-				if err = a.switchVersion(ctx, conn, vs, done.Seq); err == nil {
-					vs.SkipUntil = until
-					changed = true
-					// its publisher told, as after a switch that was not cut
-					if sub, serr := versionSub(a.tr, b.UUID); serr == nil {
-						if ss, ok := sub.(SubStreamer); ok {
-							ss.PutMark(VersionSwitchedMark, versionSwitched{UUID: b.UUID, GTID: until, At: time.Now().UTC().Format(time.RFC3339)})
-						}
-					}
+		for _, vs := range vss {
+			if !vs.Building.InitDone || vs.Current == nil {
+				cut = false
+				break
+			}
+			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
+			if err == nil && !has {
+				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, versionTableName(vs.Table, vs.Current.UUID))
+				has = !has
+			}
+			if err != nil {
+				closeConn(conn)
+				return changed, fmt.Errorf("version %s of %s.%s: %w (%s)", uuid, vs.Schema, vs.Table, err, q)
+			}
+			cut = cut && !has
+		}
+		if !cut || len(vss) == 0 {
+			closeConn(conn)
+			continue
+		}
+		seq, gtid := vss[0].Building.Seq, vss[0].Building.Applied
+		err = a.switchVersions(ctx, conn, vss, seq)
+		closeConn(conn)
+		if err != nil {
+			return changed, err
+		}
+		if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// adoptStream points the live stream at the path of the version this reader reads (done.Stream);
+// a reader with no position yet takes the publisher's current version (StreamCurrentMark at the
+// stream's root), a stream without that mark is read at its root (published before versions).
+func (a *applier) adoptStream(done *wire.Applied, appliedPath string) error {
+	if a.root == nil {
+		a.root = a.tr
+	}
+	if done.Stream == "" && done.Seq == 0 {
+		if ss, ok := a.root.(SubStreamer); ok {
+			var cur wire.StreamCurrent
+			if found, err := ss.Mark(wire.StreamCurrentMark, &cur); err != nil {
+				return err
+			} else if found && cur.UUID != "" {
+				done.Stream = cur.UUID
+				if err := writeApplied(appliedPath, *done); err != nil {
+					return err
 				}
 			}
 		}
-		closeConn(conn)
-		if err != nil {
-			return changed, fmt.Errorf("version %s of %s.%s: %w (%s)", b.UUID, vs.Schema, vs.Table, err, q)
-		}
 	}
-	return changed, nil
+	tr, err := a.streamAt(done.Stream)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.tr = tr
+	a.mu.Unlock()
+	return nil
 }

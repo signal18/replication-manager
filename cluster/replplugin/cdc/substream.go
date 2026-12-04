@@ -35,8 +35,8 @@ type SubStreamer interface {
 	Mark(name string, v any) (bool, error)
 }
 
-// VersionSubStream is the name of the sub-stream of version uuid.
-func VersionSubStream(uuid string) string { return "v-" + uuid }
+// VersionSubStream is the name of the path of version uuid under its stream's root: the UUID.
+func VersionSubStream(uuid string) string { return uuid }
 
 // VersionSwitchedMark is the mark the reader writes into a version's sub-stream once the version
 // is switched in: its publisher stops the version's cursor and removes the sub-stream.
@@ -176,5 +176,7 @@ func versionSub(tr Transport, uuid string) (Transport, error) {
 type versionSwitched struct {
 	UUID string `json:"uuid"`
 	GTID string `json:"gtid"`
-	At   string `json:"at"`
+	// Seq: the checkpoint of the version's path its reader had applied at the switch
+	Seq int64  `json:"seq,omitempty"`
+	At  string `json:"at"`
 }

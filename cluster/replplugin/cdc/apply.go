@@ -83,13 +83,16 @@ type applier struct {
 	// loadTables: the load tables of a version's partitions made by this process (lower
 	// schema.table): made once, before the writers insert (partLoadTables)
 	loadTables map[string]bool
-	// the applier of a version's sub-stream (versionApplier): version is the destination table's
-	// versions, its building one fed by this applier; noPosition, no position in the destination
-	// (the live one's); saveFn records its position; deadline ends its turn
-	version    *wire.IndexVersions
-	noPosition bool
-	saveFn     func(wire.Applied) error
-	deadline   time.Time
+	// root: the stream's root, whose version paths hold the live stream and the versions being
+	// built (streamAt); tr is the live one's
+	root Transport
+	// the applier of a version's path (versionApplier): versionUUID is the version it feeds;
+	// noPosition, no position in the destination (the live one's); saveFn records its position;
+	// deadline ends its turn
+	versionUUID string
+	noPosition  bool
+	saveFn      func(wire.Applied) error
+	deadline    time.Time
 	// versionNote: the last abort of a version's build, for the status; versionAppliers: the
 	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
 	versionNote     string
@@ -391,8 +394,14 @@ func (a *applier) runOnce(ctx context.Context) {
 			}
 		}
 	}
+	// the live stream: the path of the version this reader reads (a new reader: the publisher's
+	// current one)
+	if err := a.adoptStream(&done, appliedPath); err != nil {
+		a.setErr(err)
+		return
+	}
 	// a version's switch a stop cut after its RENAME: recorded before anything is applied
-	if switched, err := a.recoverSwitches(ctx, db, &done); err != nil {
+	if switched, err := a.recoverSwitches(ctx, db, &done, appliedPath); err != nil {
 		a.setErr(err)
 		return
 	} else if switched {
@@ -426,6 +435,12 @@ func (a *applier) runOnce(ctx context.Context) {
 		if err := a.maintainPartitions(ctx, db, &done); err != nil {
 			a.setErr(err)
 			continue
+		}
+		if done.Stream == "" && done.Seq == 0 {
+			if err := a.adoptStream(&done, appliedPath); err != nil {
+				a.setErr(err)
+				continue
+			}
 		}
 		failed, stop := a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
 		if stop {

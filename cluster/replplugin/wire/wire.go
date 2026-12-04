@@ -798,6 +798,9 @@ type State struct {
 	// Versions: the versions this capture is building beside the live stream (InitKey -> UUID),
 	// each in its own sub-stream; found at a start, they are aborted and built again
 	Versions map[string]string `json:"versions,omitempty"`
+	// Stream: the version whose path the live stream is published in (<stream>/<uuid>/), "" the
+	// stream's root (published before versions)
+	Stream string `json:"stream,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
@@ -900,6 +903,19 @@ type Applied struct {
 	// Versions: per destination table (VersionKey: lower schema.table), its versions: the one
 	// clients read, the one being built, the previous one kept for a rollback
 	Versions map[string]*IndexVersions `json:"versions,omitempty"`
+	// Stream: the version whose path this reader reads as its live stream (<stream>/<uuid>/), ""
+	// the stream's root (a stream published before versions)
+	Stream string `json:"stream,omitempty"`
+}
+
+// StreamCurrentMark is the mark, at a stream's root, naming the version whose path is the live
+// stream (StreamCurrent): where a new reader starts.
+const StreamCurrentMark = "current.json"
+
+// StreamCurrent is the content of StreamCurrentMark.
+type StreamCurrent struct {
+	UUID string `json:"uuid"`
+	At   string `json:"at"`
 }
 
 // IndexVersion is one build of an index's destination table (CDC_S3_STREAM.md, "The build and
@@ -932,9 +948,6 @@ type IndexVersions struct {
 	Building    *IndexVersion `json:"building,omitempty"`
 	Old         string        `json:"old,omitempty"`
 	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
-	// SkipUntil: the GTID the current version was switched in at, from a sub-stream; a live
-	// checkpoint within it is skipped for this table (the version holds it), until one passes it
-	SkipUntil string `json:"skipUntil,omitempty"`
 }
 
 // VersionKey is the key of a destination table's versions in Applied.Versions.

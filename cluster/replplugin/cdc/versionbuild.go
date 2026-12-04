@@ -17,14 +17,16 @@ import (
 )
 
 // The publisher's side of a version built beside the live stream (CDC_S3_STREAM.md, "The build
-// and the reload of an index: versions", 4 and 5). A feed with a position whose index needs an
-// init (a reload, a changed definition) keeps reading its binlog for the live version, and builds
-// the new version in its own sub-stream: a version element in the live stream (its start), the
-// init read in one consistent snapshot, then a second binlog cursor from the snapshot's GTID whose
-// deltas follow the init's parts in the sub-stream. The reader catches the version up and switches
-// it in, then writes the switch into the sub-stream: the second cursor stops and the sub-stream is
-// removed; the init is recorded done. A failure (the binlog at the snapshot's GTID purged, a read
-// error) aborts the version (its abort in the live stream) and builds it again from scratch.
+// and the reload of an index: versions", 4 and 5). Every object of a stream is under its version's
+// path (<stream>/<uuid>/): the live stream is the current version's path (State.Stream). A feed
+// with a position whose index needs an init (a reload, a changed definition) keeps reading its
+// binlog into the live path, and builds the new version in a path of its own: a version element in
+// the live stream (its start), the init of each table read in one consistent snapshot, then a second
+// binlog cursor from the first snapshot's GTID. The reader catches the version up, switches it in
+// and moves to its path, then writes the switch there: the publisher stops the old cursor, goes on
+// from where the second cursor published (repoint, the new path the live one), and deletes the old
+// path whole. A failure (the binlog at the snapshot's GTID purged, a read error) aborts the version
+// (its abort in the live stream, its path deleted) and builds it again from scratch.
 
 // versionCursorIDOffset is added to the feed's replica id for its second cursor: two binlog
 // readers of one replica id on one source kill each other (the source drops the older one).
@@ -35,25 +37,36 @@ const versionCursorIDOffset = 100000
 // versionRetry is the wait before a version's build that failed starts again.
 var versionRetry = 30 * time.Second
 
-// versionBuildsBeside says whether this feed builds its pending inits as versions beside the live
-// stream: a feed with a position, publisher and reader in this process (one transport it can
-// open sub-streams in), a destination whose tables the core makes and switches itself, versions
-// not switched off. Otherwise its inits run before the binlog, in the live stream, as before.
+// repointReq moves the live capture to a version's path: it goes on from that path's last
+// checkpoint (seq) and position (gtid), the old path deleted (old, "" the root).
+type repointReq struct {
+	w         Transport
+	uuid, old string
+	seq       int64
+	gtid      string
+	done      chan error
+}
+
+// versionBuildsBeside says whether this feed builds its pending inits as a version beside the live
+// stream: a feed with a position, versions not switched off; with its reader in this process, a
+// destination whose tables the core makes and switches itself (the S3, DuckDB and ColumnStore
+// destinations build in the live stream until their versions are built). A publisher whose reader
+// is on another instance always builds beside: every reader takes versions.
 func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
-	if len(jobs) == 0 || ap == nil || c.cfg.NoShadow || c.cfg.Role != "" || c.state.GTID == "" {
+	if len(jobs) == 0 || c.cfg.NoShadow || c.state.GTID == "" || c.root == nil {
 		return false
 	}
-	if _, ok := c.w.(SubStreamer); !ok {
+	if _, ok := c.root.(SubStreamer); !ok {
 		return false
+	}
+	if c.cfg.Role == wire.RoleCapture || ap == nil {
+		return true
 	}
 	switch ap.dest.(type) {
 	case SchemaCreator, TableMaker, StoreTarget:
 		return false
 	}
 	for _, j := range jobs {
-		if j.backup {
-			return false // a backup's init: its GTID checked against the position, in the live stream
-		}
 		if idx, ok := ap.indexByID(j.elem.Index); ok && IsColumnstoreEngine(idx.TargetEngineName()) {
 			return false
 		}
@@ -66,49 +79,125 @@ func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 	return !dbhelper.IsPostgresConn(db)
 }
 
+// openStream gives a feed starting from nothing (no position, no checkpoint) its first version's
+// path, the live stream from its first build on, named at the stream's root for its readers.
+func (c *capture) openStream() error {
+	if c.root == nil || c.state.Stream != "" || c.state.GTID != "" || c.state.Seq > 0 || c.cfg.NoShadow {
+		return nil
+	}
+	if _, ok := c.root.(SubStreamer); !ok {
+		return nil
+	}
+	uuid := NewVersionUUID()
+	w, err := versionSub(c.root, uuid)
+	if err != nil {
+		return err
+	}
+	c.state.Stream, c.w = uuid, w
+	if err := wire.WriteState(c.statePath, c.state); err != nil {
+		return err
+	}
+	return c.markCurrent(uuid)
+}
+
+// markCurrent names version uuid's path as the live stream at the stream's root.
+func (c *capture) markCurrent(uuid string) error {
+	ss, ok := c.root.(SubStreamer)
+	if !ok {
+		return nil
+	}
+	return ss.PutMark(wire.StreamCurrentMark, wire.StreamCurrent{UUID: uuid, At: time.Now().UTC().Format(time.RFC3339)})
+}
+
+// removeStream deletes the path of version uuid whole; "" is the root's own checkpoints (a stream
+// published before versions), never the version paths below it.
+func (c *capture) removeStream(uuid string) {
+	if uuid == "" {
+		c.root.Clear()
+		return
+	}
+	if w, err := versionSub(c.root, uuid); err == nil {
+		if ss, ok := w.(SubStreamer); ok {
+			ss.Remove()
+		}
+	}
+}
+
 // abortStaleVersions: the versions a stop left in the State are aborted (their abort in the live
-// stream, their sub-streams removed); their inits are pending again and build new versions.
+// stream, their paths deleted); their inits are pending again and build new versions. A version
+// its reader switched in before the stop (its switched mark) is the live stream: the capture moves
+// to its path (from its last checkpoint) and the old path is deleted.
 func (c *capture) abortStaleVersions() error {
 	c.mu.Lock()
-	stale := make(map[string]string, len(c.state.Versions))
+	stale := map[string][]string{}
 	for k, u := range c.state.Versions {
-		stale[k] = u
+		stale[u] = append(stale[u], k)
 	}
 	c.mu.Unlock()
-	for key, uuid := range stale {
-		// switched in by its reader before the stop: the build is done, only recorded now
-		if sub, err := versionSub(c.w, uuid); err == nil {
-			var sw versionSwitched
-			if ss, ok := sub.(SubStreamer); ok {
-				if found, err := ss.Mark(VersionSwitchedMark, &sw); err == nil && found {
-					ss.Remove()
-					c.mu.Lock()
+	for uuid, keys := range stale {
+		w, err := versionSub(c.root, uuid)
+		if err != nil {
+			return err
+		}
+		var sw versionSwitched
+		if ss, ok := w.(SubStreamer); ok {
+			if found, err := ss.Mark(VersionSwitchedMark, &sw); err != nil {
+				return err
+			} else if found {
+				seq, gtid := lastPublished(w, sw)
+				c.mu.Lock()
+				old := c.state.Stream
+				c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = w, uuid, seq, gtid, gtid
+				for _, k := range keys {
 					if c.state.Inits == nil {
 						c.state.Inits = map[string]string{}
 					}
-					c.state.Inits[key] = sw.GTID
-					delete(c.state.Versions, key)
-					err := wire.WriteState(c.statePath, c.state)
-					c.mu.Unlock()
-					if err != nil {
-						return err
-					}
-					continue
+					c.state.Inits[k] = sw.GTID
+					delete(c.state.Versions, k)
 				}
+				err := wire.WriteState(c.statePath, c.state)
+				c.mu.Unlock()
+				if err != nil {
+					return err
+				}
+				if err := c.markCurrent(uuid); err != nil {
+					return err
+				}
+				c.removeStream(old)
+				continue
 			}
 		}
-		index, schema, table := splitInitKey(key)
-		if err := c.abortVersion(key, uuid, wire.VersionElement{Index: index, Schema: schema, Table: table}, "its publisher restarted, built again"); err != nil {
-			return err
+		for _, k := range keys {
+			index, schema, table := splitInitKey(k)
+			if err := c.abortVersion([]string{k}, uuid, wire.VersionElement{Index: index, Schema: schema, Table: table}, "its publisher restarted, built again"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
+// lastPublished is where a capture goes on in a version's path after a stop: its last checkpoint
+// (its number and GTID), else what its reader applied there (the switched mark's position).
+func lastPublished(w Transport, sw versionSwitched) (int64, string) {
+	seq, gtid := sw.Seq, sw.GTID
+	if p := w.Pending(0); len(p) > 0 {
+		if m, _, err := readSeq(w, p[len(p)-1]); err == nil && m.GTID != "" {
+			return p[len(p)-1], m.GTID
+		}
+	}
+	if q, ok := w.(*S3Queue); ok {
+		if last, err := q.LastSeq(); err == nil && last > seq {
+			seq = last
+		}
+	}
+	return seq, gtid
+}
+
 // takeRebuildRequest takes replication-manager's request to build the feed's indexes again
 // (wire.RebuildRequestPath, an index's reload): their inits are forgotten from the State, the
-// position kept, so they are pending and built as new versions (beside the live stream when the
-// feed can); the request is removed once the State is written.
+// position kept, so they are pending and built as a new version beside the live stream; the
+// request is removed once the State is written.
 func (c *capture) takeRebuildRequest() error {
 	req := strings.TrimSuffix(c.statePath, ".state.json") + ".rebuild"
 	if _, err := os.Stat(req); err != nil {
@@ -131,29 +220,32 @@ func splitInitKey(key string) (index, schema, table string) {
 	return index, schema, table
 }
 
-// runVersionBuilds builds the version of each job, one after the other, each again after
-// versionRetry when it fails, until ctx ends.
+// runVersionBuilds builds one version of every job's table, again after versionRetry when it
+// fails, until ctx ends.
 func (c *capture) runVersionBuilds(ctx context.Context, jobs []*initJob) {
 	c.mu.Lock()
 	c.inits = jobs
 	c.state.InitStartedAt, c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339), ""
 	c.mu.Unlock()
-	for _, j := range jobs {
-		for ctx.Err() == nil {
-			err := c.runVersionBuild(ctx, j)
-			if err == nil {
-				break
-			}
-			c.describe(fmt.Sprintf("version of %s.%s: %s; built again in %s", j.elem.Schema, j.elem.Table, err, versionRetry))
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(versionRetry):
-			}
+	for ctx.Err() == nil {
+		err := c.runVersionBuild(ctx, jobs)
+		if err == nil {
+			break
+		}
+		c.describe(fmt.Sprintf("version build: %s; built again in %s", err, versionRetry))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(versionRetry):
+		}
+		for i, j := range jobs {
 			if j2, err := c.rebuildJob(ctx, j); err == nil {
-				j = j2 // a fresh source read: the previous one was closed
+				jobs[i] = j2 // a fresh source read: the previous one was closed
 			}
 		}
+		c.mu.Lock()
+		c.inits = jobs
+		c.mu.Unlock()
 	}
 	c.mu.Lock()
 	c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339)
@@ -164,10 +256,10 @@ func (c *capture) runVersionBuilds(ctx context.Context, jobs []*initJob) {
 
 // rebuildJob is a new init job for the destination of j (its source read is single use).
 func (c *capture) rebuildJob(ctx context.Context, j *initJob) (*initJob, error) {
-	if c.ap == nil || c.initSrc == nil {
+	if c.initSrc == nil {
 		return nil, fmt.Errorf("no source")
 	}
-	for _, m := range c.ap.indexes {
+	for _, m := range c.metas {
 		if wire.InitKey(indexID(m.idx), m.idx.Schema, m.idx.Table) == j.key {
 			return indexInitJob(ctx, c.initSrc, m)
 		}
@@ -180,79 +272,112 @@ func (c *capture) rebuildJob(ctx context.Context, j *initJob) (*initJob, error) 
 	return nil, fmt.Errorf("no index for %s", j.key)
 }
 
-// runVersionBuild builds one version of j's destination beside the live stream, until its reader
-// switched it in (nil) or it fails (aborted, the error returned).
-func (c *capture) runVersionBuild(ctx context.Context, j *initJob) error {
+// runVersionBuild builds one version of the jobs' tables beside the live stream, until its reader
+// switched it in and the live capture moved to its path (nil), or it fails (aborted, the error
+// returned).
+func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 	uuid := NewVersionUUID()
-	sub, err := versionSub(c.w, uuid)
+	w, err := versionSub(c.root, uuid)
 	if err != nil {
 		return err
 	}
-	ve := wire.VersionElement{Op: wire.VersionStart, UUID: uuid, Index: j.elem.Index, Schema: j.elem.Schema, Table: j.elem.Table}
+	keys := make([]string, len(jobs))
+	elems := make([]wire.VersionElement, len(jobs))
 	c.mu.Lock()
 	if c.state.Versions == nil {
 		c.state.Versions = map[string]string{}
 	}
-	c.state.Versions[j.key] = uuid
+	for i, j := range jobs {
+		keys[i] = j.key
+		c.state.Versions[j.key] = uuid
+	}
 	err = wire.WriteState(c.statePath, c.state)
-	if err == nil {
-		err = c.publishLocked(wire.Manifest{Version: &ve}, nil)
+	for i, j := range jobs {
+		elems[i] = wire.VersionElement{Op: wire.VersionStart, UUID: uuid, Index: j.elem.Index, Schema: j.elem.Schema, Table: j.elem.Table}
+		if err == nil {
+			e := elems[i]
+			err = c.publishLocked(wire.Manifest{Version: &e}, nil)
+		}
 	}
 	c.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("the start of version %s: %w", uuid, err)
 	}
-	j.version = uuid
-	j.startedAt = time.Now().UTC().Format(time.RFC3339)
-	c.describe(fmt.Sprintf("version %s of %s.%s: init (%s) beside the live stream", uuid, j.elem.Schema, j.elem.Table, j.elem.Source))
 	var seq int64
-	gtid, err := runInit(ctx, j, func(string) error { return nil }, func(m wire.Manifest, files map[string][]byte) error {
-		seq++
-		m.Seq = seq
-		if m.Schema != nil {
-			m.GTID = m.Schema.GTID
-		} else if m.Init != nil {
-			m.GTID = m.Init.GTID
+	from := ""
+	for _, j := range jobs {
+		j.version = uuid
+		j.startedAt = time.Now().UTC().Format(time.RFC3339)
+		c.describe(fmt.Sprintf("version %s of %s.%s: init (%s) beside the live stream", uuid, j.elem.Schema, j.elem.Table, j.elem.Source))
+		gtid, err := runInit(ctx, j, func(string) error { return nil }, func(m wire.Manifest, files map[string][]byte) error {
+			seq++
+			m.Seq = seq
+			if m.Schema != nil {
+				m.GTID = m.Schema.GTID
+			} else if m.Init != nil {
+				m.GTID = m.Init.GTID
+			}
+			_, err := publishTo(w, m, files)
+			return err
+		})
+		if err != nil {
+			return c.failVersion(keys, uuid, elems[0], err)
 		}
-		_, err := publishTo(sub, m, files)
-		return err
-	})
+		if from == "" {
+			from = gtid // the first snapshot: the second cursor starts there (the later inits skip what they hold)
+		}
+		j.doneAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	c.describe(fmt.Sprintf("version %s: caught up from %s", uuid, from))
+	end, err := c.runVersionCursor(ctx, w, uuid, from, seq)
 	if err != nil {
-		return c.failVersion(j.key, uuid, ve, err)
+		return c.failVersion(keys, uuid, elems[0], err)
 	}
-	j.doneAt = time.Now().UTC().Format(time.RFC3339)
-	c.describe(fmt.Sprintf("version %s of %s.%s: caught up from %s", uuid, j.elem.Schema, j.elem.Table, gtid))
-	if err := c.runVersionCursor(ctx, sub, uuid, gtid, seq); err != nil {
-		return c.failVersion(j.key, uuid, ve, err)
-	}
-	// switched in by the reader: the init is done, its sub-stream removed
-	if ss, ok := sub.(SubStreamer); ok {
-		ss.Remove()
-	}
+	// switched in by its reader: the live capture goes on in the version's path, the old path deleted
+	req := repointReq{w: w, uuid: uuid, seq: end.seq, gtid: end.gtid, done: make(chan error, 1)}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.Inits == nil {
-		c.state.Inits = map[string]string{}
+	req.old = c.state.Stream
+	for _, k := range keys {
+		if c.state.Inits == nil {
+			c.state.Inits = map[string]string{}
+		}
+		c.state.Inits[k] = from
+		delete(c.state.Versions, k)
 	}
-	c.state.Inits[j.key] = gtid
-	delete(c.state.Versions, j.key)
-	return wire.WriteState(c.statePath, c.state)
+	c.mu.Unlock()
+	select {
+	case c.repoint <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// cursorEnd is where a version's second cursor stopped: its last checkpoint and its position.
+type cursorEnd struct {
+	seq  int64
+	gtid string
 }
 
 // runVersionCursor is a version's second binlog cursor: from the snapshot's GTID, the changes of
-// the feed's tables published into the version's sub-stream after its init's parts (seq the last
-// one), until the reader writes the switch (nil) or the cursor fails (a binlog purged past the
-// snapshot's GTID: the reload restarts).
-func (c *capture) runVersionCursor(ctx context.Context, sub Transport, uuid, gtid string, seq int64) error {
-	ss, ok := sub.(SubStreamer)
+// the feed's tables published into the version's path after its init's parts (seq the last one),
+// until the reader writes the switch (its last published checkpoint and position returned) or the
+// cursor fails (a binlog purged past the snapshot's GTID: the reload restarts).
+func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid string, seq int64) (cursorEnd, error) {
+	ss, ok := w.(SubStreamer)
 	if !ok {
-		return fmt.Errorf("the transport holds no sub-stream")
+		return cursorEnd{}, fmt.Errorf("the transport holds no version path")
 	}
 	c.mu.Lock()
-	c2 := &capture{cfg: c.cfg, statePath: wire.StatePath(strings.TrimSuffix(c.statePath, ".state.json") + "." + VersionSubStream(uuid) + ".toml"),
+	c2 := &capture{cfg: c.cfg, statePath: wire.StatePath(strings.TrimSuffix(c.statePath, ".state.json") + "." + uuid + ".toml"),
 		state: wire.State{GTID: gtid, Seq: seq, RestoreDone: true}, bufs: map[string]*tableBuf{}, keyErrs: map[string]bool{}, gtid: gtid, opened: time.Now(),
 		maxSize: c.maxSize, maxAge: c.maxAge, packs: map[string]*packBuf{}, packTables: c.packTables, copies: c.copies, copyOrder: c.copyOrder,
-		rowKeys: c.rowKeys, txCap: c.txCap, w: sub, versionOf: uuid}
+		rowKeys: c.rowKeys, txCap: c.txCap, w: w, versionOf: uuid}
 	c.mu.Unlock()
 	defer os.Remove(c2.statePath)
 	var id uint32
@@ -261,14 +386,14 @@ func (c *capture) runVersionCursor(ctx context.Context, sub Transport, uuid, gti
 	}
 	cc, err := newSourceCanal(c.cfg, id)
 	if err != nil {
-		return err
+		return cursorEnd{}, err
 	}
 	c2.c = cc
 	cc.SetEventHandler(c2)
 	gset, err := mysql.ParseGTIDSet(mysql.MariaDBFlavor, gtid)
 	if err != nil {
 		cc.Close()
-		return fmt.Errorf("GTID %q: %w", gtid, err)
+		return cursorEnd{}, fmt.Errorf("GTID %q: %w", gtid, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cc.StartFromGTID(gset) }()
@@ -278,51 +403,54 @@ func (c *capture) runVersionCursor(ctx context.Context, sub Transport, uuid, gti
 		select {
 		case <-ctx.Done():
 			cc.Close()
-			return ctx.Err()
+			return cursorEnd{}, ctx.Err()
 		case err := <-done:
 			if err == nil {
 				err = fmt.Errorf("the source stream ended")
 			}
-			return fmt.Errorf("the second binlog cursor from %s (a binlog purged past it restarts the reload): %w", gtid, err)
+			return cursorEnd{}, fmt.Errorf("the second binlog cursor from %s (a binlog purged past it restarts the reload): %w", gtid, err)
 		case <-ticker.C:
 			if err := c2.tick(); err != nil {
 				cc.Close()
-				return err
+				return cursorEnd{}, err
 			}
 			var sw versionSwitched
 			if found, err := ss.Mark(VersionSwitchedMark, &sw); err != nil {
 				cc.Close()
-				return err
+				return cursorEnd{}, err
 			} else if found {
 				cc.Close()
-				return nil
+				<-done
+				// what it published last: the live capture goes on from there (the rows it held
+				// unpublished are read again)
+				c2.mu.Lock()
+				defer c2.mu.Unlock()
+				return cursorEnd{seq: c2.state.Seq, gtid: c2.state.GTID}, nil
 			}
 		}
 	}
 }
 
-// failVersion aborts version uuid of key on err, and returns it.
-func (c *capture) failVersion(key, uuid string, ve wire.VersionElement, err error) error {
-	if aerr := c.abortVersion(key, uuid, ve, err.Error()); aerr != nil {
+// failVersion aborts version uuid of keys on err, and returns it.
+func (c *capture) failVersion(keys []string, uuid string, ve wire.VersionElement, err error) error {
+	if aerr := c.abortVersion(keys, uuid, ve, err.Error()); aerr != nil {
 		return fmt.Errorf("%w; its abort: %v", err, aerr)
 	}
 	return err
 }
 
-// abortVersion aborts version uuid of key: its abort in the live stream with why (the reader drops
-// its tables), its sub-stream removed, forgotten from the State.
-func (c *capture) abortVersion(key, uuid string, ve wire.VersionElement, why string) error {
+// abortVersion aborts version uuid of keys: its abort in the live stream with why (the reader drops
+// its tables), its path deleted, forgotten from the State.
+func (c *capture) abortVersion(keys []string, uuid string, ve wire.VersionElement, why string) error {
 	ve.Op, ve.UUID, ve.Reason = wire.VersionAbort, uuid, why
-	if sub, err := versionSub(c.w, uuid); err == nil {
-		if ss, ok := sub.(SubStreamer); ok {
-			ss.Remove()
-		}
-	}
+	c.removeStream(uuid)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.publishLocked(wire.Manifest{Version: &ve}, nil); err != nil {
 		return err
 	}
-	delete(c.state.Versions, key)
+	for _, k := range keys {
+		delete(c.state.Versions, k)
+	}
 	return wire.WriteState(c.statePath, c.state)
 }

@@ -72,36 +72,29 @@ func TestVersionSubStreams(t *testing.T) {
 	}
 }
 
-// A version's catch-up writes its version's table only; the live apply skips a checkpoint the
-// switched version holds, and writes again from the first one past the switch.
+// A version's catch-up writes its version's tables only, each into its version's table.
 func TestVersionTables(t *testing.T) {
-	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
+	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": {Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}}}
 	m := wire.Manifest{GTID: "0-1-5", Tables: []wire.TableFiles{{Schema: "dwh", Table: "t"}, {Schema: "dwh", Table: "u"}}}
-	va := &applier{version: vs}
-	if out := va.versionTables(m, &wire.Applied{}); len(out) != 1 || out[0].Table != "t_"+uuidA || m.Tables[0].Table != "t" {
+	va := &applier{versionUUID: uuidA}
+	if out := va.versionTables(m, done); len(out) != 1 || out[0].Table != "t_"+uuidA || m.Tables[0].Table != "t" {
 		t.Fatal(out)
 	}
-	live := &applier{}
-	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": {Schema: "dwh", Table: "t", SkipUntil: "0-1-7"}}}
-	if out := live.versionTables(m, done); len(out) != 1 || out[0].Table != "u" {
-		t.Fatal("within the switch: skipped", out)
-	}
-	m.GTID = "0-1-8"
-	if out := live.versionTables(m, done); len(out) != 2 || done.Versions["dwh.t"].SkipUntil != "" {
-		t.Fatal("past the switch: applied, the skip over", out, done.Versions["dwh.t"])
+	if out := (&applier{}).versionTables(m, done); len(out) != 2 {
+		t.Fatal("the live apply: every table", out)
 	}
 }
 
-// The position a version's applier starts from: its sub-stream's, its init's record once done.
+// The position a version's applier starts from: its path's, its tables' inits once done.
 func TestVersionDone(t *testing.T) {
 	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Index: "i@1", GTID: "0-1-3", Seq: 4, Applied: "0-1-6"}}
 	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
-	v := versionDone(vs, done)
-	if v.Seq != 4 || v.GTID != "0-1-6" || len(v.Inits) != 0 || v.Versions["dwh.t"] != vs {
+	v := versionDone(done, uuidA)
+	if v.Seq != 4 || v.GTID != "0-1-6" || len(v.Inits) != 0 || v.Versions["dwh.t"] != vs || v.Stream != uuidA {
 		t.Fatalf("%+v", v)
 	}
 	vs.Building.InitDone = true
-	v = versionDone(vs, done)
+	v = versionDone(done, uuidA)
 	if v.Inits[wire.InitKey("i@1", "dwh", "t")] != "0-1-3" || len(v.Indexes) != 1 {
 		t.Fatalf("%+v", v)
 	}
@@ -141,7 +134,7 @@ func TestTakeRebuildRequest(t *testing.T) {
 func TestVersionDeltaCommitted(t *testing.T) {
 	db, _, mock := mockConn(t)
 	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}}
-	va := &applier{dest: InnoDB{}, cfg: wire.Config{Rules: []wire.Rule{{Schema: "dwh"}}}, version: vs, noPosition: true}
+	va := &applier{dest: InnoDB{}, cfg: wire.Config{Rules: []wire.Rule{{Schema: "dwh"}}}, versionUUID: uuidA, noPosition: true}
 	m := wire.Manifest{Seq: 3, GTID: "0-1-9", Tables: []wire.TableFiles{{Schema: "dwh", Table: "t", Inserts: "i", InsertRows: 1}}}
 	mock.MatchExpectationsInOrder(true)
 	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))

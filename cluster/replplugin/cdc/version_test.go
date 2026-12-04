@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -155,13 +156,15 @@ func TestVersioned(t *testing.T) {
 }
 
 // A stop between a version's RENAME and its position: at the start the version is recorded
-// switched (its table gone, the one it replaced under its own name), the live apply skipping
-// what it holds; a version still on the target is left to its build.
+// switched (its table gone, the one it replaced under its own name) and its path made the live
+// stream, its publisher told; a version still on the target is left to its build.
 func TestRecoverSwitches(t *testing.T) {
 	db, _, mock := mockConn(t)
-	a := &applier{dest: InnoDB{}, tr: &diskQueue{dir: t.TempDir()}}
+	dir := t.TempDir()
+	root := &diskQueue{dir: dir}
+	a := &applier{dest: InnoDB{}, tr: root, root: root, cfg: wire.Config{Indexes: []wire.Index{{Name: "i", Schema: "dwh", Table: "t"}}}}
 	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Table: "t"},
-		Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA, Sub: true, InitDone: true, Applied: "0-1-20"}}
+		Building: &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA, Sub: true, InitDone: true, Seq: 7, Applied: "0-1-20", Index: "i@1", GTID: "0-1-3"}}
 	done := &wire.Applied{Seq: 5, Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
 	n := func(v int) *sqlmock.Rows { return sqlmock.NewRows([]string{"n"}).AddRow(v) }
 	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -169,13 +172,17 @@ func TestRecoverSwitches(t *testing.T) {
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
-	changed, err := a.recoverSwitches(context.Background(), db, done)
-	if err != nil || !changed || vs.Building != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB || vs.SkipUntil != "0-1-20" {
+	applied := filepath.Join(dir, "a.applied.json")
+	changed, err := a.recoverSwitches(context.Background(), db, done, applied)
+	if err != nil || !changed || vs.Building != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB {
 		t.Fatalf("%v %v %+v", changed, err, vs)
 	}
+	if done.Stream != uuidA || done.Seq != 7 || done.GTID != "0-1-20" || done.Inits[wire.InitKey("i@1", "dwh", "t")] != "0-1-3" {
+		t.Fatalf("the reader moved to the version's path: %+v", done)
+	}
 	var sw versionSwitched
-	sub, _ := versionSub(a.tr, uuidA)
-	if found, err := sub.(SubStreamer).Mark(VersionSwitchedMark, &sw); err != nil || !found || sw.GTID != "0-1-20" {
+	sub, _ := versionSub(root, uuidA)
+	if found, err := sub.(SubStreamer).Mark(VersionSwitchedMark, &sw); err != nil || !found || sw.GTID != "0-1-20" || sw.Seq != 7 {
 		t.Fatal("its publisher told", found, err, sw)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
