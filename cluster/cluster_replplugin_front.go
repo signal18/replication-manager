@@ -107,6 +107,15 @@ func (cluster *Cluster) ensureFrontSpider(m *ServerMonitor) string {
 	if m.HasInstallPlugin("SPIDER") {
 		return ""
 	}
+	// the monitor's plugin list is refreshed now and then: the server asked (a loaded Spider was
+	// loaded again every check)
+	if c, err := m.Conn.Connx(context.Background()); err == nil {
+		st, _, err := dbhelper.GetPluginStatusConn(context.Background(), c, "SPIDER", m.DBVersion)
+		c.Close()
+		if err == nil && st == dbhelper.PluginActive {
+			return ""
+		}
+	}
 	if !cluster.Configurator.HaveDBTag("spider") {
 		return "the Spider engine is not loaded on the child and its db tag spider is not set: put the sliced index again (it adds the tag)"
 	}
@@ -190,7 +199,10 @@ func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string 
 	}
 	// exact results from every Spider front (a wrong SUM, wrong group keys on 12.3.4)
 	if q, err := dbhelper.SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "0"); err != nil {
-		return fmt.Sprintf("%v (%s)", err, q)
+		// a boolean on 11.x (OFF), a number on 12.x (0)
+		if q, err = dbhelper.SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "OFF"); err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
 	}
 	like := have[0].SliceTable()
 	for _, e := range have {
