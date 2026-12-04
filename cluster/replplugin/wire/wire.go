@@ -184,6 +184,9 @@ type Config struct {
 	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
 	// S3 engine does not survive; 0: one
 	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
+	// ThreadsMax: the most micro checkpoints in flight the reader's self-tuning reaches
+	// (replication-plugin-threads-max); 0: 4 x threads
+	ThreadsMax int `toml:"threads_max,omitzero" json:"threadsMax,omitempty"`
 	// NoShadow: a build empties the live table and loads it in place (replication-plugin-reload-shadow
 	// false); by default every build loads a new version of the index beside the live one, switched
 	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
@@ -631,6 +634,9 @@ type Status struct {
 	// VersionWaiting: a version's build waits for free space on the target, with the reason
 	// (WARN0378), "" none
 	VersionWaiting string `json:"versionWaiting,omitempty"`
+	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now: what it loads
+	// at once, and what its publisher may cut ahead of it
+	InFlight int `json:"inFlight,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -915,6 +921,16 @@ type Applied struct {
 	// Stream: the version whose path this reader reads as its live stream (<stream>/<uuid>/), ""
 	// the stream's root (a stream published before versions)
 	Stream string `json:"stream,omitempty"`
+}
+
+// InFlightMark is the mark, in a stream's path, of the micro checkpoints in flight its reader
+// takes (InFlight): its publisher cuts no checkpoint past that many not applied.
+const InFlightMark = "inflight.json"
+
+// InFlight is the content of InFlightMark.
+type InFlight struct {
+	N  int    `json:"n"`
+	At string `json:"at"`
 }
 
 // StreamCurrentMark is the mark, at a stream's root, naming the version whose path is the live

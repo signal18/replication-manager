@@ -187,6 +187,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
 		Indexes:            nil, // each index its own process (writeReplPluginIndexes)
 		Threads:            cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:         cluster.Conf.ReplicationPluginThreadsMax,
 		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
 		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
 		S3Compression:      cluster.Conf.ReplicationPluginS3Compression,

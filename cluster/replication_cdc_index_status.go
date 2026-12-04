@@ -63,6 +63,8 @@ type CDCIndexStatus struct {
 	Versions       []wire.IndexVersions `json:"versions,omitempty"`
 	VersionNote    string               `json:"versionNote,omitempty"`
 	VersionWaiting string               `json:"versionWaiting,omitempty"`
+	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now
+	InFlight int `json:"inFlight,omitempty"`
 }
 
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
@@ -101,7 +103,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
-				s.Versions, s.VersionNote, s.VersionWaiting = f.Versions, f.VersionNote, f.VersionWaiting
+				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight
 			}
 		}
 		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {
@@ -149,7 +151,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
-	s.Versions, s.VersionNote, s.VersionWaiting = st.Versions, st.VersionNote, st.VersionWaiting
+	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight
 	s.State = "waiting"
 	for i := range st.Inits {
 		if st.Inits[i].Index == name {

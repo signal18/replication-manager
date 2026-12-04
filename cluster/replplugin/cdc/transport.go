@@ -223,7 +223,7 @@ type diskQueue struct {
 func (w *diskQueue) waitRoom() {
 	for waited := false; ; waited = true {
 		p := wire.PendingBytes(w.dir)
-		if p <= w.maxPending {
+		if p <= w.maxPending && !w.overInFlight() {
 			if waited && w.paused != nil {
 				w.paused(0) // room again: the pause ends
 			}
@@ -234,6 +234,21 @@ func (w *diskQueue) waitRoom() {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// overInFlight: the checkpoints not applied reach the count its reader takes in flight (its
+// InFlightMark; none written: no bound but the bytes).
+func (w *diskQueue) overInFlight() bool {
+	var f wire.InFlight
+	if found, err := w.Mark(wire.InFlightMark, &f); err != nil || !found || f.N <= 0 {
+		return false
+	}
+	return len(pendingCheckpoints(w.dir, 0)) >= f.N
+}
+
+// SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
+func (w *diskQueue) SetInFlight(n int) error {
+	return w.PutMark(wire.InFlightMark, wire.InFlight{N: n, At: time.Now().UTC().Format(time.RFC3339)})
 }
 
 type diskStream struct {

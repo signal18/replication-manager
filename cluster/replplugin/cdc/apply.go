@@ -98,6 +98,10 @@ type applier struct {
 	versionNote     string
 	versionWaiting  string
 	versionAppliers map[string]*applier
+	// inflight: the micro checkpoints in flight, self-tuned (tuner), shared with the versions'
+	// appliers; nil until the first use
+	inflight     *tuner
+	toldInFlight int
 	// holdLiveUntil: the live apply holds until then, a version about to be switched in catching
 	// up with it (applyVersions); zero: no hold
 	holdLiveUntil time.Time
@@ -138,6 +142,9 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
+	if a.inflight != nil {
+		st.InFlight = a.inflight.N()
+	}
 	st.PartitionsDropped, st.PurgedRowsSkipped = a.dropped, a.purgeSkipped
 	st.DocIDCollisions = append([]string(nil), a.collisions...)
 	st.TargetStatements, st.TargetStatementsTotal = append([]string(nil), a.targetStmts...), a.targetTotal
@@ -548,6 +555,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 						a.tr.Ack(w.seq)
 					}
 					a.progressed(*done)
+					a.tellInFlight()
 				}
 				if err != nil {
 					failed = err
@@ -599,6 +607,31 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		a.progressed(*done)
 	}
 	return failed, false
+}
+
+// inFlight is the applier's self-tuned count of checkpoints in flight: from
+// replication-plugin-threads, at most threads_max (0: 4 x threads).
+func (a *applier) inFlight() *tuner {
+	if a.inflight == nil {
+		start := threadsOf(a.cfg.Threads)
+		hi := a.cfg.ThreadsMax
+		if hi <= 0 {
+			hi = 4 * start
+		}
+		a.inflight = newTuner(start, min(hi, maxThreads))
+	}
+	return a.inflight
+}
+
+// tellInFlight writes the count in flight into the stream for its publisher, when it changed.
+func (a *applier) tellInFlight() {
+	n := a.inFlight().N()
+	if n == a.toldInFlight {
+		return
+	}
+	if s, ok := a.tr.(interface{ SetInFlight(int) error }); ok && s.SetInFlight(n) == nil {
+		a.toldInFlight = n
+	}
 }
 
 // save records a position: the applier's own file, or, for a version's sub-stream, its saveFn

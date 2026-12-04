@@ -249,7 +249,7 @@ func (q *S3Queue) waitRoom() {
 	}
 	for waited := false; ; waited = true {
 		p, err := q.pendingBytes()
-		if err == nil && p <= q.maxPending {
+		if err == nil && p <= q.maxPending && !q.overInFlight() {
 			if waited && q.paused != nil {
 				q.paused(0)
 			}
@@ -263,6 +263,22 @@ func (q *S3Queue) waitRoom() {
 		}
 		time.Sleep(q.poll)
 	}
+}
+
+// overInFlight: the checkpoints not applied reach the count its reader takes in flight (its
+// InFlightMark; none or unreadable: no bound but the bytes).
+func (q *S3Queue) overInFlight() bool {
+	var f wire.InFlight
+	if found, err := q.Mark(wire.InFlightMark, &f); err != nil || !found || f.N <= 0 {
+		return false
+	}
+	seqs, _, err := q.list()
+	return err == nil && len(seqs) >= f.N
+}
+
+// SetInFlight writes the count of checkpoints in flight this reader takes, for its publisher.
+func (q *S3Queue) SetInFlight(n int) error {
+	return q.PutMark(wire.InFlightMark, wire.InFlight{N: n, At: time.Now().UTC().Format(time.RFC3339)})
 }
 
 type s3Stream struct {

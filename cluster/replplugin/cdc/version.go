@@ -175,7 +175,7 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 // partLoadTables makes, before an init part is written, the table each of its partition groups
 // is loaded into (<t>_<p>_<uuid>, LIKE the version's table without its partitioning), and returns
 // group -> table. One session, one at a time: the writers then only insert.
-func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, schema string, v *wire.IndexVersion, base string, groups map[string]*partRows) (map[string]string, error) {
+func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, idx wire.Index, schema string, v *wire.IndexVersion, base string, groups map[string]*partRows) (map[string]string, error) {
 	out := map[string]string{}
 	var conn *sqlx.Conn
 	defer func() {
@@ -200,6 +200,13 @@ func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, schema string
 			if q, err := dbhelper.CreatePartitionLoadTable(ctx, conn, schema, t, v.Table); err != nil {
 				return nil, fmt.Errorf("the load table of partition %s: %w (%s)", name, err, q)
 			}
+			// loaded in the index's shadow-reload-engine, moved to the target engine before its
+			// exchange (assembleVersion)
+			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" {
+				if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, t, load, nil); err != nil {
+					return nil, fmt.Errorf("the load table of partition %s to %s: %w (%s)", name, load, err, q)
+				}
+			}
 			if a.loadTables == nil {
 				a.loadTables = map[string]bool{}
 			}
@@ -213,7 +220,7 @@ func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, schema string
 // assembleVersion exchanges each partition's load table into the version's table, then drops it.
 // A load table left empty (a partition with no row, or exchanged already by a run a stop cut) is
 // only dropped: exchanging it again would put the empty table back in place of the rows.
-func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion) error {
+func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion, idx wire.Index) error {
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+v.UUID)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
@@ -242,6 +249,24 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 			var q string
 			if attached, q, err = dbhelper.PartitionHasRows(ctx, conn, schema, v.Table, p); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
+			}
+		}
+		if has {
+			// a load table in the index's shadow-reload-engine: to the target engine first, a
+			// partition at a time (one table of the target engine for the exchange, a small copy)
+			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" {
+				if target == "" {
+					target = "InnoDB"
+				}
+				if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, lt); err != nil {
+					return fmt.Errorf("%w (%s)", err, q)
+				} else if !strings.EqualFold(cur, target) {
+					q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, lt, target, nil)
+					if err != nil {
+						return fmt.Errorf("the table of partition %s to %s: %w (%s)", p, target, err, q)
+					}
+					a.ranOnTarget(q, 0)
+				}
 			}
 		}
 		if has && attached {
@@ -683,7 +708,7 @@ func (a *applier) versionApplier(sub Transport, uuid string, save func(wire.Appl
 		a.loadTables = map[string]bool{}
 	}
 	return &applier{dest: a.dest, cfg: a.cfg, path: a.path, tr: sub, root: a.root, src: a.src, indexes: a.indexes, copies: a.copies,
-		parts: a.parts, loadTables: a.loadTables, versionUUID: uuid, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn)}
+		parts: a.parts, loadTables: a.loadTables, versionUUID: uuid, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn), inflight: a.inFlight()}
 }
 
 // versionTables: the tables of a delta; for the applier of a version's path, the tables of that

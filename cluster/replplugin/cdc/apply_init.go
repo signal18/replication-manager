@@ -209,7 +209,7 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 					return fmt.Errorf("index %s: %s.%s to ColumnStore: %w (%s)", idx.Name, e.Schema, table, err, strings.Join(queries, "; "))
 				}
 			}
-		} else if engine = loadEngine(idx, table != e.Table); engine != "" && !strings.EqualFold(engine, "InnoDB") {
+		} else if engine = loadEngine(idx, table != e.Table && p == nil); engine != "" && !strings.EqualFold(engine, "InnoDB") {
 			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, table, engine, nil); err != nil {
 				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, table, engine, err, q)
 			}
@@ -223,9 +223,10 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	return a.schemaApplied(e, done)
 }
 
-// loadEngine is the engine a table of idx is made in: a version's (versioned) in the index's
-// shadow-reload-engine when set, moved to its target engine once loaded (toTargetEngine); else
-// the target engine.
+// loadEngine is the engine a table of idx is loaded in: a version's (versioned: its partitions'
+// load tables, or its table when not partitioned) in the index's shadow-reload-engine when set,
+// moved to the target engine once loaded (a partition's table before its exchange, the table of a
+// version not partitioned at its init-end: toTargetEngine); else the target engine.
 func loadEngine(idx wire.Index, versioned bool) string {
 	if versioned && strings.TrimSpace(idx.ShadowReloadEngine) != "" {
 		return idx.ShadowReloadEngine
@@ -242,6 +243,9 @@ func (a *applier) toTargetEngine(ctx context.Context, conn *sqlx.Conn, idx wire.
 	}
 	if strings.EqualFold(load, target) || strings.TrimSpace(idx.ShadowReloadEngine) == "" {
 		return nil
+	}
+	if p, _ := newPartitioning(idx); p != nil {
+		return nil // each partition's table moved before its exchange (assembleVersion)
 	}
 	if has, q, err := dbhelper.TableExists(ctx, conn, schema, v.Table); err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
@@ -440,7 +444,7 @@ type ConcurrentInitLoader interface {
 // alone) when the destination does not load concurrently, a thread only, or cp is not such a part.
 func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckpoint) []*readCheckpoint {
 	window := []*readCheckpoint{cp}
-	n := threadsOf(a.cfg.Threads)
+	n := a.inFlight().N()
 	if n < 2 || !a.loadsConcurrently(cp.m) {
 		return window
 	}
@@ -506,6 +510,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 		writes[i] = w
 	}
 	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
+	started := time.Now()
 	errs := make([]error, len(window))
 	rows := make([]int64, len(window))
 	var wg sync.WaitGroup
@@ -527,14 +532,20 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	wg.Wait()
 	// the rows counted of the parts applied in order only: those after a failed one are
 	// applied again, and counted then
+	var total int64
 	for i, err := range errs {
 		if err != nil {
 			a.initPartFailed(key)
 			return i, fmt.Errorf("checkpoint %d: %w", window[i].seq, err)
 		}
 		a.initRowsAdd(key, rows[i])
+		total += rows[i]
 	}
 	a.initPartsApplied(key)
+	// the rows/s of this count in flight: the next window one more, or one less (tuner)
+	if took := time.Since(started).Seconds(); took > 0 && len(window) == a.inFlight().N() {
+		a.inFlight().Observe(float64(total) / took)
+	}
 	return len(window), nil
 }
 
@@ -614,7 +625,7 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 	var targets map[string]string
 	if v != nil && pt != nil {
 		// a version: each partition into a table of its own, exchanged in at the init-end
-		if targets, err = a.partLoadTables(ctx, db, t.Schema, v, in.Table, groups); err != nil {
+		if targets, err = a.partLoadTables(ctx, db, idx, t.Schema, v, in.Table, groups); err != nil {
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 	}
@@ -689,7 +700,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		if err != nil {
 			return err
 		}
-		err = a.assembleVersion(ctx, conn, in.Schema, in.Table, v)
+		err = a.assembleVersion(ctx, conn, in.Schema, in.Table, v, idx)
 		if err == nil {
 			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
 		}
