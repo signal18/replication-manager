@@ -1369,36 +1369,55 @@ func EncodeTSV(buf []byte, fields []interface{}) []byte {
 		if i > 0 {
 			buf = append(buf, '\t')
 		}
-		var s []byte
 		switch v := f.(type) {
 		case nil:
 			buf = append(buf, '\\', 'N')
-			continue
 		case string:
-			s = []byte(v)
+			buf = appendTSVField(buf, []byte(v))
 		case []byte:
-			s = v
+			buf = appendTSVField(buf, v)
 		default:
-			s = []byte(fmt.Sprint(v))
-		}
-		for _, c := range s {
-			switch c {
-			case '\\':
-				buf = append(buf, '\\', '\\')
-			case '\t':
-				buf = append(buf, '\\', 't')
-			case '\n':
-				buf = append(buf, '\\', 'n')
-			case '\r':
-				buf = append(buf, '\\', 'r')
-			case 0:
-				buf = append(buf, '\\', '0')
-			default:
-				buf = append(buf, c)
-			}
+			buf = appendTSVField(buf, []byte(fmt.Sprint(v)))
 		}
 	}
 	return append(buf, '\n')
+}
+
+// EncodeTSVBytes is EncodeTSV of a row of raw values (nil a NULL), as a driver's sql.RawBytes
+// give them: no value boxed, no copy but into buf (an init's rows, encoded by its readers).
+func EncodeTSVBytes(buf []byte, fields [][]byte) []byte {
+	for i, f := range fields {
+		if i > 0 {
+			buf = append(buf, '\t')
+		}
+		if f == nil {
+			buf = append(buf, '\\', 'N')
+			continue
+		}
+		buf = appendTSVField(buf, f)
+	}
+	return append(buf, '\n')
+}
+
+// appendTSVField appends one value escaped the way EncodeTSV writes it.
+func appendTSVField(buf, s []byte) []byte {
+	for _, c := range s {
+		switch c {
+		case '\\':
+			buf = append(buf, '\\', '\\')
+		case '\t':
+			buf = append(buf, '\\', 't')
+		case '\n':
+			buf = append(buf, '\\', 'n')
+		case '\r':
+			buf = append(buf, '\\', 'r')
+		case 0:
+			buf = append(buf, '\\', '0')
+		default:
+			buf = append(buf, c)
+		}
+	}
+	return buf
 }
 
 // DecodeTSV reads one row written by EncodeTSV (without its newline): nil for \N, else

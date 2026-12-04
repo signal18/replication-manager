@@ -272,7 +272,21 @@ func closeConn(c *sqlx.Conn) {
 // TargetDB opens the plugin's target with the password of its environment; every connection of
 // an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
+	db, err := endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(targetPoolSize(cfg))
+	return db, nil
+}
+
+// targetPoolSize is the sessions the target's pool opens at most: the writers of a load window
+// (replication-plugin-threads, or the parts in flight when more: each part one writer at least)
+// and the apply's own sessions. Four, as every other pool, capped the writers at four: a window
+// of parts of a gigabyte loaded four at a time whatever the threads (dev3 04/12).
+func targetPoolSize(cfg wire.Config) int {
+	_, hi := inFlightBounds(cfg.Threads, cfg.ThreadsMax)
+	return max(threadsOf(cfg.Threads), hi) + sourcePoolBase
 }
 
 // SourceDB opens the plugin's source with the password of its environment (the denormalize

@@ -57,6 +57,9 @@ func initPartBytes() int {
 	return min(mb, maxInitPartMB) << 20
 }
 
+// sqlRawBytes is a scanned value the driver's buffer holds (sql.RawBytes).
+type sqlRawBytes = sql.RawBytes
+
 // rowSource is where an init's rows come from.
 type rowSource interface {
 	// open starts the read: the GTID the rows hold, and the earliest value of the partition
@@ -404,6 +407,150 @@ func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) 
 		return nil, fmt.Errorf("%w (%s)", err, query)
 	}
 	return buf, nil
+}
+
+// encodedChunk is a range read and encoded by a reader: its rows' TSV per destination partition,
+// and their count per partition.
+type encodedChunk struct {
+	parts map[string][]byte
+	rows  map[string]int64
+}
+
+// rowEncoder encodes a row of raw values into its partition's buffer of a chunk.
+type rowEncoder func(c *encodedChunk, vals [][]byte) error
+
+// eachEncoded is the read of a source by several readers that encode their own ranges (CDC_S3_STREAM.md,
+// "The load speed of a build", 11): each reader scans its range into raw values (sql.RawBytes:
+// no value boxed nor copied), encodes each row with enc into the range's chunk, and sink gets the
+// chunks one at a time. false: no readers, the rows go through each.
+func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
+	if len(s.readers) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	next, err := s.bounds(ctx)
+	if err != nil {
+		return true, err
+	}
+	ranges := make(chan keyRange)
+	type result struct {
+		c   *encodedChunk
+		err error
+	}
+	out := make(chan result)
+	var wg, readers sync.WaitGroup
+	var boundErr error
+	wg.Add(1)
+	go func() { // the bounds, on conn
+		defer wg.Done()
+		defer close(ranges)
+		for {
+			r, more, err := next()
+			if err != nil {
+				boundErr = err
+				cancel()
+				return
+			}
+			select {
+			case ranges <- r:
+			case <-ctx.Done():
+				return
+			}
+			if !more {
+				return
+			}
+		}
+	}()
+	for _, c := range s.readers {
+		readers.Add(1)
+		go func(c *sqlx.Conn) {
+			defer readers.Done()
+			for r := range ranges {
+				ch, err := s.readRangeEncoded(ctx, c, r, enc)
+				select {
+				case out <- result{c: ch, err: err}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	go func() { readers.Wait(); close(out) }()
+	var ferr error
+	for r := range out {
+		if ferr == nil && r.err != nil {
+			ferr = r.err
+		}
+		if ferr == nil {
+			ferr = sink(r.c)
+		}
+		if ferr != nil {
+			cancel()
+		}
+	}
+	wg.Wait()
+	if ferr == nil {
+		ferr = boundErr
+	}
+	if ferr == nil {
+		ferr = parent.Err()
+	}
+	return true, ferr
+}
+
+// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned.
+func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder) (*encodedChunk, error) {
+	read := timeStage(stageSourceRead)
+	defer read()
+	sql, cols := s.query, []string(nil)
+	if s.query == "" {
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return nil, err
+		}
+		cols = s.key
+	} else {
+		cols = s.drive.cols
+	}
+	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	raw := make([]sqlRawBytes, len(names))
+	ptrs := make([]interface{}, len(names))
+	for i := range raw {
+		ptrs[i] = &raw[i]
+	}
+	vals := make([][]byte, len(names))
+	ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, query)
+		}
+		for i, v := range raw {
+			vals[i] = v // RawBytes: valid until the next Scan, encoded before it
+		}
+		if err := enc(ch, vals); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	return ch, nil
 }
 
 // rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its
@@ -983,6 +1130,18 @@ func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
 	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
 }
 
+// ofRaw is of for a row of raw values (nil a NULL).
+func (s *initSplit) ofRaw(vals [][]byte) string {
+	if s == nil {
+		return ""
+	}
+	var v interface{}
+	if s.pos < len(vals) && vals[s.pos] != nil {
+		v = vals[s.pos]
+	}
+	return s.p.route(v, s.first)
+}
+
 // of is the partition of a row (its values, nil a NULL), "" when not partitioned.
 func (s *initSplit) of(r []interface{}) string {
 	if s == nil {
@@ -1080,6 +1239,74 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	if j.doc != nil {
 		want-- // the document id, appended to each row
 	}
+	// a part's partition, made when its first rows come (spooled when the spool is set)
+	partOf := func(name string) (*initPart, error) {
+		pp := parts[name]
+		if pp == nil {
+			pp = &initPart{}
+			if spoolDir != "" {
+				// written to its file as it is encoded: a part of a gigabyte never in memory
+				var err error
+				if pp.sf, err = newSpoolFile(); err != nil {
+					return nil, err
+				}
+			}
+			parts[name] = pp
+		}
+		return pp, nil
+	}
+	// the readers encode their own ranges (eachEncoded): the rows go into the part a range at a time
+	if es, ok := j.src.(*selectSource); ok {
+		enc := func(c *encodedChunk, vals [][]byte) error {
+			if len(vals) != want {
+				return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(vals), want, elem.Schema, elem.Table)
+			}
+			name := split.ofRaw(vals)
+			b := wire.EncodeTSVBytes(c.parts[name], vals)
+			if j.doc != nil {
+				var err error
+				b[len(b)-1] = '\t' // the document id, the row's last column
+				if b, err = j.doc.idOfRaw(b, vals); err != nil {
+					return err
+				}
+				b = append(b, '\n')
+			}
+			c.parts[name] = b
+			c.rows[name]++
+			return nil
+		}
+		used, err := es.eachEncoded(ctx, enc, func(c *encodedChunk) error {
+			defer func(start time.Time) { stages.add(stageEncode, time.Since(start)) }(time.Now())
+			for _, name := range slices.Sorted(maps.Keys(c.parts)) {
+				pp, err := partOf(name)
+				if err != nil {
+					return err
+				}
+				data := c.parts[name]
+				if pp.sf != nil {
+					if _, err := pp.sf.Write(data); err != nil {
+						return err
+					}
+				} else {
+					pp.rows = append(pp.rows, data...)
+				}
+				pp.n += c.rows[name]
+				total.n += c.rows[name]
+				total.size += len(data)
+				j.rows.Add(c.rows[name])
+			}
+			if total.full(j.partBytes) {
+				return flush(false)
+			}
+			return nil
+		})
+		if used {
+			if err != nil {
+				return "", fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)
+			}
+			return gtid, flush(true)
+		}
+	}
 	err = j.src.each(ctx, func(r []interface{}) error {
 		if len(r) != want {
 			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), want, elem.Schema, elem.Table)
@@ -1091,18 +1318,9 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			}
 		}
 		j.rows.Add(1)
-		name := split.of(r)
-		pp := parts[name]
-		if pp == nil {
-			pp = &initPart{}
-			if spoolDir != "" {
-				// written to its file as it is encoded: a part of a gigabyte never in memory
-				var err error
-				if pp.sf, err = newSpoolFile(); err != nil {
-					return err
-				}
-			}
-			parts[name] = pp
+		pp, err := partOf(split.of(r))
+		if err != nil {
+			return err
 		}
 		if pp.sf != nil {
 			line = wire.EncodeTSV(line[:0], r)

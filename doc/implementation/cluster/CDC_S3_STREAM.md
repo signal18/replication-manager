@@ -450,6 +450,31 @@ the in-flight tuner settling at 11-13. Decided:
    query with no keyed driving table is read in one statement, as before. PostgreSQL: one exported
    snapshot shared by the readers (`dbhelper.ExportSnapshot`, `StartSnapshotAt`: `pg_export_snapshot`,
    `SET TRANSACTION SNAPSHOT`), for its capture's own initial load (T23).
+10. **Each side is measured alone (Stéphane, 04/12)** against a stub of the other, on dev3:
+    `BenchmarkInitPublisher` (the index's init read from a real source, cut into parts, each part
+    dropped at once or saved into a local queue) and `BenchmarkInitReceiver` (the saved parts
+    replayed into an empty version of a real target as fast as it takes them), in
+    `cluster/replplugin/cdc/bench_test.go`: the server and the index from the environment
+    (`CDC_BENCH_*`, the command in the file's comment), skipped when it is not set, a CPU profile
+    with `-cpuprofile`. On dev3 (24M rows, 16 columns, 1 GB parts): the publisher 441k rows/s with 8
+    readers, its profile led by the allocations of every value scanned and the encoding on one
+    goroutine; the receiver 247k rows/s, four LOAD DATA at a time at most.
+11. **The readers encode their own ranges.** With several readers, each scans its range into raw
+    values (`sql.RawBytes`, no value boxed nor copied) and encodes each row at once into the range's
+    TSV per destination partition (`EncodeTSVBytes`, the document id from the raw key); the part
+    builder only appends a range's bytes to its partitions' spool files (`eachEncoded`). A range in
+    flight is its encoded bytes (~17 MB for 100k rows), no longer 100k rows of boxed values (2.8 GB
+    held with 8 readers). Publisher alone: 560k rows/s (was 441k), the compression its first cost.
+12. **The receiver writes with every session it is given.** The target's pool held 4 sessions (as
+    every pool of the plugin): whatever the threads, four LOAD DATA at most. It now holds the
+    writers of a window (`replication-plugin-threads`, or the parts in flight when more) and the
+    apply's own sessions (`targetPoolSize`). The parts of a window are read and decompressed at
+    once (they were read one after the other, 20 s per window of four gigabyte parts), and a
+    partition's rows of a large part are loaded in slices of 64 MB at least, at once, into the
+    partition's load table (`sliceGroups`): on dev3 five to six LOAD DATA at once, the child at its
+    4-core quota the whole load (no session waiting: each loads its own key range). A load table
+    per part, merged at the init-end, was not needed: with the slices in one table the target is
+    saturated on CPU, not on its B-tree; the merge would copy every row twice.
 8. **The document id check runs after the switch (04/12).** The count of rows and distinct
    document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
    24M rows. It now runs once the table serves (its version switched in), in the background, one

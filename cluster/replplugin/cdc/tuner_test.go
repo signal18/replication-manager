@@ -60,3 +60,14 @@ func TestInFlightBound(t *testing.T) {
 		t.Fatalf("an abandoned path written: %v", err)
 	}
 }
+
+// The target's pool holds every writer of a load window: the threads, or the parts in flight
+// when more, and the apply's own sessions.
+func TestTargetPoolSize(t *testing.T) {
+	if n := targetPoolSize(wire.Config{Threads: 8}); n < 8+4 {
+		t.Fatalf("threads 8: %d sessions", n)
+	}
+	if n := targetPoolSize(wire.Config{Threads: 2, ThreadsMax: 12}); n < 12+4 {
+		t.Fatalf("12 in flight: %d sessions", n)
+	}
+}

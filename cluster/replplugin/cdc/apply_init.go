@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -462,21 +463,45 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 	}
 	in := cp.m.Init
 	held := filesBytes(cp.files)
-	for _, seq := range rest {
-		if len(window) >= n || held >= loadWindowBytesMax {
-			break // the window's count, or its bytes (its parts' files, spooled or in memory: T18)
+	// the next parts read at once (each its own decompression: one after the other they held the
+	// writers 21 s per window of four parts of a gigabyte, dev3 04/12), as many as the window's
+	// count and its bytes allow, the first part's size the measure of the others'
+	k := min(n-1, len(rest))
+	if held > 0 {
+		k = min(k, int((loadWindowBytesMax-held)/held))
+	}
+	if k <= 0 {
+		return window
+	}
+	read := make([]*readCheckpoint, k)
+	var wg sync.WaitGroup
+	for i := 0; i < k; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if m, files, err := readSeq(a.tr, rest[i]); err == nil {
+				read[i] = &readCheckpoint{seq: rest[i], m: m, files: files}
+			}
+		}(i)
+	}
+	wg.Wait()
+	stop := false
+	for _, c := range read {
+		switch {
+		case stop || c == nil:
+			stop = true // read again, and its error said, when its turn comes
+			if c != nil {
+				releaseSpool(c.files)
+			}
+		case held >= loadWindowBytesMax:
+			stop = true
+			releaseSpool(c.files) // the window's bytes (its parts' files, spooled or in memory: T18)
+		case c.m.Init == nil || c.m.Init.Last || c.m.Init.Index != in.Index || c.m.Init.Schema != in.Schema || c.m.Init.Table != in.Table || !a.loadsConcurrently(c.m):
+			*next, stop = c, true
+		default:
+			window = append(window, c)
+			held += filesBytes(c.files)
 		}
-		m, files, err := readSeq(a.tr, seq)
-		if err != nil {
-			break // read again, and its error said, when its turn comes
-		}
-		c := &readCheckpoint{seq: seq, m: m, files: files}
-		if m.Init == nil || m.Init.Last || m.Init.Index != in.Index || m.Init.Schema != in.Schema || m.Init.Table != in.Table || !a.loadsConcurrently(m) {
-			*next = c
-			break
-		}
-		window = append(window, c)
-		held += filesBytes(files)
 	}
 	return window
 }
@@ -665,6 +690,12 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 	}
+	if targets != nil && a.loadsConcurrently(m) {
+		// a partition's rows of a large part in slices loaded at once into its load table (a row-lock
+		// engine: disjoint keys, no wait on each other): a gigabyte in one partition was one LOAD
+		// DATA, one target core, for 75 s (04/12)
+		groups, targets = sliceGroups(groups, targets, threadsOf(a.cfg.Threads))
+	}
 	a.countPurgeSkipped(skipped)
 	a.initSkippedAdd(wire.InitKey(in.Index, in.Schema, in.Table), skipped)
 	return &initWrite{m: m, t: t, groups: groups, withDeletes: withDeletes, targets: targets}, nil
@@ -712,8 +743,12 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 	for _, g := range w.groups {
 		n += g.n
 	}
+	initRowsWritten.Add(n)
 	return n, nil
 }
+
+// initRowsWritten: the init rows this process wrote (a bench's measure)
+var initRowsWritten atomic.Int64
 
 // finishInit is the init-end (the last part, applied after every other part of the init): the
 // rows checked against the source's, the destination told, its statistics measured, the init
@@ -954,6 +989,27 @@ func keysOfRows(rows []byte, pos []int) ([]byte, error) {
 		out = wire.EncodeTSV(out, k)
 	}
 	return out, nil
+}
+
+// initSliceBytes: the least rows' bytes of one slice of a partition's rows loaded at once
+const initSliceBytes = 64 << 20
+
+// sliceGroups splits each partition group of more than initSliceBytes into slices of consecutive
+// rows (at most threads), each written into the group's table (targets): the slices of a partition
+// are named <partition>#<n>.
+func sliceGroups(groups map[string]*partRows, targets map[string]string, threads int) (map[string]*partRows, map[string]string) {
+	out, outT := map[string]*partRows{}, map[string]string{}
+	for name, g := range groups {
+		n := min(threads, len(g.rows)/initSliceBytes)
+		if n < 2 || strings.Contains(name, "#") {
+			out[name], outT[name] = g, targets[name]
+			continue
+		}
+		for sn, s := range splitRows(g, n) {
+			out[name+sn], outT[name+sn] = s, targets[name]
+		}
+	}
+	return out, outT
 }
 
 // partRows is the rows of one partition of a part, and their keys.

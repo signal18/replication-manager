@@ -74,6 +74,22 @@ func newDocIDKey(meta *indexMeta) *docIDKey {
 	return k
 }
 
+// idOfRaw is the document id of a row of raw values (nil a NULL), as its decimal text appended
+// to buf.
+func (k *docIDKey) idOfRaw(buf []byte, vals [][]byte) ([]byte, error) {
+	key := make([]interface{}, len(k.pos))
+	for i, p := range k.pos {
+		if p < len(vals) && vals[p] != nil {
+			key[i] = vals[p]
+		}
+	}
+	id, err := DocID(key, k.singleInteger)
+	if err != nil {
+		return nil, err
+	}
+	return strconv.AppendUint(buf, id, 10), nil
+}
+
 // appendTo appends the row's document id to r, as its decimal text.
 func (k *docIDKey) appendTo(r []interface{}) ([]interface{}, error) {
 	key := make([]interface{}, len(k.pos))

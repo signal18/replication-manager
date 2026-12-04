@@ -83,3 +83,29 @@ func rowValues(line string) []interface{} {
 	}
 	return out
 }
+
+// A partition's rows of a large part split into slices of consecutive rows loaded at once into
+// the partition's load table; a small group, or one already sliced, kept whole.
+func TestSliceGroups(t *testing.T) {
+	line := strings.Repeat("x", 1023) + "\n"
+	big := &partRows{rows: []byte(strings.Repeat(line, 3*initSliceBytes/1024+5)), n: int64(3*initSliceBytes/1024 + 5)}
+	small := &partRows{rows: []byte(line), n: 1}
+	g, tg := sliceGroups(map[string]*partRows{"p1": big, "p2": small}, map[string]string{"p1": "t_p1_u", "p2": "t_p2_u"}, 8)
+	var rows int64
+	slices := 0
+	for name, s := range g {
+		if strings.HasPrefix(name, "p1#") {
+			slices++
+			if tg[name] != "t_p1_u" {
+				t.Fatalf("%s into %s", name, tg[name])
+			}
+		}
+		rows += s.n
+	}
+	if slices != 3 || g["p2"] != small || tg["p2"] != "t_p2_u" || rows != big.n+1 {
+		t.Fatalf("%d slices, %d rows", slices, rows)
+	}
+	if g, _ := sliceGroups(map[string]*partRows{"p1": big}, map[string]string{"p1": "t"}, 1); len(g) != 1 {
+		t.Fatal("one thread: no slice")
+	}
+}
