@@ -243,3 +243,23 @@ func TestSpiderFrontStatementsOf(t *testing.T) {
 		}
 	}
 }
+
+// A load table rebuilt in primary-key order: ALTER TABLE ... FORCE on MariaDB; nothing on
+// PostgreSQL, whose heap is read in file order whatever its key order (T23).
+func TestRebuildTableInKeyOrder(t *testing.T) {
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := RebuildTableInKeyOrder(context.Background(), conn, "dwh", "t_p1_u"); err != nil || q != "ALTER TABLE `dwh`.`t_p1_u` FORCE" {
+		t.Fatalf("MariaDB: %q %v", q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pg, pmock := versionConn(t, "postgres")
+	if q, err := RebuildTableInKeyOrder(context.Background(), pg, "dwh", "t_p1_u"); err != nil || q != "" {
+		t.Fatalf("PostgreSQL: %q %v", q, err)
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

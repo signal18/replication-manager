@@ -784,6 +784,19 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		if err == nil {
 			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
 		}
+		if err == nil && !a.cfg.NoPkOrder && !dbhelper.IsPostgresConn(conn) {
+			// a version not partitioned was loaded into its table itself, by several sessions:
+			// rebuilt in primary-key order as each partition's table is (assembleVersion)
+			if p, _ := newPartitioning(idx); p == nil {
+				var has bool
+				var q string
+				if has, q, err = dbhelper.TableExists(ctx, conn, in.Schema, v.Table); err != nil {
+					err = fmt.Errorf("%w (%s)", err, q)
+				} else if has {
+					err = a.rebuildInKeyOrder(ctx, conn, in.Schema, v.Table)
+				}
+			}
+		}
 		if err == nil {
 			var has bool
 			var q string

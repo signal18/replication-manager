@@ -409,3 +409,23 @@ func CopyRowsInto(ctx context.Context, conn *sqlx.Conn, schema, into, from strin
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
+
+// RebuildTableInKeyOrder rebuilds schema.table so its rows are stored in primary-key order: an
+// InnoDB table loaded by several sessions at once has its clustered index's pages out of key
+// order, and a cold scan reads them one at a time, without read-ahead (a test host 04/12: a
+// partition of 7.4M rows scanned in 16.2 s, 2.85 s once rebuilt). MariaDB/MySQL: ALTER TABLE ...
+// FORCE (an online rebuild, its clustered index built sorted). PostgreSQL: nothing (a heap table,
+// read in file order whatever its key order; CLUSTER would take an exclusive lock and a full copy
+// for no scan gain), the empty statement and no error.
+func RebuildTableInKeyOrder(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", nil
+	}
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + t + " FORCE"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}

@@ -516,6 +516,30 @@ the in-flight tuner settling at 11-13. Decided:
    table at a time on a session of its own (`docIDChecksInBackground`, `doc id check` in the
    status); no schema change. A key of one integer column is its own document id and cannot
    collide; a composite key's id is 64 bits of an MD5 and can, rarely.
+14. **A version's InnoDB tables are stored in primary-key order (04/12).** The writers of a
+    window load a partition's rows in slices at once (12), not in key order: the clustered index's
+    leaf pages of each load table end up scattered. Measured on a large test host (MariaDB 12.3.4, an
+    InnoDB index of 29 day partitions of ~7.4M rows, 1.6 GB each): a single-thread cold scan of a
+    partition took 16.2 s with no InnoDB read-ahead at all (every 16 KB page read alone); after
+    `ALTER TABLE ... REBUILD PARTITION` the same scan took 2.85 s, read-ahead working. So in the
+    assembly (7), each partition's load table holding rows is rebuilt in primary-key order
+    (`ALTER TABLE ... FORCE`, `dbhelper.RebuildTableInKeyOrder`: InnoDB builds the new clustered
+    index sorted) before its range check and its exchange, on the assembly's
+    `replication-plugin-threads` sessions at once (`rebuildInKeyOrder`, `pk order rebuild` in the
+    stages); a version not partitioned has its table rebuilt once at its init-end. A part applied
+    again into an attached partition is copied, not rebuilt. Chosen over one ordered writer per
+    partition: the parts of a build arrive in the order the source's readers finish their ranges,
+    so one writer per partition would still not write in key order without holding the rows of a
+    whole partition, and it would give up the concurrent load of 12.
+    Per engine, read on the server (F5), never taken from the index's settings: **InnoDB** rebuilt
+    (its rows are its clustered index); **RocksDB** not (an LSM tree: its files are sorted by key
+    whatever the load order, merged by its own compaction); **Aria, MyISAM, S3** not (a heap file
+    scanned in file order, the key a separate index: a full scan gains nothing from a copy; an Aria
+    version loaded in an InnoDB `shadow-reload-engine` is already copied in key order by its move to
+    Aria); **ColumnStore, DuckDB** not (columnar); **PostgreSQL** not (a heap, `CLUSTER` would lock
+    the table for no scan gain: the helper's PostgreSQL side does nothing, T23).
+    `replication-plugin-load-pk-order` (default on, GUI: Analytic Child, Load In Primary Key Order;
+    `no_pk_order` in the plugin's TOML) is the off-switch: the tables are exchanged as loaded.
 
 ### Several streams into one destination table (decided 04/12)
 

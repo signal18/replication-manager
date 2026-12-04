@@ -77,6 +77,9 @@ func TestAssembleVersion(t *testing.T) {
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1").AddRow("p2").AddRow("p3"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	// an InnoDB load table rebuilt in primary-key order before its exchange
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WithArgs("dwh", "t_p1_"+uuidA).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_" + uuidA + "` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 		AddRow("p1", "RANGE COLUMNS", "`id`", "10").AddRow("p2", "RANGE COLUMNS", "`id`", "20").AddRow("p3", "RANGE COLUMNS", "`id`", "30"))
@@ -103,6 +106,49 @@ func TestAssembleVersion(t *testing.T) {
 	}
 	// switched already: the version's table gone, nothing to assemble
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}))
+	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A load table is rebuilt in primary-key order only when its engine, read on the server, keeps its
+// rows in that order (InnoDB), and never with replication-plugin-load-pk-order off (no_pk_order).
+func TestRebuildInKeyOrder(t *testing.T) {
+	_, conn, mock := mockConn(t)
+	a := &applier{dest: InnoDB{}}
+	engine := regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")
+	mock.ExpectQuery(engine).WithArgs("dwh", "t_p1_u").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
+	for _, e := range []string{"Aria", "ROCKSDB", "S3", "MyISAM", "Columnstore"} {
+		mock.ExpectQuery(engine).WithArgs("dwh", "t_p1_u").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(e))
+	}
+	for i := 0; i < 6; i++ {
+		if err := a.rebuildInKeyOrder(context.Background(), conn, "dwh", "t_p1_u"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if !rebuiltInKeyOrder("innodb") || rebuiltInKeyOrder("Aria") || rebuiltInKeyOrder("") {
+		t.Fatal("only InnoDB is rebuilt")
+	}
+	// off: the assembly looks at no engine and rebuilds nothing
+	a.cfg.NoPkOrder = true
+	v := &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}
+	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA))
+	mock.ExpectQuery(engine).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(engine).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).AddRow("p1", "RANGE COLUMNS", "`id`", "10"))
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	mock.ExpectExec(regexp.QuoteMeta("EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_" + uuidA + "` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`t_p1_" + uuidA + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := a.assembleVersion(context.Background(), nil, conn, "dwh", "t", v, wire.Index{}); err != nil {
 		t.Fatal(err)
 	}

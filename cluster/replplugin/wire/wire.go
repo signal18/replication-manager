@@ -199,6 +199,10 @@ type Config struct {
 	// false); by default every build loads a new version of the index beside the live one, switched
 	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
 	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
+	// NoPkOrder: a version's InnoDB load tables are exchanged as loaded (replication-plugin-load-pk-order
+	// false); by default each is rebuilt in primary-key order first (ALTER TABLE ... FORCE), at most
+	// Threads at once: the concurrent load scatters its pages and a cold scan loses its read-ahead
+	NoPkOrder bool `toml:"no_pk_order,omitempty" json:"noPkOrder,omitempty"`
 	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
 	// off until tested on a ColumnStore server): off, it builds in place
 	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`

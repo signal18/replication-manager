@@ -29,12 +29,13 @@ const (
 	stageIdle       = "reader idle"       // the reader's wait between two passes
 	stageInitEnd    = "init-end assembly" // a version's partitions put together (checks, exchanges, drops)
 	stageExchange   = "exchanges"         // the exchanges of the assembly, one after the other
+	stagePkOrder    = "pk order rebuild"  // a load table rebuilt in primary-key order (per table, at once)
 	stageAnalyze    = "analyze"           // the init-end's ANALYZE TABLE
 	stageDocIDCheck = "doc id check"      // the count of rows and distinct document ids of a table
 )
 
 var stageOrder = []string{stageSourceRead, stageEncode, stageHandOff, stageRoomWait, stageCompress,
-	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stageExchange, stageAnalyze, stageDocIDCheck, stageIdle}
+	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stagePkOrder, stageExchange, stageAnalyze, stageDocIDCheck, stageIdle}
 
 type stageAcc struct {
 	d time.Duration

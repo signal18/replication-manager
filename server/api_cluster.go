@@ -33,9 +33,9 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -3896,6 +3896,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 	case "replication-plugin-publish-enabled":
 		// the S3 stream's capture start and stop, its TOML follows it (syncReplicationPublish)
 		mycluster.Conf.ReplicationPluginPublishEnabled = !mycluster.Conf.ReplicationPluginPublishEnabled
+	case "replication-plugin-load-pk-order":
+		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
+			return err
+		}
 	case "replication-plugin-feed-create-source-objects":
 		// the feed may create its publication and slot on the source: a change of the client's database (F1)
 		mycluster.Conf.ReplicationPluginFeedCreateSourceObjects = !mycluster.Conf.ReplicationPluginFeedCreateSourceObjects

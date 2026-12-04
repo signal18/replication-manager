@@ -432,6 +432,7 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}, keys, true

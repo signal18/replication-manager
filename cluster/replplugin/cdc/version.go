@@ -356,6 +356,13 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 				a.ranOnTarget(q, 0)
 			}
 		}
+		if !l.attached && !dbhelper.IsPostgresConn(c) && !a.cfg.NoPkOrder {
+			// loaded by several sessions at once, its pages are out of key order: rebuilt in
+			// primary-key order before the exchange (a cold scan reads it with read-ahead)
+			if err := a.rebuildInKeyOrder(ctx, c, schema, l.lt); err != nil {
+				return fmt.Errorf("partition %s: %w", l.p, err)
+			}
+		}
 		if !l.attached && !dbhelper.IsPostgresConn(c) {
 			// the server checks nothing in an exchange without validation: a row out of the
 			// partition's range would be pruned away from every query; checked here, at once
@@ -412,6 +419,37 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 		a.mu.Unlock()
 		return nil
 	})
+}
+
+// rebuildInKeyOrder rebuilds a version's load table in primary-key order when its engine stores
+// its rows in that order and a concurrent load scatters them (InnoDB: its clustered index; a
+// cold scan of a partition loaded by several sessions read every page alone, 16.2 s, 2.85 s once
+// rebuilt, a test host 04/12). Not rebuilt: RocksDB (an LSM tree, its files sorted by key, merged by
+// its compaction whatever the load order), Aria, MyISAM, S3 (a heap file scanned in file order,
+// its key a separate index: a full scan gains nothing from a copy), ColumnStore, DuckDB (columnar).
+// The engine is read on the server (F5), never assumed from the index's settings.
+func (a *applier) rebuildInKeyOrder(ctx context.Context, c *sqlx.Conn, schema, table string) error {
+	eng, q, err := dbhelper.TableEngineConn(ctx, c, nil, schema, table)
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, q)
+	}
+	if !rebuiltInKeyOrder(eng) {
+		return nil
+	}
+	done := timeStage(stagePkOrder)
+	q, err = dbhelper.RebuildTableInKeyOrder(ctx, c, schema, table)
+	done()
+	if err != nil {
+		return fmt.Errorf("the rebuild in primary-key order of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	a.ranOnTarget(q, 0)
+	return nil
+}
+
+// rebuiltInKeyOrder: the engines whose rows a concurrent load leaves out of key order on disk and
+// whose scan reads them in that order (rebuildInKeyOrder).
+func rebuiltInKeyOrder(engine string) bool {
+	return strings.EqualFold(engine, "InnoDB")
 }
 
 // onSessions runs fn for each item, on threads sessions of db at once (each its own, its errors
