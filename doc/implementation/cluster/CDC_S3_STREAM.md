@@ -239,6 +239,20 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    a write load): the first build, a reload, a kill -9 during the init and right after the switch,
    each checked by a full line diff of the index against its query on the source (0 lines apart),
    the child's binlog unchanged.
+   **S3 versions (decided 04/12).** An S3 table is never renamed (a RENAME copies its objects) and
+   never exchanged. A version of an S3 index keeps its physical base `<t>_<uuid>` for its whole life:
+   its delta tables `cdc_<index>_<schema>_<t>_<uuid>_*`, its S3 tables, its Spider front made as
+   `<t>_<uuid>`. The switch renames the Spider fronts only (metadata): `<t>` to the old version's
+   name, `<t>_<uuid>` to `<t>`. The base of each table is the core's (`IndexVersion.Base` in the
+   index's state, given to the destination: one source of truth), never a table of the plugin.
+   The rebuild of a partition never renames an S3 table either: it writes a new S3 table for the
+   partition (`<base>_<p>_<n>`, the next generation), recreates the front with that partition
+   reading it (metadata only, one RENAME of the front), then drops the S3 table it replaced; the
+   front's partition comments are where a partition's current S3 table is read from. Every Spider
+   front reads exact results: `spider_direct_aggregate=0` (a wrong SUM on constant primary key
+   lookups, wrong group keys on large GROUP BYs on 12.3.4, a crash on RapidSpace), in the spider
+   tag's fragment and set by the plugin at each front it makes; the parallel scan by connection
+   keys waits for its own decision.
 6. **`shadow-reload-engine`** (per index, beside `target-engine`): empty, the version is loaded in
    the target engine; set, it is loaded in that engine (InnoDB for a fast concurrent load) and each
    partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
