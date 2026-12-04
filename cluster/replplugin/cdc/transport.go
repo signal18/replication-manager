@@ -44,6 +44,11 @@ type Transport interface {
 	PendingBytes() int64
 	// Clear drops every checkpoint waiting: those of an initial load that did not finish
 	Clear() error
+	// MarkStale adds r to the ranges of checkpoints the reader skips (wire.StaleMarker): an
+	// init run interrupted, published again after them
+	MarkStale(r wire.SeqRange) error
+	// Stale is the ranges the reader skips, none when no marker was written
+	Stale() ([]wire.SeqRange, error)
 }
 
 // CheckpointStream is one checkpoint being written into a transport.
@@ -273,6 +278,40 @@ func (w *diskQueue) Clear() error {
 		}
 	}
 	return nil
+}
+
+func (w *diskQueue) MarkStale(r wire.SeqRange) error {
+	ranges, err := w.Stale()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(w.dir, 0750); err != nil {
+		return err
+	}
+	b, err := json.Marshal(wire.AddStaleRange(ranges, r))
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(w.dir, wire.StaleMarker)
+	if err := os.WriteFile(path+".tmp", b, 0640); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+func (w *diskQueue) Stale() ([]wire.SeqRange, error) {
+	b, err := os.ReadFile(filepath.Join(w.dir, wire.StaleMarker))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ranges []wire.SeqRange
+	if err := json.Unmarshal(b, &ranges); err != nil {
+		return nil, fmt.Errorf("%s: %w", wire.StaleMarker, err)
+	}
+	return ranges, nil
 }
 
 // pendingCheckpoints are the seqs of the checkpoint files of dir after after, in order.

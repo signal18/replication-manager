@@ -109,6 +109,17 @@ func IsColumnstoreEngine(engine string) bool {
 	return strings.EqualFold(engine, "Columnstore")
 }
 
+// LoadsInitConcurrently is ConcurrentInitLoader: the parts of an init into an InnoDB or a
+// RocksDB table (row locks) are written at once; Aria, TidesDB and ColumnStore keep one part at a
+// time.
+func (InnoDB) LoadsInitConcurrently(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", "innodb", "rocksdb":
+		return true
+	}
+	return false
+}
+
 // AppliesSourceKeys is SourceKeyApplier: an index's micro checkpoint is applied set-based, by
 // source key (applySourceKeyDeletes, the staging's source keys tables and their merge).
 func (InnoDB) AppliesSourceKeys() bool { return true }

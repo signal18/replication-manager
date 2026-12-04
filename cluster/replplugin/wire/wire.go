@@ -737,6 +737,11 @@ type State struct {
 	// Inits: the inits published to the transport, whole (InitKey -> their GTID): a restart
 	// publishes again only the others
 	Inits map[string]string `json:"inits,omitempty"`
+	// InitFrom: the checkpoint the init in progress started at (its -schema element, the
+	// init-start), 0 when no init is in progress; found set at start, the init was
+	// interrupted: its checkpoints, from InitFrom on, are marked stale for the reader
+	// (StaleMarker) and the init is published again
+	InitFrom int64 `json:"initFrom,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
@@ -993,6 +998,46 @@ type InitPart struct {
 	Part   int    `json:"part"`
 	Last   bool   `json:"last,omitempty"`
 	GTID   string `json:"gtid"` // the source position the init's rows hold (the snapshot's, the backup's)
+	// Rows: on the last part (the init-end), the rows the init read on the source, every part
+	// counted; the reader checks it against the rows it wrote. 0 from a publisher before it.
+	Rows int64 `json:"rows,omitempty"`
+}
+
+// StaleMarker is the file (the local queue) or the object (an S3 stream), beside the
+// checkpoints, that lists the ranges of checkpoints the reader skips: the checkpoints of an
+// init run a publisher's restart interrupted, published again after them (CDC_S3_STREAM.md,
+// "The init and the reload of an index").
+const StaleMarker = "stale.json"
+
+// MaxStaleRanges bounds the ranges a stale marker keeps (T18): the newest ones.
+const MaxStaleRanges = 16
+
+// SeqRange is the checkpoints From to To, both included.
+type SeqRange struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+// Contains: seq is in r.
+func (r SeqRange) Contains(seq int64) bool { return seq >= r.From && seq <= r.To }
+
+// AddStaleRange is ranges with r added, the newest MaxStaleRanges kept.
+func AddStaleRange(ranges []SeqRange, r SeqRange) []SeqRange {
+	out := append(append([]SeqRange{}, ranges...), r)
+	if len(out) > MaxStaleRanges {
+		out = append([]SeqRange{}, out[len(out)-MaxStaleRanges:]...)
+	}
+	return out
+}
+
+// InStaleRanges: seq is in one of ranges.
+func InStaleRanges(ranges []SeqRange, seq int64) bool {
+	for _, r := range ranges {
+		if r.Contains(seq) {
+			return true
+		}
+	}
+	return false
 }
 
 // Column is a destination column: its name, its MariaDB type, its charset and collation

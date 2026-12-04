@@ -742,6 +742,9 @@ func MainSource(dest Destination, src Source) {
 			state.Seq = last
 		}
 	}
+	if err := markInterruptedInit(tr, &state, statePath, state.Seq); err != nil {
+		fail(nil, err)
+	}
 	if state.RestoreDone && len(cfg.Rules) == 0 {
 		cfg.Rules = wire.RulesOf(state.Tables)
 	}

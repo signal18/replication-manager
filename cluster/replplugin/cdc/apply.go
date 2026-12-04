@@ -30,16 +30,19 @@ import (
 const applyEvery = 2 * time.Second
 
 type applier struct {
-	// initDeleted: the init tables (InitKey) whose first part this process applied with its key
-	// delete; the next parts go without (applyInitPart)
-	initDeleted map[string]bool
+	// initClean: the init tables (InitKey) of which this process applied a part (or a load
+	// window) whole, no part failed since: their next parts go without a key delete
+	// (initPartDeletes)
+	initClean map[string]bool
 	// initRows: the rows of each init (InitKey) applied since this process made its table
-	// (initRowsFrom), told to an InitFinisher at the init's end
-	initRows map[string]int64
-	dest     Destination
-	cfg      wire.Config
-	path     string    // the plugin's TOML
-	tr       Transport // the checkpoints: what the apply reads of the capture, and nothing else
+	// (initRowsFrom), told to an InitFinisher at the init's end and checked against the source's
+	// (finishInit); initSkipped, the rows left out (older than the purge horizon)
+	initRows    map[string]int64
+	initSkipped map[string]int64
+	dest        Destination
+	cfg         wire.Config
+	path        string    // the plugin's TOML
+	tr          Transport // the checkpoints: what the apply reads of the capture, and nothing else
 	// a new initial load from the start (no restore done, no checkpoint): the position a
 	// Positioner destination committed belongs to the feed's previous life (a rebuild) and is
 	// set back to zero, never taken (its checkpoints 1..N would be skipped as applied)
@@ -377,59 +380,13 @@ func (a *applier) runOnce(ctx context.Context) {
 				os.Remove(mergedPath)
 			}
 		}
-		var failed error
 		if err := a.maintainPartitions(ctx, db, &done); err != nil {
 			a.setErr(err)
 			continue
 		}
-		run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
-		if missing > 0 {
-			failed = &MissingCheckpointError{Seq: missing}
-		}
-		for _, seq := range run {
-			if ctx.Err() != nil {
-				return
-			}
-			var before wire.Applied
-			if transacted {
-				before = copyApplied(done)
-				if err := tx.BeginCheckpoint(ctx); err != nil {
-					failed = fmt.Errorf("checkpoint %d: %w", seq, err)
-					break
-				}
-			}
-			gtid, err := a.applyOne(ctx, db, seq, &done)
-			if err != nil {
-				if transacted {
-					tx.AbortCheckpoint()
-					done = before
-				}
-				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
-				break
-			}
-			done.Seq = seq
-			if gtid != "" {
-				done.GTID = gtid
-			}
-			a.mu.Lock()
-			if a.lastSourceTime > 0 {
-				done.SourceTime = a.lastSourceTime
-			}
-			a.mu.Unlock()
-			if transacted {
-				if err := tx.CommitCheckpoint(ctx, done); err != nil {
-					tx.AbortCheckpoint()
-					done = before
-					failed = fmt.Errorf("checkpoint %d: commit in the destination: %w", seq, err)
-					break
-				}
-			}
-			if err := writeApplied(appliedPath, done); err != nil {
-				failed = err
-				break
-			}
-			a.tr.Ack(seq)
-			a.progressed(done)
+		failed, stop := a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
+		if stop {
+			return
 		}
 		if failed == nil && a.staged {
 			if err := a.mergeWhenDue(ctx, db, done); err != nil {
@@ -446,6 +403,119 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 		a.setErr(failed)
 	}
+}
+
+// applyPending applies the checkpoints waiting after done, in order, until the first failure
+// (returned, retried at the next round): a checkpoint of a stale range skipped, the init parts
+// of a load window at once, any other checkpoint alone. stop: ctx ended.
+func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string, tx StoreTransactor, transacted bool) (failed error, stop bool) {
+	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
+	if missing > 0 {
+		failed = &MissingCheckpointError{Seq: missing}
+	}
+	var next *readCheckpoint // a checkpoint read ahead by a load window, applied next
+	for i := 0; i < len(run); i++ {
+		seq := run[i]
+		if ctx.Err() != nil {
+			return failed, true
+		}
+		if stale, err := a.tr.Stale(); err != nil {
+			failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+			break
+		} else if wire.InStaleRanges(stale, seq) {
+			// a checkpoint of an init its publisher interrupted and publishes again: skipped,
+			// never applied (markInterruptedInit)
+			next = nil
+			done.Seq = seq
+			if err := writeApplied(appliedPath, *done); err != nil {
+				failed = err
+				break
+			}
+			a.tr.Ack(seq)
+			a.progressed(*done)
+			continue
+		}
+		cp := next
+		next = nil
+		if cp == nil || cp.seq != seq {
+			m, files, err := readSeq(a.tr, seq)
+			if err != nil {
+				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+				break
+			}
+			cp = &readCheckpoint{seq: seq, m: m, files: files}
+		}
+		if !transacted {
+			if window := a.loadWindow(cp, run[i+1:], &next); len(window) > 1 {
+				// the load mode: init parts written at once, the position the highest
+				// checkpoint with every one before it applied
+				applied, err := a.applyInitWindow(ctx, db, window, done)
+				for _, w := range window[:applied] {
+					done.Seq = w.seq
+					if w.m.GTID != "" {
+						done.GTID = w.m.GTID
+					}
+				}
+				if applied > 0 {
+					if err := writeApplied(appliedPath, *done); err != nil {
+						failed = err
+						break
+					}
+					for _, w := range window[:applied] {
+						a.tr.Ack(w.seq)
+					}
+					a.progressed(*done)
+				}
+				if err != nil {
+					failed = err
+					break
+				}
+				i += len(window) - 1
+				continue
+			}
+		}
+		var before wire.Applied
+		if transacted {
+			before = copyApplied(*done)
+			if err := tx.BeginCheckpoint(ctx); err != nil {
+				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+				break
+			}
+		}
+		gtid, err := a.applyRead(ctx, db, cp.m, cp.files, done)
+		if err != nil {
+			if transacted {
+				tx.AbortCheckpoint()
+				*done = before
+			}
+			failed = fmt.Errorf("checkpoint %d: %w", seq, err)
+			break
+		}
+		done.Seq = seq
+		if gtid != "" {
+			done.GTID = gtid
+		}
+		a.mu.Lock()
+		if a.lastSourceTime > 0 {
+			done.SourceTime = a.lastSourceTime
+		}
+		a.mu.Unlock()
+		if transacted {
+			if err := tx.CommitCheckpoint(ctx, *done); err != nil {
+				tx.AbortCheckpoint()
+				*done = before
+				failed = fmt.Errorf("checkpoint %d: commit in the destination: %w", seq, err)
+				break
+			}
+		}
+		if err := writeApplied(appliedPath, *done); err != nil {
+			failed = err
+			break
+		}
+		a.tr.Ack(seq)
+		a.progressed(*done)
+	}
+	return failed, false
 }
 
 // copyApplied is a deep copy of a position (its maps and lists), what a transaction aborted
@@ -541,13 +611,17 @@ func continuous(done int64, pending []int64) (run []int64, missing int64) {
 	return run, 0
 }
 
-// applyOne applies one checkpoint and returns its GTID: to the destination, or to the
-// staging in one InnoDB transaction.
-func (a *applier) applyOne(ctx context.Context, db *sqlx.DB, seq int64, done *wire.Applied) (string, error) {
-	m, files, err := readSeq(a.tr, seq)
-	if err != nil {
-		return "", err
-	}
+// readCheckpoint is a checkpoint read from the transport, not applied yet.
+type readCheckpoint struct {
+	seq   int64
+	m     wire.Manifest
+	files map[string][]byte
+}
+
+// applyRead applies one checkpoint read from the transport and returns its GTID: to the
+// destination, or to the staging in one InnoDB transaction.
+func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, files map[string][]byte, done *wire.Applied) (string, error) {
+	var err error
 	// the destination's databases: a source schema written into another one (schema_map)
 	wire.MapManifestSchemas(&m, a.cfg.SchemaMap)
 	if m.SourceTime > 0 {

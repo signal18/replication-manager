@@ -555,6 +555,9 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	flush := func(last bool) error {
 		n++
 		m := wire.Manifest{Init: &wire.InitPart{Index: elem.Index, Schema: elem.Schema, Table: elem.Table, Part: n, Last: last, GTID: gtid}}
+		if last {
+			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
+		}
 		files := map[string][]byte{}
 		if part.n > 0 {
 			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: part.n, InsertRows: part.n,
@@ -736,7 +739,16 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 		gtid, err := runInit(ctx, j, before, func(m wire.Manifest, files map[string][]byte) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			return c.publishLocked(m, files)
+			if err := c.publishLocked(m, files); err != nil {
+				return err
+			}
+			if m.Schema == nil {
+				return nil
+			}
+			// the init-start published: a restart from now on finds the init interrupted and
+			// marks its checkpoints stale (markInterruptedInit)
+			c.state.InitFrom = c.state.Seq
+			return wire.WriteState(c.statePath, c.state)
 		})
 		if err != nil {
 			return err
@@ -746,6 +758,7 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 			c.state.Inits = map[string]string{}
 		}
 		c.state.Inits[j.key] = gtid
+		c.state.InitFrom = 0
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
 		err = wire.WriteState(c.statePath, c.state)
 		c.mu.Unlock()
@@ -762,6 +775,27 @@ func (c *capture) runInits(ctx context.Context, src *sqlx.DB, metas []*indexMeta
 	}
 	c.describe("")
 	return nil
+}
+
+// markInterruptedInit: an init whose publishing a stop interrupted (State.InitFrom set) left
+// its checkpoints in the stream, from its init-start to the last one published (lastSeq), not
+// all applied yet; it is published again from its -schema element. Its checkpoints are marked
+// stale in the transport before anything else runs, so the reader skips them instead of
+// applying parts the new init replaces (an index's restart in the middle of its init applied
+// 11 minutes of old parts before the new init emptied the table, 04/12). Only the
+// interrupted init's checkpoints: an init in progress is published alone (the inits run before
+// the binlog is read), so nothing else lies in that range.
+func markInterruptedInit(tr Transport, state *wire.State, statePath string, lastSeq int64) error {
+	if state.InitFrom <= 0 {
+		return nil
+	}
+	if lastSeq >= state.InitFrom {
+		if err := tr.MarkStale(wire.SeqRange{From: state.InitFrom, To: lastSeq}); err != nil {
+			return fmt.Errorf("the checkpoints %d to %d of an interrupted init, marked stale: %w", state.InitFrom, lastSeq, err)
+		}
+	}
+	state.InitFrom = 0
+	return wire.WriteState(statePath, *state)
 }
 
 // describe sets the status's description.

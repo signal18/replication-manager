@@ -478,6 +478,43 @@ func (q *S3Queue) LastSeq() (int64, error) {
 	return last, nil
 }
 
+// MarkStale adds r to the stream's stale marker (wire.StaleMarker), under the prefix.
+func (q *S3Queue) MarkStale(r wire.SeqRange) error {
+	ranges, err := q.Stale()
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(wire.AddStaleRange(ranges, r))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := q.ctx()
+	defer cancel()
+	if _, err := q.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.StaleMarker)), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))}); err != nil {
+		return fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	return nil
+}
+
+// Stale reads the stream's stale marker; none when it was never written.
+func (q *S3Queue) Stale() ([]wire.SeqRange, error) {
+	ctx, cancel := q.ctx()
+	defer cancel()
+	out, err := q.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(wire.StaleMarker))})
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	defer out.Body.Close()
+	var ranges []wire.SeqRange
+	if err := json.NewDecoder(io.LimitReader(out.Body, 1<<16)).Decode(&ranges); err != nil {
+		return nil, fmt.Errorf("S3 transport: %s: %w", wire.StaleMarker, err)
+	}
+	return ranges, nil
+}
+
 func isNotFound(err error) bool {
 	var nsk *types.NoSuchKey
 	if errors.As(err, &nsk) {

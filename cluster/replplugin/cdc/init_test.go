@@ -945,11 +945,19 @@ func TestPartitionRanges(t *testing.T) {
 // may have left half or whole); the next parts go without: the init emptied the table.
 func TestInitPartDeletes(t *testing.T) {
 	a := &applier{}
-	if !a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") || a.initPartDeletes("i@1|dwh.t") {
-		t.Fatal("first part with deletes, the next ones without")
+	if !a.initPartDeletes("i@1|dwh.t") || !a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("the parts delete their keys until one is applied whole")
+	}
+	a.initPartsApplied("i@1|dwh.t")
+	if a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("the next parts without")
 	}
 	if !a.initPartDeletes("j@1|dwh.u") {
 		t.Fatal("each table's first part deletes")
+	}
+	a.initPartFailed("i@1|dwh.t")
+	if !a.initPartDeletes("i@1|dwh.t") {
+		t.Fatal("a part failed: the parts applied again delete first")
 	}
 	if b := (&applier{}); !b.initPartDeletes("i@1|dwh.t") {
 		t.Fatal("a new process deletes on its first part again")
