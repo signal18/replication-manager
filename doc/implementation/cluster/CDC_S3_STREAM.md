@@ -435,8 +435,14 @@ the in-flight tuner settling at 11-13. Decided:
    now opens `replication-plugin-threads` reading sessions (at most 16) on one point of the binary
    log: on a session of its own, `BACKUP STAGE START` and `BACKUP STAGE BLOCK_COMMIT` (commits wait,
    for milliseconds), each reader's REPEATABLE READ snapshot opened, the GTID read once, `BACKUP
-   STAGE END` (`openReaders`, `dbhelper.BackupStage`). One more session gives the ranges' bounds
-   (the key range-step rows on, `SelectRangeUpperKey`); each reader takes the next range, reads it
+   STAGE END` (`openReaders`, `dbhelper.BackupStage`). Every session is opened before the commit
+   block, the source pool raised for them, and every statement under the block runs with a deadline
+   (`lockStepMax`, 5 s), the END sent in any case: a reader session that waited for the pool (4
+   sessions) under the block held the dev3 parent's commits for three minutes (04/12). One more
+   session gives the ranges' bounds: a key of one integer column is cut by arithmetic from its MIN
+   and MAX and the table's estimated rows (`dbhelper.IntegerKeySpan`, each range at most 4 x
+   range-step keys), never walked; another key by the probe of the key range-step rows on
+   (`SelectRangeUpperKey`, which walks each range's keys once more); each reader takes the next range, reads it
    whole on its snapshot and hands its rows to the one part builder, at most one range per reader
    read ahead (T18). One GTID for the version. A source that refuses the lock step (the BACKUP
    privilege, RELOAD before 10.5; a MySQL source, which has no commit block of the kind) is read by

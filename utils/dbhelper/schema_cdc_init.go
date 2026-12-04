@@ -7,6 +7,7 @@ package dbhelper
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -237,4 +238,52 @@ func EstimateTableRows(ctx context.Context, db *sqlx.DB, schema, table string) (
 		return 0, query, nil
 	}
 	return n, query, err
+}
+
+// IntegerKeySpan is the smallest and largest value of the integer column col of schema.table (its
+// primary key's only column: MIN and MAX read on its index, no scan); ok false when col is not an
+// integer column or the table is empty. The ranges of an init are then cut by arithmetic on the key,
+// never walked twice (a LIMIT 1 OFFSET probe walked each range's keys before the range read them).
+// PostgreSQL: its capture's own initial load reads it (SelectRangeUpperKey's rule), an error.
+func IntegerKeySpan(ctx context.Context, conn *sqlx.Conn, schema, table, col string) (lo, hi int64, ok bool, query string, err error) {
+	if IsPostgresConn(conn) {
+		return 0, 0, false, "", fmt.Errorf("a CDC init range of a PostgreSQL source is not read here: its capture has its own initial load")
+	}
+	query = "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?"
+	var typ string
+	if err = conn.QueryRowContext(ctx, query, schema, table, col).Scan(&typ); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, false, query, nil
+		}
+		return 0, 0, false, query, err
+	}
+	switch strings.ToLower(typ) {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint":
+	default:
+		return 0, 0, false, query, nil
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return 0, 0, false, "", err
+	}
+	c := QuoteMySQLIdentifier(col)
+	query = "SELECT MIN(" + c + "), MAX(" + c + ") FROM " + quoted
+	var mn, mx sql.NullInt64
+	if err = conn.QueryRowContext(ctx, query).Scan(&mn, &mx); err != nil || !mn.Valid || !mx.Valid {
+		return 0, 0, false, query, err
+	}
+	return mn.Int64, mx.Int64, true, query, nil
+}
+
+// TableSelect is the SELECT of cols of schema.table, every identifier quoted: the query an init's
+// ranges restrict (RangeQuery) when it copies a table.
+func TableSelect(schema, table string, cols []string) (string, error) {
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	if len(cols) == 0 {
+		return "", fmt.Errorf("%s.%s: no column", schema, table)
+	}
+	return "SELECT " + quoteColumns(cols) + " FROM " + quoted, nil
 }

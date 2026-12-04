@@ -7,6 +7,7 @@ package cdc
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -96,6 +97,13 @@ var sourceReaders int
 
 // maxSourceReaders: the most sessions an init reads its source with
 const maxSourceReaders = 16
+
+// lockStepMax: the longest the lock step may hold the source's commits (BACKUP STAGE
+// BLOCK_COMMIT), and the longest its sessions take to open
+var lockStepMax = 5 * time.Second
+
+// sourcePoolBase: the source pool's own sessions (endpointDB's SetMaxOpenConns), the readers on top
+const sourcePoolBase = 4
 
 // sourceReadNote: why the last init read its source with one session although more were asked
 // (the source refused the lock step: its BACKUP privilege), "" none; in the status
@@ -214,36 +222,18 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 		_, err = scanEach(rows, nil, fn)
 		return err
 	}
-	var after []interface{}
+	// the ranges' bounds and the ranges on conn, one after the other, read ahead of the encoding
+	next, err := s.bounds(ctx)
+	if err != nil {
+		return err
+	}
 	return prefetchRanges(ctx, fn, func() ([][]interface{}, bool, error) {
-		defer timeStage(stageSourceRead)()
-		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w (%s)", err, q)
-		}
-		query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, after, upTo)
+		r, more, err := next()
 		if err != nil {
 			return nil, false, err
 		}
-		rows, err := s.conn.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w (%s)", err, query)
-		}
-		buf, err := readAll(rows)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w (%s)", err, query)
-		}
-		if upTo == nil {
-			return buf, false, nil // the last range, open above
-		}
-		after = make([]interface{}, len(upTo))
-		for i, v := range upTo {
-			if b, ok := v.([]byte); ok {
-				v = append([]byte(nil), b...)
-			}
-			after[i] = v
-		}
-		return buf, true, nil
+		buf, err := s.readRange(ctx, s.conn, r)
+		return buf, more, err
 	})
 }
 
@@ -261,40 +251,32 @@ type keyRange struct {
 func (s *selectSource) eachParallel(parent context.Context, fn func([]interface{}) error) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	schema, table, key := s.schema, s.table, s.key
-	if s.query != "" {
-		schema, table, key = s.drive.schema, s.drive.table, s.drive.pk
-	}
 	ranges := make(chan keyRange, len(s.readers))
 	read := make(chan rangeRead, len(s.readers))
 	var wg sync.WaitGroup
 	var boundErr error
+	next, berr := s.bounds(ctx)
+	if berr != nil {
+		return berr
+	}
 	wg.Add(1)
 	go func() { // the bounds, on conn
 		defer wg.Done()
 		defer close(ranges)
-		var after []interface{}
 		for {
-			upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, schema, table, key, after, s.step)
+			r, more, err := next()
 			if err != nil {
-				boundErr = fmt.Errorf("%w (%s)", err, q)
+				boundErr = err
 				cancel()
 				return
 			}
 			select {
-			case ranges <- keyRange{after: after, upTo: upTo}:
+			case ranges <- r:
 			case <-ctx.Done():
 				return
 			}
-			if upTo == nil {
+			if !more {
 				return
-			}
-			after = make([]interface{}, len(upTo))
-			for i, v := range upTo {
-				if b, ok := v.([]byte); ok {
-					v = append([]byte(nil), b...)
-				}
-				after[i] = v
 			}
 		}
 	}()
@@ -339,22 +321,77 @@ func (s *selectSource) eachParallel(parent context.Context, fn func([]interface{
 	return err
 }
 
-// readRange reads range r whole on c: a table's rows after its bound (range-step of them, the
-// same as the bounds counted), or the index's query restricted to the range of its driving table.
+// bounds gives the ranges of the source one after the other (more: another follows), never
+// walking the keys twice: a key of one integer column is cut by arithmetic, from its MIN and MAX
+// (its index, no scan) and the table's estimated rows, each range range-step rows wide on average
+// and at most 4 x range-step keys (a key is unique: never more rows than keys); another key by a
+// probe of the key range-step rows on (SelectRangeUpperKey), on conn while the readers read.
+func (s *selectSource) bounds(ctx context.Context) (func() (keyRange, bool, error), error) {
+	schema, table, key := s.schema, s.table, s.key
+	if s.query != "" {
+		schema, table, key = s.drive.schema, s.drive.table, s.drive.pk
+	}
+	if len(key) == 1 {
+		lo, hi, ok, q, err := dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0])
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		if ok {
+			step := int64(s.step)
+			width := step
+			if est, _, _ := dbhelper.EstimateTableRows(ctx, s.db, schema, table); est > 0 {
+				width = max(step, min(4*step, step*(hi-lo+1)/est))
+			}
+			var after []interface{}
+			from := lo - 1 // the first range starts at lo
+			return func() (keyRange, bool, error) {
+				r := keyRange{after: after}
+				upTo := from + width
+				if upTo >= hi {
+					return r, false, nil // the last range, open above
+				}
+				r.upTo = []interface{}{upTo}
+				from, after = upTo, []interface{}{upTo}
+				return r, true, nil
+			}, nil
+		}
+	}
+	var after []interface{}
+	return func() (keyRange, bool, error) {
+		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, schema, table, key, after, s.step)
+		if err != nil {
+			return keyRange{}, false, fmt.Errorf("%w (%s)", err, q)
+		}
+		r := keyRange{after: after, upTo: upTo}
+		if upTo == nil {
+			return r, false, nil
+		}
+		after = make([]interface{}, len(upTo))
+		for i, v := range upTo {
+			if b, ok := v.([]byte); ok {
+				v = append([]byte(nil), b...)
+			}
+			after[i] = v
+		}
+		return r, true, nil
+	}, nil
+}
+
+// readRange reads range r whole on c: the index's query, or the table's select, restricted to the
+// keys of the range (after it, up to its bound).
 func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) ([][]interface{}, error) {
 	defer timeStage(stageSourceRead)()
+	sql, cols := s.query, []string(nil)
 	if s.query == "" {
-		rows, q, err := dbhelper.SelectTableRange(ctx, c, s.schema, s.table, s.cols, s.key, r.after, s.step)
-		if err != nil {
-			return nil, fmt.Errorf("%w (%s)", err, q)
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return nil, err
 		}
-		buf, err := readAll(rows)
-		if err != nil {
-			return nil, fmt.Errorf("%w (%s)", err, q)
-		}
-		return buf, nil
+		cols = s.key
+	} else {
+		cols = s.drive.cols
 	}
-	query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, r.after, r.upTo)
+	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
 	if err != nil {
 		return nil, err
 	}
@@ -460,52 +497,81 @@ func (s *selectSource) close() {
 }
 
 // openReaders opens n reading sessions and conn (its ranges' bounds, the earliest partition value)
-// on one point of the binary log (CDC_S3_STREAM.md, "The load speed of a build", 9): on a session
-// of its own, BACKUP STAGE START and BLOCK_COMMIT (commits wait, milliseconds), a REPEATABLE READ
-// snapshot opened on each, the GTID read, BACKUP STAGE END. A source that refuses the lock step
-// (its BACKUP privilege, a MySQL server) is read by conn alone, the reason in the status.
+// on one point of the binary log (CDC_S3_STREAM.md, "The load speed of a build", 9): every session
+// opened first (the source pool raised for them), then on a session of its own BACKUP STAGE START
+// and BLOCK_COMMIT (commits wait), a REPEATABLE READ snapshot started on each, the GTID read,
+// BACKUP STAGE END. The commit block never lasts more than lockStepMax, whatever happens: every
+// statement under it runs with that deadline and the END is sent in any case (a session that
+// could not be opened under the block held the source's commits for minutes, dev3 04/12). A source
+// that refuses the lock step (its BACKUP privilege, a MySQL server) or a lock step over its
+// deadline is read by conn alone, the reason in the status.
 func (s *selectSource) openReaders(ctx context.Context, n int) (string, error) {
-	ctl, err := s.db.Connx(ctx)
+	// the pool of the source holds conn, the control session and the readers at once
+	s.db.SetMaxOpenConns(sourcePoolBase + n + 1)
+	octx, cancel := context.WithTimeout(ctx, lockStepMax)
+	defer cancel()
+	ctl, err := s.db.Connx(octx)
 	if err != nil {
-		return "", err
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): its sessions could not be opened: %v", n, err))
+		return "", nil
 	}
 	defer ctl.Close()
-	if q, err := dbhelper.BackupStage(ctx, ctl, "START"); err != nil {
+	readers := make([]*sqlx.Conn, 0, n)
+	drop := func() {
+		for _, c := range readers {
+			c.ExecContext(context.Background(), "ROLLBACK")
+			c.Close()
+		}
+	}
+	for i := 0; i < n; i++ {
+		c, err := s.db.Connx(octx)
+		if err != nil {
+			drop()
+			sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): its sessions could not be opened: %v", n, err))
+			return "", nil
+		}
+		readers = append(readers, c)
+	}
+	// the lock step, bounded: lctx's deadline ends every statement under the commit block
+	lctx, lcancel := context.WithTimeout(ctx, lockStepMax)
+	defer lcancel()
+	if q, err := dbhelper.BackupStage(lctx, ctl, "START"); err != nil {
+		drop()
 		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %v (%s): grant the BACKUP privilege to the source user", n, err, q))
 		return "", nil
 	}
-	defer dbhelper.BackupStage(context.Background(), ctl, "END")
-	if q, err := dbhelper.BackupStage(ctx, ctl, "BLOCK_COMMIT"); err != nil {
-		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %v (%s)", n, err, q))
+	ended := false
+	end := func() {
+		if !ended {
+			ended = true
+			ectx, ecancel := context.WithTimeout(context.Background(), lockStepMax)
+			defer ecancel()
+			if _, err := dbhelper.BackupStage(ectx, ctl, "END"); err != nil {
+				ctl.Raw(func(any) error { return driver.ErrBadConn }) // the session dropped: its lock with it
+			}
+		}
+	}
+	defer end()
+	fail := func(why string) (string, error) {
+		end()
+		drop()
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %s", n, why))
 		return "", nil
 	}
-	conns := []*sqlx.Conn{s.conn}
-	for i := 0; i < n; i++ {
-		c, err := s.db.Connx(ctx)
-		if err != nil {
-			for _, c := range conns[1:] {
-				c.Close()
-			}
-			return "", err
-		}
-		conns = append(conns, c)
+	if q, err := dbhelper.BackupStage(lctx, ctl, "BLOCK_COMMIT"); err != nil {
+		return fail(fmt.Sprintf("%v (%s)", err, q))
 	}
-	for _, c := range conns {
-		if q, err := dbhelper.StartConsistentSnapshot(ctx, c); err != nil {
-			for _, c := range conns[1:] {
-				c.Close()
-			}
-			return "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
+	for _, c := range append([]*sqlx.Conn{s.conn}, readers...) {
+		if q, err := dbhelper.StartConsistentSnapshot(lctx, c); err != nil {
+			return fail(fmt.Sprintf("the lock step: %v (%s)", err, strings.Join(q, "; ")))
 		}
 	}
-	gtid, q, err := dbhelper.SelectGTIDCurrentPos(ctx, ctl)
+	gtid, q, err := dbhelper.SelectGTIDCurrentPos(lctx, ctl)
 	if err != nil {
-		for _, c := range conns[1:] {
-			c.Close()
-		}
-		return "", fmt.Errorf("%w (%s)", err, q)
+		return fail(fmt.Sprintf("the lock step: %v (%s)", err, q))
 	}
-	s.readers = conns[1:]
+	end()
+	s.readers = readers
 	sourceReadNote.Store("")
 	lastSourceReaders.Store(int64(len(s.readers)))
 	return gtid, nil

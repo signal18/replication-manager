@@ -1120,14 +1120,15 @@ func TestSelectSourceParallelReaders(t *testing.T) {
 	}
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-90"))
 	mock.ExpectExec("BACKUP STAGE END").WillReturnResult(ok)
-	// the bounds: 2 rows on, three ranges
+	// the bounds: a key that is not an integer, probed 2 rows on, three ranges
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT DATA_TYPE FROM information_schema.COLUMNS")).WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow("varchar"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` ORDER BY `id` LIMIT 1 OFFSET 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("2"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("4"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	// the ranges, each read by a reader
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` ORDER BY `id` LIMIT 2")).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("1", "a").AddRow("2", "b"))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` WHERE (`id` > ?) ORDER BY `id` LIMIT 2")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("3", "c").AddRow("4", "d"))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` WHERE (`id` > ?) ORDER BY `id` LIMIT 2")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("5", "e"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` <= ?))")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("1", "a").AddRow("2", "b"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` > ?)) AND ((d.`id` <= ?))")).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("3", "c").AddRow("4", "d"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` > ?))")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("5", "e"))
 	for i := 0; i < 3; i++ {
 		mock.ExpectExec("ROLLBACK").WillReturnResult(ok)
 	}
@@ -1167,5 +1168,40 @@ func TestSelectSourceParallelReaders(t *testing.T) {
 	}
 	if n, _ := sourceReadNote.Load().(string); !strings.Contains(n, "BACKUP privilege") {
 		t.Fatalf("note %q", n)
+	}
+}
+
+// The lock step never holds the source's commits past lockStepMax: a snapshot that does not start
+// in time ends the commit block (BACKUP STAGE END) and the init is read by one session, the reason
+// in the status (a session not opened under the block held a source's commits for minutes, 04/12).
+func TestLockStepBounded(t *testing.T) {
+	defer func(n int, d time.Duration) { sourceReaders, lockStepMax = n, d }(sourceReaders, lockStepMax)
+	sourceReaders, lockStepMax = 2, 300*time.Millisecond
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.MatchExpectationsInOrder(false)
+	ok := sqlmock.NewResult(0, 0)
+	mock.ExpectExec("BACKUP STAGE START").WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE BLOCK_COMMIT").WillReturnResult(ok)
+	mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillDelayFor(2 * time.Second).WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE END").WillReturnResult(ok)
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), schema: "logs", table: "access", cols: []string{"id"}, key: []string{"id"}, step: 2}
+	if s.conn, err = s.db.Connx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	gtid, err := s.openReaders(context.Background(), 2)
+	if err != nil || gtid != "" || len(s.readers) != 0 || time.Since(start) > 3*time.Second {
+		t.Fatal(gtid, len(s.readers), err, time.Since(start))
+	}
+	if n, _ := sourceReadNote.Load().(string); !strings.Contains(n, "the lock step") {
+		t.Fatalf("note %q", n)
+	}
+	// the commit block was ended
+	if err := mock.ExpectationsWereMet(); err != nil && strings.Contains(err.Error(), "BACKUP STAGE END") {
+		t.Fatal(err)
 	}
 }
