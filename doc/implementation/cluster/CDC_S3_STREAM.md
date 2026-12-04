@@ -147,7 +147,12 @@ statements, a round trip and a commit each, 21-36k rows/s, the target at 14% CPU
 model:
 
 **Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
-reader. The checkpoints keep splitting the rows per destination partition.
+reader. The snapshot is REPEATABLE READ, set for the init's session only, never the server's setting
+(`dbhelper.StartConsistentSnapshot`; PostgreSQL: `BEGIN ISOLATION LEVEL REPEATABLE READ`): a source
+whose default is READ COMMITTED ignored `WITH CONSISTENT SNAPSHOT`, every range read as of its own
+statement (dev3, 04/12; the delta from the GTID made it converge, but it was not one snapshot). The
+snapshot holds the source's purge for the length of the read (its history list grows with the
+source's writes meanwhile): Stéphane's choice (04/12). The checkpoints keep splitting the rows per destination partition.
 
 **The source read never holds a half-read result set.** Inside the one snapshot, the init reads
 short range SELECTs: a table by ranges of its primary key, an index's query by ranges of its

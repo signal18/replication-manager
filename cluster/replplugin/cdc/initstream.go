@@ -95,8 +95,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("%w (%s)", err, q)
 	}
-	if _, err := s.conn.ExecContext(ctx, "START TRANSACTION WITH CONSISTENT SNAPSHOT"); err != nil {
-		return "", "", err
+	// REPEATABLE READ for this session, then the snapshot: one snapshot whatever the server's default
+	if q, err := dbhelper.StartConsistentSnapshot(ctx, s.conn); err != nil {
+		return "", "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
 	}
 	from := ""
 	if s.partColumn != "" {
