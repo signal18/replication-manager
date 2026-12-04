@@ -165,3 +165,21 @@ func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 	}
 }
 
+
+// One index per destination table: an index-mode or a table-mode index into a table another one
+// fills is refused (several streams into one table are not built yet).
+func TestOneIndexPerDestinationTable(t *testing.T) {
+	c := &Config{}
+	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "b", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders"}); err == nil {
+		t.Fatal("an index into a table a copy fills must be refused")
+	}
+	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "c", Mode: "table", Tables: []string{"app.items"}, SlaveSchema: "dwh"}); err != nil {
+		t.Fatal("another table:", err)
+	}
+	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
+		t.Fatal("the same index replaced:", err)
+	}
+}

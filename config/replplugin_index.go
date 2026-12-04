@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -348,8 +349,12 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 			next, found = append(next, idx), true
 			continue
 		}
-		if !e.TableMode() && !idx.TableMode() && strings.EqualFold(e.SlaveSchema, idx.SlaveSchema) && strings.EqualFold(e.SlaveTable, idx.SlaveTable) {
-			return fmt.Errorf("index %s already fills %s.%s", e.Name, e.SlaveSchema, e.SlaveTable)
+		// one stream per destination table: several streams into one table (each its slice,
+		// its own versions, CDC_S3_STREAM.md decided 7) are not built yet
+		for _, d := range indexDestTables(idx) {
+			if slices.Contains(indexDestTables(e), d) {
+				return fmt.Errorf("index %s already fills %s: several indexes into one table are not built yet (each its own slice and versions)", e.Name, d)
+			}
 		}
 		next = append(next, e)
 	}
@@ -362,6 +367,26 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 	}
 	conf.ReplicationPluginIndexes = next
 	return nil
+}
+
+// indexDestTables are the destination tables of e (lower schema.table): its table, or in table
+// mode each table it copies (slave-table renames a single one).
+func indexDestTables(e ReplicationPluginIndex) []string {
+	if !e.TableMode() {
+		return []string{strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)}
+	}
+	var out []string
+	for _, t := range e.Tables {
+		_, name, _ := strings.Cut(t, ".")
+		if e.SlaveTable != "" && len(e.Tables) == 1 {
+			name = e.SlaveTable
+		}
+		if name == "" || name == "*" {
+			continue
+		}
+		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+	}
+	return out
 }
 
 // DeleteReplicationPluginIndex removes the index name; false when there is none. Its
