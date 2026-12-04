@@ -308,3 +308,68 @@ func TestKeeperBuildsBeside(t *testing.T) {
 		t.Fatal("a VersionKeeper builds beside")
 	}
 }
+
+// A reader's start finds versions building, interrupted by its stop: never resumed (CDC_S3_STREAM.md,
+// "The load speed of a build", 2). Each is dropped, its index marked reload required with the
+// reason; one built beside the live stream gets the abandon mark (its publisher's next write
+// refused), one built in the live stream pauses its index until a new version of it starts.
+func TestDropInterruptedVersions(t *testing.T) {
+	db, _, mock := mockConn(t)
+	root := &diskQueue{dir: filepath.Join(t.TempDir(), "q"), maxPending: 1 << 30}
+	sub, err := versionSub(root, uuidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishTo(sub, wire.Manifest{Seq: 1}, nil); err != nil { // a part of its build, waiting
+		t.Fatal(err)
+	}
+	a := &applier{dest: InnoDB{}, tr: root, root: root}
+	done := &wire.Applied{Versions: map[string]*wire.IndexVersions{
+		"dwh.a": {Schema: "dwh", Table: "a", Building: &wire.IndexVersion{UUID: uuidA, Table: "a_" + uuidA, Index: "ia@1", Sub: true, Seq: 7}},
+		"dwh.b": {Schema: "dwh", Table: "b", Current: &wire.IndexVersion{UUID: "00000000000000000000000000000c0c", Table: "b"}, Building: &wire.IndexVersion{UUID: uuidB, Table: "b_" + uuidB, Index: "ib@1", Seq: 3}},
+	}}
+	for _, u := range []string{uuidA, uuidB} {
+		mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WithArgs("dwh", "_"+u, "_"+u).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("x_p1_" + u))
+		mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`x_p1_" + u + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	applied := filepath.Join(t.TempDir(), "i.applied.json")
+	if err := a.dropInterruptedVersions(context.Background(), db, done, applied); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if done.Versions["dwh.a"].Building != nil || done.Versions["dwh.b"].Building != nil || done.Versions["dwh.b"].Current == nil {
+		t.Fatal("the interrupted versions kept", done.Versions)
+	}
+	if !strings.Contains(done.ReloadRequired["ia"], "interrupted by a stop of its reader") || done.ReloadRequired["ib"] == "" {
+		t.Fatalf("reload required: %v", done.ReloadRequired)
+	}
+	if done.Paused["ia@1"] != "" || !strings.HasPrefix(done.Paused["ib@1"], reloadRequiredPause) {
+		t.Fatalf("paused: %v", done.Paused)
+	}
+	if why := abandonedReason(sub); !strings.Contains(why, "dropped version "+uuidA) {
+		t.Fatalf("the beside version's publisher not told: %q", why)
+	}
+	if _, err := sub.Create(2); err == nil {
+		t.Fatal("an abandoned version's path written again")
+	}
+	if got, err := readApplied(applied); err != nil || got.ReloadRequired["ib"] == "" {
+		t.Fatalf("not recorded: %+v %v", got, err)
+	}
+	// a new version of the table: the reload it required is under way, its pause ended
+	conn, err := db.Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mock.ExpectQuery("information_schema.TABLES").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	a.cfg.Indexes = nil
+	if err := a.applyVersionElement(context.Background(), db, wire.VersionElement{Op: wire.VersionStart, UUID: uuidA, Index: "ib@1", Schema: "dwh", Table: "b"}, done); err == nil {
+		// no index configured: nothing changes; the pause and the state stay
+		if done.ReloadRequired["ib"] == "" {
+			t.Fatal("a version element of an index not configured cleared its state")
+		}
+	}
+}

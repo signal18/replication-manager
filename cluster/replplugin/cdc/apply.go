@@ -211,6 +211,14 @@ func (a *applier) published(seq, firstSourceTime int64) {
 	a.firstTimes[seq] = firstSourceTime
 }
 
+// showVersions puts done's versions and reload-required states into the status.
+func (a *applier) showVersions(done wire.Applied) {
+	versions, reload := versionsList(done.Versions), maps.Clone(done.ReloadRequired)
+	a.mu.Lock()
+	a.versions, a.reloadRequired = versions, reload
+	a.mu.Unlock()
+}
+
 // progressed records a checkpoint applied. It also clears the error of an earlier round: a round
 // applies every checkpoint waiting before it sets its own outcome, and a backlog takes minutes
 // (an S3 index applied one checkpoint per 80 s after its target's restart). Until then, the
@@ -529,6 +537,10 @@ func (a *applier) runOnce(ctx context.Context) {
 		if failed == nil {
 			failed = pausedError(done)
 		}
+		// the status shows the versions as this round left them: a switch, a drop, an abandon
+		// change them without a live checkpoint (a switched version stayed "building" in the
+		// status until the next checkpoint of an idle source)
+		a.showVersions(done)
 		a.setErr(failed)
 	}
 }

@@ -78,7 +78,7 @@ function Versions({ versions }) {
             <>
               {'; previous '}
               {shortId(v.old)}
-              {' kept for a rollback'}
+              {` kept for a rollback, dropped at the next checkpoint${v.oldDropAt ? ` or at ${v.oldDropAt} at the latest` : ''}`}
             </>
           ) : null}
         </Text>

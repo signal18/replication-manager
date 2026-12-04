@@ -7,8 +7,10 @@ package cdc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -100,6 +102,45 @@ func TestSpooledParts(t *testing.T) {
 	}
 	// a part not handed out (the source failed): its files removed
 	if _, err := os.Stat(spoolDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The source's ranges are read ahead of the encoding, in order, at most rangePrefetch ahead; an
+// error of either side stops both, the reading goroutine ended before the call returns.
+func TestPrefetchRanges(t *testing.T) {
+	var n, consumed, maxAhead atomic.Int64
+	read := func() ([][]interface{}, bool, error) {
+		k := n.Add(1)
+		if ahead := k - consumed.Load(); ahead > maxAhead.Load() {
+			maxAhead.Store(ahead)
+		}
+		return [][]interface{}{{int(k)}}, k < 10, nil
+	}
+	var got []int
+	err := prefetchRanges(context.Background(), func(r []interface{}) error {
+		got = append(got, r[0].(int))
+		consumed.Add(1)
+		return nil
+	}, read)
+	if err != nil || len(got) != 10 || got[0] != 1 || got[9] != 10 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if maxAhead.Load() > rangePrefetch+2 {
+		t.Fatalf("read %d ranges ahead", maxAhead.Load())
+	}
+	// the encoding fails: the reads stop
+	n.Store(0)
+	stopAt := errors.New("encode")
+	err = prefetchRanges(context.Background(), func([]interface{}) error { return stopAt }, func() ([][]interface{}, bool, error) {
+		return [][]interface{}{{int(n.Add(1))}}, true, nil
+	})
+	if err != stopAt || n.Load() > rangePrefetch+2 {
+		t.Fatalf("%v after %d reads", err, n.Load())
+	}
+	// the read fails: its error returned
+	readErr := errors.New("read")
+	if err := prefetchRanges(context.Background(), func([]interface{}) error { return nil }, func() ([][]interface{}, bool, error) { return nil, true, readErr }); err != readErr {
 		t.Fatal(err)
 	}
 }

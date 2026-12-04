@@ -189,7 +189,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Threads:             cluster.Conf.ReplicationPluginThreads,
 		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
 		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
-		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMb,
+		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
@@ -413,14 +413,15 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
 }
 
-// SetReplicationPluginRestoreBatchMb sets replication-plugin-restore-batch-mb (the size of one part
-// of an init, and of a seed's restore checkpoint, MB; 0 the plugin's default) and writes it into the
-// plugin TOMLs of the child (restore_batch_mb): each plugin restarts with it.
-func (cluster *Cluster) SetReplicationPluginRestoreBatchMb(mb int) error {
-	cluster.Conf.ReplicationPluginRestoreBatchMb = mb
+// SetReplicationPluginRestoreBatchGB sets replication-plugin-restore-batch-gb (the size of one part
+// of an init, GB, and of a seed's restore checkpoint up to 256 MB) and writes it into the plugin
+// TOMLs of the child (restore_batch_mb, in MB): each plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginRestoreBatchGB(gb float64) error {
+	cluster.Conf.ReplicationPluginRestoreBatchGB = gb
 	if !cluster.HasAnalyticChild() {
 		return nil
 	}
+	mb := cluster.Conf.ReplicationPluginRestoreBatchMB()
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RestoreBatchMB = mb })
 }
 

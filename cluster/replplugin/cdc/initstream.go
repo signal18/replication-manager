@@ -40,7 +40,7 @@ const (
 	defaultInitPartMB = 1024
 	// maxInitPartMB: the most restore_batch_mb gives a part, the hard bound of one part in memory
 	// (T18); the transport's bound and the reader's window bound the parts held at once
-	maxInitPartMB = 1024
+	maxInitPartMB = 4096
 )
 
 // initPartMB is restore_batch_mb (Config.RestoreBatchMB), set at the plugin's start; 0 the default.
@@ -136,29 +136,26 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 		}
 	}
 	var after []interface{}
-	for {
-		read := timeStage(stageSourceRead)
+	return prefetchRanges(ctx, fn, func() ([][]interface{}, bool, error) {
+		defer timeStage(stageSourceRead)()
 		rows, q, err := dbhelper.SelectTableRange(ctx, s.conn, s.schema, s.table, s.cols, s.key, after, s.step)
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
+			return nil, false, fmt.Errorf("%w (%s)", err, q)
 		}
 		buf, err := readAll(rows)
-		read()
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
-		}
-		if err := deliver(buf, fn); err != nil {
-			return err
+			return nil, false, fmt.Errorf("%w (%s)", err, q)
 		}
 		if len(buf) < s.step {
-			return nil
+			return buf, false, nil
 		}
 		last := buf[len(buf)-1]
 		after = make([]interface{}, len(keyPos))
 		for i, p := range keyPos {
 			after[i] = last[p]
 		}
-	}
+		return buf, true, nil
+	})
 }
 
 // eachIndexRange reads an index's query by ranges of its driving table's primary key (the
@@ -176,30 +173,26 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 		return err
 	}
 	var after []interface{}
-	for {
-		read := timeStage(stageSourceRead)
+	return prefetchRanges(ctx, fn, func() ([][]interface{}, bool, error) {
+		defer timeStage(stageSourceRead)()
 		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
+			return nil, false, fmt.Errorf("%w (%s)", err, q)
 		}
 		query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, after, upTo)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		rows, err := s.conn.QueryContext(ctx, query, args...)
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, query)
+			return nil, false, fmt.Errorf("%w (%s)", err, query)
 		}
 		buf, err := readAll(rows)
-		read()
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, query)
-		}
-		if err := deliver(buf, fn); err != nil {
-			return err
+			return nil, false, fmt.Errorf("%w (%s)", err, query)
 		}
 		if upTo == nil {
-			return nil // the last range, open above
+			return buf, false, nil // the last range, open above
 		}
 		after = make([]interface{}, len(upTo))
 		for i, v := range upTo {
@@ -207,6 +200,63 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 				v = append([]byte(nil), b...)
 			}
 			after[i] = v
+		}
+		return buf, true, nil
+	})
+}
+
+// rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its
+// result set closed: T18 bounds them to this many ranges of range_step rows)
+const rangePrefetch = 2
+
+type rangeRead struct {
+	buf [][]interface{}
+	err error
+}
+
+// prefetchRanges reads the source's ranges in a goroutine of their own (read: the next range,
+// whether another follows) while fn encodes the ones read, at most rangePrefetch ahead: the
+// source read and the encoding overlap instead of taking turns (the read was 70% of a publisher's
+// time, the encoding 30%, 04/12). The connection is read by that goroutine only; a range is read
+// whole and closed before it is handed over, so a pause of the encoding (the transport's room)
+// leaves the source an idle transaction, never a half-read result set.
+func prefetchRanges(ctx context.Context, fn func([]interface{}) error, read func() ([][]interface{}, bool, error)) error {
+	ranges := make(chan rangeRead, rangePrefetch)
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer close(ranges)
+		for {
+			buf, more, err := read()
+			select {
+			case ranges <- rangeRead{buf: buf, err: err}:
+			case <-stop:
+				return
+			}
+			if err != nil || !more {
+				return
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-finished // the connection is the caller's again (its ROLLBACK, its close)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case r, ok := <-ranges:
+			if !ok {
+				return nil
+			}
+			if r.err != nil {
+				return r.err
+			}
+			if err := deliver(r.buf, fn); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -940,6 +990,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			}
 			return nil
 		}
+		stopCollect := collectEvery(&c.mu, func() *pusher { return c.push })
 		gtid, err := runInit(ctx, j, before, func(m wire.Manifest, files map[string][]byte) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -954,6 +1005,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			c.state.InitFrom = c.state.Seq
 			return c.saveState()
 		})
+		stopCollect()
 		if err != nil {
 			return err
 		}

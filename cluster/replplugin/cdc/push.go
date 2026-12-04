@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -148,6 +149,32 @@ func (p *pusher) Submit(m wire.Manifest, files map[string][]byte, commit func(n 
 		p.results <- pushResult{job: j, n: n, err: err}
 	}()
 	return nil
+}
+
+// collectEvery runs p's Collect every pushMarkEvery under mu (the lock its Submit runs under)
+// until the function returned is called: an upload that ends is committed and its published mark
+// written then, not at the next Submit (a part of a gigabyte is cut every few seconds or more,
+// its reader held one part behind the uploads, 04/12).
+func collectEvery(mu sync.Locker, p func() *pusher) (stop func()) {
+	done := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		t := time.NewTicker(pushMarkEvery / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				mu.Lock()
+				p().Collect() // a failure is returned by the next Submit or Drain
+				mu.Unlock()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { close(done); <-ended }) }
 }
 
 // Collect commits what ended, without waiting, and writes the published mark when it is due.

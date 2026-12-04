@@ -321,6 +321,15 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	return nil
 }
 
+// ReplicationPluginRestoreBatchMB is replication-plugin-restore-batch-gb in MB, the plugin's
+// restore_batch_mb (0: the plugin's default).
+func (conf *Config) ReplicationPluginRestoreBatchMB() int {
+	if conf.ReplicationPluginRestoreBatchGB <= 0 {
+		return 0
+	}
+	return max(1, int(conf.ReplicationPluginRestoreBatchGB*1024+0.5))
+}
+
 // ReplicationPluginIndexList is a copy of the index list.
 func (conf *Config) ReplicationPluginIndexList() []ReplicationPluginIndex {
 	replPluginIndexMu.Lock()

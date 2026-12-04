@@ -82,7 +82,7 @@ func (cluster *Cluster) startColumnstoreChild(parent *Cluster, target *ServerMon
 		BatchMB:            64,
 		// the seed's checkpoints at 30 s or 64 MB: bigger CSVs, fewer LOAD DATA
 		RestoreBatchTimeoutMs: 30000,
-		RestoreBatchMB:        cmp.Or(cluster.Conf.ReplicationPluginRestoreBatchMb, 64),
+		RestoreBatchMB:        cmp.Or(cluster.Conf.ReplicationPluginRestoreBatchMB(), 64),
 		SourceChannel:         channel,
 	}
 	path := cluster.columnstorePluginPath()

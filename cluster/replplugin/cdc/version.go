@@ -443,6 +443,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 				}
 			}
 			vs.Old, vs.OldAfterSeq, vs.OldBase = old, seq, ""
+			vs.OldDropAt = time.Now().Add(versionRollbackWindow).UTC().Format(time.RFC3339)
 			if k != nil {
 				addVersionIndex(vs.Current.UUID, v.Index) // the version switched out: same index
 				vs.OldBase = vs.Table                     // a version before versions kept its objects under the front's name
@@ -490,12 +491,32 @@ func (a *applier) dropOld(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVe
 	return nil
 }
 
+// versionRollbackWindow: the longest a version switched out is kept as the rollback (the same
+// RENAME) after its switch, a live checkpoint applied or not
+const versionRollbackWindow = 2 * time.Minute
+
 // dropOldVersions drops the versions switched out once a live checkpoint after their switch is
-// applied: until then a failure right after the switch can switch back by the same RENAME.
+// applied, or once their rollback window is over (OldDropAt: an idle source sends no checkpoint,
+// and a 41 GB version stayed beside the new one): until then a failure right after the switch can
+// switch back by the same RENAME.
 func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied) (bool, error) {
 	changed := false
+	now := time.Now()
 	for _, vs := range done.Versions {
-		if vs.Old == "" || done.Seq <= vs.OldAfterSeq {
+		if vs.Old == "" {
+			continue
+		}
+		due := done.Seq > vs.OldAfterSeq
+		if at, err := time.Parse(time.RFC3339, vs.OldDropAt); err == nil && !now.Before(at) {
+			due = true
+		} else if err != nil && vs.OldDropAt != "" {
+			due = true // unreadable: never kept for ever
+		}
+		if vs.OldDropAt == "" && !due {
+			// switched out before the window existed: given one now
+			vs.OldDropAt, changed = now.Add(versionRollbackWindow).UTC().Format(time.RFC3339), true
+		}
+		if !due {
 			continue
 		}
 		conn, err := a.session(ctx, db)
@@ -507,7 +528,7 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 		if err != nil {
 			return changed, err
 		}
-		vs.Old, vs.OldAfterSeq, vs.OldBase = "", 0, ""
+		vs.Old, vs.OldAfterSeq, vs.OldBase, vs.OldDropAt = "", 0, "", ""
 		changed = true
 	}
 	return changed, nil

@@ -153,7 +153,8 @@ reader. The checkpoints keep splitting the rows per destination partition.
 short range SELECTs: a table by ranges of its primary key, an index's query by ranges of its
 driving table's primary key (the range's upper key read on that key, then the query restricted to
 the range, pushed into the derived table). Each range is read whole, its result set closed, before
-its rows go into the stream; the next range is read only when the transport has room. A pause on
+its rows go into the stream; at most two ranges are read ahead of the encoding, so a pause for room
+in the transport stops the read after them. A pause on
 the queue's cap then meets only `wait_timeout` (an idle transaction), never `net_write_timeout`
 (04/12: the source aborted the init's single streamed query after 60 s at the cap, and the
 restarted init emptied ~185M rows). An init restarted builds a new version again, never
@@ -236,7 +237,12 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    reader moves to the new version's path: it is the live stream from then on. It writes the switch
    into that path; the publisher then stops the old version's cursor (the new version's cursor is
    the live one) and deletes the old path whole (a prefix delete). The old version's tables are kept
-   until the next successful checkpoint (a rollback by the same RENAME), then dropped. The first
+   as the rollback (the same RENAME) until the next successful live checkpoint or two minutes after
+   the switch, whichever first (`versionRollbackWindow`, `IndexVersions.OldDropAt` in the status:
+   an idle source sends no checkpoint, and a 41 GB previous version stayed beside the new one), then
+   dropped. The status shows the versions as each reader round left them (a switch, a drop, an
+   abandon change them without a live checkpoint: a switched version stayed "building" in the
+   status of an idle source). The first
    build of an index needs no second cursor: the live stream starts at the snapshot GTID in the
    first version's path. Tested on dev3 (04/12, a 2M-row index-mode index partitioned by day, under
    a write load): the first build, a reload, a kill -9 during the init and right after the switch,
@@ -374,8 +380,9 @@ the in-flight tuner settling at 11-13. Decided:
 3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
    from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
    encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;
-   repman's `replication-plugin-restore-batch-mb`: 256, 512 or 1024 MB, a select in the GUI, the API
-   refusing any other value; default 1024 MB), never by a row count, and with no time gate
+   repman's `replication-plugin-restore-batch-gb`, a size in GB like its sibling
+   `resource-manager-infra-disk-gb` (T19), 0.01 to 4, an input in GB in the GUI; default 1 GB; the
+   plugin's key stays `restore_batch_mb`, given in MB), never by a row count, and with no time gate
    (`restore_batch_timeout_ms` is the stdin restore's; the stream after the init-end keeps
    `batch_timeout_ms`); the last part of an init is smaller. Rows stay a reported count. The seed's
    restore holds its checkpoint in memory: it takes `restore_batch_mb` up to 256 MB only.
@@ -400,6 +407,16 @@ the in-flight tuner settling at 11-13. Decided:
    pause after each window, the two sides took turns: the publisher cut a window while the reader
    slept, then waited for room while the reader applied it, whatever N (the tuner settled because
    more in flight did not help).
+6. **What the first stage timings showed (dev3, 04/12), and fixed:** the source read was 70% of the
+   publisher's time and the encoding 30%, one after the other: the ranges are now read by a
+   goroutine of their own, at most two ranges ahead of the encoding (`prefetchRanges`; each range read
+   whole and closed before it is handed over, so a pause of the publisher still leaves the source an
+   idle transaction). A version's uploads were committed, and their published mark written, only at
+   the next part's hand-off: with parts of a gigabyte the reader stayed one part behind the uploads
+   and never filled a load window; the uploads are now committed every quarter second
+   (`collectEvery`, the version's and the live init's). The reader's preparation of a part read
+   every row of it for its latest partition value (27 s per gigabyte): a part the publisher split
+   names its partition, read from the name (`startOf`).
 
 ### Several streams into one destination table (decided 04/12)
 

@@ -149,7 +149,8 @@ type Config struct {
 	// restore (its INSERTs' size), longer than the binlog's for bigger files, fewer LOAD
 	// DATA; 0: 30000 and 64. RestoreBatchMB is also the size of one part of an init (a build, a
 	// reload: its encoded rows' bytes, whatever the rows' width; the last part smaller), the
-	// cutting rule of every build (replication-plugin-restore-batch-mb; 0: the default)
+	// cutting rule of every build (repman's replication-plugin-restore-batch-gb, in MB here; 0: the
+	// default)
 	RestoreBatchTimeoutMs int `toml:"restore_batch_timeout_ms" json:"restoreBatchTimeoutMs"`
 	RestoreBatchMB        int `toml:"restore_batch_mb" json:"restoreBatchMb"`
 	// SourceChannel: the target's native replication channel from the same source, which
@@ -1000,8 +1001,9 @@ type IndexVersion struct {
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
 // reads (nil: a table made before versions, or none yet), Building the version being loaded and
-// caught up, Old the table of the version switched out, kept until a live checkpoint after
-// OldAfterSeq is applied (a rollback is the same RENAME), then dropped.
+// caught up, Old the table of the version switched out, kept as the rollback (the same RENAME)
+// until a live checkpoint after OldAfterSeq is applied or OldDropAt is past, whichever first (an
+// idle source sends no checkpoint), then dropped.
 type IndexVersions struct {
 	Schema      string        `json:"schema"`
 	Table       string        `json:"table"`
@@ -1009,6 +1011,8 @@ type IndexVersions struct {
 	Building    *IndexVersion `json:"building,omitempty"`
 	Old         string        `json:"old,omitempty"`
 	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+	// OldDropAt: when Old is dropped at the latest (RFC 3339), with or without a live checkpoint
+	OldDropAt string `json:"oldDropAt,omitempty"`
 	// OldBase: the physical base of the version switched out (Old), its objects dropped with it
 	OldBase string `json:"oldBase,omitempty"`
 }

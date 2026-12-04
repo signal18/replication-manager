@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -326,6 +327,9 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 	}
 	var seq int64
 	from := ""
+	var vmu sync.Mutex // the version's uploads: Submit here, Collect by collectEvery
+	stopCollect := collectEvery(&vmu, func() *pusher { return vp })
+	defer stopCollect()
 	for _, j := range jobs {
 		j.version = uuid
 		j.startedAt = time.Now().UTC().Format(time.RFC3339)
@@ -338,10 +342,14 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 			} else if m.Init != nil {
 				m.GTID = m.Init.GTID
 			}
+			vmu.Lock()
+			defer vmu.Unlock()
 			return vp.Submit(m, files, nil)
 		})
 		if err != nil {
+			vmu.Lock()
 			vp.Drain()
+			vmu.Unlock()
 			return c.failVersion(keys, uuid, elems[0], err)
 		}
 		if from == "" {
@@ -349,7 +357,11 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 		}
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	if err := vp.Drain(); err != nil {
+	vmu.Lock()
+	err = vp.Drain()
+	vmu.Unlock()
+	stopCollect()
+	if err != nil {
 		return c.failVersion(keys, uuid, elems[0], err)
 	}
 	c.describe(fmt.Sprintf("version %s: caught up from %s", uuid, from))

@@ -617,7 +617,13 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 		var q string
 		top, ok := int64(0), false
 		for _, tf := range m.Tables {
-			if tt, tok := pt.latest(files[tf.Inserts]); tok && (!ok || tt > top) {
+			tt, tok := pt.p.startOf(tf.Partition)
+			if !tok {
+				// a file the publisher did not split: its rows read for their latest value (a part
+				// it split names its partition: a gigabyte decoded row by row took 27 s, 04/12)
+				tt, tok = pt.latest(files[tf.Inserts])
+			}
+			if tok && (!ok || tt > top) {
 				top, ok = tt, true
 			}
 		}
