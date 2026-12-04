@@ -342,6 +342,47 @@ round trips. The publisher uploads up to N checkpoints at once:
    version's own path (its init parts and its second cursor) has its own uploads and mark, waited
    for before its cursor starts and before its switch is read.
 
+### Several streams into one destination table (decided 04/12)
+
+Two or more indexes (two sources, or two queries) may fill one destination table. Approved model
+(decided 7 above), made concrete:
+
+1. **The source column.** A table filled by several indexes carries one more column, `cdc_source`
+   (`SMALLINT UNSIGNED NOT NULL`), first in its primary key: the index's **slice id**, a number given
+   to the index once and kept in its definition (`replication-plugin-index` key `slice`, 1..65535,
+   unique among the indexes of that table; the index put refuses a duplicate or a missing one when a
+   second index names the table). The reader writes it on every row and key of its stream; the
+   source never sees it. A table filled by one index has no such column, as today.
+2. **The first RANGE level.** The table is partitioned `RANGE COLUMNS(cdc_source, <partition-column>)`
+   (one level: MariaDB subpartitions only by HASH/KEY), each partition `(slice, bound)`; an index not
+   partitioned by period has one partition per slice, `(slice, MAXVALUE)`. Partition names carry the
+   slice: `s<slice>_<period partition>`.
+3. **Per-stream slices with their own versions.** Each index keeps its own process, stream, position
+   and versions, as now: a version of index A is A's slice only (its partition tables
+   `<t>_s<slice>_<p>_<uuid>`), built, caught up and dropped by A's reader alone. Another index's
+   reload never touches A's slice.
+4. **The front combines the current version of each stream:** a Spider front `<t>` whose partitions
+   read, for each slice, that slice's current version tables (native fronts by EXCHANGE cannot swap
+   one slice by one RENAME: the multi-stream table always takes the Spider front, decided 10's kind).
+   The front's own definition is where each slice's current tables are read from (as
+   `FrontPartitionTables` does for the S3 rebuild): no shared state file between the two processes.
+5. **A stream's switch repoints only its slice, by one RENAME.** Under the target's named lock
+   `GET_LOCK('cdc_front:<schema>.<t>')` (two readers never rebuild the front at once), the switching
+   reader reads the front's definition, builds the next front `<t>_<uuid>` with its slice's
+   partitions reading its new version and every other slice's partitions as they are, and swaps it
+   in by one `RENAME TABLE <t> TO <t>_o, <t>_<uuid> TO <t>`, then drops `<t>_o` (a Spider front holds
+   no data). The old version's tables are dropped as now (after the next checkpoint).
+6. **An index removed** from a shared table: its slice is taken out of the front the same way (one
+   RENAME), then its tables dropped.
+7. **The refusal goes.** `PutReplicationPluginIndex` no longer refuses a second index into a table; it
+   refuses one without a slice id, or with a slice another index of that table holds, or whose
+   destination is not partitionable by `RANGE COLUMNS` (a PostgreSQL target: its own front later,
+   T23), each with the reason.
+8. **Tests:** unit tests of the put's refusals, the front statements (one slice repointed, the others
+   kept from the definition), the named lock; on dev3 two sources (dev3 and a second parent cluster)
+   into one table, a reload of one while the other streams, each checked by a full line diff of the
+   table's slice against its query on its source.
+
 ### Versions: what is built (04/12)
 
 - **Reader** (`cluster/replplugin/cdc/version.go`): `startVersion` (a version of an in-stream build),
