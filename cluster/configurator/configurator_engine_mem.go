@@ -72,6 +72,50 @@ func (configurator *Configurator) memoryPctShared() (map[string]int, error) {
 	return pcts, err
 }
 
+// Aria holds every internal on-disk temporary table (aria_used_for_temp_tables): a GROUP BY or a
+// DISTINCT that outgrows tmp_table_size goes on in an Aria table read through
+// aria_pagecache_buffer_size. A small Aria share (1%: 128 MB at 16 GB) made a 21M-group cube crawl
+// (4000 s instead of ~400, a test child 04/12). The page cache is never below ariaFloorMB, whatever
+// the shares say (an Aria share of 0 included: the temporary tables are there with or without Aria
+// tables).
+const (
+	ariaFloorMinMB  = 1024 // at least 1 GB
+	ariaFloorMaxPct = 25   // never more than a quarter of the server's memory
+)
+
+// ariaFloorMB is the floor of aria_pagecache_buffer_size for a server of usableMB and a
+// tmp_table_size of tmpMB: max(2 x tmp_table_size, 1 GB), capped at a quarter of the memory
+// (rounded down to a power of two as the engine buffers), never below minEngineMemMB.
+func ariaFloorMB(usableMB, tmpMB int64) int64 {
+	floor := 2 * tmpMB
+	if floor < ariaFloorMinMB {
+		floor = ariaFloorMinMB
+	}
+	if ceil := largestPow2LE(usableMB * ariaFloorMaxPct / 100); floor > ceil {
+		floor = ceil
+	}
+	if floor < minEngineMemMB {
+		floor = minEngineMemMB
+	}
+	return floor
+}
+
+// ariaPagecacheMB is aria_pagecache_buffer_size in MB: the "aria" share (engineMemMB), raised to
+// ariaFloorMB when under it, which is logged once per value.
+func (configurator *Configurator) ariaPagecacheMB(usableMB int64) int64 {
+	pcts, _ := configurator.memoryPctShared()
+	share := engineMemMB(usableMB, int64(pcts["aria"]))
+	tmp, _ := strconv.ParseInt(configurator.GetConfigTmpTableSize(), 10, 64)
+	floor := ariaFloorMB(usableMB, tmp)
+	if share >= floor {
+		return share
+	}
+	if configurator.Logger != nil && configurator.ariaFloorLogged.Swap(floor) != floor {
+		configurator.Logger.Infof("aria_pagecache_buffer_size %d MB instead of %d MB (the aria share of prov-db-memory-shared-pct): the floor of the internal temporary tables, max(2 x tmp_table_size %d MB, %d MB) within %d%% of %d MB", floor, share, tmp, ariaFloorMinMB, ariaFloorMaxPct, usableMB)
+	}
+	return floor
+}
+
 // sharedMemMB is the MB of the usable memory one effective share gives, rounded as InnoDB's
 // buffer pool (chunkMemMB): 0 when the share is 0 or the memory is unknown.
 func (configurator *Configurator) sharedMemMB(share string) int64 {
