@@ -165,9 +165,8 @@ func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 	}
 }
 
-
-// One index per destination table: an index-mode or a table-mode index into a table another one
-// fills is refused (several streams into one table are not built yet).
+// Without slices, one index per destination table: an index-mode or a table-mode index into a table
+// another one fills is refused (several indexes into one table each take a slice).
 func TestOneIndexPerDestinationTable(t *testing.T) {
 	c := &Config{}
 	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
@@ -181,5 +180,44 @@ func TestOneIndexPerDestinationTable(t *testing.T) {
 	}
 	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
 		t.Fatal("the same index replaced:", err)
+	}
+}
+
+// Several indexes into one table: each with its own slice, an index of a query starting with a
+// plain SELECT; a missing slice, a slice another index holds, a table copy with a slice refused,
+// each saying why. The slice's column goes first in the query, the index fills <table>_s<slice>.
+func TestSlicedIndexes(t *testing.T) {
+	c := &Config{}
+	a := ReplicationPluginIndex{Name: "a", SQL: "SELECT o.id, o.ts FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 1}
+	if err := c.PutReplicationPluginIndex(a); err != nil {
+		t.Fatal(err)
+	}
+	b := ReplicationPluginIndex{Name: "b", SQL: "  select o.id, o.ts FROM app2.orders o", SlaveSchema: "dwh", SlaveTable: "orders"}
+	if err := c.PutReplicationPluginIndex(b); err == nil || !strings.Contains(err.Error(), "each take a slice") {
+		t.Fatalf("no slice: %v", err)
+	}
+	b.Slice = 1
+	if err := c.PutReplicationPluginIndex(b); err == nil || !strings.Contains(err.Error(), "is index a's") {
+		t.Fatalf("a slice taken: %v", err)
+	}
+	b.Slice = 2
+	if err := c.PutReplicationPluginIndex(b); err != nil || len(c.ReplicationPluginIndexes) != 2 {
+		t.Fatalf("two slices: %v", err)
+	}
+	if b.SliceTable() != "orders_s2" || a.SliceTable() != "orders_s1" || (ReplicationPluginIndex{SlaveTable: "t"}).SliceTable() != "t" {
+		t.Fatal("slice tables")
+	}
+	if q, err := SliceQuery(b.SQL, 2); err != nil || q != "SELECT 2 AS cdc_source, o.id, o.ts FROM app2.orders o" {
+		t.Fatal(q, err)
+	}
+	for _, bad := range []ReplicationPluginIndex{
+		{Name: "d", SQL: "SELECT DISTINCT o.id FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 3},
+		{Name: "e", SQL: "WITH x AS (SELECT 1) SELECT * FROM x", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 4},
+		{Name: "f", Mode: "table", Tables: []string{"app.items"}, SlaveSchema: "dwh", Slice: 5},
+		{Name: "g", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 70000},
+	} {
+		if err := c.PutReplicationPluginIndex(bad); err == nil {
+			t.Fatalf("%s accepted", bad.Name)
+		}
 	}
 }

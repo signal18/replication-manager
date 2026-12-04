@@ -43,6 +43,16 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if idx.MergeInterval != nil && *idx.MergeInterval == 0 && IsConsolidatedIndexEngine(idx.TargetEngine) {
 		return fmt.Errorf("index %s: merge-interval 0 (each checkpoint applied) is refused on %s: a column store accumulates its changes in the staging and merges on an interval; leave it unset (%d s) or give 1 to 86400 seconds", idx.Name, idx.TargetEngine, ConsolidatedMergeIntervalDefault)
 	}
+	if idx.Slice > 0 {
+		// a slice of a shared front: the MariaDB destination's row engines (InnoDB, Aria, RocksDB),
+		// whose slice tables the front reads by name; an S3 slice needs the S3 plugin's repoint of
+		// the shared front, a PostgreSQL target a front of its own (T23): not built yet
+		switch dest := cluster.analyticIndexDest(idx); dest {
+		case ReplicationPluginMariaDBMariaDBCDC:
+		default:
+			return fmt.Errorf("index %s: a slice (several indexes into one table) goes through the MariaDB destination (InnoDB, Aria, RocksDB); %s takes none yet", idx.Name, dest)
+		}
+	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
 	}
@@ -448,6 +458,15 @@ func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPlu
 		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, ShadowReloadEngine: e.ShadowReloadEngine, Generation: e.Generation, DocID: e.DocID}
 	if strings.EqualFold(e.Init, wire.InitBackup) {
 		idx.BackupDir = cluster.replPluginBackupDir(parent)
+	}
+	if e.Slice > 0 {
+		// a slice of a table several indexes fill: its own table <t>_s<slice>, its rows carrying
+		// cdc_source; every engine, version and switch of it is a single-stream index's on that
+		// table, the shared front <t> made by replication-manager (syncSharedFronts)
+		idx.Table = e.SliceTable()
+		if q, err := config.SliceQuery(e.SQL, e.Slice); err == nil {
+			idx.SQL = q
+		}
 	}
 	return idx
 }

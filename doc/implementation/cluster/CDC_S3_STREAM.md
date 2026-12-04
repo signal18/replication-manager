@@ -272,8 +272,8 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
 7. **Several streams into one table:** each stream owns its slice (its identity as a source column,
    the first `RANGE` level), its own versions; the front combines the current version of each
-   stream; a stream's switch repoints only its slice, by one RENAME. Until it is built, a build into
-   a table another stream writes is refused with a state naming them.
+   stream; a stream's switch repoints only its slice, by one RENAME. Built for the MariaDB
+   destination (InnoDB, Aria, RocksDB): "Several streams: what is built" below.
 8. **Free space:** a build needs a second copy beside the live version: the free space of the
    target's datadir is checked before it starts; short, the build waits with a state.
 9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
@@ -495,6 +495,37 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
    into one table, a reload of one while the other streams, each checked by a full line diff of the
    table's slice against its query on its source.
 
+### Several streams: what is built (04/12)
+
+- **The index key `slice`** (`config.ReplicationPluginIndex.Slice`, TOML `slice`, JSON `slice`; the
+  GUI's index form, its Slice field): 1 to 65535. `PutReplicationPluginIndex` takes a second index
+  into a table when both have a slice, refuses one without, one whose slice another index of that
+  table holds, a table copy with a slice, a query that does not start with a plain SELECT (no
+  DISTINCT or other modifier: the slice's column goes first in its select list), each with the
+  reason; the cluster refuses a slice whose destination is not the MariaDB destination (an S3 slice
+  needs the S3 plugin's repoint of the shared front, a PostgreSQL target a front of its own: not
+  built yet).
+- **repman names each slice's table** (`replPluginIndexOf`): the plugin gets `<t>_s<slice>` and the
+  query `SELECT <slice> AS cdc_source, ...` (`config.SliceQuery`). No plugin change: every version,
+  init, delta and switch of the slice is a single-stream index's on its own table.
+- **The shared front** (`cluster_replplugin_front.go`, `syncSharedFronts`, every 15 s on the active
+  replication-manager, on the child's master): for each table several sliced indexes fill, the
+  slices whose table exists (made by its first build) are compared with the slices the front's
+  definition reads (`SHOW CREATE TABLE`, `dbhelper.SharedFrontSlices`, never information_schema's
+  statistics); different, the front is made again under `GET_LOCK('cdc_front:<schema>.<t>')`
+  (`dbhelper.SharedFrontStatements`): `CREATE TABLE <t>_fnew LIKE` a slice's table, its partitioning
+  removed, its primary key `(cdc_source, <the slice table's key>)`, moved to Spider partitioned
+  `RANGE COLUMNS(cdc_source)` with a partition `s<slice>` per slice reading `<t>_s<slice>`, swapped in
+  by one `RENAME TABLE <t> TO <t>_fold, <t>_fnew TO <t>`, `<t>_fold` dropped (no rows). Each slice's
+  partition reads through a connection key of its own (`dbhelper.EnsureSpiderLinkKeys`: an account
+  and a Spider server per key, `<link>_k<n>`, their passwords drawn on the target and never logged),
+  at most the cluster's DBU per node keys, the slices mapped round robin; `spider_direct_aggregate`
+  is set to 0. A `<t>` that exists and is not a Spider table (an index filled it alone before the
+  slices) is never dropped: WARN0379 says so, as any failure of the front, with its reason.
+- **Tests:** unit tests of the put's refusals and the slice query (`config`), the front statements,
+  the definition read back, the primary key parse, the names (`dbhelper`), the groups and the keys
+  (`cluster`); the dev3 run is in the results below.
+
 ### Versions: what is built (04/12)
 
 - **Reader** (`cluster/replplugin/cdc/version.go`): `startVersion` (a version of an in-stream build),
@@ -530,7 +561,7 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
 - **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
   must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
   plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
-  Spider front's connection keys; several streams into one table (refused); the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+  Spider front's connection keys of a single-stream front; S3 and PostgreSQL slices of a shared front; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
 - **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
   check a full line diff of the index against its query on the source): the first build, a reload,
   a changed definition (the live version updated during the build), two versions in flight, a

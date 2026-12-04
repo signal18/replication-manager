@@ -1,0 +1,191 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/state"
+)
+
+// The shared fronts of the destination tables several indexes fill (CDC_S3_STREAM.md, "Several
+// streams into one destination table"): each index with a slice fills <table>_s<slice> through its
+// own plugin, versions and switches; replication-manager makes the front <table> on the child's
+// master, a Spider table partitioned RANGE COLUMNS(cdc_source) whose partition of each slice reads
+// that slice's table by name. A slice's switch renames its own table and changes nothing of the
+// front; the front is made again only when the slices it should read differ from those its
+// definition reads (a slice added, its table made by its first build; a slice removed).
+
+// sharedFrontEvery: how often the shared fronts are checked
+const sharedFrontEvery = 15 * time.Second
+
+// sharedFrontLockWait: how long the maker waits for the front's named lock (another maker: an S3
+// slice's repoint)
+const sharedFrontLockWait = 10
+
+// sharedFrontGroup is a destination table several sliced indexes fill.
+type sharedFrontGroup struct {
+	schema, table string
+	slices        []config.ReplicationPluginIndex // by slice
+}
+
+// sharedFrontGroups are the destination tables of the sliced indexes, by schema.table.
+func sharedFrontGroups(indexes []config.ReplicationPluginIndex) []sharedFrontGroup {
+	by := map[string]*sharedFrontGroup{}
+	var keys []string
+	for _, e := range indexes {
+		if e.Slice <= 0 || e.TableMode() {
+			continue
+		}
+		k := strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)
+		g := by[k]
+		if g == nil {
+			g = &sharedFrontGroup{schema: e.SlaveSchema, table: e.SlaveTable}
+			by[k] = g
+			keys = append(keys, k)
+		}
+		g.slices = append(g.slices, e)
+	}
+	slices.Sort(keys)
+	out := make([]sharedFrontGroup, 0, len(keys))
+	for _, k := range keys {
+		g := by[k]
+		slices.SortFunc(g.slices, func(a, b config.ReplicationPluginIndex) int { return a.Slice - b.Slice })
+		out = append(out, *g)
+	}
+	return out
+}
+
+// frontKeys is the count of connection keys a front of n slices reads through: one per slice, at
+// most dbu (the server's DBU, 1 when unknown).
+func frontKeys(n, dbu int) int {
+	return max(1, min(n, max(dbu, 1)))
+}
+
+// syncSharedFronts makes the shared front of each table several sliced indexes fill, at most every
+// sharedFrontEvery, on the child's master. A failure is the state WARN0379, with its reason.
+func (cluster *Cluster) syncSharedFronts() {
+	if time.Since(cluster.sharedFrontAt) >= sharedFrontEvery {
+		cluster.sharedFrontAt = time.Now()
+		why := map[string]string{}
+		if groups := sharedFrontGroups(cluster.Conf.ReplicationPluginIndexList()); len(groups) > 0 {
+			if m := cluster.GetMaster(); m != nil && m.Conn != nil && !m.IsDown() { // else the master's own state says why
+				for _, g := range groups {
+					if w := cluster.syncSharedFront(m.Conn, g); w != "" {
+						why[g.schema+"."+g.table] = w
+					}
+				}
+			}
+		}
+		cluster.sharedFrontWhy = why
+	}
+	// the state held between two checks (a tick's states are set again each tick)
+	for t, w := range cluster.sharedFrontWhy {
+		cluster.SetState("WARN0379", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0379"], t, cluster.Name, w), ErrFrom: "REPL"})
+	}
+}
+
+// syncSharedFront makes the shared front of g when its slices' tables differ from those its
+// definition reads; "" done or nothing to do, else why not.
+func (cluster *Cluster) syncSharedFront(db *sqlx.DB, g sharedFrontGroup) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	conn, err := db.Connx(ctx)
+	if err != nil {
+		return err.Error()
+	}
+	defer conn.Close()
+	if dbhelper.IsPostgresConn(conn) {
+		return "a PostgreSQL target has no Spider front (several indexes into one table: MariaDB targets only)"
+	}
+	// the slices whose table exists (made by its first build): a partition reading a missing table
+	// makes the whole front fail
+	var have []config.ReplicationPluginIndex
+	for _, e := range g.slices {
+		ok, q, err := dbhelper.TableExists(ctx, conn, g.schema, e.SliceTable())
+		if err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
+		if ok {
+			have = append(have, e)
+		}
+	}
+	if len(have) == 0 {
+		return ""
+	}
+	keys := frontKeys(len(have), cluster.GetProvDbuFromConfigPerNode())
+	want := make([]dbhelper.FrontSlice, len(have))
+	for i, e := range have {
+		want[i] = dbhelper.FrontSlice{Slice: e.Slice, Table: e.SliceTable(), Server: dbhelper.SpiderLinkKeyName(g.schema, i%keys)}
+	}
+	exists, q, err := dbhelper.TableExists(ctx, conn, g.schema, g.table)
+	if err != nil {
+		return fmt.Sprintf("%v (%s)", err, q)
+	}
+	if exists {
+		spider, q, err := dbhelper.IsSpiderTable(ctx, conn, g.schema, g.table)
+		if err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
+		if !spider {
+			// never dropped (F1): an index that filled the table alone before its slices
+			return fmt.Sprintf("%s.%s exists and is not a shared front (a table an index filled alone before the slices): it is never dropped, rename or drop it and the front is made", g.schema, g.table)
+		}
+		d, q, err := dbhelper.GetSpiderDefinition(ctx, conn, g.schema, g.table)
+		if err != nil {
+			return fmt.Sprintf("%v (%s)", err, q)
+		}
+		if slices.Equal(dbhelper.SharedFrontSlices(d), want) {
+			return ""
+		}
+	}
+	lock := dbhelper.SharedFrontLockName(g.schema, g.table)
+	got, q, err := dbhelper.GetNamedLock(ctx, conn, lock, sharedFrontLockWait)
+	if err != nil {
+		return fmt.Sprintf("%v (%s)", err, q)
+	}
+	if !got {
+		return fmt.Sprintf("its named lock %s is held by another session (an S3 slice's repoint): made at the next pass", lock)
+	}
+	defer dbhelper.ReleaseNamedLock(ctx, conn, lock)
+	// the connection keys: one account and Spider server each (their passwords drawn on the
+	// target, never logged: F10)
+	if _, q, err := dbhelper.EnsureSpiderLinkKeys(ctx, conn, g.schema, keys); err != nil {
+		return fmt.Sprintf("the Spider link: %v (%s)", err, q)
+	}
+	// exact results from every Spider front (a wrong SUM, wrong group keys on 12.3.4)
+	if q, err := dbhelper.SetGlobalVariable(ctx, conn, "spider_direct_aggregate", "0"); err != nil {
+		return fmt.Sprintf("%v (%s)", err, q)
+	}
+	like := have[0].SliceTable()
+	for _, e := range have {
+		if spider, _, err := dbhelper.IsSpiderTable(ctx, conn, g.schema, e.SliceTable()); err == nil && !spider {
+			like = e.SliceTable() // a table of rows (an S3 slice's table is a Spider front itself)
+			break
+		}
+	}
+	ddl, q, err := dbhelper.GetTableDefinition(ctx, conn, g.schema, like)
+	if err != nil {
+		return fmt.Sprintf("%v (%s)", err, q)
+	}
+	stmts, err := dbhelper.SharedFrontStatements(g.schema, g.table, g.table+"_fnew", g.table+"_fold", like, strings.Contains(ddl, "PARTITION BY"), dbhelper.PrimaryKeyOfDefinition(ddl), want, exists)
+	if err != nil {
+		return err.Error()
+	}
+	for _, s := range stmts {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Shared front %s.%s of %s: %s", g.schema, g.table, cluster.Name, s)
+		if _, err := conn.ExecContext(ctx, s); err != nil {
+			return fmt.Sprintf("%v (%s)", err, s)
+		}
+	}
+	return ""
+}

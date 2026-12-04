@@ -82,6 +82,12 @@ type ReplicationPluginIndex struct {
 	// (target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,
 	// the child's master
 	TargetApp string `mapstructure:"target-app" toml:"target-app" json:"targetApp,omitempty"`
+	// Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,
+	// "Several streams into one destination table"): 1 to 65535, unique among the indexes of that
+	// table, given once and kept. The index then fills <slave-table>_s<slice>, its rows carrying
+	// cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
+	// 0 (the default): the index alone fills its table. Index mode only.
+	Slice int `mapstructure:"slice" toml:"slice" json:"slice,omitempty"`
 	// TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
 	// default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
 	TargetTTL int `mapstructure:"target-ttl" toml:"target-ttl" json:"targetTtl,omitempty"`
@@ -143,6 +149,9 @@ const ReplicationStreamAll = "all"
 
 func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if err := validateEntryName("index", idx.Name); err != nil {
+		return err
+	}
+	if err := validateIndexSlice(idx); err != nil {
 		return err
 	}
 	if strings.EqualFold(idx.Name, ReplicationStreamAll) {
@@ -358,11 +367,17 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 			next, found = append(next, idx), true
 			continue
 		}
-		// one stream per destination table: several streams into one table (each its slice,
-		// its own versions, CDC_S3_STREAM.md decided 7) are not built yet
+		// several streams into one table: each its own slice (CDC_S3_STREAM.md, "Several streams
+		// into one destination table")
 		for _, d := range indexDestTables(idx) {
-			if slices.Contains(indexDestTables(e), d) {
-				return fmt.Errorf("index %s already fills %s: several indexes into one table are not built yet (each its own slice and versions)", e.Name, d)
+			if !slices.Contains(indexDestTables(e), d) {
+				continue
+			}
+			switch {
+			case idx.Slice == 0 || e.Slice == 0:
+				return fmt.Errorf("index %s already fills %s: several indexes into one table each take a slice (slice, 1 to 65535), %s and %s both", e.Name, d, e.Name, idx.Name)
+			case idx.Slice == e.Slice:
+				return fmt.Errorf("index %s: slice %d of %s is index %s's: give another one", idx.Name, idx.Slice, d, e.Name)
 			}
 		}
 		next = append(next, e)
@@ -380,6 +395,54 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 
 // indexDestTables are the destination tables of e (lower schema.table): its table, or in table
 // mode each table it copies (slave-table renames a single one).
+// sliceQueryStart is the start of a query a slice's column is put into: a plain SELECT and its
+// first expression (no DISTINCT, ALL or other modifier before the select list).
+var sliceQueryStart = regexp.MustCompile(`(?is)^\s*SELECT\s+`)
+var sliceQueryModifier = regexp.MustCompile(`(?i)^(DISTINCT|DISTINCTROW|ALL|STRAIGHT_JOIN|HIGH_PRIORITY|SQL_[A-Z_]+)\b`)
+
+// validateIndexSlice: a slice is 1 to 65535, of an index of a query starting with a plain SELECT
+// (its column cdc_source is put first in the select list), its table name with _s<slice> within 64
+// characters.
+func validateIndexSlice(idx ReplicationPluginIndex) error {
+	if idx.Slice == 0 {
+		return nil
+	}
+	if idx.Slice < 0 || idx.Slice > 65535 {
+		return fmt.Errorf("index %s: slice %d: 1 to 65535", idx.Name, idx.Slice)
+	}
+	if idx.TableMode() {
+		return fmt.Errorf("index %s: a slice is an index of a query's (a table copy carries no slice column)", idx.Name)
+	}
+	if _, err := SliceQuery(idx.SQL, idx.Slice); err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if n := len(idx.SlaveTable) + len("_s") + len(strconv.Itoa(idx.Slice)); n > 64 {
+		return fmt.Errorf("index %s: %s_s%d is longer than 64 characters", idx.Name, idx.SlaveTable, idx.Slice)
+	}
+	return nil
+}
+
+// SliceQuery is query with the slice's column first in its select list: SELECT <slice> AS
+// cdc_source, ... Refused for a query that does not start with a plain SELECT.
+func SliceQuery(query string, slice int) (string, error) {
+	loc := sliceQueryStart.FindStringIndex(query)
+	if loc == nil {
+		return "", fmt.Errorf("a sliced index's query starts with SELECT")
+	}
+	if sliceQueryModifier.MatchString(query[loc[1]:]) {
+		return "", fmt.Errorf("a sliced index's query starts with a plain SELECT (no DISTINCT or other modifier): its slice column goes first in the select list")
+	}
+	return "SELECT " + strconv.Itoa(slice) + " AS cdc_source, " + query[loc[1]:], nil
+}
+
+// SliceTable is the table a sliced index fills: <table>_s<slice>; table itself for an index alone.
+func (e ReplicationPluginIndex) SliceTable() string {
+	if e.Slice <= 0 {
+		return e.SlaveTable
+	}
+	return e.SlaveTable + "_s" + strconv.Itoa(e.Slice)
+}
+
 func indexDestTables(e ReplicationPluginIndex) []string {
 	if !e.TableMode() {
 		return []string{strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)}

@@ -62,6 +62,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       : IDENT.test(form.slaveTable) && /^\s*select\b/i.test(form.sql)) &&
     (!partitioned || (IDENT.test(form.partitionColumn) && !!form.partitionPeriod)) &&
     /^[0-9]*$/.test(String(form.partitionPurgeAfterDays ?? '')) &&
+    (String(form.slice ?? '') === '' || (/^[0-9]+$/.test(String(form.slice)) && parseInt(form.slice, 10) <= 65535)) &&
     (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
     (String(form.mergeIntervalMax ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeIntervalMax)) && parseInt(form.mergeIntervalMax, 10) <= 86400)) &&
     !(idRange && purge > 0)
@@ -76,6 +77,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       init: tableMode ? form.init : '',
       maxKeysPerBatch: int(form.maxKeysPerBatch),
       rangeStep: int(form.rangeStep),
+      slice: tableMode ? 0 : int(form.slice),
       partitionsAhead: int(form.partitionsAhead),
       partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays),
       // empty: the child's replication-plugin-merge-interval
@@ -240,17 +242,23 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormHelperText>The consistent hashing (ketama) of several Memcached apps: the points of each app on the ring. Empty: 160.</FormHelperText>
                 </FormControl>
               )}
-              {tableMode ? (
-                <FormControl>
-                  <FormLabel>Range step</FormLabel>
-                  <Input value={form.rangeStep} onChange={set('rangeStep')} placeholder='0' />
-                  <FormHelperText>Rows per range of a select init. 0: 10000.</FormHelperText>
-                </FormControl>
-              ) : (
+              <FormControl>
+                <FormLabel>Range step</FormLabel>
+                <Input value={form.rangeStep} onChange={set('rangeStep')} placeholder='0' />
+                <FormHelperText>Rows per range of a select init (the source read in ranges of its key, one snapshot). 0: 10000.</FormHelperText>
+              </FormControl>
+              {!tableMode && (
                 <FormControl>
                   <FormLabel>Max keys per batch</FormLabel>
                   <Input value={form.maxKeysPerBatch} onChange={set('maxKeysPerBatch')} placeholder='0' />
                   <FormHelperText>The changed keys one unpack restricts the query to; more are split, never dropped. 0: 10000.</FormHelperText>
+                </FormControl>
+              )}
+              {!tableMode && (
+                <FormControl>
+                  <FormLabel>Slice</FormLabel>
+                  <Input value={form.slice ?? ''} onChange={set('slice')} placeholder='0' />
+                  <FormHelperText>Several indexes into one destination table: each takes a slice (1 to 65535, unique for the table, kept once given) and fills its own table (destination table_s&lt;slice&gt;, its rows carrying cdc_source); the clients read the destination table, a front over every slice made by replication-manager. Empty or 0: the index fills its table alone.</FormHelperText>
                 </FormControl>
               )}
               <FormControl>

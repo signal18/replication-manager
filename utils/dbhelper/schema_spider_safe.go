@@ -63,7 +63,7 @@ type SpiderPartition struct {
 }
 
 var (
-	createPartitionBy = regexp.MustCompile(`(?s)\n\s*PARTITION BY (RANGE COLUMNS|RANGE|LIST COLUMNS|LIST|HASH|LINEAR HASH|KEY|LINEAR KEY)\s*\((.*?)\)\s*\n?\s*\(PARTITION `)
+	createPartitionBy = regexp.MustCompile(`(?s)\n\s*PARTITION BY (RANGE\s+COLUMNS|RANGE|LIST\s+COLUMNS|LIST|HASH|LINEAR HASH|KEY|LINEAR KEY)\s*\((.*?)\)\s*\n?\s*\(PARTITION `)
 	createPartition   = regexp.MustCompile("(?s)PARTITION `((?:[^`]|``)+)` VALUES LESS THAN (MAXVALUE|\\((.*?)\\))(?: COMMENT = '((?:[^'\\\\]|\\\\.|'')*)')?")
 	createComment     = regexp.MustCompile(`(?s)\) ENGINE=\S+.*? COMMENT='((?:[^'\\]|\\.|'')*)'`)
 )
@@ -88,7 +88,8 @@ func parseSpiderDefinition(ddl string) SpiderDefinition {
 	var d SpiderDefinition
 	head := ddl
 	if m := createPartitionBy.FindStringSubmatchIndex(ddl); m != nil {
-		d.Method, d.Expression = ddl[m[2]:m[3]], strings.TrimSpace(ddl[m[4]:m[5]])
+		// MariaDB writes RANGE  COLUMNS with two spaces
+		d.Method, d.Expression = strings.Join(strings.Fields(ddl[m[2]:m[3]]), " "), strings.TrimSpace(ddl[m[4]:m[5]])
 		head = ddl[:m[0]]
 		for _, p := range createPartition.FindAllStringSubmatch(ddl[m[1]-len("PARTITION `"):], -1) {
 			sp := SpiderPartition{Name: strings.ReplaceAll(p[1], "``", "`"), LessThan: p[2], Comment: unquoteCreateString(p[4])}

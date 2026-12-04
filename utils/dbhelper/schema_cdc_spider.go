@@ -144,6 +144,12 @@ func SpiderLinkName(schema string) string { return spiderLinkName(schema) }
 // Why a password: Spider's client cannot sign in with unix_socket (a socket-only account of the
 // server's OS user is refused, 12.3.4), so the account is a password one, bound to localhost.
 func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (string, error) {
+	return ensureSpiderLinkNamed(ctx, conn, schema, spiderLinkName(schema))
+}
+
+// ensureSpiderLinkNamed is EnsureSpiderLink with the account and server named n (a connection key
+// of its own: EnsureSpiderLinkKeys).
+func ensureSpiderLinkNamed(ctx context.Context, conn *sqlx.Conn, schema, n string) (string, error) {
 	if IsPostgresConn(conn) {
 		return "", fmt.Errorf("a PostgreSQL target has no Spider front")
 	}
@@ -162,7 +168,7 @@ func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (stri
 		return "", err
 	}
 	pw := hex.EncodeToString(b)
-	stmts, redacted := spiderLinkStatements(schema, socket, pw)
+	stmts, redacted := spiderLinkStatementsNamed(schema, n, socket, pw)
 	for i, q := range stmts {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return redacted[i], err
@@ -173,7 +179,11 @@ func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (stri
 
 // spiderLinkStatements are EnsureSpiderLink's statements, and the same with the password masked.
 func spiderLinkStatements(schema, socket, pw string) ([]string, []string) {
-	n := spiderLinkName(schema)
+	return spiderLinkStatementsNamed(schema, spiderLinkName(schema), socket, pw)
+}
+
+// spiderLinkStatementsNamed are the statements of the link n (its account and its server).
+func spiderLinkStatementsNamed(schema, n, socket, pw string) ([]string, []string) {
 	account := "'" + n + "'@'localhost'"
 	stmts := []string{
 		"CREATE OR REPLACE USER " + account + " IDENTIFIED BY '%s'",
