@@ -525,37 +525,44 @@ the in-flight tuner settling at 11-13. Decided:
    table at a time on a session of its own (`docIDChecksInBackground`, `doc id check` in the
    status); no schema change. A key of one integer column is its own document id and cannot
    collide; a composite key's id is 64 bits of an MD5 and can, rarely.
-14. **A version's InnoDB tables are stored in primary-key order (04/12).** The writers of a
-    window load a partition's rows in slices at once (12), not in key order: the clustered index's
-    leaf pages of each load table end up scattered. Measured on a large test host (MariaDB 12.3.4, an
-    InnoDB index of 29 day partitions of ~7.4M rows, 1.6 GB each): a single-thread cold scan of a
-    partition took 16.2 s with no InnoDB read-ahead at all (every 16 KB page read alone); after
-    `ALTER TABLE ... REBUILD PARTITION` the same scan took 2.85 s, read-ahead working. So in the
-    assembly (7), each partition's load table holding rows is rebuilt in primary-key order
-    (`ALTER TABLE ... FORCE`, `dbhelper.RebuildTableInKeyOrder`: InnoDB builds the new clustered
-    index sorted) before its range check and its exchange, on the assembly's
-    `replication-plugin-threads` sessions at once (`rebuildInKeyOrder`, `pk order rebuild` in the
-    stages); a version not partitioned has its table rebuilt once at its init-end. A part applied
-    again into an attached partition is copied, not rebuilt. Chosen over one ordered writer per
-    partition: the parts of a build arrive in the order the source's readers finish their ranges,
-    so one writer per partition would still not write in key order without holding the rows of a
-    whole partition, and it would give up the concurrent load of 12 (a build with one writer,
-    `replication-plugin-threads` 1, took 3 min 48 s on the 24M-row test index, against 2 min 16 s
-    with 8 writers).
-    Measured on a 4-core test child (04/12, MariaDB 11.8.9, the 24M-row index in 60 day partitions
-    of 400k rows, 8 threads, two version reloads, the buffer pool evicted before the scans): off,
-    the build took 2 min 16 s (assembly 3.1 s) and a single-thread cold scan of a partition 0.77 s
-    with no read-ahead (6,700 single page reads); on, 2 min 39 s (assembly 25.2 s: the 60 rebuilds,
-    164 s of sessions, 8 at once) and 0.30 s, half its pages read ahead (3,190 of 6,530).
-    Per engine, read on the server (F5), never taken from the index's settings: **InnoDB** rebuilt
-    (its rows are its clustered index); **RocksDB** not (an LSM tree: its files are sorted by key
-    whatever the load order, merged by its own compaction); **Aria, MyISAM, S3** not (a heap file
-    scanned in file order, the key a separate index: a full scan gains nothing from a copy; an Aria
-    version loaded in an InnoDB `shadow-reload-engine` is already copied in key order by its move to
-    Aria); **ColumnStore, DuckDB** not (columnar); **PostgreSQL** not (a heap, `CLUSTER` would lock
-    the table for no scan gain: the helper's PostgreSQL side does nothing, T23).
-    `replication-plugin-load-pk-order` (default on, GUI: Analytic Child, Load In Primary Key Order;
-    `no_pk_order` in the plugin's TOML) is the off-switch: the tables are exchanged as loaded.
+14. **A version's InnoDB tables are loaded in primary-key order (04/12).** A cold scan of a
+    partition loaded the way 12 describes read every page alone, no InnoDB read-ahead: 16.2 s for a
+    7.4M-row partition of 1.6 GB on a large test host, 2.85 s once rebuilt (`ALTER TABLE ...
+    REBUILD PARTITION`). Three causes, each fixed at the load, so no page is written twice:
+    - **The join's order.** An index's query returned its rows in its plan's order (sales_idx,
+      driven from its customers, in customer order): even one reader and one writer
+      (`replication-plugin-threads` 1) gave no read-ahead. Each range is now read `ORDER BY` the
+      driving key (`dbhelper.RangeQuery`: a sort of one range, nothing when the plan reads the
+      key's order); the destination's key leads with it.
+    - **The readers' finishing order.** The ranges are numbered as cut and handed to the part
+      builder in that order (`eachEncoded`): a range read ahead of a slow one waits for it, at most
+      2 ranges per reader between their cut and their hand-over (T18).
+    - **Several writers in one table.** The slices of 12 loaded one partition's rows of a part at
+      once, and the parts of a window wrote the same partitions at once. Now a load table has one
+      writer at a time, in the order of the parts (`orderTurns`: a part's writer of a table waits
+      for the previous part's, its write deadline counted from its turn); the load's parallelism is
+      the partitions' (60 day partitions per part on the test index; a partition key that follows
+      the source key, a warehouse range, gives fewer partitions per window: the window's parts of
+      one partition then write one after the other).
+    Measured on a 4-core test child (MariaDB 11.8.9, the 24M-row index in 60 day partitions of
+    400k rows, 3,047 data pages each, 8 threads, version reloads, the buffer pool evicted before a
+    single-thread scan of 5 partitions): as before 2 min 16 s and 0.78 s per partition, no
+    read-ahead; loaded in order 2 min 16 s and 0.43 s, ~2,800 pages read ahead; rebuilt by
+    `ALTER TABLE ... FORCE` (below) 2 min 39 s and 0.30 s.
+    `replication-plugin-load-pk-order` (default on; `no_pk_order` in the plugin's TOML) is the
+    off-switch of the writers' order (the slices at once again); the ordered reads stay (a range's
+    sort, a bounded wait).
+    **The rebuild, opt-in.** `replication-plugin-load-pk-rebuild` (default off; `pk_rebuild`) also
+    rebuilds each InnoDB load table in primary-key order before its range check and its exchange
+    (`ALTER TABLE ... FORCE`, `dbhelper.RebuildTableInKeyOrder`, on the assembly's
+    `replication-plugin-threads` sessions, no deadline: an ALTER cut by one keeps running on the
+    server), and a version not partitioned at its init-end; `pk order rebuild` in the stages. It
+    is a second write of the whole version: on the large test host 16 rebuilds of 1.6 GB tables at
+    once ran over 10 minutes (the disks writing ~280 MB/s), past the per-job deadline it then had,
+    and failed the version. Per engine, read on the server (F5): **InnoDB** rebuilt; **RocksDB**
+    not (an LSM tree, sorted by key whatever the load order); **Aria, MyISAM, S3** not (a heap file
+    scanned in file order); **ColumnStore, DuckDB** not (columnar); **PostgreSQL** not (`CLUSTER`
+    locks the table for no scan gain: the helper does nothing there, T23).
 
 ### Several streams into one destination table (decided 04/12)
 
