@@ -188,6 +188,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Indexes:            nil, // each index its own process (writeReplPluginIndexes)
 		Threads:            cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err

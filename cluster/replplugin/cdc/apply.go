@@ -358,6 +358,18 @@ func (a *applier) runOnce(ctx context.Context) {
 			}
 		}
 	}
+	if len(done.Shadows) > 0 {
+		// a stop between a swap and the position that records it: the shadow is the live table
+		if swapped, err := a.swapShadows(ctx, db, &done, true); err != nil {
+			a.setErr(err)
+			return
+		} else if swapped {
+			if err := writeApplied(appliedPath, done); err != nil {
+				a.setErr(err)
+				return
+			}
+		}
+	}
 	a.mu.Lock()
 	a.done = done
 	if a.lastSourceTime == 0 {
@@ -387,6 +399,14 @@ func (a *applier) runOnce(ctx context.Context) {
 		failed, stop := a.applyPending(ctx, db, &done, appliedPath, tx, transacted)
 		if stop {
 			return
+		}
+		if failed == nil && len(done.Shadows) > 0 {
+			// caught up: the reloaded tables swapped in
+			if swapped, err := a.swapShadows(ctx, db, &done, false); err != nil {
+				failed = err
+			} else if swapped {
+				failed = writeApplied(appliedPath, done)
+			}
 		}
 		if failed == nil && a.staged {
 			if err := a.mergeWhenDue(ctx, db, done); err != nil {
@@ -683,6 +703,7 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 			return m.GTID, nil
 		}
 	}
+	m.Tables = a.toShadows(m.Tables, done)
 	if m.Tables, err = a.ensureDeltaPartitions(ctx, conn, m.Tables, files); err != nil {
 		return "", err
 	}

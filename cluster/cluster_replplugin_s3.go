@@ -395,6 +395,7 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 		BatchTimeoutMs: cluster.replPluginCheckpointMs(),
 		Threads:        cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads: cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:       !cluster.Conf.ReplicationPluginReloadShadow,
 		Indexes:        idx,
 	}, keys, true
 }
@@ -436,6 +437,7 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
 		Threads:            cluster.Conf.ReplicationPluginThreads,
 		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
 	}, keys, true
 }
 

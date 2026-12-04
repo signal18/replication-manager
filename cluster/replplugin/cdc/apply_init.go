@@ -131,6 +131,24 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			return fmt.Errorf("index %s: %s", idx.Name, why)
 		}
 	}
+	// a reload into a table that holds rows: the init loads its shadow, the live table keeps
+	// serving until the swap (swapShadows); the table made the same way under the shadow's name
+	table := e.Table
+	key := wire.InitKey(e.Index, e.Schema, e.Table)
+	shadow, err := a.useShadow(ctx, conn, db, e)
+	if err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if !dbhelper.IsPostgresConn(conn) {
+		// a shadow an earlier load left (interrupted, failed, or its index paused): dropped, the
+		// live table untouched
+		if q, err := dbhelper.DropTable(ctx, conn, nil, e.Schema, ShadowTableName(e.Table)); err != nil {
+			return fmt.Errorf("index %s: a shadow %s.%s left by an earlier load: %w (%s)", idx.Name, e.Schema, ShadowTableName(e.Table), err, q)
+		}
+	}
+	if shadow {
+		table = ShadowTableName(e.Table)
+	}
 	cols := make([]dbhelper.ColumnDef, len(e.Columns))
 	names := make([]string, len(e.Columns))
 	for i, c := range e.Columns {
@@ -141,36 +159,36 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	if err != nil {
 		return err
 	}
-	q, err := emptyOrMake(ctx, db, conn, a.dest, e.Schema, e.Table, names, func(existing []string) (string, error) {
+	q, err := emptyOrMake(ctx, db, conn, a.dest, e.Schema, table, names, func(existing []string) (string, error) {
 		if len(existing) > 0 {
 			if e.Mode == wire.IndexModeTable {
-				return "", fmt.Errorf("%s.%s exists on the target with other columns (%s): it is never dropped, rename or drop it", e.Schema, e.Table, strings.Join(existing, ","))
+				return "", fmt.Errorf("%s.%s exists on the target with other columns (%s): it is never dropped, rename or drop it", e.Schema, table, strings.Join(existing, ","))
 			}
-			if q, err := dbhelper.DropTableConn(ctx, conn, e.Schema, e.Table); err != nil {
+			if q, err := dbhelper.DropTableConn(ctx, conn, e.Schema, table); err != nil {
 				return q, err
 			}
 		}
-		q, err := dbhelper.CreateTableFromColumnsIndexed(ctx, conn, e.Schema, e.Table, cols, e.Key, e.Indexes)
+		q, err := dbhelper.CreateTableFromColumnsIndexed(ctx, conn, e.Schema, table, cols, e.Key, e.Indexes)
 		if err != nil || p == nil {
 			return q, err
 		}
-		pq, err := partitionTable(ctx, conn, p, e.Schema, e.Table, e.PartitionFrom)
+		pq, err := partitionTable(ctx, conn, p, e.Schema, table, e.PartitionFrom)
 		return q + "; " + pq, err
 	})
 	if err != nil {
-		return fmt.Errorf("index %s: the destination %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+		return fmt.Errorf("index %s: the destination %s.%s: %w (%s)", idx.Name, e.Schema, table, err, q)
 	}
 	if p != nil {
 		// an existing table of the same columns kept (emptied) without its partitioning: a
 		// stop between its CREATE and its partitioning, or made by hand; empty, it is
 		// partitioned now
-		names, q, err := dbhelper.GetPartitionNames(ctx, conn, e.Schema, e.Table)
+		names, q, err := dbhelper.GetPartitionNames(ctx, conn, e.Schema, table)
 		if err != nil {
-			return fmt.Errorf("index %s: the partitions of %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+			return fmt.Errorf("index %s: the partitions of %s.%s: %w (%s)", idx.Name, e.Schema, table, err, q)
 		}
 		if len(names) == 0 {
-			if q, err := partitionTable(ctx, conn, p, e.Schema, e.Table, e.PartitionFrom); err != nil {
-				return fmt.Errorf("index %s: partitioning %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+			if q, err := partitionTable(ctx, conn, p, e.Schema, table, e.PartitionFrom); err != nil {
+				return fmt.Errorf("index %s: partitioning %s.%s: %w (%s)", idx.Name, e.Schema, table, err, q)
 			}
 		}
 	}
@@ -179,16 +197,16 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 	// InnoDB table with its key is refused
 	if engineChecker(a.dest) != nil {
 		if engine := idx.TargetEngineName(); IsColumnstoreEngine(engine) {
-			if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, e.Schema, e.Table); err != nil {
-				return fmt.Errorf("index %s: the engine of %s.%s: %w (%s)", idx.Name, e.Schema, e.Table, err, q)
+			if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, e.Schema, table); err != nil {
+				return fmt.Errorf("index %s: the engine of %s.%s: %w (%s)", idx.Name, e.Schema, table, err, q)
 			} else if !IsColumnstoreEngine(cur) {
-				if _, queries, _, err := dbhelper.ReplaceWithColumnstoreTable(ctx, db, conn, nil, e.Schema, e.Table); err != nil {
-					return fmt.Errorf("index %s: %s.%s to ColumnStore: %w (%s)", idx.Name, e.Schema, e.Table, err, strings.Join(queries, "; "))
+				if _, queries, _, err := dbhelper.ReplaceWithColumnstoreTable(ctx, db, conn, nil, e.Schema, table); err != nil {
+					return fmt.Errorf("index %s: %s.%s to ColumnStore: %w (%s)", idx.Name, e.Schema, table, err, strings.Join(queries, "; "))
 				}
 			}
 		} else if engine != "" && !strings.EqualFold(engine, "InnoDB") {
-			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, e.Table, engine, nil); err != nil {
-				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, e.Table, engine, err, q)
+			if q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, e.Schema, table, engine, nil); err != nil {
+				return fmt.Errorf("index %s: %s.%s to %s: %w (%s)", idx.Name, e.Schema, table, engine, err, q)
 			}
 		}
 	}
@@ -197,7 +215,140 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
 		}
 	}
-	return a.schemaApplied(e, done)
+	if err := a.schemaApplied(e, done); err != nil {
+		return err
+	}
+	if shadow {
+		if done.Shadows == nil {
+			done.Shadows = map[string]string{}
+		}
+		done.Shadows[key] = table
+	}
+	return nil
+}
+
+// ShadowTableName is the table a reload loads beside the live table schema.table, swapped in
+// when it has caught up (CDC_S3_STREAM.md, "The reseed of a reader").
+func ShadowTableName(table string) string { return table + "_reseed" }
+
+// shadowOldName is the live table's name once swapped out, dropped right after.
+func shadowOldName(table string) string { return table + "_reseed_old" }
+
+// useShadow says whether the init of e loads a shadow: the live table exists, holds rows (a
+// reload: it keeps serving them), and the destination is one the core makes and swaps itself (a
+// MariaDB target, no staging, no ColumnStore conversion, no destination that makes its own
+// tables); a table-mode destination only when the live table has the same columns (never
+// replaced by another table). Off with replication-plugin-reload-shadow = false (no_shadow): the
+// init empties the live table, as before.
+func (a *applier) useShadow(ctx context.Context, conn *sqlx.Conn, db *sqlx.DB, e wire.SchemaElement) (bool, error) {
+	if a.cfg.NoShadow || a.staged || conn == nil || db == nil || dbhelper.IsPostgresConn(conn) {
+		return false, nil
+	}
+	if _, ok := a.dest.(SchemaCreator); ok {
+		return false, nil
+	}
+	if idx, ok := a.indexByID(e.Index); ok && IsColumnstoreEngine(idx.TargetEngineName()) {
+		return false, nil
+	}
+	existing, q, err := dbhelper.GetColumnNamesConn(ctx, conn, e.Schema, e.Table)
+	if err != nil {
+		return false, fmt.Errorf("the columns of %s.%s: %w (%s)", e.Schema, e.Table, err, q)
+	}
+	if len(existing) == 0 {
+		return false, nil
+	}
+	if e.Mode == wire.IndexModeTable {
+		names := make([]string, len(e.Columns))
+		for i, c := range e.Columns {
+			names[i] = c.Name
+		}
+		if strings.Join(existing, ",") != strings.Join(names, ",") {
+			return false, nil // refused by the table's check, never replaced
+		}
+	}
+	has, q, err := dbhelper.TableHasRows(ctx, conn, e.Schema, e.Table)
+	if err != nil {
+		return false, fmt.Errorf("%s.%s: %w (%s)", e.Schema, e.Table, err, q)
+	}
+	return has, nil
+}
+
+// intoShadow is an init part's tables written into the shadow sh ("" none: as they are).
+func intoShadow(tables []wire.TableFiles, sh string) []wire.TableFiles {
+	if sh == "" || len(tables) == 0 {
+		return tables
+	}
+	out := append([]wire.TableFiles(nil), tables...)
+	for i := range out {
+		out[i].Table = sh
+	}
+	return out
+}
+
+// toShadows points the tables of a delta checkpoint whose destination is being reloaded at
+// its shadow: the changes after the init's snapshot are caught up into it, in order, before the
+// swap.
+func (a *applier) toShadows(tables []wire.TableFiles, done *wire.Applied) []wire.TableFiles {
+	if len(done.Shadows) == 0 {
+		return tables
+	}
+	out := make([]wire.TableFiles, len(tables))
+	for i, t := range tables {
+		out[i] = t
+		for key, sh := range done.Shadows {
+			if strings.HasSuffix(key, "|"+t.Schema+"."+t.Table) {
+				out[i].Table = sh
+				break
+			}
+		}
+	}
+	return out
+}
+
+// swapShadows swaps in the shadows whose init is done, once the apply has caught up (a round
+// applied every checkpoint it found waiting): RENAME TABLE live TO old, shadow TO live in one
+// statement (dbhelper.SwapTables: a query never finds the table missing), then the old table
+// dropped. A shadow no longer on the target (a stop after the RENAME, before the position
+// recorded it) was swapped already: only its old table is dropped. goneOnly: only those (at a
+// process's start, before any checkpoint is routed to a shadow that is not there).
+func (a *applier) swapShadows(ctx context.Context, db *sqlx.DB, done *wire.Applied, goneOnly bool) (bool, error) {
+	swapped := false
+	for key, sh := range done.Shadows {
+		if _, ok := done.Inits[key]; !ok {
+			continue // its init not done yet
+		}
+		_, st, ok := strings.Cut(key, "|")
+		if !ok {
+			continue
+		}
+		schema, table, _ := strings.Cut(st, ".")
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return swapped, err
+		}
+		cols, q, err := dbhelper.GetColumnNamesConn(ctx, conn, schema, sh)
+		if err == nil && len(cols) > 0 {
+			if goneOnly {
+				closeConn(conn)
+				continue
+			}
+			if q, err = dbhelper.SwapTables(ctx, conn, nil, schema, table, sh, shadowOldName(table)); err == nil {
+				a.ranOnTarget(q, 0)
+			}
+		}
+		if err == nil {
+			q, err = dbhelper.DropTable(ctx, conn, nil, schema, shadowOldName(table))
+		}
+		closeConn(conn)
+		if err != nil {
+			return swapped, fmt.Errorf("the swap of %s.%s with its reloaded copy %s: %w (%s)", schema, table, sh, err, q)
+		}
+		delete(a.parts, strings.ToLower(schema+"."+table))
+		delete(a.parts, strings.ToLower(schema+"."+sh))
+		delete(done.Shadows, key)
+		swapped = true
+	}
+	return swapped, nil
 }
 
 // schemaColumnOrder: the columns of e's rows in order, its document id excluded.
@@ -215,6 +366,7 @@ func schemaColumnOrder(e wire.SchemaElement) []string {
 func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error {
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
 	key := wire.InitKey(e.Index, e.Schema, e.Table)
+	delete(done.Shadows, key)
 	a.initRowsFrom(key) // the init-start: its rows counted from now on
 	a.initPartFailed(key)
 	delete(done.Inits, key)
@@ -331,6 +483,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 		return nil
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
+	m.Tables = intoShadow(m.Tables, done.Shadows[key])
 	w, err := a.prepareInitPart(ctx, db, idx, m, files, a.initPartDeletes(key))
 	if err != nil {
 		return err
@@ -417,9 +570,11 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	withDeletes := a.initPartDeletes(key)
+	sh := done.Shadows[key]
 	writes := make([]*initWrite, len(window))
 	for i, c := range window {
 		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
+		c.m.Tables = intoShadow(c.m.Tables, sh)
 		if c.m.SourceTime > 0 {
 			a.mu.Lock()
 			a.lastSourceTime = c.m.SourceTime
@@ -564,6 +719,10 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m wire.Manifest, done *wire.Applied) error {
 	in := m.Init
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
+	loaded := in.Table // the table the init loaded: its shadow on a reload
+	if sh := done.Shadows[key]; sh != "" {
+		loaded = sh
+	}
 	if in.Rows > 0 {
 		// every row read on the source went through the stream: a checkpoint of the init lost or
 		// skipped would leave the index short, silently. Known only when this process made the
@@ -604,12 +763,12 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				if dbhelper.IsPostgresConn(db) {
 					flavor = "PostgreSQL"
 				}
-				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+in.Table, false, false, "", "")
+				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+loaded, false, false, "", "")
 			}
 			if !idx.DocIDOn() {
 				// no document id: nothing to count
 			} else if c, err := a.session(ctx, db); err == nil {
-				err = a.checkDocIDCount(ctx, c, idx, in.Schema, in.Table)
+				err = a.checkDocIDCount(ctx, c, idx, in.Schema, loaded)
 				closeConn(c)
 				if err != nil {
 					return fmt.Errorf("index %s: %w", idx.Name, err)

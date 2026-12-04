@@ -184,6 +184,9 @@ type Config struct {
 	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
 	// S3 engine does not survive; 0: one
 	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
+	// NoShadow: a reload empties the live table and loads it (replication-plugin-reload-shadow
+	// false); by default it loads a shadow beside it, swapped in once caught up
+	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
 	// SchemaMap: the apply end of a stream writes the tables of a source schema into another
 	// database (source schema -> destination schema; replication-plugin-feed-schema-map): every
 	// checkpoint's manifest is mapped as it is read (MapManifestSchemas). A DDL's statement text is
@@ -841,6 +844,9 @@ type Applied struct {
 	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
 	// manifest: the link's delay after a restart, before its next checkpoint is applied
 	SourceTime int64 `json:"sourceTime,omitempty"`
+	// Shadows: per destination table being reloaded (InitKey), the shadow its init loads while
+	// the live table serves (<table>_reseed), swapped in once caught up
+	Shadows map[string]string `json:"shadows,omitempty"`
 }
 
 // InitProgress is the init of one destination table of an index: the index's name, the table,
