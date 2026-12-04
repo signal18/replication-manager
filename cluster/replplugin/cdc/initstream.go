@@ -619,7 +619,8 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		return "", err
 	}
 	elem := j.elem
-	elem.GTID, elem.PartitionFrom = gtid, from
+	// every init builds a new version of its destination table (version.go)
+	elem.GTID, elem.PartitionFrom, elem.Version = gtid, from, NewVersionUUID()
 	if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
 		return "", err
 	}

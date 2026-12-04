@@ -81,10 +81,100 @@ func ExchangePartition(ctx context.Context, conn *sqlx.Conn, schema, table, part
 	}
 	query := "ALTER TABLE " + t + " EXCHANGE PARTITION " + QuoteMySQLIdentifier(partition) + " WITH TABLE " + w
 	if !validate {
+		// the server checks nothing then: a row out of the partition's range would be pruned away
+		// from every query, and no count would see it; checked here first, refused with the reason
+		if q, err := CheckPartitionRange(ctx, conn, schema, table, partition, with); err != nil {
+			return q, err
+		}
 		query += " WITHOUT VALIDATION"
 	}
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
+}
+
+// CheckPartitionRange checks that every row of schema.with belongs to the RANGE partition
+// partition of schema.table: its expression at or above the previous partition's bound (the
+// first partition takes every lower value and NULL) and below its own (MAXVALUE: no bound). An
+// error names the partition, its range and the table holding a row outside it. The bounds and
+// the expression are the server's own (information_schema.PARTITIONS). PostgreSQL: nothing to
+// check, its ATTACH PARTITION checks the rows against the bounds itself.
+func CheckPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, table, partition, with string) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", nil
+	}
+	w, err := quotedTable(schema, with)
+	if err != nil {
+		return "", err
+	}
+	q := "SELECT PARTITION_NAME, PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY PARTITION_ORDINAL_POSITION"
+	type part struct {
+		Name, Method, Expr, Desc string
+	}
+	rows, err := conn.QueryxContext(ctx, q, schema, table)
+	if err != nil {
+		return q, err
+	}
+	var parts []part
+	for rows.Next() {
+		var p part
+		var name, method, expr, desc *string
+		if err := rows.Scan(&name, &method, &expr, &desc); err != nil {
+			rows.Close()
+			return q, err
+		}
+		for dst, src := range map[*string]*string{&p.Name: name, &p.Method: method, &p.Expr: expr, &p.Desc: desc} {
+			if src != nil {
+				*dst = *src
+			}
+		}
+		parts = append(parts, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return q, err
+	}
+	at := -1
+	for i, p := range parts {
+		if p.Name == partition {
+			at = i
+		}
+	}
+	if at < 0 {
+		return q, fmt.Errorf("%s.%s has no partition %s", schema, table, partition)
+	}
+	p := parts[at]
+	if !strings.HasPrefix(strings.ToUpper(p.Method), "RANGE") || p.Expr == "" {
+		return q, fmt.Errorf("partition %s of %s.%s: a RANGE partition is checked, not %s", partition, schema, table, p.Method)
+	}
+	expr := p.Expr
+	if strings.Contains(strings.ToUpper(p.Method), "COLUMNS") && strings.Contains(expr, ",") {
+		return q, fmt.Errorf("partition %s of %s.%s: a RANGE COLUMNS of several columns is not checked", partition, schema, table)
+	}
+	var out []string
+	lower := ""
+	if at > 0 {
+		lower = parts[at-1].Desc
+		out = append(out, "("+expr+") IS NULL", "("+expr+") < "+lower)
+	}
+	if !strings.EqualFold(p.Desc, "MAXVALUE") {
+		out = append(out, "("+expr+") >= "+p.Desc)
+	}
+	if len(out) == 0 {
+		return q, nil // the only partition, unbounded: every row belongs to it
+	}
+	query := "SELECT COUNT(*) FROM (SELECT 1 FROM " + w + " WHERE " + strings.Join(out, " OR ") + " LIMIT 1) x"
+	var n int
+	if err := conn.QueryRowxContext(ctx, query).Scan(&n); err != nil {
+		return query, err
+	}
+	if n > 0 {
+		lo := lower
+		if lo == "" {
+			lo = "-inf"
+		}
+		return query, fmt.Errorf("%s.%s holds a row outside partition %s of %s.%s (%s from %s to %s): never exchanged in", schema, with, partition, schema, table, expr, lo, p.Desc)
+	}
+	return query, nil
 }
 
 func exchangePartitionPostgres(ctx context.Context, conn *sqlx.Conn, schema, table, partition, with string) (string, error) {
