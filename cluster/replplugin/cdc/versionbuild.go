@@ -66,7 +66,7 @@ func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 		return false
 	}
 	for _, j := range jobs {
-		if idx, ok := ap.indexByID(j.elem.Index); ok && IsColumnstoreEngine(idx.TargetEngineName()) {
+		if idx, ok := ap.indexByID(j.elem.Index); ok && IsColumnstoreEngine(idx.TargetEngineName()) && !c.cfg.ColumnstoreVersions {
 			return false
 		}
 	}

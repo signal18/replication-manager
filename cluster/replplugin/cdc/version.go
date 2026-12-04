@@ -102,7 +102,7 @@ func (a *applier) versioned(conn *sqlx.Conn, idx wire.Index) bool {
 	if _, ok := a.dest.(TableMaker); ok {
 		return false
 	}
-	return !IsColumnstoreEngine(idx.TargetEngineName())
+	return !IsColumnstoreEngine(idx.TargetEngineName()) || a.cfg.ColumnstoreVersions
 }
 
 // building is the version of schema.table being built, nil when none.

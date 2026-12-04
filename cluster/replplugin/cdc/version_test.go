@@ -157,6 +157,11 @@ func TestVersioned(t *testing.T) {
 	if a.versioned(conn, wire.Index{TargetEngine: "ColumnStore"}) {
 		t.Fatal("ColumnStore: in place")
 	}
+	a.cfg.ColumnstoreVersions = true
+	if !a.versioned(conn, wire.Index{TargetEngine: "ColumnStore"}) {
+		t.Fatal("ColumnStore with replication-plugin-columnstore-versions: versions")
+	}
+	a.cfg.ColumnstoreVersions = false
 	a.staged = true
 	if !a.versioned(conn, wire.Index{}) {
 		t.Fatal("a staging: versions too (its staging dropped at the switch)")

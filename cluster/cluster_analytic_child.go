@@ -173,24 +173,25 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		ServerID: columnstorePluginServerID(cluster.Name + "/" + plugin),
 		// the source's user is the parent's, like its password (replPluginSourcePass): a
 		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
-		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
-		Target:             cluster.replPluginTargetEndpoint(target),
-		Rules:              rules,
-		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
-		StartGTID:          gtid,
-		MaxPendingMB:       1024,
-		BatchMB:            64,
-		SourceChannel:      channel,
-		Destination:        plugin,
-		SourceCluster:      parent.Name,
-		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
-		Indexes:            nil, // each index its own process (writeReplPluginIndexes)
-		Threads:            cluster.Conf.ReplicationPluginThreads,
-		ThreadsMax:         cluster.Conf.ReplicationPluginThreadsMax,
-		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
-		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
-		S3Compression:      cluster.Conf.ReplicationPluginS3Compression,
+		Source:              wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
+		Target:              cluster.replPluginTargetEndpoint(target),
+		Rules:               rules,
+		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
+		StartGTID:           gtid,
+		MaxPendingMB:        1024,
+		BatchMB:             64,
+		SourceChannel:       channel,
+		Destination:         plugin,
+		SourceCluster:       parent.Name,
+		MergeIntervalMs:     cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs:  cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		Indexes:             nil, // each index its own process (writeReplPluginIndexes)
+		Threads:             cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
+		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err

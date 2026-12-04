@@ -373,21 +373,22 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 		return refuse(err.Error())
 	}
 	return wire.Config{
-		Plugin:         replStreamPlugin,
-		Enabled:        true,
-		Role:           wire.RoleCapture,
-		Transport:      wire.TransportS3,
-		S3:             st,
-		SourceCluster:  "", // the master as the tick reads it: rewritten when it changes
-		Source:         wire.Endpoint{Host: m.Host, Port: atoiPort(m.Port), User: cluster.GetDbUser()},
-		ServerID:       columnstorePluginServerID(cluster.Name + "/publish/" + index),
-		BatchTimeoutMs: cluster.replPluginCheckpointMs(),
-		Threads:        cluster.Conf.ReplicationPluginThreads,
-		ThreadsMax:     cluster.Conf.ReplicationPluginThreadsMax,
-		RebuildThreads: cluster.Conf.ReplicationPluginRebuildThreads,
-		NoShadow:       !cluster.Conf.ReplicationPluginReloadShadow,
-		S3Compression:  cluster.Conf.ReplicationPluginS3Compression,
-		Indexes:        idx,
+		Plugin:              replStreamPlugin,
+		Enabled:             true,
+		Role:                wire.RoleCapture,
+		Transport:           wire.TransportS3,
+		S3:                  st,
+		SourceCluster:       "", // the master as the tick reads it: rewritten when it changes
+		Source:              wire.Endpoint{Host: m.Host, Port: atoiPort(m.Port), User: cluster.GetDbUser()},
+		ServerID:            columnstorePluginServerID(cluster.Name + "/publish/" + index),
+		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
+		Threads:             cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
+		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
+		Indexes:             idx,
 	}, keys, true
 }
 
@@ -413,21 +414,22 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		return refuse("replication-plugin-feed-schema-map: " + err.Error())
 	}
 	return wire.Config{
-		SchemaMap:          schemaMap,
-		Plugin:             replStreamPlugin,
-		Enabled:            true,
-		Role:               wire.RoleApply,
-		Transport:          wire.TransportS3,
-		S3:                 st,
-		Target:             cluster.replPluginTargetEndpoint(tm),
-		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
-		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
-		Threads:            cluster.Conf.ReplicationPluginThreads,
-		ThreadsMax:         cluster.Conf.ReplicationPluginThreadsMax,
-		RebuildThreads:     cluster.Conf.ReplicationPluginRebuildThreads,
-		NoShadow:           !cluster.Conf.ReplicationPluginReloadShadow,
-		S3Compression:      cluster.Conf.ReplicationPluginS3Compression,
+		SchemaMap:           schemaMap,
+		Plugin:              replStreamPlugin,
+		Enabled:             true,
+		Role:                wire.RoleApply,
+		Transport:           wire.TransportS3,
+		S3:                  st,
+		Target:              cluster.replPluginTargetEndpoint(tm),
+		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
+		MergeIntervalMs:     cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs:  cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		Threads:             cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
+		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}, keys, true
 }
 

@@ -191,6 +191,9 @@ type Config struct {
 	// false); by default every build loads a new version of the index beside the live one, switched
 	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
 	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
+	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
+	// off until tested on a ColumnStore server): off, it builds in place
+	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`
 	// S3Compression: the COMPRESSION_ALGORITHM of the tables moved to S3 (replication-plugin-s3-compression):
 	// zlib (empty) or none
 	S3Compression string `toml:"s3_compression,omitempty" json:"s3Compression,omitempty"`
