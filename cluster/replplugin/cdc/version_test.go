@@ -70,9 +70,11 @@ func TestAssembleVersion(t *testing.T) {
 	a := &applier{dest: InnoDB{}}
 	v := &wire.IndexVersion{UUID: uuidA, Table: "t_" + uuidA}
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA).AddRow("t_p2_" + uuidA))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1").AddRow("p2").AddRow("p3"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 		AddRow("p1", "RANGE COLUMNS", "`id`", "10").AddRow("p2", "RANGE COLUMNS", "`id`", "20").AddRow("p3", "RANGE COLUMNS", "`id`", "30"))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`id`) >= 10 LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
@@ -85,6 +87,7 @@ func TestAssembleVersion(t *testing.T) {
 	}
 	// a part applied again after its partition was attached: copied into it, never exchanged
 	mock.ExpectQuery(regexp.QuoteMeta("RIGHT(TABLE_NAME")).WillReturnRows(sqlmock.NewRows([]string{"TABLE_NAME"}).AddRow("t_" + uuidA).AddRow("t_p1_" + uuidA))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `dwh`.`t_p1_" + uuidA + "` LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery(regexp.QuoteMeta("PARTITION (`p1`) LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))

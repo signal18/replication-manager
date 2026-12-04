@@ -73,6 +73,18 @@ func GetRangeLayout(ctx context.Context, conn *sqlx.Conn, schema, table string) 
 	if IsPostgresConn(conn) {
 		return RangeLayout{}, "", fmt.Errorf("a PostgreSQL target has no Spider front")
 	}
+	// a Spider table's partitions from its definition: information_schema.PARTITIONS asks each
+	// partition its statistics (schema_spider_safe.go)
+	if d, ok, q, err := spiderDefinitionIf(ctx, conn, schema, table); err != nil || ok {
+		if err != nil {
+			return RangeLayout{}, q, err
+		}
+		l := RangeLayout{Method: d.Method, Expression: d.Expression}
+		for _, p := range d.Parts {
+			l.Parts = append(l.Parts, RangePartition{Name: p.Name, LessThan: p.LessThan})
+		}
+		return l, q, l.check()
+	}
 	query := "SELECT PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_NAME, PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
 	rows, err := conn.QueryxContext(ctx, query, schema, table)
 	if err != nil {
@@ -297,25 +309,21 @@ func SpiderFrontStatementsOf(schema, table, base string, tables map[string]strin
 }
 
 // FrontPartitionTables is the table each partition of the Spider front schema.table reads (its
-// COMMENT's table), by partition: where a partition's current S3 table is found.
+// COMMENT's table), by partition: where a partition's current S3 table is found. Read from the
+// front's definition (SHOW CREATE TABLE), never from information_schema.PARTITIONS, which asks a
+// Spider partition its statistics (schema_spider_safe.go).
 func FrontPartitionTables(ctx context.Context, conn *sqlx.Conn, schema, table string) (map[string]string, string, error) {
-	query := "SELECT PARTITION_NAME, PARTITION_COMMENT FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL"
-	rows, err := conn.QueryxContext(ctx, query, schema, table)
+	d, query, err := GetSpiderDefinition(ctx, conn, schema, table)
 	if err != nil {
 		return nil, query, err
 	}
-	defer rows.Close()
 	out := map[string]string{}
-	for rows.Next() {
-		var name, comment string
-		if err := rows.Scan(&name, &comment); err != nil {
-			return nil, query, err
-		}
-		if m := frontTableRe.FindStringSubmatch(comment); m != nil {
-			out[name] = m[1]
+	for _, p := range d.Parts {
+		if m := frontTableRe.FindStringSubmatch(p.Comment); m != nil {
+			out[p.Name] = m[1]
 		}
 	}
-	return out, query, rows.Err()
+	return out, query, nil
 }
 
 var frontTableRe = regexp.MustCompile(`table "([^"]+)"`)

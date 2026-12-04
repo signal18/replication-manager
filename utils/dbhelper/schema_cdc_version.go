@@ -110,12 +110,26 @@ func CheckPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, table, pa
 	type part struct {
 		Name, Method, Expr, Desc string
 	}
+	var parts []part
+	// a Spider table's partitions from its definition (schema_spider_safe.go)
+	d, spider, dq, err := spiderDefinitionIf(ctx, conn, schema, table)
+	if err != nil {
+		return dq, err
+	}
+	if spider {
+		q = dq
+		for _, p := range d.Parts {
+			parts = append(parts, part{Name: p.Name, Method: d.Method, Expr: d.Expression, Desc: p.LessThan})
+		}
+	}
 	rows, err := conn.QueryxContext(ctx, q, schema, table)
+	if spider {
+		rows, err = nil, nil
+	}
 	if err != nil {
 		return q, err
 	}
-	var parts []part
-	for rows.Next() {
+	for rows != nil && rows.Next() {
 		var p part
 		var name, method, expr, desc *string
 		if err := rows.Scan(&name, &method, &expr, &desc); err != nil {
@@ -129,9 +143,11 @@ func CheckPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, table, pa
 		}
 		parts = append(parts, p)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return q, err
+	if rows != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return q, err
+		}
 	}
 	at := -1
 	for i, p := range parts {

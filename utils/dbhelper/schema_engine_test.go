@@ -5,6 +5,7 @@
 package dbhelper
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
@@ -204,5 +205,49 @@ func TestGetTableOptionsPartitionsBound(t *testing.T) {
 	o, _, err := GetTableOptions(db, &version.Version{Flavor: "MariaDB", Major: 12, Minor: 3}, "dwh", "t")
 	if err != nil || !o.Partitioned || o.Engine != "InnoDB" {
 		t.Fatalf("got %+v, %v", o, err)
+	}
+}
+
+// The partitions of a Spider front come from its definition, never from information_schema.PARTITIONS
+// (which asks each partition its statistics); another table's from PARTITIONS as before.
+func TestSpiderPartitionsFromDefinition(t *testing.T) {
+	ctx := context.Background()
+	raw, mock, _ := sqlmock.New(noSchemaScan)
+	db := sqlx.NewDb(raw, "mysql")
+	conn, err := db.Connx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	show := func() {
+		mock.ExpectQuery(regexp.QuoteMeta("SHOW CREATE TABLE `dwh`.`sales_s3_b4`")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow("sales_s3_b4", spiderFrontDDL))
+	}
+	spider := func() {
+		mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WithArgs("dwh", "sales_s3_b4").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("SPIDER"))
+	}
+	show()
+	m, _, err := FrontPartitionTables(ctx, conn, "dwh", "sales_s3_b4")
+	if err != nil || m["p1"] != "sales_s3_b4_p1" || m["p2"] != "sales_s3_b4_p2_g" {
+		t.Fatalf("front tables %v %v", m, err)
+	}
+	spider()
+	show()
+	l, _, err := GetRangeLayout(ctx, conn, "dwh", "sales_s3_b4")
+	if err != nil || l.Method != "RANGE" || l.Expression != "unix_timestamp(`ts`)" || len(l.Parts) != 2 || l.Parts[1].LessThan != "MAXVALUE" {
+		t.Fatalf("layout %+v %v", l, err)
+	}
+	spider()
+	show()
+	if names, _, err := GetPartitionNames(ctx, conn, "dwh", "sales_s3_b4"); err != nil || strings.Join(names, ",") != "p1,p2" {
+		t.Fatalf("names %v %v", names, err)
+	}
+	// an InnoDB table: PARTITIONS, its schema and name bound
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WithArgs("dwh", "t").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
+	mock.ExpectQuery(regexp.QuoteMeta("FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")).WithArgs("dwh", "t").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("p0"))
+	if names, _, err := GetPartitionNames(ctx, conn, "dwh", "t"); err != nil || len(names) != 1 {
+		t.Fatalf("names %v %v", names, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

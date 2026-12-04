@@ -744,6 +744,7 @@ func TestPartitionPurge(t *testing.T) {
 	}
 	_, conn, mock := mockConn(t)
 	pt := &partitionedTable{p: p, schema: "logs_p", table: "access", pos: 1, first: d("2026-08-01"), last: d("2026-12-01")}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).
 		AddRow("p20260801").AddRow("p20260901").AddRow("p20261001").AddRow("p20261101").AddRow("p20261201"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `logs_p`.`access` DROP PARTITION `p20260801`, `p20260901`")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -757,6 +758,7 @@ func TestPartitionPurge(t *testing.T) {
 	}
 	// never the last remaining partition, even past the horizon
 	old := &partitionedTable{p: p, schema: "logs_p", table: "old", first: d("2020-01-01"), last: d("2020-01-01")}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("p20200101"))
 	if q, dropped, err := old.purge(context.Background(), conn, now); err != nil || q != "" || len(dropped) != 0 {
 		t.Fatal(q, dropped, err)
@@ -829,6 +831,7 @@ func TestEnsureReadsPartitionsAgain(t *testing.T) {
 	now := day("2026-11-28")
 	mock.ExpectExec(regexp.QuoteMeta("ADD PARTITION (PARTITION `p20261129`")).WillReturnError(&mysql.MySQLError{Number: 1517, Message: "Duplicate partition name p20261129"})
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT DATA_TYPE FROM information_schema.COLUMNS")).WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow("datetime"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("p20261120").AddRow("p20261129"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `s`.`t` ADD PARTITION (PARTITION `p20261130` VALUES LESS THAN ('2026-12-01'))")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if q, err := pt.ensure(context.Background(), conn, now, 0, false); err != nil || pt.last != d("2026-11-30") {

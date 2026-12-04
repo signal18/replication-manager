@@ -34,6 +34,7 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 	ctx := context.Background()
 	conn, mock := versionConn(t, "mysql")
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `dwh`.`t_p1_u` LIKE `dwh`.`t_u`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` REMOVE PARTITIONING")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if _, err := CreatePartitionLoadTable(ctx, conn, "dwh", "t_p1_u", "t_u"); err != nil {
@@ -43,6 +44,7 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 		return sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 			AddRow("p0", "RANGE COLUMNS", "`ts`", "'2026-12-01'").AddRow("p1", "RANGE COLUMNS", "`ts`", "'2026-12-02'").AddRow("p2", "RANGE COLUMNS", "`ts`", "MAXVALUE")
 	}
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM (SELECT 1 FROM `dwh`.`t_p1_u` WHERE (`ts`) IS NULL OR (`ts`) < '2026-12-01' OR (`ts`) >= '2026-12-02' LIMIT 1) x")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_u` EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_u` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -50,12 +52,14 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a row outside the range: refused, nothing exchanged
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`ts`) IS NULL OR (`ts`) < '2026-12-02' LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	if _, err := ExchangePartition(ctx, conn, "dwh", "t_u", "p2", "t_p2_u", false); err == nil || !strings.Contains(err.Error(), "outside partition p2") {
 		t.Fatal("a misplaced row must be refused", err)
 	}
 	// the first partition takes every lower value and NULL: its upper bound only
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`ts`) >= '2026-12-01' LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	if _, err := CheckPartitionRange(ctx, conn, "dwh", "t_u", "p0", "t_p0_u"); err != nil {

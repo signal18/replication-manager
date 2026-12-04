@@ -169,3 +169,14 @@ func tableBytes(ctx context.Context, q rowQueryer, schema, table string, depth i
 	}
 	return total, ran, nil
 }
+
+// spiderDefinitionIf reads schema.table's definition when it is a Spider table (its engine read
+// from its definition first): ok false for any other table, read then through information_schema.
+func spiderDefinitionIf(ctx context.Context, q rowQueryer, schema, table string) (SpiderDefinition, bool, string, error) {
+	spider, query, err := IsSpiderTable(ctx, q, schema, table)
+	if err != nil || !spider {
+		return SpiderDefinition{}, false, query, err
+	}
+	d, query, err := GetSpiderDefinition(ctx, q, schema, table)
+	return d, true, query, err
+}
