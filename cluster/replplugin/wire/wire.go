@@ -153,6 +153,11 @@ type Config struct {
 	// default)
 	RestoreBatchTimeoutMs int `toml:"restore_batch_timeout_ms" json:"restoreBatchTimeoutMs"`
 	RestoreBatchMB        int `toml:"restore_batch_mb" json:"restoreBatchMb"`
+	// SpoolMaxMB: the most a build's spool may hold on disk while an init read by one source
+	// session (one streamed SELECT) waits for its uploads (repman's replication-plugin-spool-max-gb,
+	// in MB here); past it, or past the reserve of its filesystem, the build fails with the reason.
+	// 0: no streamed read, one session reads by ranges and pauses between them
+	SpoolMaxMB int `toml:"spool_max_mb" json:"spoolMaxMb"`
 	// SourceChannel: the target's native replication channel from the same source, which
 	// ignores the tables this plugin carries (replicate_ignore_table), "" when none
 	SourceChannel string `toml:"source_channel" json:"sourceChannel"`

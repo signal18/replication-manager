@@ -479,6 +479,20 @@ the in-flight tuner settling at 11-13. Decided:
     (`readAhead`, at most a window's count and loadWindowBytesMax of them), and each part of a
     window is written as soon as it is prepared, the next one prepared meanwhile: the target no
     longer idles between windows (20 s per window of four gigabyte parts end to end, dev3).
+13. **One source session reads one streamed SELECT (Stéphane, 04/12).** When the init reads its
+    source with one session (the source refused the lock step: its BACKUP privilege; or
+    `replication-plugin-threads` 1), the ranges only cost: each range's bound probed, a statement
+    per range, a pause between them. The init is then ONE SELECT (the table's columns, or the
+    index's query), no range and no probe, its rows scanned raw and encoded into the part's spool
+    files as they come (`eachStreamed`, `streamread.go`). A part cut is queued on disk for an upload
+    goroutine of its own (`partQueue`, its files closed while queued), so the read never waits for
+    room in the transport: a half-read result set is never paused (`net_write_timeout` never
+    met), the source only streams. The queue is bounded by the spool: `spool_max_mb` (repman's
+    `replication-plugin-spool-max-gb`, default 64 GB, GUI: Spool Max) and a reserve of the spool's
+    filesystem (10% of it, at least 2 GB: F3). Past either the build fails with the reason (its
+    version aborted, the reason in the index status's version note), the queued parts removed, and
+    it is built again after `versionRetry`. 0 is the off-switch: one session reads by ranges, as
+    before. Ranges stay to split the work between parallel readers.
 8. **The document id check runs after the switch (04/12).** The count of rows and distinct
    document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
    24M rows. It now runs once the table serves (its version switched in), in the background, one

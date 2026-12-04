@@ -5485,6 +5485,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginRestoreBatchGB(val); err != nil {
 			return err
 		}
+	case "replication-plugin-spool-max-gb":
+		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || val < 0 || val > 100000 {
+			return fmt.Errorf("invalid value for %s: %q, expected a size in GB, 0 to read one source session by ranges", name, value)
+		}
+		if err := mycluster.SetReplicationPluginSpoolMaxGB(val); err != nil {
+			return err
+		}
 	case "replication-plugin-rebuild-threads":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 1 || val > 64 {

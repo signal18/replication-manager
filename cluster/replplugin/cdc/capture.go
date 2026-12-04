@@ -771,6 +771,8 @@ func MainSource(dest Destination, src Source) {
 	dbhelper.SetS3Compression(cfg.S3Compression)
 	// the size of an init's parts (restore_batch_mb): a part is cut by bytes, never by rows
 	initPartMB = cfg.RestoreBatchMB
+	// the spool of an init read by one session (spool_max_mb, 0: read by ranges)
+	spoolMaxMB = cfg.SpoolMaxMB
 	// the sessions an init reads its source with (replication-plugin-threads)
 	sourceReaders = min(threadsOf(cfg.Threads), maxSourceReaders)
 	if c, ok := dest.(Configurable); ok {

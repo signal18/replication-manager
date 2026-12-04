@@ -467,7 +467,7 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 		go func(c *sqlx.Conn) {
 			defer readers.Done()
 			for r := range ranges {
-				ch, err := s.readRangeEncoded(ctx, c, r, enc)
+				ch, err := s.readRangeEncoded(ctx, c, r, enc, 0, nil)
 				select {
 				case out <- result{c: ch, err: err}:
 				case <-ctx.Done():
@@ -502,10 +502,13 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	return true, ferr
 }
 
-// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned.
-func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder) (*encodedChunk, error) {
-	read := timeStage(stageSourceRead)
-	defer read()
+// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned. every > 0:
+// each time the chunk's bytes reach every, it is handed to sink and a new one started (the rows
+// keep coming: sink must not wait for the transport); the last chunk is returned.
+func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder, every int, sink func(*encodedChunk) error) (*encodedChunk, error) {
+	start := time.Now()
+	var sunk time.Duration // the time sink took, not the source's read
+	defer func() { stages.add(stageSourceRead, time.Since(start)-sunk) }()
 	sql, cols := s.query, []string(nil)
 	if s.query == "" {
 		var err error
@@ -513,7 +516,7 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 			return nil, err
 		}
 		cols = s.key
-	} else {
+	} else if s.drive != nil {
 		cols = s.drive.cols
 	}
 	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
@@ -535,22 +538,56 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 		ptrs[i] = &raw[i]
 	}
 	vals := make([][]byte, len(names))
-	ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
+	newChunk := func() *encodedChunk { return &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}} }
+	ch, size := newChunk(), 0
 	for rows.Next() {
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, fmt.Errorf("%w (%s)", err, query)
 		}
 		for i, v := range raw {
 			vals[i] = v // RawBytes: valid until the next Scan, encoded before it
+			size += len(v) + 1
 		}
 		if err := enc(ch, vals); err != nil {
 			return nil, err
+		}
+		if every > 0 && size >= every {
+			t := time.Now()
+			err := sink(ch)
+			sunk += time.Since(t)
+			if err != nil {
+				return nil, err
+			}
+			ch, size = newChunk(), 0
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w (%s)", err, query)
 	}
 	return ch, nil
+}
+
+// streamChunkBytes: the encoded bytes a streamed read hands to the part builder at a time
+var streamChunkBytes = 4 << 20
+
+// eachStreamed is the read of a source by one session (CDC_S3_STREAM.md, "The load speed of a
+// build", 13): one SELECT, no ranges and no probe of their bounds, its rows read continuously,
+// encoded and handed to sink every streamChunkBytes. sink spools them and never waits for the
+// transport (the parts cut are uploaded by a goroutine of their own): a half-read result set is
+// never paused, so the source never meets net_write_timeout. false: the source has readers (the
+// ranges split the work between them) or there is no spool to write into.
+func (s *selectSource) eachStreamed(ctx context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
+	if len(s.readers) > 0 || spoolDir == "" {
+		return false, nil
+	}
+	last, err := s.readRangeEncoded(ctx, s.conn, keyRange{}, enc, streamChunkBytes, sink)
+	if err != nil {
+		return true, err
+	}
+	if err := sink(last); err != nil {
+		return true, err
+	}
+	return true, ctx.Err()
 }
 
 // rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its
@@ -1194,25 +1231,34 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	}()
 	n := 0
 	var line []byte // a row encoded, before it goes to its partition's spool file
-	flush := func(last bool) error {
+	// cut takes the part being filled out: its manifest and its partitions' rows; send maps its
+	// spooled files and hands it to publish
+	cut := func(last bool) cutPart {
 		n++
 		m := wire.Manifest{Init: &wire.InitPart{Index: elem.Index, Schema: elem.Schema, Table: elem.Table, Part: n, Last: last, GTID: gtid}}
 		if last {
 			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
-		files := map[string][]byte{}
-		var held []*spoolFile
-		var err error
 		for _, name := range slices.Sorted(maps.Keys(parts)) {
-			pp := parts[name]
 			suffix := ""
 			if name != "" {
 				suffix = "." + name
 			}
 			// the rows only: the keys, when a build needs them, are taken from the rows
 			// (KeyPositions, CDC_S3_STREAM.md "The load speed of a build", 1)
-			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, KeyPositions: j.keyPos, InsertRows: pp.n, Partition: name,
-				Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
+			m.Tables = append(m.Tables, wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, KeyPositions: j.keyPos, InsertRows: parts[name].n, Partition: name,
+				Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)})
+		}
+		c := cutPart{m: m, parts: parts}
+		parts, total = map[string]*initPart{}, initPart{}
+		return c
+	}
+	send := func(c cutPart) error {
+		files := map[string][]byte{}
+		var held []*spoolFile
+		var err error
+		for _, t := range c.m.Tables {
+			pp := c.parts[t.Partition]
 			files[t.Inserts] = pp.rows
 			if pp.sf != nil {
 				held = append(held, pp.sf)
@@ -1220,21 +1266,20 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 					files[t.Inserts], err = pp.sf.mapped()
 				}
 			}
-			m.Tables = append(m.Tables, t)
 		}
-		parts, total = map[string]*initPart{}, initPart{}
 		holdSpool(files, held)
 		if err != nil {
 			releaseSpool(files)
 			return err
 		}
 		defer timeStage(stageHandOff)()
-		if err := publish(m, files); err != nil {
+		if err := publish(c.m, files); err != nil {
 			releaseSpool(files) // not handed to an upload
 			return err
 		}
 		return nil
 	}
+	flush := func(last bool) error { return send(cut(last)) }
 	want := len(elem.Columns)
 	if j.doc != nil {
 		want-- // the document id, appended to each row
@@ -1275,7 +1320,8 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			c.rows[name]++
 			return nil
 		}
-		used, err := es.eachEncoded(ctx, enc, func(c *encodedChunk) error {
+		// a chunk's rows appended to their partitions' files of the part being filled
+		appendChunk := func(c *encodedChunk) error {
 			defer func(start time.Time) { stages.add(stageEncode, time.Since(start)) }(time.Now())
 			for _, name := range slices.Sorted(maps.Keys(c.parts)) {
 				pp, err := partOf(name)
@@ -1295,11 +1341,27 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 				total.size += len(data)
 				j.rows.Add(c.rows[name])
 			}
+			return nil
+		}
+		used, err := es.eachEncoded(ctx, enc, func(c *encodedChunk) error {
+			if err := appendChunk(c); err != nil {
+				return err
+			}
 			if total.full(j.partBytes) {
 				return flush(false)
 			}
 			return nil
 		})
+		if !used && spoolMaxBytes() > 0 {
+			// one session: one streamed SELECT, its parts queued on disk for their upload, the
+			// init-end sent after them
+			if used, err = streamInit(ctx, es, enc, appendChunk, func() bool { return total.full(j.partBytes) }, cut, send); used {
+				if err != nil {
+					return "", fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)
+				}
+				return gtid, nil
+			}
+		}
 		if used {
 			if err != nil {
 				return "", fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)

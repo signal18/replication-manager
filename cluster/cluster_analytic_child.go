@@ -190,6 +190,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
 		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
 		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
+		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
@@ -423,6 +424,18 @@ func (cluster *Cluster) SetReplicationPluginRestoreBatchGB(gb float64) error {
 	}
 	mb := cluster.Conf.ReplicationPluginRestoreBatchMB()
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RestoreBatchMB = mb })
+}
+
+// SetReplicationPluginSpoolMaxGB sets replication-plugin-spool-max-gb (the most a build's spool may
+// hold on disk while an init read by one source session waits for its uploads; 0 reads by ranges)
+// and writes it into the plugin TOMLs of the child (spool_max_mb, in MB): each plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginSpoolMaxGB(gb float64) error {
+	cluster.Conf.ReplicationPluginSpoolMaxGB = gb
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	mb := cluster.Conf.ReplicationPluginSpoolMaxMB()
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.SpoolMaxMB = mb })
 }
 
 // SetReplicationPluginRebuildThreads sets replication-plugin-rebuild-threads (the partitions a

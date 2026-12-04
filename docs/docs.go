@@ -37280,6 +37280,9 @@ const docTemplate = `{
                 "replicationPluginSource": {
                     "type": "string"
                 },
+                "replicationPluginSpoolMaxGb": {
+                    "type": "number"
+                },
                 "replicationPluginStallTimeout": {
                     "type": "integer"
                 },

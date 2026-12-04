@@ -339,6 +339,15 @@ func (conf *Config) ReplicationPluginRestoreBatchMB() int {
 	return max(1, int(conf.ReplicationPluginRestoreBatchGB*1024+0.5))
 }
 
+// ReplicationPluginSpoolMaxMB is replication-plugin-spool-max-gb in MB, the plugin's spool_max_mb
+// (0: no streamed read by one session, the ranges as before).
+func (conf *Config) ReplicationPluginSpoolMaxMB() int {
+	if conf.ReplicationPluginSpoolMaxGB <= 0 {
+		return 0
+	}
+	return max(1, int(conf.ReplicationPluginSpoolMaxGB*1024+0.5))
+}
+
 // ReplicationPluginIndexList is a copy of the index list.
 func (conf *Config) ReplicationPluginIndexList() []ReplicationPluginIndex {
 	replPluginIndexMu.Lock()

@@ -83,9 +83,29 @@ func (s *spoolFile) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// seal flushes the file and closes its descriptor (a part queued on disk holds none); mapped
+// opens it again.
+func (s *spoolFile) seal() error {
+	if s.f == nil {
+		return nil
+	}
+	if err := s.w.Flush(); err != nil {
+		return err
+	}
+	err := s.f.Close()
+	s.f = nil
+	return err
+}
+
 // mapped flushes the file and maps it read-only: its bytes, valid until release.
 func (s *spoolFile) mapped() ([]byte, error) {
-	if err := s.w.Flush(); err != nil {
+	if s.f == nil { // sealed
+		f, err := os.Open(s.path)
+		if err != nil {
+			return nil, err
+		}
+		s.f = f
+	} else if err := s.w.Flush(); err != nil {
 		return nil, err
 	}
 	if s.n == 0 {
