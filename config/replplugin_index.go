@@ -475,6 +475,16 @@ func indexDestTables(e ReplicationPluginIndex) []string {
 		return []string{strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)}
 	}
 	var out []string
+	for _, name := range e.tableModeDestNames() {
+		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+	}
+	return out
+}
+
+// tableModeDestNames: the tables a table-mode index writes in SlaveSchema (SlaveTable renames a
+// single table; a wildcard names none).
+func (e ReplicationPluginIndex) tableModeDestNames() []string {
+	var out []string
 	for _, t := range e.Tables {
 		_, name, _ := strings.Cut(t, ".")
 		if e.SlaveTable != "" && len(e.Tables) == 1 {
@@ -483,9 +493,23 @@ func indexDestTables(e ReplicationPluginIndex) []string {
 		if name == "" || name == "*" {
 			continue
 		}
-		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+		out = append(out, name)
 	}
 	return out
+}
+
+// WrittenTables are the tables of SlaveSchema the index's process writes and keeps (its own
+// stream's table: SliceTable for an index, each copied table in table mode), as named, not
+// lowercased. A Reload looks for them on the child: one gone (the child reprovisioned) is
+// rebuilt from scratch, not as a version beside it.
+func (e ReplicationPluginIndex) WrittenTables() []string {
+	if !e.TableMode() {
+		if t := e.SliceTable(); t != "" {
+			return []string{t}
+		}
+		return nil
+	}
+	return e.tableModeDestNames()
 }
 
 // DeleteReplicationPluginIndex removes the index name; false when there is none. Its

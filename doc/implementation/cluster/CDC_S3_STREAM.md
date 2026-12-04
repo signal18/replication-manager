@@ -236,6 +236,15 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    in-stream build). `replication-plugin-reload-shadow` false is the off-switch: the build goes in
    place, as before versions. A failure or a restart drops the new version and builds it again from
    scratch; the live version, its position and its state are untouched.
+   **A Reload of an index whose tables are gone (04/12).** A child reprovisioned under a running
+   index keeps the index's position and its applied file, without its tables: every reader round
+   failed on the partitions ahead (`no column ... to partition by`), and a version built beside
+   them had no live table to rename at its switch; only a remove and a put recovered it. The
+   Reload now looks for the tables the index writes on the child's master
+   (`ReplicationPluginIndex.WrittenTables`: its table, a slice's `<t>_s<n>`, each table of a table
+   mode); one gone, the reload is the one from scratch (its files, position and work tables purged,
+   its TOML kept: the remove and put without the remove), logged with the missing tables. An
+   unknown answer (no master, an error) keeps the version reload.
 5. **Catch-up and switch.** The reader applies the new version's deltas in order. A purged binlog at
    the snapshot GTID restarts the reload, with a state. When the new version's applied GTID covers
    the live applied GTID, the live apply pauses (one checkpoint), the front is rebuilt or repointed
