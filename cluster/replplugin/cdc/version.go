@@ -66,9 +66,9 @@ func versionTableName(table, uuid string) string { return versionName(table, "",
 // goes through <table>_<uuid>__unpartitioned: its own name is cut to leave them room in 63.
 const pgVersionTableMax = 63 - 1 - 15
 
-// keeperVersionTableMax: a VersionKeeper's version names its objects after its base: the work
-// table of a partition <base>_w_<partition> and a partition's next S3 table <base>_<partition>_g
-// (the longest partition name, p + 14 digits) fit in MariaDB's 64.
+// keeperVersionTableMax: a VersionKeeper's version names its objects after its base: a
+// partition's tables <base>_<partition> and <base>_<partition>_g (NextPartTable; the longest
+// partition name, p + 14 digits) fit in MariaDB's 64.
 const keeperVersionTableMax = 64 - 3 - 15
 
 // versionTableNameFor is versionTableName on the target's kind: shorter on PostgreSQL.

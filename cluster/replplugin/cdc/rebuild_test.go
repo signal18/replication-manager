@@ -18,6 +18,9 @@ import (
 type packTo string
 
 func (p packTo) PackEngine() string { return string(p) }
+func (packTo) Repoint(context.Context, *sqlx.Conn, string, string, string, string) error {
+	return nil
+}
 
 // The shared rebuild path's names and defaults; its scheduling and statements are exercised by the
 // packers built on it (the S3 partitions plugin's tests).
@@ -25,11 +28,15 @@ func TestRebuilderBasics(t *testing.T) {
 	if r, d := DeltaNames("events", "a", "ev"); r != "cdc_events_a_ev_replace" || d != "cdc_events_a_ev_delete" || AppliedName("events", "a", "ev") != "cdc_events_a_ev_applied" {
 		t.Fatal("the delta tables' names")
 	}
-	if n, err := WorkTable("ev", "p20261101"); err != nil || n != "ev_w_p20261101" {
-		t.Fatalf("work table %q %v", n, err)
+	// a partition's tables in turn: <t>_<p>, <t>_<p>_g, never over 64 characters
+	if n, err := NextPartTable("ev", "p20261101", "ev_p20261101"); err != nil || n != "ev_p20261101_g" {
+		t.Fatalf("next table %q %v", n, err)
 	}
-	if _, err := WorkTable(strings.Repeat("t", 60), "p20261101"); err == nil {
-		t.Fatal("a work table over 64 characters must be refused")
+	if n, err := NextPartTable("ev", "p20261101", "ev_p20261101_g"); err != nil || n != "ev_p20261101" {
+		t.Fatalf("next table %q %v", n, err)
+	}
+	if _, err := NextPartTable(strings.Repeat("t", 54), "p20261101", strings.Repeat("t", 54)+"_p20261101"); err == nil {
+		t.Fatal("a table over 64 characters must be refused")
 	}
 	rb := NewRebuilder(packTo("S3"))
 	if rb.Packer.PackEngine() != "S3" || rb.ArchiveInterval != time.Hour || rb.PartitionRows != 100000 || !rb.DeferOpen {
@@ -83,13 +90,13 @@ func TestStagedApply(t *testing.T) {
 // told apart from the deltas, which still run in parallel.
 func TestEngineDDL(t *testing.T) {
 	for q, want := range map[string]bool{
-		"ALTER TABLE `dwh`.`t_w_p0` ENGINE=S3 COMPRESSION_ALGORITHM=zlib":                                                                  true,
-		"RENAME TABLE `dwh`.`t_p0` TO `dwh`.`t_p0_old`, `dwh`.`t_w_p0` TO `dwh`.`t_p0`":                                                    true,
-		"DROP TABLE IF EXISTS `dwh`.`t_w_p0`":                                                                                              true,
-		"INSERT INTO `dwh`.`t_w_p0` SELECT t.*, 0 FROM `dwh`.`t_p0` AS t":                                                                  true,
-		"REPLACE INTO `dwh`.`t_w_p0` SELECT * FROM `replication_manager_schema`.`r` PARTITION (`p0`)":                                      false,
+		"ALTER TABLE `dwh`.`t_p0_g` ENGINE=S3 COMPRESSION_ALGORITHM=zlib":                                                                  true,
+		"RENAME TABLE `dwh`.`t_p0` TO `dwh`.`t_p0_old`, `dwh`.`t_p0_g` TO `dwh`.`t_p0`":                                                    true,
+		"DROP TABLE IF EXISTS `dwh`.`t_p0_g`":                                                                                              true,
+		"INSERT INTO `dwh`.`t_p0_g` SELECT t.*, 0 FROM `dwh`.`t_p0` AS t":                                                                  true,
+		"REPLACE INTO `dwh`.`t_p0_g` SELECT * FROM `replication_manager_schema`.`r` PARTITION (`p0`)":                                      false,
 		"INSERT INTO `replication_manager_schema`.`a` (`partition`, `seq`) VALUES ('p0', 9) ON DUPLICATE KEY UPDATE `seq` = VALUES(`seq`)": false,
-		"ALTER TABLE `dwh`.`t_w_p0` DROP COLUMN `_cdc_seq`":                                                                                false,
+		"ALTER TABLE `dwh`.`t_p0_g` DROP COLUMN `_cdc_seq`":                                                                                false,
 	} {
 		if engineDDL(q) != want {
 			t.Fatalf("%s: %v", q, !want)
@@ -97,13 +104,16 @@ func TestEngineDDL(t *testing.T) {
 	}
 }
 
-// A partition's tables: <t>_w_<p> to build, <t>_<p> live, <t>_<p>_old during the swap.
-func TestPartNames(t *testing.T) {
-	w, p, o, err := partNames("sales_s3_b4", "p00000000000050")
-	if err != nil || w != "sales_s3_b4_w_p00000000000050" || p != "sales_s3_b4_p00000000000050" || o != "sales_s3_b4_p00000000000050_old" {
-		t.Fatalf("%s %s %s %v", w, p, o, err)
+// A partition's tables in turn: the rebuild of the one the front reads writes the other.
+func TestPartGeneration(t *testing.T) {
+	pd := PartitionedDest{Schema: "dwh", Table: "sales", Base: "sales_s3_b4"}
+	if c, n, err := partGeneration(pd, "p00000000000050", ""); err != nil || c != "sales_s3_b4_p00000000000050" || n != "sales_s3_b4_p00000000000050_g" {
+		t.Fatalf("%s %s %v", c, n, err)
 	}
-	if _, _, _, err := partNames(strings.Repeat("x", 50), "p00000000000050"); err == nil {
+	if c, n, err := partGeneration(pd, "p00000000000050", "sales_s3_b4_p00000000000050_g"); err != nil || c != "sales_s3_b4_p00000000000050_g" || n != "sales_s3_b4_p00000000000050" {
+		t.Fatalf("%s %s %v", c, n, err)
+	}
+	if _, _, err := partGeneration(PartitionedDest{Table: strings.Repeat("x", 48)}, "p00000000000050", ""); err == nil {
 		t.Fatal("a name past 64 characters must be refused")
 	}
 }

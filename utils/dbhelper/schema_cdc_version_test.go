@@ -167,7 +167,7 @@ func TestEngineClauseS3Compression(t *testing.T) {
 	if S3Compression() != "zlib" {
 		t.Fatal(S3Compression())
 	}
-	stmts, err := RebuildPartitionStatements("dwh", "t_p1", "t_p1_old", "p1", "rms", "t_replace", "t_delete", "t_w_p1", "S3", []string{"id"})
+	stmts, _, err := RebuildPartitionStatements("dwh", "t_p1", "t_p1_g", "p1", "rms", "t_replace", "t_delete", "S3", []string{"id"})
 	if err != nil || !strings.Contains(strings.Join(stmts, ";"), "ENGINE=S3 COMPRESSION_ALGORITHM=zlib") {
 		t.Fatal(stmts, err)
 	}

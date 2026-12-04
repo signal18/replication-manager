@@ -180,16 +180,13 @@ func spiderLinkStatements(schema, socket, pw string) ([]string, []string) {
 }
 
 // PartitionTableStatements make the empty table part of one partition, beside the destination in
-// schema: made as work from the rows-to-put delta deltaSchema.replace (LIKE it: the destination's
-// columns and keys), its partitioning removed, dropCols dropped (the index mode's order column),
-// moved to engine, then renamed part. A stop anywhere leaves no table named part; run again it
-// starts over (the work table dropped first).
-func PartitionTableStatements(schema, part, work, deltaSchema, replace, engine string, dropCols []string) ([]string, error) {
-	p, err := quotedTable(schema, part)
-	if err != nil {
-		return nil, err
-	}
-	w, err := quotedTable(schema, work)
+// schema, under its own name (never a RENAME: an S3 table's copies its objects): made from the
+// rows-to-put delta deltaSchema.replace (LIKE it: the destination's columns and keys), its
+// partitioning removed, dropCols dropped (the index mode's order column), moved to engine. A stop
+// before the last statement leaves part in another engine: the caller makes it again (its first
+// statement drops it).
+func PartitionTableStatements(schema, part, deltaSchema, replace, engine string, dropCols []string) ([]string, error) {
+	w, err := quotedTable(schema, part)
 	if err != nil {
 		return nil, err
 	}
@@ -212,10 +209,7 @@ func PartitionTableStatements(schema, part, work, deltaSchema, replace, engine s
 		}
 		out = append(out, "ALTER TABLE "+w+" "+strings.Join(drops, ", "))
 	}
-	return append(out,
-		"ALTER TABLE "+w+" "+EngineClause(engine),
-		"RENAME TABLE "+w+" TO "+p,
-	), nil
+	return append(out, "ALTER TABLE "+w+" "+EngineClause(engine)), nil
 }
 
 // SpiderFrontStatements replace the front schema.table with a Spider table of layout whose every

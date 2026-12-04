@@ -246,7 +246,7 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    name, `<t>_<uuid>` to `<t>`. The base of each table is the core's (`IndexVersion.Base` in the
    index's state, given to the destination: one source of truth), never a table of the plugin.
    The rebuild of a partition never renames an S3 table either: it writes a new S3 table for the
-   partition (`<base>_<p>_<n>`, the next generation), recreates the front with that partition
+   partition (`<base>_<p>` and `<base>_<p>_g` in turn), recreates the front with that partition
    reading it (metadata only, one RENAME of the front), then drops the S3 table it replaced; the
    front's partition comments are where a partition's current S3 table is read from. Every Spider
    front reads exact results: `spider_direct_aggregate=0` (a wrong SUM on constant primary key
@@ -385,7 +385,8 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
     (archive interval, partition rows, the open partition deferred), the changed partitions, the
     table-mode and index-mode rebuild drivers and the delta accounting, around the
     `RebuildPartitionStatements` / `RebuildIndexPartitionStatements` statements and the partition
-    pool, behind a `Packer` (`PackEngine`: the engine the work table is moved to before the swap).
+    pool, behind a `Packer` (`PackEngine`: the engine a partition's next table is moved to;
+    `Repoint`: the front's partition made to read it).
   - **S3 stays enterprise:** the public plugin registers no S3 packer and refuses `target_engine S3`;
     an S3 index goes to the enterprise plugin `repl-mariadb-s3-cdc` (`IndexEngineDestination`),
     which refuses to run without the enterprise plan; the engine list shows it disabled with
@@ -402,12 +403,15 @@ maintainer's decision: no partitioned S3 table any more.
 
 - **Each partition is a plain S3 table** `<t>_<p>` (`dbhelper.PartitionTableName`, the name a
   PostgreSQL target gives its partitions too), made empty when the partition is made
-  (`PartitionTableStatements`: built as `<t>_w_<p>` from the rows-to-put delta, its partitioning and
-  the index mode's order column removed, moved to S3, renamed). A rebuild copies `<t>_<p>` into the
-  InnoDB work table `<t>_w_<p>`, applies the delta, moves it to S3, then
-  `RENAME TABLE <t>_<p> TO <t>_<p>_old, <t>_w_<p> TO <t>_<p>` and drops `<t>_<p>_old`
-  (`RebuildPartitionStatements`, `RebuildIndexPartitionStatements`). A stop leaves either the old or
-  the new table under the name; the next rebuild drops a work or old table first.
+  (`PartitionTableStatements`: made under its own name from the rows-to-put delta, its partitioning
+  and the index mode's order column removed, moved to S3). A rebuild never renames an S3 table
+  (04/12): it copies the table the front's partition reads into the partition's other table
+  (`<t>_<p>` and `<t>_<p>_g` in turn, `cdc.NextPartTable`), applies the delta, moves it to S3 under
+  its own name, has the plugin make the front again with that partition reading it
+  (`Packer.Repoint`, one at a time, one RENAME of the front), then drops the table it replaced and
+  empties the delta (`RebuildPartitionStatements`, `RebuildIndexPartitionStatements`: build, then
+  after). A stop before the repoint leaves the front on the old table (the next rebuild drops the
+  half-made one first); after it, on the new one (the next rebuild writes into the other name).
 - **The destination `<t>` is the front:** a Spider table of the same `RANGE` partitioning whose
   every partition reads `<t>_<p>` on the same server (`SpiderFrontStatements`), so a query still
   reads one table and is pruned to its partitions; Spider can scan partitions in parallel
@@ -527,17 +531,17 @@ Per destination:
   table, a first transaction deletes the staged keys from the destination and inserts the staged
   rows; a second one empties the staging. On a non-transactional destination such as DuckDB, the
   first step can be cut halfway: some keys deleted, some rows inserted.
-- The S3 rebuild of a partition (`rebuildIndex`): the partition's table `<t>_<p>` is copied to an
-  InnoDB work table `<t>_w_<p>`, its delta applied, the work table converted to S3, swapped in with
-  `RENAME TABLE` (the live table to `<t>_<p>_old`), then the old table dropped and the partition's
-  delta emptied. A crash can come at any of these steps.
+- The S3 rebuild of a partition (`rebuildIndex`): the table the front reads for the partition is
+  copied into the partition's other table, its delta applied, that table converted to S3, the front
+  made again reading it, then the table it replaced dropped and the partition's delta emptied. A
+  crash can come at any of these steps.
 
 **At restart.**
 - The staging merge: the staging still holds every key and row it held, as it is emptied only
   after the destination was written.
-- The S3 rebuild: the partition's table holds either its old S3 data or the new one, never a mix
-  (the swap is one statement); the delta is still there until its last step; a work or old table
-  may be left behind (dropped first by the next rebuild).
+- The S3 rebuild: the front reads either the old table or the new one, never a mix (the repoint is
+  one RENAME of the front); the delta is still there until its last step; the other table may be
+  left behind (dropped first by the next rebuild, or by the repointed one's).
 
 **How it recovers.**
 - The staging merge: the next merge deletes the same keys and inserts the same rows again, so a
@@ -549,9 +553,8 @@ Per destination:
 
 **Open.**
 - Neither move is crash-tested.
-- Whether a work table left by a crash is dropped before the next rebuild of its partition is to
-  check: the rebuild runs its first statement again on an error, which drops it only if that
-  statement is the work table's drop.
+- A partition's next table left by a crash is dropped by the first statement of its next rebuild
+  (the same name: the front still reads the other one).
 
 ### Proposals, open (awaiting Stéphane)
 

@@ -269,10 +269,10 @@ func TestIndexOfVersionTable(t *testing.T) {
 	}
 }
 
-// A VersionKeeper's version leaves its partitions' work and next tables room in 64.
+// A VersionKeeper's version leaves its partitions' tables room in 64.
 func TestKeeperVersionTableName(t *testing.T) {
 	n := versionTableNameMax(strings.Repeat("x", 60), uuidA, keeperVersionTableMax)
-	if len(n+"_w_p00000010000000") > 64 || len(n+"_p00000010000000_g") > 64 || !strings.HasSuffix(n, "_"+uuidA) {
+	if len(n+"_p00000010000000_g") > 64 || !strings.HasSuffix(n, "_"+uuidA) {
 		t.Fatal(n, len(n))
 	}
 }

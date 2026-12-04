@@ -23,20 +23,19 @@ func TestPartitionTableName(t *testing.T) {
 	}
 }
 
-// An empty partition table is made under the work name, its order column dropped, moved to S3,
-// then renamed: no table of the partition's name exists half made.
+// An empty partition table is made under its own name, its order column dropped, moved to S3:
+// never a RENAME.
 func TestPartitionTableStatements(t *testing.T) {
-	q, err := PartitionTableStatements("dwh", "s_p0", "s_w_p0", "rm", "cdc_s_replace", "S3", []string{SeqColumn})
+	q, err := PartitionTableStatements("dwh", "s_p0", "rm", "cdc_s_replace", "S3", []string{SeqColumn})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"DROP TABLE IF EXISTS `dwh`.`s_w_p0`",
-		"CREATE TABLE `dwh`.`s_w_p0` LIKE `rm`.`cdc_s_replace`",
-		"ALTER TABLE `dwh`.`s_w_p0` REMOVE PARTITIONING",
-		"ALTER TABLE `dwh`.`s_w_p0` DROP COLUMN `_cdc_seq`",
-		"ALTER TABLE `dwh`.`s_w_p0` ENGINE=S3 COMPRESSION_ALGORITHM=zlib",
-		"RENAME TABLE `dwh`.`s_w_p0` TO `dwh`.`s_p0`",
+		"DROP TABLE IF EXISTS `dwh`.`s_p0`",
+		"CREATE TABLE `dwh`.`s_p0` LIKE `rm`.`cdc_s_replace`",
+		"ALTER TABLE `dwh`.`s_p0` REMOVE PARTITIONING",
+		"ALTER TABLE `dwh`.`s_p0` DROP COLUMN `_cdc_seq`",
+		"ALTER TABLE `dwh`.`s_p0` ENGINE=S3 COMPRESSION_ALGORITHM=zlib",
 	}
 	if strings.Join(q, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s", strings.Join(q, "\n"))
