@@ -844,6 +844,33 @@ func shouldRedactIniKey(keyName string) bool {
 	return false
 }
 
+// clusterLevelPreservedNames are the variables a 01_preserved.cnf writes for the cluster file (the
+// line after "# preserved:cluster-level"), lower case, "-" read as "_".
+func clusterLevelPreservedNames(path string) map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	next := false
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "# preserved:cluster-level" {
+			next = true
+			continue
+		}
+		if next {
+			if name, _, ok := strings.Cut(line, "="); ok {
+				name = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
+				out[strings.TrimPrefix(name, "loose_")] = true
+				out[name] = true
+			}
+			next = false
+		}
+	}
+	return out
+}
+
 func (server *ServerMonitor) ReadPreservedVariables() error {
 	cluster := server.ClusterGroup
 
@@ -851,23 +878,47 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 		server.VariablesMap = config.NewVariablesMap()
 	}
 
+	// the cluster file's values of a previous merge released first (a value the cluster file no
+	// longer holds is no longer preserved; the merge below sets the others again): kept, the next
+	// pass would take them for server-specific ones
+	server.VariablesMap.Range(func(k, v any) bool {
+		if varState, ok := v.(*config.VariableState); ok && varState.PreservedSource == "cluster-level" {
+			varState.Preserved, varState.PreservedSource, varState.PreservedPriority = nil, "", 0
+		}
+		return true
+	})
 	// PRIORITY 1: Load server-specific 01_preserved.cnf (highest priority)
 	server.VariablesMap.LoadFromConfigFile(filepath.Join(server.Datadir, "01_preserved.cnf"), "preserved")
 
-	// Mark all loaded variables as server-specific (Priority 1)
+	// Mark all loaded variables as server-specific (Priority 1), but those the file carries for the
+	// cluster file ("# preserved:cluster-level" before them, WritePreservedVariables): they stay the
+	// cluster's, released below when the cluster file no longer holds them
+	fromCluster := clusterLevelPreservedNames(filepath.Join(server.Datadir, "01_preserved.cnf"))
 	server.VariablesMap.Range(func(k, v any) bool {
 		if varState, ok := v.(*config.VariableState); ok {
 			if varState.Preserved != nil {
 				varState.PreservedSource = "server-specific"
 				varState.PreservedPriority = 1
+				if fromCluster[strings.ToLower(varState.VariableName)] {
+					varState.PreservedSource, varState.PreservedPriority = "cluster-level", 2
+				}
 				varState.IsExcludedFromCluster = false
 			}
 		}
 		return true
 	})
 
+	// the file's cluster-level values released too: the merge below sets those the cluster file
+	// still holds
+	server.VariablesMap.Range(func(k, v any) bool {
+		if varState, ok := v.(*config.VariableState); ok && varState.PreservedSource == "cluster-level" {
+			varState.Preserved, varState.PreservedSource, varState.PreservedPriority = nil, "", 0
+		}
+		return true
+	})
+
 	// PRIORITY 2: Load cluster-level preserved variables (can be overridden by server-specific)
-	// This replaces the old ProvDBConfigPreserveVars mechanism
+	// This replaces the old ProvDBConfigPreserveVars mechanism.
 	cluster.preservedVarsMutex.RLock()
 	for varName, value := range cluster.preservedVars {
 		// Check if this server is excluded from this cluster-level preserved variable
@@ -885,14 +936,18 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 			}
 		}
 
-		// Only apply if not already set by server-specific 01_preserved.cnf
-		if v, exists := server.VariablesMap.CheckAndGet(varName); exists {
-			// Server-specific value exists, but mark that cluster-level is available
-			if v.PreservedSource == "" {
-				// This shouldn't happen, but handle it
-				v.PreservedSource = "server-specific"
-				v.PreservedPriority = 1
-			}
+		// Only apply if not already set by server-specific 01_preserved.cnf. A variable the
+		// server knows already (its config, deployed or runtime value: nearly every one) takes the
+		// cluster-level value too: only a server-specific preserved value wins (the cluster file's
+		// tmpdir never reached a test child, 04/12, because tmpdir was known)
+		if v, exists := server.VariablesMap.CheckAndGet(varName); exists && v.Preserved != nil && v.PreservedSource == "server-specific" {
+			continue
+		} else if exists {
+			v.Preserved = nil
+			v.SetPreservedValue(value)
+			v.PreservedSource = "cluster-level"
+			v.PreservedPriority = 2
+			v.IsExcludedFromCluster = false
 		} else {
 			// No server-specific value, use cluster-level
 			// Use NewVariableState to create with proper lowercase key

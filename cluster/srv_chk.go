@@ -731,6 +731,11 @@ func (server *ServerMonitor) CheckTaskNeeded(checktype string) (bool, error) {
 	case config.ConstTaskZFS:
 		// ZFS snapback has no wait cookie — always delegate to script
 		return false, nil
+	case config.ConstTaskAriaPack:
+		if server.hasCookie(ariaPackCookie) {
+			server.delCookie(ariaPackCookie)
+			return true, nil
+		}
 	default:
 		return false, fmt.Errorf("unknown checktype %s", checktype)
 	}

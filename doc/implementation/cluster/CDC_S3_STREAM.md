@@ -146,14 +146,21 @@ writer; the reader applied one init checkpoint after the other, so one writer se
 statements, a round trip and a commit each, 21-36k rows/s, the target at 14% CPU). The decided
 model:
 
-**Source side.** One init query, one consistent snapshot, one GTID: no lock step, no second source
-reader. The checkpoints keep splitting the rows per destination partition.
+**Source side.** One init query, one consistent snapshot, one GTID. Read by several sessions at
+once since 04/12 (Stéphane): the lock step opens their snapshots at one point of the binary log
+("The load speed of a build", 9). The snapshot is REPEATABLE READ, set for the init's session only, never the server's setting
+(`dbhelper.StartConsistentSnapshot`; PostgreSQL: `BEGIN ISOLATION LEVEL REPEATABLE READ`): a source
+whose default is READ COMMITTED ignored `WITH CONSISTENT SNAPSHOT`, every range read as of its own
+statement (dev3, 04/12; the delta from the GTID made it converge, but it was not one snapshot). The
+snapshot holds the source's purge for the length of the read (its history list grows with the
+source's writes meanwhile): Stéphane's choice (04/12). The checkpoints keep splitting the rows per destination partition.
 
 **The source read never holds a half-read result set.** Inside the one snapshot, the init reads
 short range SELECTs: a table by ranges of its primary key, an index's query by ranges of its
 driving table's primary key (the range's upper key read on that key, then the query restricted to
 the range, pushed into the derived table). Each range is read whole, its result set closed, before
-its rows go into the stream; the next range is read only when the transport has room. A pause on
+its rows go into the stream; at most two ranges are read ahead of the encoding, so a pause for room
+in the transport stops the read after them. A pause on
 the queue's cap then meets only `wait_timeout` (an idle transaction), never `net_write_timeout`
 (04/12: the source aborted the init's single streamed query after 60 s at the cap, and the
 restarted init emptied ~185M rows). An init restarted builds a new version again, never
@@ -174,9 +181,12 @@ applied 11 minutes of old parts before the new init emptied its table).
 
 **Load mode.** Between init-start and init-end the reader applies up to N init checkpoints at once
 (N = `replication-plugin-threads`; 1 switches it off), insert only, unordered, then the next N;
-the position is the highest checkpoint with every one before it applied. A process's first window,
-and the parts after a failed one, delete their keys first (a part in flight at a stop may be half
-there); every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
+the position is the highest checkpoint with every one before it applied. An init part carries
+its rows only, no keys file (see "The load speed of a build" below). A version is never resumed:
+its parts are plain inserts into tables this process made. An in-place build (the off-switch, a
+destination without versions) keeps its delete pass: a process's first window, and the parts
+after a failed one, delete their keys first (a part in flight at a stop may be half there), the
+keys taken from the rows; every other part is a plain INSERT. Engines: a row-lock engine (InnoDB, RocksDB,
 PostgreSQL; the S3 plugin, whose init goes to InnoDB delta tables) writes concurrently into the
 table; a table-lock engine (Aria, MyISAM, the S3 work tables) writes one temporary table per
 writer, merged per partition at the window's end or the init-end. Each destination declares which
@@ -226,6 +236,15 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    in-stream build). `replication-plugin-reload-shadow` false is the off-switch: the build goes in
    place, as before versions. A failure or a restart drops the new version and builds it again from
    scratch; the live version, its position and its state are untouched.
+   **A Reload of an index whose tables are gone (04/12).** A child reprovisioned under a running
+   index keeps the index's position and its applied file, without its tables: every reader round
+   failed on the partitions ahead (`no column ... to partition by`), and a version built beside
+   them had no live table to rename at its switch; only a remove and a put recovered it. The
+   Reload now looks for the tables the index writes on the child's master
+   (`ReplicationPluginIndex.WrittenTables`: its table, a slice's `<t>_s<n>`, each table of a table
+   mode); one gone, the reload is the one from scratch (its files, position and work tables purged,
+   its TOML kept: the remove and put without the remove), logged with the missing tables. An
+   unknown answer (no master, an error) keeps the version reload.
 5. **Catch-up and switch.** The reader applies the new version's deltas in order. A purged binlog at
    the snapshot GTID restarts the reload, with a state. When the new version's applied GTID covers
    the live applied GTID, the live apply pauses (one checkpoint), the front is rebuilt or repointed
@@ -233,7 +252,12 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    reader moves to the new version's path: it is the live stream from then on. It writes the switch
    into that path; the publisher then stops the old version's cursor (the new version's cursor is
    the live one) and deletes the old path whole (a prefix delete). The old version's tables are kept
-   until the next successful checkpoint (a rollback by the same RENAME), then dropped. The first
+   as the rollback (the same RENAME) until the next successful live checkpoint or two minutes after
+   the switch, whichever first (`versionRollbackWindow`, `IndexVersions.OldDropAt` in the status:
+   an idle source sends no checkpoint, and a 41 GB previous version stayed beside the new one), then
+   dropped. The status shows the versions as each reader round left them (a switch, a drop, an
+   abandon change them without a live checkpoint: a switched version stayed "building" in the
+   status of an idle source). The first
    build of an index needs no second cursor: the live stream starts at the snapshot GTID in the
    first version's path. Tested on dev3 (04/12, a 2M-row index-mode index partitioned by day, under
    a write load): the first build, a reload, a kill -9 during the init and right after the switch,
@@ -258,10 +282,16 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
    partition table is moved to the target engine (`ALTER TABLE ... ENGINE=`) before the switch.
 7. **Several streams into one table:** each stream owns its slice (its identity as a source column,
    the first `RANGE` level), its own versions; the front combines the current version of each
-   stream; a stream's switch repoints only its slice, by one RENAME. Until it is built, a build into
-   a table another stream writes is refused with a state naming them.
+   stream; a stream's switch repoints only its slice, by one RENAME. Built for the MariaDB
+   destination (InnoDB, Aria, RocksDB): "Several streams: what is built" below.
 8. **Free space:** a build needs a second copy beside the live version: the free space of the
-   target's datadir is checked before it starts; short, the build waits with a state.
+   target's datadir is checked before it starts; short, the build waits with a state. The target's
+   SQL tells it with information_schema.DISKS; without that plugin, the plugin reads what
+   replication-manager knows of the datadir (the database jobs' report of its file system, else
+   DISKS), written every minute beside the plugins' TOMLs (`target-space.json`, used when under 15
+   minutes old). Unknown either way, a table over 1 GB is never doubled blind: the build waits with
+   the reason (WARN0378); a test child's datadir filled up during a build and its server crashed
+   (04/12).
 9. **Every SQL destination:** InnoDB, RocksDB, Aria in the core first; S3, DuckDB, ColumnStore in
    their enterprise plugins; PostgreSQL with its own SQL in `dbhelper` (T23).
 10. **A Spider front scans its partitions in parallel over DBU distinct connections.** Spider shares
@@ -280,9 +310,9 @@ new **version** of it; the clients only ever read the front `<t>`, which reads o
     `COMPRESSION_ALGORITHM=zlib` (`dbhelper.EngineClause`, one place);
     `replication-plugin-s3-compression` (zlib, none) is the off-switch.
 
-**The queue's bound is the concurrency, self-tuned.** The publisher creates at most N micro
-checkpoints ahead of the reader (not yet applied, in the queue); it cuts the next one only when the
-reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
+**The queue's bound is the concurrency, self-tuned.** The publisher creates at most 2N micro
+checkpoints ahead of the reader (not yet applied, in the queue: the window applied and the next one,
+"The load speed of a build", 5); it cuts the next one only when the reader has taken one. That is the queue's bound, live stream and version sub-stream alike (no
 retention, no size cap to abort a build). N is the number of checkpoints in flight that saturates
 the receiving side, not a core count, and it tunes itself: it starts at `replication-plugin-threads`,
 rises while the applied rows/s keeps rising, steps back when it stops rising (or when the target's
@@ -308,7 +338,11 @@ round trips. The publisher uploads up to N checkpoints at once:
    no mark, the stream as before. N is in the status (`pushInFlight`).
 2. **Numbers are given in order, uploads end in any order.** The capture gives each checkpoint the
    next sequence when it cuts it, as before, and hands it to a free upload. A checkpoint becomes
-   visible when its upload ends, so a later one can be visible before an earlier one.
+   visible when its upload ends, so a later one can be visible before an earlier one. The uploads
+   are created in sequence order (the transport's wait for room is in its `Create`): a later
+   checkpoint never takes the room an earlier one waits for, which the reader, held at the gap,
+   would never free. With one upload at a time the checkpoint is written in the capture's own
+   goroutine, visible when it is cut, as before (`push.go`, `pusher`).
 3. **What is committed is gap-free.** The publisher saves its State (its sequence and GTID) and
    tells its local reader (the published sequence and delay) only up to the highest checkpoint
    with every earlier one uploaded. A State never names a checkpoint whose predecessor may be
@@ -337,6 +371,327 @@ round trips. The publisher uploads up to N checkpoints at once:
    a version, the stream), the publisher waits for every upload in flight and commits them. A
    version's own path (its init parts and its second cursor) has its own uploads and mark, waited
    for before its cursor starts and before its switch is read.
+
+### The load speed of a build (decided 04/12)
+
+Measured on a 16-core test host (04/12): a reload of a 214M-row InnoDB index (14 columns, partitioned)
+loaded ~122k rows/s with nothing saturated (the target ~2.5 of 16 cores, the plugin ~1.5 cores),
+the in-flight tuner settling at 11-13. Decided:
+
+1. **An init part carries no keys.** Every init part (a version's, an in-place build's) is its
+   rows only: no deletes file (it was 100,000 keys beside 100,000 rows, +23% bytes to build,
+   compress, write and read). The manifest gives the key columns' places in a row
+   (`TableFiles.KeyPositions`); a build that needs a delete pass (an in-place build's first window
+   after a start, a part applied again after a failed one) takes the keys from the rows.
+2. **A version build is never resumed (Stéphane, 04/12).** A stop of the reader in the middle of a
+   build, a crash included, is like a backup that crashes in the middle: the partial version is
+   dropped and built again from scratch. At its start, after the switches a stop cut are
+   recovered (`recoverSwitches`), the reader drops every version still building and records
+   **reload required** for its index with the reason (`Applied.ReloadRequired`, kept in the applied
+   file until a new version of that table starts: a tracked state, F7, shown in the index status
+   and the GUI). A version built beside the live stream gets the reader's abandon mark in its path
+   (`abandoned.json`): its publisher's next write there is refused, the build fails, is aborted and
+   built again after `versionRetry` (a publisher restarted with the reader aborts it already). A
+   version built in the live stream (a first build, a destination building in the stream) pauses
+   its index with the reason until its init is published again (the publisher's own restart
+   publishes it again; else repman's Reload). No replayed init part reaches a version, so a
+   version's parts are plain inserts: no delete pass, no IGNORE. Within a running process, the parts
+   applied again after a failed one delete their keys first (taken from the rows), as before. An
+   in-place build (the off-switch) keeps today's behaviour.
+3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
+   from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
+   encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;
+   repman's `replication-plugin-restore-batch-gb`, a size in GB like its sibling
+   `resource-manager-infra-disk-gb` (T19), 0.01 to 4, an input in GB in the GUI; default 1 GB; the
+   plugin's key stays `restore_batch_mb`, given in MB), never by a row count, and with no time gate
+   (`restore_batch_timeout_ms` is the stdin restore's; the stream after the init-end keeps
+   `batch_timeout_ms`); the last part of an init is smaller. Rows stay a reported count. The seed's
+   restore holds its checkpoint in memory: it takes `restore_batch_mb` up to 256 MB only.
+   **A gigabyte never sits in the plugin's memory (T18, F3):** the publisher writes each
+   destination partition's rows of the part being cut into a spool file of its own as they are
+   encoded (`<config>.spool/`, a 64 KB buffer each), maps the files (mmap: the page cache, not the
+   heap) and hands them to the upload, which compresses them into the checkpoint (pgzip, 1 MB
+   blocks) and removes them once written; the reader extracts an entry of 16 MB or more into a
+   spool file, mapped, removed once the checkpoint is applied. The spool is emptied at the plugin's
+   start. In flight: the publisher holds its uploads' parts (`replication-plugin-threads-max`), the
+   queue holds `max_pending_mb` of compressed checkpoints, and a reader's load window holds at most
+   4 GB of parts whatever its count (`loadWindowBytesMax`): parts of a gigabyte make a window of four.
+4. **Each stage of a build is timed** in the plugin's status (`stages`: busy milliseconds and count
+   per stage, summed over the goroutines): the source read, the row encoding and split, the hand-off
+   to an upload, the wait for room in the transport, the compression and write, the reader's read
+   and decompression, the preparation, the write of the parts, the load windows, the reader's idle
+   wait. repman shows them in the index status. The serial stage they show is the next fix.
+5. **The publisher and the reader overlap.** The publisher may hold twice the reader's count in
+   flight not applied (`aheadOfReader`: the window being applied and the next one ready), and the
+   local queue looks for room every 100 ms; the reader starts its next round at once (50 ms) after a
+   round that applied something, `applyEvery` (2 s) only when idle. Before, with N ahead and a 2 s
+   pause after each window, the two sides took turns: the publisher cut a window while the reader
+   slept, then waited for room while the reader applied it, whatever N (the tuner settled because
+   more in flight did not help).
+6. **What the first stage timings showed (dev3, 04/12), and fixed:** the source read was 70% of the
+   publisher's time and the encoding 30%, one after the other: the ranges are now read by a
+   goroutine of their own, at most two ranges ahead of the encoding (`prefetchRanges`; each range read
+   whole and closed before it is handed over, so a pause of the publisher still leaves the source an
+   idle transaction). A version's uploads were committed, and their published mark written, only at
+   the next part's hand-off: with parts of a gigabyte the reader stayed one part behind the uploads
+   and never filled a load window; the uploads are now committed every quarter second
+   (`collectEvery`, the version's and the live init's). The reader's preparation of a part read
+   every row of it for its latest partition value (27 s per gigabyte): a part the publisher split
+   names its partition, read from the name (`startOf`).
+7. **The init-end runs at once what it can (04/12).** The assembly of a version (`assembleVersion`)
+   looked at, checked and exchanged its partitions' load tables one after the other: about a minute
+   for 60 day partitions on dev3. What does not touch the version's table (a load table's rows, its
+   engine, the range check of its rows) now runs on `replication-plugin-threads` sessions at once,
+   the exchanges stay one after the other (each takes the version table's exclusive metadata lock:
+   run at once they only queue on it), then the load tables are dropped at once. The status times
+   the assembly, its exchanges and the ANALYZE (`init-end assembly`, `exchanges`, `analyze`).
+9. **The source is read by several sessions (Stéphane, 04/12).** One REPEATABLE READ session read
+   ~160k rows/s with one source core on the large host, the build's last serial stage. The init
+   now opens `replication-plugin-threads` reading sessions (at most 16) on one point of the binary
+   log: on a session of its own, `BACKUP STAGE START` and `BACKUP STAGE BLOCK_COMMIT` (commits wait,
+   for milliseconds), each reader's REPEATABLE READ snapshot opened, the GTID read once, `BACKUP
+   STAGE END` (`openReaders`, `dbhelper.BackupStage`). Every session is opened before the commit
+   block, the source pool raised for them, and every statement under the block runs with a deadline
+   (`lockStepMax`, 5 s), the END sent in any case: a reader session that waited for the pool (4
+   sessions) under the block held the dev3 parent's commits for three minutes (04/12). One more
+   session gives the ranges' bounds: a key of one integer column is cut by arithmetic from its MIN
+   and MAX and the table's estimated rows (`dbhelper.IntegerKeySpan`, each range at most 4 x
+   range-step keys), never walked; another key by the probe of the key range-step rows on
+   (`SelectRangeUpperKey`, which walks each range's keys once more); each reader takes the next range, reads it
+   whole on its snapshot and hands its rows to the one part builder, at most one range per reader
+   read ahead (T18). One GTID for the version. A source that refuses the lock step (the BACKUP
+   privilege, RELOAD before 10.5; a MySQL source, which has no commit block of the kind) is read by
+   one session, the reason in the status (`sourceReadNote`, the index status's Source readers). A
+   query with no keyed driving table is read in one statement, as before. PostgreSQL: one exported
+   snapshot shared by the readers (`dbhelper.ExportSnapshot`, `StartSnapshotAt`: `pg_export_snapshot`,
+   `SET TRANSACTION SNAPSHOT`), for its capture's own initial load (T23).
+10. **Each side is measured alone (Stéphane, 04/12)** against a stub of the other, on dev3:
+    `BenchmarkInitPublisher` (the index's init read from a real source, cut into parts, each part
+    dropped at once or saved into a local queue) and `BenchmarkInitReceiver` (the saved parts
+    replayed into an empty version of a real target as fast as it takes them), in
+    `cluster/replplugin/cdc/bench_test.go`: the server and the index from the environment
+    (`CDC_BENCH_*`, the command in the file's comment), skipped when it is not set, a CPU profile
+    with `-cpuprofile`. On dev3 (24M rows, 16 columns, 1 GB parts): the publisher 441k rows/s with 8
+    readers, its profile led by the allocations of every value scanned and the encoding on one
+    goroutine; the receiver 247k rows/s, four LOAD DATA at a time at most.
+11. **The readers encode their own ranges.** With several readers, each scans its range into raw
+    values (`sql.RawBytes`, no value boxed nor copied) and encodes each row at once into the range's
+    TSV per destination partition (`EncodeTSVBytes`, the document id from the raw key); the part
+    builder only appends a range's bytes to its partitions' spool files (`eachEncoded`). A range in
+    flight is its encoded bytes (~17 MB for 100k rows), no longer 100k rows of boxed values (2.8 GB
+    held with 8 readers). Publisher alone: 560k rows/s (was 441k), the compression its first cost.
+12. **The receiver writes with every session it is given.** The target's pool held 4 sessions (as
+    every pool of the plugin): whatever the threads, four LOAD DATA at most. It now holds the
+    writers of a window (`replication-plugin-threads`, or the parts in flight when more) and the
+    apply's own sessions (`targetPoolSize`). The parts of a window are read and decompressed at
+    once (they were read one after the other, 20 s per window of four gigabyte parts), and a
+    partition's rows of a large part are loaded in slices of 64 MB at least, at once, into the
+    partition's load table (`sliceGroups`): on dev3 five to six LOAD DATA at once, the child at its
+    4-core quota the whole load (no session waiting: each loads its own key range). A load table
+    per part, merged at the init-end, was not needed: with the slices in one table the target is
+    saturated on CPU, not on its B-tree; the merge would copy every row twice.
+    The next window's parts are read and decompressed while the current window writes
+    (`readAhead`, at most a window's count and loadWindowBytesMax of them), and each part of a
+    window is written as soon as it is prepared, the next one prepared meanwhile: the target no
+    longer idles between windows (20 s per window of four gigabyte parts end to end, dev3).
+13. **One source session reads one streamed SELECT (Stéphane, 04/12).** When the init reads its
+    source with one session (the source refused the lock step: its BACKUP privilege; or
+    `replication-plugin-threads` 1), the ranges only cost: each range's bound probed, a statement
+    per range, a pause between them. The init is then ONE SELECT (the table's columns, or the
+    index's query), no range and no probe, its rows scanned raw and encoded into the part's spool
+    files (`eachStreamed`, `streamread.go`): the scan copies the rows into batches of 4 MB that a
+    goroutine of its own encodes, at most two between them (T18). A part cut is queued on disk for an upload
+    goroutine of its own (`partQueue`, its files closed while queued), so the read never waits for
+    room in the transport: a half-read result set is never paused (`net_write_timeout` never
+    met), the source only streams. The queue is bounded by the spool: `spool_max_mb` (repman's
+    `replication-plugin-spool-max-gb`, default 64 GB, GUI: Spool Max) and a reserve of the spool's
+    filesystem (10% of it, at least 2 GB: F3). Past either the build fails with the reason (its
+    version aborted, the reason in the index status's version note), the queued parts removed, and
+    it is built again after `versionRetry`. 0 is the off-switch: one session reads by ranges, as
+    before. Ranges stay to split the work between parallel readers.
+    Measured on dev3 (04/12, sales_idx: 24M rows, 16 columns, one source session): the publisher
+    alone (`BenchmarkInitPublisher`, `CDC_BENCH_SPOOL_MB`), by ranges 2,387 range statements, 2 min
+    05 s, 192,665 rows/s; streamed one statement, 1 min 37 s, 247,947 rows/s (+29%; its read and
+    encoding on one goroutine, 82.5 s); then the scan and the encoding on two goroutines (the scan
+    copies the rows into 4 MB batches, at most two between them): 1 min 07 s, 356,338 rows/s, the
+    scan 52.7 s. End to end with `replication-plugin-threads` 1 the build is
+    bound by its one writer (3 min 48 s by ranges, 4 min 09 s streamed: the write of the parts 132 s
+    and 150 s). The streamed build's index against its query on the source, a full line diff:
+    24,000,000 lines, 0 apart. The filesystem reserve is real: the bench's first run spooled under
+    the container's `/tmp`, 1.4 GB free of 196 GB, and failed at once with the reason.
+8. **The document id check runs after the switch (04/12).** The count of rows and distinct
+   document ids of the loaded table (a collision: WARN0376, the rows kept) held the switch 45 s for
+   24M rows. It now runs once the table serves (its version switched in), in the background, one
+   table at a time on a session of its own (`docIDChecksInBackground`, `doc id check` in the
+   status); no schema change. A key of one integer column is its own document id and cannot
+   collide; a composite key's id is 64 bits of an MD5 and can, rarely.
+14. **A version's InnoDB tables are loaded in primary-key order (04/12).** A cold scan of a
+    partition loaded the way 12 describes read every page alone, no InnoDB read-ahead: 16.2 s for a
+    7.4M-row partition of 1.6 GB on a large test host, 2.85 s once rebuilt (`ALTER TABLE ...
+    REBUILD PARTITION`). Three causes, each fixed at the load, so no page is written twice:
+    - **The join's order.** An index's query returned its rows in its plan's order (sales_idx,
+      driven from its customers, in customer order): even one reader and one writer
+      (`replication-plugin-threads` 1) gave no read-ahead. Each range is now read `ORDER BY` the
+      driving key (`dbhelper.RangeQuery`: a sort of one range, nothing when the plan reads the
+      key's order); the destination's key leads with it.
+    - **The readers' finishing order.** The ranges are numbered as cut and handed to the part
+      builder in that order (`eachEncoded`): a range read ahead of a slow one waits for it, at most
+      2 ranges per reader between their cut and their hand-over (T18).
+    - **Several writers in one table.** The slices of 12 loaded one partition's rows of a part at
+      once, and the parts of a window wrote the same partitions at once. Now a load table has one
+      writer at a time, in the order of the parts (`orderTurns`: a part's writer of a table waits
+      for the previous part's, its write deadline counted from its turn); the load's parallelism is
+      the partitions' (60 day partitions per part on the test index; a partition key that follows
+      the source key, a warehouse range, gives fewer partitions per window: the window's parts of
+      one partition then write one after the other).
+    Measured on a 4-core test child (MariaDB 11.8.9, the 24M-row index in 60 day partitions of
+    400k rows, 3,047 data pages each, 8 threads, version reloads, the buffer pool evicted before a
+    single-thread scan of 5 partitions): as before 2 min 16 s and 0.78 s per partition, no
+    read-ahead; loaded in order 2 min 16 s and 0.43 s, ~2,800 pages read ahead; rebuilt by
+    `ALTER TABLE ... FORCE` (below) 2 min 39 s and 0.30 s.
+    `replication-plugin-load-pk-order` (default on; `no_pk_order` in the plugin's TOML) is the
+    off-switch of the writers' order (the slices at once again); the ordered reads stay (a range's
+    sort, a bounded wait).
+    **The rebuild, opt-in.** `replication-plugin-load-pk-rebuild` (default off; `pk_rebuild`) also
+    rebuilds each InnoDB load table in primary-key order before its range check and its exchange
+    (`ALTER TABLE ... FORCE`, `dbhelper.RebuildTableInKeyOrder`, on the assembly's
+    `replication-plugin-threads` sessions, no deadline: an ALTER cut by one keeps running on the
+    server), and a version not partitioned at its init-end; `pk order rebuild` in the stages. It
+    is a second write of the whole version: on the large test host 16 rebuilds of 1.6 GB tables at
+    once ran over 10 minutes (the disks writing ~280 MB/s), past the per-job deadline it then had,
+    and failed the version. Per engine, read on the server (F5): **InnoDB** rebuilt; **RocksDB**
+    not (an LSM tree, sorted by key whatever the load order); **Aria, MyISAM, S3** not (a heap file
+    scanned in file order); **ColumnStore, DuckDB** not (columnar); **PostgreSQL** not (`CLUSTER`
+    locks the table for no scan gain: the helper does nothing there, T23).
+
+### Several streams into one destination table (decided 04/12)
+
+Two or more indexes (two sources, or two queries) may fill one destination table. Approved model
+(decided 7 above), made concrete:
+
+1. **The source column.** A table filled by several indexes carries one more column, `cdc_source`
+   (`SMALLINT UNSIGNED NOT NULL`), first in its primary key: the index's **slice id**, a number given
+   to the index once and kept in its definition (`replication-plugin-index` key `slice`, 1..65535,
+   unique among the indexes of that table; the index put refuses a duplicate or a missing one when a
+   second index names the table). The reader writes it on every row and key of its stream; the
+   source never sees it. A table filled by one index has no such column, as today.
+2. **The first RANGE level.** The table is partitioned `RANGE COLUMNS(cdc_source, <partition-column>)`
+   (one level: MariaDB subpartitions only by HASH/KEY), each partition `(slice, bound)`; an index not
+   partitioned by period has one partition per slice, `(slice, MAXVALUE)`. Partition names carry the
+   slice: `s<slice>_<period partition>`.
+3. **Per-stream slices with their own versions.** Each index keeps its own process, stream, position
+   and versions, as now: a version of index A is A's slice only (its partition tables
+   `<t>_s<slice>_<p>_<uuid>`), built, caught up and dropped by A's reader alone. Another index's
+   reload never touches A's slice.
+4. **The front combines the current version of each stream:** a Spider front `<t>` whose partitions
+   read, for each slice, that slice's current version tables (native fronts by EXCHANGE cannot swap
+   one slice by one RENAME: the multi-stream table always takes the Spider front, decided 10's kind).
+   The front's own definition is where each slice's current tables are read from (as
+   `FrontPartitionTables` does for the S3 rebuild): no shared state file between the two processes.
+5. **A stream's switch repoints only its slice, by one RENAME.** Under the target's named lock
+   `GET_LOCK('cdc_front:<schema>.<t>')` (two readers never rebuild the front at once), the switching
+   reader reads the front's definition, builds the next front `<t>_<uuid>` with its slice's
+   partitions reading its new version and every other slice's partitions as they are, and swaps it
+   in by one `RENAME TABLE <t> TO <t>_o, <t>_<uuid> TO <t>`, then drops `<t>_o` (a Spider front holds
+   no data). The old version's tables are dropped as now (after the next checkpoint).
+6. **An index removed** from a shared table: its slice is taken out of the front the same way (one
+   RENAME), then its tables dropped.
+7. **The refusal goes.** `PutReplicationPluginIndex` no longer refuses a second index into a table; it
+   refuses one without a slice id, or with a slice another index of that table holds, or whose
+   destination is not partitionable by `RANGE COLUMNS` (a PostgreSQL target: its own front later,
+   T23), each with the reason.
+**How it is built (04/12, the Spider front confirmed over a UNION ALL view: MariaDB materializes a
+UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row index):**
+
+- **repman names each slice's table.** An index with a slice is given to its plugin as the table
+  `<t>_s<slice>` (`replPluginIndexOf`), and its query as `SELECT <slice> AS cdc_source, ...`: every
+  engine, every version, every init and delta of that index carries the column with no plugin change,
+  and its versions and switches are those of a single-stream index on `<t>_s<slice>`. Table-mode
+  indexes (copies, no query) take no slice until their copy carries the column.
+- **The shared front `<t>`** is a Spider front partitioned `RANGE COLUMNS(cdc_source)` (row and
+  InnoDB-like engines) whose partition of each slice reads `<t>_s<slice>` by name: a slice's version
+  switch (its RENAME of `<t>_s<slice>`) needs no change of the front. It is made, and made again when
+  a slice is added or removed, by repman on the child's master (`dbhelper`, under
+  `GET_LOCK('cdc_front:<schema>.<t>')`, one RENAME), `spider_direct_aggregate=0`, its Spider server
+  the one the CDC fronts use; information_schema never asks it its statistics
+  (`schema_spider_safe.go`).
+- **S3 slices without Spider over Spider (built 04/12):** an S3 slice's table `<t>_s<slice>` is its
+  plugin's Spider front over its per-partition S3 tables. The shared front reads those S3 tables
+  directly: it is partitioned `RANGE COLUMNS(cdc_source, <period column>)`, a partition
+  `s<slice>_<p>` per slice and period reading the S3 table the slice's own front reads for `<p>` now,
+  then `s<slice>_cdcmax` `(slice, MAXVALUE)` reading the slice's empty table when its last period is
+  bounded (else the next slice's first partition would be where its later rows go); a row-engine
+  slice of the same table is one partition `(slice, MAXVALUE)` reading its table by name
+  (`dbhelper.FrontSliceOf`, `SharedFrontStatements`). A front on an expression (`RANGE
+  (UNIX_TIMESTAMP())`, a TIMESTAMP column) cannot go into `RANGE COLUMNS`: that slice is read whole,
+  through its own front. The partitions are mapped to the connection keys by position (partition n
+  to key n mod keys, `AssignFrontServers`), the same rule for repman and the plugin.
+  **The S3 plugin repoints its slice** (`repl-mariadb-s3-cdc`, `repointShared`): every time it makes
+  its own front again (a rebuild's `Repoint`, partitions added, a `-schema` element), when its
+  version is switched in (`Switched`), and before it drops the S3 tables of purged partitions
+  (`PartitionsDropped`), it calls `dbhelper.RepointSharedFrontSlice`: under
+  `GET_LOCK('cdc_front:<schema>.<t>')` (waiting up to 60 s: repman holds it for a few metadata
+  statements), it reads the shared front's definition, replaces its slice's partitions by what its
+  own front reads now, keeps every other slice's as written, and swaps the next front in by one
+  RENAME; the rebuild drops the replaced S3 table only after. The plugin learns that its table is a
+  slice from its index (`wire.Index.SharedTable`, `Slice`; `cdc.SharedFrontOf`). The front is made
+  from the columns of a slice's definition (`TableBodyOfDefinition`), never `CREATE TABLE ... LIKE`
+  a table that may be Spider: changing the partitioning of a Spider table copies every row it reads.
+  repman's pass every 15 s compares the same layout (`EqualFrontSlices`) and repairs a front a
+  plugin could not repoint.
+- **PostgreSQL target (built 04/12): a view, not partitions.** The shared front is `CREATE VIEW <t>
+  AS SELECT * FROM <t>_s1 UNION ALL SELECT * FROM <t>_s2 ...`, dropped and made again in one
+  transaction when a slice is added or removed, its comment naming the tables it reads (what repman
+  compares: `dbhelper.SyncSharedFrontViewPostgres`). Why a view: PostgreSQL flattens a UNION ALL
+  view into an Append of its tables (no materialization, unlike MariaDB), gives each branch the
+  query's conditions, scans them in parallel (Parallel Append) and prunes each slice's own range
+  partitions in its branch. A declarative parent with the slices attached (`ATTACH PARTITION`) would
+  need its key to hold `cdc_source` and each slice table's unique index to match it (an index built
+  on each slice), and takes a lock on a slice table its plugin is writing at each attach; a view is
+  metadata only, the slices' tables untouched. A table `<t>` that is not a view is never dropped
+  (WARN0379 says so).
+
+8. **Tests:** unit tests of the put's refusals, the front statements (one slice repointed, the others
+   kept from the definition), the named lock; on dev3 two sources (dev3 and a second parent cluster)
+   into one table, a reload of one while the other streams, each checked by a full line diff of the
+   table's slice against its query on its source.
+
+### Several streams: what is built (04/12)
+
+- **The index key `slice`** (`config.ReplicationPluginIndex.Slice`, TOML `slice`, JSON `slice`; the
+  GUI's index form, its Slice field): 1 to 65535. `PutReplicationPluginIndex` takes a second index
+  into a table when both have a slice, refuses one without, one whose slice another index of that
+  table holds, a table copy with a slice, a query that does not start with a plain SELECT (no
+  DISTINCT or other modifier: the slice's column goes first in its select list), each with the
+  reason; the cluster takes a slice through the MariaDB destination, the S3 destination (the S3
+  plugin repoints its slice's partitions of the shared front) or a PostgreSQL target (a view), and
+  refuses any other destination with the reason.
+- **repman names each slice's table** (`replPluginIndexOf`): the plugin gets `<t>_s<slice>` and the
+  query `SELECT <slice> AS cdc_source, ...` (`config.SliceQuery`). No plugin change: every version,
+  init, delta and switch of the slice is a single-stream index's on its own table.
+- **The shared front** (`cluster_replplugin_front.go`, `syncSharedFronts`, every 15 s on the active
+  replication-manager, on the child's master): for each table several sliced indexes fill, the
+  slices whose table exists (made by its first build) are compared with the slices the front's
+  definition reads (`SHOW CREATE TABLE`, `dbhelper.SharedFrontSlices`, never information_schema's
+  statistics); different, the front is made again under `GET_LOCK('cdc_front:<schema>.<t>')`
+  (`dbhelper.SharedFrontStatements`): `CREATE TABLE <t>_fnew LIKE` a slice's table, its partitioning
+  removed, its primary key `(cdc_source, <the slice table's key>)`, moved to Spider partitioned
+  `RANGE COLUMNS(cdc_source)` with a partition `s<slice>` per slice reading `<t>_s<slice>`, swapped in
+  by one `RENAME TABLE <t> TO <t>_fold, <t>_fnew TO <t>`, `<t>_fold` dropped (no rows). Each slice's
+  partition reads through a connection key of its own (`dbhelper.EnsureSpiderLinkKeys`: an account
+  and a Spider server per key, `<link>_k<n>`, their passwords drawn on the target and never logged),
+  at most the cluster's DBU per node keys, the slices mapped round robin; `spider_direct_aggregate`
+  is set to 0. A `<t>` that exists and is not a Spider table (an index filled it alone before the
+  slices) is never dropped: WARN0379 says so, as any failure of the front, with its reason.
+- **Tests:** unit tests of the put's refusals and the slice query (`config`), the front statements,
+  the definition read back, the primary key parse, the names (`dbhelper`), the groups and the keys
+  (`cluster`). On dev3 (04/12, under a write load): two indexes of one query split by customer,
+  slices 1 and 2, into one table; the shared front made by repman (two connection keys); a full line
+  diff of the front against the slices' query on the source: 2,807,087 lines, 0 apart; a reload of
+  slice 1 while slice 2 kept applying (the front readable throughout, slice 2's rows moving); a
+  kill -9 of slice 1's plugin during its build (the version aborted, built again, switched); then a
+  full diff: 2,845,924 lines, 0 apart, no version table left. S3 slices and a PostgreSQL target's
+  view: "S3 slices without Spider over Spider" and "PostgreSQL target" above.
 
 ### Versions: what is built (04/12)
 
@@ -373,12 +728,67 @@ round trips. The publisher uploads up to N checkpoints at once:
 - **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
   must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
   plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
-  Spider front's connection keys; several streams into one table (refused); the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
+  Spider front's connection keys of a single-stream front; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
 - **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
   check a full line diff of the index against its query on the source): the first build, a reload,
   a changed definition (the live version updated during the build), two versions in flight, a
   kill -9 during the init and right after the switch, the publisher's split and unpack, a version
   loaded in Aria and moved to InnoDB; the child's binlog unchanged by every build.
+
+### Generated parallel views of an index (decided 04/12)
+
+Validated by hand on a 214M-row partitioned index (04/12): one GROUP BY per partition sent through
+spider_bg_direct_sql on distinct connection keys into a temporary table, merged, returned as JSON
+and turned back into rows by JSON_TABLE, gives the native result exactly and about 10 times faster
+than the same GROUP BY on the native InnoDB table (one thread). repman generates these objects for an
+index, on the child's master:
+
+1. **Where the definitions come from: the index's own option `views`** (`replication-plugin-index`
+   key `views`, a list), each a named aggregate query over the index's destination table:
+   `name` (letters, digits, `_`: the objects `v_<name>`, `f_<name>`, `p_<name>`), `group` (the
+   group items, each a column or an `expression AS alias`), `measures` (each `COUNT(*)`,
+   `COUNT(expr)`, `SUM(expr)`, `MIN(expr)`, `MAX(expr)` or `AVG(expr)` `AS alias`), `where` (an
+   optional condition). No default list: a group or a measure names the index's columns, which
+   only the operator knows (the bench's six cubes are its schema's); an empty list is the off-switch
+   (T14). Refused at the put, with the reason: `COUNT(DISTINCT)` and any other aggregate (not
+   mergeable from per-partition partials), a name twice, an alias twice, a table-mode index. GUI:
+   the index form's Parallel Views (JSON); API: the index put (its grant), Swagger with the index's
+   model.
+2. **The connection keys:** the target's DBU keys (`frontKeys`), each a Spider server of its own
+   account (`dbhelper.EnsureSpiderLinkKeys`, as the shared front: an account per key is a distinct
+   connection key, Spider never shares their connections; their passwords drawn on the target, never
+   in a statement we log nor returned, F10).
+3. **The jobs:** one per partition of the index's table (a native partitioned table:
+   `FROM <t> PARTITION (<p>)`; an S3 index: the S3 table its front's partition reads now; not
+   partitioned: one job), `SELECT <n>, ROW_NUMBER() OVER (), <group expressions>, <partials> FROM
+   ... [WHERE ...] GROUP BY <group expressions>`, job n through key n mod keys, in
+   `replication_manager_schema.cdc_view_jobs` (schema, view, n, query, server). repman rewrites a
+   view's jobs when the table's partitions (or an S3 partition's table) change, every 15 s; the
+   function reads them at each call, so a new partition needs no new function.
+4. **The function `f_<name>()`** (DEFINER, `sql_log_bin` untouched: the child's replicas get the
+   objects): `CREATE TEMPORARY TABLE` (InnoDB, primary key `(part, rn)`: `sql_require_primary_key`,
+   group values may be NULL), its columns typed from a probe of the job's query on the target
+   (`CREATE TEMPORARY TABLE ... AS <query> LIMIT 0`, `SHOW CREATE TABLE`: the exact types,
+   DECIMAL kept), `SELECT spider_bg_direct_sql(query, '<temp>', server) FROM cdc_view_jobs WHERE
+   ...` (all jobs at once, the background calls waited for), then the merge: `GROUP BY` the group
+   columns over the partials, `COUNT` and `SUM` summed (a count cast back to an integer), `MIN` of
+   the minimums, `MAX` of the maximums, `AVG` as `SUM(sums)/SUM(counts)` (exact for DECIMAL and
+   integers; a DOUBLE sum depends on the order, as the native one), returned as `JSON_ARRAYAGG` built
+   in the final SELECT.
+5. **The view `v_<name>`** `AS SELECT jt.* FROM (SELECT f_<name>() AS js LIMIT 1) d, JSON_TABLE(d.js,
+   '$[*]' COLUMNS (...)) jt`, each column typed as the merge's result (from a second probe, DECIMAL
+   exact). The `LIMIT 1` derived table is required: without it an `ORDER BY` on the view makes
+   MariaDB call the function twice.
+6. **Large results: the procedure `p_<name>()`** (`CALL`), the same jobs and merge returning its
+   rows as a result set, no JSON: the form for a result over what one JSON value may hold
+   (`max_allowed_packet`, about 10M rows of a few columns). The view is for results that fit.
+7. **State and logs:** a failure is WARN0380 on the child cluster, with the view and the reason
+   (the index is untouched: the views are read-side objects); every statement repman runs is logged
+   (F11), the jobs' queries included. The function's comment carries the definition's checksum: a
+   changed definition makes the objects again, an unchanged one is left alone.
+8. **Tests:** unit tests of the parse and refusals, the jobs, the statements; on dev3 (sales_idx,
+   24M rows) each view and procedure against the same GROUP BY on the native table, a full line
+   diff.
 
 ## The reseed of a reader (decided)
 
@@ -432,7 +842,51 @@ DuckDB, S3, packed Aria. Here, what the stream needs of them:
     an S3 index goes to the enterprise plugin `repl-mariadb-s3-cdc` (`IndexEngineDestination`),
     which refuses to run without the enterprise plan; the engine list shows it disabled with
     "requires the enterprise plan" when the seat lacks it.
-  - **Packed Aria** (designed, not built): whole tables only, as checked in CDC_CORE.md.
+  - **Packed Aria** (decided 04/12, the local equivalent of S3): see "Packed Aria, per partition" below.
+
+### Packed Aria, per partition (decided 04/12)
+
+A packed Aria table (`aria_pack` then `aria_chk -rq`: Row_format Compressed, read-only) cannot be a
+partition of a partitioned table (`EXCHANGE PARTITION` refused on ROW_FORMAT, a partition packed in
+place unreadable: CDC_CORE.md). It can be a table of its own behind a Spider front, exactly as an S3
+table is. So packed Aria is the S3 path with another pack step:
+
+1. **Where:** the per-partition destination of `repl-mariadb-s3-cdc` (its layout, delta tables,
+   rebuilds, live view, versions, shared-front slices), its engine chosen per index: `target-engine
+   aria-packed` routes the index to that plugin (`IndexEngineDestination`), whose packer moves a
+   rebuilt partition to `ENGINE=Aria TRANSACTIONAL=0` and then packs it; `S3` stays its default.
+   The per-partition machinery is the S3 plugin's (enterprise): packed Aria is enterprise with it.
+   Making it public would mean publishing that machinery (a product choice for Stéphane).
+2. **A rebuild round packs its partitions together** (`cdc.Sealer`, optional on a `Packer`): the
+   round builds the next table of every partition it rebuilds (copy, delta applied, moved to the
+   pack engine), then seals them all in one step, then repoints the front at each and drops the
+   tables they replaced. A failed seal drops the next tables: the front still reads the packed
+   tables it read, the delta is kept for the next round, the reason in the index status.
+3. **The seal:** `FLUSH TABLES` of each table (no lock held: `FLUSH TABLES ... WITH READ LOCK` held
+   during the pack leaves a stale page cache, error 176/1034 on RapidSpace), a request per table
+   in `replication_manager_schema.cdc_pack_requests` (schema, table, state, result), then the wait
+   for every request's end (`packWait`, 30 min), `FLUSH TABLES` again, and the row format checked
+   (Compressed: `information_schema.TABLES` of the named table, never a Spider one).
+4. **Who packs: the database jobs.** `aria_pack` and `aria_chk` need the closed table files: they
+   run next to the datadir, in the jobs container (the official image carries both), as the files'
+   owner. repman's pass (15 s) sees pending requests on the child's master and dispatches the
+   remote task `ariapack` (API or SQL jobs mode; a client's own script replaces it: F6); the dbjobs
+   script takes every pending request, `FLUSH TABLES`, `aria_pack` then `aria_chk -rq` on
+   `$DATADIR/<schema>/<table>`, the ownership of the files kept, `FLUSH TABLES`, and marks the
+   request done or failed with the commands' output (F11). The launcher runs it every 60 s: a round
+   of N partitions waits one run, not N.
+5. **The Aria writers are bounded:** the init's parts go to the InnoDB delta tables (as S3); Aria is
+   written only by the rebuilds' copies into their next tables, `replication-plugin-rebuild-threads`
+   at once (default 1): parallel loads into Aria contend on its page cache (8 at once about 3 times
+   slower in total than one, RapidSpace).
+6. **Packed before the switch** (`cdc.VersionPacker`): at a version's init-end the core hands the
+   version's table to the destination, which rebuilds and packs every closed partition (one
+   round, one seal) before the version catches up and is switched in; the open partition stays in
+   the delta, read through `<t>_live`, as on S3.
+7. **Tests:** unit tests of the round (seal between build and repoint, a failed seal), the dbjobs
+   task's statements; on dev3 an index-mode `aria-packed` index, its first build and a reload, a
+   full line diff of the front plus the delta against its query on the source; its size and the
+   read speed against InnoDB with the parallel views.
 
 ### One table per partition, a Spider front (S3, 2026-12-04)
 
@@ -471,6 +925,88 @@ maintainer's decision: no partitioned S3 table any more.
   the server's release; its fragment sets `spider_same_server_link`, needed to read tables of the same
   server). The plugin refuses a target without it, with the reason.
 - **The live view** `<t>_live` is unchanged: it reads the front and the delta.
+
+### Spider link passwords: kept, rotated only deliberately (decided 04/12)
+
+A test child's MariaDB 11.8.9 crashed (04/12 18:30:55 UTC, SIGSEGV, exit 139, no stack trace in
+mariadb.err) after ten minutes of "Access denied for user 'repman_spider_728110f4'@'localhost'"
+and "..._k1" every pass (from 18:21), and "Unable to connect to foreign data source" on an
+information_schema.KEY_COLUMN_USAGE read of a Spider version table. The link keys' passwords had
+been drawn again while fronts were open through them (the parallel views' pass drew every key
+again every 15 s, the S3 destination drew key 0 again at each version), and those fronts kept the
+old one. Decided:
+
+- **A link that exists is kept** (`ensureSpiderLinkNamed`: its server in `mysql.servers` and its
+  account): only a missing key is made, with a new password. Built.
+- **The primary key of a Spider table** is read from its definition, never from
+  `information_schema.KEY_COLUMN_USAGE` (`spiderPrimaryKey`), as the statistics rule below. Built.
+- **A deliberate rotation** of a link's password (a security rotation, an account compromised)
+  never leaves an open front on the old one: under the named lock of each front that reads through
+  the key (`cdc_front:<schema>.<t>`, the shared fronts; the per-index fronts' own), the account and
+  its server are made again with the new password (`CREATE OR REPLACE USER`, `CREATE OR REPLACE
+  SERVER`), then `FLUSH TABLES` of those fronts (or the fronts made again), in that order, so the
+  next open reads the new server (`dbhelper.RotateSpiderLink`, the fronts found by their
+  definitions' `srv`). Built: `POST /api/clusters/{cluster}/replication-plugin-actions/rotate-spider-links`
+  (grant cluster-replication, every key of the child's index schemas, `Cluster.RotateSpiderLinks`),
+  the GUI's "Rotate Spider Link Passwords" on the child's analytic settings.
+
+### A Spider table reading a missing table is never opened; a version's front is dropped first (04/12)
+
+The same test child crashed twice more (04/12 19:19:11 and 19:21:18 UTC, signal 11): the second
+backtrace is `SHOW CREATE TABLE cdcver_idx.sales_ap_3db0...` -> `open_table` -> `ha_spider::info` ->
+`spider_get_sts` -> `spider_db_show_table_status` -> SIGSEGV, at the plugin's cleanup of an old
+version whose front still read partitions' tables already dropped. On MariaDB 11.8.9 even `SHOW
+CREATE TABLE` opens the Spider handler and asks its statistics. Decided and built:
+
+- **Never open a Spider table whose backing table is missing** (`dbhelper.SpiderBackingMissing`:
+  the tables it reads from `mysql.spider_tables`, a plain table read without opening Spider, each
+  checked by name): `GetSpiderDefinition` and `GetTableDefinition` refuse it with
+  `ErrSpiderBackingMissing` before any `SHOW CREATE TABLE`. A front refused so is only dropped.
+- **A version is dropped front first, then its backing tables** (`DropVersion` of the S3 / packed
+  Aria destination): a stop between the two leaves plain tables, harmless and dropped by name,
+  never a front reading dropped tables. The rebuild already repoints before it drops the table it
+  replaced; a shared front is repointed before its slice drops a table; a parallel view's jobs read
+  plain tables (a missing one fails the call, it never crashes).
+
+### A full read of a Spider front never spools to tmpdir (04/12)
+
+Two more crashes of the test child (19:19:11 and 19:35:55 UTC), both on a full read of a 24M-row
+packed Aria front (its live view, then the front alone): "Disk got full writing '.(temporary)'",
+then signal 11. Spider spools a large remote result into a temporary table (`spider_quick_mode` 3,
+its default); the container's tmpdir is `/tmp`, a 256 MB tmpfs; MariaDB 11.8.9 crashes on that
+ENOSPC. A COUNT over the same front (no rows returned) ran in 11.7 s. Decided: the database's
+tmpdir on the datadir volume (`.system/tmp`, a dataset of its own), never the tmpfs: the
+provisioning template (the nosplitpath variant of default_path.cnf, the collector's ruleset), and
+on the test child the cluster's preserved variables (`tmpdir = ./.system/tmp`, which reached no
+server before a fix: a known variable never took the cluster file's value). `spider_quick_mode` 1
+was tried and reverted: it holds the remote result in memory, and the same full read had the server
+OOM-killed (20:29:00 UTC, anon-rss 16.7 GB in its 16 GB container); `spider_quick_mode` stays 3,
+its spool on the data volume. repman keeps `spider_direct_aggregate` off after a restart (compared
+every minute, set only when it differs, each SET logged).
+
+### information_schema never asks a Spider table its statistics (04/12)
+
+A reload crashed MariaDB 12.3.4 four times on RapidSpace (SIGSEGV in `spider_db_set_names_internal`
+<- `spider_get_sts` <- `ha_spider::info` <- `get_all_tables`): the free-space check of a version
+(`spaceForVersion` -> `dbhelper.GetTablesByEngine`) ran a correlated `EXISTS` over
+`REFERENTIAL_CONSTRAINTS`, which made information_schema open every table of the schema, the S3
+plugin's Spider fronts included, and ask each its status. The rule since (`schema_spider_safe.go`):
+
+- a table's engine is read from its definition only (TABLES' schema, name, engine, type), the table
+  named;
+- statistics (DATA_LENGTH, INDEX_LENGTH, TABLE_ROWS, PARTITIONS, STATISTICS) are read only on a named
+  table that is not Spider, its schema and name bound; never a correlated subquery, never a read over
+  a schema that may hold a Spider table;
+- a Spider table's partitions come from its definition (SHOW CREATE TABLE: `FrontPartitionTables`,
+  and `GetRangeLayout`, `CheckPartitionRange`, `GetPartitionNames` on a Spider table), its size from
+  the tables it reads;
+- foreign keys from InnoDB's dictionary (`INNODB_SYS_FOREIGN`, MySQL 8 `INNODB_FOREIGN`), else per
+  named non-Spider table.
+
+Commits 42fd45e5b (GetTablesByEngine), dd55ca972 (the partition helpers), 322474745 (repman's schema
+monitor and the backup size estimate: with a Spider table on the server, per named non-Spider table;
+without one, one read as before). **322474745 is a candidate for a 3.1 backport**: clients shard with
+Spider, and a monitor that can crash the server it monitors breaks F2.
 
 ## Crash recovery
 

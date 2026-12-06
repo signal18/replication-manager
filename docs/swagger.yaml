@@ -827,6 +827,10 @@ definitions:
         type: string
       kind:
         type: string
+      lastOk:
+        description: 'LastOK: the last check that read the product, carried over by
+          a failed one'
+        type: string
       links:
         items:
           $ref: '#/definitions/cluster.AppProductLink'
@@ -1183,19 +1187,14 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
-        format: float64
         type: number
       bau:
-        format: float64
         type: number
       bku:
-        format: float64
         type: number
       dbu:
-        format: float64
         type: number
       gwu:
-        format: float64
         type: number
       overPct:
         type: integer
@@ -1260,6 +1259,10 @@ definitions:
           index removed and added again with the same definition is a new index, filled again by its
           init; replacing an index keeps it (a changed definition has a new id anyway). Set by
           PutReplicationPluginIndex, never by the caller.
+        type: integer
+      inFlight:
+        description: 'InFlight: the micro checkpoints in flight the reader''s self-tuning
+          holds now'
         type: integer
       init:
         description: |-
@@ -1340,12 +1343,40 @@ definitions:
         type: integer
       plugin:
         type: string
+      pushInFlight:
+        description: 'PushInFlight: the checkpoint uploads its publisher runs at once
+          now (its self-tuning)'
+        type: integer
       rangeStep:
         type: integer
+      reloadRequired:
+        description: |-
+          ReloadRequired: why its build was dropped and built again from scratch (a version a stop of
+          its reader interrupted), until a new version starts; "" none
+        type: string
+      shadowReloadEngine:
+        description: |-
+          ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in
+          before each of its tables is moved to target-engine, before its switch (InnoDB: a fast
+          concurrent load for a target engine that loads slowly); empty, the target engine itself
+        type: string
       slaveSchema:
         type: string
       slaveTable:
         type: string
+      slice:
+        description: |-
+          Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,
+          "Several streams into one destination table"): 1 to 65535, unique among the indexes of that
+          table, given once and kept. The index then fills <slave-table>_s<slice>, its rows carrying
+          cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
+          0 (the default): the index alone fills its table. Index mode only.
+        type: integer
+      views:
+        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
+        type: array
       sourceCluster:
         description: |-
           the source: its cluster, the server read, the GTID captured and applied, the database
@@ -1360,6 +1391,11 @@ definitions:
         type: string
       sql:
         type: string
+      stages:
+        description: 'Stages: the time each stage of its feed''s builds took (wire.Status.Stages)'
+        items:
+          $ref: '#/definitions/wire.StageTime'
+        type: array
       state:
         description: |-
           State: init (its first fill running), applying (filled, the binlog applied), failing (filled,
@@ -1422,6 +1458,18 @@ definitions:
         type: integer
       targetVnodes:
         type: integer
+      versionNote:
+        type: string
+      versionWaiting:
+        type: string
+      versions:
+        description: |-
+          Versions: the versions of the index's destination table (current, building, old: UUID,
+          snapshot GTID, date); VersionNote the last version dropped or aborted, VersionWaiting what a
+          build waits for (free space)
+        items:
+          $ref: '#/definitions/wire.IndexVersions'
+        type: array
       waitingMb:
         type: integer
       workTables:
@@ -1569,7 +1617,6 @@ definitions:
       accrued:
         additionalProperties:
           items:
-            format: float64
             type: number
           type: array
         description: |-
@@ -3379,10 +3426,29 @@ definitions:
         type: integer
       rangeStep:
         type: integer
+      shadowReloadEngine:
+        description: |-
+          ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in
+          before each of its tables is moved to target-engine, before its switch (InnoDB: a fast
+          concurrent load for a target engine that loads slowly); empty, the target engine itself
+        type: string
       slaveSchema:
         type: string
       slaveTable:
         type: string
+      slice:
+        description: |-
+          Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,
+          "Several streams into one destination table"): 1 to 65535, unique among the indexes of that
+          table, given once and kept. The index then fills <slave-table>_s<slice>, its rows carrying
+          cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
+          0 (the default): the index alone fills its table. Index mode only.
+        type: integer
+      views:
+        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
+        type: array
       sql:
         type: string
       tables:
@@ -3441,6 +3507,21 @@ definitions:
         type: integer
       targetVnodes:
         type: integer
+    type: object
+  config.ReplicationPluginIndexView:
+    properties:
+      group:
+        items:
+          type: string
+        type: array
+      measures:
+        items:
+          type: string
+        type: array
+      name:
+        type: string
+      where:
+        type: string
     type: object
   config.Route:
     properties:
@@ -5376,6 +5457,8 @@ definitions:
         type: string
       provDbClientBasedir:
         type: string
+      provDbColumnstoreThreads:
+        type: boolean
       provDbComplianceAutoAgree:
         type: boolean
       provDbConfig:
@@ -5843,6 +5926,8 @@ definitions:
         type: boolean
       replicationPluginCheckpointInterval:
         type: integer
+      replicationPluginColumnstoreVersions:
+        type: boolean
       replicationPluginDestination:
         type: string
       replicationPluginFeedCloud18User:
@@ -5897,8 +5982,18 @@ definitions:
         type: string
       replicationPluginPublishTables:
         type: string
+      replicationPluginRebuildThreads:
+        type: integer
+      replicationPluginReloadShadow:
+        type: boolean
+      replicationPluginRestoreBatchGb:
+        type: number
+      replicationPluginS3Compression:
+        type: string
       replicationPluginSource:
         type: string
+      replicationPluginSpoolMaxGb:
+        type: number
       replicationPluginStallTimeout:
         type: integer
       replicationPluginSubscriberTimeout:
@@ -5906,6 +6001,8 @@ definitions:
       replicationPluginTables:
         type: string
       replicationPluginThreads:
+        type: integer
+      replicationPluginThreadsMax:
         type: integer
       replicationSourceName:
         type: string
@@ -6254,7 +6351,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       extension:
         type: string
@@ -6278,7 +6374,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       fileIds:
         items:
@@ -7937,6 +8032,65 @@ definitions:
         description: true when file count exceeded the limit
         type: boolean
     type: object
+  wire.IndexVersion:
+    properties:
+      applied:
+        type: string
+      at:
+        type: string
+      base:
+        description: |-
+          Base: the physical name of the version's objects when its destination keeps them under it
+          for the version's life (S3: its deltas, its S3 tables; only its front is renamed at the
+          switch); "" for a destination whose version's table is renamed to the front
+        type: string
+      gtid:
+        type: string
+      index:
+        description: 'Index: the index id that built it'
+        type: string
+      initDone:
+        type: boolean
+      seq:
+        type: integer
+      sub:
+        description: |-
+          Sub: loaded from its own sub-stream (a reload beside the live stream); Seq and Applied: the
+          sub-stream's position (the last checkpoint applied, its GTID); InitDone: its init-end
+          applied, the catch-up deltas follow
+        type: boolean
+      table:
+        type: string
+      uuid:
+        type: string
+      waiting:
+        description: 'Waiting: the reason its load waits (its target short of free
+          space for a second copy)'
+        type: string
+    type: object
+  wire.IndexVersions:
+    properties:
+      building:
+        $ref: '#/definitions/wire.IndexVersion'
+      current:
+        $ref: '#/definitions/wire.IndexVersion'
+      old:
+        type: string
+      oldAfterSeq:
+        type: integer
+      oldBase:
+        description: 'OldBase: the physical base of the version switched out (Old),
+          its objects dropped with it'
+        type: string
+      oldDropAt:
+        description: 'OldDropAt: when Old is dropped at the latest (RFC 3339), with
+          or without a live checkpoint'
+        type: string
+      schema:
+        type: string
+      table:
+        type: string
+    type: object
   wire.InitProgress:
     properties:
       doneAt:
@@ -7969,6 +8123,15 @@ definitions:
           type: string
         type: array
       time:
+        type: string
+    type: object
+  wire.StageTime:
+    properties:
+      count:
+        type: integer
+      ms:
+        type: integer
+      stage:
         type: string
     type: object
 info:
@@ -14076,6 +14239,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -14869,6 +15033,43 @@ paths:
           schema:
             type: string
       summary: Start a CDC feed again from a new initial load
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links:
+    post:
+      description: 'On the child cluster''s master, every connection key of the Spider links of its indexes'' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The keys rotated, by schema
+          schema:
+            additionalProperties:
+              items:
+                type: string
+              type: array
+            type: object
+        "400":
+          description: No master, or a PostgreSQL target
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+      summary: Rotate the passwords of the cluster's Spider links
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}:
@@ -17815,6 +18016,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -18386,6 +18588,7 @@ paths:
         - auditlog
         - zfssnapback
         - optimize
+        - ariapack
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup

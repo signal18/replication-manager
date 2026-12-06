@@ -250,7 +250,10 @@ The init is **one streamed SQL**: rows flowing into the loader, which does not k
 Only the first init part an applier process applies of each table deletes its keys first
 (`initPartDeletes`): the init emptied the table (its schema element), its parts carry disjoint keys,
 and the apply resumes after the last checkpoint it recorded, so only the part in flight when a
-process stopped may be there. A delete per part made an init quadratic on an engine without an
+process stopped may be there. That is an in-place build's rule: an init part carries its rows only,
+the keys of such a delete pass taken from the rows (`TableFiles.KeyPositions`), and a version is
+never resumed (dropped at the reader's start, built again), so its parts are plain inserts
+(CDC_S3_STREAM.md, "The load speed of a build"). A delete per part made an init quadratic on an engine without an
 index (DuckDB: 11 checkpoints in 10 minutes, about 9 hours for 3M rows, dev4-dwh 30/11, WARN0372).
 On the row stores (ApplyDeleteThenInsert), the keys of a batch of 20 or more are deleted through a
 join with a session temporary table of the keys; the column stores (ApplyDeleteThenLoad: DuckDB)

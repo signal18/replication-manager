@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -291,7 +292,13 @@ func (a *applier) schemaApplied(e wire.SchemaElement, done *wire.Applied) error 
 	delete(a.parts, strings.ToLower(e.Schema+"."+e.Table))
 	key := wire.InitKey(e.Index, e.Schema, e.Table)
 	a.initRowsFrom(key) // the init-start: its rows counted from now on
-	a.initPartFailed(key)
+	if building(done, e.Schema, e.Table) != nil {
+		// a version: its tables made by this process (a version a stop interrupted is dropped,
+		// never resumed: dropInterruptedVersions), its parts plain inserts with no delete pass
+		a.initPartsApplied(key)
+	} else {
+		a.initPartFailed(key) // in place: the parts of a process's first window delete their keys first
+	}
 	delete(done.Inits, key)
 	delete(done.Paused, e.Index)
 	done.Indexes = slices.DeleteFunc(done.Indexes, func(id string) bool { return id == e.Index })
@@ -455,22 +462,61 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 		return window
 	}
 	in := cp.m.Init
-	for _, seq := range rest {
-		if len(window) >= n {
-			break
+	held := filesBytes(cp.files)
+	// the next parts read at once (each its own decompression: one after the other they held the
+	// writers 21 s per window of four parts of a gigabyte, dev3 04/12), as many as the window's
+	// count and its bytes allow, the first part's size the measure of the others'
+	k := min(n-1, len(rest))
+	if held > 0 {
+		k = min(k, int((loadWindowBytesMax-held)/held))
+	}
+	if k <= 0 {
+		return window
+	}
+	read := make([]*readCheckpoint, k)
+	var wg sync.WaitGroup
+	for i := 0; i < k; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if m, files, err := a.readCached(rest[i]); err == nil {
+				read[i] = &readCheckpoint{seq: rest[i], m: m, files: files}
+			}
+		}(i)
+	}
+	wg.Wait()
+	stop := false
+	for _, c := range read {
+		switch {
+		case stop || c == nil:
+			stop = true // read again, and its error said, when its turn comes
+			if c != nil {
+				releaseSpool(c.files)
+			}
+		case held >= loadWindowBytesMax:
+			stop = true
+			releaseSpool(c.files) // the window's bytes (its parts' files, spooled or in memory: T18)
+		case c.m.Init == nil || c.m.Init.Last || c.m.Init.Index != in.Index || c.m.Init.Schema != in.Schema || c.m.Init.Table != in.Table || !a.loadsConcurrently(c.m):
+			*next, stop = c, true
+		default:
+			window = append(window, c)
+			held += filesBytes(c.files)
 		}
-		m, files, err := readSeq(a.tr, seq)
-		if err != nil {
-			break // read again, and its error said, when its turn comes
-		}
-		c := &readCheckpoint{seq: seq, m: m, files: files}
-		if m.Init == nil || m.Init.Last || m.Init.Index != in.Index || m.Init.Schema != in.Schema || m.Init.Table != in.Table || !a.loadsConcurrently(m) {
-			*next = c
-			break
-		}
-		window = append(window, c)
 	}
 	return window
+}
+
+// loadWindowBytesMax: the most bytes of parts a load window holds (their files, on the spool's
+// disk or in memory), whatever its count in flight: parts of a gigabyte make a window of four
+const loadWindowBytesMax = 4 << 30
+
+// filesBytes is the bytes of a checkpoint's files.
+func filesBytes(files map[string][]byte) int64 {
+	var n int64
+	for _, b := range files {
+		n += int64(len(b))
+	}
+	return n
 }
 
 // loadsConcurrently: m is an init part with rows, not the last, of an index the destination
@@ -493,6 +539,7 @@ func (a *applier) loadsConcurrently(m wire.Manifest) bool {
 // moves to the last of them; a part applied after a failed one is applied again, its keys
 // deleted first (initPartFailed).
 func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*readCheckpoint, done *wire.Applied) (int, error) {
+	defer timeStage(stageWindow)()
 	in := window[0].m.Init
 	idx, ok := a.indexByID(in.Index)
 	if !ok || done.Paused[in.Index] != "" {
@@ -500,7 +547,15 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	withDeletes := a.initPartDeletes(key)
-	writes := make([]*initWrite, len(window))
+	// each part written as soon as it is prepared (its partitions and load tables made, one part
+	// at a time: metadata), the next one prepared meanwhile: the target idled while a whole window
+	// was prepared (04/12)
+	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
+	started := time.Now()
+	errs := make([]error, len(window))
+	rows := make([]int64, len(window))
+	var wg sync.WaitGroup
+	turns := map[string]chan struct{}{} // each load table's latest writer in the window (orderTurns)
 	for i, c := range window {
 		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
 		c.m.Tables = intoTable(c.m.Tables, buildTable(done, c.m.Init.Schema, c.m.Init.Table))
@@ -511,19 +566,13 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 		}
 		w, err := a.prepareInitPart(ctx, db, idx, c.m, c.files, withDeletes, building(done, c.m.Init.Schema, c.m.Init.Table))
 		if err != nil {
-			return 0, fmt.Errorf("checkpoint %d: %w", c.seq, err) // nothing written yet
+			errs[i] = err // the parts after it not started: applied again with it
+			break
 		}
-		writes[i] = w
-	}
-	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
-	started := time.Now()
-	errs := make([]error, len(window))
-	rows := make([]int64, len(window))
-	var wg sync.WaitGroup
-	for i, w := range writes {
 		if w == nil {
 			continue
 		}
+		a.orderTurns(w, turns)
 		wg.Add(1)
 		go func(i int, w *initWrite) {
 			defer wg.Done()
@@ -564,6 +613,37 @@ type initWrite struct {
 	// targets: per partition group, the table it is written into (a version's load table), its
 	// own table when absent
 	targets map[string]string
+	// after and turn: per partition group written into a load table one writer at a time, in
+	// the order of the parts (replication-plugin-load-pk-order): the turn of the previous part of
+	// the window that writes the same table (closed once it wrote it; nil none), and this part's,
+	// closed once it wrote it (orderTurns)
+	after map[string]<-chan struct{}
+	turn  map[string]chan struct{}
+}
+
+// orderTurns gives each load table group of w its turn after the previous part of the window
+// that writes the same table (last: load table -> the turn of its latest writer, the parts taken
+// in their order): the rows of a partition are appended part after part, in the source's order,
+// one writer at a time, so its pages land contiguous. Nothing with replication-plugin-load-pk-order
+// off.
+func (a *applier) orderTurns(w *initWrite, last map[string]chan struct{}) {
+	if a.cfg.NoPkOrder || w == nil {
+		return
+	}
+	for name := range w.groups {
+		lt := w.targets[name]
+		if lt == "" {
+			continue
+		}
+		if w.after == nil {
+			w.after, w.turn = map[string]<-chan struct{}{}, map[string]chan struct{}{}
+		}
+		if prev := last[lt]; prev != nil {
+			w.after[name] = prev
+		}
+		t := make(chan struct{})
+		w.turn[name], last[lt] = t, t
+	}
 }
 
 // rows is the rows of a prepared part, every group counted.
@@ -580,6 +660,7 @@ func (w *initWrite) rows() int64 {
 // metadata (partitions made ahead), so the parts of a load window are prepared one at a time,
 // then written at once (applyInitWindow).
 func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index, m wire.Manifest, files map[string][]byte, withDeletes bool, v *wire.IndexVersion) (*initWrite, error) {
+	defer timeStage(stagePrepare)()
 	if len(m.Tables) == 0 {
 		return nil, nil
 	}
@@ -594,7 +675,13 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 		var q string
 		top, ok := int64(0), false
 		for _, tf := range m.Tables {
-			if tt, tok := pt.latest(files[tf.Inserts]); tok && (!ok || tt > top) {
+			tt, tok := pt.p.startOf(tf.Partition)
+			if !tok {
+				// a file the publisher did not split: its rows read for their latest value (a part
+				// it split names its partition: a gigabyte decoded row by row took 27 s, 04/12)
+				tt, tok = pt.latest(files[tf.Inserts])
+			}
+			if tok && (!ok || tt > top) {
 				top, ok = tt, true
 			}
 		}
@@ -636,6 +723,15 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 	}
+	if targets != nil && a.loadsConcurrently(m) && a.cfg.NoPkOrder {
+		// a partition's rows of a large part in slices loaded at once into its load table (a row-lock
+		// engine: disjoint keys, no wait on each other): a gigabyte in one partition was one LOAD
+		// DATA, one target core, for 75 s (04/12). Only with replication-plugin-load-pk-order off:
+		// several writers into one InnoDB table interleave their pages, and a cold scan of it
+		// read every page alone (no read-ahead); by default a load table has one writer at a time
+		// (writeInitPart), the parallelism is the partitions'
+		groups, targets = sliceGroups(groups, targets, threadsOf(a.cfg.Threads))
+	}
 	a.countPurgeSkipped(skipped)
 	a.initSkippedAdd(wire.InitKey(in.Index, in.Schema, in.Table), skipped)
 	return &initWrite{m: m, t: t, groups: groups, withDeletes: withDeletes, targets: targets}, nil
@@ -644,11 +740,26 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 // writeInitPart writes a prepared init part, each group on its own session, threads at once,
 // and returns its rows, written whole.
 func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index, w *initWrite, threads int) (int64, error) {
+	defer timeStage(stageWrite)()
 	in, t := w.m.Init, w.t
 	jobs := map[string]func(context.Context) error{}
 	for name, g := range w.groups {
 		g := g
 		jobs[name] = func(ctx context.Context) error {
+			if t := w.turn[name]; t != nil {
+				defer close(t) // the next part's writer of this table goes on, whatever happens here
+			}
+			if prev := w.after[name]; prev != nil {
+				// the previous part's rows of this partition first: one writer at a time, in order
+				select {
+				case <-prev:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			// the write's deadline from its turn on, never counting the wait for it
+			ctx, cancel := context.WithTimeout(ctx, initPartDeadline)
+			defer cancel()
 			c, err := a.session(ctx, db)
 			if err != nil {
 				return err
@@ -659,25 +770,35 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 				table = lt
 			}
 			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
+			keys := g.keys
 			if !w.withDeletes {
 				tf.Deletes, tf.DeleteRows = "", 0
+			} else if len(keys) == 0 {
+				// an init part carries its rows only: the keys of its delete pass taken from them
+				if keys, err = keysOfRows(g.rows, t.KeyPositions); err != nil {
+					return fmt.Errorf("init part %d of %s.%s: %w", in.Part, t.Schema, t.Table, err)
+				}
 			}
-			q, err := a.dest.Apply(ctx, c, t.Schema, table, tf, map[string][]byte{"d": g.keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
+			q, err := a.dest.Apply(ctx, c, t.Schema, table, tf, map[string][]byte{"d": keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
 			if err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
 			return nil
 		}
 	}
-	if err := partitionErrors(runPartitions(ctx, threads, initPartDeadline, jobs)); err != nil {
+	if err := partitionErrors(runPartitions(ctx, threads, 0, jobs)); err != nil { // each job its own deadline
 		return 0, fmt.Errorf("index %s: init part %d of %s.%s: %w", idx.Name, in.Part, t.Schema, t.Table, err)
 	}
 	var n int64
 	for _, g := range w.groups {
 		n += g.n
 	}
+	initRowsWritten.Add(n)
 	return n, nil
 }
+
+// initRowsWritten: the init rows this process wrote (a bench's measure)
+var initRowsWritten atomic.Int64
 
 // finishInit is the init-end (the last part, applied after every other part of the init): the
 // rows checked against the source's, the destination told, its statistics measured, the init
@@ -707,9 +828,24 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		if err != nil {
 			return err
 		}
-		err = a.assembleVersion(ctx, conn, in.Schema, in.Table, v, idx)
+		assemble := timeStage(stageInitEnd)
+		err = a.assembleVersion(ctx, db, conn, in.Schema, in.Table, v, idx)
+		assemble()
 		if err == nil {
 			err = a.toTargetEngine(ctx, conn, idx, in.Schema, v)
+		}
+		if err == nil && a.cfg.PkRebuild && !dbhelper.IsPostgresConn(conn) {
+			// a version not partitioned was loaded into its table itself, by several sessions:
+			// rebuilt in primary-key order as each partition's table is (assembleVersion)
+			if p, _ := newPartitioning(idx); p == nil {
+				var has bool
+				var q string
+				if has, q, err = dbhelper.TableExists(ctx, conn, in.Schema, v.Table); err != nil {
+					err = fmt.Errorf("%w (%s)", err, q)
+				} else if has {
+					err = a.rebuildInKeyOrder(ctx, conn, in.Schema, v.Table)
+				}
+			}
 		}
 		if err == nil {
 			var has bool
@@ -752,16 +888,20 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 				if dbhelper.IsPostgresConn(db) {
 					flavor = "PostgreSQL"
 				}
+				analyze := timeStage(stageAnalyze)
 				dbhelper.AnalyzeTable(db, &version.Version{Flavor: flavor}, in.Schema+"."+loaded, false, false, "", "")
+				analyze()
 			}
-			if !idx.DocIDOn() {
-				// no document id: nothing to count
-			} else if c, err := a.session(ctx, db); err == nil {
-				err = a.checkDocIDCount(ctx, c, idx, in.Schema, loaded)
-				closeConn(c)
-				if err != nil {
-					return fmt.Errorf("index %s: %w", idx.Name, err)
-				}
+			if idx.DocIDOn() {
+				// counted after the switch, in the background (a count of 24M rows held the switch
+				// 45 s): a collision is reported (WARN0376), never a reason to hold the index
+				docIDCheckDue(idx)
+			}
+		}
+		if v != nil {
+			// packed before it is read (a VersionPacker: packed Aria)
+			if err := a.packVersion(ctx, db, idx, in.Schema, loaded); err != nil {
+				return fmt.Errorf("index %s: the pack of version %s: %w", idx.Name, v.UUID, err)
 			}
 		}
 		if v != nil && v.Sub {
@@ -894,6 +1034,53 @@ func (a *applier) initPartFailed(key string) {
 	delete(a.initClean, key)
 }
 
+// keysOfRows is the keys of rows (TSV lines), one line each: the fields at pos (the key columns'
+// places in a row, TableFiles.KeyPositions).
+func keysOfRows(rows []byte, pos []int) ([]byte, error) {
+	if len(pos) == 0 {
+		return nil, fmt.Errorf("its keys to delete first, and no key positions in its manifest")
+	}
+	out := make([]byte, 0, len(rows)/4)
+	k := make([]interface{}, len(pos))
+	for len(rows) > 0 {
+		var r []byte
+		r, rows = cutLine(rows)
+		fields := wire.DecodeTSV(r)
+		for i, p := range pos {
+			if p < 0 || p >= len(fields) {
+				return nil, fmt.Errorf("a row of %d values holds no key at %d", len(fields), p)
+			}
+			k[i] = nil
+			if fields[p] != nil {
+				k[i] = fields[p]
+			}
+		}
+		out = wire.EncodeTSV(out, k)
+	}
+	return out, nil
+}
+
+// initSliceBytes: the least rows' bytes of one slice of a partition's rows loaded at once
+const initSliceBytes = 64 << 20
+
+// sliceGroups splits each partition group of more than initSliceBytes into slices of consecutive
+// rows (at most threads), each written into the group's table (targets): the slices of a partition
+// are named <partition>#<n>.
+func sliceGroups(groups map[string]*partRows, targets map[string]string, threads int) (map[string]*partRows, map[string]string) {
+	out, outT := map[string]*partRows{}, map[string]string{}
+	for name, g := range groups {
+		n := min(threads, len(g.rows)/initSliceBytes)
+		if n < 2 || strings.Contains(name, "#") {
+			out[name], outT[name] = g, targets[name]
+			continue
+		}
+		for sn, s := range splitRows(g, n) {
+			out[name+sn], outT[name+sn] = s, targets[name]
+		}
+	}
+	return out, outT
+}
+
 // partRows is the rows of one partition of a part, and their keys.
 type partRows struct {
 	rows, keys []byte
@@ -912,10 +1099,13 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 		return out, 0
 	}
 	var skipped int64
+	withKeys := len(keys) > 0 // an init part carries its rows only (no keys)
 	for len(rows) > 0 {
 		var r, k []byte
 		r, rows = cutLine(rows)
-		k, keys = cutLine(keys)
+		if withKeys {
+			k, keys = cutLine(keys)
+		}
 		fields := wire.DecodeTSV(r)
 		var v interface{}
 		if pt.pos < len(fields) && fields[pt.pos] != nil {
@@ -932,7 +1122,9 @@ func splitByPartition(rows, keys []byte, pt *partitionedTable, now time.Time) (m
 			out[name] = g
 		}
 		g.rows = append(append(g.rows, r...), '\n')
-		g.keys = append(append(g.keys, k...), '\n')
+		if withKeys {
+			g.keys = append(append(g.keys, k...), '\n')
+		}
 		g.n++
 	}
 	return out, skipped
@@ -1256,6 +1448,32 @@ func (a *applier) maintainPartitions(ctx context.Context, db *sqlx.DB, done *wir
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// packVersion hands the version table schema.table of idx to a VersionPacker destination (its
+// closed partitions rebuilt and packed before the version is read); nothing for another one.
+func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, schema, table string) error {
+	p, ok := a.dest.(VersionPacker)
+	if !ok || db == nil || idx.PartitionColumn == "" {
+		return nil
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeConn(conn)
+	pt, err := a.partitioned(ctx, conn, idx, schema, table)
+	if err != nil || pt == nil {
+		return err
+	}
+	now := time.Now().UTC()
+	w := PartitionWork{Now: now,
+		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
+		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
+			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), deadline, jobs)
+		},
+		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
+	return p.PackVersion(ctx, w)
 }
 
 // maintainDestination hands the partitioned destinations whose init is done to a

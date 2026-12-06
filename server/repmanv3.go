@@ -565,6 +565,9 @@ func (s *ReplicationManager) PerformClusterAction(ctx context.Context, in *v3.Cl
 			if err != nil {
 				return nil, v3.NewError(codes.Unknown, err).Err()
 			}
+			if cl := s.getClusterByName(in.Cluster.Name); cl != nil && cl.SplitPathAtCreation() {
+				cl.Save()
+			}
 			return emptyResponse()
 		}
 	}

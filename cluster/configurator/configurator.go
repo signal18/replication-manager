@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/signal18/replication-manager/config"
 	v3 "github.com/signal18/replication-manager/repmanv3"
@@ -45,6 +46,7 @@ type Configurator struct {
 	DocHelp               *DocHelp          `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
 	DBDistributions       *DBDistributions  `json:"-"` // install/upgrade distribution info per tag
 	PluginDataDir         string            `json:"-"` // path to plugins/data/ for reloads
+	ariaFloorLogged       atomic.Int64      // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
 	complianceMu          sync.Mutex        // protects Pending/Active CRC fields, DBModule, ProxyModule during compliance check/accept
 	// ActiveDBCRC and ActivePrxCRC are CRC32 checksums of the compliance
 	// modules last accepted by the user. Persisted to disk so upgrades

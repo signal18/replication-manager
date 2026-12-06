@@ -67,6 +67,20 @@ InnoDB is 25% (4096 MB), with DuckDB alone 35% (5632 MB). An analytic server tha
 OLTP data moves more to the engines by setting the shares (`innodb:45,columnstore:25,duckdb:10`
 leaves InnoDB its minimum 10%).
 
+## The Aria page cache floor (04/12)
+
+Aria holds every internal on-disk temporary table (`aria_used_for_temp_tables`): a GROUP BY or a
+DISTINCT that outgrows `tmp_table_size` goes on in an Aria table read through
+`aria_pagecache_buffer_size`. The "aria" share can be small (1%: 128 MB at 16 GB) and a 21M-group
+cube on a test child then took 4000 s instead of about 400. So `aria_pagecache_buffer_size` is
+never below a floor, whatever the shares say (a share of 0 included: the temporary tables exist
+without any Aria table): max(2 x `tmp_table_size`, 1 GB), capped at 25% of `prov-db-memory`
+(rounded down to a power of two like the engine buffers), never under the 128 MB engine floor
+(`ariaFloorMB`, `ariaPagecacheMB` in `configurator_engine_mem.go`). A share above the floor is
+kept. When the floor applies, replication-manager logs it once per value (the share it replaced,
+`tmp_table_size`, the memory). The floor is outside the shares: on a 16 GB server with an Aria
+share of 1% it adds about 2 GB to the plan; the free margin (fscache) is what pays for it.
+
 ## The placeholders (cluster/srv_cnf.go)
 
 | Placeholder | Value |

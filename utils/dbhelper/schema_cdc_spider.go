@@ -73,6 +73,18 @@ func GetRangeLayout(ctx context.Context, conn *sqlx.Conn, schema, table string) 
 	if IsPostgresConn(conn) {
 		return RangeLayout{}, "", fmt.Errorf("a PostgreSQL target has no Spider front")
 	}
+	// a Spider table's partitions from its definition: information_schema.PARTITIONS asks each
+	// partition its statistics (schema_spider_safe.go)
+	if d, ok, q, err := spiderDefinitionIf(ctx, conn, schema, table); err != nil || ok {
+		if err != nil {
+			return RangeLayout{}, q, err
+		}
+		l := RangeLayout{Method: d.Method, Expression: d.Expression}
+		for _, p := range d.Parts {
+			l.Parts = append(l.Parts, RangePartition{Name: p.Name, LessThan: p.LessThan})
+		}
+		return l, q, l.check()
+	}
 	query := "SELECT PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_NAME, PARTITION_DESCRIPTION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
 	rows, err := conn.QueryxContext(ctx, query, schema, table)
 	if err != nil {
@@ -126,17 +138,35 @@ func SpiderLinkName(schema string) string { return spiderLinkName(schema) }
 // EnsureSpiderLink makes the link of the Spider fronts of schema to the tables of the same server:
 // a local account (@localhost, through the server's socket) that may only read schema, with a
 // password drawn here and never returned nor logged, and the Spider server of that name
-// (CREATE OR REPLACE SERVER, its password in mysql.servers on the target only). Run again, the
-// account gets a new password and the server with it. The returned statement is redacted (F10).
+// (CREATE OR REPLACE SERVER, its password in mysql.servers on the target only). Run again, a link
+// whose server and account exist is kept as it is (a new password would break the Spider tables
+// opened through it); a missing one is made with a new password. The returned statement is redacted (F10).
 //
 // Why a password: Spider's client cannot sign in with unix_socket (a socket-only account of the
 // server's OS user is refused, 12.3.4), so the account is a password one, bound to localhost.
 func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (string, error) {
+	return ensureSpiderLinkNamed(ctx, conn, schema, spiderLinkName(schema))
+}
+
+// ensureSpiderLinkNamed is EnsureSpiderLink with the account and server named n (a connection key
+// of its own: EnsureSpiderLinkKeys).
+func ensureSpiderLinkNamed(ctx context.Context, conn *sqlx.Conn, schema, n string) (string, error) {
 	if IsPostgresConn(conn) {
 		return "", fmt.Errorf("a PostgreSQL target has no Spider front")
 	}
 	if !partitionName.MatchString(schema) {
 		return "", fmt.Errorf("schema %q: invalid", schema)
+	}
+	// a link that exists (its server and its account) is kept: drawing its password again breaks
+	// every Spider table opened through it until it is opened again ("Access denied", then
+	// "Unable to connect to foreign data source" on the fronts sharing the key, dev3 04/12)
+	var servers, accounts int
+	q := "SELECT (SELECT COUNT(*) FROM mysql.servers WHERE Server_name = ?), (SELECT COUNT(*) FROM mysql.user WHERE User = ? AND Host = 'localhost')"
+	if err := conn.QueryRowContext(ctx, q, n, n).Scan(&servers, &accounts); err != nil {
+		return q, err
+	}
+	if servers > 0 && accounts > 0 {
+		return "", nil
 	}
 	var socket string
 	if err := conn.QueryRowContext(ctx, "SELECT @@socket").Scan(&socket); err != nil {
@@ -150,7 +180,7 @@ func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (stri
 		return "", err
 	}
 	pw := hex.EncodeToString(b)
-	stmts, redacted := spiderLinkStatements(schema, socket, pw)
+	stmts, redacted := spiderLinkStatementsNamed(schema, n, socket, pw)
 	for i, q := range stmts {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return redacted[i], err
@@ -161,7 +191,11 @@ func EnsureSpiderLink(ctx context.Context, conn *sqlx.Conn, schema string) (stri
 
 // spiderLinkStatements are EnsureSpiderLink's statements, and the same with the password masked.
 func spiderLinkStatements(schema, socket, pw string) ([]string, []string) {
-	n := spiderLinkName(schema)
+	return spiderLinkStatementsNamed(schema, spiderLinkName(schema), socket, pw)
+}
+
+// spiderLinkStatementsNamed are the statements of the link n (its account and its server).
+func spiderLinkStatementsNamed(schema, n, socket, pw string) ([]string, []string) {
 	account := "'" + n + "'@'localhost'"
 	stmts := []string{
 		"CREATE OR REPLACE USER " + account + " IDENTIFIED BY '%s'",
@@ -297,25 +331,21 @@ func SpiderFrontStatementsOf(schema, table, base string, tables map[string]strin
 }
 
 // FrontPartitionTables is the table each partition of the Spider front schema.table reads (its
-// COMMENT's table), by partition: where a partition's current S3 table is found.
+// COMMENT's table), by partition: where a partition's current S3 table is found. Read from the
+// front's definition (SHOW CREATE TABLE), never from information_schema.PARTITIONS, which asks a
+// Spider partition its statistics (schema_spider_safe.go).
 func FrontPartitionTables(ctx context.Context, conn *sqlx.Conn, schema, table string) (map[string]string, string, error) {
-	query := "SELECT PARTITION_NAME, PARTITION_COMMENT FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL"
-	rows, err := conn.QueryxContext(ctx, query, schema, table)
+	d, query, err := GetSpiderDefinition(ctx, conn, schema, table)
 	if err != nil {
 		return nil, query, err
 	}
-	defer rows.Close()
 	out := map[string]string{}
-	for rows.Next() {
-		var name, comment string
-		if err := rows.Scan(&name, &comment); err != nil {
-			return nil, query, err
-		}
-		if m := frontTableRe.FindStringSubmatch(comment); m != nil {
-			out[name] = m[1]
+	for _, p := range d.Parts {
+		if m := frontTableRe.FindStringSubmatch(p.Comment); m != nil {
+			out[p.Name] = m[1]
 		}
 	}
-	return out, query, rows.Err()
+	return out, query, nil
 }
 
 var frontTableRe = regexp.MustCompile(`table "([^"]+)"`)

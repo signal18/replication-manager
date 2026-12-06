@@ -683,6 +683,9 @@ func (server *ServerMonitor) setTaskCookie(task string) error {
 	// ZFS — dbjobs runs zfs rollback on DB host
 	case config.ConstTaskZFS:
 		return server.createCookie("cookie_waitzfssnapback")
+	// packed Aria — dbjobs packs the pending CDC pack requests' tables on the DB host
+	case config.ConstTaskAriaPack:
+		return server.createCookie(ariaPackCookie)
 	default:
 		return fmt.Errorf("no cookie mapping for task %s", task)
 	}
@@ -733,6 +736,8 @@ func (server *ServerMonitor) delTaskCookie(task string) error {
 		return server.DelWaitSqlErrorlogCookie()
 	case config.ConstTaskZFS:
 		return server.delCookie("cookie_waitzfssnapback")
+	case config.ConstTaskAriaPack:
+		return server.delCookie(ariaPackCookie)
 	case config.ConstTaskDump:
 		return server.delCookie(postgresJobCookie(task))
 	default:

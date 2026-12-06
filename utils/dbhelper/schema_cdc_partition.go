@@ -107,8 +107,15 @@ func GetPartitionNames(ctx context.Context, conn *sqlx.Conn, schema, table strin
 	if IsPostgresConn(conn) {
 		return getPartitionNamesPostgres(ctx, conn, schema, table)
 	}
-	query := "SELECT PARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
 	var out []string
+	// a Spider table's partitions from its definition (schema_spider_safe.go)
+	if d, ok, q, err := spiderDefinitionIf(ctx, conn, schema, table); err != nil || ok {
+		for _, p := range d.Parts {
+			out = append(out, p.Name)
+		}
+		return out, q, err
+	}
+	query := "SELECT PARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION"
 	err := conn.SelectContext(ctx, &out, query, schema, table)
 	return out, query, err
 }

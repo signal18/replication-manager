@@ -65,6 +65,17 @@ type CDCIndexStatus struct {
 	VersionWaiting string               `json:"versionWaiting,omitempty"`
 	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now
 	InFlight int `json:"inFlight,omitempty"`
+	// PushInFlight: the checkpoint uploads its publisher runs at once now (its self-tuning)
+	PushInFlight int `json:"pushInFlight,omitempty"`
+	// Stages: the time each stage of its feed's builds took (wire.Status.Stages)
+	Stages []wire.StageTime `json:"stages,omitempty"`
+	// ReloadRequired: why its build was dropped and built again from scratch (a version a stop of
+	// its reader interrupted), until a new version starts; "" none
+	ReloadRequired string `json:"reloadRequired,omitempty"`
+	// SourceReaders, SourceReadNote: the sessions its last init read the source with, and why one
+	// only when more were asked
+	SourceReaders  int    `json:"sourceReaders,omitempty"`
+	SourceReadNote string `json:"sourceReadNote,omitempty"`
 }
 
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
@@ -103,7 +114,9 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
-				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight
+				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
+				s.Stages, s.ReloadRequired = f.Stages, f.ReloadRequired
+				s.SourceReaders, s.SourceReadNote = f.SourceReaders, f.SourceReadNote
 			}
 		}
 		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {
@@ -151,7 +164,9 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
-	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight
+	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight, st.PushInFlight
+	s.Stages, s.ReloadRequired = st.Stages, st.ReloadRequired[name]
+	s.SourceReaders, s.SourceReadNote = st.SourceReaders, st.SourceReadNote
 	s.State = "waiting"
 	for i := range st.Inits {
 		if st.Inits[i].Index == name {

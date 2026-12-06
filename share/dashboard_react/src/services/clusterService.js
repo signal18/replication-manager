@@ -72,6 +72,7 @@ export const clusterService = {
   removeReplicationPluginIndex,
   reinitReplicationPlugin,
   resetReplicationStream,
+  rotateSpiderLinks,
   cdcLinkAction,
   dropReplicationFeedSourceObjects,
   putSecretKv,
@@ -1271,6 +1272,10 @@ function removeReplicationPluginIndex(clusterName, indexName, baseURL) {
 
 // the CDC feed of a source of another engine (CDC_SOURCES.md)
 // the S3 stream of this cluster's feed (all, or an index) restarted from zero (CDC_S3_STREAM.md)
+function rotateSpiderLinks(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/rotate-spider-links`)
+}
+
 function resetReplicationStream(clusterName, streamName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reset-stream/${encodeURIComponent(streamName)}`)
 }

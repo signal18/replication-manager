@@ -106,3 +106,25 @@ func (repman *ReplicationManager) handlerMuxReplicationPluginDropSourceObjects(w
 		writeArchiveJSON(w, ReplicationFeedDropResult{Statements: ran})
 	})
 }
+
+// handlerMuxRotateSpiderLinks gives the Spider links of the cluster's index schemas new passwords.
+// @Summary Rotate the passwords of the cluster's Spider links
+// @Description On the child cluster's master, every connection key of the Spider links of its indexes' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.
+// @Tags ClusterReplicationPlugins
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {object} map[string][]string "The keys rotated, by schema"
+// @Failure 400 {string} string "No master, or a PostgreSQL target"
+// @Failure 403 {string} string "No valid ACL"
+// @Router /api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links [post]
+func (repman *ReplicationManager) handlerMuxRotateSpiderLinks(w http.ResponseWriter, r *http.Request) {
+	repman.withResticCluster(w, r, false, func(mycluster *cluster.Cluster, vars map[string]string) {
+		out, err := mycluster.RotateSpiderLinks()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeArchiveJSON(w, out)
+	})
+}

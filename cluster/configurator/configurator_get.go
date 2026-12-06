@@ -226,13 +226,14 @@ func (configurator *Configurator) GetConfigQueryCacheSize() string {
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["querycache"])), 10)
 }
 
+// GetConfigAriaCacheSize is aria_pagecache_buffer_size in MB: the "aria" share, never below the
+// floor of the internal temporary tables (ariaPagecacheMB).
 func (configurator *Configurator) GetConfigAriaCacheSize() string {
 	usable, err := configurator.getUsableMemoryMB()
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.memoryPctShared()
-	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["aria"])), 10)
+	return strconv.FormatInt(configurator.ariaPagecacheMB(usable), 10)
 }
 
 func (configurator *Configurator) GetConfigS3CacheSize() string {

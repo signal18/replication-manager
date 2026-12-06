@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -28,6 +30,12 @@ import (
 // a merge interval set back to 0 merges what the staging holds first.
 
 const applyEvery = 2 * time.Second
+
+// applyBusyEvery: the pause after a round that applied something
+const applyBusyEvery = 50 * time.Millisecond
+
+// appliedTotal: the checkpoints this process applied (live and versions' paths), a round's progress
+var appliedTotal atomic.Int64
 
 type applier struct {
 	// initClean: the init tables (InitKey) of which this process applied a part (or a load
@@ -109,6 +117,13 @@ type applier struct {
 	// up with it (applyVersions); zero: no hold
 	holdLiveUntil time.Time
 	versions      []wire.IndexVersions
+	// ahead: the checkpoints read ahead for the next load window (readAhead), by sequence
+	aheadMu sync.Mutex
+	ahead   map[int64]*readCheckpoint
+	// startedVersions: this process dropped the versions its start found building
+	// (dropInterruptedVersions); reloadRequired, what done.ReloadRequired says, for the status
+	startedVersions bool
+	reloadRequired  map[string]string
 }
 
 // fill puts what the apply did into a status line.
@@ -145,6 +160,7 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
+	st.ReloadRequired = a.reloadRequired
 	if a.inflight != nil {
 		st.InFlight = a.inflight.N()
 	}
@@ -198,17 +214,27 @@ func (a *applier) published(seq, firstSourceTime int64) {
 	a.firstTimes[seq] = firstSourceTime
 }
 
+// showVersions puts done's versions and reload-required states into the status.
+func (a *applier) showVersions(done wire.Applied) {
+	versions, reload := versionsList(done.Versions), maps.Clone(done.ReloadRequired)
+	a.mu.Lock()
+	a.versions, a.reloadRequired = versions, reload
+	a.mu.Unlock()
+}
+
 // progressed records a checkpoint applied. It also clears the error of an earlier round: a round
 // applies every checkpoint waiting before it sets its own outcome, and a backlog takes minutes
 // (an S3 index applied one checkpoint per 80 s after its target's restart). Until then, the
 // last failure (the target's "connection refused" while it was down) stayed the link's error,
 // its SQL thread shown stopped while it applied.
 func (a *applier) progressed(done wire.Applied) {
+	appliedTotal.Add(1)
 	versions := versionsList(done.Versions) // a copy: the apply goes on changing its own
+	reload := maps.Clone(done.ReloadRequired)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.done = done
-	a.versions = versions
+	a.versions, a.reloadRequired = versions, reload
 	a.err = ""
 	for seq := range a.firstTimes {
 		if seq <= done.Seq {
@@ -249,7 +275,21 @@ func closeConn(c *sqlx.Conn) {
 // TargetDB opens the plugin's target with the password of its environment; every connection of
 // an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	return endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
+	db, err := endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(targetPoolSize(cfg))
+	return db, nil
+}
+
+// targetPoolSize is the sessions the target's pool opens at most: the writers of a load window
+// (replication-plugin-threads, or the parts in flight when more: each part one writer at least)
+// and the apply's own sessions. Four, as every other pool, capped the writers at four: a window
+// of parts of a gigabyte loaded four at a time whatever the threads (dev3 04/12).
+func targetPoolSize(cfg wire.Config) int {
+	_, hi := inFlightBounds(cfg.Threads, cfg.ThreadsMax)
+	return max(threadsOf(cfg.Threads), hi) + sourcePoolBase
 }
 
 // SourceDB opens the plugin's source with the password of its environment (the denormalize
@@ -424,22 +464,41 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 	}
+	// a version a stop of this reader interrupted: dropped, never resumed, built again from scratch
+	// (once per process: a pass after an error within this process goes on with its versions)
+	if !a.startedVersions {
+		if err := a.dropInterruptedVersions(ctx, db, &done, appliedPath); err != nil {
+			a.setErr(err)
+			return
+		}
+		a.startedVersions = true
+	}
 	a.setBases(&done)
 	if k := a.keeper(); k != nil {
 		k.SetVersionBase(a.baseOf)
 	}
+	reload := maps.Clone(done.ReloadRequired)
 	a.mu.Lock()
-	a.done = done
+	a.done, a.reloadRequired = done, reload
 	if a.lastSourceTime == 0 {
 		a.lastSourceTime = done.SourceTime // the delay after a restart (lagSeconds)
 	}
 	a.mu.Unlock()
-	for {
+	for applied := appliedTotal.Load(); ; {
+		// a round that applied something is followed at once by the next (its publisher cut more
+		// meanwhile): a pause of applyEvery after each load window left the reader idle while its
+		// publisher waited for room, the two taking turns instead of overlapping (04/12)
+		wait := applyEvery
+		if n := appliedTotal.Load(); n != applied {
+			applied, wait = n, applyBusyEvery
+		}
+		idle := timeStage(stageIdle)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(applyEvery):
+		case <-time.After(wait):
 		}
+		idle()
 		// a merge interval set back to 0: the staging merged once, it would be lost otherwise
 		if a.cfg.MergeIntervalMs == 0 && !a.staged {
 			if _, err := os.Stat(mergedPath); err == nil {
@@ -495,6 +554,11 @@ func (a *applier) runOnce(ctx context.Context) {
 		if failed == nil {
 			failed = pausedError(done)
 		}
+		// the status shows the versions as this round left them: a switch, a drop, an abandon
+		// change them without a live checkpoint (a switched version stayed "building" in the
+		// status until the next checkpoint of an idle source)
+		a.showVersions(done)
+		a.docIDChecksInBackground(ctx, db, done)
 		a.setErr(failed)
 	}
 }
@@ -503,11 +567,17 @@ func (a *applier) runOnce(ctx context.Context) {
 // (returned, retried at the next round): a checkpoint of a stale range skipped, the init parts
 // of a load window at once, any other checkpoint alone. stop: ctx ended.
 func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string, tx StoreTransactor, transacted bool) (failed error, stop bool) {
-	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq))
+	run, missing := continuous(done.Seq, a.tr.Pending(done.Seq), func() (int64, bool) { return publishedMark(a.tr) })
 	if missing > 0 {
 		failed = &MissingCheckpointError{Seq: missing}
 	}
 	var next *readCheckpoint // a checkpoint read ahead by a load window, applied next
+	defer a.dropAhead()
+	defer func() {
+		if next != nil {
+			releaseSpool(next.files) // read ahead, not applied this round: read again next one
+		}
+	}()
 	for i := 0; i < len(run); i++ {
 		seq := run[i]
 		if ctx.Err() != nil {
@@ -522,6 +592,9 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		} else if wire.InStaleRanges(stale, seq) {
 			// a checkpoint of an init its publisher interrupted and publishes again: skipped,
 			// never applied (markInterruptedInit)
+			if next != nil {
+				releaseSpool(next.files)
+			}
 			next = nil
 			done.Seq = seq
 			if err := a.save(appliedPath, *done); err != nil {
@@ -535,7 +608,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		cp := next
 		next = nil
 		if cp == nil || cp.seq != seq {
-			m, files, err := readSeq(a.tr, seq)
+			m, files, err := a.readCached(seq)
 			if err != nil {
 				failed = fmt.Errorf("checkpoint %d: %w", seq, err)
 				break
@@ -545,8 +618,18 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 		if !transacted {
 			if window := a.loadWindow(cp, run[i+1:], &next); len(window) > 1 {
 				// the load mode: init parts written at once, the position the highest
-				// checkpoint with every one before it applied
+				// checkpoint with every one before it applied; the next window's parts read and
+				// decompressed meanwhile (the target idled 20 s between windows, dev3 04/12)
+				after := run[min(i+len(window), len(run)):]
+				if next != nil && len(after) > 0 && after[0] == next.seq {
+					after = after[1:]
+				}
+				ahead := a.readAhead(after, filesBytes(cp.files))
 				applied, err := a.applyInitWindow(ctx, db, window, done)
+				ahead()
+				for _, w := range window {
+					releaseSpool(w.files) // applied or to read again: its spooled entries go
+				}
 				for _, w := range window[:applied] {
 					done.Seq = w.seq
 					if w.m.GTID != "" {
@@ -580,7 +663,10 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 				break
 			}
 		}
+		applied := timeStage(stageApplyOne)
 		gtid, err := a.applyRead(ctx, db, cp.m, cp.files, done)
+		applied()
+		releaseSpool(cp.files)
 		if err != nil {
 			if transacted {
 				tx.AbortCheckpoint()
@@ -620,12 +706,7 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 // replication-plugin-threads, at most threads_max (0: 4 x threads).
 func (a *applier) inFlight() *tuner {
 	if a.inflight == nil {
-		start := threadsOf(a.cfg.Threads)
-		hi := a.cfg.ThreadsMax
-		if hi <= 0 {
-			hi = 4 * start
-		}
-		a.inflight = newTuner(start, min(hi, maxThreads))
+		a.inflight = newTuner(inFlightBounds(a.cfg.Threads, a.cfg.ThreadsMax))
 	}
 	return a.inflight
 }
@@ -730,14 +811,22 @@ func (e *MissingCheckpointError) Error() string {
 // the checkpoints waiting (ascending): run, the ones it applies now, done+1, done+2, ... up to
 // the first gap; missing, done+1 when it is absent and a later one is there (stop, never jump),
 // 0 otherwise (nothing waiting: the reader waits). A reader that never applied one (done 0)
-// starts at the first one waiting (the stream's first element).
-func continuous(done int64, pending []int64) (run []int64, missing int64) {
+// starts at the first one waiting (the stream's first element). mark reads the stream's published
+// mark (nil or none: as before, CDC_S3_STREAM.md "Concurrent uploads at the publisher"): a gap above
+// it is an upload in flight, waited for, never missing; a reader at 0 starts only at a checkpoint
+// at most one above it.
+func continuous(done int64, pending []int64, mark func() (int64, bool)) (run []int64, missing int64) {
 	if len(pending) == 0 {
 		return nil, 0
 	}
 	next := done + 1
 	if done == 0 {
 		next = pending[0]
+		if mark != nil {
+			if m, ok := mark(); ok && next > m+1 {
+				return nil, 0 // the stream's first checkpoints are still uploading
+			}
+		}
 	}
 	for _, seq := range pending {
 		if seq < next {
@@ -750,6 +839,11 @@ func continuous(done int64, pending []int64) (run []int64, missing int64) {
 		next++
 	}
 	if len(run) == 0 {
+		if mark != nil {
+			if m, ok := mark(); ok && done+1 > m {
+				return nil, 0 // above the published mark: still uploading
+			}
+		}
 		return nil, done + 1
 	}
 	return run, 0
@@ -760,6 +854,60 @@ type readCheckpoint struct {
 	seq   int64
 	m     wire.Manifest
 	files map[string][]byte
+}
+
+// readAhead reads, in the background, up to a window's checkpoints of seqs (the in-flight count,
+// and loadWindowBytesMax of them, each the size of the part measured), each decompressed into the
+// spool, for the next load window to take (readCached) while this one writes; the function
+// returned waits for the reads.
+func (a *applier) readAhead(seqs []int64, partBytes int64) func() {
+	k := min(a.inFlight().N(), len(seqs))
+	if partBytes > 0 {
+		k = min(k, int(loadWindowBytesMax/partBytes))
+	}
+	if k <= 0 {
+		return func() {}
+	}
+	var wg sync.WaitGroup
+	for _, seq := range seqs[:k] {
+		wg.Add(1)
+		go func(seq int64) {
+			defer wg.Done()
+			m, files, err := readSeq(a.tr, seq)
+			if err != nil {
+				return // read again, and its error said, when its turn comes
+			}
+			a.aheadMu.Lock()
+			if a.ahead == nil {
+				a.ahead = map[int64]*readCheckpoint{}
+			}
+			a.ahead[seq] = &readCheckpoint{seq: seq, m: m, files: files}
+			a.aheadMu.Unlock()
+		}(seq)
+	}
+	return wg.Wait
+}
+
+// readCached is checkpoint seq read ahead (readAhead), else read now.
+func (a *applier) readCached(seq int64) (wire.Manifest, map[string][]byte, error) {
+	a.aheadMu.Lock()
+	c := a.ahead[seq]
+	delete(a.ahead, seq)
+	a.aheadMu.Unlock()
+	if c != nil {
+		return c.m, c.files, nil
+	}
+	return readSeq(a.tr, seq)
+}
+
+// dropAhead releases what was read ahead and not taken (an apply round's end).
+func (a *applier) dropAhead() {
+	a.aheadMu.Lock()
+	defer a.aheadMu.Unlock()
+	for seq, c := range a.ahead {
+		releaseSpool(c.files)
+		delete(a.ahead, seq)
+	}
 }
 
 // applyRead applies one checkpoint read from the transport and returns its GTID: to the

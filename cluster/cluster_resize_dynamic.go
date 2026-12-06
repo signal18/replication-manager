@@ -355,6 +355,18 @@ const openSVCVolumeResizeTimeout = 60 * time.Second
 // on v2 it falls back to a restart. Grow safety is enforced by the caller ordering
 // (infra before the DB memory raise).
 func (cluster *Cluster) openSVCResize(server *ServerMonitor, grow bool) (bool, error) {
+	if cluster.Conf.ProvDBDockerRunArgsLimit {
+		// the container is capped at the docker scope (--memory in its run args, WARN0214): a
+		// pg_mem_limit on the om3 slice would not raise that cap, and reporting the resize applied
+		// would grow the database's buffers (innodb_buffer_pool_size) inside the unchanged cap: an
+		// OOM. Not applied: the new size takes effect at a restart (the run args rendered again),
+		// as the cpu path does (ResizeDynamicResources: OpenSVC && !ProvDBDockerRunArgsLimit).
+		cluster.CheckDynamicResourceDeploymentReady()
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Live memory resize not applied on %s: the container's memory is capped by its docker run args (prov-db-docker-run-args-limit), which a live cgroup change does not move; the database memory is kept as it is and a restart is scheduled to apply the new size", server.URL)
+		server.SetRestartCookie()
+		return false, nil
+	}
 	svc := cluster.OpenSVCConnect()
 	if !svc.IsV3() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,

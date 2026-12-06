@@ -236,7 +236,7 @@ func (s *Sink) FinishLoad(pos string, tables []string) error {
 		return err
 	}
 	c.state.GTID = pos
-	return wire.WriteState(c.statePath, c.state)
+	return c.saveState()
 }
 
 // SetOwned records what the source created on the source server for the feed (and only
@@ -246,7 +246,7 @@ func (s *Sink) SetOwned(owned []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.Owned = append([]string(nil), owned...)
-	return wire.WriteState(c.statePath, c.state)
+	return c.saveState()
 }
 
 // SourceEpoch is the source's lineage at Position (State.SourceEpoch).
@@ -262,7 +262,7 @@ func (s *Sink) SetSourceEpoch(epoch string) error {
 		return nil
 	}
 	c.state.SourceEpoch = epoch
-	return wire.WriteState(c.statePath, c.state)
+	return c.saveState()
 }
 
 // SetSource says what the source keeps for the feed, its bound and a warning ("" none).
@@ -375,6 +375,7 @@ func runSource(c *capture, ap *applier, src Source, sig <-chan os.Signal, tick f
 		c.st.InitialLoad = true
 		c.st.Description = "initial load"
 		// an initial load that did not finish: its checkpoints are replaced by the new one's
+		c.drainPush()
 		c.w.Clear()
 	}
 	c.mu.Unlock()
@@ -414,7 +415,7 @@ func stopSource(c *capture, err error) {
 	if errors.Is(err, ErrNeedsInit) {
 		c.mu.Lock()
 		c.state.NeedsInit, c.state.Reason = true, err.Error()
-		werr := wire.WriteState(c.statePath, c.state)
+		werr := c.saveState()
 		c.mu.Unlock()
 		if werr != nil {
 			fail(c, fmt.Errorf("%v; and its State: %w", err, werr))

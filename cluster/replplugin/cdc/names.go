@@ -81,6 +81,25 @@ var (
 	destIndexes = map[string]string{}
 )
 
+// sharedFronts: the shared front and slice id of each destination table that is a slice (schema.table
+// in lower case), set with destIndexes
+var sharedFronts = map[string]sharedSlice{}
+
+type sharedSlice struct {
+	table string
+	slice int
+}
+
+// SharedFrontOf is the shared front (in the same schema) and the slice id of the destination
+// schema.table when it is one slice of a table several indexes fill; "" and 0 otherwise (a
+// version's own table included: the shared front reads the live slice table only).
+func SharedFrontOf(schema, table string) (string, int) {
+	destIndexMu.Lock()
+	defer destIndexMu.Unlock()
+	s := sharedFronts[strings.ToLower(schema+"."+table)]
+	return s.table, s.slice
+}
+
 // setDestIndexes records the index of each destination of cfg: the table-mode copies, the
 // index-mode indexes. Any other table (the whole table pattern) is the default stream's, all.
 func setDestIndexes(cfg wire.Config, copies []copyDest) {
@@ -93,8 +112,14 @@ func setDestIndexes(cfg wire.Config, copies []copyDest) {
 			m[strings.ToLower(idx.Schema+"."+idx.Table)] = idx.Name
 		}
 	}
+	shared := map[string]sharedSlice{}
+	for _, idx := range cfg.Indexes {
+		if idx.SharedTable != "" && idx.Slice > 0 && idx.Schema != "" && idx.Table != "" {
+			shared[strings.ToLower(idx.Schema+"."+idx.Table)] = sharedSlice{table: idx.SharedTable, slice: idx.Slice}
+		}
+	}
 	destIndexMu.Lock()
-	destIndexes = m
+	destIndexes, sharedFronts = m, shared
 	destIndexMu.Unlock()
 }
 

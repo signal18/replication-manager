@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -92,6 +93,27 @@ func ExchangePartition(ctx context.Context, conn *sqlx.Conn, schema, table, part
 	return query, err
 }
 
+// ExchangePartitionChecked exchanges partition of schema.table with schema.with WITHOUT VALIDATION,
+// its rows' range checked before by the caller (CheckPartitionRange, run at once for several
+// partitions: each exchange takes the table's exclusive metadata lock, its check does not need it).
+// PostgreSQL: ExchangePartition's own (ATTACH checks the bounds).
+func ExchangePartitionChecked(ctx context.Context, conn *sqlx.Conn, schema, table, partition, with string) (string, error) {
+	if IsPostgresConn(conn) {
+		return exchangePartitionPostgres(ctx, conn, schema, table, partition, with)
+	}
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	w, err := quotedTable(schema, with)
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + t + " EXCHANGE PARTITION " + QuoteMySQLIdentifier(partition) + " WITH TABLE " + w + " WITHOUT VALIDATION"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
 // CheckPartitionRange checks that every row of schema.with belongs to the RANGE partition
 // partition of schema.table: its expression at or above the previous partition's bound (the
 // first partition takes every lower value and NULL) and below its own (MAXVALUE: no bound). An
@@ -110,12 +132,26 @@ func CheckPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, table, pa
 	type part struct {
 		Name, Method, Expr, Desc string
 	}
+	var parts []part
+	// a Spider table's partitions from its definition (schema_spider_safe.go)
+	d, spider, dq, err := spiderDefinitionIf(ctx, conn, schema, table)
+	if err != nil {
+		return dq, err
+	}
+	if spider {
+		q = dq
+		for _, p := range d.Parts {
+			parts = append(parts, part{Name: p.Name, Method: d.Method, Expr: d.Expression, Desc: p.LessThan})
+		}
+	}
 	rows, err := conn.QueryxContext(ctx, q, schema, table)
+	if spider {
+		rows, err = nil, nil
+	}
 	if err != nil {
 		return q, err
 	}
-	var parts []part
-	for rows.Next() {
+	for rows != nil && rows.Next() {
 		var p part
 		var name, method, expr, desc *string
 		if err := rows.Scan(&name, &method, &expr, &desc); err != nil {
@@ -129,9 +165,11 @@ func CheckPartitionRange(ctx context.Context, conn *sqlx.Conn, schema, table, pa
 		}
 		parts = append(parts, p)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return q, err
+	if rows != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return q, err
+		}
 	}
 	at := -1
 	for i, p := range parts {
@@ -371,4 +409,77 @@ func CopyRowsInto(ctx context.Context, conn *sqlx.Conn, schema, into, from strin
 	query := "REPLACE INTO " + i + " SELECT * FROM " + f
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
+}
+
+// RebuildTableInKeyOrder rebuilds schema.table so its rows are stored in primary-key order: an
+// InnoDB table loaded by several sessions at once has its clustered index's pages out of key
+// order, and a cold scan reads them one at a time, without read-ahead (a test host 04/12: a
+// partition of 7.4M rows scanned in 16.2 s, 2.85 s once rebuilt). MariaDB/MySQL: ALTER TABLE ...
+// FORCE (an online rebuild, its clustered index built sorted). PostgreSQL: nothing (a heap table,
+// read in file order whatever its key order; CLUSTER would take an exclusive lock and a full copy
+// for no scan gain), the empty statement and no error.
+func RebuildTableInKeyOrder(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", nil
+	}
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + t + " FORCE"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// ddlOnTableQuery finds the other sessions running a DDL statement on one table (its quoted
+// schema.table in the statement, one of the DDL verbs leading it).
+const ddlOnTableQuery = "SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND COMMAND = 'Query' AND INFO IS NOT NULL AND LOCATE(?, INFO) > 0 AND INFO REGEXP '^[[:space:]]*(ALTER|OPTIMIZE|TRUNCATE|CREATE([[:space:]]+UNIQUE)?[[:space:]]+INDEX|DROP[[:space:]]+INDEX)[[:space:]]'"
+
+// StopDDLOnTable makes sure no other session runs a DDL statement on schema.table before the
+// caller drops it: each one found (an ALTER TABLE ... FORCE a cut process left running on the
+// server, an OPTIMIZE) is killed (KILL QUERY: an in-place rebuild rolls back, dropping its copy),
+// then the processlist is read again until none is left or wait has passed (an error then). A DROP
+// racing a running rebuild under redo pressure held dict_sys.latch past
+// innodb_fatal_semaphore_wait_threshold and the server aborted (MariaDB 12.3.4, 04/12).
+// PostgreSQL: nothing (its DDL takes the table's lock in a transaction: a DROP waits for it, no
+// server-wide latch), the empty statement. Returns the statements run.
+func StopDDLOnTable(ctx context.Context, conn *sqlx.Conn, schema, table string, wait time.Duration) ([]string, error) {
+	if IsPostgresConn(conn) {
+		return nil, nil
+	}
+	t, err := quotedTable(schema, table)
+	if err != nil {
+		return nil, err
+	}
+	var ran []string
+	deadline := time.Now().Add(wait)
+	killed := map[int64]bool{}
+	for {
+		var ids []int64
+		if err := conn.SelectContext(ctx, &ids, ddlOnTableQuery, t); err != nil {
+			return append(ran, ddlOnTableQuery), err
+		}
+		if len(ids) == 0 {
+			return ran, nil
+		}
+		for _, id := range ids {
+			if killed[id] {
+				continue
+			}
+			q := fmt.Sprintf("KILL QUERY %d", id)
+			if _, err := conn.ExecContext(ctx, q); err != nil && !strings.Contains(err.Error(), "1094") { // 1094: the thread ended meanwhile
+				return append(ran, q), err
+			}
+			killed[id] = true
+			ran = append(ran, q)
+		}
+		if time.Now().After(deadline) {
+			return ran, fmt.Errorf("%s: a DDL statement still runs on it (sessions %v) after %s", t, ids, wait)
+		}
+		select {
+		case <-ctx.Done():
+			return ran, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }

@@ -147,9 +147,17 @@ type Config struct {
 	BatchMB int `toml:"batch_mb" json:"batchMb"`
 	// RestoreBatchTimeoutMs, RestoreBatchMB: the period's time and size of the seed's
 	// restore (its INSERTs' size), longer than the binlog's for bigger files, fewer LOAD
-	// DATA; 0: 30000 and 64
+	// DATA; 0: 30000 and 64. RestoreBatchMB is also the size of one part of an init (a build, a
+	// reload: its encoded rows' bytes, whatever the rows' width; the last part smaller), the
+	// cutting rule of every build (repman's replication-plugin-restore-batch-gb, in MB here; 0: the
+	// default)
 	RestoreBatchTimeoutMs int `toml:"restore_batch_timeout_ms" json:"restoreBatchTimeoutMs"`
 	RestoreBatchMB        int `toml:"restore_batch_mb" json:"restoreBatchMb"`
+	// SpoolMaxMB: the most a build's spool may hold on disk while an init read by one source
+	// session (one streamed SELECT) waits for its uploads (repman's replication-plugin-spool-max-gb,
+	// in MB here); past it, or past the reserve of its filesystem, the build fails with the reason.
+	// 0: no streamed read, one session reads by ranges and pauses between them
+	SpoolMaxMB int `toml:"spool_max_mb,omitzero" json:"spoolMaxMb,omitempty"`
 	// SourceChannel: the target's native replication channel from the same source, which
 	// ignores the tables this plugin carries (replicate_ignore_table), "" when none
 	SourceChannel string `toml:"source_channel" json:"sourceChannel"`
@@ -191,6 +199,15 @@ type Config struct {
 	// false); by default every build loads a new version of the index beside the live one, switched
 	// in by one RENAME TABLE (IndexVersions, CDC_S3_STREAM.md)
 	NoShadow bool `toml:"no_shadow,omitempty" json:"noShadow,omitempty"`
+	// NoPkOrder: a version's partition load tables take several writers at once (a large part's
+	// rows of one partition in slices loaded at once), as before (replication-plugin-load-pk-order
+	// false); by default each load table has one writer at a time, its rows written in the order
+	// they come: its pages land contiguous, and a cold scan reads them with read-ahead
+	NoPkOrder bool `toml:"no_pk_order,omitempty" json:"noPkOrder,omitempty"`
+	// PkRebuild: each InnoDB load table of a version is also rebuilt in primary-key order before
+	// its exchange (ALTER TABLE ... FORCE, Threads at once, no deadline;
+	// replication-plugin-load-pk-rebuild, off by default: a second write of the whole version)
+	PkRebuild bool `toml:"pk_rebuild,omitempty" json:"pkRebuild,omitempty"`
 	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
 	// off until tested on a ColumnStore server): off, it builds in place
 	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`
@@ -467,7 +484,19 @@ type Index struct {
 	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's
 	// id: turning it on or off is a new index, filled again by its init.
 	DocID *bool `toml:"doc_id,omitempty" json:"docId,omitempty"`
+	// SharedTable, Slice: an index that fills one slice of a table several indexes fill (its Table
+	// is the slice's own, <t>_s<slice>): the shared front <t> replication-manager makes and its
+	// slice id. A destination that changes what its slice's table reads (the S3 plugin's repoint,
+	// its version switch) repoints the shared front's partitions of its slice too
+	// (dbhelper.RepointSharedFrontSlice) before dropping a table the front may read. "" and 0: none
+	SharedTable string `toml:"shared_table,omitempty" json:"sharedTable,omitempty"`
+	Slice       int    `toml:"slice,omitzero" json:"slice,omitempty"`
 }
+
+// EngineAriaPacked is the target engine of packed Aria: per-partition Aria tables packed by
+// aria_pack (read-only, compressed) behind a Spider front, written by the S3 destination's
+// per-partition path (CDC_S3_STREAM.md, "Packed Aria, per partition")
+const EngineAriaPacked = "aria-packed"
 
 // DocIDColumn is the column of an index's document id, the last of its destination table.
 const DocIDColumn = "replication_manager_doc_id"
@@ -640,6 +669,19 @@ type Status struct {
 	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now: what it loads
 	// at once, and what its publisher may cut ahead of it
 	InFlight int `json:"inFlight,omitempty"`
+	// PushInFlight: the checkpoint uploads the publisher's self-tuning runs at once now
+	PushInFlight int `json:"pushInFlight,omitempty"`
+	// SourceReaders: the sessions the last init read its source with; SourceReadNote: why one only
+	// when more were asked (the source refused the lock step: its BACKUP privilege), "" none
+	SourceReaders  int    `json:"sourceReaders,omitempty"`
+	SourceReadNote string `json:"sourceReadNote,omitempty"`
+	// Stages: the time each stage of a build took since the plugin started (busy time summed over
+	// the goroutines running it, and its count): where a build's time goes (CDC_S3_STREAM.md, "The
+	// load speed of a build")
+	Stages []StageTime `json:"stages,omitempty"`
+	// ReloadRequired: per index (its name), why its build was dropped and built again from scratch
+	// (a version a stop interrupted: never resumed), until a new version of its table starts
+	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits       []InitProgress `json:"inits,omitempty"`
@@ -915,6 +957,10 @@ type Applied struct {
 	// Paused: the indexes paused (their id), with the reason (a DDL the destination does not
 	// map): their parts are not applied until a rebuild
 	Paused map[string]string `json:"paused,omitempty"`
+	// ReloadRequired: per index (its name), why its build was dropped to be built again from
+	// scratch (a version a stop of the reader interrupted: never resumed); cleared when a new
+	// version of its table starts. A tracked state, shown in the index status.
+	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
 	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
 	// manifest: the link's delay after a restart, before its next checkpoint is applied
 	SourceTime int64 `json:"sourceTime,omitempty"`
@@ -934,6 +980,18 @@ const InFlightMark = "inflight.json"
 type InFlight struct {
 	N  int    `json:"n"`
 	At string `json:"at"`
+}
+
+// PublishedMark is the mark, in a stream's path, of the highest checkpoint its publisher uploaded
+// with every earlier one (Published), written while it uploads several at once: a reader takes a
+// gap above it for an upload in flight, a gap at or below it for a missing checkpoint; no mark, a
+// gap is missing (CDC_S3_STREAM.md, "Concurrent uploads at the publisher").
+const PublishedMark = "published.json"
+
+// Published is the content of PublishedMark.
+type Published struct {
+	Seq int64  `json:"seq"`
+	At  string `json:"at"`
 }
 
 // StreamCurrentMark is the mark, at a stream's root, naming the version whose path is the live
@@ -973,8 +1031,9 @@ type IndexVersion struct {
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
 // reads (nil: a table made before versions, or none yet), Building the version being loaded and
-// caught up, Old the table of the version switched out, kept until a live checkpoint after
-// OldAfterSeq is applied (a rollback is the same RENAME), then dropped.
+// caught up, Old the table of the version switched out, kept as the rollback (the same RENAME)
+// until a live checkpoint after OldAfterSeq is applied or OldDropAt is past, whichever first (an
+// idle source sends no checkpoint), then dropped.
 type IndexVersions struct {
 	Schema      string        `json:"schema"`
 	Table       string        `json:"table"`
@@ -982,6 +1041,8 @@ type IndexVersions struct {
 	Building    *IndexVersion `json:"building,omitempty"`
 	Old         string        `json:"old,omitempty"`
 	OldAfterSeq int64         `json:"oldAfterSeq,omitempty"`
+	// OldDropAt: when Old is dropped at the latest (RFC 3339), with or without a live checkpoint
+	OldDropAt string `json:"oldDropAt,omitempty"`
 	// OldBase: the physical base of the version switched out (Old), its objects dropped with it
 	OldBase string `json:"oldBase,omitempty"`
 }
@@ -1281,6 +1342,17 @@ type TableFiles struct {
 	// index-mode delta (the live definition's, or a version's new one): a reader applies only those
 	// of the indexes it holds
 	Index string `json:"index,omitempty"`
+	// KeyPositions: an init part, which carries its rows only (no Deletes file): the places of
+	// KeyColumns in a row of Inserts, for a build that deletes the part's keys first (an in-place
+	// build's first window, a part applied again after a failed one) to take them from the rows
+	KeyPositions []int `json:"keyPositions,omitempty"`
+}
+
+// StageTime is the time one stage of a build took: Ms busy (summed over its goroutines), Count runs.
+type StageTime struct {
+	Stage string `json:"stage"`
+	Ms    int64  `json:"ms"`
+	Count int64  `json:"count"`
 }
 
 // SourceKeyFile is one source table's changed keys: the destination columns that hold its key
@@ -1323,36 +1395,55 @@ func EncodeTSV(buf []byte, fields []interface{}) []byte {
 		if i > 0 {
 			buf = append(buf, '\t')
 		}
-		var s []byte
 		switch v := f.(type) {
 		case nil:
 			buf = append(buf, '\\', 'N')
-			continue
 		case string:
-			s = []byte(v)
+			buf = appendTSVField(buf, []byte(v))
 		case []byte:
-			s = v
+			buf = appendTSVField(buf, v)
 		default:
-			s = []byte(fmt.Sprint(v))
-		}
-		for _, c := range s {
-			switch c {
-			case '\\':
-				buf = append(buf, '\\', '\\')
-			case '\t':
-				buf = append(buf, '\\', 't')
-			case '\n':
-				buf = append(buf, '\\', 'n')
-			case '\r':
-				buf = append(buf, '\\', 'r')
-			case 0:
-				buf = append(buf, '\\', '0')
-			default:
-				buf = append(buf, c)
-			}
+			buf = appendTSVField(buf, []byte(fmt.Sprint(v)))
 		}
 	}
 	return append(buf, '\n')
+}
+
+// EncodeTSVBytes is EncodeTSV of a row of raw values (nil a NULL), as a driver's sql.RawBytes
+// give them: no value boxed, no copy but into buf (an init's rows, encoded by its readers).
+func EncodeTSVBytes(buf []byte, fields [][]byte) []byte {
+	for i, f := range fields {
+		if i > 0 {
+			buf = append(buf, '\t')
+		}
+		if f == nil {
+			buf = append(buf, '\\', 'N')
+			continue
+		}
+		buf = appendTSVField(buf, f)
+	}
+	return append(buf, '\n')
+}
+
+// appendTSVField appends one value escaped the way EncodeTSV writes it.
+func appendTSVField(buf, s []byte) []byte {
+	for _, c := range s {
+		switch c {
+		case '\\':
+			buf = append(buf, '\\', '\\')
+		case '\t':
+			buf = append(buf, '\\', 't')
+		case '\n':
+			buf = append(buf, '\\', 'n')
+		case '\r':
+			buf = append(buf, '\\', 'r')
+		case 0:
+			buf = append(buf, '\\', '0')
+		default:
+			buf = append(buf, c)
+		}
+	}
+	return buf
 }
 
 // DecodeTSV reads one row written by EncodeTSV (without its newline): nil for \N, else
@@ -1502,4 +1593,17 @@ func ParseSchemaMap(s string) (map[string]string, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// TargetSpaceFile is the file replication-manager writes beside a cluster's plugin TOMLs with the
+// free space of its master's datadir, as it knows it (the database jobs' report of the datadir's
+// file system, else information_schema.DISKS): a plugin checks the room for a version with it when
+// its target's SQL does not tell (no DISKS plugin).
+const TargetSpaceFile = "target-space.json"
+
+// TargetSpace is the content of TargetSpaceFile.
+type TargetSpace struct {
+	FreeBytes int64  `json:"freeBytes"`
+	From      string `json:"from"`
+	At        int64  `json:"at"` // Unix seconds
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,9 +295,11 @@ func (f *fakeSource) each(_ context.Context, fn func([]interface{}) error) error
 }
 
 // The init through the transport: its -schema element first (the GTID, the earliest value),
-// then its parts, bounded in rows, each with its rows' keys to delete, the last one marked.
+// then its parts, cut by bytes (their rows' encoded size, never a row count), each its rows only
+// with the key columns' places (no keys file), the last one marked.
 func TestRunInitStream(t *testing.T) {
-	j := &initJob{key: "k", keyPos: []int{0, 1}, src: &fakeSource{n: initPartRows + 5, gtid: "0-1-42"},
+	const n = 1005
+	j := &initJob{key: "k", keyPos: []int{0, 1}, src: &fakeSource{n: n, gtid: "0-1-42"}, partBytes: 4096,
 		elem: wire.SchemaElement{Index: "logs@1", Schema: "logs_p", Table: "access", Columns: []wire.Column{{Name: "id"}, {Name: "ts"}}, Key: []string{"id", "ts"}, DeleteKey: []string{"id", "ts"}}}
 	var got []wire.Manifest
 	var files []map[string][]byte
@@ -307,20 +310,45 @@ func TestRunInitStream(t *testing.T) {
 	if err != nil || gtid != "0-1-42" {
 		t.Fatal(gtid, err)
 	}
-	if len(got) != 3 || got[0].Schema == nil || got[0].Schema.GTID != "0-1-42" || got[0].Schema.PartitionFrom != "2026-01-05" {
+	if len(got) < 3 || got[0].Schema == nil || got[0].Schema.GTID != "0-1-42" || got[0].Schema.PartitionFrom != "2026-01-05" {
 		t.Fatalf("%d elements, first %+v", len(got), got[0])
 	}
-	if got[1].Init == nil || got[1].Init.Last || got[1].Tables[0].InsertRows != initPartRows || got[2].Init == nil || !got[2].Init.Last || got[2].Tables[0].InsertRows != 5 {
-		t.Fatalf("parts %+v %+v", got[1], got[2])
+	var rows int64
+	for i, m := range got[1:] {
+		tf := m.Tables[0]
+		data := files[i+1][tf.Inserts]
+		last := i == len(got)-2
+		if m.Init == nil || m.Init.Last != last || tf.Deletes != "" || tf.DeleteRows != 0 || len(files[i+1]) != 1 || !slices.Equal(tf.KeyPositions, []int{0, 1}) {
+			t.Fatalf("part %d %+v %+v", i+1, m.Init, tf)
+		}
+		// cut at its bytes: at least the target, less than the target and one more row
+		if !last && (len(data) < 4096 || len(data) > 4096+64) {
+			t.Fatalf("part %d of %d bytes", i+1, len(data))
+		}
+		if int64(bytes.Count(data, []byte{'\n'})) != tf.InsertRows {
+			t.Fatalf("part %d: %d rows said", i+1, tf.InsertRows)
+		}
+		rows += tf.InsertRows
+	}
+	if rows != n || got[len(got)-1].Init.Rows != n {
+		t.Fatalf("%d rows published, the init-end says %d", rows, got[len(got)-1].Init.Rows)
 	}
 	// its progress: every row read counted, the job's index and destination table named
 	j.name, j.estimate = "logs", 1000
-	if p := j.progress(); p.Rows != int64(initPartRows+5) || p.Index != "logs" || p.Table != "logs_p.access" || p.Estimate != 1000 {
+	if p := j.progress(); p.Rows != n || p.Index != "logs" || p.Table != "logs_p.access" || p.Estimate != 1000 {
 		t.Fatalf("progress %+v", p)
 	}
-	last := got[2].Tables[0]
-	if string(files[2][last.Inserts]) != string(files[2][last.Deletes]) || !strings.HasPrefix(string(files[2][last.Inserts]), fmt.Sprintf("%d\t2026-01-05 00:00:00\n", initPartRows+1)) {
-		t.Fatalf("part rows %q keys %q", files[2][last.Inserts], files[2][last.Deletes])
+	// the keys of a delete pass, taken from a part's rows by their places
+	first := got[1].Tables[0]
+	keys, err := keysOfRows(files[1][first.Inserts], first.KeyPositions)
+	if err != nil || string(keys) != string(files[1][first.Inserts]) || !strings.HasPrefix(string(keys), "1\t2026-01-05 00:00:00\n") {
+		t.Fatalf("keys %q %v", keys, err)
+	}
+	if _, err := keysOfRows([]byte("1\t2\n"), nil); err == nil {
+		t.Fatal("a part without key positions gives no keys")
+	}
+	if k, err := keysOfRows([]byte("1\tx\t\\N\n2\ty\tz\n"), []int{2, 0}); err != nil || string(k) != "\\N\t1\nz\t2\n" {
+		t.Fatalf("keys %q %v", k, err)
 	}
 	// a backup older than the feed's position: refused before anything is published
 	got = nil
@@ -340,16 +368,16 @@ func TestRunInitStream(t *testing.T) {
 	if _, err := runInit(context.Background(), j, func(string) error { return nil }, func(m wire.Manifest, _ map[string][]byte) error { got = append(got, m); return nil }); err != nil || len(got) != 2 || !got[1].Init.Last || len(got[1].Tables) != 0 {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if !(&initPart{n: initPartRows}).full(0, 0) || !(&initPart{rows: make([]byte, initPartBytes)}).full(0, 0) || (&initPart{n: 1}).full(0, 0) {
-		t.Fatal("part bounds")
+	// the size of a part: restore_batch_mb, else the default, at most maxInitPartMB; never rows
+	defer func(mb int) { initPartMB = mb }(initPartMB)
+	for _, c := range []struct{ mb, want int }{{0, defaultInitPartMB}, {256, 256}, {1 << 20, maxInitPartMB}} {
+		initPartMB = c.mb
+		if got := initPartBytes(); got != c.want<<20 {
+			t.Fatalf("restore_batch_mb %d: %d bytes", c.mb, got)
+		}
 	}
-	// a column store's parts are one bulk load each: far larger, still bounded
-	r, b := initPartLimits("Columnstore")
-	if r != consolidatedInitPartRows || b != consolidatedInitPartBytes || (&initPart{n: initPartRows}).full(r, b) || !(&initPart{n: r}).full(r, b) {
-		t.Fatal("column store part bounds")
-	}
-	if r, b := initPartLimits("InnoDB"); r != rowInitPartRows || b != rowInitPartBytes {
-		t.Fatal("row engine part bounds")
+	if (&initPart{n: 1 << 40}).full(1<<20) || !(&initPart{rows: make([]byte, 1<<20)}).full(1<<20) {
+		t.Fatal("a part is cut by its bytes, never its rows")
 	}
 }
 
@@ -362,6 +390,7 @@ func TestSelectSourceRanges(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-77"))
+	mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(sqlmock.NewResult(0, 0)) // one snapshot whatever the server's default
 	mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(`ts`) FROM `logs`.`access`")).WillReturnRows(sqlmock.NewRows([]string{"m"}).AddRow("2026-01-05 00:00:00"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id`, `ts` FROM `logs`.`access` ORDER BY `id` LIMIT 2")).
@@ -744,6 +773,7 @@ func TestPartitionPurge(t *testing.T) {
 	}
 	_, conn, mock := mockConn(t)
 	pt := &partitionedTable{p: p, schema: "logs_p", table: "access", pos: 1, first: d("2026-08-01"), last: d("2026-12-01")}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).
 		AddRow("p20260801").AddRow("p20260901").AddRow("p20261001").AddRow("p20261101").AddRow("p20261201"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `logs_p`.`access` DROP PARTITION `p20260801`, `p20260901`")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -757,6 +787,7 @@ func TestPartitionPurge(t *testing.T) {
 	}
 	// never the last remaining partition, even past the horizon
 	old := &partitionedTable{p: p, schema: "logs_p", table: "old", first: d("2020-01-01"), last: d("2020-01-01")}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("p20200101"))
 	if q, dropped, err := old.purge(context.Background(), conn, now); err != nil || q != "" || len(dropped) != 0 {
 		t.Fatal(q, dropped, err)
@@ -829,6 +860,7 @@ func TestEnsureReadsPartitionsAgain(t *testing.T) {
 	now := day("2026-11-28")
 	mock.ExpectExec(regexp.QuoteMeta("ADD PARTITION (PARTITION `p20261129`")).WillReturnError(&mysql.MySQLError{Number: 1517, Message: "Duplicate partition name p20261129"})
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT DATA_TYPE FROM information_schema.COLUMNS")).WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow("datetime"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB")) // its engine first: never a Spider table's statistics
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT PARTITION_NAME FROM information_schema.PARTITIONS")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("p20261120").AddRow("p20261129"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `s`.`t` ADD PARTITION (PARTITION `p20261130` VALUES LESS THAN ('2026-12-01'))")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if q, err := pt.ensure(context.Background(), conn, now, 0, false); err != nil || pt.last != d("2026-11-30") {
@@ -1008,6 +1040,7 @@ func TestPartitionOrigin(t *testing.T) {
 	}
 	defer db.Close()
 	mock.ExpectQuery("SELECT @@gtid_current_pos").WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-5"))
+	mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(sqlmock.NewResult(0, 0)) // one snapshot whatever the server's default
 	mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(`ol_w_id`) FROM `s`.`order_line1`")).WillReturnRows(sqlmock.NewRows([]string{"m"}).AddRow("1"))
 	s := &selectSource{db: sqlx.NewDb(db, "mysql"), query: "SELECT big join", partColumn: "ol_w_id", minOf: &field{schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}
@@ -1062,5 +1095,113 @@ func TestSplitRowsKeepsLinesAligned(t *testing.T) {
 	}
 	if few := splitRows(&partRows{rows: []byte("a\n"), keys: []byte("a\n"), n: 1}, 4); len(few) != 1 {
 		t.Fatalf("fewer rows than threads: %d slices", len(few))
+	}
+}
+
+// The init read by several sessions: under BACKUP STAGE BLOCK_COMMIT each opens its snapshot, the
+// GTID read once, the commit block lifted; conn gives the ranges' bounds, the readers read them at
+// once, every row given once. A source refusing the lock step is read by one session, the reason
+// kept for the status.
+func TestSelectSourceParallelReaders(t *testing.T) {
+	defer func(n int) { sourceReaders = n }(sourceReaders)
+	sourceReaders = 2
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.MatchExpectationsInOrder(false)
+	ok := sqlmock.NewResult(0, 0)
+	mock.ExpectExec("BACKUP STAGE START").WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE BLOCK_COMMIT").WillReturnResult(ok)
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(ok)
+		mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(ok)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-90"))
+	mock.ExpectExec("BACKUP STAGE END").WillReturnResult(ok)
+	// the bounds: a key that is not an integer, probed 2 rows on, three ranges
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT DATA_TYPE FROM information_schema.COLUMNS")).WillReturnRows(sqlmock.NewRows([]string{"t"}).AddRow("varchar"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` ORDER BY `id` LIMIT 1 OFFSET 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("2"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("4"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `id` FROM `logs`.`access` WHERE ((`id` > ?)) ORDER BY `id` LIMIT 1 OFFSET 1")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// the ranges, each read by a reader
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` <= ?))")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("1", "a").AddRow("2", "b"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` > ?)) AND ((d.`id` <= ?))")).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("3", "c").AddRow("4", "d"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT `id`, `ts` FROM `logs`.`access`) AS d WHERE ((d.`id` > ?))")).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("5", "e"))
+	for i := 0; i < 3; i++ {
+		mock.ExpectExec("ROLLBACK").WillReturnResult(ok)
+	}
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), schema: "logs", table: "access", cols: []string{"id", "ts"}, key: []string{"id"}, step: 2}
+	gtid, _, err := s.open(context.Background())
+	if err != nil || gtid != "0-1-90" || len(s.readers) != 2 {
+		t.Fatal(gtid, len(s.readers), err)
+	}
+	var rows []string
+	if err := s.each(context.Background(), func(r []interface{}) error {
+		rows = append(rows, string(r[0].([]byte))+string(r[1].([]byte)))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	slices.Sort(rows)
+	if strings.Join(rows, " ") != "1a 2b 3c 4d 5e" {
+		t.Fatal(rows)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	// the lock step refused: one session, the reason kept
+	db2, mock2, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	mock2.ExpectExec("BACKUP STAGE START").WillReturnError(errors.New("Access denied; you need the RELOAD or BACKUP privilege"))
+	mock2.ExpectQuery(regexp.QuoteMeta("SELECT @@gtid_current_pos")).WillReturnRows(sqlmock.NewRows([]string{"g"}).AddRow("0-1-91"))
+	mock2.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillReturnResult(ok)
+	mock2.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(ok)
+	s = &selectSource{db: sqlx.NewDb(db2, "mysql"), schema: "logs", table: "access", cols: []string{"id", "ts"}, key: []string{"id"}, step: 2}
+	if gtid, _, err := s.open(context.Background()); err != nil || gtid != "0-1-91" || len(s.readers) != 0 {
+		t.Fatal(gtid, err)
+	}
+	if n, _ := sourceReadNote.Load().(string); !strings.Contains(n, "BACKUP privilege") {
+		t.Fatalf("note %q", n)
+	}
+}
+
+// The lock step never holds the source's commits past lockStepMax: a snapshot that does not start
+// in time ends the commit block (BACKUP STAGE END) and the init is read by one session, the reason
+// in the status (a session not opened under the block held a source's commits for minutes, 04/12).
+func TestLockStepBounded(t *testing.T) {
+	defer func(n int, d time.Duration) { sourceReaders, lockStepMax = n, d }(sourceReaders, lockStepMax)
+	sourceReaders, lockStepMax = 2, 300*time.Millisecond
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.MatchExpectationsInOrder(false)
+	ok := sqlmock.NewResult(0, 0)
+	mock.ExpectExec("BACKUP STAGE START").WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE BLOCK_COMMIT").WillReturnResult(ok)
+	mock.ExpectExec("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ").WillDelayFor(2 * time.Second).WillReturnResult(ok)
+	mock.ExpectExec("BACKUP STAGE END").WillReturnResult(ok)
+	s := &selectSource{db: sqlx.NewDb(db, "mysql"), schema: "logs", table: "access", cols: []string{"id"}, key: []string{"id"}, step: 2}
+	if s.conn, err = s.db.Connx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	gtid, err := s.openReaders(context.Background(), 2)
+	if err != nil || gtid != "" || len(s.readers) != 0 || time.Since(start) > 3*time.Second {
+		t.Fatal(gtid, len(s.readers), err, time.Since(start))
+	}
+	if n, _ := sourceReadNote.Load().(string); !strings.Contains(n, "the lock step") {
+		t.Fatalf("note %q", n)
+	}
+	// the commit block was ended
+	if err := mock.ExpectationsWereMet(); err != nil && strings.Contains(err.Error(), "BACKUP STAGE END") {
+		t.Fatal(err)
 	}
 }

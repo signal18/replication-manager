@@ -33,9 +33,9 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -277,6 +277,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	router.Handle("/api/clusters/{clusterName}/cdc-links/{linkId}/actions/{action}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCDCLinkAction)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxRotateSpiderLinks)),
 	)).Methods(http.MethodPost)
 	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -3892,6 +3896,16 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 	case "replication-plugin-publish-enabled":
 		// the S3 stream's capture start and stop, its TOML follows it (syncReplicationPublish)
 		mycluster.Conf.ReplicationPluginPublishEnabled = !mycluster.Conf.ReplicationPluginPublishEnabled
+	case "replication-plugin-load-pk-order":
+		// one writer at a time per load table of a version; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
+			return err
+		}
+	case "replication-plugin-load-pk-rebuild":
+		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {
+			return err
+		}
 	case "replication-plugin-feed-create-source-objects":
 		// the feed may create its publication and slot on the source: a change of the client's database (F1)
 		mycluster.Conf.ReplicationPluginFeedCreateSourceObjects = !mycluster.Conf.ReplicationPluginFeedCreateSourceObjects
@@ -5475,6 +5489,22 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			return fmt.Errorf("invalid value for %s: %q, expected 1 to 64 workers", name, value)
 		}
 		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
+			return err
+		}
+	case "replication-plugin-restore-batch-gb":
+		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || val < 0.01 || val > 4 {
+			return fmt.Errorf("invalid value for %s: %q, expected a size in GB from 0.01 to 4", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRestoreBatchGB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-spool-max-gb":
+		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || val < 0 || val > 100000 {
+			return fmt.Errorf("invalid value for %s: %q, expected a size in GB, 0 to read one source session by ranges", name, value)
+		}
+		if err := mycluster.SetReplicationPluginSpoolMaxGB(val); err != nil {
 			return err
 		}
 	case "replication-plugin-rebuild-threads":

@@ -563,9 +563,9 @@ type Cluster struct {
 	appFileConflicts  map[string]string `json:"-"`
 	// The cluster monitor's subscriptions (monitor_subscription.go): the tick is the only
 	// scheduler of the servers', proxies' and apps' checks.
-	subscriptions   monitorSubscriptions       `json:"-"`
-	proxyCheckers   map[string]*proxyChecker   `json:"-"`
-	proxyCheckersMu sync.Mutex                 `json:"-"`
+	subscriptions   monitorSubscriptions     `json:"-"`
+	proxyCheckers   map[string]*proxyChecker `json:"-"`
+	proxyCheckersMu sync.Mutex               `json:"-"`
 	// The apps' findings, by app, each replaced when that app's check ends (publishAppCheck),
 	// and their aggregate, replaced wholesale, that EmitAppErrors reads: never a half-written
 	// app. appRefreshEpoch is bumped once per published check.
@@ -674,7 +674,20 @@ type Cluster struct {
 	columnstoreFeed      atomic.Pointer[replFeed]             `json:"-"` // the seed's restore feeding replplugin-columnstore (#2015)
 	replPluginsMu        sync.Mutex                           `json:"-"`
 	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
-	replStreamKeys       sync.Map                             `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
+	// sharedFrontAt, sharedFrontWhy: the last check of the shared fronts (cluster_replplugin_front.go)
+	// and why each front it could not make was not made (WARN0379), by schema.table
+	sharedFrontAt  time.Time         `json:"-"`
+	sharedFrontWhy map[string]string `json:"-"`
+	// parallelViewAt, parallelViewRunning, parallelViewWhy: the last check of the indexes' parallel
+	// views (cluster_replplugin_views.go), one at a time, and why each view failed (WARN0380)
+	parallelViewAt      time.Time                         `json:"-"`
+	ariaPackAt          time.Time                         `json:"-"` // the last look for pending packs (cluster_replplugin_pack.go)
+	ariaPackRunning     atomic.Bool                       `json:"-"`
+	targetSpaceAt       time.Time                         `json:"-"` // the last write of the plugins' target space (cluster_replplugin_pack.go)
+	spiderGlobalsAt     time.Time                         `json:"-"` // the last check of the Spider fronts' globals (cluster_replplugin_pack.go)
+	parallelViewRunning atomic.Bool                       `json:"-"`
+	parallelViewWhy     atomic.Pointer[map[string]string] `json:"-"`
+	replStreamKeys      sync.Map                          `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
 	// ReplicationStreamsStatus: the S3 CDC stream ends of the cluster (ReplicationStreams), refreshed
 	// each tick: the GUI shows the publish as a replica of the master
 	ReplicationStreamsStatus []ReplicationStreamStatus `json:"replicationStreams"`

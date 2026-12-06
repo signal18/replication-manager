@@ -3,10 +3,14 @@ import React, { useState } from 'react'
 import styles from './styles.module.scss'
 import { useDispatch, useSelector } from 'react-redux'
 import TableType2 from '../../components/TableType2'
-import { setSetting } from '../../redux/settingsSlice'
+import { setSetting, switchSetting } from '../../redux/settingsSlice'
+import RMSwitch from '../../components/RMSwitch'
 import TextForm from '../../components/TextForm'
 import RMIconButton from '../../components/RMIconButton'
 import CommonModal from '../../components/Modals/CommonModal'
+import ConfirmModal from '../../components/Modals/ConfirmModal'
+import RMButton from '../../components/RMButton'
+import { clusterService } from '../../services/clusterService'
 import modalStyles from '../../components/Modals/styles.module.scss'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -30,6 +34,8 @@ export function analyticChildSelects(patterns, schema, table) {
 }
 
 function AnalyticChildSettings({ selectedCluster, user }) {
+  const [rotateConfirm, setRotateConfirm] = useState(false)
+  const [rotateResult, setRotateResult] = useState('')
   const dispatch = useDispatch()
   const schema = useSelector((state) => state.cluster?.shardSchema)
   const [action, setAction] = useState({ title: '', body: <></> })
@@ -53,6 +59,10 @@ function AnalyticChildSettings({ selectedCluster, user }) {
   const hMerge = `**Merge Interval**\n\nYour choice of freshness against cost, for the indexes whose engine has a consolidated apply: ColumnStore and DuckDB (the staging merged by deleting the changed keys and bulk-loading the rows) and S3 (consolidated by partition: the partition touched rebuilt and swapped in). A row engine (InnoDB, Aria, TidesDB, RocksDB) applies the events as they come and needs no merge interval.\n0: each checkpoint is applied to the copies (freshness of a few seconds).\nMore: each checkpoint goes to an InnoDB staging on this cluster, merged into the copies every this many seconds.\nOn a destination without indexes every batch of keys of a checkpoint scans its table: for tables of a few million rows or more, or a busy parent, 3600 (one hour) costs far less.\nThe default of the indexes: an index with its own merge interval (the index settings) keeps it.\n\nConfig: \`replication-plugin-merge-interval\``
   const hMergeMax = `**Merge Interval Max**\n\nThe longest merge period of an index that merges its staging (ColumnStore, DuckDB, S3). The period self-tunes: it is the merge interval while the merges are quick, and twice the average merge duration (a moving average of the last merges) when they take longer, so that at most half of the time goes to merging; the next merge is counted from the end of the last one. Above this maximum the period is held here and the staging grows between merges: WARN0375 says so.\n0: 3600 s. At most 86400. Equal to the merge interval: the self-tuning is off (the period is the merge interval).\nThe default of the indexes: an index with its own maximum (the index settings) keeps it.\n\nConfig: \`replication-plugin-merge-interval-max\``
   const hRebuildThreads = `**Rebuild Threads**\n\nThe partitions a destination rebuilds at once (the S3 archive), independent of the init threads (1 to 64). 1 by default: MariaDB 12.3's S3 engine crashes when several rebuilds open the same S3 table.\n\nConfig: \`replication-plugin-rebuild-threads\``
+  const hRestoreBatch = `**Init Part Size (GB)**\n\nThe size of one part of an index's init, a build or a reload, in GB: a part is cut when its rows' encoded bytes reach it, whatever the rows' width (a narrow row and a JSON document differ a hundred times); the last part is smaller. The parts are spooled to disk on both sides, never held in memory; a reader loads at most 4 GB of parts at once. 1 by default, 0.01 to 4 (0.25 for 256 MB). A seed's restore checkpoint takes it up to 256 MB.\n\nConfig: \`replication-plugin-restore-batch-gb\``
+  const hSpoolMax = `**Spool Max (GB)**\n\nWhen the source is read by one session (its user lacks the BACKUP privilege, or Init Threads is 1), a build reads it with one streamed SELECT, never paused: the parts it cuts wait on disk, in the spool, for their upload. This caps the spool, in GB; past it, or under 10% free space on its filesystem, the build fails with the reason in the index status and is tried again later. 64 by default. 0: one session reads the source by key ranges instead, pausing between them (slower, no spool).\n\nConfig: \`replication-plugin-spool-max-gb\``
+  const hLoadPkOrder = `**Load In Primary Key Order**\n\nA build loads each partition of a new version into a table of its own. On, that table has one writer at a time (the build's writers work on different partitions), so its rows land on contiguous pages: a scan that reads from disk then uses InnoDB's read-ahead. Off, a large part's rows of one partition are loaded in slices at once, which interleaves their pages (a cold scan of a 7.4M-row partition took 16 s instead of 3 s). On by default.\n\nConfig: \`replication-plugin-load-pk-order\``
+  const hLoadPkRebuild = `**Rebuild In Primary Key Order**\n\nOn, each InnoDB partition table of a new version is also rebuilt in primary-key order (ALTER TABLE ... FORCE, Init Threads at once) before it joins the version: a second write of the whole version, which took longer than the load itself on a slow disk. Other engines are never rebuilt (RocksDB keeps its rows in key order itself; an Aria or S3 table is read in file order). Off by default.\n\nConfig: \`replication-plugin-load-pk-rebuild\``
   const hThreads = `**Init Threads**\n\nThe workers that load an index's init on this child, one partition of its destination each at a time (1 to 64).\n\nConfig: \`replication-plugin-threads\``
 
   const dataObject = [
@@ -61,6 +71,10 @@ function AnalyticChildSettings({ selectedCluster, user }) {
     { clusterSetting: 'replication-plugin-source', key: 'Replication Plugin Source', help: h(hSource, 'Replication Plugin Source'), value: (<TextForm value={conf.replicationPluginSource || 'master'} confirmTitle={'Confirm replication-plugin-source to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-source', value: v }))} />) },
     { clusterSetting: 'replication-plugin-checkpoint-interval', key: 'Checkpoint Interval (s)', help: h(hCheckpoint, 'Checkpoint Interval'), value: (<TextForm value={String(conf.replicationPluginCheckpointInterval ?? 10)} regexPattern={'^[1-9][0-9]*$'} confirmTitle={'Confirm replication-plugin-checkpoint-interval to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-checkpoint-interval', value: v }))} />) },
     { clusterSetting: 'replication-plugin-threads', key: 'Init Threads', help: h(hThreads, 'Init Threads'), value: (<TextForm value={String(conf.replicationPluginThreads || 2)} regexPattern={'^([1-9]|[1-5][0-9]|6[0-4])$'} confirmTitle={'Confirm replication-plugin-threads to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-threads', value: v }))} />) },
+    { clusterSetting: 'replication-plugin-restore-batch-gb', key: 'Init Part Size (GB)', help: h(hRestoreBatch, 'Init Part Size'), value: (<TextForm value={String(conf.replicationPluginRestoreBatchGb || 1)} regexPattern={'^(0\\.0[1-9]|0\\.[1-9][0-9]?|[1-3](\\.[0-9]{1,2})?|4(\\.0{1,2})?)$'} confirmTitle={'Confirm replication-plugin-restore-batch-gb to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-restore-batch-gb', value: v }))} />) },
+    { clusterSetting: 'replication-plugin-spool-max-gb', key: 'Spool Max (GB)', help: h(hSpoolMax, 'Spool Max'), value: (<TextForm value={String(conf.replicationPluginSpoolMaxGb ?? 64)} regexPattern={'^[0-9]+(\\.[0-9]{1,2})?$'} confirmTitle={'Confirm replication-plugin-spool-max-gb to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-spool-max-gb', value: v }))} />) },
+    { clusterSetting: 'replication-plugin-load-pk-order', key: 'Load In Primary Key Order', help: h(hLoadPkOrder, 'Load In Primary Key Order'), value: (<RMSwitch isChecked={conf.replicationPluginLoadPkOrder} isDisabled={readOnly} confirmTitle={'Confirm switch settings for replication-plugin-load-pk-order?'} onChange={() => dispatch(switchSetting({ clusterName: name, setting: 'replication-plugin-load-pk-order' }))} />) },
+    { clusterSetting: 'replication-plugin-load-pk-rebuild', key: 'Rebuild In Primary Key Order', help: h(hLoadPkRebuild, 'Rebuild In Primary Key Order'), value: (<RMSwitch isChecked={conf.replicationPluginLoadPkRebuild} isDisabled={readOnly} confirmTitle={'Confirm switch settings for replication-plugin-load-pk-rebuild?'} onChange={() => dispatch(switchSetting({ clusterName: name, setting: 'replication-plugin-load-pk-rebuild' }))} />) },
     { clusterSetting: 'replication-plugin-rebuild-threads', key: 'Rebuild Threads', help: h(hRebuildThreads, 'Rebuild Threads'), value: (<TextForm value={String(conf.replicationPluginRebuildThreads || 1)} regexPattern={'^([1-9]|[1-5][0-9]|6[0-4])$'} confirmTitle={'Confirm replication-plugin-rebuild-threads to '} onSave={(v) => dispatch(setSetting({ clusterName: name, setting: 'replication-plugin-rebuild-threads', value: v }))} />) },
     {
       clusterSetting: 'replication-plugin-merge-interval',
@@ -86,6 +100,28 @@ function AnalyticChildSettings({ selectedCluster, user }) {
         <TableType2 dataArray={dataObject} className={styles.tableWithHelp} helpColumn={true} />
       </Flex>
       {conf.replicationPluginDestination && <AnalyticChildIndexes clusterName={name} readOnly={readOnly} />}
+      {conf.replicationPluginDestination && (
+        <Flex gap='2' mt='2' align='center' wrap='wrap'>
+          <RMButton isDisabled={user?.grants?.['cluster-replication'] == false} onClick={() => setRotateConfirm(true)}>Rotate Spider Link Passwords</RMButton>
+          {rotateResult && <Text fontSize='sm'>{rotateResult}</Text>}
+        </Flex>
+      )}
+      {rotateConfirm && (
+        <ConfirmModal
+          isOpen={rotateConfirm}
+          closeModal={() => setRotateConfirm(false)}
+          title={'Give every Spider link of this child (the fronts of S3, packed Aria and sliced indexes, the parallel views) a new password? Each front reading through a key is locked, its key made again, then the front flushed: none keeps the old password. The passwords are never shown.'}
+          onConfirmClick={async () => {
+            setRotateConfirm(false)
+            try {
+              const { data, status } = await clusterService.rotateSpiderLinks(name)
+              setRotateResult(status === 200 ? `Rotated: ${Object.entries(data || {}).map(([s, k]) => `${s} (${k.length} keys)`).join(', ') || 'no link'}` : String(data || `HTTP ${status}`))
+            } catch (e) {
+              setRotateResult(String(e?.message || 'Request failed'))
+            }
+          }}
+        />
+      )}
       <CommonModal isOpen={isCommonModalOpen} closeModal={() => setIsCommonModalOpen(false)} title={action.title} body={action.body} size='xl' />
     </>
   )

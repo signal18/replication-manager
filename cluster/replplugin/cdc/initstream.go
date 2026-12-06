@@ -5,14 +5,15 @@
 package cdc
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,34 +28,37 @@ import (
 // does not know, a SELECT on a consistent snapshot of the source (range by range in table
 // mode, the index's query in index mode) or the split dump of a backup (chunk by chunk). The
 // capture publishes, through the transport, the index's -schema element, then the rows in
-// parts of at most initPartRows rows and initPartBytes bytes (held in memory, T18: the
+// parts of initPartBytes each (held in memory, T18: the
 // transport's bound pauses the stream, nothing is spooled), the last part with the init's
 // GTID. The apply makes the destination from the -schema element and loads the parts, never
 // reading the source.
 
 const (
 	defaultRangeStep = 10000
-	initPartRows     = 10000
-	initPartBytes    = 16 << 20
-	// consolidatedInitPartRows, consolidatedInitPartBytes: the parts of an init into a column
-	// store (ApplyConsolidated): each part is one bulk load, whose fixed cost (seconds on
-	// ColumnStore) dominated a part of 10000 rows (5M rows at 3000 rows/s, a test cluster
-	// 2026-12-02). Still bounded in memory (T18), the transport's bound pausing the stream.
-	consolidatedInitPartRows  = 500000
-	consolidatedInitPartBytes = 128 << 20
-	// rowInitPartRows, rowInitPartBytes: the parts of an init into a row engine (InnoDB, Aria),
-	// each one LOAD DATA LOCAL where the target allows it (bulkLoadMinRows)
-	rowInitPartRows  = 100000
-	rowInitPartBytes = 64 << 20
+	// defaultInitPartMB: the size of one init part, its encoded rows' bytes, when
+	// restore_batch_mb is unset (CDC_S3_STREAM.md, "The load speed of a build", 3): a part is cut
+	// by bytes, never by rows (a 14-column row and a JSON document differ a hundred times), with no
+	// time gate; spooled to disk, never held in memory (spool.go)
+	defaultInitPartMB = 1024
+	// maxInitPartMB: the most restore_batch_mb gives a part, the hard bound of one part in memory
+	// (T18); the transport's bound and the reader's window bound the parts held at once
+	maxInitPartMB = 4096
 )
 
-// initPartLimits are the rows and bytes of one init part into engine.
-func initPartLimits(engine string) (rows int64, bytes int) {
-	if EngineApplyOf(engine) == ApplyConsolidated {
-		return consolidatedInitPartRows, consolidatedInitPartBytes
+// initPartMB is restore_batch_mb (Config.RestoreBatchMB), set at the plugin's start; 0 the default.
+var initPartMB int
+
+// initPartBytes is the size at which an init part is cut: its rows' encoded bytes.
+func initPartBytes() int {
+	mb := initPartMB
+	if mb <= 0 {
+		mb = defaultInitPartMB
 	}
-	return rowInitPartRows, rowInitPartBytes
+	return min(mb, maxInitPartMB) << 20
 }
+
+// sqlRawBytes is a scanned value the driver's buffer holds (sql.RawBytes).
+type sqlRawBytes = sql.RawBytes
 
 // rowSource is where an init's rows come from.
 type rowSource interface {
@@ -85,6 +89,39 @@ type selectSource struct {
 	// minOf: index mode, the source table column the partition column comes from: the init's
 	// earliest value is read there (a lower bound of the query's: its index, never the join)
 	minOf *field
+	// readers: the sessions reading the ranges at once, each on a snapshot opened at the same
+	// point of the binary log (openReaders); none: conn reads them one after the other
+	readers []*sqlx.Conn
+}
+
+// sourceReaders is how many sessions an init reads its source with (replication-plugin-threads,
+// at most maxSourceReaders), set at the plugin's start; 1 or less: one session
+var sourceReaders int
+
+// maxSourceReaders: the most sessions an init reads its source with
+const maxSourceReaders = 16
+
+// lockStepMax: the longest the lock step may hold the source's commits (BACKUP STAGE
+// BLOCK_COMMIT), and the longest its sessions take to open
+var lockStepMax = 5 * time.Second
+
+// sourcePoolBase: the source pool's own sessions (endpointDB's SetMaxOpenConns), the readers on top
+const sourcePoolBase = 4
+
+// sourceReadNote: why the last init read its source with one session although more were asked
+// (the source refused the lock step: its BACKUP privilege), "" none; in the status
+var sourceReadNote atomic.Value
+
+// lastSourceReaders: the sessions the last init read its source with, for the status
+var lastSourceReaders atomic.Int64
+
+// rangeable: the ranges of this source can be read apart (a table by its key, a query with a
+// driving table keyed): its readers can share them.
+func (s *selectSource) rangeable() bool {
+	if s.query == "" {
+		return len(s.key) > 0 && s.step > 0
+	}
+	return s.drive != nil && len(s.drive.pk) > 0 && len(s.drive.cols) == len(s.drive.pk) && s.step > 0
 }
 
 func (s *selectSource) open(ctx context.Context) (string, string, error) {
@@ -92,13 +129,25 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	if s.conn, err = s.db.Connx(ctx); err != nil {
 		return "", "", err
 	}
-	gtid, q, err := dbhelper.SelectGTIDCurrentPos(ctx, s.conn)
-	if err != nil {
-		return "", "", fmt.Errorf("%w (%s)", err, q)
+	var gtid string
+	if sourceReaders > 1 && s.rangeable() {
+		gtid, err = s.openReaders(ctx, min(sourceReaders, maxSourceReaders))
+		if err != nil {
+			return "", "", err
+		}
 	}
-	if _, err := s.conn.ExecContext(ctx, "START TRANSACTION WITH CONSISTENT SNAPSHOT"); err != nil {
-		return "", "", err
+	if len(s.readers) == 0 {
+		lastSourceReaders.Store(1)
+		var q string
+		if gtid, q, err = dbhelper.SelectGTIDCurrentPos(ctx, s.conn); err != nil {
+			return "", "", fmt.Errorf("%w (%s)", err, q)
+		}
+		// REPEATABLE READ for this session, then the snapshot: one snapshot whatever the server's default
+		if q, err := dbhelper.StartConsistentSnapshot(ctx, s.conn); err != nil {
+			return "", "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
+		}
 	}
+	var q string
 	from := ""
 	if s.partColumn != "" {
 		if s.minOf != nil {
@@ -121,6 +170,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 // transaction (wait_timeout), never a half-read result set it cannot send (net_write_timeout:
 // a 60 s pause at the queue's cap had the source abort the init's query, 04/12).
 func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) error {
+	if len(s.readers) > 0 {
+		return s.eachParallel(ctx, fn)
+	}
 	if s.query != "" {
 		return s.eachIndexRange(ctx, fn)
 	}
@@ -137,29 +189,26 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 		}
 	}
 	var after []interface{}
-	for {
+	return prefetchRanges(ctx, fn, func() ([][]interface{}, bool, error) {
+		defer timeStage(stageSourceRead)()
 		rows, q, err := dbhelper.SelectTableRange(ctx, s.conn, s.schema, s.table, s.cols, s.key, after, s.step)
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
+			return nil, false, fmt.Errorf("%w (%s)", err, q)
 		}
 		buf, err := readAll(rows)
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
-		}
-		for _, r := range buf {
-			if err := fn(r); err != nil {
-				return err
-			}
+			return nil, false, fmt.Errorf("%w (%s)", err, q)
 		}
 		if len(buf) < s.step {
-			return nil
+			return buf, false, nil
 		}
 		last := buf[len(buf)-1]
 		after = make([]interface{}, len(keyPos))
 		for i, p := range keyPos {
 			after[i] = last[p]
 		}
-	}
+		return buf, true, nil
+	})
 }
 
 // eachIndexRange reads an index's query by ranges of its driving table's primary key (the
@@ -176,31 +225,149 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 		_, err = scanEach(rows, nil, fn)
 		return err
 	}
-	var after []interface{}
-	for {
-		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, s.drive.schema, s.drive.table, s.drive.pk, after, s.step)
+	// the ranges' bounds and the ranges on conn, one after the other, read ahead of the encoding
+	next, err := s.bounds(ctx)
+	if err != nil {
+		return err
+	}
+	return prefetchRanges(ctx, fn, func() ([][]interface{}, bool, error) {
+		r, more, err := next()
 		if err != nil {
-			return fmt.Errorf("%w (%s)", err, q)
+			return nil, false, err
 		}
-		query, args, err := dbhelper.RangeQuery(s.query, s.drive.cols, after, upTo)
-		if err != nil {
-			return err
-		}
-		rows, err := s.conn.QueryContext(ctx, query, args...)
-		if err != nil {
-			return fmt.Errorf("%w (%s)", err, query)
-		}
-		buf, err := readAll(rows)
-		if err != nil {
-			return fmt.Errorf("%w (%s)", err, query)
-		}
-		for _, r := range buf {
-			if err := fn(r); err != nil {
-				return err
+		buf, err := s.readRange(ctx, s.conn, r)
+		return buf, more, err
+	})
+}
+
+// keyRange is one range of a source read by its readers: the keys after after, up to upTo (nil:
+// open above, the last one).
+type keyRange struct {
+	after, upTo []interface{}
+}
+
+// eachParallel reads the source's ranges with its readers at once: conn gives the ranges' bounds
+// (the key range-step rows on, SelectRangeUpperKey), each reader takes the next range, reads it
+// whole on its own snapshot (all opened at one point: openReaders) and hands its rows over; fn gets
+// them one range at a time, in the order they are read (an init's rows go in any order). At most
+// one range per reader is held read and not yet encoded (T18).
+func (s *selectSource) eachParallel(parent context.Context, fn func([]interface{}) error) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	ranges := make(chan keyRange, len(s.readers))
+	read := make(chan rangeRead, len(s.readers))
+	var wg sync.WaitGroup
+	var boundErr error
+	next, berr := s.bounds(ctx)
+	if berr != nil {
+		return berr
+	}
+	wg.Add(1)
+	go func() { // the bounds, on conn
+		defer wg.Done()
+		defer close(ranges)
+		for {
+			r, more, err := next()
+			if err != nil {
+				boundErr = err
+				cancel()
+				return
+			}
+			select {
+			case ranges <- r:
+			case <-ctx.Done():
+				return
+			}
+			if !more {
+				return
 			}
 		}
+	}()
+	var readers sync.WaitGroup
+	for _, c := range s.readers {
+		readers.Add(1)
+		go func(c *sqlx.Conn) {
+			defer readers.Done()
+			for r := range ranges {
+				buf, err := s.readRange(ctx, c, r)
+				select {
+				case read <- rangeRead{buf: buf, err: err}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	go func() { readers.Wait(); close(read) }()
+	var err error
+	for r := range read {
+		if err == nil && r.err != nil {
+			err = r.err
+		}
+		if err == nil {
+			err = deliver(r.buf, fn)
+		}
+		if err != nil {
+			cancel() // the readers and the bounds stop; what they still send is drained
+		}
+	}
+	wg.Wait()
+	if err == nil {
+		err = boundErr
+	}
+	if err == nil {
+		err = parent.Err() // stopped from outside: not read whole
+	}
+	return err
+}
+
+// bounds gives the ranges of the source one after the other (more: another follows), never
+// walking the keys twice: a key of one integer column is cut by arithmetic, from its MIN and MAX
+// (its index, no scan) and the table's estimated rows, each range range-step rows wide on average
+// and at most 4 x range-step keys (a key is unique: never more rows than keys); another key by a
+// probe of the key range-step rows on (SelectRangeUpperKey), on conn while the readers read.
+func (s *selectSource) bounds(ctx context.Context) (func() (keyRange, bool, error), error) {
+	schema, table, key := s.schema, s.table, s.key
+	if s.query != "" {
+		schema, table, key = s.drive.schema, s.drive.table, s.drive.pk
+	}
+	if len(key) == 1 {
+		lo, hi, ok, q, err := dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0])
+		if err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, q)
+		}
+		if ok {
+			step := int64(s.step)
+			width := step
+			if est, _, _ := dbhelper.EstimateTableRows(ctx, s.db, schema, table); est > 0 {
+				width = max(step, min(4*step, step*(hi-lo+1)/est))
+			}
+			var after []interface{}
+			from := lo - 1 // the first range starts at lo
+			return func() (keyRange, bool, error) {
+				r := keyRange{after: after}
+				upTo := from + width
+				if upTo >= hi {
+					return r, false, nil // the last range, open above
+				}
+				r.upTo = []interface{}{upTo}
+				from, after = upTo, []interface{}{upTo}
+				return r, true, nil
+			}, nil
+		}
+	}
+	var after []interface{}
+	return func() (keyRange, bool, error) {
+		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, schema, table, key, after, s.step)
+		if err != nil {
+			return keyRange{}, false, fmt.Errorf("%w (%s)", err, q)
+		}
+		r := keyRange{after: after, upTo: upTo}
 		if upTo == nil {
-			return nil // the last range, open above
+			return r, false, nil
 		}
 		after = make([]interface{}, len(upTo))
 		for i, v := range upTo {
@@ -209,7 +376,412 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 			}
 			after[i] = v
 		}
+		return r, true, nil
+	}, nil
+}
+
+// readRange reads range r whole on c: the index's query, or the table's select, restricted to the
+// keys of the range (after it, up to its bound).
+func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) ([][]interface{}, error) {
+	defer timeStage(stageSourceRead)()
+	sql, cols := s.query, []string(nil)
+	if s.query == "" {
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return nil, err
+		}
+		cols = s.key
+	} else {
+		cols = s.drive.cols
 	}
+	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	buf, err := readAll(rows)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	return buf, nil
+}
+
+// encodedChunk is a range read and encoded by a reader: its rows' TSV per destination partition,
+// and their count per partition.
+type encodedChunk struct {
+	parts map[string][]byte
+	rows  map[string]int64
+}
+
+// rowEncoder encodes a row of raw values into its partition's buffer of a chunk.
+type rowEncoder func(c *encodedChunk, vals [][]byte) error
+
+// eachEncoded is the read of a source by several readers that encode their own ranges (CDC_S3_STREAM.md,
+// "The load speed of a build", 11): each reader scans its range into raw values (sql.RawBytes:
+// no value boxed nor copied), encodes each row with enc into the range's chunk, and sink gets the
+// chunks one at a time. false: no readers, the rows go through each.
+func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
+	if len(s.readers) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	next, err := s.bounds(ctx)
+	if err != nil {
+		return true, err
+	}
+	// the ranges are numbered as cut, and their chunks go to sink in that order (the key's
+	// order): a destination partition then receives its rows in key order, part after part, and
+	// its table's pages land contiguous (replication-plugin-load-pk-order). At most 2 ranges per
+	// reader are between their cut and their hand-over (inFlight: T18), the ones read ahead of a
+	// slow range waiting for it.
+	type numbered struct {
+		i int
+		r keyRange
+	}
+	ranges := make(chan numbered)
+	inFlight := make(chan struct{}, 2*len(s.readers))
+	type result struct {
+		i   int
+		c   *encodedChunk
+		err error
+	}
+	out := make(chan result)
+	var wg, readers sync.WaitGroup
+	var boundErr error
+	wg.Add(1)
+	go func() { // the bounds, on conn
+		defer wg.Done()
+		defer close(ranges)
+		for i := 0; ; i++ {
+			select {
+			case inFlight <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			r, more, err := next()
+			if err != nil {
+				boundErr = err
+				cancel()
+				return
+			}
+			select {
+			case ranges <- numbered{i, r}:
+			case <-ctx.Done():
+				return
+			}
+			if !more {
+				return
+			}
+		}
+	}()
+	for _, c := range s.readers {
+		readers.Add(1)
+		go func(c *sqlx.Conn) {
+			defer readers.Done()
+			for r := range ranges {
+				ch, err := s.readRangeEncoded(ctx, c, r.r, enc)
+				select {
+				case out <- result{i: r.i, c: ch, err: err}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}(c)
+	}
+	go func() { readers.Wait(); close(out) }()
+	var ferr error
+	pending, nextOut := map[int]*encodedChunk{}, 0
+	for r := range out {
+		if ferr == nil && r.err != nil {
+			ferr = r.err
+		}
+		if ferr == nil {
+			pending[r.i] = r.c
+			for c, ok := pending[nextOut]; ok && ferr == nil; c, ok = pending[nextOut] {
+				delete(pending, nextOut)
+				nextOut++
+				ferr = sink(c)
+				<-inFlight
+			}
+		}
+		if ferr != nil {
+			cancel()
+		}
+	}
+	wg.Wait()
+	if ferr == nil {
+		ferr = boundErr
+	}
+	if ferr == nil {
+		ferr = parent.Err()
+	}
+	return true, ferr
+}
+
+// readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned.
+func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder) (*encodedChunk, error) {
+	read := timeStage(stageSourceRead)
+	defer read()
+	sql, cols := s.query, []string(nil)
+	if s.query == "" {
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return nil, err
+		}
+		cols = s.key
+	} else {
+		cols = s.drive.cols
+	}
+	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	raw := make([]sqlRawBytes, len(names))
+	ptrs := make([]interface{}, len(names))
+	for i := range raw {
+		ptrs[i] = &raw[i]
+	}
+	vals := make([][]byte, len(names))
+	ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, fmt.Errorf("%w (%s)", err, query)
+		}
+		for i, v := range raw {
+			vals[i] = v // RawBytes: valid until the next Scan, encoded before it
+		}
+		if err := enc(ch, vals); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, query)
+	}
+	return ch, nil
+}
+
+// streamChunkBytes: the bytes a streamed read hands from its scan to its encoding at a time
+var streamChunkBytes = 4 << 20
+
+// rawBatch is rows scanned and not encoded yet: their values' bytes one after the other, the end
+// of each value, a NULL marked (the scan copies the driver's buffer here, the encoding reads it).
+type rawBatch struct {
+	buf   []byte
+	ends  []int
+	nulls []bool
+	ncols int
+}
+
+// eachStreamed is the read of a source by one session (CDC_S3_STREAM.md, "The load speed of a
+// build", 13): one SELECT, no ranges and no probe of their bounds, its rows read continuously. The
+// scan copies the rows into batches of streamChunkBytes and a goroutine of its own encodes them and
+// hands each chunk to sink (the scan and the encoding overlap, at most two batches between them:
+// T18); sink spools them and never waits for the transport (the parts cut are uploaded by a
+// goroutine of their own), so a half-read result set is never paused and the source never meets
+// net_write_timeout. false: the source has readers (the ranges split the work between them) or
+// there is no spool to write into.
+func (s *selectSource) eachStreamed(parent context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
+	if len(s.readers) > 0 || spoolDir == "" {
+		return false, nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	sql := s.query
+	if s.query == "" {
+		var err error
+		if sql, err = dbhelper.TableSelect(s.schema, s.table, s.cols); err != nil {
+			return true, err
+		}
+	}
+	query, _, err := dbhelper.RangeQuery(sql, nil, nil, nil)
+	if err != nil {
+		return true, err
+	}
+	batches := make(chan *rawBatch, 2)
+	encDone := make(chan error, 1)
+	go func() { // the encoding
+		var eerr error
+		for b := range batches {
+			if eerr != nil {
+				continue // drained: the scan stops at the cancel
+			}
+			start := time.Now()
+			ch := &encodedChunk{parts: map[string][]byte{}, rows: map[string]int64{}}
+			vals := make([][]byte, b.ncols)
+			from := 0
+			for i, end := range b.ends {
+				c := i % b.ncols
+				vals[c] = nil
+				if !b.nulls[i] {
+					vals[c] = b.buf[from:end:end]
+				}
+				from = end
+				if c == b.ncols-1 {
+					if eerr = enc(ch, vals); eerr != nil {
+						break
+					}
+				}
+			}
+			stages.add(stageEncode, time.Since(start))
+			if eerr == nil {
+				eerr = sink(ch)
+			}
+			if eerr != nil {
+				cancel()
+			}
+		}
+		encDone <- eerr
+	}()
+	serr := func() error { // the scan
+		defer close(batches)
+		start := time.Now()
+		var waited time.Duration // the time the scan waited for the encoding, not the source's
+		defer func() { stages.add(stageSourceRead, time.Since(start)-waited) }()
+		rows, err := s.conn.QueryContext(ctx, query)
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		defer rows.Close()
+		names, err := rows.Columns()
+		if err != nil {
+			return err
+		}
+		raw := make([]sqlRawBytes, len(names))
+		ptrs := make([]interface{}, len(names))
+		for i := range raw {
+			ptrs[i] = &raw[i]
+		}
+		newBatch := func() *rawBatch {
+			return &rawBatch{buf: make([]byte, 0, streamChunkBytes+streamChunkBytes/4), ncols: len(names)}
+		}
+		b := newBatch()
+		send := func() error {
+			t := time.Now()
+			defer func() { waited += time.Since(t) }()
+			select {
+			case batches <- b:
+				b = newBatch()
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				return fmt.Errorf("%w (%s)", err, query)
+			}
+			for _, v := range raw {
+				b.buf = append(b.buf, v...)
+				b.ends = append(b.ends, len(b.buf))
+				b.nulls = append(b.nulls, v == nil)
+			}
+			if len(b.buf) >= streamChunkBytes {
+				if err := send(); err != nil {
+					return err
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("%w (%s)", err, query)
+		}
+		if len(b.ends) > 0 {
+			return send()
+		}
+		return nil
+	}()
+	eerr := <-encDone
+	if eerr != nil {
+		return true, eerr // the encoding's error, not the cancel it caused in the scan
+	}
+	if serr != nil {
+		return true, serr
+	}
+	return true, parent.Err()
+}
+
+// rangePrefetch: the ranges a source read holds ahead of the encoding (each read whole, its
+// result set closed: T18 bounds them to this many ranges of range_step rows)
+const rangePrefetch = 2
+
+type rangeRead struct {
+	buf [][]interface{}
+	err error
+}
+
+// prefetchRanges reads the source's ranges in a goroutine of their own (read: the next range,
+// whether another follows) while fn encodes the ones read, at most rangePrefetch ahead: the
+// source read and the encoding overlap instead of taking turns (the read was 70% of a publisher's
+// time, the encoding 30%, 04/12). The connection is read by that goroutine only; a range is read
+// whole and closed before it is handed over, so a pause of the encoding (the transport's room)
+// leaves the source an idle transaction, never a half-read result set.
+func prefetchRanges(ctx context.Context, fn func([]interface{}) error, read func() ([][]interface{}, bool, error)) error {
+	ranges := make(chan rangeRead, rangePrefetch)
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer close(ranges)
+		for {
+			buf, more, err := read()
+			select {
+			case ranges <- rangeRead{buf: buf, err: err}:
+			case <-stop:
+				return
+			}
+			if err != nil || !more {
+				return
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-finished // the connection is the caller's again (its ROLLBACK, its close)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case r, ok := <-ranges:
+			if !ok {
+				return nil
+			}
+			if r.err != nil {
+				return r.err
+			}
+			if err := deliver(r.buf, fn); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// deliver gives each row of a range read to fn, the time it takes counted as the encoding (the
+// hand-off to an upload, inside fn, counted apart).
+func deliver(buf [][]interface{}, fn func([]interface{}) error) error {
+	start, handOff := time.Now(), stages.total(stageHandOff)
+	defer func() { stages.add(stageEncode, time.Since(start)-(stages.total(stageHandOff)-handOff)) }()
+	for _, r := range buf {
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readAll reads rows whole (text values, nil a NULL) and closes them.
@@ -224,10 +796,94 @@ func readAll(rows *sql.Rows) ([][]interface{}, error) {
 }
 
 func (s *selectSource) close() {
-	if s.conn != nil {
-		s.conn.ExecContext(context.Background(), "ROLLBACK")
-		s.conn.Close()
+	for _, c := range append([]*sqlx.Conn{s.conn}, s.readers...) {
+		if c != nil {
+			c.ExecContext(context.Background(), "ROLLBACK")
+			c.Close()
+		}
 	}
+	s.readers = nil
+}
+
+// openReaders opens n reading sessions and conn (its ranges' bounds, the earliest partition value)
+// on one point of the binary log (CDC_S3_STREAM.md, "The load speed of a build", 9): every session
+// opened first (the source pool raised for them), then on a session of its own BACKUP STAGE START
+// and BLOCK_COMMIT (commits wait), a REPEATABLE READ snapshot started on each, the GTID read,
+// BACKUP STAGE END. The commit block never lasts more than lockStepMax, whatever happens: every
+// statement under it runs with that deadline and the END is sent in any case (a session that
+// could not be opened under the block held the source's commits for minutes, dev3 04/12). A source
+// that refuses the lock step (its BACKUP privilege, a MySQL server) or a lock step over its
+// deadline is read by conn alone, the reason in the status.
+func (s *selectSource) openReaders(ctx context.Context, n int) (string, error) {
+	// the pool of the source holds conn, the control session and the readers at once
+	s.db.SetMaxOpenConns(sourcePoolBase + n + 1)
+	octx, cancel := context.WithTimeout(ctx, lockStepMax)
+	defer cancel()
+	ctl, err := s.db.Connx(octx)
+	if err != nil {
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): its sessions could not be opened: %v", n, err))
+		return "", nil
+	}
+	defer ctl.Close()
+	readers := make([]*sqlx.Conn, 0, n)
+	drop := func() {
+		for _, c := range readers {
+			c.ExecContext(context.Background(), "ROLLBACK")
+			c.Close()
+		}
+	}
+	for i := 0; i < n; i++ {
+		c, err := s.db.Connx(octx)
+		if err != nil {
+			drop()
+			sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): its sessions could not be opened: %v", n, err))
+			return "", nil
+		}
+		readers = append(readers, c)
+	}
+	// the lock step, bounded: lctx's deadline ends every statement under the commit block
+	lctx, lcancel := context.WithTimeout(ctx, lockStepMax)
+	defer lcancel()
+	if q, err := dbhelper.BackupStage(lctx, ctl, "START"); err != nil {
+		drop()
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %v (%s): grant the BACKUP privilege to the source user", n, err, q))
+		return "", nil
+	}
+	ended := false
+	end := func() {
+		if !ended {
+			ended = true
+			ectx, ecancel := context.WithTimeout(context.Background(), lockStepMax)
+			defer ecancel()
+			if _, err := dbhelper.BackupStage(ectx, ctl, "END"); err != nil {
+				ctl.Raw(func(any) error { return driver.ErrBadConn }) // the session dropped: its lock with it
+			}
+		}
+	}
+	defer end()
+	fail := func(why string) (string, error) {
+		end()
+		drop()
+		sourceReadNote.Store(fmt.Sprintf("one session reads the source (%d asked): %s", n, why))
+		return "", nil
+	}
+	if q, err := dbhelper.BackupStage(lctx, ctl, "BLOCK_COMMIT"); err != nil {
+		return fail(fmt.Sprintf("%v (%s)", err, q))
+	}
+	for _, c := range append([]*sqlx.Conn{s.conn}, readers...) {
+		if q, err := dbhelper.StartConsistentSnapshot(lctx, c); err != nil {
+			return fail(fmt.Sprintf("the lock step: %v (%s)", err, strings.Join(q, "; ")))
+		}
+	}
+	gtid, q, err := dbhelper.SelectGTIDCurrentPos(lctx, ctl)
+	if err != nil {
+		return fail(fmt.Sprintf("the lock step: %v (%s)", err, q))
+	}
+	end()
+	s.readers = readers
+	sourceReadNote.Store("")
+	lastSourceReaders.Store(int64(len(s.readers)))
+	return gtid, nil
 }
 
 // scanEach gives each row of rows to fn as text values (nil a NULL); last, when not nil, gets
@@ -399,8 +1055,7 @@ type initJob struct {
 	rows                atomic.Int64
 	startedAt, doneAt   string
 	estSchema, estTable string // the table whose statistics estimate the total
-	// partRows, partBytes: the bounds of one part (initPartLimits of the index's engine)
-	partRows  int64
+	// partBytes: the size of one part (initPartBytes)
 	partBytes int
 	// version: the UUID of the version this init builds, drawn at its start when empty
 	version string
@@ -435,7 +1090,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 		return nil, err
 	}
 	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos, name: tc.idx.Name, estSchema: tc.srcSchema, estTable: tc.srcTable}
-	j.partRows, j.partBytes = initPartLimits(tc.idx.TargetEngineName())
+	j.partBytes = initPartBytes()
 	partPos := -1
 	if tc.part != nil {
 		p, _ := positions(cols, []string{tc.part.column})
@@ -489,7 +1144,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 		ss.minOf = meta.partitionOrigin()
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}
-	j.partRows, j.partBytes = initPartLimits(meta.idx.TargetEngineName())
+	j.partBytes = initPartBytes()
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
 		j.estSchema, j.estTable = meta.tables[0].schema, meta.tables[0].table
@@ -595,19 +1250,20 @@ func expressionType(f field) string {
 	return ""
 }
 
-// initPart is the rows of the part being filled: in memory, bounded (initPartRows,
-// initPartBytes).
+// initPart is the rows of the part being filled: in memory, bounded (initPartBytes).
 type initPart struct {
-	rows, keys []byte
-	n          int64
-	size       int // the bytes counted without holding them (a part's total over its partitions)
+	rows []byte
+	sf   *spoolFile // the rows written to a spool file instead (spoolDir set)
+	n    int64
+	size int // the bytes counted without holding them (a part's total over its partitions)
 }
 
-func (p *initPart) full(rows int64, bytes int) bool {
-	if rows <= 0 || bytes <= 0 {
-		rows, bytes = initPartRows, initPartBytes
+// full: the part reached bytes (its rows' encoded size; 0: initPartBytes).
+func (p *initPart) full(bytes int) bool {
+	if bytes <= 0 {
+		bytes = initPartBytes()
 	}
-	return p.n >= rows || len(p.rows)+len(p.keys)+p.size >= bytes
+	return len(p.rows)+p.size >= bytes
 }
 
 // initSplit routes an init's rows to their destination partition: the partition column's place in
@@ -636,15 +1292,26 @@ func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
 	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
 }
 
-// of is the partition of a row (one TSV line), "" when not partitioned.
-func (s *initSplit) of(line []byte) string {
+// ofRaw is of for a row of raw values (nil a NULL).
+func (s *initSplit) ofRaw(vals [][]byte) string {
 	if s == nil {
 		return ""
 	}
-	fields := wire.DecodeTSV(bytes.TrimSuffix(line, []byte{'\n'}))
 	var v interface{}
-	if s.pos < len(fields) && fields[s.pos] != nil {
-		v = fields[s.pos]
+	if s.pos < len(vals) && vals[s.pos] != nil {
+		v = vals[s.pos]
+	}
+	return s.p.route(v, s.first)
+}
+
+// of is the partition of a row (its values, nil a NULL), "" when not partitioned.
+func (s *initSplit) of(r []interface{}) string {
+	if s == nil {
+		return ""
+	}
+	var v interface{}
+	if s.pos < len(r) && r[s.pos] != nil {
+		v = r[s.pos]
 	}
 	return s.p.route(v, s.first)
 }
@@ -679,39 +1346,157 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	}
 	parts := map[string]*initPart{}
 	var total initPart // the part's rows and bytes, every partition counted
+	defer func() {
+		// a part not handed out (an error): its spooled files removed
+		for _, pp := range parts {
+			if pp.sf != nil {
+				pp.sf.release()
+			}
+		}
+	}()
 	n := 0
-	flush := func(last bool) error {
+	var line []byte // a row encoded, before it goes to its partition's spool file
+	// cut takes the part being filled out: its manifest and its partitions' rows; send maps its
+	// spooled files and hands it to publish
+	cut := func(last bool) cutPart {
 		n++
 		m := wire.Manifest{Init: &wire.InitPart{Index: elem.Index, Schema: elem.Schema, Table: elem.Table, Part: n, Last: last, GTID: gtid}}
 		if last {
 			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
-		files := map[string][]byte{}
 		for _, name := range slices.Sorted(maps.Keys(parts)) {
-			pp := parts[name]
 			suffix := ""
 			if name != "" {
 				suffix = "." + name
 			}
-			t := wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, DeleteRows: pp.n, InsertRows: pp.n, Partition: name,
-				Deletes: fmt.Sprintf("init-%d%s.deletes.tsv", n, suffix), Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)}
-			files[t.Deletes], files[t.Inserts] = pp.keys, pp.rows
-			m.Tables = append(m.Tables, t)
+			// the rows only: the keys, when a build needs them, are taken from the rows
+			// (KeyPositions, CDC_S3_STREAM.md "The load speed of a build", 1)
+			m.Tables = append(m.Tables, wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, KeyPositions: j.keyPos, InsertRows: parts[name].n, Partition: name,
+				Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)})
 		}
+		c := cutPart{m: m, parts: parts}
 		parts, total = map[string]*initPart{}, initPart{}
-		return publish(m, files)
+		return c
 	}
+	send := func(c cutPart) error {
+		files := map[string][]byte{}
+		var held []*spoolFile
+		var err error
+		for _, t := range c.m.Tables {
+			pp := c.parts[t.Partition]
+			files[t.Inserts] = pp.rows
+			if pp.sf != nil {
+				held = append(held, pp.sf)
+				if err == nil {
+					files[t.Inserts], err = pp.sf.mapped()
+				}
+			}
+		}
+		holdSpool(files, held)
+		if err != nil {
+			releaseSpool(files)
+			return err
+		}
+		defer timeStage(stageHandOff)()
+		if err := publish(c.m, files); err != nil {
+			releaseSpool(files) // not handed to an upload
+			return err
+		}
+		return nil
+	}
+	flush := func(last bool) error { return send(cut(last)) }
 	want := len(elem.Columns)
 	if j.doc != nil {
 		want-- // the document id, appended to each row
 	}
+	// a part's partition, made when its first rows come (spooled when the spool is set)
+	partOf := func(name string) (*initPart, error) {
+		pp := parts[name]
+		if pp == nil {
+			pp = &initPart{}
+			if spoolDir != "" {
+				// written to its file as it is encoded: a part of a gigabyte never in memory
+				var err error
+				if pp.sf, err = newSpoolFile(); err != nil {
+					return nil, err
+				}
+			}
+			parts[name] = pp
+		}
+		return pp, nil
+	}
+	// the readers encode their own ranges (eachEncoded): the rows go into the part a range at a time
+	if es, ok := j.src.(*selectSource); ok {
+		enc := func(c *encodedChunk, vals [][]byte) error {
+			if len(vals) != want {
+				return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(vals), want, elem.Schema, elem.Table)
+			}
+			name := split.ofRaw(vals)
+			b := wire.EncodeTSVBytes(c.parts[name], vals)
+			if j.doc != nil {
+				var err error
+				b[len(b)-1] = '\t' // the document id, the row's last column
+				if b, err = j.doc.idOfRaw(b, vals); err != nil {
+					return err
+				}
+				b = append(b, '\n')
+			}
+			c.parts[name] = b
+			c.rows[name]++
+			return nil
+		}
+		// a chunk's rows appended to their partitions' files of the part being filled
+		appendChunk := func(c *encodedChunk) error {
+			defer func(start time.Time) { stages.add(stageEncode, time.Since(start)) }(time.Now())
+			for _, name := range slices.Sorted(maps.Keys(c.parts)) {
+				pp, err := partOf(name)
+				if err != nil {
+					return err
+				}
+				data := c.parts[name]
+				if pp.sf != nil {
+					if _, err := pp.sf.Write(data); err != nil {
+						return err
+					}
+				} else {
+					pp.rows = append(pp.rows, data...)
+				}
+				pp.n += c.rows[name]
+				total.n += c.rows[name]
+				total.size += len(data)
+				j.rows.Add(c.rows[name])
+			}
+			return nil
+		}
+		used, err := es.eachEncoded(ctx, enc, func(c *encodedChunk) error {
+			if err := appendChunk(c); err != nil {
+				return err
+			}
+			if total.full(j.partBytes) {
+				return flush(false)
+			}
+			return nil
+		})
+		if !used && spoolMaxBytes() > 0 {
+			// one session: one streamed SELECT, its parts queued on disk for their upload, the
+			// init-end sent after them
+			if used, err = streamInit(ctx, es, enc, appendChunk, func() bool { return total.full(j.partBytes) }, cut, send); used {
+				if err != nil {
+					return "", fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)
+				}
+				return gtid, nil
+			}
+		}
+		if used {
+			if err != nil {
+				return "", fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)
+			}
+			return gtid, flush(true)
+		}
+	}
 	err = j.src.each(ctx, func(r []interface{}) error {
 		if len(r) != want {
 			return fmt.Errorf("a row of %d values for the %d columns of %s.%s", len(r), want, elem.Schema, elem.Table)
-		}
-		k := make([]interface{}, len(j.keyPos))
-		for i, p := range j.keyPos {
-			k[i] = r[p]
 		}
 		if j.doc != nil {
 			var err error
@@ -720,19 +1505,24 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			}
 		}
 		j.rows.Add(1)
-		line := wire.EncodeTSV(nil, r)
-		key := wire.EncodeTSV(nil, k)
-		name := split.of(line)
-		pp := parts[name]
-		if pp == nil {
-			pp = &initPart{}
-			parts[name] = pp
+		pp, err := partOf(split.of(r))
+		if err != nil {
+			return err
 		}
-		pp.rows, pp.keys = append(pp.rows, line...), append(pp.keys, key...)
+		if pp.sf != nil {
+			line = wire.EncodeTSV(line[:0], r)
+			if _, err := pp.sf.Write(line); err != nil {
+				return err
+			}
+			total.size += len(line)
+		} else {
+			before := len(pp.rows)
+			pp.rows = wire.EncodeTSV(pp.rows, r)
+			total.size += len(pp.rows) - before
+		}
 		pp.n++
 		total.n++
-		total.size += len(line) + len(key)
-		if total.full(j.partRows, j.partBytes) {
+		if total.full(j.partBytes) {
 			return flush(false)
 		}
 		return nil
@@ -890,6 +1680,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			}
 			return nil
 		}
+		stopCollect := collectEvery(&c.mu, func() *pusher { return c.push })
 		gtid, err := runInit(ctx, j, before, func(m wire.Manifest, files map[string][]byte) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -902,8 +1693,9 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			// the init-start published: a restart from now on finds the init interrupted and
 			// marks its checkpoints stale (markInterruptedInit)
 			c.state.InitFrom = c.state.Seq
-			return wire.WriteState(c.statePath, c.state)
+			return c.saveState()
 		})
+		stopCollect()
 		if err != nil {
 			return err
 		}
@@ -914,7 +1706,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 		c.state.Inits[j.key] = gtid
 		c.state.InitFrom = 0
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
-		err = wire.WriteState(c.statePath, c.state)
+		err = c.saveState()
 		c.mu.Unlock()
 		if err != nil {
 			return err
@@ -922,7 +1714,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 	}
 	c.mu.Lock()
 	c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339)
-	err = wire.WriteState(c.statePath, c.state)
+	err = c.saveState()
 	c.mu.Unlock()
 	if err != nil {
 		return err

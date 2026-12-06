@@ -574,8 +574,12 @@ type Config struct {
 	ReplicationPluginMergeIntervalMax        int                          `mapstructure:"replication-plugin-merge-interval-max" toml:"replication-plugin-merge-interval-max" json:"replicationPluginMergeIntervalMax"`
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
 	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
+	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
+	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
 	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
 	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`
+	ReplicationPluginLoadPkOrder             bool                         `mapstructure:"replication-plugin-load-pk-order" toml:"replication-plugin-load-pk-order" json:"replicationPluginLoadPkOrder"`
+	ReplicationPluginLoadPkRebuild           bool                         `mapstructure:"replication-plugin-load-pk-rebuild" toml:"replication-plugin-load-pk-rebuild" json:"replicationPluginLoadPkRebuild"`
 	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
 	ReplicationPluginS3Compression           string                       `mapstructure:"replication-plugin-s3-compression" toml:"replication-plugin-s3-compression" json:"replicationPluginS3Compression"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
@@ -1959,6 +1963,7 @@ const (
 	ConstTaskAuditLog           TaskName = "auditlog"
 	ConstTaskZFS                TaskName = "zfssnapback"
 	ConstTaskOptimize           TaskName = "optimize"
+	ConstTaskAriaPack           TaskName = "ariapack"       // the jobs container packs the Aria tables of the pending CDC pack requests (aria_pack, aria_chk -rq on closed files)
 	ConstTaskMariadbUpgrade     TaskName = "mariadbupgrade" // the jobs container runs mariadb-upgrade (mysql_upgrade) --upgrade-system-tables, #2022
 	ConstTaskReseedXB           TaskName = "reseedxtrabackup"
 	ConstTaskReseedMB           TaskName = "reseedmariabackup"
@@ -2026,7 +2031,9 @@ var TaskRegistry = map[TaskName]TaskDef{
 	ConstTaskAuditLog:  {Name: ConstTaskAuditLog, Capability: TaskCapRemoteOnly},
 	ConstTaskZFS:       {Name: ConstTaskZFS, Capability: TaskCapRemoteOnly},
 	// the upgrade tool of the server's own release: the database image's, in its jobs container
-	ConstTaskMariadbUpgrade:     {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
+	ConstTaskMariadbUpgrade: {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
+	// aria_pack and aria_chk on the closed table files: next to the datadir, in the jobs container
+	ConstTaskAriaPack:           {Name: ConstTaskAriaPack, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsCheck:          {Name: ConstTaskJobsCheck, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsUpgrade:        {Name: ConstTaskJobsUpgrade, Capability: TaskCapRemoteOnly},
 	ConstTaskPrintCurrentConfig: {Name: ConstTaskPrintCurrentConfig, Capability: TaskCapRemoteOnly},

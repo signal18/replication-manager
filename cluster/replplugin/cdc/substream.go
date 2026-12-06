@@ -42,6 +42,31 @@ func VersionSubStream(uuid string) string { return uuid }
 // is switched in: its publisher stops the version's cursor and removes the sub-stream.
 const VersionSwitchedMark = "switched.json"
 
+// VersionAbandonedMark is the mark the reader writes into a version's sub-stream when it dropped
+// the version (a stop of the reader interrupted its build: never resumed): its publisher's next
+// write into the path is refused, the build fails, is aborted and built again from scratch.
+const VersionAbandonedMark = "abandoned.json"
+
+// versionAbandoned is the content of VersionAbandonedMark.
+type versionAbandoned struct {
+	UUID   string `json:"uuid"`
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+// abandonedReason is the reason of tr's abandon mark, "" when its reader did not abandon it.
+func abandonedReason(tr Transport) string {
+	ss, ok := tr.(SubStreamer)
+	if !ok {
+		return ""
+	}
+	var ab versionAbandoned
+	if found, err := ss.Mark(VersionAbandonedMark, &ab); err != nil || !found {
+		return ""
+	}
+	return fmt.Sprintf("its reader dropped version %s: %s", ab.UUID, ab.Reason)
+}
+
 // subName refuses a name that is not one path element.
 func subName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {

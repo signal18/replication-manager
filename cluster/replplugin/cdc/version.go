@@ -8,8 +8,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -104,8 +107,16 @@ func dropTable(ctx context.Context, conn *sqlx.Conn, schema, table string) (stri
 		}
 		return dbhelper.DropTableConn(ctx, conn, schema, table)
 	}
+	// never a DROP while a DDL on the table runs (a rebuild a cut process left on the server):
+	// the server aborted on dict_sys.latch when a DROP raced one (04/12)
+	if ran, err := dbhelper.StopDDLOnTable(ctx, conn, schema, table, ddlStopWait); err != nil {
+		return strings.Join(ran, "; "), fmt.Errorf("before dropping %s.%s: %w", schema, table, err)
+	}
 	return dbhelper.DropTable(ctx, conn, nil, schema, table)
 }
+
+// ddlStopWait: how long a drop waits for the DDL statements it killed on its table to end
+var ddlStopWait = 2 * time.Minute
 
 // versionPartTableName is the table partition p of a version of table is loaded into.
 func versionPartTableName(table, partition, uuid string) string {
@@ -171,7 +182,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	}
 	var sub *wire.IndexVersion
 	if b := vs.Building; b != nil {
-		if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+		if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 			return "", err
 		}
 		if b.Sub && strings.EqualFold(b.UUID, e.Version) {
@@ -193,6 +204,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
 	}
 	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, uuid, pg), Index: e.Index}
+	delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
 	addVersionIndex(uuid, e.Index)
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
@@ -200,10 +212,18 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	return vs.Building.Table, nil
 }
 
-// dropVersionTables drops every table of schema whose name ends with _<uuid>: a version's.
-func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema, uuid string) error {
-	if uuid == "" {
+// dropVersionTables drops every table of schema whose name ends with _<uuid>: a version's; a
+// VersionKeeper destination drops its own objects of the version first (its delta tables in the
+// CDC schema, named by a checksum of the version's base, never by its suffix: an aborted S3 or
+// packed Aria version left its delta tables behind, 28 GB on a test child, 04/12), its front
+// made or not, the version's index told so the objects' names are its own.
+func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema string, v *wire.IndexVersion) error {
+	if v == nil || v.UUID == "" {
 		return nil
+	}
+	uuid := v.UUID
+	if v.Index != "" {
+		addVersionIndex(uuid, v.Index) // the version's objects are named after its index (IndexOfDest)
 	}
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+uuid)
 	if err != nil {
@@ -211,11 +231,18 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 	}
 	if k := a.keeper(); k != nil {
 		// the version's own objects (deltas, partitions' tables) under its base, before its front
+		fronts := []string{}
 		for _, t := range tables {
 			if strings.HasSuffix(t, "_"+uuid) {
-				if err := k.DropVersion(ctx, conn, schema, t, t); err != nil {
-					return fmt.Errorf("version %s: %w", uuid, err)
-				}
+				fronts = append(fronts, t)
+			}
+		}
+		if v.Table != "" && !slices.Contains(fronts, v.Table) {
+			fronts = append(fronts, v.Table) // its front never made (aborted early): its deltas still
+		}
+		for _, t := range fronts {
+			if err := k.DropVersion(ctx, conn, schema, t, t); err != nil {
+				return fmt.Errorf("version %s: %w", uuid, err)
 			}
 		}
 	}
@@ -278,7 +305,11 @@ func (a *applier) partLoadTables(ctx context.Context, db *sqlx.DB, idx wire.Inde
 // assembleVersion exchanges each partition's load table into the version's table, then drops it.
 // A load table left empty (a partition with no row, or exchanged already by a run a stop cut) is
 // only dropped: exchanging it again would put the empty table back in place of the rows.
-func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion, idx wire.Index) error {
+// The work of each load table that does not touch the version's table (its rows looked at, its
+// engine, its rows' range checked) runs on threads sessions at once (db; nil: conn alone, one at a
+// time), the exchanges one after the other (each takes the version table's metadata lock), the
+// drops of the load tables at once again: the init-end of 60 partitions took a minute (04/12).
+func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn, schema, base string, v *wire.IndexVersion, idx wire.Index) error {
 	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+v.UUID)
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
@@ -290,66 +321,176 @@ func (a *applier) assembleVersion(ctx context.Context, conn *sqlx.Conn, schema, 
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, q)
 	}
+	type loadTable struct {
+		p, lt         string
+		has, attached bool
+		checked       bool // its rows inside the partition's range (an exchange without validation)
+	}
+	var lts []*loadTable
 	for _, p := range parts {
-		lt := versionPartTableName(base, p, v.UUID)
-		if !slices.Contains(tables, lt) {
-			continue
+		if lt := versionPartTableName(base, p, v.UUID); slices.Contains(tables, lt) {
+			lts = append(lts, &loadTable{p: p, lt: lt})
 		}
-		has, q, err := dbhelper.TableHasRows(ctx, conn, schema, lt)
-		if err != nil {
+	}
+	// at once, each on its own session: what a load table needs before its exchange
+	prepare := func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		var q string
+		var err error
+		if l.has, q, err = dbhelper.TableHasRows(ctx, c, schema, l.lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		attached := false
-		if has {
-			// rows of a part applied again after its partition was attached (a stop or a failure
-			// at the init-end): copied into the partition, never exchanged with it (the partition
-			// would go to the load table)
-			var q string
-			if attached, q, err = dbhelper.PartitionHasRows(ctx, conn, schema, v.Table, p); err != nil {
+		if !l.has {
+			return nil
+		}
+		// rows of a part applied again after its partition was attached (a stop or a failure at
+		// the init-end): copied into the partition, never exchanged with it (the partition would go
+		// to the load table)
+		if l.attached, q, err = dbhelper.PartitionHasRows(ctx, c, schema, v.Table, l.p); err != nil {
+			return fmt.Errorf("%w (%s)", err, q)
+		}
+		// a load table in the index's shadow-reload-engine: to the target engine first, a
+		// partition at a time (one table of the target engine for the exchange, a small copy)
+		if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(c) {
+			if target == "" {
+				target = "InnoDB"
+			}
+			if cur, q, err := dbhelper.TableEngineConn(ctx, c, nil, schema, l.lt); err != nil {
+				return fmt.Errorf("%w (%s)", err, q)
+			} else if !strings.EqualFold(cur, target) {
+				q, err := dbhelper.ConvertTableEngineConn(ctx, c, nil, schema, l.lt, target, nil)
+				if err != nil {
+					return fmt.Errorf("the table of partition %s to %s: %w (%s)", l.p, target, err, q)
+				}
+				a.ranOnTarget(q, 0)
+			}
+		}
+		if !l.attached && !dbhelper.IsPostgresConn(c) && a.cfg.PkRebuild {
+			// the optional rebuild (replication-plugin-load-pk-rebuild): the table rewritten in
+			// primary-key order before the exchange
+			if err := a.rebuildInKeyOrder(ctx, c, schema, l.lt); err != nil {
+				return fmt.Errorf("partition %s: %w", l.p, err)
+			}
+		}
+		if !l.attached && !dbhelper.IsPostgresConn(c) {
+			// the server checks nothing in an exchange without validation: a row out of the
+			// partition's range would be pruned away from every query; checked here, at once
+			if q, err := dbhelper.CheckPartitionRange(ctx, c, schema, v.Table, l.p, l.lt); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}
+			l.checked = true
 		}
-		if has {
-			// a load table in the index's shadow-reload-engine: to the target engine first, a
-			// partition at a time (one table of the target engine for the exchange, a small copy)
-			if load, target := loadEngine(idx, true), idx.TargetEngineName(); !strings.EqualFold(load, target) && load != "" && !dbhelper.IsPostgresConn(conn) {
-				if target == "" {
-					target = "InnoDB"
-				}
-				if cur, q, err := dbhelper.TableEngineConn(ctx, conn, nil, schema, lt); err != nil {
-					return fmt.Errorf("%w (%s)", err, q)
-				} else if !strings.EqualFold(cur, target) {
-					q, err := dbhelper.ConvertTableEngineConn(ctx, conn, nil, schema, lt, target, nil)
-					if err != nil {
-						return fmt.Errorf("the table of partition %s to %s: %w (%s)", p, target, err, q)
-					}
-					a.ranOnTarget(q, 0)
-				}
-			}
-		}
-		if has && attached {
-			q, err := dbhelper.CopyRowsInto(ctx, conn, schema, v.Table, lt)
+		return nil
+	}
+	// a rebuild of a 1.6 GB table took over 10 minutes with 16 at once on a test host's disks:
+	// with it, no deadline per table (an ALTER cut by one keeps running on the server)
+	prepDeadline := initPartDeadline
+	if a.cfg.PkRebuild {
+		prepDeadline = 0
+	}
+	if err := onSessions(ctx, a, db, conn, prepDeadline, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		return prepare(ctx, c, l)
+	}); err != nil {
+		return err
+	}
+	// one after the other: each exchange takes the version table's exclusive metadata lock
+	done := timeStage(stageExchange)
+	for _, l := range lts {
+		switch {
+		case l.has && l.attached:
+			q, err := dbhelper.CopyRowsInto(ctx, conn, schema, v.Table, l.lt)
 			if err != nil {
-				return fmt.Errorf("partition %s of %s.%s: %w (%s)", p, schema, v.Table, err, q)
+				done()
+				return fmt.Errorf("partition %s of %s.%s: %w (%s)", l.p, schema, v.Table, err, q)
 			}
 			a.ranOnTarget(q, 0)
-		} else if has {
-			q, err := dbhelper.ExchangePartition(ctx, conn, schema, v.Table, p, lt, false)
+		case l.has:
+			var q string
+			var err error
+			if l.checked {
+				q, err = dbhelper.ExchangePartitionChecked(ctx, conn, schema, v.Table, l.p, l.lt)
+			} else {
+				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, l.p, l.lt, false)
+			}
 			if err != nil && isSyntaxError(err) {
 				// a server before WITHOUT VALIDATION (MariaDB 11.4): the rows checked by the server
-				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, p, lt, true)
+				q, err = dbhelper.ExchangePartition(ctx, conn, schema, v.Table, l.p, l.lt, true)
 			}
 			if err != nil {
-				return fmt.Errorf("partition %s into %s.%s: %w (%s)", p, schema, v.Table, err, q)
+				done()
+				return fmt.Errorf("partition %s into %s.%s: %w (%s)", l.p, schema, v.Table, err, q)
 			}
 			a.ranOnTarget(q, 0)
 		}
-		if q, err := dropTable(ctx, conn, schema, lt); err != nil {
+	}
+	done()
+	// the load tables dropped at once (empty, or holding what the exchange left: nothing)
+	return onSessions(ctx, a, db, conn, initPartDeadline, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {
+		if q, err := dropTable(ctx, c, schema, l.lt); err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
-		delete(a.loadTables, strings.ToLower(schema+"."+lt))
+		a.mu.Lock()
+		delete(a.loadTables, strings.ToLower(schema+"."+l.lt))
+		a.mu.Unlock()
+		return nil
+	})
+}
+
+// rebuildInKeyOrder rebuilds a version's load table in primary-key order when its engine stores
+// its rows in that order (InnoDB: its clustered index; a cold scan of a partition loaded by
+// several sessions read every page alone, 16.2 s, 2.85 s once rebuilt, a test host 04/12). The
+// optional path (replication-plugin-load-pk-rebuild): one writer per load table (writeInitPart)
+// keeps the pages contiguous without this second write. Not rebuilt: RocksDB (an LSM tree, its files sorted by key, merged by
+// its compaction whatever the load order), Aria, MyISAM, S3 (a heap file scanned in file order,
+// its key a separate index: a full scan gains nothing from a copy), ColumnStore, DuckDB (columnar).
+// The engine is read on the server (F5), never assumed from the index's settings.
+func (a *applier) rebuildInKeyOrder(ctx context.Context, c *sqlx.Conn, schema, table string) error {
+	eng, q, err := dbhelper.TableEngineConn(ctx, c, nil, schema, table)
+	if err != nil {
+		return fmt.Errorf("%w (%s)", err, q)
 	}
+	if !rebuiltInKeyOrder(eng) {
+		return nil
+	}
+	done := timeStage(stagePkOrder)
+	q, err = dbhelper.RebuildTableInKeyOrder(ctx, c, schema, table)
+	done()
+	if err != nil {
+		return fmt.Errorf("the rebuild in primary-key order of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	a.ranOnTarget(q, 0)
 	return nil
+}
+
+// rebuiltInKeyOrder: the engines whose rows a concurrent load leaves out of key order on disk and
+// whose scan reads them in that order (rebuildInKeyOrder).
+func rebuiltInKeyOrder(engine string) bool {
+	return strings.EqualFold(engine, "InnoDB")
+}
+
+// onSessions runs fn for each item, on threads sessions of db at once (each its own, its errors
+// all said, each under deadline: 0 none), or on conn one at a time when db is nil.
+func onSessions[T any](ctx context.Context, a *applier, db *sqlx.DB, conn *sqlx.Conn, deadline time.Duration, items []T, name func(T) string, fn func(context.Context, *sqlx.Conn, T) error) error {
+	if db == nil {
+		for _, it := range items {
+			if err := fn(ctx, conn, it); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	jobs := map[string]func(context.Context) error{}
+	for _, it := range items {
+		it := it
+		jobs[name(it)] = func(ctx context.Context) error {
+			c, err := a.session(ctx, db)
+			if err != nil {
+				return err
+			}
+			defer closeConn(c)
+			return fn(ctx, c, it)
+		}
+	}
+	return partitionErrors(runPartitions(ctx, a.cfg.Threads, deadline, jobs))
 }
 
 // isSyntaxError: MariaDB's error 1064 (a statement the server does not parse).
@@ -441,6 +582,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 				}
 			}
 			vs.Old, vs.OldAfterSeq, vs.OldBase = old, seq, ""
+			vs.OldDropAt = time.Now().Add(versionRollbackWindow).UTC().Format(time.RFC3339)
 			if k != nil {
 				addVersionIndex(vs.Current.UUID, v.Index) // the version switched out: same index
 				vs.OldBase = vs.Table                     // a version before versions kept its objects under the front's name
@@ -455,8 +597,12 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		v.Table = vs.Table
 		vs.Current, vs.Building = v, nil
 		if k != nil {
+			// the front is switched already (the RENAME ran): a failure of the destination's own
+			// follow-up (its live view, a shared front's repoint) is reported, never a failed
+			// checkpoint, whose retry would write the version's parts again into the switched front
+			// under the previous base's names (a packed Aria test child, 04/12)
 			if err := k.Switched(ctx, conn, vs.Schema, vs.Table, v.Base); err != nil {
-				return err
+				fmt.Fprintf(os.Stderr, "version %s of %s.%s switched in, its destination's follow-up failed (made again at the next switch or start): %v\n", v.UUID, vs.Schema, vs.Table, err)
 			}
 		}
 	}
@@ -488,12 +634,32 @@ func (a *applier) dropOld(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVe
 	return nil
 }
 
+// versionRollbackWindow: the longest a version switched out is kept as the rollback (the same
+// RENAME) after its switch, a live checkpoint applied or not
+const versionRollbackWindow = 2 * time.Minute
+
 // dropOldVersions drops the versions switched out once a live checkpoint after their switch is
-// applied: until then a failure right after the switch can switch back by the same RENAME.
+// applied, or once their rollback window is over (OldDropAt: an idle source sends no checkpoint,
+// and a 41 GB version stayed beside the new one): until then a failure right after the switch can
+// switch back by the same RENAME.
 func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied) (bool, error) {
 	changed := false
+	now := time.Now()
 	for _, vs := range done.Versions {
-		if vs.Old == "" || done.Seq <= vs.OldAfterSeq {
+		if vs.Old == "" {
+			continue
+		}
+		due := done.Seq > vs.OldAfterSeq
+		if at, err := time.Parse(time.RFC3339, vs.OldDropAt); err == nil && !now.Before(at) {
+			due = true
+		} else if err != nil && vs.OldDropAt != "" {
+			due = true // unreadable: never kept for ever
+		}
+		if vs.OldDropAt == "" && !due {
+			// switched out before the window existed: given one now
+			vs.OldDropAt, changed = now.Add(versionRollbackWindow).UTC().Format(time.RFC3339), true
+		}
+		if !due {
 			continue
 		}
 		conn, err := a.session(ctx, db)
@@ -505,7 +671,7 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 		if err != nil {
 			return changed, err
 		}
-		vs.Old, vs.OldAfterSeq, vs.OldBase = "", 0, ""
+		vs.Old, vs.OldAfterSeq, vs.OldBase, vs.OldDropAt = "", 0, "", ""
 		changed = true
 	}
 	return changed, nil
@@ -547,7 +713,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			return fmt.Errorf("index %s: a version built beside the live stream, which this destination does not take (versions off or not a SQL target the core makes): reload the index", idx.Name)
 		}
 		if b := vs.Building; b != nil {
-			if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+			if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)
 			}
 			delete(a.versionAppliers, b.UUID)
@@ -559,13 +725,17 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 			}
 		}
+		delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
+		if strings.HasPrefix(done.Paused[e.Index], reloadRequiredPause) {
+			delete(done.Paused, e.Index)
+		}
 		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
 		addVersionIndex(strings.ToLower(e.UUID), e.Index)
 		// a second copy beside the live one: room for it on the target, else the build waits
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
 	case wire.VersionAbort:
 		if b := vs.Building; b != nil && strings.EqualFold(b.UUID, e.UUID) {
-			if err := a.dropVersionTables(ctx, conn, e.Schema, b.UUID); err != nil {
+			if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)
 			}
 			delete(a.versionAppliers, b.UUID)
@@ -777,7 +947,11 @@ func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, uuid string, 
 		if err != nil {
 			return err
 		}
-		err = a.dropVersionTables(ctx, conn, vs.Schema, uuid)
+		v := vs.Building
+		if v == nil || !strings.EqualFold(v.UUID, uuid) {
+			v = &wire.IndexVersion{UUID: uuid}
+		}
+		err = a.dropVersionTables(ctx, conn, vs.Schema, v)
 		closeConn(conn)
 		if err != nil {
 			return err
@@ -787,6 +961,78 @@ func (a *applier) abandonVersion(ctx context.Context, db *sqlx.DB, uuid string, 
 	delete(a.versionAppliers, uuid)
 	a.setVersionNote(fmt.Sprintf("version %s dropped: %s", uuid, why))
 	return nil
+}
+
+// dropInterruptedVersions, at the reader's start (after recoverSwitches): every version still
+// building was interrupted by the stop of this reader. A build is never resumed (CDC_S3_STREAM.md,
+// "The load speed of a build", 2: like a backup a crash cut): the version is dropped, its index
+// marked reload required with the reason (a tracked state, until a new version of its table
+// starts), and built again from scratch: a version built beside the live stream gets the abandon
+// mark in its path (its publisher's next write there is refused, the build aborted and started
+// again); a version built in the live stream pauses its index until its init is published again
+// (its -schema element clears the pause).
+func (a *applier) dropInterruptedVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) error {
+	changed := false
+	for _, k := range slices.Sorted(maps.Keys(done.Versions)) {
+		vs := done.Versions[k]
+		b := vs.Building
+		if b == nil {
+			continue
+		}
+		why := fmt.Sprintf("version %s of %s.%s interrupted by a stop of its reader (applied to checkpoint %d): dropped, built again from scratch", b.UUID, vs.Schema, vs.Table, b.Seq)
+		conn, err := a.session(ctx, db)
+		if err != nil {
+			return err
+		}
+		err = a.dropVersionTables(ctx, conn, vs.Schema, b)
+		closeConn(conn)
+		if err != nil {
+			return err
+		}
+		name := indexName(b.Index)
+		if done.ReloadRequired == nil {
+			done.ReloadRequired = map[string]string{}
+		}
+		done.ReloadRequired[name] = why
+		if b.Sub {
+			if sub, err := a.streamAt(b.UUID); err == nil && (len(sub.Pending(0)) > 0 || hasMark(sub, wire.PublishedMark)) {
+				if ss, ok := sub.(SubStreamer); ok {
+					if err := ss.PutMark(VersionAbandonedMark, versionAbandoned{UUID: b.UUID, Reason: why, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+						return fmt.Errorf("version %s dropped, its publisher not told: %w", b.UUID, err)
+					}
+				}
+			}
+		} else if b.Index != "" {
+			// built in the live stream: its next parts skipped until its init is published again
+			if done.Paused == nil {
+				done.Paused = map[string]string{}
+			}
+			done.Paused[b.Index] = reloadRequiredPause + why
+		}
+		delete(a.versionAppliers, b.UUID)
+		vs.Building = nil
+		a.setVersionNote(why)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeApplied(appliedPath, *done)
+}
+
+// reloadRequiredPause begins the pause of an index whose version built in the live stream was
+// dropped (dropInterruptedVersions): a new version of it, whatever its path, ends it.
+const reloadRequiredPause = "reload required: "
+
+// hasMark: tr holds the mark name.
+func hasMark(tr Transport, name string) bool {
+	ss, ok := tr.(SubStreamer)
+	if !ok {
+		return false
+	}
+	var v json.RawMessage
+	found, err := ss.Mark(name, &v)
+	return err == nil && found
 }
 
 // versionDone is the position a version's applier starts its turn from: its path's, the inits of
@@ -872,7 +1118,15 @@ func versionsList(m map[string]*wire.IndexVersions) []wire.IndexVersions {
 // switched and its path made the live stream; found at a start, before any checkpoint is applied.
 func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string) (bool, error) {
 	changed := false
-	for _, uuid := range buildingUUIDs(done) {
+	// every building version, a first build in the live stream included (buildingUUIDs: beside it)
+	var uuids []string
+	for _, vs := range done.Versions {
+		if b := vs.Building; b != nil && !slices.Contains(uuids, b.UUID) {
+			uuids = append(uuids, b.UUID)
+		}
+	}
+	slices.Sort(uuids)
+	for _, uuid := range uuids {
 		vss := versionsOf(done, uuid)
 		cut := true
 		conn, err := a.session(ctx, db)
@@ -880,13 +1134,21 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			return changed, err
 		}
 		for _, vs := range vss {
-			if !vs.Building.InitDone || vs.Current == nil {
+			// a version built beside the live stream is switched once caught up (InitDone); one
+			// built in the live stream (a first build) at its init-end, in the same checkpoint
+			if vs.Building.Sub && !vs.Building.InitDone {
 				cut = false
 				break
 			}
 			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
-				has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+				if vs.Current != nil {
+					// the version it replaced is under its own name
+					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+				} else {
+					// a first build: the front holds its table (renamed into place)
+					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, vs.Table)
+				}
 				has = !has
 			}
 			if err != nil {
@@ -899,14 +1161,18 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			closeConn(conn)
 			continue
 		}
-		seq, gtid := vss[0].Building.Seq, vss[0].Building.Applied
+		seq, gtid, sub := vss[0].Building.Seq, vss[0].Building.Applied, vss[0].Building.Sub
 		err = a.switchVersions(ctx, conn, vss, seq)
 		closeConn(conn)
 		if err != nil {
 			return changed, err
 		}
-		if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
-			return changed, err
+		if sub {
+			if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
+				return changed, err
+			}
+		} else if err := writeApplied(appliedPath, *done); err != nil {
+			return changed, err // built in the live stream: the stream stays where it is
 		}
 		changed = true
 	}
@@ -960,9 +1226,20 @@ func (a *applier) spaceForVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 	}
 	free, known, _, err := dbhelper.DatadirFreeBytes(ctx, conn)
 	if err != nil || !known {
-		return ""
+		// the target's SQL does not tell (no DISKS plugin): what replication-manager knows of the
+		// datadir (the database jobs' report), written beside this TOML
+		free, known = a.targetSpace()
 	}
-	if need := size + size/10; free < need {
+	need := size + size/10
+	if !known {
+		if size < unknownSpaceLimit {
+			return ""
+		}
+		// a large table doubled with no idea of the room: never built blind (a test child's
+		// datadir filled up and its server crashed, 04/12)
+		return fmt.Sprintf("the free space of its target is unknown (no information_schema.DISKS, no recent report of the database jobs) and a second copy of %s.%s needs %d MB: load the DISKS plugin or run the database jobs", schema, table, need>>20)
+	}
+	if free < need {
 		return fmt.Sprintf("its target needs %d MB free for a second copy of %s.%s, %d MB free", need>>20, schema, table, free>>20)
 	}
 	return ""
@@ -1087,4 +1364,28 @@ func (a *applier) setBases(done *wire.Applied) {
 	a.bases = m
 	a.mu.Unlock()
 	setVersionIndexes(done.Versions)
+}
+
+// unknownSpaceLimit: the size of a table whose second copy is built even when the free space of
+// its target is unknown
+const unknownSpaceLimit = 1 << 30
+
+// targetSpaceMaxAge: the oldest report of replication-manager's TargetSpaceFile still used
+const targetSpaceMaxAge = 15 * time.Minute
+
+// targetSpace is the free space of the target's datadir replication-manager wrote beside this
+// process's TOML (wire.TargetSpaceFile), known false when there is none or it is stale.
+func (a *applier) targetSpace() (int64, bool) {
+	if a.path == "" {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(a.path), wire.TargetSpaceFile))
+	if err != nil {
+		return 0, false
+	}
+	var ts wire.TargetSpace
+	if json.Unmarshal(b, &ts) != nil || time.Since(time.Unix(ts.At, 0)) > targetSpaceMaxAge || ts.FreeBytes < 0 {
+		return 0, false
+	}
+	return ts.FreeBytes, true
 }

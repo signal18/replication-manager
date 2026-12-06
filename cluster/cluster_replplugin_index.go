@@ -43,8 +43,35 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 	if idx.MergeInterval != nil && *idx.MergeInterval == 0 && IsConsolidatedIndexEngine(idx.TargetEngine) {
 		return fmt.Errorf("index %s: merge-interval 0 (each checkpoint applied) is refused on %s: a column store accumulates its changes in the staging and merges on an interval; leave it unset (%d s) or give 1 to 86400 seconds", idx.Name, idx.TargetEngine, ConsolidatedMergeIntervalDefault)
 	}
+	if idx.Slice > 0 {
+		// a slice of a shared front: the MariaDB destination's row engines (InnoDB, Aria, RocksDB),
+		// whose slice tables the front reads by name; the S3 destination, whose S3 tables the front
+		// reads by partition (its plugin repoints them, CDC_S3_STREAM.md "S3 slices"); a PostgreSQL
+		// target, whose front is a view UNION ALL of the slices' tables
+		switch dest := cluster.analyticIndexDest(idx); dest {
+		case ReplicationPluginMariaDBMariaDBCDC, ReplicationPluginMariaDBS3CDC:
+			// the shared front is a Spider table: Spider loadable on the child, as an index engine is
+			// (its db tag added, WARN0369 until a rolling restart loads it), or refused saying why
+			front := idx
+			front.TargetEngine = "spider"
+			if err := cluster.indexEngineTag(front); err != nil {
+				return err
+			}
+		case ReplicationPluginMariaDBPostgreSQLCDC:
+		default:
+			return fmt.Errorf("index %s: a slice (several indexes into one table) goes through the MariaDB destination (InnoDB, Aria, RocksDB), the S3 destination or a PostgreSQL target; %s takes none", idx.Name, dest)
+		}
+	}
 	if err := cluster.indexEngineTag(idx); err != nil {
 		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(idx.TargetEngine), wire.EngineAriaPacked) {
+		// packed Aria's partitions are read through a Spider front
+		front := idx
+		front.TargetEngine = "spider"
+		if err := cluster.indexEngineTag(front); err != nil {
+			return err
+		}
 	}
 	if cluster.analyticIndexDest(idx) == ReplicationPluginMariaDBS3CDC && (strings.TrimSpace(idx.PartitionColumn) == "" || strings.TrimSpace(idx.PartitionPeriod) == "") {
 		// the S3 destination keeps closed partitions in S3 and rebuilds the ones a delta touches: its
@@ -76,6 +103,9 @@ func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
 		return // the plugin is missing: its own state says so
 	}
 	for _, tag := range m.Tags {
+		if tag == "s3" && strings.EqualFold(strings.TrimSpace(idx.TargetEngine), wire.EngineAriaPacked) {
+			continue // packed Aria goes through the S3 destination without the S3 engine
+		}
 		if !cluster.Configurator.HaveDBTag(tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s for its destination %s", idx.Name, tag, m.Name)
 			cluster.AddDBTag(tag, true)
@@ -167,7 +197,14 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 		if _, err := os.Stat(path); err != nil {
 			return fmt.Errorf("index %s has no process yet (%s): nothing to reload", name, path)
 		}
-		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && cluster.Conf.ReplicationPluginReloadShadow {
+		gone := cluster.replPluginIndexTablesGone(e)
+		if len(gone) > 0 {
+			// the child lost the index's tables (reprovisioned): a version beside them has no
+			// live table to keep serving, partition ahead or rename at its switch (dev3 04/12:
+			// "no column ... to partition by" on every round); built again from scratch
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: %s.%s gone from the child, the reload rebuilds the index from scratch (no version beside it)", name, cluster.Name, e.SlaveSchema, strings.Join(gone, ", "))
+		}
+		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && cluster.Conf.ReplicationPluginReloadShadow && len(gone) == 0 {
 			// versions (CDC_S3_STREAM.md): the process keeps its position and builds the index
 			// again as a new version beside the live one, switched in once caught up; the live
 			// version keeps serving and receiving the stream meanwhile
@@ -193,6 +230,43 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 		return nil
 	}
 	return fmt.Errorf("no index %s", name)
+}
+
+// replPluginIndexTablesGone: the tables the index writes (WrittenTables) that its child's master
+// does not have; none when the master or its answer is unknown (the reload then builds a version
+// as usual).
+func (cluster *Cluster) replPluginIndexTablesGone(e config.ReplicationPluginIndex) []string {
+	m := cluster.GetMaster()
+	if m == nil || m.Conn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := m.Conn.Connx(ctx)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	return tablesGone(e, func(schema, table string) (bool, error) {
+		ok, q, err := dbhelper.TableExists(ctx, conn, schema, table)
+		cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s: its table %s.%s not looked for: %s", e.Name, cluster.Name, schema, table, err)
+		return ok, err
+	})
+}
+
+// tablesGone: the tables of e (WrittenTables in its SlaveSchema) exists says are not there; an
+// error of exists counts as there (unknown is never a rebuild from scratch).
+func tablesGone(e config.ReplicationPluginIndex, exists func(schema, table string) (bool, error)) []string {
+	if e.SlaveSchema == "" {
+		return nil
+	}
+	var gone []string
+	for _, t := range e.WrittenTables() {
+		if ok, err := exists(e.SlaveSchema, t); err == nil && !ok {
+			gone = append(gone, t)
+		}
+	}
+	return gone
 }
 
 // purgeReplPluginIndexFiles purges an index's process files, position and work tables (see
@@ -340,7 +414,8 @@ func (cluster *Cluster) analyticIndexLink(e config.ReplicationPluginIndex) (link
 // DuckDB), whose index stays a link of the MariaDB destination.
 func (cluster *Cluster) IndexEngineDestination(engine string) string {
 	engine = strings.ToLower(strings.TrimSpace(engine))
-	if engine == "s3" {
+	if engine == "s3" || engine == wire.EngineAriaPacked {
+		// packed Aria: the S3 destination's per-partition path, packed by the database jobs
 		return ReplicationPluginMariaDBS3CDC
 	}
 	switch engine {
@@ -448,6 +523,16 @@ func (cluster *Cluster) replPluginIndexOf(parent string, e config.ReplicationPlu
 		PartitionPeriod: e.PartitionPeriod, PartitionsAhead: e.PartitionsAhead, PartitionPurgeAfterDays: e.PartitionPurgeAfterDays, TargetEngine: e.TargetEngine, ShadowReloadEngine: e.ShadowReloadEngine, Generation: e.Generation, DocID: e.DocID}
 	if strings.EqualFold(e.Init, wire.InitBackup) {
 		idx.BackupDir = cluster.replPluginBackupDir(parent)
+	}
+	if e.Slice > 0 {
+		// a slice of a table several indexes fill: its own table <t>_s<slice>, its rows carrying
+		// cdc_source; every engine, version and switch of it is a single-stream index's on that
+		// table, the shared front <t> made by replication-manager (syncSharedFronts)
+		idx.Table = e.SliceTable()
+		idx.SharedTable, idx.Slice = e.SlaveTable, e.Slice
+		if q, err := config.SliceQuery(e.SQL, e.Slice); err == nil {
+			idx.SQL = q
+		}
 	}
 	return idx
 }
@@ -681,7 +766,7 @@ const ConsolidatedMergeIntervalDefault = 60
 // (InnoDB, Aria, RocksDB, TidesDB) apply directly unless an interval is set.
 func IsConsolidatedIndexEngine(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "columnstore", "duckdb", "s3":
+	case "columnstore", "duckdb", "s3", wire.EngineAriaPacked:
 		return true
 	}
 	return false

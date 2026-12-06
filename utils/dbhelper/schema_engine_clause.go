@@ -31,10 +31,18 @@ func S3Compression() string {
 	return "zlib"
 }
 
+// EngineAriaPacked is the pack engine of packed Aria (a rebuilt partition's next table, before
+// aria_pack seals it): an Aria table not transactional.
+const EngineAriaPacked = "AriaPacked"
+
 // EngineClause is the "ENGINE=<engine>" of a CREATE or an ALTER TABLE, the engine's options
 // added: an S3 table compressed (COMPRESSION_ALGORITHM=zlib, S3Compression). Every statement
 // that moves a table to an engine builds its clause here (T1). The engine is checked by the caller.
 func EngineClause(engine string) string {
+	if strings.EqualFold(engine, EngineAriaPacked) {
+		// a table aria_pack will pack: Aria, not transactional (its files closed and whole)
+		return "ENGINE=Aria TRANSACTIONAL=0 ROW_FORMAT=PAGE"
+	}
 	c := "ENGINE=" + engine
 	if strings.EqualFold(engine, "S3") {
 		c += " COMPRESSION_ALGORITHM=" + S3Compression()

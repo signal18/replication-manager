@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // ReplicationPluginIndex is one index of an analytic child's denormalize mode (the CDC core,
@@ -82,6 +83,16 @@ type ReplicationPluginIndex struct {
 	// (target-engine manticore: a Manticore app, its SphinxQL endpoint app-host:app-port); empty,
 	// the child's master
 	TargetApp string `mapstructure:"target-app" toml:"target-app" json:"targetApp,omitempty"`
+	// Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,
+	// "Several streams into one destination table"): 1 to 65535, unique among the indexes of that
+	// table, given once and kept. The index then fills <slave-table>_s<slice>, its rows carrying
+	// cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
+	// 0 (the default): the index alone fills its table. Index mode only.
+	Slice int `mapstructure:"slice" toml:"slice" json:"slice,omitempty"`
+	// Views: the named aggregate queries replication-manager makes parallel objects for over the
+	// index's table (CDC_S3_STREAM.md, "Generated parallel views of an index"): v_<name>,
+	// f_<name>, p_<name> in its schema; empty (the default): none
+	Views []ReplicationPluginIndexView `mapstructure:"views" toml:"views" json:"views,omitempty"`
 	// TargetTTL: target-engine valkey or memcached, the seconds each key written lives; 0 (the
 	// default), it never expires (CDC_CORE.md "Valkey and Memcached destinations")
 	TargetTTL int `mapstructure:"target-ttl" toml:"target-ttl" json:"targetTtl,omitempty"`
@@ -143,6 +154,12 @@ const ReplicationStreamAll = "all"
 
 func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if err := validateEntryName("index", idx.Name); err != nil {
+		return err
+	}
+	if err := validateIndexViews(idx); err != nil {
+		return err
+	}
+	if err := validateIndexSlice(idx); err != nil {
 		return err
 	}
 	if strings.EqualFold(idx.Name, ReplicationStreamAll) {
@@ -321,6 +338,24 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	return nil
 }
 
+// ReplicationPluginRestoreBatchMB is replication-plugin-restore-batch-gb in MB, the plugin's
+// restore_batch_mb (0: the plugin's default).
+func (conf *Config) ReplicationPluginRestoreBatchMB() int {
+	if conf.ReplicationPluginRestoreBatchGB <= 0 {
+		return 0
+	}
+	return max(1, int(conf.ReplicationPluginRestoreBatchGB*1024+0.5))
+}
+
+// ReplicationPluginSpoolMaxMB is replication-plugin-spool-max-gb in MB, the plugin's spool_max_mb
+// (0: no streamed read by one session, the ranges as before).
+func (conf *Config) ReplicationPluginSpoolMaxMB() int {
+	if conf.ReplicationPluginSpoolMaxGB <= 0 {
+		return 0
+	}
+	return max(1, int(conf.ReplicationPluginSpoolMaxGB*1024+0.5))
+}
+
 // ReplicationPluginIndexList is a copy of the index list.
 func (conf *Config) ReplicationPluginIndexList() []ReplicationPluginIndex {
 	replPluginIndexMu.Lock()
@@ -349,11 +384,27 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 			next, found = append(next, idx), true
 			continue
 		}
-		// one stream per destination table: several streams into one table (each its slice,
-		// its own versions, CDC_S3_STREAM.md decided 7) are not built yet
+		// a view's objects are named in the schema: one name per schema
+		if strings.EqualFold(e.SlaveSchema, idx.SlaveSchema) {
+			for _, a := range e.Views {
+				for _, b := range idx.Views {
+					if strings.EqualFold(a.Name, b.Name) {
+						return fmt.Errorf("index %s: view %s of %s is index %s's: give another name", idx.Name, b.Name, idx.SlaveSchema, e.Name)
+					}
+				}
+			}
+		}
+		// several streams into one table: each its own slice (CDC_S3_STREAM.md, "Several streams
+		// into one destination table")
 		for _, d := range indexDestTables(idx) {
-			if slices.Contains(indexDestTables(e), d) {
-				return fmt.Errorf("index %s already fills %s: several indexes into one table are not built yet (each its own slice and versions)", e.Name, d)
+			if !slices.Contains(indexDestTables(e), d) {
+				continue
+			}
+			switch {
+			case idx.Slice == 0 || e.Slice == 0:
+				return fmt.Errorf("index %s already fills %s: several indexes into one table each take a slice (slice, 1 to 65535), %s and %s both", e.Name, d, e.Name, idx.Name)
+			case idx.Slice == e.Slice:
+				return fmt.Errorf("index %s: slice %d of %s is index %s's: give another one", idx.Name, idx.Slice, d, e.Name)
 			}
 		}
 		next = append(next, e)
@@ -371,10 +422,68 @@ func (conf *Config) PutReplicationPluginIndex(idx ReplicationPluginIndex) error 
 
 // indexDestTables are the destination tables of e (lower schema.table): its table, or in table
 // mode each table it copies (slave-table renames a single one).
+// sliceQueryStart is the start of a query a slice's column is put into: a plain SELECT and its
+// first expression (no DISTINCT, ALL or other modifier before the select list).
+var sliceQueryStart = regexp.MustCompile(`(?is)^\s*SELECT\s+`)
+var sliceQueryModifier = regexp.MustCompile(`(?i)^(DISTINCT|DISTINCTROW|ALL|STRAIGHT_JOIN|HIGH_PRIORITY|SQL_[A-Z_]+)\b`)
+
+// validateIndexSlice: a slice is 1 to 65535, of an index of a query starting with a plain SELECT
+// (its column cdc_source is put first in the select list), its table name with _s<slice> within 64
+// characters.
+func validateIndexSlice(idx ReplicationPluginIndex) error {
+	if idx.Slice == 0 {
+		return nil
+	}
+	if idx.Slice < 0 || idx.Slice > 65535 {
+		return fmt.Errorf("index %s: slice %d: 1 to 65535", idx.Name, idx.Slice)
+	}
+	if idx.TableMode() {
+		return fmt.Errorf("index %s: a slice is an index of a query's (a table copy carries no slice column)", idx.Name)
+	}
+	if _, err := SliceQuery(idx.SQL, idx.Slice); err != nil {
+		return fmt.Errorf("index %s: %w", idx.Name, err)
+	}
+	if n := len(idx.SlaveTable) + len("_s") + len(strconv.Itoa(idx.Slice)); n > 64 {
+		return fmt.Errorf("index %s: %s_s%d is longer than 64 characters", idx.Name, idx.SlaveTable, idx.Slice)
+	}
+	return nil
+}
+
+// SliceQuery is query with the slice's column first in its select list: SELECT <slice> AS
+// cdc_source, ... Refused for a query that does not start with a plain SELECT.
+func SliceQuery(query string, slice int) (string, error) {
+	loc := sliceQueryStart.FindStringIndex(query)
+	if loc == nil {
+		return "", fmt.Errorf("a sliced index's query starts with SELECT")
+	}
+	if sliceQueryModifier.MatchString(query[loc[1]:]) {
+		return "", fmt.Errorf("a sliced index's query starts with a plain SELECT (no DISTINCT or other modifier): its slice column goes first in the select list")
+	}
+	return "SELECT " + strconv.Itoa(slice) + " AS cdc_source, " + query[loc[1]:], nil
+}
+
+// SliceTable is the table a sliced index fills: <table>_s<slice>; table itself for an index alone.
+func (e ReplicationPluginIndex) SliceTable() string {
+	if e.Slice <= 0 {
+		return e.SlaveTable
+	}
+	return e.SlaveTable + "_s" + strconv.Itoa(e.Slice)
+}
+
 func indexDestTables(e ReplicationPluginIndex) []string {
 	if !e.TableMode() {
 		return []string{strings.ToLower(e.SlaveSchema + "." + e.SlaveTable)}
 	}
+	var out []string
+	for _, name := range e.tableModeDestNames() {
+		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+	}
+	return out
+}
+
+// tableModeDestNames: the tables a table-mode index writes in SlaveSchema (SlaveTable renames a
+// single table; a wildcard names none).
+func (e ReplicationPluginIndex) tableModeDestNames() []string {
 	var out []string
 	for _, t := range e.Tables {
 		_, name, _ := strings.Cut(t, ".")
@@ -384,9 +493,23 @@ func indexDestTables(e ReplicationPluginIndex) []string {
 		if name == "" || name == "*" {
 			continue
 		}
-		out = append(out, strings.ToLower(e.SlaveSchema+"."+name))
+		out = append(out, name)
 	}
 	return out
+}
+
+// WrittenTables are the tables of SlaveSchema the index's process writes and keeps (its own
+// stream's table: SliceTable for an index, each copied table in table mode), as named, not
+// lowercased. A Reload looks for them on the child: one gone (the child reprovisioned) is
+// rebuilt from scratch, not as a version beside it.
+func (e ReplicationPluginIndex) WrittenTables() []string {
+	if !e.TableMode() {
+		if t := e.SliceTable(); t != "" {
+			return []string{t}
+		}
+		return nil
+	}
+	return e.tableModeDestNames()
 }
 
 // DeleteReplicationPluginIndex removes the index name; false when there is none. Its
@@ -421,7 +544,9 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 				part[k] = v
 			}
 		}
-		for k, v := range map[string]int{"max-keys-per-batch": e.MaxKeysPerBatch, "range-step": e.RangeStep, "partitions-ahead": e.PartitionsAhead, "partition-purge-after-days": e.PartitionPurgeAfterDays} {
+		// slice: the table the index fills (<t>_s<slice>) and its query; lost at a restart, two
+		// sliced indexes became two indexes of one table (dev3, 04/12)
+		for k, v := range map[string]int{"max-keys-per-batch": e.MaxKeysPerBatch, "range-step": e.RangeStep, "partitions-ahead": e.PartitionsAhead, "partition-purge-after-days": e.PartitionPurgeAfterDays, "slice": e.Slice} {
 			if v > 0 {
 				part[k] = int64(v)
 			}
@@ -465,6 +590,91 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 		if err := writeEntryToml(&b, section, "replication-plugin-index", part); err != nil {
 			return "", err
 		}
+		// the parallel views: an inline array of inline tables, in the index's own table (lost at a
+		// restart otherwise, dev3 04/12)
+		if len(e.Views) > 0 {
+			b.WriteString("views = " + indexViewsToml(e.Views) + "\n")
+		}
 	}
 	return b.String(), nil
+}
+
+// indexViewsToml is views as a TOML inline array of inline tables.
+func indexViewsToml(views []ReplicationPluginIndexView) string {
+	list := func(l []string) string {
+		q := make([]string, len(l))
+		for i, v := range l {
+			q[i] = tomlBasicString(v)
+		}
+		return "[" + strings.Join(q, ", ") + "]"
+	}
+	out := make([]string, len(views))
+	for i, v := range views {
+		t := "{name = " + tomlBasicString(v.Name) + ", group = " + list(v.Group) + ", measures = " + list(v.Measures)
+		if v.Where != "" {
+			t += ", where = " + tomlBasicString(v.Where)
+		}
+		out[i] = t + "}"
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+// tomlBasicString is s as a TOML basic string: backslash, quote and control characters escaped.
+func tomlBasicString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// ReplicationPluginIndexView is one named aggregate query over an index's table: its group items
+// (a column, or an expression AS alias), its measures (COUNT, SUM, MIN, MAX or AVG of an expression
+// AS alias), an optional condition.
+type ReplicationPluginIndexView struct {
+	Name     string   `mapstructure:"name" toml:"name" json:"name"`
+	Group    []string `mapstructure:"group" toml:"group" json:"group,omitempty"`
+	Measures []string `mapstructure:"measures" toml:"measures" json:"measures"`
+	Where    string   `mapstructure:"where" toml:"where" json:"where,omitempty"`
+}
+
+// Parsed is v parsed (dbhelper.ParseParallelView), refused with the reason.
+func (v ReplicationPluginIndexView) Parsed() (dbhelper.ParallelView, error) {
+	return dbhelper.ParseParallelView(v.Name, v.Group, v.Measures, v.Where)
+}
+
+// validateIndexViews refuses an index's views that cannot be generated: a table-mode index (a copy
+// of several tables), a view that does not parse, a name twice.
+func validateIndexViews(idx ReplicationPluginIndex) error {
+	if len(idx.Views) == 0 {
+		return nil
+	}
+	if idx.TableMode() {
+		return fmt.Errorf("index %s: parallel views are an index-mode index's (one destination table)", idx.Name)
+	}
+	seen := map[string]bool{}
+	for _, v := range idx.Views {
+		if _, err := v.Parsed(); err != nil {
+			return fmt.Errorf("index %s: %w", idx.Name, err)
+		}
+		if seen[strings.ToLower(v.Name)] {
+			return fmt.Errorf("index %s: view %s twice", idx.Name, v.Name)
+		}
+		seen[strings.ToLower(v.Name)] = true
+	}
+	return nil
 }

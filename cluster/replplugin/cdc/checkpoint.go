@@ -254,6 +254,10 @@ func dumpField(c *schema.TableColumn, v dumpValue) interface{} {
 	return v.Text
 }
 
+// restoreBatchMBMax: the most of restore_batch_mb a seed's restore checkpoint takes, held in
+// memory (an init's parts are spooled: spool.go)
+const restoreBatchMBMax = 256
+
 // sizeBytes: batch_mb or restore_batch_mb in bytes, 64 MB when unset
 func sizeBytes(mb int) int64 {
 	if mb <= 0 {

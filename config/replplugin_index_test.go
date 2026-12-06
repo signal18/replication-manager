@@ -139,7 +139,7 @@ func TestReplicationPluginIndexPartitionPeriods(t *testing.T) {
 func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 	conf := &Config{}
 	sixty := 60
-	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", MergeInterval: &sixty, PartitionColumn: "w", PartitionPeriod: "25"}); err != nil {
+	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", MergeInterval: &sixty, PartitionColumn: "w", PartitionPeriod: "25", Slice: 3}); err != nil {
 		t.Fatal(err)
 	}
 	gen := conf.ReplicationPluginIndexes[0].Generation
@@ -160,14 +160,13 @@ func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 		t.Fatalf("%v %+v", err, back)
 	}
 	b := back.C.Indexes[0]
-	if gen == 0 || b.Generation != gen || b.MergeInterval == nil || *b.MergeInterval != 60 || b.PartitionPeriod != "25" {
+	if gen == 0 || b.Generation != gen || b.MergeInterval == nil || *b.MergeInterval != 60 || b.PartitionPeriod != "25" || b.Slice != 3 {
 		t.Fatalf("generation %d -> %d, merge %v, period %q\n%s", gen, b.Generation, b.MergeInterval, b.PartitionPeriod, out)
 	}
 }
 
-
-// One index per destination table: an index-mode or a table-mode index into a table another one
-// fills is refused (several streams into one table are not built yet).
+// Without slices, one index per destination table: an index-mode or a table-mode index into a table
+// another one fills is refused (several indexes into one table each take a slice).
 func TestOneIndexPerDestinationTable(t *testing.T) {
 	c := &Config{}
 	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
@@ -181,5 +180,85 @@ func TestOneIndexPerDestinationTable(t *testing.T) {
 	}
 	if err := c.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "a", Mode: "table", Tables: []string{"app.orders"}, SlaveSchema: "dwh"}); err != nil {
 		t.Fatal("the same index replaced:", err)
+	}
+}
+
+// Several indexes into one table: each with its own slice, an index of a query starting with a
+// plain SELECT; a missing slice, a slice another index holds, a table copy with a slice refused,
+// each saying why. The slice's column goes first in the query, the index fills <table>_s<slice>.
+func TestSlicedIndexes(t *testing.T) {
+	c := &Config{}
+	a := ReplicationPluginIndex{Name: "a", SQL: "SELECT o.id, o.ts FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 1}
+	if err := c.PutReplicationPluginIndex(a); err != nil {
+		t.Fatal(err)
+	}
+	b := ReplicationPluginIndex{Name: "b", SQL: "  select o.id, o.ts FROM app2.orders o", SlaveSchema: "dwh", SlaveTable: "orders"}
+	if err := c.PutReplicationPluginIndex(b); err == nil || !strings.Contains(err.Error(), "each take a slice") {
+		t.Fatalf("no slice: %v", err)
+	}
+	b.Slice = 1
+	if err := c.PutReplicationPluginIndex(b); err == nil || !strings.Contains(err.Error(), "is index a's") {
+		t.Fatalf("a slice taken: %v", err)
+	}
+	b.Slice = 2
+	if err := c.PutReplicationPluginIndex(b); err != nil || len(c.ReplicationPluginIndexes) != 2 {
+		t.Fatalf("two slices: %v", err)
+	}
+	if b.SliceTable() != "orders_s2" || a.SliceTable() != "orders_s1" || (ReplicationPluginIndex{SlaveTable: "t"}).SliceTable() != "t" {
+		t.Fatal("slice tables")
+	}
+	if q, err := SliceQuery(b.SQL, 2); err != nil || q != "SELECT 2 AS cdc_source, o.id, o.ts FROM app2.orders o" {
+		t.Fatal(q, err)
+	}
+	for _, bad := range []ReplicationPluginIndex{
+		{Name: "d", SQL: "SELECT DISTINCT o.id FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 3},
+		{Name: "e", SQL: "WITH x AS (SELECT 1) SELECT * FROM x", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 4},
+		{Name: "f", Mode: "table", Tables: []string{"app.items"}, SlaveSchema: "dwh", Slice: 5},
+		{Name: "g", SQL: "SELECT o.id FROM app.orders o", SlaveSchema: "dwh", SlaveTable: "orders", Slice: 70000},
+	} {
+		if err := c.PutReplicationPluginIndex(bad); err == nil {
+			t.Fatalf("%s accepted", bad.Name)
+		}
+	}
+}
+
+// An index's parallel views kept in the saved config (an inline array in the index's own table)
+// and read back whole; one that cannot be merged from partitions refused at the put.
+func TestReplicationPluginIndexViewsSaved(t *testing.T) {
+	conf := &Config{}
+	views := []ReplicationPluginIndexView{
+		{Name: "by_day", Group: []string{"DATE(entry_d) AS dy"}, Measures: []string{"COUNT(*) AS cnt", `SUM(IF(note = "a\"b", 1, 0)) AS n`}, Where: "w_id <= 5"},
+		{Name: "total", Measures: []string{"SUM(amount) AS amt"}},
+	}
+	if err := conf.PutReplicationPluginIndex(ReplicationPluginIndex{Name: "sales", SQL: "SELECT id, entry_d, amount FROM s.t", SlaveSchema: "dwh", SlaveTable: "sales", Views: views}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := conf.ReplicationPluginIndexesToml("saved-c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := toml.Load(out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var back struct {
+		C struct {
+			Indexes []ReplicationPluginIndex `toml:"replication-plugin-index"`
+		} `toml:"saved-c1"`
+	}
+	if err := tree.Unmarshal(&back); err != nil || len(back.C.Indexes) != 1 {
+		t.Fatalf("%v %+v", err, back)
+	}
+	got := back.C.Indexes[0].Views
+	if len(got) != 2 || got[0].Measures[1] != views[0].Measures[1] || got[0].Where != "w_id <= 5" || got[0].Group[0] != "DATE(entry_d) AS dy" || len(got[1].Group) != 0 {
+		t.Fatalf("%+v\n%s", got, out)
+	}
+	bad := ReplicationPluginIndex{Name: "x", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "x", Views: []ReplicationPluginIndexView{{Name: "v", Measures: []string{"COUNT(DISTINCT a) AS n"}}}}
+	if err := conf.PutReplicationPluginIndex(bad); err == nil {
+		t.Fatal("a DISTINCT measure accepted")
+	}
+	clash := ReplicationPluginIndex{Name: "y", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "y", Views: []ReplicationPluginIndexView{{Name: "total", Measures: []string{"COUNT(*) AS n"}}}}
+	if err := conf.PutReplicationPluginIndex(clash); err == nil {
+		t.Fatal("a view name another index of the schema holds accepted")
 	}
 }

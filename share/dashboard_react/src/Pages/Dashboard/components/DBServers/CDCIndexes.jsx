@@ -51,6 +51,42 @@ function Query({ sql }) {
 // fmtMs: a duration in ms as ms, s or min
 const fmtMs = (ms) => (ms < 1000 ? `${ms} ms` : ms < 120000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60000).toFixed(1)} min`)
 
+// shortId: a version's UUID cut to its first 8 digits, the whole one in the title
+const shortId = (u) => (u ? <span title={u}>{u.slice(0, 8)}</span> : '-')
+
+// Versions: each destination table's versions (CDC_S3_STREAM.md "versions"): the one clients read,
+// the one being built (its checkpoint, its GTID applied, its init done or not, what it waits for),
+// the previous one kept for a rollback.
+function Versions({ versions }) {
+  if (!versions || versions.length === 0) return '-'
+  return (
+    <VStack align='stretch' spacing={1} minW={0}>
+      {versions.map((v) => (
+        <Text key={`${v.schema}.${v.table}`} fontSize='sm' sx={{ overflowWrap: 'anywhere' }}>
+          {`${v.schema}.${v.table}: current `}
+          {shortId(v.current?.uuid)}
+          {v.current?.at ? ` (since ${v.current.at})` : ''}
+          {v.building ? (
+            <>
+              {'; building '}
+              {shortId(v.building.uuid)}
+              {` at checkpoint ${v.building.seq || 0}${v.building.applied ? `, applied ${v.building.applied}` : ''}, init ${v.building.initDone ? 'done' : 'running'}`}
+              {v.building.waiting ? <Text as='span' color='orange.500'>{`, waiting: ${v.building.waiting}`}</Text> : null}
+            </>
+          ) : null}
+          {v.old ? (
+            <>
+              {'; previous '}
+              {shortId(v.old)}
+              {` kept for a rollback, dropped at the next checkpoint${v.oldDropAt ? ` or at ${v.oldDropAt} at the latest` : ''}`}
+            </>
+          ) : null}
+        </Text>
+      ))}
+    </VStack>
+  )
+}
+
 export const cdcIndexRows = (s) => {
   const part = s.partitionColumn
     ? `${s.partitionColumn} by ${s.partitionPeriod || '-'}, ${s.partitionsAhead || 0} ahead${s.partitionPurgeAfterDays ? `, purged after ${s.partitionPurgeAfterDays} days` : ''}`
@@ -78,6 +114,38 @@ export const cdcIndexRows = (s) => {
         ]
       : []),
     { key: 'Waiting', value: `${s.waitingMb ?? 0} MB not applied yet` },
+    { key: 'Versions', value: <Versions versions={s.versions} /> },
+    ...(s.versionWaiting
+      ? [{ key: 'Version build waits', value: <Text as='span' fontSize='sm' color='orange.500'>{`${s.versionWaiting} (WARN0378)`}</Text> }]
+      : []),
+    ...(s.versionNote ? [{ key: 'Last version dropped / aborted', value: <Text as='span' fontSize='sm'>{s.versionNote}</Text> }] : []),
+    ...(s.reloadRequired
+      ? [{ key: 'Reload required', value: <Text as='span' fontSize='sm' color='orange.500'>{s.reloadRequired}</Text> }]
+      : []),
+    ...(s.sourceReaders
+      ? [
+          {
+            key: 'Source readers',
+            value: <Text as='span' fontSize='sm' color={s.sourceReadNote ? 'orange.500' : undefined}>{`${s.sourceReaders} session(s) at one point of the binary log${s.sourceReadNote ? `: ${s.sourceReadNote}` : ''}`}</Text>
+          }
+        ]
+      : []),
+    ...(s.stages && s.stages.length
+      ? [
+          {
+            key: 'Build stages',
+            value: (
+              <Text as='span' fontSize='sm'>
+                {s.stages.map((t) => `${t.stage} ${fmtMs(t.ms)} (${t.count})`).join('; ')}
+              </Text>
+            )
+          }
+        ]
+      : []),
+    {
+      key: 'In flight',
+      value: `${s.inFlight ? `${s.inFlight} checkpoints loaded at once by the reader` : 'reader: -'}; ${s.pushInFlight ? `${s.pushInFlight} uploads at once by the publisher` : 'publisher: -'} (self-tuned, at most replication-plugin-threads-max)`
+    },
     { key: 'Keys per batch / range step', value: `${s.maxKeysPerBatch || 10000} / ${s.rangeStep || 10000}` },
     { key: 'Source', value: `${s.sourceCluster || '-'}${s.sourceHost ? ` (${s.sourceHost})` : ''}` },
     { key: 'GTID captured / applied', value: `${s.capturedGtid || '-'} / ${s.appliedGtid || '-'}` },

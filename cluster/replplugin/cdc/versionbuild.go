@@ -6,9 +6,11 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -89,6 +91,9 @@ func (c *capture) openStream() error {
 	if err != nil {
 		return err
 	}
+	if err := c.drainPush(); err != nil {
+		return err
+	}
 	c.state.Stream, c.w = uuid, w
 	if err := wire.WriteState(c.statePath, c.state); err != nil {
 		return err
@@ -140,8 +145,15 @@ func (c *capture) abortStaleVersions() error {
 			if found, err := ss.Mark(VersionSwitchedMark, &sw); err != nil {
 				return err
 			} else if found {
-				seq, gtid := lastPublished(w, sw)
+				seq, gtid, err := lastPublished(w, sw)
+				if err != nil {
+					return err
+				}
 				c.mu.Lock()
+				if err := c.drainPush(); err != nil {
+					c.mu.Unlock()
+					return err
+				}
 				old := c.state.Stream
 				c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = w, uuid, seq, gtid, gtid
 				for _, k := range keys {
@@ -151,7 +163,7 @@ func (c *capture) abortStaleVersions() error {
 					c.state.Inits[k] = sw.GTID
 					delete(c.state.Versions, k)
 				}
-				err := wire.WriteState(c.statePath, c.state)
+				err = wire.WriteState(c.statePath, c.state)
 				c.mu.Unlock()
 				if err != nil {
 					return err
@@ -174,12 +186,21 @@ func (c *capture) abortStaleVersions() error {
 }
 
 // lastPublished is where a capture goes on in a version's path after a stop: its last checkpoint
-// (its number and GTID), else what its reader applied there (the switched mark's position).
-func lastPublished(w Transport, sw versionSwitched) (int64, string) {
+// (its number and GTID), else what its reader applied there (the switched mark's position). The
+// checkpoints after a gap there (uploads in flight at the stop) are deleted first (dropAfterGap).
+func lastPublished(w Transport, sw versionSwitched) (int64, string, error) {
 	seq, gtid := sw.Seq, sw.GTID
+	if _, dropped, err := dropAfterGap(w, seq); err != nil {
+		return 0, "", err
+	} else if len(dropped) > 0 {
+		fmt.Fprintf(os.Stderr, "version path: checkpoints %v deleted after a gap (uploads cut by a stop), published again\n", dropped)
+	}
 	if p := w.Pending(0); len(p) > 0 {
-		if m, _, err := readSeq(w, p[len(p)-1]); err == nil && m.GTID != "" {
-			return p[len(p)-1], m.GTID
+		if m, f, err := readSeq(w, p[len(p)-1]); err == nil {
+			releaseSpool(f)
+			if m.GTID != "" {
+				return p[len(p)-1], m.GTID, nil
+			}
 		}
 	}
 	if q, ok := w.(*S3Queue); ok {
@@ -187,7 +208,7 @@ func lastPublished(w Transport, sw versionSwitched) (int64, string) {
 			seq = last
 		}
 	}
-	return seq, gtid
+	return seq, gtid, nil
 }
 
 // takeRebuildRequest takes replication-manager's request to build the feed's indexes again
@@ -201,7 +222,7 @@ func (c *capture) takeRebuildRequest() error {
 	}
 	c.mu.Lock()
 	c.state.Inits = nil
-	err := wire.WriteState(c.statePath, c.state)
+	err := c.saveState()
 	c.mu.Unlock()
 	if err != nil {
 		return err
@@ -245,7 +266,7 @@ func (c *capture) runVersionBuilds(ctx context.Context, jobs []*initJob) {
 	}
 	c.mu.Lock()
 	c.state.InitDoneAt = time.Now().UTC().Format(time.RFC3339)
-	wire.WriteState(c.statePath, c.state)
+	c.saveState()
 	c.mu.Unlock()
 	c.describe("")
 }
@@ -287,7 +308,7 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 		keys[i] = j.key
 		c.state.Versions[j.key] = uuid
 	}
-	err = wire.WriteState(c.statePath, c.state)
+	err = c.saveState()
 	for i, j := range jobs {
 		elems[i] = wire.VersionElement{Op: wire.VersionStart, UUID: uuid, Index: j.elem.Index, Schema: j.elem.Schema, Table: j.elem.Table}
 		if err == nil {
@@ -299,8 +320,16 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 	if err != nil {
 		return fmt.Errorf("the start of version %s: %w", uuid, err)
 	}
+	// the version's path has its own uploads (its init parts), ended before its cursor goes on there
+	vp, err := newPusher(w, c.cfg, 0)
+	if err != nil {
+		return c.failVersion(keys, uuid, elems[0], err)
+	}
 	var seq int64
 	from := ""
+	var vmu sync.Mutex // the version's uploads: Submit here, Collect by collectEvery
+	stopCollect := collectEvery(&vmu, func() *pusher { return vp })
+	defer stopCollect()
 	for _, j := range jobs {
 		j.version = uuid
 		j.startedAt = time.Now().UTC().Format(time.RFC3339)
@@ -313,16 +342,27 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 			} else if m.Init != nil {
 				m.GTID = m.Init.GTID
 			}
-			_, err := publishTo(w, m, files)
-			return err
+			vmu.Lock()
+			defer vmu.Unlock()
+			return vp.Submit(m, files, nil)
 		})
 		if err != nil {
+			vmu.Lock()
+			vp.Drain()
+			vmu.Unlock()
 			return c.failVersion(keys, uuid, elems[0], err)
 		}
 		if from == "" {
 			from = gtid // the first snapshot: the second cursor starts there (the later inits skip what they hold)
 		}
 		j.doneAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	vmu.Lock()
+	err = vp.Drain()
+	vmu.Unlock()
+	stopCollect()
+	if err != nil {
+		return c.failVersion(keys, uuid, elems[0], err)
 	}
 	c.describe(fmt.Sprintf("version %s: caught up from %s", uuid, from))
 	end, err := c.runVersionCursor(ctx, w, uuid, from, seq)
@@ -376,6 +416,12 @@ func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid 
 		rowKeys: c.rowKeys, txCap: c.txCap, w: w, versionOf: uuid, initSrc: c.initSrc, unpackMetas: c.metas}
 	c.mu.Unlock()
 	defer os.Remove(c2.statePath)
+	defer func() {
+		// a cursor that stops: its uploads end before its path is removed (failVersion)
+		c2.mu.Lock()
+		c2.drainPush()
+		c2.mu.Unlock()
+	}()
 	var id uint32
 	if c.cfg.ServerID > 0 {
 		id = c.cfg.ServerID + versionCursorIDOffset
@@ -406,6 +452,12 @@ func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid 
 			}
 			return cursorEnd{}, fmt.Errorf("the second binlog cursor from %s (a binlog purged past it restarts the reload): %w", gtid, err)
 		case <-ticker.C:
+			if why := abandonedReason(w); why != "" {
+				// its reader dropped the version (a stop interrupted its build): built again
+				cc.Close()
+				<-done
+				return cursorEnd{}, errors.New(why)
+			}
 			if err := c2.tick(); err != nil {
 				cc.Close()
 				return cursorEnd{}, err
@@ -418,9 +470,12 @@ func (c *capture) runVersionCursor(ctx context.Context, w Transport, uuid, gtid 
 				cc.Close()
 				<-done
 				// what it published last: the live capture goes on from there (the rows it held
-				// unpublished are read again)
+				// unpublished are read again); its uploads ended first
 				c2.mu.Lock()
 				defer c2.mu.Unlock()
+				if err := c2.drainPush(); err != nil {
+					return cursorEnd{}, err
+				}
 				return cursorEnd{seq: c2.state.Seq, gtid: c2.state.GTID}, nil
 			}
 		}
@@ -448,7 +503,7 @@ func (c *capture) abortVersion(keys []string, uuid string, ve wire.VersionElemen
 	for _, k := range keys {
 		delete(c.state.Versions, k)
 	}
-	return wire.WriteState(c.statePath, c.state)
+	return c.saveState()
 }
 
 // liveIndexesReplaced are the live stream's definitions (State.LiveIndexes) of the indexes whose
@@ -471,5 +526,5 @@ func (c *capture) setLiveIndexes() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
-	wire.WriteState(c.statePath, c.state)
+	c.saveState()
 }

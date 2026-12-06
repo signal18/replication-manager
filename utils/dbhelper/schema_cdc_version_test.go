@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -34,6 +35,7 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 	ctx := context.Background()
 	conn, mock := versionConn(t, "mysql")
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS `dwh`.`t_p1_u` LIKE `dwh`.`t_u`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WillReturnRows(sqlmock.NewRows([]string{"PARTITION_NAME"}).AddRow("p1"))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` REMOVE PARTITIONING")).WillReturnResult(sqlmock.NewResult(0, 0))
 	if _, err := CreatePartitionLoadTable(ctx, conn, "dwh", "t_p1_u", "t_u"); err != nil {
@@ -43,6 +45,7 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 		return sqlmock.NewRows([]string{"PARTITION_NAME", "PARTITION_METHOD", "PARTITION_EXPRESSION", "PARTITION_DESCRIPTION"}).
 			AddRow("p0", "RANGE COLUMNS", "`ts`", "'2026-12-01'").AddRow("p1", "RANGE COLUMNS", "`ts`", "'2026-12-02'").AddRow("p2", "RANGE COLUMNS", "`ts`", "MAXVALUE")
 	}
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM (SELECT 1 FROM `dwh`.`t_p1_u` WHERE (`ts`) IS NULL OR (`ts`) < '2026-12-01' OR (`ts`) >= '2026-12-02' LIMIT 1) x")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_u` EXCHANGE PARTITION `p1` WITH TABLE `dwh`.`t_p1_u` WITHOUT VALIDATION")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -50,12 +53,14 @@ func TestVersionStatementsMariaDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a row outside the range: refused, nothing exchanged
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`ts`) IS NULL OR (`ts`) < '2026-12-02' LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	if _, err := ExchangePartition(ctx, conn, "dwh", "t_u", "p2", "t_p2_u", false); err == nil || !strings.Contains(err.Error(), "outside partition p2") {
 		t.Fatal("a misplaced row must be refused", err)
 	}
 	// the first partition takes every lower value and NULL: its upper bound only
+	mock.ExpectQuery(regexp.QuoteMeta(engineFrmQ)).WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("InnoDB"))
 	mock.ExpectQuery("information_schema.PARTITIONS").WithArgs("dwh", "t_u").WillReturnRows(parts())
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE (`ts`) >= '2026-12-01' LIMIT 1)")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	if _, err := CheckPartitionRange(ctx, conn, "dwh", "t_u", "p0", "t_p0_u"); err != nil {
@@ -237,5 +242,60 @@ func TestSpiderFrontStatementsOf(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %s in\n%s", want, all)
 		}
+	}
+}
+
+// A load table rebuilt in primary-key order: ALTER TABLE ... FORCE on MariaDB; nothing on
+// PostgreSQL, whose heap is read in file order whatever its key order (T23).
+func TestRebuildTableInKeyOrder(t *testing.T) {
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`t_p1_u` FORCE")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := RebuildTableInKeyOrder(context.Background(), conn, "dwh", "t_p1_u"); err != nil || q != "ALTER TABLE `dwh`.`t_p1_u` FORCE" {
+		t.Fatalf("MariaDB: %q %v", q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pg, pmock := versionConn(t, "postgres")
+	if q, err := RebuildTableInKeyOrder(context.Background(), pg, "dwh", "t_p1_u"); err != nil || q != "" {
+		t.Fatalf("PostgreSQL: %q %v", q, err)
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A range of an index's init: its driving key's bounds pushed into the derived table, its rows
+// ordered by that key (the load's order is the key's whatever the join's plan).
+func TestRangeQueryOrdered(t *testing.T) {
+	q, args, err := RangeQuery("SELECT s.id, c.name FROM s JOIN c ON c.id = s.c", []string{"id"}, []interface{}{10}, []interface{}{20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "SELECT * FROM (SELECT s.id, c.name FROM s JOIN c ON c.id = s.c) AS d WHERE ((d.`id` > ?)) AND ((d.`id` <= ?)) ORDER BY d.`id`"; q != want || len(args) != 2 {
+		t.Fatalf("%s %v", q, args)
+	}
+	if q, _, _ := RangeQuery("SELECT 1", nil, nil, nil); q != "SELECT * FROM (SELECT 1) AS d" {
+		t.Fatalf("no key, no order: %s", q)
+	}
+}
+
+// No DDL left on a table before its drop: MariaDB reads the processlist (the table quoted, the
+// DDL verbs), PostgreSQL does nothing (T23).
+func TestStopDDLOnTable(t *testing.T) {
+	conn, mock := versionConn(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("LOCATE(?, INFO) > 0 AND INFO REGEXP '^[[:space:]]*(ALTER|OPTIMIZE")).WithArgs("`dwh`.`t_p1_u`").WillReturnRows(sqlmock.NewRows([]string{"ID"}))
+	if ran, err := StopDDLOnTable(context.Background(), conn, "dwh", "t_p1_u", time.Second); err != nil || len(ran) != 0 {
+		t.Fatalf("%v %v", ran, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pg, pmock := versionConn(t, "postgres")
+	if ran, err := StopDDLOnTable(context.Background(), pg, "dwh", "t_p1_u", time.Second); err != nil || ran != nil {
+		t.Fatalf("PostgreSQL: %v %v", ran, err)
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

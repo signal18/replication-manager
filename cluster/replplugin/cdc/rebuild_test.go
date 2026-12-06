@@ -130,3 +130,82 @@ func TestRebuildThreadsAreTheirOwn(t *testing.T) {
 		t.Fatal("16 init workers must not rebuild 16 S3 partitions at once")
 	}
 }
+
+// sealPacker records the seals and repoints of a round; fail makes the seal fail.
+type sealPacker struct {
+	calls []string
+	fail  bool
+}
+
+func (*sealPacker) PackEngine() string { return "AriaPacked" }
+func (p *sealPacker) Repoint(_ context.Context, _ *sqlx.Conn, _, _, partition, next string) error {
+	p.calls = append(p.calls, "repoint "+partition+" "+next)
+	return nil
+}
+func (*sealPacker) Seals() bool { return true }
+func (p *sealPacker) Seal(_ context.Context, _ *sqlx.Conn, schema string, tables []string) error {
+	p.calls = append(p.calls, "seal "+schema+" "+strings.Join(tables, ","))
+	if p.fail {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// A sealed round (packed Aria): every partition's next table built first, one seal for all of
+// them, then each repointed and its replaced table dropped; a failed seal drops every next table,
+// repoints nothing, and fails every partition of the round.
+func TestSealedRound(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &sealPacker{fail: fail}
+		rb := NewRebuilder(p)
+		w := PartitionWork{Session: func(ctx context.Context) (*sqlx.Conn, error) { return sqlx.NewDb(db, "mysql").Connx(ctx) }}
+		td := PartitionedDest{Schema: "dwh", Table: "t"}
+		round := rb.newRound()
+		if round == nil {
+			t.Fatal("a Sealer that seals makes rounds")
+		}
+		for _, n := range []string{"1", "2"} {
+			mock.ExpectExec("USE `dwh`").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("DROP TABLE IF EXISTS n" + n).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("BUILD n" + n).WillReturnResult(sqlmock.NewResult(0, 0))
+		}
+		mock.ExpectExec("USE `dwh`").WillReturnResult(sqlmock.NewResult(0, 0))
+		for _, n := range []string{"1", "2"} {
+			if fail {
+				mock.ExpectExec("DROP TABLE IF EXISTS n" + n).WillReturnResult(sqlmock.NewResult(0, 0))
+			} else {
+				mock.ExpectExec("DROP old" + n).WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+		}
+		for _, n := range []string{"1", "2"} {
+			if err := rb.runRebuild(context.Background(), w, td, "p"+n, "n"+n, []string{"DROP TABLE IF EXISTS n" + n, "BUILD n" + n}, []string{"DROP old" + n}, round); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(p.calls) != 0 {
+			t.Fatalf("sealed or repointed before the round's end: %v", p.calls)
+		}
+		failed := rb.finishRound(context.Background(), w, td, round)
+		want := "seal dwh n1,n2 | repoint p1 n1 | repoint p2 n2"
+		if fail {
+			want = "seal dwh n1,n2"
+		}
+		if got := strings.Join(p.calls, " | "); got != want {
+			t.Fatalf("fail %v: %s, want %s", fail, got, want)
+		}
+		if (len(failed) == 2) != fail {
+			t.Fatalf("fail %v: failed %v", fail, failed)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(fail, err)
+		}
+		db.Close()
+	}
+	if NewRebuilder(packTo("S3")).newRound() != nil {
+		t.Fatal("a Packer that does not seal: each partition repointed once built")
+	}
+}

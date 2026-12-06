@@ -9822,6 +9822,7 @@ const docTemplate = `{
                             "auditlog",
                             "zfssnapback",
                             "optimize",
+                            "ariapack",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -10958,6 +10959,61 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "No such plugin",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links": {
+            "post": {
+                "description": "On the child cluster's master, every connection key of the Spider links of its indexes' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Rotate the passwords of the cluster's Spider links",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer <Add access token here>",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The keys rotated, by schema",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No master, or a PostgreSQL target",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -21405,6 +21461,7 @@ const docTemplate = `{
                             "auditlog",
                             "zfssnapback",
                             "optimize",
+                            "ariapack",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -22219,6 +22276,7 @@ const docTemplate = `{
                             "auditlog",
                             "zfssnapback",
                             "optimize",
+                            "ariapack",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -30222,6 +30280,10 @@ const docTemplate = `{
                 "kind": {
                     "type": "string"
                 },
+                "lastOk": {
+                    "description": "LastOK: the last check that read the product, carried over by a failed one",
+                    "type": "string"
+                },
                 "links": {
                     "type": "array",
                     "items": {
@@ -30680,24 +30742,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -30767,6 +30824,10 @@ const docTemplate = `{
                 },
                 "generation": {
                     "description": "Generation: when the index was added (Unix nanoseconds), part of its id in the plugin: an\nindex removed and added again with the same definition is a new index, filled again by its\ninit; replacing an index keeps it (a changed definition has a new id anyway). Set by\nPutReplicationPluginIndex, never by the caller.",
+                    "type": "integer"
+                },
+                "inFlight": {
+                    "description": "InFlight: the micro checkpoints in flight the reader's self-tuning holds now",
                     "type": "integer"
                 },
                 "init": {
@@ -30843,14 +30904,37 @@ const docTemplate = `{
                 "plugin": {
                     "type": "string"
                 },
+                "pushInFlight": {
+                    "description": "PushInFlight: the checkpoint uploads its publisher runs at once now (its self-tuning)",
+                    "type": "integer"
+                },
                 "rangeStep": {
                     "type": "integer"
+                },
+                "reloadRequired": {
+                    "description": "ReloadRequired: why its build was dropped and built again from scratch (a version a stop of\nits reader interrupted), until a new version starts; \"\" none",
+                    "type": "string"
+                },
+                "shadowReloadEngine": {
+                    "description": "ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in\nbefore each of its tables is moved to target-engine, before its switch (InnoDB: a fast\nconcurrent load for a target engine that loads slowly); empty, the target engine itself",
+                    "type": "string"
                 },
                 "slaveSchema": {
                     "type": "string"
                 },
                 "slaveTable": {
                     "type": "string"
+                },
+                "slice": {
+                    "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
+                    "type": "integer"
+                },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
+                    }
                 },
                 "sourceCluster": {
                     "description": "the source: its cluster, the server read, the GTID captured and applied, the database\nuser the plugin reads the binlog and runs the SELECT with (its name only, never a\nsecret) and which repman user that is",
@@ -30867,6 +30951,13 @@ const docTemplate = `{
                 },
                 "sql": {
                     "type": "string"
+                },
+                "stages": {
+                    "description": "Stages: the time each stage of its feed's builds took (wire.Status.Stages)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.StageTime"
+                    }
                 },
                 "state": {
                     "description": "State: init (its first fill running), applying (filled, the binlog applied), failing (filled,\nits apply failing and retried: Error says why, WARN0243 on the target server), waiting (the\nfeed holds it, its init not started), stopped (the feed is not running: Error says why)",
@@ -30916,6 +31007,19 @@ const docTemplate = `{
                 },
                 "targetVnodes": {
                     "type": "integer"
+                },
+                "versionNote": {
+                    "type": "string"
+                },
+                "versionWaiting": {
+                    "type": "string"
+                },
+                "versions": {
+                    "description": "Versions: the versions of the index's destination table (current, building, old: UUID,\nsnapshot GTID, date); VersionNote the last version dropped or aborted, VersionWaiting what a\nbuild waits for (free space)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.IndexVersions"
+                    }
                 },
                 "waitingMb": {
                     "type": "integer"
@@ -31130,8 +31234,7 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -33532,6 +33635,29 @@ const docTemplate = `{
                 }
             }
         },
+        "config.ReplicationPluginIndexView": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "measures": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "where": {
+                    "type": "string"
+                }
+            }
+        },
         "config.ReplicationPluginIndex": {
             "type": "object",
             "properties": {
@@ -33587,11 +33713,26 @@ const docTemplate = `{
                 "rangeStep": {
                     "type": "integer"
                 },
+                "shadowReloadEngine": {
+                    "description": "ShadowReloadEngine: the engine a new version of the index (a build, a reload) is loaded in\nbefore each of its tables is moved to target-engine, before its switch (InnoDB: a fast\nconcurrent load for a target engine that loads slowly); empty, the target engine itself",
+                    "type": "string"
+                },
                 "slaveSchema": {
                     "type": "string"
                 },
                 "slaveTable": {
                     "type": "string"
+                },
+                "slice": {
+                    "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
+                    "type": "integer"
+                },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
+                    }
                 },
                 "sql": {
                     "type": "string"
@@ -36463,6 +36604,9 @@ const docTemplate = `{
                 "provDbClientBasedir": {
                     "type": "string"
                 },
+                "provDbColumnstoreThreads": {
+                    "type": "boolean"
+                },
                 "provDbComplianceAutoAgree": {
                     "type": "boolean"
                 },
@@ -37137,6 +37281,9 @@ const docTemplate = `{
                 "replicationPluginCheckpointInterval": {
                     "type": "integer"
                 },
+                "replicationPluginColumnstoreVersions": {
+                    "type": "boolean"
+                },
                 "replicationPluginDestination": {
                     "type": "string"
                 },
@@ -37213,8 +37360,23 @@ const docTemplate = `{
                 "replicationPluginPublishTables": {
                     "type": "string"
                 },
+                "replicationPluginRebuildThreads": {
+                    "type": "integer"
+                },
+                "replicationPluginReloadShadow": {
+                    "type": "boolean"
+                },
+                "replicationPluginRestoreBatchGb": {
+                    "type": "number"
+                },
+                "replicationPluginS3Compression": {
+                    "type": "string"
+                },
                 "replicationPluginSource": {
                     "type": "string"
+                },
+                "replicationPluginSpoolMaxGb": {
+                    "type": "number"
                 },
                 "replicationPluginStallTimeout": {
                     "type": "integer"
@@ -37226,6 +37388,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "replicationPluginThreads": {
+                    "type": "integer"
+                },
+                "replicationPluginThreadsMax": {
                     "type": "integer"
                 },
                 "replicationSourceName": {
@@ -37735,8 +37900,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -37771,8 +37935,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",
@@ -40088,6 +40251,79 @@ const docTemplate = `{
                 }
             }
         },
+        "wire.IndexVersion": {
+            "type": "object",
+            "properties": {
+                "applied": {
+                    "type": "string"
+                },
+                "at": {
+                    "type": "string"
+                },
+                "base": {
+                    "description": "Base: the physical name of the version's objects when its destination keeps them under it\nfor the version's life (S3: its deltas, its S3 tables; only its front is renamed at the\nswitch); \"\" for a destination whose version's table is renamed to the front",
+                    "type": "string"
+                },
+                "gtid": {
+                    "type": "string"
+                },
+                "index": {
+                    "description": "Index: the index id that built it",
+                    "type": "string"
+                },
+                "initDone": {
+                    "type": "boolean"
+                },
+                "seq": {
+                    "type": "integer"
+                },
+                "sub": {
+                    "description": "Sub: loaded from its own sub-stream (a reload beside the live stream); Seq and Applied: the\nsub-stream's position (the last checkpoint applied, its GTID); InitDone: its init-end\napplied, the catch-up deltas follow",
+                    "type": "boolean"
+                },
+                "table": {
+                    "type": "string"
+                },
+                "uuid": {
+                    "type": "string"
+                },
+                "waiting": {
+                    "description": "Waiting: the reason its load waits (its target short of free space for a second copy)",
+                    "type": "string"
+                }
+            }
+        },
+        "wire.IndexVersions": {
+            "type": "object",
+            "properties": {
+                "building": {
+                    "$ref": "#/definitions/wire.IndexVersion"
+                },
+                "current": {
+                    "$ref": "#/definitions/wire.IndexVersion"
+                },
+                "old": {
+                    "type": "string"
+                },
+                "oldAfterSeq": {
+                    "type": "integer"
+                },
+                "oldBase": {
+                    "description": "OldBase: the physical base of the version switched out (Old), its objects dropped with it",
+                    "type": "string"
+                },
+                "oldDropAt": {
+                    "description": "OldDropAt: when Old is dropped at the latest (RFC 3339), with or without a live checkpoint",
+                    "type": "string"
+                },
+                "schema": {
+                    "type": "string"
+                },
+                "table": {
+                    "type": "string"
+                }
+            }
+        },
         "wire.InitProgress": {
             "type": "object",
             "properties": {
@@ -40136,6 +40372,20 @@ const docTemplate = `{
                     }
                 },
                 "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "wire.StageTime": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "ms": {
+                    "type": "integer"
+                },
+                "stage": {
                     "type": "string"
                 }
             }

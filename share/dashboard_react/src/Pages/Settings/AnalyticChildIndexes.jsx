@@ -44,8 +44,19 @@ const kindOf = (form) => {
 }
 const engineOf = (form) => String(form.targetEngine || '').toLowerCase()
 
+// viewsOK: the parallel views text is empty or a JSON list of objects with a name and measures
+const viewsOK = (t) => {
+  if (!String(t || '').trim()) return true
+  try {
+    const v = JSON.parse(t)
+    return Array.isArray(v) && v.every((x) => x && typeof x.name === 'string' && Array.isArray(x.measures) && x.measures.length > 0)
+  } catch (e) {
+    return false
+  }
+}
+
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
-  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off' } : null
+  const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off', viewsText: index.views && index.views.length ? JSON.stringify(index.views, null, 2) : '' } : null
   const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
@@ -62,9 +73,11 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       : IDENT.test(form.slaveTable) && /^\s*select\b/i.test(form.sql)) &&
     (!partitioned || (IDENT.test(form.partitionColumn) && !!form.partitionPeriod)) &&
     /^[0-9]*$/.test(String(form.partitionPurgeAfterDays ?? '')) &&
+    (String(form.slice ?? '') === '' || (/^[0-9]+$/.test(String(form.slice)) && parseInt(form.slice, 10) <= 65535)) &&
     (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
     (String(form.mergeIntervalMax ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeIntervalMax)) && parseInt(form.mergeIntervalMax, 10) <= 86400)) &&
-    !(idRange && purge > 0)
+    !(idRange && purge > 0) &&
+    viewsOK(form.viewsText)
   const save = async () => {
     setSaving(true)
     const int = (v) => parseInt(v, 10) || 0
@@ -76,6 +89,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       init: tableMode ? form.init : '',
       maxKeysPerBatch: int(form.maxKeysPerBatch),
       rangeStep: int(form.rangeStep),
+      slice: tableMode ? 0 : int(form.slice),
       partitionsAhead: int(form.partitionsAhead),
       partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays),
       // empty: the child's replication-plugin-merge-interval
@@ -84,6 +98,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       mergeIntervalMax: String(form.mergeIntervalMax ?? '') === '' ? undefined : int(form.mergeIntervalMax),
       // a table copy keeps its own key: no document id
       docId: tableMode ? undefined : form.docId === 'on',
+      // the parallel views (JSON list of {name, group, measures, where}); empty: none
+      views: tableMode || !String(form.viewsText || '').trim() ? undefined : JSON.parse(form.viewsText),
+      viewsText: undefined,
       targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
       // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
       targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
@@ -187,6 +204,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               <FormControl>
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
+                {engineOf(form) === 'aria-packed' && (
+                  <FormHelperText>Packed Aria (enterprise): each partition an Aria table packed by aria_pack, read-only and compressed, behind a Spider front; a changed partition is rebuilt from its delta and packed again by the database jobs (task ariapack). Partitioned indexes only.</FormHelperText>
+                )}
               </FormControl>
               <FormControl>
                 <FormLabel>Reload engine</FormLabel>
@@ -240,22 +260,28 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormHelperText>The consistent hashing (ketama) of several Memcached apps: the points of each app on the ring. Empty: 160.</FormHelperText>
                 </FormControl>
               )}
-              {tableMode ? (
-                <FormControl>
-                  <FormLabel>Range step</FormLabel>
-                  <Input value={form.rangeStep} onChange={set('rangeStep')} placeholder='0' />
-                  <FormHelperText>Rows per range of a select init. 0: 10000.</FormHelperText>
-                </FormControl>
-              ) : (
+              <FormControl>
+                <FormLabel>Range step</FormLabel>
+                <Input value={form.rangeStep} onChange={set('rangeStep')} placeholder='0' />
+                <FormHelperText>Rows per range of a select init (the source read in ranges of its key, one snapshot). 0: 10000.</FormHelperText>
+              </FormControl>
+              {!tableMode && (
                 <FormControl>
                   <FormLabel>Max keys per batch</FormLabel>
                   <Input value={form.maxKeysPerBatch} onChange={set('maxKeysPerBatch')} placeholder='0' />
                   <FormHelperText>The changed keys one unpack restricts the query to; more are split, never dropped. 0: 10000.</FormHelperText>
                 </FormControl>
               )}
+              {!tableMode && (
+                <FormControl>
+                  <FormLabel>Slice</FormLabel>
+                  <Input value={form.slice ?? ''} onChange={set('slice')} placeholder='0' />
+                  <FormHelperText>Several indexes into one destination table: each takes a slice (1 to 65535, unique for the table, kept once given) and fills its own table (destination table_s&lt;slice&gt;, its rows carrying cdc_source); the clients read the destination table, a front over every slice made by replication-manager. Empty or 0: the index fills its table alone.</FormHelperText>
+                </FormControl>
+              )}
               <FormControl>
                 <FormLabel>Merge interval</FormLabel>
-                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
+                <Input value={form.mergeInterval} onChange={set('mergeInterval')} placeholder={['columnstore', 'duckdb', 's3', 'aria-packed'].includes(String(form.targetEngine || '').toLowerCase()) ? '60 (a column store accumulates, never 0)' : "the child's"} />
                 <FormHelperText>Seconds between two merges of this index's InnoDB staging into its table, up to 86400. 0: every checkpoint applied directly (live). Empty: the child's Merge Interval. A column store (DuckDB, S3) deletes by scanning: merging it hourly (3600) costs far less, while the other indexes stay live.</FormHelperText>
               </FormControl>
               <FormControl>
@@ -274,6 +300,14 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 </FormControl>
               )}
             </Flex>
+            {!tableMode && (
+              <FormControl isInvalid={!viewsOK(form.viewsText)}>
+                <FormLabel>Parallel views (JSON)</FormLabel>
+                <Textarea value={form.viewsText || ''} onChange={set('viewsText')} rows={5} fontFamily='mono' fontSize='sm'
+                  placeholder={'[{"name": "by_day", "group": ["DATE(entry_d) AS dy"], "measures": ["COUNT(*) AS cnt", "SUM(amount) AS amt"]}]'} />
+                <FormHelperText>Named aggregate queries over this index's table, each made by replication-manager into v_name (a view), f_name (its function) and p_name (CALL, for results too large for one JSON value) in the index's schema: one GROUP BY per partition run at once over the target's connection keys (Spider), the partials merged exactly. group: columns or expressions AS alias; measures: COUNT, SUM, MIN, MAX or AVG of an expression AS alias (no DISTINCT); where: an optional condition. Empty: none.</FormHelperText>
+              </FormControl>
+            )}
             {FORMATS[kindOf(form)].length > 1 || EVENT_KINDS.includes(kindOf(form)) ? (
               <Flex gap='3'>
                 <FormControl>
