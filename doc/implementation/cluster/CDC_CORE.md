@@ -1306,6 +1306,12 @@ What its `Check` returns (`AppProductStatus`):
 
 #### 3. The CDC destination (`repl-mariadb-manticore-cdc`, public)
 
+**The keys of an init's part are not deleted during its init (07/12).** The core gives the parts a
+process applies first (and a part applied again) their own keys to delete. On a table this process
+made for the init (`fresh`), Manticore skips them: each row is a `REPLACE` by its document id (the
+key's), so a row already there is replaced. Deleted by key, they cost one `DELETE` per row (grouped by
+every key column but the last): the first load window of a 214M-row reload took hours (RapidSpace).
+
 A destination plugin on the CDC core (`cluster/replplugin/plugins/manticore`), its target the
 Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product plugins use; a
 password, if the client sets one, read at connect time from the app's secret, never stored or

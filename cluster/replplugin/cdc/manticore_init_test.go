@@ -152,3 +152,32 @@ func TestManticoreDecimalExact(t *testing.T) {
 		t.Fatalf("scaled sum %d (want 1000000), float sum %f", n, f)
 	}
 }
+
+// During its init (a table this process made), an init part's keys are not deleted: each row is a
+// REPLACE by its document id, so a part applied first or again replaces its own rows; after the
+// init, a checkpoint's deleted keys are deleted.
+func TestManticoreInitPartNoKeyDeletes(t *testing.T) {
+	ctx := context.Background()
+	m := &Manticore{cols: map[string][]manticoreColumn{"sales": {{name: "k", typ: "bigint"}, {name: "v", typ: "string attribute indexed"}}}}
+	m.setFresh("sales", true)
+	conn, mock := manticoreMockConn(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
+	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales (id,k,v) VALUES (11,1,'a')")).WillReturnResult(sqlmock.NewResult(0, 1))
+	tf := wire.TableFiles{Table: "sales", KeyColumns: []string{"k"}, Deletes: "d", Inserts: "i"}
+	if q, err := m.Apply(ctx, conn, "", "sales", tf, map[string][]byte{"d": []byte("1\n"), "i": []byte("1\ta\t11\n")}, "", nil); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("an init part's keys deleted on a fresh table: %v", err)
+	}
+	m.setFresh("sales", false)
+	conn2, mock2 := manticoreMockConn(t)
+	mock2.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
+	mock2.ExpectExec(regexp.QuoteMeta("DELETE FROM sales WHERE k IN (1)")).WillReturnResult(sqlmock.NewResult(0, 1))
+	if q, err := m.Apply(ctx, conn2, "", "sales", wire.TableFiles{Table: "sales", KeyColumns: []string{"k"}, Deletes: "d"}, map[string][]byte{"d": []byte("1\n")}, "", nil); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock2.ExpectationsWereMet(); err != nil {
+		t.Fatalf("a checkpoint's deleted keys after the init: %v", err)
+	}
+}

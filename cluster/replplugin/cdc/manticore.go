@@ -511,7 +511,12 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 				return q, err
 			}
 		}
-		if t.Deletes != "" {
+		// the keys of an init's part (its rows' own keys, a part applied first or again) are not
+		// deleted while the table is in the init this process made it for (fresh): each row is
+		// written by REPLACE on its document id, the key's, so a row there already is replaced, and
+		// a DELETE per key (grouped by all its columns but the last: one statement per row of a
+		// TPC-C key) took the first load window of a reload for hours (RapidSpace, 07/12)
+		if t.Deletes != "" && !(m.isFresh(table) && len(t.SourceKeys) == 0) {
 			if q, err := m.deleteWhere(ctx, conn, table, t.KeyColumns, files[t.Deletes], typeOf); err != nil {
 				return q, err
 			}
