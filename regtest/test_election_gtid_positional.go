@@ -58,8 +58,9 @@ const (
 // candidates must differ in position as the scenario states. A scenario whose premise cannot be
 // established is a FAIL when the cluster is not eligible for the defect (a premise the test builds
 // itself); when only the decimal-UUID premise is missing (for instance MySQL or Percona below 8.4,
-// where the failed-primary metric is empty) the scenario still runs, as a CONTROL, and the test is a
-// SKIP, never a PASS. At the end the cluster is put back: the old primary restarted, the replicas
+// where the failed-primary metric is empty) the scenario still runs, as a CONTROL, and the test is a PASS
+// recorded as class=CONTROL (the expected result on every build, not evidence about the fix); a premise that was not built
+// is the SKIP, never a PASS. At the end the cluster is put back: the old primary restarted, the replicas
 // started, the original primary promoted again and the temporary schema dropped.
 //
 // The four tests are independent: each starts from the healthy master-slave cluster and puts the

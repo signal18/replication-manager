@@ -315,7 +315,7 @@ func TestElectionRequireTarget(t *testing.T) {
 	}
 }
 
-// The class of a run is explicit: a failure fails, a control or an unestablished premise is a SKIP, never a PASS.
+// The class of a run is explicit: a failure fails, a control passes as a PASS with class=CONTROL, an unestablished premise is a SKIP, never a PASS.
 func TestElectionFinishClass(t *testing.T) {
 	for _, c := range []struct {
 		name  string
