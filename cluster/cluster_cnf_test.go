@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 func TestLoadPreservedVarsFromCNF(t *testing.T) {
@@ -450,5 +451,63 @@ func TestClusterPreservedVarsReachServers(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf")); strings.Contains(string(b), "tmpdir") {
 		t.Fatalf("a value taken out of the cluster file must be released:\n%s", b)
+	}
+}
+
+// A cluster preserved value wins over the value a server agreed or accepted (03_agreed.cnf): it is
+// written to 01_preserved.cnf, never left to the agreed one (rocksdb_block_cache_size agreed at the
+// configurator's 128M beat the cluster's 10G on a test child, 05/12 and 07/12), a LOOSE_ name
+// included; a server-specific preserve still wins; a variable the database does not know is not
+// applied and WARN0381 says which server value holds it.
+func TestClusterPreservedBeatsAgreed(t *testing.T) {
+	tempDir := t.TempDir()
+	cl := &Cluster{Conf: &config.Config{WorkingDir: tempDir}, Name: "c1", ConfigStateMachine: new(state.StateMachine),
+		preservedVars: map[string]string{"ROCKSDB_BLOCK_CACHE_SIZE": "10G", "LOOSE_DUCKDB_MAX_THREADS": "8", "MAX_CONNECTIONS": "500", "SPIDER_QUICK_MODE": "1"},
+		preservedVarsLoaded: true}
+	cl.ConfigStateMachine.Init()
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, Datadir: t.TempDir(), VariablesMap: config.NewVariablesMap()}
+	agreed := func(name, value string) {
+		v := config.NewVariableState(name)
+		v.SetConfigValue(value)
+		v.SetDeployedValue("1")
+		v.SetPreservedValue(value) // accepted: Preserved == Config, written to 03_agreed.cnf
+		s.VariablesMap.Set(name, v)
+	}
+	agreed("rocksdb_block_cache_size", "128M")
+	agreed("duckdb_max_threads", "16")
+	own := config.NewVariableState("max_connections")
+	own.SetConfigValue("200")
+	own.SetPreservedValue("300")
+	own.PreservedSource = "server-specific"
+	s.VariablesMap.Set("max_connections", own)
+	unknown := config.NewVariableState("spider_quick_mode")
+	unknown.SetConfigValue("3")
+	unknown.SetPreservedValue("3")
+	unknown.PreservedSource = "unknown-variable"
+	s.VariablesMap.Set("spider_quick_mode", unknown)
+	cl.Servers = []*ServerMonitor{s}
+
+	if err := s.WritePreservedVariables(); err != nil {
+		t.Fatal(err)
+	}
+	pres, _ := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf"))
+	agr, _ := os.ReadFile(filepath.Join(s.Datadir, "03_agreed.cnf"))
+	for _, want := range []string{"# preserved:cluster-level\nrocksdb_block_cache_size=10G", "# preserved:cluster-level\nduckdb_max_threads=8", "# preserved:server-specific\nmax_connections=300"} {
+		if !strings.Contains(string(pres), want) {
+			t.Fatalf("01_preserved.cnf misses %q:\n%s", want, pres)
+		}
+	}
+	if strings.Contains(string(agr), "rocksdb_block_cache_size") || strings.Contains(string(agr), "duckdb_max_threads") || strings.Contains(string(pres), "spider_quick_mode") {
+		t.Fatalf("agreed:\n%s\npreserved:\n%s", agr, pres)
+	}
+	if !cl.ConfigStateMachine.CurState.Search(state.BuildStateKey("WARN0381", s.URL)) {
+		t.Fatal("WARN0381 not raised for the unknown variable")
+	}
+	// read again (a restart): still the cluster's
+	if err := s.ReadPreservedVariables(); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := s.VariablesMap.CheckAndGet("rocksdb_block_cache_size"); !ok || v.PreservedSource != "cluster-level" || v.Preserved.String() != "10G" {
+		t.Fatalf("%+v", v)
 	}
 }

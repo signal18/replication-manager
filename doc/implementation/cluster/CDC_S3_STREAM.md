@@ -564,6 +564,73 @@ the in-flight tuner settling at 11-13. Decided:
     scanned in file order); **ColumnStore, DuckDB** not (columnar); **PostgreSQL** not (`CLUSTER`
     locks the table for no scan gain: the helper does nothing there, T23).
 
+15. **The init is read in lanes, one per destination partition (Stéphane's design, 07/12).** Since
+    14, the ranges are read in key order and a part is cut at a gigabyte: on a destination
+    partitioned by the driving key's leading column (sales_ap_b4 on the large test host: 29 RANGE
+    partitions of 25 warehouses, 7.4M rows each), every part held one partition, the parts of a
+    window wrote the same partition, and the build wrote with one or two sessions. Now, with several
+    source readers, the driving key's leading column (an integer: `dbhelper.IntegerKeySpan`, its
+    index) is cut into lanes (`selectSource.lanes`, `cutLanes`): one lane per destination partition
+    when the destination partitions by that column (`leadPartitioned`: the index's partition
+    column comes from the driving table's first key column, or the copied table's), else as many
+    equal spans as readers, each at least one range wide. Up to one lane per reader is open at
+    once; the ranges are cut from the open lanes in turn (round-robin), a lane done opens the next
+    one. Each range carries its lane's bounds (`dbhelper.KeyLead`: `RangeQueryWithin`,
+    `SelectRangeUpperKeyWithin`, the leading column `BETWEEN` the lane's ends), and the chunks of a
+    lane reach the part builder in their lane's order (`eachEncoded`, at most 2 ranges per reader
+    in flight, T18, as before). A part then holds the rows of up to N partitions, each in key order,
+    one file each: the reader writes them at once, one writer per partition. A key that does not
+    lead with an integer, one reader, or a single lane: one lane, as before. The off-switch is
+    `replication-plugin-init-lanes` (default on; `no_lanes` in the plugin's TOML; GUI: Analytic
+    child settings, Read The Init In Lanes); the index status shows the lanes of the last init
+    (`sourceLanes`, with the source readers). Equal spans on a destination partitioned by another
+    column (a day) leave a partition's rows to two lanes at most at a span's edge.
+16. **A version's rows are inserted, never replaced, and a fresh partition is packed by one
+    INSERT (07/12).** A version is built from scratch (2): its init parts carry `Fresh`
+    (`TableFiles.Fresh`, no delete pass) and their partition (`TableFiles.Partition`), and a
+    destination that wrote them with REPLACE inserts them (the S3 destination's delta:
+    `dbhelper.InsertRowsWithSeq`; the MariaDB destination already loads with LOAD DATA). The pack of
+    a packed-Aria version (`PackVersion`) ran, per partition and one partition at a time
+    (`replication-plugin-rebuild-threads` 1): a REPLACE ... SELECT of the delta into an InnoDB
+    table, the order column dropped, then an `ALTER TABLE ... ENGINE=Aria` copy, under the engine DDL
+    lock (measured on the large test host: 2 sessions, 21,000 rows/s, 106.8M rows in 85 min). A
+    partition whose table is empty and that no change entry reaches (`IndexPartitionFresh`) is now
+    rebuilt as an empty Aria table (`CREATE ... LIKE`, `REMOVE PARTITIONING`, `DROP COLUMN`, the
+    engine changed: no row to copy) filled by ONE `INSERT ... SELECT` of the rows to put
+    (`RebuildIndexPartitionStatements` fresh: a key is unique in the delta, no REPLACE). A version's
+    partitions are packed on `replication-plugin-threads` sessions at once, at most 4
+    (`versionPackThreads`: measured below, Aria writes of one server do not add up past a few; the
+    live index's archive rounds keep `replication-plugin-rebuild-threads`). Packed Aria tables
+    take `PAGE_CHECKSUM=0` (written once, packed, rebuilt from the delta after a crash, never
+    repaired); they stay `TRANSACTIONAL=0` (concurrent insert has nothing to do with it).
+17. **Packed Aria: a version's parts go straight into their partitions' tables (07/12).** With
+    `archive-load-direct` (the S3 plugin's setting, default on), a fresh part of a packed-Aria
+    version is loaded with one LOAD DATA LOCAL into the table its front reads the partition from
+    (`<base>_<p>`, made empty in Aria at the `-schema` element), no delta, no copy
+    (`loadFresh`); the rule of the MariaDB destination applies (`cdc.LoadRowsLocal`: a target that
+    refuses LOAD DATA LOCAL gets the delta's INSERTs from then on). At the init-end the partitions
+    with rows in the delta (a part applied again after a failed one) are rebuilt as before (the
+    loaded table and the delta merged by the rebuild), then every closed partition whose table holds
+    rows and is not packed is sealed in place, one round (`packLoaded`: `aria_pack` by the database
+    jobs, no repoint: the front reads it already). The open partition stays a plain Aria table,
+    rebuilt by the archive rounds once it closes, with its delta.
+    **What Aria allows, measured on the dev child (MariaDB 11.8.9, a 4-core quota, 1 GB Aria page
+    cache, 2M rows per writer, binary log off):** several writers never write one Aria table at
+    once, whatever the row format (PAGE, DYNAMIC, FIXED) and `concurrent_insert` (AUTO or ALWAYS):
+    every other writer waits on the table lock ("Waiting for table level lock"), the total stays
+    ~400-480k rows/s; concurrent insert lets readers run during one writer (1 writer and 3 readers:
+    the writer at 423k rows/s on DYNAMIC, the readers never waiting). Writers on tables of their own
+    do not wait on each other, but do not add up either: 4 writers 396k (PAGE), 454k (DYNAMIC),
+    519k (FIXED) rows/s in total, 8 writers 157-203k. One LOAD DATA LOCAL per table: 97k rows/s for
+    one, 77k in total for 16 at once (no lock wait, "Reading file"). FIXED stores a VARCHAR at its
+    full width (3.0 GB for 8M rows against 632 MB DYNAMIC), for the same packed size (195 MB + 96 MB
+    against 187 MB + 112 MB) and the same cold scan of the packed table (2.87 s against 2.77 s).
+    Hence one writer per partition, the partitions at once, and no more than a few.
+    **Measured on the dev child (sales_idx and sales_ap: the 24M-row index of 16 columns, 60 day
+    partitions, 8 threads; sales_apw: the same query partitioned by its driving key, 25 partitions
+    of 1M ids, the large test host's shape), from the reload to the switch:**
+    MEASURES_TABLE
+
 ### Several streams into one destination table (decided 04/12)
 
 Two or more indexes (two sources, or two queries) may fill one destination table. Approved model

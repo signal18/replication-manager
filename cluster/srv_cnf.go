@@ -21,6 +21,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/state"
 	"gopkg.in/ini.v1"
 )
 
@@ -917,59 +918,8 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 		return true
 	})
 
-	// PRIORITY 2: Load cluster-level preserved variables (can be overridden by server-specific)
-	// This replaces the old ProvDBConfigPreserveVars mechanism.
-	cluster.preservedVarsMutex.RLock()
-	for varName, value := range cluster.preservedVars {
-		// Check if this server is excluded from this cluster-level preserved variable
-		if excludeMap, hasExclusions := cluster.preservedVarsExcludeServers[varName]; hasExclusions {
-			if excludeMap[server.Id] {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg,
-					"Server %s is excluded from cluster-level preserved variable %s", server.URL, varName)
-
-				// Mark this variable as excluded even if it has server-specific value
-				if v, exists := server.VariablesMap.CheckAndGet(varName); exists {
-					v.IsExcludedFromCluster = true
-				}
-
-				continue
-			}
-		}
-
-		// Only apply if not already set by server-specific 01_preserved.cnf. A variable the
-		// server knows already (its config, deployed or runtime value: nearly every one) takes the
-		// cluster-level value too: only a server-specific preserved value wins (the cluster file's
-		// tmpdir never reached a test child, 04/12, because tmpdir was known)
-		if v, exists := server.VariablesMap.CheckAndGet(varName); exists && v.Preserved != nil && v.PreservedSource == "server-specific" {
-			continue
-		} else if exists {
-			v.Preserved = nil
-			v.SetPreservedValue(value)
-			v.PreservedSource = "cluster-level"
-			v.PreservedPriority = 2
-			v.IsExcludedFromCluster = false
-		} else {
-			// No server-specific value, use cluster-level
-			// Use NewVariableState to create with proper lowercase key
-			v := config.NewVariableState(varName)
-
-			// Always set preserved value, even if empty
-			// Empty value means "preserve whatever is currently deployed"
-			v.SetPreservedValue(value)
-
-			// Set metadata for cluster-level (Priority 2)
-			v.PreservedSource = "cluster-level"
-			v.PreservedPriority = 2
-			v.IsExcludedFromCluster = false
-
-			// Use Set() instead of Store() to ensure lowercase key normalization
-			server.VariablesMap.Set(varName, v)
-
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg,
-				"Applied cluster-level preserved variable %s=%s to server %s", varName, value, server.URL)
-		}
-	}
-	cluster.preservedVarsMutex.RUnlock()
+	// PRIORITY 2: the cluster-level preserved variables (overridden by server-specific ones only)
+	server.mergeClusterPreserved()
 
 	// LEGACY SUPPORT: Still honor ProvDBConfigPreserveVars for backward compatibility
 	// This will be deprecated in future versions
@@ -1041,6 +991,57 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 	}
 
 	return nil
+}
+
+// mergeClusterPreserved sets the cluster-level preserved variables (preserved_variables.cnf) on the
+// server, PRIORITY 2: it replaces the server's own preserved_variables.cnf mechanism of old
+// (ProvDBConfigPreserveVars). A cluster value wins over anything the server holds for the variable
+// (its config, deployed or runtime value, a value agreed or accepted in 03_agreed.cnf, released by
+// the dynamic resize) but a server-specific preserved value (01_preserved.cnf, its explicit
+// preserve) and a server excluded from it. A variable the database does not know (its config check
+// marked it unknown: a preserved line would stop it at its restart) is not applied: WARN0381 names
+// the variable, the server and what holds it. Run at every read of the preserved variables and
+// before each write of the files, so no other path (an agreed value, an unknown marker, a release)
+// leaves a cluster value out of 01_preserved.cnf (seen twice on a test child, 05/12 and 07/12).
+func (server *ServerMonitor) mergeClusterPreserved() {
+	cluster := server.ClusterGroup
+	if cluster == nil || server.VariablesMap == nil {
+		return
+	}
+	cluster.preservedVarsMutex.RLock()
+	defer cluster.preservedVarsMutex.RUnlock()
+	for varName, value := range cluster.preservedVars {
+		name := config.NormalizeConfigVarName(strings.ToLower(varName)) // LOOSE_X and X are one variable
+		if excludeMap, hasExclusions := cluster.preservedVarsExcludeServers[varName]; hasExclusions && excludeMap[server.Id] {
+			if v, exists := server.VariablesMap.CheckAndGet(name); exists {
+				v.IsExcludedFromCluster = true
+			}
+			continue
+		}
+		v, exists := server.VariablesMap.CheckAndGet(name)
+		if exists && v.Preserved != nil && v.PreservedSource == "server-specific" {
+			continue // the server's own explicit preserve wins
+		}
+		if exists && v.PreservedSource == "unknown-variable" {
+			held := ""
+			if v.Preserved != nil {
+				held = v.Preserved.String()
+			}
+			cluster.ConfigStateMachine.AddState("WARN0381", state.State{ErrType: config.LvlWarn, ErrKey: "WARN0381", ServerUrl: server.URL, ErrFrom: "CONF",
+				ErrDesc: fmt.Sprintf(clusterError["WARN0381"], varName, value, server.URL, fmt.Sprintf("the database does not know the variable (its config check marked it unknown, value %q kept in 03_agreed.cnf)", held))})
+			continue
+		}
+		if !exists {
+			v = config.NewVariableState(name)
+			server.VariablesMap.Set(name, v)
+		}
+		// empty: preserve whatever is deployed
+		v.Preserved = nil
+		v.SetPreservedValue(value)
+		v.PreservedSource = "cluster-level"
+		v.PreservedPriority = 2
+		v.IsExcludedFromCluster = false
+	}
 }
 
 func (server *ServerMonitor) WriteDeltaVariables() error {
@@ -1213,6 +1214,10 @@ func (server *ServerMonitor) WritePreservedVariables() error {
 	agreedpath := filepath.Join(server.Datadir, "03_agreed.cnf")
 
 	// Build content for both files in memory
+	// the cluster-level values first: whatever changed the server's values since its last read (an
+	// agreed value, an unknown marker) never keeps a cluster value out of 01_preserved.cnf
+	server.mergeClusterPreserved()
+
 	var preservedContent strings.Builder
 	var agreedContent strings.Builder
 	preservedContent.WriteString("[mysqld]\n")
@@ -1234,7 +1239,10 @@ func (server *ServerMonitor) WritePreservedVariables() error {
 			if v.Config == nil && !strings.HasPrefix(key, "loose_") && !strings.HasPrefix(key, "loose-") {
 				varKey = "loose_" + key
 			}
-			if v.IsPreserved() {
+			// an explicit preserve (the cluster's or the server's own) stays a preserve even when
+			// the configurator gives the same value: it is never written as an agreed value
+			explicit := v.PreservedSource == "cluster-level" || v.PreservedSource == "server-specific"
+			if v.IsPreserved() || explicit {
 				// Determine origin comment for preserved variables
 				source := v.PreservedSource
 				if source == "" {
