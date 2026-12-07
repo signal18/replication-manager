@@ -398,7 +398,7 @@ func (a *applier) session(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) 
 		}
 		return nil, fmt.Errorf("no connection to the target")
 	}
-	conn, err := db.Connx(ctx)
+	conn, err := connectBounded(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -409,6 +409,30 @@ func (a *applier) session(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) 
 		}
 	}
 	return conn, nil
+}
+
+// sessionConnectTimeout bounds one attempt at a target connection: its dial, its handshake (the
+// driver closes the connection when the context of its Connect ends) and its wait for a free one.
+var sessionConnectTimeout = 30 * time.Second
+
+// connectBounded is a connection of db, each attempt bounded by sessionConnectTimeout and tried
+// again until ctx ends: one handshake in eight from the Go driver to Manticore 32.1.3 never got its
+// answer (RapidSpace 07/12, reproduced with a bare client: the server queued it and never ran it,
+// workers idle), so a part's writer waited for it to its deadline, failed, and waited again. A hung
+// attempt is dropped and another connection opened at once.
+func connectBounded(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) {
+	for {
+		actx, cancel := context.WithTimeout(ctx, sessionConnectTimeout)
+		conn, err := db.Connx(actx)
+		timedOut := actx.Err() != nil
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil || !timedOut {
+			return nil, err
+		}
+	}
 }
 
 // run applies until ctx ends; a panic is said and the apply starts again a round later.

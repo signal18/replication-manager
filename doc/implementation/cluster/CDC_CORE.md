@@ -92,7 +92,11 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   with no timeout (the driver's `Timeout` bounds the dial only): the reload, its index and the
   publisher behind it stalled for good, read live in the plugin's goroutine dump. A MariaDB or
   MySQL target is bounded the same way (`targetConfig`: read and write timeouts of the part's
-  deadline, the handshake included), its connections still never kept idle.
+  deadline, the handshake included), its connections still never kept idle. And each attempt at a
+  connection is bounded on its own (`connectBounded`, 30 s: dial, handshake, wait for a free one)
+  and tried again until the caller's deadline: one handshake in eight from the Go driver to
+  Manticore 32.1.3 was never answered (reproduced with a bare client; the mysql CLI was answered
+  160 times in 160), so a part waited its whole deadline, failed and waited again.
 - **Create** (`replplugin-<name> -create`): at an analytic child's seed, each table of the rules
   on the target, as restored from the parent's backup, is examined. The destination refuses it
   with the reason, or makes it its own. One `wire.CreateResult` line per table.

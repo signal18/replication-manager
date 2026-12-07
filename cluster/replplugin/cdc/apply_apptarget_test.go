@@ -5,7 +5,11 @@
 package cdc
 
 import (
+	"context"
+	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
@@ -50,5 +54,46 @@ func TestSQLTargetDBBounded(t *testing.T) {
 	defer db.Close()
 	if got := db.Stats().MaxOpenConnections; got != targetPoolSize(cfg) {
 		t.Fatalf("max open %d", got)
+	}
+}
+
+// A connection whose handshake never gets its answer is dropped after sessionConnectTimeout and
+// another one opened, until the caller's context ends: never one wait for good.
+func TestConnectBoundedRetriesAHungHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			defer c.Close() // a server that never sends its greeting
+		}
+	}()
+	defer func(d time.Duration) { sessionConnectTimeout = d }(sessionConnectTimeout)
+	sessionConnectTimeout = 200 * time.Millisecond
+	port := ln.Addr().(*net.TCPAddr).Port
+	db, err := TargetDB(wire.Config{Threads: 2, Target: wire.Endpoint{Host: "127.0.0.1", Port: port}, Indexes: []wire.Index{{TargetEngine: "manticore"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := connectBounded(ctx, db); err == nil {
+		t.Fatal("a connection from a server that never answers")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("waited %s past its context", took)
+	}
+	if n := accepted.Load(); n < 3 {
+		t.Fatalf("%d attempts: a hung one not dropped and tried again", n)
 	}
 }
