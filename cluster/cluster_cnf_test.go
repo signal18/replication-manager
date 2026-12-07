@@ -470,6 +470,7 @@ func TestClusterPreservedBeatsAgreed(t *testing.T) {
 		v := config.NewVariableState(name)
 		v.SetConfigValue(value)
 		v.SetDeployedValue("1")
+		v.SetRuntimeValue("1")
 		v.SetPreservedValue(value) // accepted: Preserved == Config, written to 03_agreed.cnf
 		s.VariablesMap.Set(name, v)
 	}
@@ -477,6 +478,7 @@ func TestClusterPreservedBeatsAgreed(t *testing.T) {
 	agreed("duckdb_max_threads", "16")
 	own := config.NewVariableState("max_connections")
 	own.SetConfigValue("200")
+	own.SetRuntimeValue("200")
 	own.SetPreservedValue("300")
 	own.PreservedSource = "server-specific"
 	s.VariablesMap.Set("max_connections", own)
@@ -509,5 +511,51 @@ func TestClusterPreservedBeatsAgreed(t *testing.T) {
 	}
 	if v, ok := s.VariablesMap.CheckAndGet("rocksdb_block_cache_size"); !ok || v.PreservedSource != "cluster-level" || v.Preserved.String() != "10G" {
 		t.Fatalf("%+v", v)
+	}
+}
+
+// A variable the server does not report (performance_schema off: performance_schema_max_digest_text_length)
+// is written with loose_ in either file, whatever its source: its bare name stopped mariadbd at its
+// start ("unknown variable", a test child 07/12). An agreed value read back is not promoted to a
+// preserve.
+func TestPreservedUnknownToServerKeepsLoose(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{WorkingDir: t.TempDir()}, Name: "c1", ConfigStateMachine: new(state.StateMachine), preservedVars: map[string]string{}, preservedVarsLoaded: true}
+	cl.ConfigStateMachine.Init()
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, Datadir: t.TempDir(), VariablesMap: config.NewVariablesMap()}
+	cl.Servers = []*ServerMonitor{s}
+	if err := os.WriteFile(filepath.Join(s.Datadir, "03_agreed.cnf"), []byte("[mysqld]\n# agreed:accepted\nloose_performance_schema_max_digest_text_length=4096\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v := config.NewVariableState("performance_schema_max_digest_text_length")
+	v.SetConfigValue("4096")
+	s.VariablesMap.Set("performance_schema_max_digest_text_length", v)
+	known := config.NewVariableState("max_connections")
+	known.SetConfigValue("200")
+	known.SetRuntimeValue("200")
+	known.SetPreservedValue("300")
+	known.PreservedSource = "server-specific"
+	s.VariablesMap.Set("max_connections", known)
+	for i := 0; i < 3; i++ { // reads and writes again, as the monitor does
+		if err := s.ReadPreservedVariables(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WritePreservedVariables(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pres, _ := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf"))
+	agr, _ := os.ReadFile(filepath.Join(s.Datadir, "03_agreed.cnf"))
+	for _, b := range [][]byte{pres, agr} {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "performance_schema_max_digest_text_length") {
+				t.Fatalf("a bare unknown variable written:\n%s\n--\n%s", pres, agr)
+			}
+		}
+	}
+	if strings.Contains(string(pres), "performance_schema_max_digest_text_length") {
+		t.Fatalf("an agreed value promoted to a preserve:\n%s", pres)
+	}
+	if !strings.Contains(string(agr), "loose_performance_schema_max_digest_text_length=4096") || !strings.Contains(string(pres), "max_connections=300") {
+		t.Fatalf("preserved:\n%s\nagreed:\n%s", pres, agr)
 	}
 }

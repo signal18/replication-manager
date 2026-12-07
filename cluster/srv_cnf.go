@@ -1234,14 +1234,19 @@ func (server *ServerMonitor) WritePreservedVariables() error {
 			continue
 		}
 		if v.Preserved != nil {
-			// Prefix with loose_ if the variable has no config counterpart
+			// Prefix with loose_ if the variable has no config counterpart, or the server does not
+			// report it (its runtime value unknown: a plugin not loaded, performance_schema off, an
+			// unknown-variable marker): a bare name of a variable mariadbd does not know stops it
+			// at its start ("unknown variable", a test child 07/12); loose_ on a known one is read
+			// as the variable itself
 			varKey := key
-			if v.Config == nil && !strings.HasPrefix(key, "loose_") && !strings.HasPrefix(key, "loose-") {
+			if (v.Config == nil || v.Runtime == nil || v.PreservedSource == "unknown-variable") && !strings.HasPrefix(key, "loose_") && !strings.HasPrefix(key, "loose-") {
 				varKey = "loose_" + key
 			}
-			// an explicit preserve (the cluster's or the server's own) stays a preserve even when
-			// the configurator gives the same value: it is never written as an agreed value
-			explicit := v.PreservedSource == "cluster-level" || v.PreservedSource == "server-specific"
+			// a cluster preserve stays a preserve even when the configurator gives the same value:
+			// it is never written as an agreed value (the server's own values keep the rule of
+			// IsPreserved: an agreed value read back is not an explicit preserve)
+			explicit := v.PreservedSource == "cluster-level"
 			if v.IsPreserved() || explicit {
 				// Determine origin comment for preserved variables
 				source := v.PreservedSource
