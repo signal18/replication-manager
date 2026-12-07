@@ -57,3 +57,38 @@ func TestPreservedGlobalBuffersOverMemory(t *testing.T) {
 		}
 	}
 }
+
+// The 07/12 analytic child: 16 GB container, preserved InnoDB 10 GB + Aria 4 GB + S3 128 MB, 16
+// pack writers of 256 MB sort buffers: 18 GB, WARN0322 opens (it was OOM-killed). With
+// replication-plugin-pack-threads 4 and InnoDB 8 GB it fits (13.1 GB). A cluster that is no
+// analytic child counts no writer.
+func TestPackWritersInMemoryCheck(t *testing.T) {
+	newServer := func(bp string, threads, pack int, child bool) (*Cluster, *ServerMonitor) {
+		cl := &Cluster{Conf: &config.Config{ProvMem: "16384", ReplicationPluginThreads: threads, ReplicationPluginPackThreads: pack}, ConfigStateMachine: &state.StateMachine{}}
+		if child {
+			cl.Conf.ReplicationPluginDestination = "repl-mariadb-s3-cdc"
+		}
+		cl.ConfigStateMachine.Init()
+		s := &ServerMonitor{URL: "db1:3306", ClusterGroup: cl, VariablesMap: config.NewVariablesMap()}
+		for name, p := range map[string]string{"innodb_buffer_pool_size": bp, "aria_pagecache_buffer_size": "4096M", "s3_pagecache_buffer_size": "128M"} {
+			v := config.NewVariableState(name)
+			v.SetConfigValue("512M")
+			v.SetPreservedValue(p)
+			v.PreservedSource = "cluster-level"
+			s.VariablesMap.Store(name, v)
+		}
+		return cl, s
+	}
+	_, s := newServer("10240M", 16, 0, true)
+	if total, _, over := s.preservedGlobalBuffersOverMemory(); !over || total != 10240+4096+128+16*256 {
+		t.Fatalf("16 writers: total %d over %v", total, over)
+	}
+	_, s = newServer("8192M", 16, 4, true)
+	if total, _, over := s.preservedGlobalBuffersOverMemory(); over || total != 8192+4096+128+4*256 {
+		t.Fatalf("4 writers: total %d over %v", total, over)
+	}
+	_, s = newServer("10240M", 16, 0, false)
+	if total, _, _ := s.preservedGlobalBuffersOverMemory(); total != 10240+4096+128 {
+		t.Fatalf("no analytic child: total %d", total)
+	}
+}
