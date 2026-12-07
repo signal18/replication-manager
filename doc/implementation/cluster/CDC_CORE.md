@@ -84,6 +84,13 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   process still running its TOML (left by a killed repman) is ended, SIGTERM then SIGKILL after
   10 s: eleven Elasticsearch plugins of one index and a Manticore one beside its successor were
   found running at once on a test host.
+- **An app target's connections are pooled and bounded (07/12)**: a link whose target is an app
+  over the MySQL protocol (Manticore, `TargetIsApp`) keeps its connections idle and reuses them
+  (no session of the link to leave behind), and every read and write, the handshake included, is
+  bounded by the init part's deadline. Each writer of an init part opened a new connection: 16 per
+  part while Manticore saved its disk chunks, and 9 of them waited for their handshake's answer
+  with no timeout (the driver's `Timeout` bounds the dial only): the reload, its index and the
+  publisher behind it stalled for good, read live in the plugin's goroutine dump.
 - **Create** (`replplugin-<name> -create`): at an analytic child's seed, each table of the rules
   on the target, as restored from the parent's backup, is examined. The destination refuses it
   with the reason, or makes it its own. One `wire.CreateResult` line per table.

@@ -559,15 +559,18 @@ func (c *Config) IndexStream() bool {
 // is written into over the MySQL protocol (Manticore: "Unknown session variable 'sql_log_bin'",
 // every apply failed and its init never ended, 07/12) has none: its sessions set nothing.
 func (c *Config) TargetNoBinlog() bool {
-	if !c.IndexStream() {
-		return false
-	}
+	return c.IndexStream() && !c.TargetIsApp()
+}
+
+// TargetIsApp: the link writes into an app over the MySQL protocol (Manticore), not into a
+// MariaDB or MySQL server: an index whose destination kind is not SQL.
+func (c *Config) TargetIsApp() bool {
 	for _, idx := range c.Indexes {
 		if DestinationKindOf(idx.TargetEngine) != DestinationKindSQL {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // CheckModes refuses a link that mixes a copy (rules, or an index in table mode) with an index in

@@ -281,6 +281,9 @@ func closeConn(c *sqlx.Conn) {
 // TargetDB opens the plugin's target with the password of its environment; every connection of
 // an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
+	if cfg.TargetIsApp() && cfg.Target.Kind != wire.EndpointKindPostgreSQL {
+		return appTargetDB(cfg)
+	}
 	db, err := endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.TargetNoBinlog())
 	if err != nil {
 		return nil, err
@@ -323,6 +326,38 @@ func endpointDB(e wire.Endpoint, password string, noBinlog bool) (*sqlx.DB, erro
 	// after a cancellation, maybe a transaction
 	db.SetMaxIdleConns(0)
 	return db, nil
+}
+
+// appTargetIOTimeout bounds every read and write of an app target's connection (Manticore over
+// the MySQL protocol), its handshake included: an init part's own deadline, so no call outlives it.
+const appTargetIOTimeout = initPartDeadline
+
+// appTargetDB makes db, an app target's pool (cfg.TargetIsApp), safe for its writers: its
+// connections kept idle and reused (an app holds no session of the link: no sql_log_bin), and each
+// read and write bounded. Each writer of an init part opened a new connection, never kept: 16 at
+// once per part, while Manticore saved its disk chunks (up to 47 s), and 9 of them waited for their
+// handshake's answer with no timeout: the part, its index and the publisher behind it stalled for
+// good (RapidSpace 07/12, read in a goroutine dump: readAuthResult, IO wait). F2: no blocking call
+// without a deadline.
+func appTargetDB(cfg wire.Config) (*sqlx.DB, error) {
+	mc := appTargetConfig(cfg)
+	db, err := sqlx.Open("mysql", mc.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(targetPoolSize(cfg))
+	db.SetMaxIdleConns(targetPoolSize(cfg))
+	db.SetConnMaxIdleTime(time.Minute)
+	return db, nil
+}
+
+// appTargetConfig is the driver's configuration of an app target: no session variable, and its
+// reads and writes bounded (the driver's Timeout bounds the dial only, not the handshake).
+func appTargetConfig(cfg wire.Config) *mysql.Config {
+	mc := mysqlConfig(cfg.Target, os.Getenv(wire.EnvTargetPassword), false)
+	mc.ReadTimeout = appTargetIOTimeout
+	mc.WriteTimeout = appTargetIOTimeout
+	return mc
 }
 
 // mysqlConfig is the driver's configuration of a MariaDB or MySQL endpoint (endpointDB).
