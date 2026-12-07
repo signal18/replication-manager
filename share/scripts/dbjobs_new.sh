@@ -1226,39 +1226,61 @@ run_mariadb_upgrade() {
 # server reads the packed files), and the request marked done or failed with the commands'
 # output. The job fails when one request failed (ariapack.rc).
 run_aria_pack() {
-    local job="$1" pack chk rc=0 owner id s t f out r
+    local job="$1" pack chk owner id s t par n=0
     pack=$(command -v aria_pack || echo "$CLIENT_BASEDIR/aria_pack")
     chk=$(command -v aria_chk || echo "$CLIENT_BASEDIR/aria_chk")
     owner=$(db_owner mysql:mysql)
+    # the requests packed at once (each aria_pack one core on its own table's files): one per core
+    # of the jobs container, or ARIA_PACK_PARALLEL; 28 partitions one after the other took ~16 min
+    # on a 16-core test host (07/12)
+    par="${ARIA_PACK_PARALLEL:-$(nproc 2>/dev/null || echo 1)}"
+    [[ "$par" =~ ^[0-9]+$ && "$par" -ge 1 ]] || par=1
+    rm -f "$LOG_DIR/$job".req.*
     : >"$LOG_DIR/$job.process.out"
     while read -r id s t; do
         [[ -z "$id" ]] && continue
-        if [[ ! "$s" =~ ^[A-Za-z0-9_]+$ || ! "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
-            out="refused: $s.$t is not a name of letters, digits and _"
-            r=1
-        else
-            f="$DATADIR/$s/$t"
-            $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
-            out=$( { echo "$ $pack $f"; "$pack" "$f" </dev/null; r1=$?; [ $r1 -eq 0 ] && { echo "$ $chk -rq $f"; "$chk" -rq "$f" </dev/null; }; } 2>&1 )
-            r=$?
-            [[ $r -eq 0 ]] && grep -q "^\$ $chk" <<<"$out" || r=1
-            # a table of a few rows is left as it is (aria_pack: "is too small to compress"):
-            # readable, nothing to gain; the request is done, its result says so
-            [[ $r -ne 0 ]] && grep -q "is too small to compress" <<<"$out" && r=0
-            chown "$owner" "$f".MA? 2>/dev/null
-            $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
-        fi
-        echo "$out" >>"$LOG_DIR/$job.process.out"
-        local st=done
-        [[ $r -ne 0 ]] && { st=failed; rc=1; }
-        out=$(tail -c 4000 <<<"$out" | sed "s/'/''/g; s/\\\\/\\\\\\\\/g")
-        $BINARY_CLIENT -e "set sql_log_bin=0; UPDATE replication_manager_schema.cdc_pack_requests SET state='$st', result='$out', ended_at=NOW() WHERE id=$id AND state='pending'" </dev/null
+        aria_pack_one "$job" "$pack" "$chk" "$owner" "$id" "$s" "$t" &
+        n=$((n + 1))
+        while [[ $(jobs -rp | wc -l) -ge $par ]]; do wait -n; done
     done < <(echo "SELECT id, table_schema, table_name FROM replication_manager_schema.cdc_pack_requests WHERE state='pending' ORDER BY id" | $BINARY_CLIENT -N 2>>"$LOG_DIR/$job.process.out")
+    wait
+    local rc=0 f
+    for f in "$LOG_DIR/$job".req.*.out; do
+        [[ -e "$f" ]] || continue
+        cat "$f" >>"$LOG_DIR/$job.process.out"
+    done
+    ls "$LOG_DIR/$job".req.*.failed >/dev/null 2>&1 && rc=1
+    rm -f "$LOG_DIR/$job".req.*
     echo "$rc" >"$LOG_DIR/$job.rc"
     {
-        echo "aria_pack of the pending CDC pack requests ended with $rc"
+        echo "aria_pack of the $n pending CDC pack requests ($par at once) ended with $rc"
         tail -n 20 "$LOG_DIR/$job.process.out"
     } >"$LOG_DIR/$job.out"
+}
+
+# aria_pack_one: one request of run_aria_pack, on its own table's files: its output in
+# $LOG_DIR/<job>.req.<id>.out, a <job>.req.<id>.failed mark when it failed.
+aria_pack_one() {
+    local job="$1" pack="$2" chk="$3" owner="$4" id="$5" s="$6" t="$7" f out r st=done
+    if [[ ! "$s" =~ ^[A-Za-z0-9_]+$ || ! "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+        out="refused: $s.$t is not a name of letters, digits and _"
+        r=1
+    else
+        f="$DATADIR/$s/$t"
+        $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+        out=$( { echo "$ $pack $f"; "$pack" "$f" </dev/null; r1=$?; [ $r1 -eq 0 ] && { echo "$ $chk -rq $f"; "$chk" -rq "$f" </dev/null; }; } 2>&1 )
+        r=$?
+        [[ $r -eq 0 ]] && grep -q "^\$ $chk" <<<"$out" || r=1
+        # a table of a few rows is left as it is (aria_pack: "is too small to compress"):
+        # readable, nothing to gain; the request is done, its result says so
+        [[ $r -ne 0 ]] && grep -q "is too small to compress" <<<"$out" && r=0
+        chown "$owner" "$f".MA? 2>/dev/null
+        $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+    fi
+    echo "$out" >"$LOG_DIR/$job.req.$id.out"
+    [[ $r -ne 0 ]] && { st=failed; : >"$LOG_DIR/$job.req.$id.failed"; }
+    out=$(tail -c 4000 <<<"$out" | sed "s/'/''/g; s/\\\\/\\\\\\\\/g")
+    $BINARY_CLIENT -e "set sql_log_bin=0; UPDATE replication_manager_schema.cdc_pack_requests SET state='$st', result='$out', ended_at=NOW() WHERE id=$id AND state='pending'" </dev/null
 }
 
 # aria_pack_succeeded: every request of the last ariapack run was packed
