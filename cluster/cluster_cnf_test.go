@@ -487,6 +487,14 @@ func TestClusterPreservedBeatsAgreed(t *testing.T) {
 	unknown.SetPreservedValue("3")
 	unknown.PreservedSource = "unknown-variable"
 	s.VariablesMap.Set("spider_quick_mode", unknown)
+	// marked unknown by the config check, but the running server reports it (its plugin loaded)
+	s3 := config.NewVariableState("s3_pagecache_buffer_size")
+	s3.SetConfigValue("128M")
+	s3.SetRuntimeValue("134217728")
+	s3.SetPreservedValue("128M")
+	s3.PreservedSource = "unknown-variable"
+	s.VariablesMap.Set("s3_pagecache_buffer_size", s3)
+	cl.preservedVars["S3_PAGECACHE_BUFFER_SIZE"] = "10737418240"
 	cl.Servers = []*ServerMonitor{s}
 
 	if err := s.WritePreservedVariables(); err != nil {
@@ -499,11 +507,15 @@ func TestClusterPreservedBeatsAgreed(t *testing.T) {
 			t.Fatalf("01_preserved.cnf misses %q:\n%s", want, pres)
 		}
 	}
-	if strings.Contains(string(agr), "rocksdb_block_cache_size") || strings.Contains(string(agr), "duckdb_max_threads") || strings.Contains(string(pres), "spider_quick_mode") {
+	// truly unknown: applied with loose_ (a server that does not know it starts); reported: bare
+	if !strings.Contains(string(pres), "# preserved:cluster-level\nloose_spider_quick_mode=1") || !strings.Contains(string(pres), "# preserved:cluster-level\ns3_pagecache_buffer_size=10737418240") {
+		t.Fatalf("01_preserved.cnf:\n%s", pres)
+	}
+	if strings.Contains(string(agr), "rocksdb_block_cache_size") || strings.Contains(string(agr), "duckdb_max_threads") {
 		t.Fatalf("agreed:\n%s\npreserved:\n%s", agr, pres)
 	}
 	if !cl.ConfigStateMachine.CurState.Search(state.BuildStateKey("WARN0381", s.URL)) {
-		t.Fatal("WARN0381 not raised for the unknown variable")
+		t.Fatal("WARN0381 not raised for the variable the server does not report")
 	}
 	// read again (a restart): still the cluster's
 	if err := s.ReadPreservedVariables(); err != nil {

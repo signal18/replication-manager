@@ -1022,14 +1022,14 @@ func (server *ServerMonitor) mergeClusterPreserved() {
 		if exists && v.Preserved != nil && v.PreservedSource == "server-specific" {
 			continue // the server's own explicit preserve wins
 		}
-		if exists && v.PreservedSource == "unknown-variable" {
-			held := ""
-			if v.Preserved != nil {
-				held = v.Preserved.String()
-			}
+		if exists && v.PreservedSource == "unknown-variable" && v.Runtime == nil {
+			// the config check marked it unknown and the running server does not report it: the
+			// value is written all the same, with loose_ (WritePreservedVariables: no runtime
+			// value), so a server that does not know it starts and ignores it; WARN0381 says the
+			// value may not apply. A server that reports it (the check ran without its plugin:
+			// s3_pagecache_buffer_size, a test child 07/12) takes it like any other.
 			cluster.ConfigStateMachine.AddState("WARN0381", state.State{ErrType: config.LvlWarn, ErrKey: "WARN0381", ServerUrl: server.URL, ErrFrom: "CONF",
-				ErrDesc: fmt.Sprintf(clusterError["WARN0381"], varName, value, server.URL, fmt.Sprintf("the database does not know the variable (its config check marked it unknown, value %q kept in 03_agreed.cnf)", held))})
-			continue
+				ErrDesc: fmt.Sprintf(clusterError["WARN0381"], varName, value, server.URL, "the database does not report the variable and its config check marked it unknown: written with loose_, it applies only if the server knows it")})
 		}
 		if !exists {
 			v = config.NewVariableState(name)
@@ -1240,7 +1240,7 @@ func (server *ServerMonitor) WritePreservedVariables() error {
 			// at its start ("unknown variable", a test child 07/12); loose_ on a known one is read
 			// as the variable itself
 			varKey := key
-			if (v.Config == nil || v.Runtime == nil || v.PreservedSource == "unknown-variable") && !strings.HasPrefix(key, "loose_") && !strings.HasPrefix(key, "loose-") {
+			if (v.Config == nil || v.Runtime == nil || (v.PreservedSource == "unknown-variable" && v.Runtime == nil)) && !strings.HasPrefix(key, "loose_") && !strings.HasPrefix(key, "loose-") {
 				varKey = "loose_" + key
 			}
 			// a cluster preserve stays a preserve even when the configurator gives the same value:
