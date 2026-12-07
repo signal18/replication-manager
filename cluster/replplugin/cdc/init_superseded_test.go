@@ -83,3 +83,16 @@ func TestInitSupersededByReload(t *testing.T) {
 		t.Fatalf("kept across a restart: %v %v", st.Rebuilding, err)
 	}
 }
+
+// A stop during a reload's build: the stale version aborted and built again, its index still
+// supersedes the live stream's former init (State.Rebuilding).
+func TestInitSupersededAcrossStaleAbort(t *testing.T) {
+	c := &capture{state: wire.State{Stream: "live", Versions: map[string]string{"sales@1|dwh.sales": "a62c19e655a0448bb8d9cf28ae67fc85"}}}
+	a := &applier{superseded: c.versionBuiltBeside}
+	c.keepRebuilding()
+	delete(c.state.Versions, "sales@1|dwh.sales") // the abort
+	c.noteBesides()
+	if !a.initSuperseded(&wire.InitPart{Index: "sales@0", Schema: "dwh", Table: "sales"}) || !slices.Contains(c.state.Rebuilding, "sales|dwh.sales") {
+		t.Fatalf("superseded across the abort: %v", c.state.Rebuilding)
+	}
+}

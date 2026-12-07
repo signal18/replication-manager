@@ -136,6 +136,7 @@ func (c *capture) abortStaleVersions() error {
 	for k, u := range c.state.Versions {
 		stale[u] = append(stale[u], k)
 	}
+	c.keepRebuilding()
 	c.mu.Unlock()
 	for uuid, keys := range stale {
 		w, err := versionSub(c.root, uuid)
@@ -582,4 +583,16 @@ func initKeyByName(key string) string {
 func (c *capture) versionBuiltBeside(initKey string) bool {
 	m := c.besides.Load()
 	return m != nil && (*m)[initKeyByName(initKey)]
+}
+
+// keepRebuilding: the versions a stop left, aborted and built again from scratch, still supersede
+// the live stream's former init of their index until one is switched in (State.Rebuilding). With
+// mu held.
+func (c *capture) keepRebuilding() {
+	for k, u := range c.state.Versions {
+		if u != c.state.Stream && !slices.Contains(c.state.Rebuilding, initKeyByName(k)) {
+			c.state.Rebuilding = append(c.state.Rebuilding, initKeyByName(k))
+		}
+	}
+	c.noteBesides()
 }
