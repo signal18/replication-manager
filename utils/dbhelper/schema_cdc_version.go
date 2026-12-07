@@ -7,6 +7,8 @@ package dbhelper
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -482,4 +484,91 @@ func StopDDLOnTable(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// indexObjectRe: the name of an object an index's destination <t> made beside it, after "<t>_": a
+// version's table and its objects (<uuid>, <uuid>_<p>, <uuid>_<p>_g, <uuid>_empty, <uuid>_live), a
+// version's load table (<p>_<uuid>), a partition's table of the per-partition destination (<p>,
+// <p>_g: p and 8 or 14 digits), its empty table and its live view. Never another destination whose
+// name starts with <t>_ (sales and sales_ap side by side: sales_ap_<uuid> is not sales').
+var indexObjectRe = regexp.MustCompile(`^(?:([0-9a-f]{32})(?:_.*)?|p[0-9]{8,14}(?:_g)?(?:_[0-9a-f]{32})?|empty|live)$`)
+
+// IndexObject is one table or view of an index's destination: Base, the version it belongs to
+// (<t>_<uuid>), or the destination table itself.
+type IndexObject struct {
+	Name, Type, Engine, Base string
+}
+
+// ListIndexObjects lists the destination table schema.table of a CDC index and every object made
+// beside it (indexObjectRe): its versions' tables, partitions' tables, load tables, empty tables
+// and live views. MariaDB only: a PostgreSQL target's index objects are not listed here (an early
+// return, none), its versions are plain tables its destination drops itself.
+func ListIndexObjects(ctx context.Context, conn *sqlx.Conn, schema, table string) ([]IndexObject, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", nil
+	}
+	// the definition only (TABLE_TYPE, ENGINE): no statistics, never a Spider table opened
+	query := "SELECT TABLE_NAME, TABLE_TYPE, IFNULL(ENGINE, '') FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND (TABLE_NAME = ? OR LEFT(TABLE_NAME, CHAR_LENGTH(?) + 1) = CONCAT(?, '_')) ORDER BY TABLE_NAME"
+	rows, err := conn.QueryxContext(ctx, query, schema, table, table, table)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var out []IndexObject
+	for rows.Next() {
+		var o IndexObject
+		if err := rows.Scan(&o.Name, &o.Type, &o.Engine); err != nil {
+			return nil, query, err
+		}
+		o.Base = table
+		if o.Name != table {
+			m := indexObjectRe.FindStringSubmatch(o.Name[len(table)+1:])
+			if m == nil {
+				continue // another table sharing the name's head
+			}
+			if m[1] != "" {
+				o.Base = table + "_" + m[1]
+			}
+		}
+		out = append(out, o)
+	}
+	return out, query, rows.Err()
+}
+
+// DropIndexObjects drops the objects of ListIndexObjects in order: the Spider tables first (a
+// front never left reading dropped tables), then the views, then the other tables, each after any
+// DDL still running on it is stopped (StopDDLOnTable, wait). Returns the statements run.
+func DropIndexObjects(ctx context.Context, conn *sqlx.Conn, schema string, objs []IndexObject, wait time.Duration) ([]string, error) {
+	rank := func(o IndexObject) int {
+		switch {
+		case strings.EqualFold(o.Engine, "SPIDER"):
+			return 0
+		case strings.EqualFold(o.Type, "VIEW"):
+			return 1
+		}
+		return 2
+	}
+	sorted := append([]IndexObject(nil), objs...)
+	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
+	var ran []string
+	for _, o := range sorted {
+		t, err := quotedTable(schema, o.Name)
+		if err != nil {
+			return ran, err
+		}
+		q := "DROP VIEW IF EXISTS " + t
+		if rank(o) != 1 {
+			stopped, err := StopDDLOnTable(ctx, conn, schema, o.Name, wait)
+			ran = append(ran, stopped...)
+			if err != nil {
+				return ran, err
+			}
+			q = "DROP TABLE IF EXISTS " + t
+		}
+		ran = append(ran, q)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return ran, err
+		}
+	}
+	return ran, nil
 }

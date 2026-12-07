@@ -1,0 +1,68 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package dbhelper
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+)
+
+// The objects of an index's destination: its table, its versions' objects, its partitions' tables,
+// load tables, empty table and live view; never those of another destination whose name starts
+// with the same head, never a PostgreSQL target's.
+func TestListIndexObjects(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, v := "6a0249a52c7744a4bcef3329e783000a", "0123456789abcdef0123456789abcdef"
+	rows := sqlmock.NewRows([]string{"n", "t", "e"})
+	for _, r := range [][3]string{
+		{"sales_ap", "BASE TABLE", "SPIDER"}, {"sales_ap_" + u, "BASE TABLE", "SPIDER"}, {"sales_ap_" + u + "_p20261101", "BASE TABLE", "Aria"},
+		{"sales_ap_" + u + "_p20261101_g", "BASE TABLE", "Aria"}, {"sales_ap_" + u + "_empty", "BASE TABLE", "Aria"}, {"sales_ap_" + u + "_live", "VIEW", ""},
+		{"sales_ap_live", "VIEW", ""}, {"sales_ap_p20261101_" + v, "BASE TABLE", "InnoDB"}, {"sales_ap_p00000000000025", "BASE TABLE", "Aria"},
+		{"sales_ap_empty", "BASE TABLE", "InnoDB"}, {"sales_ap_by_day", "VIEW", ""}, {"sales_ap_x_" + v, "BASE TABLE", "InnoDB"},
+	} {
+		rows.AddRow(r[0], r[1], r[2])
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT TABLE_NAME, TABLE_TYPE, IFNULL(ENGINE, '') FROM information_schema.TABLES")).WithArgs("dwh", "sales_ap", "sales_ap", "sales_ap").WillReturnRows(rows)
+	objs, _, err := ListIndexObjects(context.Background(), conn, "dwh", "sales_ap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range objs {
+		got = append(got, o.Name+"@"+o.Base)
+	}
+	want := []string{"sales_ap@sales_ap", "sales_ap_" + u + "@sales_ap_" + u, "sales_ap_" + u + "_p20261101@sales_ap_" + u, "sales_ap_" + u + "_p20261101_g@sales_ap_" + u,
+		"sales_ap_" + u + "_empty@sales_ap_" + u, "sales_ap_" + u + "_live@sales_ap_" + u, "sales_ap_live@sales_ap", "sales_ap_p20261101_" + v + "@sales_ap",
+		"sales_ap_p00000000000025@sales_ap", "sales_ap_empty@sales_ap"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+	// dropped: the Spider fronts first, the views next, the other tables last, each after the DDL check
+	for _, n := range []string{"sales_ap", "sales_ap_" + u} {
+		mock.ExpectQuery("SELECT ID FROM information_schema.PROCESSLIST").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `dwh`.`" + n + "`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	ran, err := DropIndexObjects(context.Background(), conn, "dwh", objs[:2], time.Second)
+	if err != nil || len(ran) != 2 {
+		t.Fatal(ran, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -142,7 +143,9 @@ func (cluster *Cluster) indexEngineTag(idx config.ReplicationPluginIndex) error 
 	return nil
 }
 
-// DeleteReplicationPluginIndex removes an index; its denormalized table stays on the child (F1).
+// DeleteReplicationPluginIndex removes an index and everything it made on the child (the child is
+// ours): its files, its position, its destination table, its versions and its work tables
+// (purgeReplPluginIndexFiles).
 func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
@@ -169,7 +172,7 @@ func (cluster *Cluster) DeleteReplicationPluginIndex(name string) error {
 
 // purgeReplPluginIndex removes what a removed index leaves (its process stopped first): its TOML,
 // State, applied and merged files and checkpoints, its position on the child's master, and its CDC
-// work tables there (the child is ours; its destination table, the index's data, is kept). A
+// work tables there, and its destination table with its versions' objects (the child is ours). A
 // removal that only disabled the TOML left the files behind: a link shown stopped, and an index
 // added again under the same name replayed the old position (#2479). schema and table are the
 // index's destination, "" when unknown (a TOML left by an older removal): then no work table is
@@ -289,6 +292,20 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 	if err := os.RemoveAll(wire.CheckpointDir(path)); err != nil {
 		return err
 	}
+	if !keepTOML {
+		// a removal: its spool and the State of each of its versions' streams go too
+		stem := strings.TrimSuffix(path, filepath.Ext(path))
+		if err := os.RemoveAll(stem + ".spool"); err != nil {
+			return err
+		}
+		if states, err := filepath.Glob(stem + ".*.state.json"); err == nil {
+			for _, f := range states {
+				if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+	}
 	if keepTOML {
 		// a reload: the process starts again with no position, so with the State an index's
 		// process starts with (written with its TOML, writeReplPluginIndexes): no State
@@ -320,7 +337,24 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 		return nil
 	}
 	var dropped []string
-	for _, t := range wire.CDCWorkTables(name, schema, table) {
+	bases := []string{table}
+	if !keepTOML {
+		// a removal drops every object the index made on the child: its destination table (a
+		// front first), its versions' tables, its partitions' and load tables, its live views; each
+		// after any DDL still running on it is stopped; then the work tables of each version below
+		objs, more, err := cluster.dropReplPluginIndexObjects(ctx, conn, schema, table)
+		dropped = append(dropped, objs...)
+		if err != nil {
+			cluster.LogSQL(strings.Join(objs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: its tables on %s: %s", name, cluster.Name, m.URL, err)
+			return err
+		}
+		bases = append(bases, more...)
+	}
+	var work []string
+	for _, b := range bases {
+		work = append(work, wire.CDCWorkTables(name, schema, b)...)
+	}
+	for _, t := range work {
 		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
@@ -328,16 +362,51 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 		}
 		dropped = append(dropped, q)
 	}
-	for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
-		qs, err := dbhelper.DropTablesWithPrefix(ctx, conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, table, role))
-		dropped = append(dropped, qs...)
-		if err != nil {
-			cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
-			return err
+	for _, b := range bases {
+		for _, role := range []string{wire.CDCRoleSourceKeys, wire.CDCRoleDestKeys} {
+			qs, err := dbhelper.DropTablesWithPrefix(ctx, conn, m.DBVersion, wire.CDCSchema, wire.CDCSummedTablePrefix(name, schema, b, role))
+			dropped = append(dropped, qs...)
+			if err != nil {
+				cluster.LogSQL(strings.Join(qs, "; "), err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
+				return err
+			}
 		}
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
+	if keepTOML {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s reloaded: its files, its position and its work tables dropped on %s (%s); its table %s.%s kept", name, cluster.Name, m.URL, strings.Join(dropped, "; "), schema, table)
+		return nil
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s removed: its files, its position, its tables %s.%s and its versions, and its work tables dropped on %s (%s)", name, cluster.Name, schema, table, m.URL, strings.Join(dropped, "; "))
 	return nil
+}
+
+// replIndexDDLWait: the longest a removal waits for a DDL it stopped on one of the index's tables
+const replIndexDDLWait = 2 * time.Minute
+
+// dropReplPluginIndexObjects drops the destination schema.table of a removed index and every object
+// made beside it (dbhelper.ListIndexObjects: versions, partitions' and load tables, live views),
+// fronts first, each after any DDL on it is stopped. It returns the statements run and the bases
+// of the versions found (<table>_<uuid>), whose work tables the caller drops. A session that is not
+// a single connection (a copy's pool) drops nothing here: an index always has one.
+func (cluster *Cluster) dropReplPluginIndexObjects(ctx context.Context, conn dbhelper.RebindQueryExecer, schema, table string) ([]string, []string, error) {
+	c, ok := conn.(*sqlx.Conn)
+	if !ok {
+		return nil, nil, nil
+	}
+	objs, q, err := dbhelper.ListIndexObjects(ctx, c, schema, table)
+	if err != nil {
+		return []string{q}, nil, err
+	}
+	var bases []string
+	seen := map[string]bool{table: true}
+	for _, o := range objs {
+		if !seen[o.Base] {
+			seen[o.Base] = true
+			bases = append(bases, o.Base)
+		}
+	}
+	ran, err := dbhelper.DropIndexObjects(ctx, c, schema, objs, replIndexDDLWait)
+	return ran, bases, err
 }
 
 // replPluginStreamAt: the link of the TOML at path keeps an index (wire.Config.IndexStream), whose
