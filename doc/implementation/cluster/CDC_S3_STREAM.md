@@ -597,10 +597,17 @@ the in-flight tuner settling at 11-13. Decided:
     partition whose table is empty and that no change entry reaches (`IndexPartitionFresh`) is now
     rebuilt as an empty Aria table (`CREATE ... LIKE`, `REMOVE PARTITIONING`, `DROP COLUMN`, the
     engine changed: no row to copy) filled by ONE `INSERT ... SELECT` of the rows to put
-    (`RebuildIndexPartitionStatements` fresh: a key is unique in the delta, no REPLACE). A version's
-    partitions are packed on `replication-plugin-threads` sessions at once, at most 4
-    (`versionPackThreads`: measured below, Aria writes of one server do not add up past a few; the
-    live index's archive rounds keep `replication-plugin-rebuild-threads`). Packed Aria tables
+    (`RebuildIndexPartitionStatements` fresh: a key is unique in the delta, no REPLACE); an S3
+    partition is filled in Aria (S3's own format) and moved to S3 once filled. A version's
+    partitions are packed (packed Aria) or published (S3, now before its switch too: they were
+    published by the archive rounds after it, one at a time, 98 min for 29 partitions on the large
+    test host) on `replication-plugin-threads` sessions at once (`versionPackThreads`; the live
+    index's archive rounds keep `replication-plugin-rebuild-threads`). The engine conversions of a
+    rebuild's own next table (to Aria, to S3: `ownDDL`) run outside the engine DDL lock, nobody
+    reading that table before its repoint; its copy out of a packed table and the repoints stay one
+    at a time. A version's rows reach an index-mode delta with one LOAD DATA LOCAL, the order column
+    set (`LoadDataLocalWithSeq`, `cdc.LoadRowsLocalWith`): multi-row INSERTs held the large test
+    host's target at ~75k rows/s on 9 cores. Packed Aria tables
     take `PAGE_CHECKSUM=0` (written once, packed, rebuilt from the delta after a crash, never
     repaired); they stay `TRANSACTIONAL=0` (concurrent insert has nothing to do with it).
 17. **Packed Aria: a version's parts go straight into their partitions' tables (07/12).** With
