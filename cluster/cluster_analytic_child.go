@@ -202,7 +202,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
 	// a Manticore index's tables and their RAM chunk (its indexes' TOMLs are copies of this one)
-	cfg.ManticoreShards = cluster.Conf.ReplicationPluginManticoreShards
+	cfg.ManticoreSingleTable = !cluster.Conf.ReplicationPluginManticorePerPartition
 	cfg.ManticoreRTMemLimitMB = cluster.Conf.ReplicationPluginManticoreRtMemLimit
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
@@ -486,18 +486,14 @@ func (cluster *Cluster) SetReplicationPluginSpoolMaxGB(gb float64) error {
 // SetReplicationPluginStatementTimeouts sets one of the CDC plugin settings written into the
 // child's plugin TOMLs (its own and its indexes'): replication-plugin-ddl-timeout and
 // replication-plugin-switch-timeout (seconds, 0 the defaults: the deadlines of a long statement on
-// the target and of a version's switch), replication-plugin-manticore-shards and
-// replication-plugin-manticore-rt-mem-limit (a Manticore index's tables and their RAM chunk, at
-// its next init or reload).
+// the target and of a version's switch), replication-plugin-manticore-rt-mem-limit (a Manticore
+// index's RAM chunks, at its next init or reload).
 func (cluster *Cluster) SetReplicationPluginStatementTimeouts(name string, v int) error {
 	var set func(cfg *wire.Config)
 	switch name {
 	case "replication-plugin-switch-timeout":
 		cluster.Conf.ReplicationPluginSwitchTimeout = v
 		set = func(cfg *wire.Config) { cfg.SwitchTimeoutMs = v * 1000 }
-	case "replication-plugin-manticore-shards":
-		cluster.Conf.ReplicationPluginManticoreShards = v
-		set = func(cfg *wire.Config) { cfg.ManticoreShards = v }
 	case "replication-plugin-manticore-rt-mem-limit":
 		cluster.Conf.ReplicationPluginManticoreRtMemLimit = v
 		set = func(cfg *wire.Config) { cfg.ManticoreRTMemLimitMB = v }
@@ -509,6 +505,18 @@ func (cluster *Cluster) SetReplicationPluginStatementTimeouts(name string, v int
 		return nil
 	}
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), set)
+}
+
+// SetReplicationPluginManticorePerPartition switches replication-plugin-manticore-table-per-
+// partition (a partitioned Manticore index written into one real-time table per partition under a
+// distributed table) and writes it into the child's plugin TOMLs: applied at the index's next init
+// or reload.
+func (cluster *Cluster) SetReplicationPluginManticorePerPartition(on bool) error {
+	cluster.Conf.ReplicationPluginManticorePerPartition = on
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.ManticoreSingleTable = !on })
 }
 
 // SetReplicationPluginRebuildThreads sets replication-plugin-rebuild-threads (the partitions a

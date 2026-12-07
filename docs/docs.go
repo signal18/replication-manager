@@ -37422,8 +37422,8 @@ const docTemplate = `{
                 "replicationPluginManticoreRtMemLimit": {
                     "type": "integer"
                 },
-                "replicationPluginManticoreShards": {
-                    "type": "integer"
+                "replicationPluginManticorePerPartition": {
+                    "type": "boolean"
                 },
                 "replicationPluginMergeInterval": {
                     "type": "integer"

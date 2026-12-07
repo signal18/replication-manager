@@ -34,12 +34,16 @@ type Manticore struct {
 	report func([]string)
 	// memMB: the memory of the app the table is written into (Configure), its rt_mem_limit's base
 	memMB int
-	// shards, rtMemMB: the real-time tables an index's table is made of (Configure, from
-	// ManticoreShards: 0 the threads, 1 one table) and each one's rt_mem_limit (0: from memMB)
-	shards, rtMemMB int
-	// layout: the real-time tables each index table is made of as found on the app (1: one table
-	// of its name; n: <table>_s0..<table>_s<n-1> under a distributed table of its name)
-	layout map[string]int
+	// single, rtMemMB: one real-time table per index instead of one per partition
+	// (ManticoreSingleTable), each table's rt_mem_limit (0: from memMB)
+	single  bool
+	rtMemMB int
+	// part: each index table's partitioning (Configure, MakeTable), nil none
+	part map[string]*partitioning
+	// layout: each index table's real-time tables as found on the app (manticore_layout.go)
+	layout map[string]*manticoreLayout
+	// partMu: one partition table made at a time (its distributed table defined again after it)
+	partMu sync.Mutex
 	// fresh: the tables this process made (or emptied) for an init and not finished yet: their
 	// batches are written without the id lookup, the init's end checks the count (InitFinished)
 	fresh map[string]bool
@@ -64,130 +68,17 @@ func (m *Manticore) SetColumnScales(table string, scales map[string]int) {
 	delete(m.cols, strings.ToLower(table))
 }
 
-// Configure is Configurable: the app's memory sizes the RT tables' rt_mem_limit, the index's
-// tables their number (ManticoreShards, 0: the threads).
+// Configure is Configurable: the app's memory sizes the RT tables' rt_mem_limit; each index's
+// partitioning makes its real-time tables, one per partition (unless ManticoreSingleTable).
 func (m *Manticore) Configure(cfg wire.Config) {
 	m.memMB = cfg.TargetMemoryMB
-	m.shards = cfg.ManticoreShards
-	if m.shards <= 0 {
-		m.shards = threadsOf(cfg.Threads)
-	}
-	m.shards = min(m.shards, maxThreads)
+	m.single = cfg.ManticoreSingleTable
 	m.rtMemMB = cfg.ManticoreRTMemLimitMB
-}
-
-// manticoreRTMemLimitMB is the rt_mem_limit of each of shards tables written into an app of
-// memMB, set when it is not 0: one table 1/32 of the memory; several, a quarter of it over them
-// (16 tables in 16 GB: 256 MB each, 4 GB of RAM chunks, each saved twice its size at most), between
-// Manticore's default (128 MB) and 2 GB. The default made a bulk init of 212M rows write dozens of
-// 128 MB disk chunks, merged again and again by auto-optimize; a larger RAM chunk writes fewer,
-// larger ones. 0 when the memory is unknown: Manticore's default.
-func manticoreRTMemLimitMB(memMB, shards, set int) int {
-	if set > 0 {
-		return set
-	}
-	if memMB <= 0 {
-		return 0
-	}
-	if shards <= 1 {
-		return min(max(memMB/32, 128), 2048)
-	}
-	return min(max(memMB/4/shards, 128), 2048)
-}
-
-// manticoreShardName is the i-th real-time table of index table t (a sharded layout).
-func manticoreShardName(t string, i int) string { return fmt.Sprintf("%s_s%d", t, i) }
-
-// manticoreShardOf is the shard of document id among n: by id, so a REPLACE and a DELETE of
-// one document always reach the same table.
-func manticoreShardOf(id uint64, n int) int { return int(id % uint64(n)) }
-
-// manticoreShardTables are the real-time tables of t under a layout of n (t itself when 1).
-func manticoreShardTables(t string, n int) []string {
-	if n <= 1 {
-		return []string{t}
-	}
-	out := make([]string, n)
-	for i := range out {
-		out[i] = manticoreShardName(t, i)
-	}
-	return out
-}
-
-// manticoreDistributedDDL is the distributed table t over its n real-time tables, the one the
-// queries read (each local table searched in parallel, GROUP BY and SUM merged exactly).
-func manticoreDistributedDDL(t string, n int) string {
-	var locals []string
-	for _, s := range manticoreShardTables(t, n) {
-		locals = append(locals, "local='"+s+"'")
-	}
-	return fmt.Sprintf("CREATE TABLE %s type='distributed' %s", t, strings.Join(locals, " "))
-}
-
-var manticoreShardSuffix = regexp.MustCompile(`_s([0-9]+)$`)
-
-// layoutOf is the number of real-time tables t is made of on the app (1: t itself), cached: the
-// shards found by SHOW TABLES (t_s0..), whatever the setting (a changed one applies when the table
-// is made again, at an init or a reload).
-func (m *Manticore) layoutOf(ctx context.Context, conn *sqlx.Conn, t string) (int, error) {
-	k := strings.ToLower(t)
-	m.mu.Lock()
-	n, ok := m.layout[k]
-	m.mu.Unlock()
-	if ok {
-		return n, nil
-	}
-	n, err := manticoreShardsOnApp(ctx, conn, t)
-	if err != nil {
-		return 0, err
-	}
-	m.setLayout(t, n)
-	return n, nil
-}
-
-func (m *Manticore) setLayout(t string, n int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.layout == nil {
-		m.layout = map[string]int{}
-	}
-	m.layout[strings.ToLower(t)] = n
-}
-
-// manticoreShardsOnApp counts t's real-time tables t_s0.. on the app (1 when none: t alone).
-func manticoreShardsOnApp(ctx context.Context, conn *sqlx.Conn, t string) (int, error) {
-	rows, err := conn.QueryContext(ctx, "SHOW TABLES LIKE '"+t+"_s%'")
-	if err != nil {
-		return 0, fmt.Errorf("SHOW TABLES LIKE '%s_s%%': %w", t, err)
-	}
-	defer rows.Close()
-	names, _ := rows.Columns()
-	n := 0
-	for rows.Next() {
-		vals := make([]interface{}, len(names))
-		for i := range vals {
-			vals[i] = new(string)
-		}
-		if err := rows.Scan(vals...); err != nil {
-			return 0, err
-		}
-		name := *vals[0].(*string)
-		if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(t)+"_s") {
-			continue
-		}
-		if sm := manticoreShardSuffix.FindStringSubmatch(name); sm != nil && strings.EqualFold(name, manticoreShardName(t, atoiOr(sm[1]))) {
-			n++
+	for _, idx := range cfg.Indexes {
+		if p, err := newPartitioning(idx); err == nil && p != nil && idx.Table != "" {
+			m.setPartitioning(idx.Table, p)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	return max(n, 1), nil
-}
-
-func atoiOr(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
 }
 
 func (m *Manticore) isFresh(table string) bool {
@@ -223,7 +114,8 @@ func (m *Manticore) InitFinished(ctx context.Context, conn *sqlx.Conn, table str
 	if err != nil {
 		return err
 	}
-	for _, t := range manticoreShardTables(table, layout) {
+	tables := layout.tables(table)
+	for _, t := range tables {
 		if q, err := manticoreEndInitMerge(ctx, conn, t); err != nil {
 			return fmt.Errorf("%s: %w", q, err)
 		}
@@ -232,7 +124,9 @@ func (m *Manticore) InitFinished(ctx context.Context, conn *sqlx.Conn, table str
 		return nil
 	}
 	var n int64
-	if err := conn.QueryRowxContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+	if len(tables) == 0 {
+		// partitioned, no row written: no table yet
+	} else if err := conn.QueryRowxContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
 		return fmt.Errorf("the documents of %s after its init: %w", table, err)
 	}
 	if n != rows {
@@ -299,6 +193,10 @@ func (*Manticore) Create(context.Context, *sqlx.Conn, TableDesc) error {
 	return nil
 }
 
+// PartitionsItsTables is PartitionOwner: a partitioned index is one real-time table per partition
+// (manticore_layout.go), made by the destination, not a MariaDB PARTITION BY RANGE.
+func (*Manticore) PartitionsItsTables() bool { return true }
+
 // SplitsInitRows is InitRowsSplitter: a REPLACE by document id is independent of the others, so
 // an init's part is applied by several workers (the apply of one part on one session left the
 // plugin on one core, about 9,400 rows/s, with Manticore nearly idle).
@@ -364,9 +262,6 @@ func manticoreDDL(e wire.SchemaElement) (string, error) {
 	if e.Mode == wire.IndexModeTable {
 		return "", fmt.Errorf("the Manticore destination takes an index of a query, not a table copy")
 	}
-	if e.PartitionColumn != "" {
-		return "", fmt.Errorf("a Manticore table is not partitioned: remove partition_column")
-	}
 	if len(e.Columns) == 0 || e.Columns[len(e.Columns)-1].Name != wire.DocIDColumn {
 		return "", fmt.Errorf("the index has no document id (doc_id off): Manticore needs it as its document id, set doc_id on")
 	}
@@ -396,16 +291,22 @@ func withRTMemLimit(ddl string, mb int) string {
 }
 
 // MakeTable is TableMaker: the table of e made again for an init (or a reload): what is there
-// dropped (the table of its name, a distributed one or a real-time one, and the real-time tables
-// of a previous sharded layout), then its real-time tables made, ManticoreShards of them under a
-// distributed table of its name (or one real-time table of its name), their merges held.
+// dropped (the table of its name, distributed or real-time, and the tables of its partitions),
+// then, partitioned (manticore_layout.go), nothing made yet: each partition's table is made when
+// its first rows come, under the distributed table; else its one real-time table, its merges held.
 func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
 	ddl, err := manticoreDDL(e)
 	if err != nil {
 		return err
 	}
-	n := max(m.shards, 1)
-	mem := manticoreRTMemLimitMB(m.memMB, n, m.rtMemMB)
+	p, err := newPartitioning(wire.Index{Name: e.Table, PartitionColumn: e.PartitionColumn, PartitionPeriod: e.PartitionPeriod})
+	if err != nil {
+		return err
+	}
+	if p != nil && m.single {
+		p = nil
+	}
+	m.setPartitioning(e.Table, p)
 	scales := map[string]int{}
 	for _, c := range e.Columns {
 		if sc, ok := manticoreScale(c.Type); ok {
@@ -416,35 +317,41 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 	m.forget(e.Table)
 	// made for an init: its batches go without the id lookup until InitFinished
 	m.setFresh(e.Table, true)
-	old, err := manticoreShardsOnApp(ctx, conn, e.Table)
+	_, old, err := manticoreTablesOnApp(ctx, conn, e.Table)
 	if err != nil {
 		return err
 	}
 	drops := []string{e.Table}
-	if old > 1 {
-		drops = append(drops, manticoreShardTables(e.Table, old)...)
+	for _, op := range old {
+		drops = append(drops, manticorePartTable(e.Table, op))
 	}
 	for _, t := range drops {
 		if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+t); err != nil {
 			return fmt.Errorf("DROP TABLE IF EXISTS %s: %w", t, err)
 		}
 	}
-	m.setLayout(e.Table, n)
-	head := "CREATE TABLE " + e.Table + " "
-	for _, t := range manticoreShardTables(e.Table, n) {
-		q := withRTMemLimit("CREATE TABLE "+t+" "+strings.TrimPrefix(ddl, head), mem)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
+	if p != nil {
+		// the columns known from e (no table to describe until a partition's is made)
+		cols := make([]manticoreColumn, 0, len(e.Columns)-1)
+		for _, c := range e.Columns[:len(e.Columns)-1] {
+			cols = append(cols, manticoreColumn{name: c.Name, typ: strings.Fields(manticoreType(c.Type))[0], scale: scales[c.Name]})
 		}
-		if q, err := manticoreHoldMerges(ctx, conn, t); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
+		m.mu.Lock()
+		if m.cols == nil {
+			m.cols = map[string][]manticoreColumn{}
 		}
+		m.cols[strings.ToLower(e.Table)] = cols
+		m.mu.Unlock()
+		m.setLayout(e.Table, &manticoreLayout{partitioned: true, parts: map[string]bool{}, body: strings.TrimPrefix(ddl, "CREATE TABLE "+e.Table+" ")})
+		return nil
 	}
-	if n > 1 {
-		q := manticoreDistributedDDL(e.Table, n)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
-		}
+	m.setLayout(e.Table, &manticoreLayout{parts: map[string]bool{}})
+	q := withRTMemLimit(ddl, manticoreRTMemLimitMB(m.memMB, 1, false, m.rtMemMB))
+	if _, err := conn.ExecContext(ctx, q); err != nil {
+		return fmt.Errorf("%s: %w", q, err)
+	}
+	if q, err := manticoreHoldMerges(ctx, conn, e.Table); err != nil {
+		return fmt.Errorf("%s: %w", q, err)
 	}
 	return nil
 }
@@ -465,12 +372,16 @@ func (m *Manticore) describe(ctx context.Context, conn *sqlx.Conn, table string)
 	if ok {
 		return cols, nil
 	}
-	// a sharded layout: its first real-time table (a distributed table describes its agents)
+	// partitioned: a partition's table (a distributed table describes its agents)
 	phys := table
-	if n, err := m.layoutOf(ctx, conn, table); err != nil {
+	if l, err := m.layoutOf(ctx, conn, table); err != nil {
 		return nil, err
-	} else if n > 1 {
-		phys = manticoreShardName(table, 0)
+	} else if l.partitioned {
+		tables := l.tables(table)
+		if len(tables) == 0 {
+			return nil, fmt.Errorf("index table %s: no table of a partition to describe (made again by a reload)", table)
+		}
+		phys = tables[0]
 	}
 	rows, err := conn.QueryContext(ctx, "DESC "+phys)
 	if err != nil {
@@ -632,11 +543,11 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 	if err != nil {
 		return "DESC " + table, err
 	}
-	n, err := m.layoutOf(ctx, conn, table)
+	layout, err := m.layoutOf(ctx, conn, table)
 	if err != nil {
 		return "SHOW TABLES", err
 	}
-	shards := manticoreShardTables(table, n)
+	shards := layout.tables(table)
 	typeOf := map[string]manticoreColumn{}
 	for _, c := range cols {
 		typeOf[strings.ToLower(c.name)] = c
@@ -649,7 +560,7 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 		}
 	}
 	if !empty {
-		// the deletes by attribute on each real-time table (a key's rows can be in any of them)
+		// the deletes by attribute on each real-time table (a key's rows can be in any partition's)
 		for _, sk := range t.SourceKeys {
 			for _, phys := range shards {
 				if q, err := m.deleteWhere(ctx, conn, phys, sk.Columns, files[sk.Keys], typeOf); err != nil {
@@ -687,7 +598,7 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 		if len(batch) == 0 {
 			return "", nil
 		}
-		q, err := m.replace(ctx, conn, table, n, cols, keyPos, batch)
+		q, err := m.replace(ctx, conn, table, layout, cols, keyPos, batch)
 		batch, size = nil, 0
 		return q, err
 	}
@@ -722,10 +633,9 @@ const (
 )
 
 // replace writes rows (the columns of cols then the id) by id, after their ids are looked up: an
-// id held by another key is a collision, its row not written. Under a layout of n real-time
-// tables, each row goes to its id's (manticoreShardOf): one REPLACE per table, the 16 writers of a
-// part spread over the tables instead of queued on one.
-func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, n int, cols []manticoreColumn, keyPos []int, rows [][][]byte) (string, error) {
+// id held by another key is a collision, its row not written. Partitioned, each row goes to its
+// partition's table (made when it has none: ensurePartitions), one REPLACE per table.
+func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, layout *manticoreLayout, cols []manticoreColumn, keyPos []int, rows [][][]byte) (string, error) {
 	ids := make([]uint64, 0, len(rows))
 	written := map[uint64]string{}
 	for _, f := range rows {
@@ -737,7 +647,7 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		written[id] = m.keyText(f, cols, keyPos)
 	}
 	held := map[uint64][]string{}
-	if !m.isFresh(table) {
+	if !m.isFresh(table) && len(layout.tables(table)) > 0 {
 		// an init into the table this process made skips the lookup (one SELECT per 1000 ids
 		// cost more than the REPLACE itself past 60M documents): InitFinished checks the count
 		var err error
@@ -760,8 +670,23 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 	for _, c := range cols {
 		names = append(names, c.name)
 	}
-	shards := manticoreShardTables(table, n)
-	vals := make([][]string, len(shards))
+	// each row's table: its partition's (partitioned), else the index's
+	part := m.partitioningOf(table)
+	pos := -1
+	if layout.partitioned && part != nil {
+		for j, c := range cols {
+			if strings.EqualFold(c.name, part.column) {
+				pos = j
+			}
+		}
+		if pos < 0 {
+			return "", fmt.Errorf("index table %s: no column %s to partition by", table, part.column)
+		}
+	} else if layout.partitioned {
+		return "", fmt.Errorf("index table %s: written into the tables of its partitions, its partitioning is not set (partition_column)", table)
+	}
+	vals := map[string][]string{}
+	var order []string
 	for i, f := range rows {
 		if skip[ids[i]] {
 			continue
@@ -770,19 +695,30 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		for j, c := range cols {
 			lits = append(lits, manticoreColLiteral(f[j], c))
 		}
-		s := 0
-		if n > 1 {
-			s = manticoreShardOf(ids[i], n)
+		into := table
+		if pos >= 0 {
+			into = part.route(f[pos], 0)
 		}
-		vals[s] = append(vals[s], "("+strings.Join(lits, ",")+")")
+		if _, ok := vals[into]; !ok {
+			order = append(order, into)
+		}
+		vals[into] = append(vals[into], "("+strings.Join(lits, ",")+")")
 	}
-	for s, v := range vals {
-		if len(v) == 0 {
-			continue
+	if pos >= 0 {
+		if q, err := m.ensurePartitions(ctx, conn, table, layout, order); err != nil {
+			return q, err
 		}
-		q := "REPLACE INTO " + shards[s] + " (" + strings.Join(names, ",") + ") VALUES " + strings.Join(v, ",")
+	}
+	sort.Strings(order)
+	for _, into := range order {
+		v := vals[into]
+		t := into
+		if pos >= 0 {
+			t = manticorePartTable(table, into)
+		}
+		q := "REPLACE INTO " + t + " (" + strings.Join(names, ",") + ") VALUES " + strings.Join(v, ",")
 		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return "REPLACE INTO " + shards[s] + fmt.Sprintf(" (%d rows)", len(v)), err
+			return "REPLACE INTO " + t + fmt.Sprintf(" (%d rows)", len(v)), err
 		}
 	}
 	return "", nil

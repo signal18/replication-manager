@@ -51,6 +51,13 @@ type InitRowsSplitter interface {
 
 // Configurable is a destination told the plugin's configuration once, before any hook (the
 // settings of its target it sizes itself from: Manticore's rt_mem_limit from TargetMemoryMB).
+// PartitionOwner is a destination that partitions an index its own way (Manticore: one real-time
+// table per partition under a distributed table): the core keeps out of it (no MariaDB
+// partitioned table), the index's partitioning still cuts the init's read into lanes.
+type PartitionOwner interface {
+	PartitionsItsTables() bool
+}
+
 type Configurable interface {
 	Configure(cfg wire.Config)
 }

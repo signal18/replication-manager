@@ -113,14 +113,14 @@ type Config struct {
 	// TargetMemoryMB: the memory of the app the index is written into (its plan), 0 unknown; a
 	// destination sizes its write buffers from it (Manticore: the RT table's rt_mem_limit)
 	TargetMemoryMB int `toml:"target_memory_mb,omitzero" json:"targetMemoryMb,omitempty"`
-	// ManticoreShards: the real-time tables a Manticore index is written into, rows routed by
-	// document id, one distributed table of the index's name on top that the queries read
-	// (replication-plugin-manticore-shards); 0: Threads, 1: one real-time table. One table took
-	// the 16 writers' REPLACEs nearly one at a time (Manticore at 2.5 of its 16 cores, 40k rows/s,
-	// RapidSpace 07/12). Applied when the index's table is made (its init or a reload).
-	ManticoreShards int `toml:"manticore_shards,omitzero" json:"manticoreShards,omitempty"`
+	// ManticoreSingleTable: a partitioned Manticore index written into one real-time table, not
+	// one per partition under a distributed table of its name (the default,
+	// replication-plugin-manticore-per-partition): one table took the 16 writers' REPLACEs
+	// nearly one at a time (Manticore at 2.5 of its 16 cores, 40k rows/s, RapidSpace 07/12).
+	// Applied when the index's table is made (its init or a reload).
+	ManticoreSingleTable bool `toml:"manticore_single_table,omitempty" json:"manticoreSingleTable,omitempty"`
 	// ManticoreRTMemLimitMB: each Manticore real-time table's rt_mem_limit in MB
-	// (replication-plugin-manticore-rt-mem-limit); 0: a quarter of the app's memory over its tables
+	// (replication-plugin-manticore-rt-mem-limit); 0: a quarter of the app's memory over its partitions
 	ManticoreRTMemLimitMB int `toml:"manticore_rt_mem_limit_mb,omitzero" json:"manticoreRtMemLimitMb,omitempty"`
 	// TargetFormat: the shape of the stored row, for every destination (the capability table,
 	// DestinationFormats): TargetFormatColumns (the row in columns or document fields: SQL,

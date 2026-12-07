@@ -6,7 +6,6 @@ package cdc
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,14 +30,18 @@ func manticoreMockConn(t *testing.T) (*sqlx.Conn, sqlmock.Sqlmock) {
 	return conn, mock
 }
 
-// The RT tables' rt_mem_limit follows the app's memory: one table 1/32 of it, several a quarter
-// of it over them, between 128 MB and 2 GB; a set value wins; unknown memory keeps Manticore's
-// default (no option).
+// The RT tables' rt_mem_limit follows the app's memory: one table 1/32 of it, one per partition a
+// quarter of it over the partitions, between 128 MB and 2 GB; a set value wins; unknown memory
+// keeps Manticore's default (no option).
 func TestManticoreRTMemLimit(t *testing.T) {
-	for _, tc := range []struct{ mem, shards, set, want int }{{0, 1, 0, 0}, {1024, 1, 0, 128}, {49152, 1, 0, 1536}, {262144, 1, 0, 2048},
-		{16384, 16, 0, 256}, {16384, 64, 0, 128}, {262144, 16, 0, 2048}, {16384, 16, 1024, 1024}, {0, 16, 512, 512}} {
-		if got := manticoreRTMemLimitMB(tc.mem, tc.shards, tc.set); got != tc.want {
-			t.Errorf("%d MB, %d tables, set %d: %d, want %d", tc.mem, tc.shards, tc.set, got, tc.want)
+	for _, tc := range []struct {
+		mem, n      int
+		partitioned bool
+		set, want   int
+	}{{0, 1, false, 0, 0}, {1024, 1, false, 0, 128}, {49152, 1, false, 0, 1536}, {262144, 1, false, 0, 2048},
+		{16384, 25, true, 0, 163}, {16384, 64, true, 0, 128}, {16384, 1, true, 0, 2048}, {16384, 25, true, 1024, 1024}, {0, 25, true, 512, 512}} {
+		if got := manticoreRTMemLimitMB(tc.mem, tc.n, tc.partitioned, tc.set); got != tc.want {
+			t.Errorf("%+v: %d", tc, got)
 		}
 	}
 	if got := withRTMemLimit("CREATE TABLE t (a bigint) engine='columnar'", 1536); !strings.HasSuffix(got, " rt_mem_limit='1536M'") {
@@ -56,7 +59,7 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 	ctx := context.Background()
 	var reported []string
 	m := &Manticore{}
-	m.setLayout("sales", 1)
+	m.setLayout("sales", &manticoreLayout{parts: map[string]bool{}})
 	m.SetCollisionReport(func(c []string) { reported = append(reported, c...) })
 	cols := []manticoreColumn{{name: "k", typ: "bigint"}, {name: "v", typ: "string attribute indexed"}}
 
@@ -64,7 +67,7 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 	conn, mock := manticoreMockConn(t)
 	// no SELECT id ... lookup: the REPLACE only
 	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales (id,k,v) VALUES (11,1,'a'),(12,2,'b')")).WillReturnResult(sqlmock.NewResult(0, 2))
-	if q, err := m.replace(ctx, conn, "sales", 1, cols, []int{0}, [][][]byte{{[]byte("1"), []byte("a"), []byte("11")}, {[]byte("2"), []byte("b"), []byte("12")}}); err != nil {
+	if q, err := m.replace(ctx, conn, "sales", &manticoreLayout{parts: map[string]bool{}}, cols, []int{0}, [][][]byte{{[]byte("1"), []byte("a"), []byte("11")}, {[]byte("2"), []byte("b"), []byte("12")}}); err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -103,13 +106,12 @@ func TestManticoreInitWithoutLookupChecksTheCount(t *testing.T) {
 	}
 }
 
-// A table made for an init (one real-time table) holds its merges (optimize_cutoff very high)
-// until InitFinished; what was there is dropped first.
+// A table made for an init (an index without a partitioning: one real-time table) holds its
+// merges (optimize_cutoff very high) until InitFinished; what was there is dropped first.
 func TestManticoreMakeTableHoldsMerges(t *testing.T) {
 	m := &Manticore{}
-	m.Configure(wire.Config{ManticoreShards: 1})
 	conn, mock := manticoreMockConn(t)
-	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales_s%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}))
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}))
 	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales (k bigint) engine='columnar'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -122,80 +124,115 @@ func TestManticoreMakeTableHoldsMerges(t *testing.T) {
 	}
 }
 
-// By default an index's table is several real-time tables (the threads) under a distributed
-// table of its name: the previous layout dropped (a single table, or other shards), each shard
-// made with its share of the app's memory and its merges held, then the distributed table.
-func TestManticoreMakeTableSharded(t *testing.T) {
+// A partitioned index (25 warehouses each) is one real-time table per partition under a
+// distributed table of its name: its init drops the former layout and makes nothing; each
+// partition's table is made with its first rows (merges held during the init), the distributed
+// table defined again over them, each table's RAM chunk its share; each row goes to its
+// partition's table; deletes reach every table; the init's end gives each its merges back and
+// counts through the distributed table.
+func TestManticoreTablePerPartition(t *testing.T) {
+	ctx := context.Background()
 	m := &Manticore{}
-	m.Configure(wire.Config{Threads: 3, TargetMemoryMB: 16384})
+	m.Configure(wire.Config{TargetMemoryMB: 16384})
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", PartitionColumn: "w", PartitionPeriod: "25",
+		Columns: []wire.Column{{Name: "w", Type: "int"}, {Name: "v", Type: "varchar(10)"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}
 	conn, mock := manticoreMockConn(t)
-	// a previous layout of 2 shards
-	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales_s%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}).AddRow("sales_s0", "rt").AddRow("sales_s1", "rt").AddRow("sales_summary", "rt"))
-	for _, d := range []string{"sales", "sales_s0", "sales_s1"} {
-		mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS " + d)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}).
+		AddRow("sales", "distributed").AddRow("sales_p00000000000000", "rt").AddRow("sales_summary", "rt"))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales_p00000000000000")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := m.MakeTable(ctx, conn, e); err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
-		s := fmt.Sprintf("sales_s%d", i)
-		mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE " + s + " (k bigint) engine='columnar' rt_mem_limit='1365M'")).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + s + " optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("made: %v", err)
 	}
-	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales type='distributed' local='sales_s0' local='sales_s1' local='sales_s2'")).WillReturnResult(sqlmock.NewResult(0, 0))
-	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", Columns: []wire.Column{{Name: "k", Type: "bigint"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}
+
+	conn2, mock2 := manticoreMockConn(t)
+	for _, p := range []string{"sales_p00000000000000", "sales_p00000000000025"} {
+		mock2.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS " + p + " (w bigint, v string attribute indexed) engine='columnar' rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock2.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock2.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock2.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales type='distributed' local='sales_p00000000000000' local='sales_p00000000000025'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	for _, p := range []string{"sales_p00000000000000", "sales_p00000000000025"} {
+		mock2.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock2.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales_p00000000000000 (id,w,v) VALUES (11,1,'a'),(13,2,'c')")).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock2.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales_p00000000000025 (id,w,v) VALUES (12,30,'b')")).WillReturnResult(sqlmock.NewResult(0, 1))
+	tf := wire.TableFiles{Table: "sales", KeyColumns: []string{"w"}, Inserts: "i"}
+	if q, err := m.Apply(ctx, conn2, "", "sales", tf, map[string][]byte{"i": []byte("1\ta\t11\n30\tb\t12\n2\tc\t13\n")}, "", nil); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock2.ExpectationsWereMet(); err != nil {
+		t.Fatalf("written: %v", err)
+	}
+
+	m.setFresh("sales", false)
+	conn3, mock3 := manticoreMockConn(t)
+	mock3.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
+	mock3.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_p00000000000000 WHERE w IN (1)")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock3.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_p00000000000025 WHERE w IN (1)")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := m.Apply(ctx, conn3, "", "sales", wire.TableFiles{Table: "sales", KeyColumns: []string{"w"}, Deletes: "d"}, map[string][]byte{"d": []byte("1\n")}, "", nil); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock3.ExpectationsWereMet(); err != nil {
+		t.Fatalf("deleted: %v", err)
+	}
+
+	m.setFresh("sales", true)
+	conn4, mock4 := manticoreMockConn(t)
+	for _, p := range []string{"sales_p00000000000000", "sales_p00000000000025"} {
+		mock4.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock4.ExpectExec(regexp.QuoteMeta("OPTIMIZE TABLE " + p + " OPTION cutoff=32")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	mock4.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(3))
+	if err := m.InitFinished(ctx, conn4, "sales", 3, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock4.ExpectationsWereMet(); err != nil {
+		t.Fatalf("finished: %v", err)
+	}
+
+	// after a restart: the layout read back from the app, a new partition's table made LIKE one
+	m2 := &Manticore{}
+	m2.Configure(wire.Config{TargetMemoryMB: 16384, Indexes: []wire.Index{{Name: "i", Table: "sales", PartitionColumn: "w", PartitionPeriod: "25"}}})
+	conn5, mock5 := manticoreMockConn(t)
+	mock5.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}).
+		AddRow("sales", "distributed").AddRow("sales_p00000000000000", "rt"))
+	l, err := m2.layoutOf(ctx, conn5, "sales")
+	if err != nil || !l.partitioned || len(l.parts) != 1 {
+		t.Fatalf("layout %+v %v", l, err)
+	}
+	mock5.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS sales_p00000000000050 LIKE sales_p00000000000000")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock5.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales_p00000000000050 optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock5.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock5.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales type='distributed' local='sales_p00000000000000' local='sales_p00000000000050'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock5.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales_p00000000000000 rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock5.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales_p00000000000050 rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := m2.ensurePartitions(ctx, conn5, "sales", l, []string{"p00000000000050"}); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock5.ExpectationsWereMet(); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+}
+
+// Off (ManticoreSingleTable), a partitioned index is one real-time table, as before.
+func TestManticoreSingleTableSetting(t *testing.T) {
+	m := &Manticore{}
+	m.Configure(wire.Config{ManticoreSingleTable: true})
+	conn, mock := manticoreMockConn(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales%'")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Type"}))
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS sales")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("CREATE TABLE sales (w bigint) engine='columnar'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", PartitionColumn: "w", PartitionPeriod: "25", Columns: []wire.Column{{Name: "w", Type: "int"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}}}
 	if err := m.MakeTable(context.Background(), conn, e); err != nil {
 		t.Fatal(err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
-	}
-	if n, _ := m.layoutOf(context.Background(), conn, "sales"); n != 3 {
-		t.Fatalf("layout %d", n)
-	}
-}
-
-// Under a sharded layout, each row goes to its document id's table (id % n), one REPLACE per
-// table; a key's deletes reach every table; the init's end gives each table its merges back and
-// counts through the distributed table.
-func TestManticoreShardedWrites(t *testing.T) {
-	ctx := context.Background()
-	m := &Manticore{cols: map[string][]manticoreColumn{"sales": {{name: "k", typ: "bigint"}, {name: "v", typ: "string attribute indexed"}}}}
-	m.setLayout("sales", 2)
-	m.setFresh("sales", true)
-	conn, mock := manticoreMockConn(t)
-	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales_s0 (id,k,v) VALUES (12,2,'b'),(14,4,'d')")).WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec(regexp.QuoteMeta("REPLACE INTO sales_s1 (id,k,v) VALUES (11,1,'a')")).WillReturnResult(sqlmock.NewResult(0, 1))
-	tf := wire.TableFiles{Table: "sales", KeyColumns: []string{"k"}, Inserts: "i"}
-	if q, err := m.Apply(ctx, conn, "", "sales", tf, map[string][]byte{"i": []byte("1\ta\t11\n2\tb\t12\n4\td\t14\n")}, "", nil); err != nil {
-		t.Fatalf("%s: %v", q, err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-	m.setFresh("sales", false)
-	conn2, mock2 := manticoreMockConn(t)
-	mock2.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
-	mock2.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_s0 WHERE k IN (1)")).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock2.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_s1 WHERE k IN (1)")).WillReturnResult(sqlmock.NewResult(0, 1))
-	if q, err := m.Apply(ctx, conn2, "", "sales", wire.TableFiles{Table: "sales", KeyColumns: []string{"k"}, Deletes: "d"}, map[string][]byte{"d": []byte("1\n")}, "", nil); err != nil {
-		t.Fatalf("%s: %v", q, err)
-	}
-	if err := mock2.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-	m.setFresh("sales", true)
-	conn3, mock3 := manticoreMockConn(t)
-	for _, s := range []string{"sales_s0", "sales_s1"} {
-		mock3.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + s + " optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock3.ExpectExec(regexp.QuoteMeta("OPTIMIZE TABLE " + s + " OPTION cutoff=32")).WillReturnResult(sqlmock.NewResult(0, 0))
-	}
-	mock3.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM sales")).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(3))
-	if err := m.InitFinished(ctx, conn3, "sales", 3, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := mock3.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-	if manticoreShardOf(14, 2) != 0 || manticoreShardOf(11, 2) != 1 {
-		t.Fatal("routing")
 	}
 }
 
@@ -242,7 +279,7 @@ func TestManticoreDecimalExact(t *testing.T) {
 func TestManticoreInitPartNoKeyDeletes(t *testing.T) {
 	ctx := context.Background()
 	m := &Manticore{cols: map[string][]manticoreColumn{"sales": {{name: "k", typ: "bigint"}, {name: "v", typ: "string attribute indexed"}}}}
-	m.setLayout("sales", 1)
+	m.setLayout("sales", &manticoreLayout{parts: map[string]bool{}})
 	m.setFresh("sales", true)
 	conn, mock := manticoreMockConn(t)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))

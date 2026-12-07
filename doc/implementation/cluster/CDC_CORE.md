@@ -1430,21 +1430,29 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   holds its merges (`ALTER TABLE ... optimize_cutoff='100000'`), given back at the init's end
   (`optimize_cutoff='32'`, twice a 16-core app's cores, Manticore's own default rule) with one
   `OPTIMIZE TABLE ... OPTION cutoff=32` in the background: one merge at the end, not hundreds during.
-- **Several real-time tables under a distributed one (07/12)**: one RT table took the 16 writers'
-  REPLACEs nearly one at a time (RapidSpace, 16-core app: Manticore at 2.5 cores, all 16 writers
-  waiting on its answer, 40k rows/s, half the time in disk-chunk saves of up to 37 s). An index's
-  table is now `ManticoreShards` RT tables `<t>_s0..` (default the threads; 1: one RT table `<t>`,
-  the former layout) under a distributed table `<t>` with one `local=` per table: a row goes to
-  `<t>_s<id % n>` (`manticoreShardOf`), so a REPLACE and a DELETE of one document reach the same
-  table; deletes by attribute run on each table; the id lookup, the init's count and every query go
-  through the distributed table (its locals searched in parallel, GROUP BY and SUM merged exactly).
-  The layout is read from the app (`SHOW TABLES LIKE '<t>_s%'`), so a changed setting applies when
-  the table is made again (an init or a reload), which drops the former layout first (the table of
-  its name, distributed or RT, and its former shards). Each table's `rt_mem_limit` is
-  `ManticoreRTMemLimitMB` or a quarter of the app's memory over the tables (16 in 16 GB: 256 MB
-  each), 128 MB to 2 GB. Settings `replication-plugin-manticore-shards`,
-  `replication-plugin-manticore-rt-mem-limit`. The applier also keeps its target pool across its
-  rounds (`targetPool`): reopened each round, an app target opened all its connections again.
+- **One real-time table per partition under a distributed one (07/12)**: one RT table took the 16
+  writers' REPLACEs nearly one at a time (RapidSpace, 16-core app: Manticore at 2.5 cores, all 16
+  writers waiting on its answer, 40k rows/s, half the time in disk-chunk saves of up to 37 s). A
+  Manticore index with a partitioning (`partition_column`, `partition_period`: a time period or a
+  width, 25 warehouses each) is now one RT table per partition, `<t>_<partition>`
+  (`<t>_p00000000000025`), under a distributed table `<t>` listing them (`manticore_layout.go`).
+  The core keeps out (`PartitionOwner`: no MariaDB partitioned table), and the index's partitioning
+  still cuts the init's read into lanes, so a part is one partition's rows and the writers fill
+  different tables. A row goes to its partition's table (`partitioning.route`); a partition's table
+  is made with its first rows (`ensurePartitions`, one at a time: `CREATE TABLE IF NOT EXISTS` from
+  the definition `MakeTable` kept, or `LIKE` an existing partition's table after a restart, its
+  merges given back), then the distributed table is defined again over all of them (DROP and
+  CREATE: a query in that instant fails, once per new partition) and each table's `rt_mem_limit`
+  set to its share (`ALTER TABLE`): a quarter of the app's memory over the partitions, 128 MB to
+  2 GB, or `replication-plugin-manticore-rt-mem-limit`. Deletes by attribute run on every
+  partition's table; the id lookup, the init's count and every query go through `<t>` (its tables
+  searched in parallel, GROUP BY and SUM merged exactly). The layout is read back from the app
+  (`SHOW TABLES LIKE '<t>%'`: `<t>` distributed, or partition tables); a changed setting applies
+  when the table is made again (an init, a reload), which drops the former layout first.
+  `replication-plugin-manticore-per-partition` off (`ManticoreSingleTable`), or an index without a
+  partitioning: one RT table `<t>`, as before. Next: a partition's purge drops its table, a
+  partition's version swaps its table. The applier also keeps its target pool across its rounds
+  (`targetPool`): reopened each round, an app target opened all its connections again.
 
 #### The read path from MariaDB (SphinxSE)
 

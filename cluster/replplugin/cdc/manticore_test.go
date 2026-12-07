@@ -26,7 +26,6 @@ func TestManticoreDDL(t *testing.T) {
 	for why, bad := range map[string]func(wire.SchemaElement) wire.SchemaElement{
 		"doc_id":           func(e wire.SchemaElement) wire.SchemaElement { e.Columns = e.Columns[:len(e.Columns)-1]; return e },
 		"not a table copy": func(e wire.SchemaElement) wire.SchemaElement { e.Mode = wire.IndexModeTable; return e },
-		"partition":        func(e wire.SchemaElement) wire.SchemaElement { e.PartitionColumn = "o_entry_d"; return e },
 		"reserved": func(e wire.SchemaElement) wire.SchemaElement {
 			e.Columns = append([]wire.Column{{Name: "id", Type: "int"}}, e.Columns...)
 			return e

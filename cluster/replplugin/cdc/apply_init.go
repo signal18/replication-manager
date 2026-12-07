@@ -69,6 +69,9 @@ func (a *applier) partitioned(ctx context.Context, conn *sqlx.Conn, idx wire.Ind
 	if _, store := a.dest.(StoreTarget); store {
 		return nil, nil
 	}
+	if o, ok := a.dest.(PartitionOwner); ok && o.PartitionsItsTables() {
+		return nil, nil
+	}
 	p, err := newPartitioning(idx)
 	if err != nil || p == nil {
 		return nil, err

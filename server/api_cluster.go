@@ -3906,6 +3906,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		if err := mycluster.SwitchReplicationPluginInitLanes(); err != nil {
 			return err
 		}
+	case "replication-plugin-manticore-per-partition":
+		// a partitioned Manticore index: one real-time table per partition; the plugin TOMLs follow
+		if err := mycluster.SetReplicationPluginManticorePerPartition(!mycluster.Conf.ReplicationPluginManticorePerPartition); err != nil {
+			return err
+		}
 	case "replication-plugin-load-pk-rebuild":
 		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {
@@ -5528,14 +5533,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
 			return err
 		}
-	case "replication-plugin-manticore-shards", "replication-plugin-manticore-rt-mem-limit":
+	case "replication-plugin-manticore-rt-mem-limit":
 		val, err := strconv.Atoi(value)
-		max := 64
-		if name == "replication-plugin-manticore-rt-mem-limit" {
-			max = 65536
-		}
-		if err != nil || val < 0 || val > max {
-			return fmt.Errorf("invalid value for %s: %q, expected 0 (the default) to %d", name, value, max)
+		if err != nil || val < 0 || val > 65536 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (the default) to 65536 MB", name, value)
 		}
 		if err := mycluster.SetReplicationPluginStatementTimeouts(name, val); err != nil {
 			return err

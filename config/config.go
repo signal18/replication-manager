@@ -577,8 +577,8 @@ type Config struct {
 	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
 	ReplicationPluginDdlTimeout              int                          `mapstructure:"replication-plugin-ddl-timeout" toml:"replication-plugin-ddl-timeout" json:"replicationPluginDdlTimeout"`
 	ReplicationPluginSwitchTimeout           int                          `mapstructure:"replication-plugin-switch-timeout" toml:"replication-plugin-switch-timeout" json:"replicationPluginSwitchTimeout"`
-	ReplicationPluginManticoreShards         int                          `mapstructure:"replication-plugin-manticore-shards" toml:"replication-plugin-manticore-shards" json:"replicationPluginManticoreShards"`
 	ReplicationPluginManticoreRtMemLimit     int                          `mapstructure:"replication-plugin-manticore-rt-mem-limit" toml:"replication-plugin-manticore-rt-mem-limit" json:"replicationPluginManticoreRtMemLimit"`
+	ReplicationPluginManticorePerPartition   bool                         `mapstructure:"replication-plugin-manticore-per-partition" toml:"replication-plugin-manticore-per-partition" json:"replicationPluginManticorePerPartition"`
 	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
 	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
 	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
