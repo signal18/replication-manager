@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
@@ -444,3 +445,87 @@ func TableHasRows(ctx context.Context, conn *sqlx.Conn, schema, table string) (b
 	return err == nil, query, err
 }
 
+// SecondaryIndex is one secondary index of a table: its name, its columns in order, unique or not.
+type SecondaryIndex struct {
+	Name    string
+	Columns []string
+	Unique  bool
+}
+
+// SecondaryIndexes are the secondary indexes of schema.table (PRIMARY left out), but those named
+// in keep. MariaDB and MySQL only (information_schema.STATISTICS): a PostgreSQL table answers none
+// (an early return), the S3 destination's delta it serves being MariaDB's.
+func SecondaryIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string, keep ...string) ([]SecondaryIndex, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", nil
+	}
+	q := "SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+	rows, err := conn.QueryxContext(ctx, q, schema, table)
+	if err != nil {
+		return nil, q, err
+	}
+	defer rows.Close()
+	var out []SecondaryIndex
+	for rows.Next() {
+		var name, col string
+		var nonUnique int
+		if err := rows.Scan(&name, &col, &nonUnique); err != nil {
+			return nil, q, err
+		}
+		if slices.Contains(keep, name) {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].Name == name {
+			out[n-1].Columns = append(out[n-1].Columns, col)
+			continue
+		}
+		out = append(out, SecondaryIndex{Name: name, Columns: []string{col}, Unique: nonUnique == 0})
+	}
+	return out, q, rows.Err()
+}
+
+// DropSecondaryIndexes drops idx from schema.table in one ALTER TABLE (nothing when none).
+func DropSecondaryIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string, idx []SecondaryIndex) (string, error) {
+	return alterIndexes(ctx, conn, schema, table, idx, true)
+}
+
+// AddSecondaryIndexes adds idx to schema.table in one ALTER TABLE (nothing when none), those it
+// holds already left out.
+func AddSecondaryIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string, idx []SecondaryIndex) (string, error) {
+	have, q, err := SecondaryIndexes(ctx, conn, schema, table)
+	if err != nil {
+		return q, err
+	}
+	var missing []SecondaryIndex
+	for _, i := range idx {
+		if !slices.ContainsFunc(have, func(h SecondaryIndex) bool { return h.Name == i.Name }) {
+			missing = append(missing, i)
+		}
+	}
+	return alterIndexes(ctx, conn, schema, table, missing, false)
+}
+
+func alterIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string, idx []SecondaryIndex, drop bool) (string, error) {
+	if len(idx) == 0 {
+		return "", nil
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, i := range idx {
+		if drop {
+			parts = append(parts, "DROP INDEX "+QuoteMySQLIdentifier(i.Name))
+			continue
+		}
+		kind := "ADD INDEX "
+		if i.Unique {
+			kind = "ADD UNIQUE INDEX "
+		}
+		parts = append(parts, kind+QuoteMySQLIdentifier(i.Name)+" ("+quoteColumns(i.Columns)+")")
+	}
+	q := "ALTER TABLE " + quoted + " " + strings.Join(parts, ", ")
+	_, err = conn.ExecContext(ctx, q)
+	return q, err
+}

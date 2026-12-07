@@ -79,3 +79,37 @@ func TestRebuildIndexPartitionStatementsFreshS3(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+// A delta's secondary indexes: listed by name with their columns in order (the kept ones left out),
+// dropped in one ALTER, added back in one ALTER but those already there.
+func TestSecondaryIndexes(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"n", "c", "u"}).AddRow("k2", "ol_w_id", 1).AddRow("k2", "ol_d_id", 1).AddRow("k2", "c_id", 1).AddRow("k3", "i_id", 1).AddRow("k_seq", "_cdc_seq", 1)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS")).WithArgs("c", "r").WillReturnRows(stats())
+	idx, _, err := SecondaryIndexes(context.Background(), conn, "c", "r", "k_seq")
+	if err != nil || len(idx) != 2 || strings.Join(idx[0].Columns, ",") != "ol_w_id,ol_d_id,c_id" || idx[1].Name != "k3" {
+		t.Fatal(idx, err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `c`.`r` DROP INDEX `k2`, DROP INDEX `k3`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := DropSecondaryIndexes(context.Background(), conn, "c", "r", idx); err != nil {
+		t.Fatal(q, err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS")).WithArgs("c", "r").WillReturnRows(sqlmock.NewRows([]string{"n", "c", "u"}).AddRow("k3", "i_id", 1))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `c`.`r` ADD INDEX `k2` (`ol_w_id`, `ol_d_id`, `c_id`)")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := AddSecondaryIndexes(context.Background(), conn, "c", "r", idx); err != nil {
+		t.Fatal(q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
