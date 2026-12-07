@@ -102,3 +102,45 @@ func TestPackWritersInMemoryCheck(t *testing.T) {
 		t.Fatalf("no analytic child: total %d", total)
 	}
 }
+
+// A 16 GB ColumnStore server: block cache 10 GB + join memory 4 GB set in MB, InnoDB 512 MB and
+// Aria 4 GB from the configurator: 18.5 GB, WARN0322 opens with nothing preserved. Join memory 2 GB
+// and Aria 1 GB: 13.5 GB, it fits. The same sizes on a server without the mcs tag count nothing.
+func TestColumnstoreMemoryInMemoryCheck(t *testing.T) {
+	newServer := func(umMB int, aria string, tags []string) (*Cluster, *ServerMonitor) {
+		cl := &Cluster{Conf: &config.Config{ProvMem: "16384"}, ConfigStateMachine: &state.StateMachine{}}
+		cl.ConfigStateMachine.Init()
+		cl.Configurator.ClusterConfig.ProvMem = "16G"
+		cl.Configurator.ClusterConfig.ProvMemSharedPct = "threads:10,innodb:74,aria:25,columnstore:1"
+		cl.Configurator.ClusterConfig.ProvDbColumnstoreBlockCacheMb = 10240
+		cl.Configurator.ClusterConfig.ProvDbColumnstoreUmMemMb = umMB
+		cl.Configurator.SetDBTags(tags)
+		s := &ServerMonitor{URL: "db1:3306", ClusterGroup: cl, VariablesMap: config.NewVariablesMap()}
+		for name, cfg := range map[string]string{"innodb_buffer_pool_size": "512M", "aria_pagecache_buffer_size": aria} {
+			v := config.NewVariableState(name)
+			v.SetConfigValue(cfg)
+			s.VariablesMap.Store(name, v)
+		}
+		return cl, s
+	}
+	cl, s := newServer(4096, "4096M", []string{"mcs"})
+	if total, _, over := s.preservedGlobalBuffersOverMemory(); !over || total != 18944 {
+		t.Fatalf("total %d over %v, want 18944 over", total, over)
+	}
+	s.checkPreservedMemoryFitsContainer()
+	if !cl.ConfigStateMachine.CurState.Search("WARN0322@db1:3306") {
+		t.Fatal("WARN0322 must open")
+	}
+	for _, tc := range []struct {
+		name  string
+		umMB  int
+		aria  string
+		tags  []string
+		total int64
+	}{{"fitting sizes", 2048, "1024M", []string{"mcs"}, 13824}, {"no mcs tag", 4096, "4096M", []string{"innodb"}, 4608}} {
+		_, s := newServer(tc.umMB, tc.aria, tc.tags)
+		if total, _, over := s.preservedGlobalBuffersOverMemory(); over || total != tc.total {
+			t.Errorf("%s: total %d over %v, want %d, not over", tc.name, total, over, tc.total)
+		}
+	}
+}

@@ -1187,14 +1187,19 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
+        format: float64
         type: number
       bau:
+        format: float64
         type: number
       bku:
+        format: float64
         type: number
       dbu:
+        format: float64
         type: number
       gwu:
+        format: float64
         type: number
       overPct:
         type: integer
@@ -1637,6 +1642,7 @@ definitions:
       accrued:
         additionalProperties:
           items:
+            format: float64
             type: number
           type: array
         description: |-
@@ -5515,8 +5521,12 @@ definitions:
         type: string
       provDbClientBasedir:
         type: string
+      provDbColumnstoreBlockCacheMb:
+        type: integer
       provDbColumnstoreThreads:
         type: boolean
+      provDbColumnstoreUmMemMb:
+        type: integer
       provDbComplianceAutoAgree:
         type: boolean
       provDbConfig:
@@ -6028,13 +6038,15 @@ definitions:
         type: boolean
       replicationPluginLoadPkRebuild:
         type: boolean
-      replicationPluginManticoreRtMemLimit:
-        type: integer
       replicationPluginManticorePerPartition:
         type: boolean
+      replicationPluginManticoreRtMemLimit:
+        type: integer
       replicationPluginMergeInterval:
         type: integer
       replicationPluginMergeIntervalMax:
+        type: integer
+      replicationPluginPackThreads:
         type: integer
       replicationPluginPublishCloud18User:
         type: string
@@ -6423,6 +6435,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       extension:
         type: string
@@ -6446,6 +6459,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       fileIds:
         items:

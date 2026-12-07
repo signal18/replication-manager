@@ -85,7 +85,7 @@ share of 1% it adds about 2 GB to the plan; the free margin (fscache) is what pa
 
 | Placeholder | Value |
 |---|---|
-| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%` | line switch: a line break when ColumnStore has a share, empty otherwise |
+| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%` | line switch: a line break when ColumnStore has a share or a size in MB, empty otherwise |
 | `%%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%` | block cache, MB (`GetConfigColumnstoreCacheSize`) |
 | `%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%` | joins and aggregations, MB (`GetConfigColumnstoreUMMemory`) |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%` | line switch for DuckDB |
@@ -119,6 +119,26 @@ own dedicated-host ratio left a 4.3 GB aggregation ceiling on a 16-DBU server, a
 21M customers on a 212M-row index failed (MCS-2003) while the block cache was not the limit. The
 comment line of the collector's `db_cnf_columnstore_settings` still says 2/3 and 1/3: only the
 values come from replication-manager, the comment changes at the next ruleset edit (T21).
+
+**Absolute sizes (`prov-db-columnstore-block-cache-mb`, `prov-db-columnstore-um-mem-mb`, 0 by default).**
+The fixed split cannot give ColumnStore the profile of the other MariaDB engines in a comparison
+(its own cache as large as theirs, its working memory equal to their Aria temporary-table budget):
+on a 16 GB server a 10 GB block cache would need a 30 GB share. Each setting, when not 0, replaces
+its part of the split, in MB; the other part keeps the share's (`ColumnstoreMemoryMB`, the one
+reader of the three getters). `NumBlocksPct` stays written as an absolute size (`<MB>M`, accepted
+since MCOL-1847, the same line as the share's), so no percentage of the container is computed and
+nothing changes when the container memory moves. `TotalUmMemory` and `columnstore_um_mem_limit`
+take the join size. The sizes apply only with the `mcs` tag, and the columnstore share is still
+taken from InnoDB's (set it to 1 when both sizes are given). Both reach the server at its next
+config push and restart, like the share. The API is the generic cluster setting
+(`/api/clusters/{name}/settings/actions/set/<setting>/<MB>`), the GUI the orchestrator database
+settings beside "ColumnStore Threads From Cores".
+
+**The memory check counts ColumnStore (WARN0322).** On a server with the `mcs` tag, the block cache
+and the join memory are added to the global buffers of `preservedGlobalBuffersOverMemory`. A size
+set in MB is an explicit value, as a preserved one: it alone can open WARN0322 when the sum reaches
+`prov-db-memory` (a 10 GB block cache, 4 GB join memory, 4 GB Aria and 512 MB InnoDB on a 16 GB
+server).
 
 **Threads (`prov-db-columnstore-threads`, off by default).** ColumnStore sizes `DBBC/NumThreads`,
 `RowAggregation/RowAggrThreads` and `RowAggrBuckets` from the cores it sees, the host's in a

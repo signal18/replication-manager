@@ -127,7 +127,7 @@ func (configurator *Configurator) sharedMemMB(share string) int64 {
 	return chunkMemMB(usable, int64(pcts[share]))
 }
 
-// ColumnStore's share is its two memories: one third the block cache of PrimProc
+// ColumnStore's share is its two memories (unless set in MB, ColumnstoreMemoryMB): one third the block cache of PrimProc
 // (DBBC/NumBlocksPct, an absolute with a unit since MCOL-1847), two thirds the joins and
 // aggregations (HashJoin/TotalUmMemory), which is also each session's ceiling before a disk join
 // (columnstore_um_mem_limit, in MB). ColumnStore's own ratio for a dedicated host (block cache
@@ -135,24 +135,40 @@ func (configurator *Configurator) sharedMemMB(share string) int64 {
 // on a 212M-row index failed (MCS-2003) while the block cache was not the limit (a test child
 // 03/12): the aggregations get the larger part.
 
-// GetConfigColumnstoreCacheSize is the ColumnStore block cache in MB (DBBC/NumBlocksPct, a third of its share),
-// 0 when ColumnStore is not loaded (mcs tag) or has no share: ColumnStore's own then applies.
-func (configurator *Configurator) GetConfigColumnstoreCacheSize() string {
-	mb := configurator.sharedMemMB("columnstore")
-	if mb == 0 {
-		return "0"
+// ColumnstoreMemoryMB is ColumnStore's two memories in MB on a server that loads it (mcs tag):
+// the block cache (DBBC/NumBlocksPct) and the join and aggregation memory (HashJoin/TotalUmMemory,
+// columnstore_um_mem_limit). Each is its absolute setting when set (prov-db-columnstore-block-cache-mb,
+// prov-db-columnstore-um-mem-mb), a third and two thirds of the columnstore share otherwise; 0 for
+// a part with neither, ColumnStore's own then applies. explicit tells that one absolute setting
+// applies: the sizes no longer follow the share, so the memory check counts them (WARN0322).
+func (configurator *Configurator) ColumnstoreMemoryMB() (cacheMB, umMB int64, explicit bool) {
+	if !configurator.HaveDBTag("mcs") {
+		return 0, 0, false
 	}
-	return strconv.FormatInt(roundDownMB(mb/3), 10)
+	if mb := configurator.sharedMemMB("columnstore"); mb > 0 {
+		cacheMB, umMB = roundDownMB(mb/3), roundDownMB(mb*2/3)
+	}
+	if mb := configurator.ClusterConfig.ProvDbColumnstoreBlockCacheMb; mb > 0 {
+		cacheMB, explicit = int64(mb), true
+	}
+	if mb := configurator.ClusterConfig.ProvDbColumnstoreUmMemMb; mb > 0 {
+		umMB, explicit = int64(mb), true
+	}
+	return cacheMB, umMB, explicit
+}
+
+// GetConfigColumnstoreCacheSize is the ColumnStore block cache in MB (DBBC/NumBlocksPct, written
+// as an absolute size, MCOL-1847), see ColumnstoreMemoryMB.
+func (configurator *Configurator) GetConfigColumnstoreCacheSize() string {
+	mb, _, _ := configurator.ColumnstoreMemoryMB()
+	return strconv.FormatInt(mb, 10)
 }
 
 // GetConfigColumnstoreUMMemory is ColumnStore's join and aggregation memory in MB
-// (HashJoin/TotalUmMemory, columnstore_um_mem_limit), 0 as GetConfigColumnstoreCacheSize.
+// (HashJoin/TotalUmMemory, columnstore_um_mem_limit), see ColumnstoreMemoryMB.
 func (configurator *Configurator) GetConfigColumnstoreUMMemory() string {
-	mb := configurator.sharedMemMB("columnstore")
-	if mb == 0 {
-		return "0"
-	}
-	return strconv.FormatInt(roundDownMB(mb*2/3), 10)
+	_, mb, _ := configurator.ColumnstoreMemoryMB()
+	return strconv.FormatInt(mb, 10)
 }
 
 // GetConfigDuckDBMemoryLimit is DuckDB's memory limit in MB (duckdb_memory_limit of the
@@ -202,7 +218,8 @@ func (configurator *Configurator) GetConfigDuckDBMaxTempDirectorySize() string {
 
 // GetConfigColumnstoreMemory is the line switch of the ColumnStore memory lines.
 func (configurator *Configurator) GetConfigColumnstoreMemory() string {
-	return configLineSwitch(configurator.sharedMemMB("columnstore") > 0)
+	cache, um, _ := configurator.ColumnstoreMemoryMB()
+	return configLineSwitch(cache > 0 || um > 0)
 }
 
 // GetConfigDuckDBMemory is the line switch of the DuckDB memory and thread lines.

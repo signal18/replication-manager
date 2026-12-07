@@ -188,3 +188,44 @@ func TestAriaCacheSegments(t *testing.T) {
 		}
 	}
 }
+
+// ColumnStore's two memories in MB (prov-db-columnstore-block-cache-mb, prov-db-columnstore-um-mem-mb):
+// each replaces its part of the share, the other part keeps the share's; without the mcs tag nothing.
+// The bench profile of a 16 GB server: block cache 10 GB, join memory 4 GB, whatever the share.
+func TestColumnstoreMemoryMB(t *testing.T) {
+	for _, tc := range []struct {
+		name, shares    string
+		tags            []string
+		cacheMB, umMB   int
+		cache, um, line string
+		explicit        bool
+	}{
+		{"share only", defaultSharedPct, []string{"mcs"}, 0, 0, "1024", "2048", "\n", false},
+		{"both set", defaultSharedPct, []string{"mcs"}, 10240, 4096, "10240", "4096", "\n", true},
+		{"block cache set", defaultSharedPct, []string{"mcs"}, 10240, 0, "10240", "2048", "\n", true},
+		{"both set, no share", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 10240, 4096, "10240", "4096", "\n", true},
+		{"join memory set, no share", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 0, 4096, "0", "4096", "\n", true},
+		{"no mcs tag", defaultSharedPct, []string{"innodb"}, 10240, 4096, "0", "0", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Configurator{}
+			c.ClusterConfig.ProvMem = "16G"
+			c.ClusterConfig.ProvMemSharedPct = tc.shares
+			c.ClusterConfig.ProvDbColumnstoreBlockCacheMb = tc.cacheMB
+			c.ClusterConfig.ProvDbColumnstoreUmMemMb = tc.umMB
+			c.SetDBTags(tc.tags)
+			if got := c.GetConfigColumnstoreCacheSize(); got != tc.cache {
+				t.Errorf("block cache %s, want %s", got, tc.cache)
+			}
+			if got := c.GetConfigColumnstoreUMMemory(); got != tc.um {
+				t.Errorf("join memory %s, want %s", got, tc.um)
+			}
+			if got := c.GetConfigColumnstoreMemory(); got != tc.line {
+				t.Errorf("line switch %q, want %q", got, tc.line)
+			}
+			if _, _, explicit := c.ColumnstoreMemoryMB(); explicit != tc.explicit {
+				t.Errorf("explicit %v, want %v", explicit, tc.explicit)
+			}
+		})
+	}
+}

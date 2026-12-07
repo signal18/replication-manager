@@ -30742,19 +30742,24 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -31253,7 +31258,8 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -36676,8 +36682,14 @@ const docTemplate = `{
                 "provDbClientBasedir": {
                     "type": "string"
                 },
+                "provDbColumnstoreBlockCacheMb": {
+                    "type": "integer"
+                },
                 "provDbColumnstoreThreads": {
                     "type": "boolean"
+                },
+                "provDbColumnstoreUmMemMb": {
+                    "type": "integer"
                 },
                 "provDbComplianceAutoAgree": {
                     "type": "boolean"
@@ -37419,16 +37431,19 @@ const docTemplate = `{
                 "replicationPluginLoadPkRebuild": {
                     "type": "boolean"
                 },
-                "replicationPluginManticoreRtMemLimit": {
-                    "type": "integer"
-                },
                 "replicationPluginManticorePerPartition": {
                     "type": "boolean"
+                },
+                "replicationPluginManticoreRtMemLimit": {
+                    "type": "integer"
                 },
                 "replicationPluginMergeInterval": {
                     "type": "integer"
                 },
                 "replicationPluginMergeIntervalMax": {
+                    "type": "integer"
+                },
+                "replicationPluginPackThreads": {
                     "type": "integer"
                 },
                 "replicationPluginPublishCloud18User": {
@@ -37993,7 +38008,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -38028,7 +38044,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",

@@ -403,6 +403,36 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
       )
     },
     {
+      // ColumnStore's two memories in MB, 0: a third (block cache) and two thirds (join memory) of the
+      // columnstore share of prov-db-memory-shared-pct; written at the next config push and restart
+      clusterSetting: 'prov-db-columnstore-block-cache-mb',
+      key: 'ColumnStore Block Cache MB',
+      value: (
+        <TextForm
+          value={String(selectedCluster?.config?.provDbColumnstoreBlockCacheMb ?? 0)}
+          placeholder='0'
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'ColumnStore block cache'}
+          confirmBody={'Block cache of ColumnStore in MB (DBBC NumBlocksPct). 0: a third of the columnstore share of the shared buffers. Applied at the next restart of each ColumnStore server. Change prov-db-columnstore-block-cache-mb to: '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-columnstore-block-cache-mb', value: v || '0' }))}
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-columnstore-um-mem-mb',
+      key: 'ColumnStore Join Memory MB',
+      value: (
+        <TextForm
+          value={String(selectedCluster?.config?.provDbColumnstoreUmMemMb ?? 0)}
+          placeholder='0'
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'ColumnStore join memory'}
+          confirmBody={'Join and aggregation memory of ColumnStore in MB (HashJoin TotalUmMemory and columnstore_um_mem_limit). 0: two thirds of the columnstore share of the shared buffers. Applied at the next restart of each ColumnStore server. Change prov-db-columnstore-um-mem-mb to: '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-columnstore-um-mem-mb', value: v || '0' }))}
+        />
+      )
+    },
+    {
       clusterSetting: 'prov-docker-daemon-private',
       key: 'Provisioning Private Docker Daemon',
       value: (

@@ -5156,6 +5156,18 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ProvMemSharedPct = value
 	case "prov-db-memory-threaded-pct":
 		mycluster.Conf.ProvMemThreadedPct = value
+	case "prov-db-columnstore-block-cache-mb":
+		mb, err := strconv.Atoi(value)
+		if err != nil || mb < 0 {
+			return fmt.Errorf("prov-db-columnstore-block-cache-mb must be a number of MB, 0 for a third of the columnstore share")
+		}
+		mycluster.Conf.ProvDbColumnstoreBlockCacheMb = mb
+	case "prov-db-columnstore-um-mem-mb":
+		mb, err := strconv.Atoi(value)
+		if err != nil || mb < 0 {
+			return fmt.Errorf("prov-db-columnstore-um-mem-mb must be a number of MB, 0 for two thirds of the columnstore share")
+		}
+		mycluster.Conf.ProvDbColumnstoreUmMemMb = mb
 	case "prov-db-disk-iops":
 		mycluster.SetDBDiskIOPS(value)
 	case "prov-db-max-connections":

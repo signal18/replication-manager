@@ -112,6 +112,15 @@ func (server *ServerMonitor) preservedGlobalBuffersOverMemory() (totalMB int64, 
 			preserved = append(preserved, fmt.Sprintf("%d pack writers x aria_sort_buffer_size = %d MB", writers, mb))
 		}
 	}
+	// ColumnStore's block cache and join memory live outside every MariaDB buffer: counted on a
+	// server that loads it, and its absolute sizes (prov-db-columnstore-*-mb) are explicit
+	// values as a preserve is, so they can open the warning
+	if cacheMB, umMB, explicit := cluster.Configurator.ColumnstoreMemoryMB(); cacheMB+umMB > 0 {
+		totalMB += cacheMB + umMB
+		if explicit || len(preserved) > 0 {
+			preserved = append(preserved, fmt.Sprintf("ColumnStore block cache %d MB + join memory %d MB (prov-db-columnstore-block-cache-mb, prov-db-columnstore-um-mem-mb)", cacheMB, umMB))
+		}
+	}
 	return totalMB, preserved, len(preserved) > 0 && totalMB >= memMB
 }
 
