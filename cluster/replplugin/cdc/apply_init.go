@@ -657,6 +657,13 @@ func (a *applier) orderTurns(w *initWrite, last map[string]chan struct{}) {
 	}
 	for name := range w.groups {
 		lt := w.targets[name]
+		if lt == "" && w.partitioned && name != "" && !strings.HasPrefix(name, "#") {
+			// no load table (a destination keeping its version's objects: the S3 delta): the
+			// partition of the table, one writer at a time too, so its pages land contiguous and
+			// the pack's read of it gets read-ahead (written by several parts at once, a delta
+			// partition was read one page per I/O: 74k rows/s for 4 publishers, a test host 07/12)
+			lt = w.t.Schema + "." + w.t.Table + "#" + name
+		}
 		if lt == "" {
 			continue
 		}

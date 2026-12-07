@@ -186,6 +186,29 @@ func TestOrderTurns(t *testing.T) {
 	}
 }
 
+// A destination keeping its version's objects (no load table: the S3 delta) gets the same turn
+// per partition of its table: the second part's writer of p1 waits for the first's; a table not
+// partitioned, or a slice of rows (#n), waits for nothing.
+func TestOrderTurnsWithoutLoadTables(t *testing.T) {
+	a := &applier{}
+	last := map[string]chan struct{}{}
+	tf := wire.TableFiles{Schema: "dwh", Table: "s3_v"}
+	w1 := &initWrite{t: tf, partitioned: true, groups: map[string]*partRows{"p1": {}, "p2": {}}}
+	w2 := &initWrite{t: tf, partitioned: true, groups: map[string]*partRows{"p1": {}}}
+	a.orderTurns(w1, last)
+	a.orderTurns(w2, last)
+	if w1.after["p1"] != nil || w2.after["p1"] != (<-chan struct{})(w1.turn["p1"]) {
+		t.Fatal("the second part's writer of p1 of the delta waits for the first's")
+	}
+	w3 := &initWrite{t: tf, groups: map[string]*partRows{"": {}}}
+	w4 := &initWrite{t: tf, partitioned: true, groups: map[string]*partRows{"#0": {}, "#1": {}}}
+	a.orderTurns(w3, last)
+	a.orderTurns(w4, last)
+	if w3.turn != nil || w4.turn != nil {
+		t.Fatal("no partition: no turn")
+	}
+}
+
 // A drop never races a DDL on its table: a rebuild still running there (left by a cut process) is
 // killed and waited for first; none, the drop goes at once.
 func TestDropTableStopsDDL(t *testing.T) {

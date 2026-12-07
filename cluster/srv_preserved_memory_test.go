@@ -87,6 +87,16 @@ func TestPackWritersInMemoryCheck(t *testing.T) {
 	if total, _, over := s.preservedGlobalBuffersOverMemory(); over || total != 8192+4096+128+4*256 {
 		t.Fatalf("4 writers: total %d over %v", total, over)
 	}
+	// 16 writers with aria_sort_buffer_size 64M (the build profile): 8 GB + 4 GB + 128 MB + 1 GB fits
+	_, s = newServer("8192M", 16, 0, true)
+	sb := config.NewVariableState("aria_sort_buffer_size")
+	sb.SetConfigValue("268434432")
+	sb.SetPreservedValue("67108864")
+	sb.PreservedSource = "cluster-level"
+	s.VariablesMap.Store("aria_sort_buffer_size", sb)
+	if total, _, over := s.preservedGlobalBuffersOverMemory(); over || total != 8192+4096+128+16*64 {
+		t.Fatalf("16 writers of 64 MB: total %d over %v", total, over)
+	}
 	_, s = newServer("10240M", 16, 0, false)
 	if total, _, _ := s.preservedGlobalBuffersOverMemory(); total != 10240+4096+128 {
 		t.Fatalf("no analytic child: total %d", total)
