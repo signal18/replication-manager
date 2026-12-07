@@ -18,8 +18,8 @@ func TestAppTargetDB(t *testing.T) {
 	if !app.TargetIsApp() || sql.TargetIsApp() {
 		t.Fatal("TargetIsApp")
 	}
-	mc := appTargetConfig(app)
-	if mc.ReadTimeout != appTargetIOTimeout || mc.WriteTimeout != appTargetIOTimeout || len(mc.Params) != 0 {
+	mc := targetConfig(app)
+	if mc.ReadTimeout != targetIOTimeout || mc.WriteTimeout != targetIOTimeout || len(mc.Params) != 0 {
 		t.Fatalf("%+v", mc)
 	}
 	db, err := TargetDB(app)
@@ -28,6 +28,27 @@ func TestAppTargetDB(t *testing.T) {
 	}
 	defer db.Close()
 	if got := db.Stats().MaxOpenConnections; got != targetPoolSize(app) {
+		t.Fatalf("max open %d", got)
+	}
+}
+
+// A MariaDB or MySQL target is bounded too, its handshake included, and keeps its session rules:
+// sql_log_bin=0 for an index stream, no idle connection.
+func TestSQLTargetDBBounded(t *testing.T) {
+	cfg := wire.Config{Threads: 4, Target: wire.Endpoint{Host: "127.0.0.1", Port: 3306}, Indexes: []wire.Index{{Name: "i", TargetEngine: "innodb"}}}
+	mc := targetConfig(cfg)
+	if mc.ReadTimeout != targetIOTimeout || mc.WriteTimeout != targetIOTimeout || mc.Timeout <= 0 {
+		t.Fatalf("%+v", mc)
+	}
+	if !cfg.TargetNoBinlog() || len(mc.Params) == 0 {
+		t.Fatalf("an index stream's target lost its sql_log_bin=0: %v %v", cfg.TargetNoBinlog(), mc.Params)
+	}
+	db, err := TargetDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := db.Stats().MaxOpenConnections; got != targetPoolSize(cfg) {
 		t.Fatalf("max open %d", got)
 	}
 }

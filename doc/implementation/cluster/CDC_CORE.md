@@ -90,7 +90,9 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   bounded by the init part's deadline. Each writer of an init part opened a new connection: 16 per
   part while Manticore saved its disk chunks, and 9 of them waited for their handshake's answer
   with no timeout (the driver's `Timeout` bounds the dial only): the reload, its index and the
-  publisher behind it stalled for good, read live in the plugin's goroutine dump.
+  publisher behind it stalled for good, read live in the plugin's goroutine dump. A MariaDB or
+  MySQL target is bounded the same way (`targetConfig`: read and write timeouts of the part's
+  deadline, the handshake included), its connections still never kept idle.
 - **Create** (`replplugin-<name> -create`): at an analytic child's seed, each table of the rules
   on the target, as restored from the parent's backup, is examined. The destination refuses it
   with the reason, or makes it its own. One `wire.CreateResult` line per table.
