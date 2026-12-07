@@ -40,3 +40,12 @@ func TestReplPluginIndexTablesGone(t *testing.T) {
 		t.Errorf("an unknown answer is never gone: %v", got)
 	}
 }
+
+// An index written into an app (ClickHouse): its tables are the app's, never looked for on the
+// child's master, so its reload is a version beside the live table.
+func TestReplPluginIndexTablesGoneApp(t *testing.T) {
+	cl := &Cluster{}
+	if got := cl.replPluginIndexTablesGone(config.ReplicationPluginIndex{SlaveSchema: "dwh", SlaveTable: "sales", TargetEngine: "clickhouse", TargetApp: "clickhouse1"}); got != nil {
+		t.Fatalf("%v", got)
+	}
+}

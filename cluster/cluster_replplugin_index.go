@@ -237,8 +237,13 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 
 // replPluginIndexTablesGone: the tables the index writes (WrittenTables) that its child's master
 // does not have; none when the master or its answer is unknown (the reload then builds a version
-// as usual).
+// as usual), and none for an index written into an app (ClickHouse, Manticore...): its tables are
+// the app's, never the child's database's, and the master's answer would send every reload of it
+// to a rebuild from scratch (the live table emptied, no version beside it).
 func (cluster *Cluster) replPluginIndexTablesGone(e config.ReplicationPluginIndex) []string {
+	if config.IsAppIndexEngine(e.TargetEngine) {
+		return nil
+	}
 	m := cluster.GetMaster()
 	if m == nil || m.Conn == nil {
 		return nil
