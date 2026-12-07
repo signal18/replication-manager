@@ -372,7 +372,7 @@ const appTargetIOTimeout = initPartDeadline
 // read and write bounded. Each writer of an init part opened a new connection, never kept: 16 at
 // once per part, while Manticore saved its disk chunks (up to 47 s), and 9 of them waited for their
 // handshake's answer with no timeout: the part, its index and the publisher behind it stalled for
-// good (RapidSpace 07/12, read in a goroutine dump: readAuthResult, IO wait). F2: no blocking call
+// good (a test host, 07/12, read in a goroutine dump: readAuthResult, IO wait). F2: no blocking call
 // without a deadline.
 func appTargetDB(cfg wire.Config) (*sqlx.DB, error) {
 	mc := appTargetConfig(cfg)
@@ -444,7 +444,7 @@ var sessionConnectTimeout = 30 * time.Second
 
 // connectBounded is a connection of db, each attempt bounded by sessionConnectTimeout and tried
 // again until ctx ends: one handshake in eight from the Go driver to Manticore 32.1.3 never got its
-// answer (RapidSpace 07/12, reproduced with a bare client: the server queued it and never ran it,
+// answer (a test host, 07/12, reproduced with a bare client: the server queued it and never ran it,
 // workers idle), so a part's writer waited for it to its deadline, failed, and waited again. A hung
 // attempt is dropped and another connection opened at once.
 func connectBounded(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) {

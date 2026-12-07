@@ -8,60 +8,98 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
-// One Manticore real-time table per partition of the index (CDC_CORE.md, "Sphinx and Manticore"):
-// an index with a partitioning (partition_column, partition_period: a time period or a width, 25
-// warehouses each) is written into <t>_<partition> real-time tables (<t>_p00000000000025), each
-// row in its partition's, under a distributed table <t> listing them that the queries read (its
-// tables searched in parallel, GROUP BY and SUM merged exactly). The init's lanes follow the
-// partitions, so a part is one partition's rows and the 16 writers fill different tables: one
-// real-time table took their REPLACEs nearly one at a time (40k rows/s, RapidSpace 07/12). A new
-// partition adds its table and defines the distributed table again; the RAM chunks share a quarter
-// of the app's memory over the partitions. ManticoreSingleTable, or an index without a
-// partitioning: one real-time table <t>, as before.
+// A Manticore index is a distributed table <t> over real-time tables (CDC_CORE.md, "Sphinx and
+// Manticore"): one per partition of the index's partitioning (partition_column, partition_period:
+// a time period or a width, 25 warehouses each), or one ("all") for an index without one or with
+// ManticoreSingleTable. The queries read <t>, its tables searched in parallel, GROUP BY and SUM
+// merged exactly. The init's lanes follow the partitions, so a part is one partition's rows and
+// the 16 writers fill different tables: one real-time table took their REPLACEs nearly one at a
+// time (40k rows/s, a test host, 07/12).
+//
+// Every build is a version beside the live index (VersionTables, the core's lifecycle): the
+// version is its own distributed table <t>_<uuid> over its own real-time tables
+// <t>_<uuid>_<partition>, written from the version's sub-stream while <t> keeps applying the live
+// stream; the switch redefines <t> over the version's tables in one statement (ALTER TABLE <t>
+// local=...), so a reader sees the old tables or the new ones, never an empty or missing <t>; the
+// version switched out keeps the old tables under <t>_<its uuid> until the core drops it. A new
+// partition adds its table to its distributed table with the same one statement.
 
-// manticoreLayout is an index table's real-time tables on the app.
+// manticoreAllPart: the one real-time table of an index written without partitions
+const manticoreAllPart = "all"
+
+// manticorePartName: a partition's name as the partitioning writes it (p<start>), or "all"
+var manticorePartName = regexp.MustCompile(`^(p[0-9]+|all)$`)
+
+// manticoreLayout is a logical table's tables on the app: a distributed table over real-time
+// tables (one per partition), or a plain real-time table (an index made before versions: kept
+// until the next build replaces it), or nothing yet.
 type manticoreLayout struct {
-	// partitioned: one table per partition under a distributed <t>; false: one table <t>
-	partitioned bool
-	// parts: the partitions that have their table (partitioned)
-	parts map[string]bool
+	// kind: "distributed", "rt" (a plain real-time table of the logical name), "" none yet
+	kind string
+	// locals: each partition's real-time table (distributed)
+	locals map[string]string
 	// body: the CREATE TABLE of a partition's table after its name (MakeTable); "" after a
 	// restart: a new partition's table is then made LIKE an existing one
 	body string
 }
 
-// manticorePartName: a partition's name as the partitioning writes it (p<start>)
-var manticorePartName = regexp.MustCompile(`^p[0-9]+$`)
-
-// manticorePartTable is the real-time table of partition p of index table t.
-func manticorePartTable(t, p string) string { return t + "_" + p }
-
-// tables are the real-time tables of t under l, sorted (t itself when not partitioned).
+// tables are the real-time tables of logical table t, sorted (t itself for a plain one).
 func (l *manticoreLayout) tables(t string) []string {
-	if !l.partitioned {
+	if l.kind == "rt" {
 		return []string{t}
 	}
-	out := make([]string, 0, len(l.parts))
-	for p := range l.parts {
-		out = append(out, manticorePartTable(t, p))
+	out := make([]string, 0, len(l.locals))
+	for _, pt := range l.locals {
+		out = append(out, pt)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// manticoreDistributedDDL is the distributed table t over its real-time tables locals.
-func manticoreDistributedDDL(t string, locals []string) string {
-	var l []string
+// manticorePartOf is the partition of physical table pt of logical table t: the last part of
+// its name after t_ that names a partition ("" none).
+func manticorePartOf(t, pt string) string {
+	rest, ok := strings.CutPrefix(strings.ToLower(pt), strings.ToLower(t)+"_")
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(rest, "_")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if manticorePartName.MatchString(parts[i]) {
+			return parts[i]
+		}
+	}
+	return ""
+}
+
+// manticorePartTableName is the name of a new real-time table of partition p of logical table t:
+// <t>_<p>, and for the live table (no version uuid in its name) a stamp after it, so a table of
+// an older layout still kept by a version switched out is never reused.
+func manticorePartTableName(t, p string, live bool) string {
+	if !live {
+		return t + "_" + p
+	}
+	return t + "_" + p + "_v" + strconv.FormatInt(time.Now().UnixNano()/1e6, 36)
+}
+
+// manticoreLocalsDDL is the list of locals of a distributed table.
+func manticoreLocalsDDL(locals []string) string {
+	l := make([]string, 0, len(locals))
 	for _, s := range locals {
 		l = append(l, "local='"+s+"'")
 	}
-	return fmt.Sprintf("CREATE TABLE %s type='distributed' %s", t, strings.Join(l, " "))
+	return strings.Join(l, " ")
 }
 
 // manticoreRTMemLimitMB is the rt_mem_limit of each of n real-time tables written into an app of
@@ -108,12 +146,27 @@ func (m *Manticore) setLayout(t string, l *manticoreLayout) {
 	if m.layout == nil {
 		m.layout = map[string]*manticoreLayout{}
 	}
+	if l == nil {
+		delete(m.layout, strings.ToLower(t))
+		return
+	}
 	m.layout[strings.ToLower(t)] = l
 }
 
-// layoutOf is t's layout, read from the app once (manticoreTablesOnApp): partitioned when t is a
-// distributed table or a table of a partition exists, or when nothing is there yet and the index is
-// to be partitioned; a changed setting applies when the table is made again (an init, a reload).
+// partitioningFor is the partitioning of logical table t: its own (MakeTable), or the index's
+// it is a version of (<index table>_<uuid>, Configure).
+func (m *Manticore) partitioningFor(t string) *partitioning {
+	if p := m.partitioningOf(t); p != nil {
+		return p
+	}
+	if i := strings.LastIndex(t, "_"); i > 0 {
+		return m.partitioningOf(t[:i])
+	}
+	return nil
+}
+
+// layoutOf is t's layout, read from the app once (manticoreTableOnApp) and kept up to date by
+// this process (MakeTable, ensurePartition, the version operations).
 func (m *Manticore) layoutOf(ctx context.Context, conn *sqlx.Conn, t string) (*manticoreLayout, error) {
 	m.mu.Lock()
 	l, ok := m.layout[strings.ToLower(t)]
@@ -121,68 +174,123 @@ func (m *Manticore) layoutOf(ctx context.Context, conn *sqlx.Conn, t string) (*m
 	if ok {
 		return l, nil
 	}
-	typ, parts, err := manticoreTablesOnApp(ctx, conn, t)
+	kind, locals, err := manticoreTableOnApp(ctx, conn, t)
 	if err != nil {
 		return nil, err
 	}
-	l = &manticoreLayout{parts: map[string]bool{}}
-	for _, p := range parts {
-		l.parts[p] = true
+	l = &manticoreLayout{kind: kind, locals: map[string]string{}}
+	for _, pt := range locals {
+		if p := manticorePartOf(t, pt); p != "" {
+			l.locals[p] = pt
+		}
 	}
-	l.partitioned = typ == "distributed" || len(parts) > 0 || (typ == "" && !m.single && m.partitioningOf(t) != nil)
 	m.setLayout(t, l)
 	return l, nil
 }
 
-// manticoreTablesOnApp reads SHOW TABLES for t: its own type ("" none, rt, distributed) and the
-// partitions of its partition tables (<t>_p<digits>).
-func manticoreTablesOnApp(ctx context.Context, conn *sqlx.Conn, t string) (string, []string, error) {
-	rows, err := conn.QueryContext(ctx, "SHOW TABLES LIKE '"+t+"%'")
+// manticoreTableOnApp is t's kind on the app ("" none, "rt", "distributed", ...) and, for a
+// distributed table, its local tables (DESC lists them as its agents).
+func manticoreTableOnApp(ctx context.Context, conn *sqlx.Conn, t string) (string, []string, error) {
+	kinds, err := manticoreTables(ctx, conn, t)
 	if err != nil {
-		return "", nil, fmt.Errorf("SHOW TABLES LIKE '%s%%': %w", t, err)
+		return "", nil, err
+	}
+	kind := kinds[strings.ToLower(t)]
+	if kind != "distributed" {
+		return kind, nil, nil
+	}
+	locals, err := manticoreLocals(ctx, conn, t)
+	return kind, locals, err
+}
+
+// manticoreTables are the tables named like prefix% and their kind, names lowered.
+func manticoreTables(ctx context.Context, conn *sqlx.Conn, prefix string) (map[string]string, error) {
+	rows, err := conn.QueryContext(ctx, "SHOW TABLES LIKE '"+prefix+"%'")
+	if err != nil {
+		return nil, fmt.Errorf("SHOW TABLES LIKE '%s%%': %w", prefix, err)
 	}
 	defer rows.Close()
 	names, _ := rows.Columns()
-	typ := ""
-	var parts []string
+	out := map[string]string{}
 	for rows.Next() {
 		vals := make([]interface{}, len(names))
 		for i := range vals {
 			vals[i] = new(string)
 		}
 		if err := rows.Scan(vals...); err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		name, kind := *vals[0].(*string), ""
+		kind := ""
 		if len(vals) > 1 {
 			kind = strings.ToLower(*vals[1].(*string))
 		}
-		if strings.EqualFold(name, t) {
-			typ = kind
-			continue
-		}
-		if p, ok := strings.CutPrefix(strings.ToLower(name), strings.ToLower(t)+"_"); ok && manticorePartName.MatchString(p) {
-			parts = append(parts, p)
-		}
+		out[strings.ToLower(*vals[0].(*string))] = kind
 	}
-	if err := rows.Err(); err != nil {
-		return "", nil, err
-	}
-	sort.Strings(parts)
-	return typ, parts, nil
+	return out, rows.Err()
 }
 
-// ensurePartitions makes the tables of the partitions parts of t that have none yet: each made
-// (from the CREATE TABLE MakeTable kept, or LIKE an existing partition's table after a restart),
-// its merges held during an init, then the distributed table defined again over all of them and
-// every table's rt_mem_limit set to its share (a quarter of the app's memory over the partitions).
+// manticoreLocals are the local tables of distributed table t (DESC: Agent, Type local).
+func manticoreLocals(ctx context.Context, conn *sqlx.Conn, t string) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, "DESC "+t)
+	if err != nil {
+		return nil, fmt.Errorf("DESC %s: %w", t, err)
+	}
+	defer rows.Close()
+	names, _ := rows.Columns()
+	var out []string
+	for rows.Next() {
+		vals := make([]interface{}, len(names))
+		for i := range vals {
+			vals[i] = new(string)
+		}
+		if err := rows.Scan(vals...); err != nil {
+			return nil, err
+		}
+		if len(vals) > 1 && strings.EqualFold(*vals[1].(*string), "local") {
+			out = append(out, *vals[0].(*string))
+		}
+	}
+	sort.Strings(out)
+	return out, rows.Err()
+}
+
+// defineDistributed makes t the distributed table over locals in one statement: ALTER when t is
+// one already (a reader sees the former tables or these, never a missing t), else CREATE (a plain
+// real-time table of the name, from before the versions, dropped first: the one time a reader
+// can miss t).
+func defineDistributed(ctx context.Context, conn *sqlx.Conn, t, kind string, locals []string) ([]string, error) {
+	var ran []string
+	if len(locals) == 0 {
+		return nil, fmt.Errorf("distributed table %s over no table", t)
+	}
+	if kind == "distributed" {
+		q := "ALTER TABLE " + t + " " + manticoreLocalsDDL(locals)
+		_, err := conn.ExecContext(ctx, q)
+		return append(ran, q), err
+	}
+	if kind != "" {
+		q := "DROP TABLE IF EXISTS " + t
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return append(ran, q), err
+		}
+		ran = append(ran, q)
+	}
+	q := "CREATE TABLE " + t + " type='distributed' " + manticoreLocalsDDL(locals)
+	_, err := conn.ExecContext(ctx, q)
+	return append(ran, q), err
+}
+
+// ensurePartitions makes the real-time tables of the partitions parts of logical table t that
+// have none yet: each made (from the CREATE TABLE MakeTable kept, or LIKE an existing one after a
+// restart), its merges held during an init, then t defined over all of them in one statement and
+// each table's rt_mem_limit set to its share (a quarter of the app's memory over the partitions).
 func (m *Manticore) ensurePartitions(ctx context.Context, conn *sqlx.Conn, t string, l *manticoreLayout, parts []string) (string, error) {
 	m.partMu.Lock()
 	defer m.partMu.Unlock()
 	var missing []string
 	m.mu.Lock()
 	for _, p := range parts {
-		if !l.parts[p] {
+		if l.locals[p] == "" {
 			missing = append(missing, p)
 		}
 	}
@@ -192,10 +300,14 @@ func (m *Manticore) ensurePartitions(ctx context.Context, conn *sqlx.Conn, t str
 	}
 	sort.Strings(missing)
 	existing := l.tables(t)
-	n := len(existing) + len(missing)
-	mem := manticoreRTMemLimitMB(m.memMB, n, true, m.rtMemMB)
+	if l.kind == "rt" {
+		existing = nil
+	}
+	partitioned := len(missing) > 1 || missing[0] != manticoreAllPart
+	mem := manticoreRTMemLimitMB(m.memMB, len(existing)+len(missing), partitioned, m.rtMemMB)
+	live := !versionSuffixed(t)
 	for _, p := range missing {
-		pt := manticorePartTable(t, p)
+		pt := manticorePartTableName(t, p, live)
 		var q string
 		switch {
 		case l.body != "":
@@ -220,16 +332,23 @@ func (m *Manticore) ensurePartitions(ctx context.Context, conn *sqlx.Conn, t str
 			}
 		}
 		m.mu.Lock()
-		l.parts[p] = true
+		l.locals[p] = pt
 		m.mu.Unlock()
 	}
 	all := l.tables(t)
-	for _, q := range []string{"DROP TABLE IF EXISTS " + t, manticoreDistributedDDL(t, all)} {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return q, err
+	if l.kind == "rt" {
+		all = nil
+		for _, pt := range l.locals {
+			all = append(all, pt)
 		}
+		sort.Strings(all)
 	}
-	if mem > 0 {
+	ran, err := defineDistributed(ctx, conn, t, l.kind, all)
+	if err != nil {
+		return strings.Join(ran, "; "), err
+	}
+	l.kind = "distributed"
+	if mem > 0 && partitioned {
 		for _, pt := range all {
 			q := fmt.Sprintf("ALTER TABLE %s rt_mem_limit='%dM'", pt, mem)
 			if _, err := conn.ExecContext(ctx, q); err != nil {
@@ -238,4 +357,203 @@ func (m *Manticore) ensurePartitions(ctx context.Context, conn *sqlx.Conn, t str
 		}
 	}
 	return "", nil
+}
+
+// versionSuffixed: t is a version's table, <index table>_<32 hex digits>.
+func versionSuffixed(t string) bool {
+	i := strings.LastIndex(t, "_")
+	return i > 0 && manticoreUUID.MatchString(t[i+1:])
+}
+
+var manticoreUUID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// The version operations (VersionTables): the core versions a Manticore index as a store's, the
+// destination running them on its own connection (the app's pool, Configure).
+
+func (m *Manticore) versionConn(ctx context.Context) (*sqlx.Conn, error) {
+	m.mu.Lock()
+	db := m.db
+	m.mu.Unlock()
+	if db == nil {
+		return nil, fmt.Errorf("the Manticore app: no connection (not configured)")
+	}
+	return connectBounded(ctx, db)
+}
+
+// TableExists is VersionTables: a table of the name, distributed or real-time.
+func (m *Manticore) TableExists(ctx context.Context, _, table string) (bool, error) {
+	conn, err := m.versionConn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	kinds, err := manticoreTables(ctx, conn, table)
+	if err != nil {
+		return false, err
+	}
+	return kinds[strings.ToLower(table)] != "", nil
+}
+
+// TablesWithSuffix is VersionTables: the logical tables (distributed, or a plain real-time one)
+// whose name ends with suffix (a version's: _<uuid>).
+func (m *Manticore) TablesWithSuffix(ctx context.Context, _, suffix string) ([]string, error) {
+	conn, err := m.versionConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	kinds, err := manticoreTables(ctx, conn, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for name := range kinds {
+		if strings.HasSuffix(name, strings.ToLower(suffix)) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// DropTable is VersionTables: the logical table dropped (dropLogical).
+func (m *Manticore) DropTable(ctx context.Context, _, table string) (string, error) {
+	conn, err := m.versionConn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	q, err := dropLogical(ctx, conn, table, false)
+	m.setLayout(table, nil)
+	return q, err
+}
+
+// dropLogical drops logical table t: its distributed table and its real-time tables that no other
+// distributed table lists (a switch handed them over), or a plain real-time table of the name;
+// leftovers too (its partitions' tables <t>_..._<partition> no distributed table lists: a build
+// stopped between a table and its distributed table's definition, a layout from before versions).
+func dropLogical(ctx context.Context, conn *sqlx.Conn, t string, leftovers bool) (string, error) {
+	kinds, err := manticoreTables(ctx, conn, "")
+	if err != nil {
+		return "", err
+	}
+	lt := strings.ToLower(t)
+	held := map[string]bool{}
+	var mine []string
+	names := make([]string, 0, len(kinds))
+	for name := range kinds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if kinds[name] != "distributed" {
+			continue
+		}
+		ls, err := manticoreLocals(ctx, conn, name)
+		if err != nil {
+			return "", err
+		}
+		for _, l := range ls {
+			if name == lt {
+				mine = append(mine, strings.ToLower(l))
+			} else {
+				held[strings.ToLower(l)] = true
+			}
+		}
+	}
+	var drops []string
+	if kinds[lt] != "" {
+		drops = append(drops, lt)
+	}
+	for _, l := range mine {
+		if !held[l] {
+			drops = append(drops, l)
+		}
+	}
+	if leftovers {
+		for _, name := range names {
+			if kinds[name] == "distributed" || held[name] || slices.Contains(drops, name) || manticorePartOf(lt, name) == "" {
+				continue
+			}
+			// a version's own tables (<t>_<uuid>_<p>) belong to that version: not t's leftovers
+			if rest := strings.TrimPrefix(name, lt+"_"); versionSuffixed(lt + "_" + strings.SplitN(rest, "_", 2)[0]) {
+				continue
+			}
+			drops = append(drops, name)
+		}
+	}
+	var ran []string
+	for _, d := range drops {
+		q := "DROP TABLE IF EXISTS " + d
+		ran = append(ran, q)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return strings.Join(ran, "; "), err
+		}
+	}
+	return strings.Join(ran, "; "), nil
+}
+
+// RenameTables is VersionTables: each To takes the real-time tables From had (the core's switch:
+// the front to <t>_<its uuid>, the version to the front), each distributed table defined in one
+// statement (ALTER on the front: a reader sees the former tables or the version's, never a missing
+// <t>), then the distributed tables left with no name of theirs dropped (their real-time tables
+// handed over). A From that is a plain real-time table (before versions) has no tables to hand:
+// its To is not made, and the front it was is replaced.
+func (m *Manticore) RenameTables(ctx context.Context, _ string, renames []dbhelper.TableRename) (string, error) {
+	conn, err := m.versionConn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	kinds, err := manticoreTables(ctx, conn, "")
+	if err != nil {
+		return "", err
+	}
+	locals := map[string][]string{}
+	for _, r := range renames {
+		if kinds[strings.ToLower(r.From)] == "distributed" {
+			if locals[r.From], err = manticoreLocals(ctx, conn, r.From); err != nil {
+				return "", err
+			}
+		}
+	}
+	var ran []string
+	tos := map[string]bool{}
+	for _, r := range renames {
+		tos[strings.ToLower(r.To)] = true
+		if len(locals[r.From]) == 0 {
+			continue
+		}
+		qs, err := defineDistributed(ctx, conn, r.To, kinds[strings.ToLower(r.To)], locals[r.From])
+		ran = append(ran, qs...)
+		if err != nil {
+			return strings.Join(ran, "; "), err
+		}
+		kinds[strings.ToLower(r.To)] = "distributed"
+		m.setLayout(r.To, nil)
+	}
+	for _, r := range renames {
+		if tos[strings.ToLower(r.From)] || kinds[strings.ToLower(r.From)] != "distributed" {
+			continue
+		}
+		q := "DROP TABLE IF EXISTS " + r.From
+		ran = append(ran, q)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return strings.Join(ran, "; "), err
+		}
+		m.setLayout(r.From, nil)
+	}
+	return strings.Join(ran, "; "), nil
+}
+
+// SpaceForVersion is VersionTables: the app's room is not checked (a version of a Manticore index
+// is as large as the live one; the app's disk is the monitor's)
+func (m *Manticore) SpaceForVersion(context.Context, string, string) string { return "" }
+
+// manticoreVersionDB opens the app's pool the version operations use.
+func manticoreVersionDB(cfg wire.Config) (*sqlx.DB, error) {
+	if cfg.Target.Host == "" {
+		return nil, nil
+	}
+	return appTargetDB(cfg)
 }

@@ -34,6 +34,8 @@ type Manticore struct {
 	report func([]string)
 	// memMB: the memory of the app the table is written into (Configure), its rt_mem_limit's base
 	memMB int
+	// db: the app's pool the version operations run on (VersionTables, Configure)
+	db *sqlx.DB
 	// single, rtMemMB: one real-time table per index instead of one per partition
 	// (ManticoreSingleTable), each table's rt_mem_limit (0: from memMB)
 	single  bool
@@ -74,6 +76,11 @@ func (m *Manticore) Configure(cfg wire.Config) {
 	m.memMB = cfg.TargetMemoryMB
 	m.single = cfg.ManticoreSingleTable
 	m.rtMemMB = cfg.ManticoreRTMemLimitMB
+	if m.db == nil {
+		if db, err := manticoreVersionDB(cfg); err == nil && db != nil {
+			m.db = db
+		}
+	}
 	for _, idx := range cfg.Indexes {
 		if p, err := newPartitioning(idx); err == nil && p != nil && idx.Table != "" {
 			m.setPartitioning(idx.Table, p)
@@ -193,8 +200,9 @@ func (*Manticore) Create(context.Context, *sqlx.Conn, TableDesc) error {
 	return nil
 }
 
-// PartitionsItsTables is PartitionOwner: a partitioned index is one real-time table per partition
-// (manticore_layout.go), made by the destination, not a MariaDB PARTITION BY RANGE.
+// PartitionsItsTables is PartitionOwner: an index is a distributed table over one real-time
+// table per partition (manticore_layout.go), made by the destination, not a MariaDB PARTITION BY
+// RANGE.
 func (*Manticore) PartitionsItsTables() bool { return true }
 
 // SplitsInitRows is InitRowsSplitter: a REPLACE by document id is independent of the others, so
@@ -290,10 +298,12 @@ func withRTMemLimit(ddl string, mb int) string {
 	return ddl + fmt.Sprintf(" rt_mem_limit='%dM'", mb)
 }
 
-// MakeTable is TableMaker: the table of e made again for an init (or a reload): what is there
-// dropped (the table of its name, distributed or real-time, and the tables of its partitions),
-// then, partitioned (manticore_layout.go), nothing made yet: each partition's table is made when
-// its first rows come, under the distributed table; else its one real-time table, its merges held.
+// MakeTable is TableMaker: the logical table of e (the index's, or a version's <t>_<uuid> beside
+// the live one: VersionTables) made for an init: what is there under its name dropped
+// (dropLogical: its distributed table and its own real-time tables, never a table another
+// distributed table lists), then nothing made yet: each partition's real-time table (or the one
+// "all" table) is made with its first rows under the distributed table of its name
+// (ensurePartitions).
 func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
 	ddl, err := manticoreDDL(e)
 	if err != nil {
@@ -317,42 +327,21 @@ func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.Schem
 	m.forget(e.Table)
 	// made for an init: its batches go without the id lookup until InitFinished
 	m.setFresh(e.Table, true)
-	_, old, err := manticoreTablesOnApp(ctx, conn, e.Table)
-	if err != nil {
+	if _, err := dropLogical(ctx, conn, e.Table, true); err != nil {
 		return err
 	}
-	drops := []string{e.Table}
-	for _, op := range old {
-		drops = append(drops, manticorePartTable(e.Table, op))
+	// the columns known from e (no table to describe until a partition's is made)
+	cols := make([]manticoreColumn, 0, len(e.Columns)-1)
+	for _, c := range e.Columns[:len(e.Columns)-1] {
+		cols = append(cols, manticoreColumn{name: c.Name, typ: strings.Fields(manticoreType(c.Type))[0], scale: scales[c.Name]})
 	}
-	for _, t := range drops {
-		if _, err := conn.ExecContext(ctx, "DROP TABLE IF EXISTS "+t); err != nil {
-			return fmt.Errorf("DROP TABLE IF EXISTS %s: %w", t, err)
-		}
+	m.mu.Lock()
+	if m.cols == nil {
+		m.cols = map[string][]manticoreColumn{}
 	}
-	if p != nil {
-		// the columns known from e (no table to describe until a partition's is made)
-		cols := make([]manticoreColumn, 0, len(e.Columns)-1)
-		for _, c := range e.Columns[:len(e.Columns)-1] {
-			cols = append(cols, manticoreColumn{name: c.Name, typ: strings.Fields(manticoreType(c.Type))[0], scale: scales[c.Name]})
-		}
-		m.mu.Lock()
-		if m.cols == nil {
-			m.cols = map[string][]manticoreColumn{}
-		}
-		m.cols[strings.ToLower(e.Table)] = cols
-		m.mu.Unlock()
-		m.setLayout(e.Table, &manticoreLayout{partitioned: true, parts: map[string]bool{}, body: strings.TrimPrefix(ddl, "CREATE TABLE "+e.Table+" ")})
-		return nil
-	}
-	m.setLayout(e.Table, &manticoreLayout{parts: map[string]bool{}})
-	q := withRTMemLimit(ddl, manticoreRTMemLimitMB(m.memMB, 1, false, m.rtMemMB))
-	if _, err := conn.ExecContext(ctx, q); err != nil {
-		return fmt.Errorf("%s: %w", q, err)
-	}
-	if q, err := manticoreHoldMerges(ctx, conn, e.Table); err != nil {
-		return fmt.Errorf("%s: %w", q, err)
-	}
+	m.cols[strings.ToLower(e.Table)] = cols
+	m.mu.Unlock()
+	m.setLayout(e.Table, &manticoreLayout{locals: map[string]string{}, body: strings.TrimPrefix(ddl, "CREATE TABLE "+e.Table+" ")})
 	return nil
 }
 
@@ -372,17 +361,16 @@ func (m *Manticore) describe(ctx context.Context, conn *sqlx.Conn, table string)
 	if ok {
 		return cols, nil
 	}
-	// partitioned: a partition's table (a distributed table describes its agents)
-	phys := table
-	if l, err := m.layoutOf(ctx, conn, table); err != nil {
+	// a partition's real-time table (a distributed table describes its agents)
+	l, err := m.layoutOf(ctx, conn, table)
+	if err != nil {
 		return nil, err
-	} else if l.partitioned {
-		tables := l.tables(table)
-		if len(tables) == 0 {
-			return nil, fmt.Errorf("index table %s: no table of a partition to describe (made again by a reload)", table)
-		}
-		phys = tables[0]
 	}
+	tables := l.tables(table)
+	if len(tables) == 0 {
+		return nil, fmt.Errorf("index table %s: no real-time table to describe (made again by a reload)", table)
+	}
+	phys := tables[0]
 	rows, err := conn.QueryContext(ctx, "DESC "+phys)
 	if err != nil {
 		return nil, err
@@ -572,7 +560,7 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 		// deleted while the table is in the init this process made it for (fresh): each row is
 		// written by REPLACE on its document id, the key's, so a row there already is replaced, and
 		// a DELETE per key (grouped by all its columns but the last: one statement per row of a
-		// TPC-C key) took the first load window of a reload for hours (RapidSpace, 07/12)
+		// TPC-C key) took the first load window of a reload for hours (a test host, 07/12)
 		if t.Deletes != "" && !(m.isFresh(table) && len(t.SourceKeys) == 0) {
 			for _, phys := range shards {
 				if q, err := m.deleteWhere(ctx, conn, phys, t.KeyColumns, files[t.Deletes], typeOf); err != nil {
@@ -670,10 +658,14 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 	for _, c := range cols {
 		names = append(names, c.name)
 	}
-	// each row's table: its partition's (partitioned), else the index's
-	part := m.partitioningOf(table)
+	// each row's table: its partition's, or the one "all" table (no partitioning, or the single
+	// table setting); a plain real-time table of the name (before versions) as it is
+	part := m.partitioningFor(table)
+	if m.single {
+		part = nil
+	}
 	pos := -1
-	if layout.partitioned && part != nil {
+	if part != nil && layout.kind != "rt" {
 		for j, c := range cols {
 			if strings.EqualFold(c.name, part.column) {
 				pos = j
@@ -682,8 +674,6 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		if pos < 0 {
 			return "", fmt.Errorf("index table %s: no column %s to partition by", table, part.column)
 		}
-	} else if layout.partitioned {
-		return "", fmt.Errorf("index table %s: written into the tables of its partitions, its partitioning is not set (partition_column)", table)
 	}
 	vals := map[string][]string{}
 	var order []string
@@ -695,7 +685,7 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		for j, c := range cols {
 			lits = append(lits, manticoreColLiteral(f[j], c))
 		}
-		into := table
+		into := manticoreAllPart
 		if pos >= 0 {
 			into = part.route(f[pos], 0)
 		}
@@ -704,7 +694,7 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 		}
 		vals[into] = append(vals[into], "("+strings.Join(lits, ",")+")")
 	}
-	if pos >= 0 {
+	if layout.kind != "rt" {
 		if q, err := m.ensurePartitions(ctx, conn, table, layout, order); err != nil {
 			return q, err
 		}
@@ -712,9 +702,11 @@ func (m *Manticore) replace(ctx context.Context, conn *sqlx.Conn, table string, 
 	sort.Strings(order)
 	for _, into := range order {
 		v := vals[into]
-		t := into
-		if pos >= 0 {
-			t = manticorePartTable(table, into)
+		t := table
+		if layout.kind != "rt" {
+			m.mu.Lock()
+			t = layout.locals[into]
+			m.mu.Unlock()
 		}
 		q := "REPLACE INTO " + t + " (" + strings.Join(names, ",") + ") VALUES " + strings.Join(v, ",")
 		if _, err := conn.ExecContext(ctx, q); err != nil {

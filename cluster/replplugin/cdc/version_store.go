@@ -35,9 +35,13 @@ type VersionTables interface {
 	SpaceForVersion(ctx context.Context, schema, table string) string
 }
 
-// storeTables is the destination's VersionTables when it is a store target, nil otherwise.
+// storeTables is the destination's VersionTables when it is a store target, or a destination
+// that makes its own tables over the MySQL protocol (TableMaker: Manticore, its versions a
+// distributed table each), nil otherwise.
 func (a *applier) storeTables() VersionTables {
-	if _, store := a.dest.(StoreTarget); !store {
+	_, store := a.dest.(StoreTarget)
+	_, maker := a.dest.(TableMaker)
+	if !store && !maker {
 		return nil
 	}
 	vt, _ := a.dest.(VersionTables)

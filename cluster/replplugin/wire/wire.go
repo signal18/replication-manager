@@ -116,7 +116,7 @@ type Config struct {
 	// ManticoreSingleTable: a partitioned Manticore index written into one real-time table, not
 	// one per partition under a distributed table of its name (the default,
 	// replication-plugin-manticore-per-partition): one table took the 16 writers' REPLACEs
-	// nearly one at a time (Manticore at 2.5 of its 16 cores, 40k rows/s, RapidSpace 07/12).
+	// nearly one at a time (Manticore at 2.5 of its 16 cores, 40k rows/s, a test host, 07/12).
 	// Applied when the index's table is made (its init or a reload).
 	ManticoreSingleTable bool `toml:"manticore_single_table,omitempty" json:"manticoreSingleTable,omitempty"`
 	// ManticoreRTMemLimitMB: each Manticore real-time table's rt_mem_limit in MB

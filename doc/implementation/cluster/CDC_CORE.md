@@ -322,7 +322,7 @@ destination engine:
 - Only a target with a binary log (a MariaDB or MySQL server: the SQL destinations) gets it
   (`wire.Config.TargetNoBinlog`): an app written over the MySQL protocol has none, and Manticore
   refused the session (`Unknown session variable 'sql_log_bin'`): every apply of an index failed and
-  its init never ended (RapidSpace, 07/12).
+  its init never ended (a test host, 07/12).
 - `sql_log_bin` needs SUPER or BINLOG ADMIN on the target: without it every connection of an index's
   link fails with the server's error, said in the link's status.
 
@@ -1430,29 +1430,39 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   holds its merges (`ALTER TABLE ... optimize_cutoff='100000'`), given back at the init's end
   (`optimize_cutoff='32'`, twice a 16-core app's cores, Manticore's own default rule) with one
   `OPTIMIZE TABLE ... OPTION cutoff=32` in the background: one merge at the end, not hundreds during.
-- **One real-time table per partition under a distributed one (07/12)**: one RT table took the 16
-  writers' REPLACEs nearly one at a time (RapidSpace, 16-core app: Manticore at 2.5 cores, all 16
-  writers waiting on its answer, 40k rows/s, half the time in disk-chunk saves of up to 37 s). A
-  Manticore index with a partitioning (`partition_column`, `partition_period`: a time period or a
-  width, 25 warehouses each) is now one RT table per partition, `<t>_<partition>`
-  (`<t>_p00000000000025`), under a distributed table `<t>` listing them (`manticore_layout.go`).
-  The core keeps out (`PartitionOwner`: no MariaDB partitioned table), and the index's partitioning
-  still cuts the init's read into lanes, so a part is one partition's rows and the writers fill
-  different tables. A row goes to its partition's table (`partitioning.route`); a partition's table
-  is made with its first rows (`ensurePartitions`, one at a time: `CREATE TABLE IF NOT EXISTS` from
-  the definition `MakeTable` kept, or `LIKE` an existing partition's table after a restart, its
-  merges given back), then the distributed table is defined again over all of them (DROP and
-  CREATE: a query in that instant fails, once per new partition) and each table's `rt_mem_limit`
-  set to its share (`ALTER TABLE`): a quarter of the app's memory over the partitions, 128 MB to
-  2 GB, or `replication-plugin-manticore-rt-mem-limit`. Deletes by attribute run on every
-  partition's table; the id lookup, the init's count and every query go through `<t>` (its tables
-  searched in parallel, GROUP BY and SUM merged exactly). The layout is read back from the app
-  (`SHOW TABLES LIKE '<t>%'`: `<t>` distributed, or partition tables); a changed setting applies
-  when the table is made again (an init, a reload), which drops the former layout first.
-  `replication-plugin-manticore-per-partition` off (`ManticoreSingleTable`), or an index without a
-  partitioning: one RT table `<t>`, as before. Next: a partition's purge drops its table, a
-  partition's version swaps its table. The applier also keeps its target pool across its rounds
-  (`targetPool`): reopened each round, an app target opened all its connections again.
+- **One real-time table per partition under a distributed one, every build a version beside the
+  live index (07/12)**: one RT table took the 16 writers' REPLACEs nearly one at a time (a test
+  host, 16-core app: Manticore at 2.5 cores, all 16 writers waiting on its answer, 40k rows/s, half
+  the time in disk-chunk saves of up to 37 s), and a reload emptied the live table. A Manticore
+  index `<t>` is now a distributed table over real-time tables (`manticore_layout.go`): one per
+  partition of the index's partitioning (`partition_column`, `partition_period`: a time period or
+  a width, 25 warehouses each), or one (`all`) without a partitioning or with
+  `replication-plugin-manticore-per-partition` off. The core keeps out of the partitioning
+  (`PartitionOwner`); the index's partitioning still cuts the init's read into lanes, so a part is
+  one partition's rows and the writers fill different tables.
+  - **Versions** (`VersionTables`, the core's lifecycle as for ClickHouse): a build is the version
+    `<t>_<uuid>`, its own distributed table over its own RT tables `<t>_<uuid>_<partition>`,
+    written from the version's sub-stream while `<t>` keeps applying the live stream. The switch
+    (`RenameTables`: the front to `<t>_<old uuid>`, the version to the front) redefines `<t>` over
+    the version's tables in one statement, `ALTER TABLE <t> local='...' ...`: a reader sees the
+    old tables or the new ones, never an empty or missing `<t>`; the old tables stay under
+    `<t>_<old uuid>` until the core drops that version (`DropTable`: its distributed table and its
+    RT tables no other distributed table lists). A front from before the versions (a plain RT
+    table) is replaced by the first switch (DROP then CREATE: the one time a reader can miss it).
+  - **A partition's table** is made with its first rows (`ensurePartitions`, one at a time:
+    `CREATE TABLE IF NOT EXISTS` from the definition `MakeTable` kept, or `LIKE` an existing one
+    after a restart, its merges given back), then its distributed table is defined again in the
+    same one statement (CREATE the first time, ALTER after), and each table's `rt_mem_limit` set
+    to its share: a quarter of the app's memory over the partitions, 128 MB to 2 GB, or
+    `replication-plugin-manticore-rt-mem-limit`. A live table's new partition is named
+    `<t>_<partition>_v<stamp>`, never the name of a table an older version still keeps.
+  - The layout is read back from the app (`SHOW TABLES`, `DESC <t>`: its locals, each one's
+    partition the last `_p<digits>` or `_all` of its name). Deletes by attribute run on every
+    table of the index; the id lookup, the init's count and every query go through `<t>`. The
+    version operations run on the destination's own pool of the app (`Configure`).
+  - Next: a partition's purge drops its table.
+  The applier also keeps its target pool across its rounds (`targetPool`): reopened each round, an
+  app target opened all its connections again.
 
 #### The read path from MariaDB (SphinxSE)
 

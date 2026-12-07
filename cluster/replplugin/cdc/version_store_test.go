@@ -89,8 +89,9 @@ func TestStoreVersioned(t *testing.T) {
 	if a.versioned(nil, wire.Index{}) {
 		t.Fatal("switched off")
 	}
-	if (&applier{dest: &Manticore{}}).versioned(nil, wire.Index{}) {
-		t.Fatal("Manticore: in place (no VersionTables)")
+	// Manticore versions its tables too: a version is its own distributed table beside the live one
+	if !(&applier{dest: &Manticore{}}).versioned(nil, wire.Index{}) {
+		t.Fatal("Manticore: a version beside the live index (VersionTables)")
 	}
 	c := &capture{root: &diskQueue{dir: t.TempDir()}}
 	c.state.GTID = "0-1-5"
@@ -98,8 +99,8 @@ func TestStoreVersioned(t *testing.T) {
 	if !c.versionBuildsBeside(&applier{dest: newStoreDest()}, jobs) {
 		t.Fatal("a store with VersionTables builds beside the live stream")
 	}
-	if c.versionBuildsBeside(&applier{dest: &Manticore{}}, jobs) {
-		t.Fatal("Manticore builds in the stream")
+	if !c.versionBuildsBeside(&applier{dest: &Manticore{}}, jobs) {
+		t.Fatal("Manticore builds beside the live stream")
 	}
 }
 

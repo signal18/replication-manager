@@ -429,3 +429,29 @@ func TestAppReloadSandboxTask(t *testing.T) {
 		t.Fatal("an invalid runtime with a reload task rendered")
 	}
 }
+
+// A database or storage product sized in DBU (app-stateful: ClickHouse, Manticore, Elasticsearch,
+// RustFS...) runs under the node's runtime (runc) on a Cloud18 instance; a front app (APU: the
+// client's code) keeps the sandbox.
+func TestAppDockerRuntimeStatefulRunsNodeRuntime(t *testing.T) {
+	c, a := sandboxTestApp("auto", true)
+	if rt, err := c.appDockerRuntime(a); err != nil || rt != "runsc-hostnet" {
+		t.Fatalf("front app: %q %v", rt, err)
+	}
+	a.AppConfig.AppStateful = true
+	if rt, err := c.appDockerRuntime(a); err != nil || rt != "" {
+		t.Fatalf("DBU app: %q %v", rt, err)
+	}
+	s, err := c.OpenSVCGetAppTemplateSectionMap(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s["container#app"]["run_args"]; strings.Contains(got, "--runtime") {
+		t.Fatalf("a DBU app's container under the sandbox: %q", got)
+	}
+	// an invalid setting stops every app, a DBU one included
+	c.Conf.ProvAppDockerRuntime = "bad runtime"
+	if _, err := c.appDockerRuntime(a); err == nil {
+		t.Fatal("an invalid runtime must stop the rendering")
+	}
+}
