@@ -610,6 +610,22 @@ the in-flight tuner settling at 11-13. Decided:
     host's target at ~75k rows/s on 9 cores. Packed Aria tables
     take `PAGE_CHECKSUM=0` (written once, packed, rebuilt from the delta after a crash, never
     repaired); they stay `TRANSACTIONAL=0` (concurrent insert has nothing to do with it).
+18. **The pack of a version on the large test host (07/12).** Measured on the 214M-row
+    sales_s3_b4 (16 cores, 16 GB, 29 partitions): the source read took 4 min (lanes, 16 readers);
+    the load into the delta ~110-130k rows/s; the publish of 16 partitions at once ran at 97k rows/s
+    with the 4 GB Aria page cache wholly dirty on its single segment, then OOM-killed the server:
+    each fill of an empty Aria table rebuilds its keys with a sort buffer of its own
+    (`aria_sort_buffer_size`, 256 MB by default), 16 of them on top of 14 GB of caches. Four
+    publishers on 16 segments read their delta partitions one page per I/O (written by several parts
+    at once: no read-ahead), 74k rows/s. Fixed: one writer per partition of the delta too
+    (`orderTurns` on a destination keeping its version's objects), the delta's lookup indexes left
+    out during a version's load and added back after its pack (`SecondaryIndexes`, the plugin's
+    `restoreIndexes`), `replication-plugin-pack-threads` (0: `replication-plugin-threads`; GUI
+    Pack Threads), `aria_pagecache_segments` in the memory model (`GetConfigAriaCacheSegments`, one
+    per core, at least 128 MB each: its collector line waits until every supported release has the
+    getter), and WARN0322 counts the pack writers' sort buffers and the S3 page cache. A build
+    profile of an analytic child: InnoDB 8 GB + Aria 4 GB, `aria_pagecache_segments` 16,
+    `aria_sort_buffer_size` 64 MB in 16 GB.
 17. **Packed Aria: a version's parts go straight into their partitions' tables (07/12).** With
     `archive-load-direct` (the S3 plugin's setting, default on), a fresh part of a packed-Aria
     version is loaded with one LOAD DATA LOCAL into the table its front reads the partition from
