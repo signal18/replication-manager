@@ -36571,6 +36571,9 @@ const docTemplate = `{
                 "provAppDiskSize": {
                     "type": "string"
                 },
+                "provAppDockerNofile": {
+                    "type": "integer"
+                },
                 "provAppDockerRuntime": {
                     "description": "docker runtime of the containers that run a client app image: auto (runsc-hostnet on a Cloud18 instance, none otherwise), none or empty (off), or a runtime name registered on the nodes",
                     "type": "string"

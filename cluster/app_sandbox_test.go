@@ -455,3 +455,27 @@ func TestAppDockerRuntimeStatefulRunsNodeRuntime(t *testing.T) {
 		t.Fatal("an invalid runtime must stop the rendering")
 	}
 }
+
+// A database or storage app under the node's runtime gets its open files (prov-app-docker-nofile):
+// the node's soft limit (1024) stopped Manticore accepting connections; a front app under the
+// sandbox does not; 0 leaves the node's.
+func TestAppDockerNofileStateful(t *testing.T) {
+	c, a := sandboxTestApp("auto", true)
+	c.Conf.ProvAppDockerNofile = 262144
+	a.AppConfig.AppStateful = true
+	s, err := c.OpenSVCGetAppTemplateSectionMap(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s["container#app"]["run_args"]; !strings.HasSuffix(got, " --ulimit nofile=262144:262144") || strings.Contains(got, "--runtime") {
+		t.Fatalf("a DBU app's run_args: %q", got)
+	}
+	a.AppConfig.AppStateful = false
+	if s, _ = c.OpenSVCGetAppTemplateSectionMap(a); strings.Contains(s["container#app"]["run_args"], "--ulimit") {
+		t.Fatalf("a front app: %q", s["container#app"]["run_args"])
+	}
+	a.AppConfig.AppStateful, c.Conf.ProvAppDockerNofile = true, 0
+	if s, _ = c.OpenSVCGetAppTemplateSectionMap(a); strings.Contains(s["container#app"]["run_args"], "--ulimit") {
+		t.Fatalf("0: the node's limit: %q", s["container#app"]["run_args"])
+	}
+}

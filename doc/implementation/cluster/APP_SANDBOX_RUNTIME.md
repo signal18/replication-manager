@@ -60,6 +60,12 @@ from starting (ClickHouse's binary checksum check). An invalid `prov-app-docker-
 stops the rendering of every app. A running app takes its new runtime at its next provisioning
 (its service re-rendered and its container recreated).
 
+Under the node's runtime such an app also gets its open files, `--ulimit nofile=N:N` on the
+sections that run its image (`prov-app-docker-nofile`, scope server, default 262144, 0 the
+node's): the node's soft limit is often 1024, and Manticore moved from gVisor to runc stopped
+accepting connections ("accept() failed ... Too many open files"), its many disk-chunk files and
+its clients past it; gVisor had its own limit, ClickHouse raises its own.
+
 ## Trusted apps: `prov-app-docker-trusted`
 
 An app of the instance itself (its own code, not exposed to the clients) can be too slow under

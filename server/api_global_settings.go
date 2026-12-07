@@ -542,6 +542,14 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 			return err
 		}
 		repman.Conf.ProvAppDockerRuntime = value
+	case "prov-app-docker-nofile":
+		// the open files of a database or storage app's containers: the instance admin's
+		// (scope server); applied at the next provisioning or definition refresh of each app
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || val > 1048576 {
+			return fmt.Errorf("prov-app-docker-nofile must be 0 (the node's) to 1048576 open files, got %q", value)
+		}
+		repman.Conf.ProvAppDockerNofile = val
 	case "prov-app-docker-trusted":
 		// the apps exempted from the sandbox: the instance admin's, never a cluster's (scope
 		// server, the cluster routes hand it to the global handler, the MCP refuses it);
