@@ -5,6 +5,9 @@
 package cdc
 
 import (
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -52,5 +55,31 @@ func TestMarkInitTables(t *testing.T) {
 	a.markInitTables([]wire.TableFiles{{Table: "sales_0123456789abcdef0123456789abcdef"}})
 	if !m.isFresh("sales_0123456789abcdef0123456789abcdef") || m.isFresh("sales") {
 		t.Fatal("the init's table marked, only it")
+	}
+}
+
+// A reload's index stays superseded from the request to its version's switch, through a stale
+// version's abort (State.Rebuilding), and the State keeps it across a restart.
+func TestInitSupersededByReload(t *testing.T) {
+	c := &capture{statePath: t.TempDir() + "/x.state.json", state: wire.State{Stream: "live", Inits: map[string]string{"sales@1|dwh.sales": "0-1-5"}}}
+	in := &wire.InitPart{Index: "sales@0", Schema: "dwh", Table: "sales"}
+	a := &applier{superseded: c.versionBuiltBeside}
+	c.noteBesides()
+	if a.initSuperseded(in) {
+		t.Fatal("no reload yet")
+	}
+	c.push = nil
+	if err := os.WriteFile(strings.TrimSuffix(c.statePath, ".state.json")+".rebuild", []byte("x"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.takeRebuildRequest(); err != nil {
+		t.Fatal(err)
+	}
+	if !a.initSuperseded(in) || !slices.Equal(c.state.Rebuilding, []string{"sales|dwh.sales"}) {
+		t.Fatalf("a reload: the live parts of its former init skipped: %v", c.state.Rebuilding)
+	}
+	st, err := wire.ReadState(c.statePath)
+	if err != nil || !slices.Equal(st.Rebuilding, []string{"sales|dwh.sales"}) {
+		t.Fatalf("kept across a restart: %v %v", st.Rebuilding, err)
 	}
 }

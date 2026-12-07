@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +164,7 @@ func (c *capture) abortStaleVersions() error {
 					}
 					c.state.Inits[k] = sw.GTID
 					delete(c.state.Versions, k)
+					c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(n string) bool { return n == initKeyByName(k) })
 				}
 				c.noteBesides()
 				err = wire.WriteState(c.statePath, c.state)
@@ -223,6 +225,11 @@ func (c *capture) takeRebuildRequest() error {
 		return nil
 	}
 	c.mu.Lock()
+	for k := range c.state.Inits {
+		if n := initKeyByName(k); !slices.Contains(c.state.Rebuilding, n) {
+			c.state.Rebuilding = append(c.state.Rebuilding, n)
+		}
+	}
 	c.state.Inits = nil
 	err := c.saveState()
 	c.mu.Unlock()
@@ -546,6 +553,11 @@ func (c *capture) noteBesides() {
 		if v != "" && v != c.state.Stream {
 			m[initKeyByName(k)] = true
 		}
+	}
+	// a reload's indexes until a version of each is switched in: between a stale version's abort
+	// and the next build, the live stream's parts of the init it rebuilds are skipped too
+	for _, n := range c.state.Rebuilding {
+		m[n] = true
 	}
 	c.besides.Store(&m)
 }

@@ -931,6 +931,10 @@ type State struct {
 	// Versions: the versions this capture is building beside the live stream (InitKey -> UUID),
 	// each in its own sub-stream; found at a start, they are aborted and built again
 	Versions map[string]string `json:"versions,omitempty"`
+	// Rebuilding: the indexes a reload asked to build again (their InitKey by index name:
+	// <name>|<schema>.<table>), until a version of each is switched in: the live stream's parts of
+	// their former init, if it was cut, are skipped (the version rebuilds every row)
+	Rebuilding []string `json:"rebuilding,omitempty"`
 	// Stream: the version whose path the live stream is published in (<stream>/<uuid>/), "" the
 	// stream's root (published before versions)
 	Stream string `json:"stream,omitempty"`
