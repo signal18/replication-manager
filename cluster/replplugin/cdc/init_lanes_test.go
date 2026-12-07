@@ -130,3 +130,28 @@ func TestEachEncodedByLanes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A version's partitions are packed on replication-plugin-threads sessions (16 on the large test
+// host), never fewer than the rebuild threads; the conversions of a rebuild's own next table run
+// outside the engine DDL lock, its copy out of a packed table and the drops of other tables under it.
+func TestVersionPackThreadsAndOwnDDL(t *testing.T) {
+	if n := versionPackThreads(wire.Config{Threads: 16, RebuildThreads: 1}); n != 16 {
+		t.Fatal(n)
+	}
+	if n := versionPackThreads(wire.Config{Threads: 2, RebuildThreads: 4}); n != 4 {
+		t.Fatal(n)
+	}
+	own := "`dwh`.`t_p0_g`"
+	for q, want := range map[string]bool{
+		"ALTER TABLE `dwh`.`t_p0_g` ENGINE=S3 COMPRESSION_ALGORITHM=zlib": true,
+		"ALTER TABLE `dwh`.`t_p0_g` ENGINE=Aria TRANSACTIONAL=0":          true,
+		"DROP TABLE IF EXISTS `dwh`.`t_p0_g`":                             true,
+		"DROP TABLE IF EXISTS `dwh`.`t_p0`":                               false,
+		"INSERT INTO `dwh`.`t_p0_g` SELECT t.*, 0 FROM `dwh`.`t_p0` AS t": false,
+		"ALTER TABLE `dwh`.`t_p0_g_x` ENGINE=S3":                          false,
+	} {
+		if ownDDL(q, own) != want {
+			t.Fatalf("%s: %v", q, !want)
+		}
+	}
+}

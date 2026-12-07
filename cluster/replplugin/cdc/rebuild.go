@@ -486,8 +486,9 @@ func (d *Rebuilder) runRebuild(ctx context.Context, w PartitionWork, t Partition
 		return err
 	}
 	defer conn.Close()
+	own := "`" + t.Schema + "`.`" + next + "`"
 	for _, q := range build {
-		if _, err := d.exec(ctx, conn, q); err != nil {
+		if _, err := d.execBuild(ctx, conn, q, own); err != nil {
 			d.exec(context.Background(), conn, build[0])
 			return fmt.Errorf("%w (%s)", err, q)
 		}
@@ -648,6 +649,23 @@ func engineDDL(q string) bool {
 	u := strings.ToUpper(q)
 	return strings.Contains(u, " ENGINE=") || strings.HasPrefix(u, "RENAME TABLE") || strings.HasPrefix(u, "DROP TABLE") ||
 		(strings.HasPrefix(u, "INSERT INTO") && !strings.Contains(u, "`"+strings.ToUpper(wire.CDCSchema)+"`."))
+}
+
+// ownDDL: q drops or alters only own, the next table a rebuild builds (quoted schema.table): no
+// session reads it until its repoint, so its engine conversions (to Aria, to S3) run at once on the
+// partitions' sessions instead of one at a time (a version's 29 partitions were published one after
+// the other, 98 min on the large test host, 07/12). Its copy out of a packed table stays serialized.
+func ownDDL(q, own string) bool {
+	u, o := strings.ToUpper(q), strings.ToUpper(own)
+	return strings.HasPrefix(u, "ALTER TABLE "+o+" ") || u == "DROP TABLE IF EXISTS "+o
+}
+
+// execBuild is exec for a statement of a rebuild's build, own its next table (ownDDL).
+func (d *Rebuilder) execBuild(ctx context.Context, conn *sqlx.Conn, q, own string) (sql.Result, error) {
+	if ownDDL(q, own) {
+		return conn.ExecContext(ctx, q)
+	}
+	return d.exec(ctx, conn, q)
 }
 
 // exec runs a rebuild statement on conn, an engine DDL under ddlMu.

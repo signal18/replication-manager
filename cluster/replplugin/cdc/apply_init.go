@@ -1515,16 +1515,13 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 	return p.PackVersion(ctx, w)
 }
 
-// maxVersionPackThreads: the most partitions of a version packed at once. Each one's table is
-// written by one session; the Aria writes of a server do not add up past a few (dev3 07/12: one
-// session 433k rows/s, four on four tables 443k in all, eight 157k in all).
-const maxVersionPackThreads = 4
-
-// versionPackThreads is the partitions of a version packed at once at its init-end: the build's
-// replication-plugin-threads (nobody reads the version yet; the live index's rebuilds keep
-// replication-plugin-rebuild-threads), at most maxVersionPackThreads, never fewer than the rebuilds'.
+// versionPackThreads is the partitions of a version packed (or published to S3) at once at its
+// init-end: the build's replication-plugin-threads (nobody reads the version yet; the live index's
+// rebuilds keep replication-plugin-rebuild-threads), never fewer than the rebuilds'. Each partition
+// is written by one session into a table of its own and converted on it: the conversions of a
+// version's own next tables run at once (Rebuilder.exec), the repoints one at a time.
 func versionPackThreads(cfg wire.Config) int {
-	return max(rebuildThreadsOf(cfg.RebuildThreads), min(threadsOf(cfg.Threads), maxVersionPackThreads))
+	return max(rebuildThreadsOf(cfg.RebuildThreads), threadsOf(cfg.Threads))
 }
 
 // maintainDestination hands the partitioned destinations whose init is done to a
