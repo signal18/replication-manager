@@ -851,6 +851,11 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		}
 	}
 	v := building(done, in.Schema, in.Table)
+	if v != nil {
+		// the status says the version is at its init's end (its count, assembly, pack)
+		a.track().setFinishing(v.UUID, true)
+		defer a.track().setFinishing(v.UUID, false)
+	}
 	if vt := a.storeTables(); v != nil && vt != nil {
 		// a store's version (VersionTables): its table is the one loaded, nothing to assemble; gone,
 		// a stop after its switch left the front holding it
@@ -939,7 +944,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		}
 		if v != nil {
 			// packed before it is read (a VersionPacker: packed Aria)
-			if err := a.packVersion(ctx, db, idx, in.Schema, loaded); err != nil {
+			if err := a.packVersion(ctx, db, idx, in.Schema, loaded, v.UUID); err != nil {
 				return fmt.Errorf("index %s: the pack of version %s: %w", idx.Name, v.UUID, err)
 			}
 		}
@@ -995,6 +1000,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 
 // initRowsFrom starts the count of an init's rows: its table was made (or emptied) by this process.
 func (a *applier) initRowsFrom(key string) {
+	a.track().rowsFrom(key)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.initRows == nil {
@@ -1005,6 +1011,7 @@ func (a *applier) initRowsFrom(key string) {
 
 // initRowsAdd counts the rows of an init part once applied whole (a part retried counts once).
 func (a *applier) initRowsAdd(key string, n int64) {
+	a.track().rowsAdd(key, n)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, ok := a.initRows[key]; ok {
@@ -1491,7 +1498,7 @@ func (a *applier) maintainPartitions(ctx context.Context, db *sqlx.DB, done *wir
 
 // packVersion hands the version table schema.table of idx to a VersionPacker destination (its
 // closed partitions rebuilt and packed before the version is read); nothing for another one.
-func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, schema, table string) error {
+func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, schema, table, uuid string) error {
 	p, ok := a.dest.(VersionPacker)
 	if !ok || db == nil || idx.PartitionColumn == "" {
 		return nil
@@ -1509,7 +1516,8 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 	w := PartitionWork{Now: now,
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
 		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
-			return runPartitions(ctx, versionPackThreads(a.cfg), deadline, jobs)
+			// each partition packed or published counted for the build's progress (the status)
+			return runPartitions(ctx, versionPackThreads(a.cfg), deadline, a.track().countParts(uuid, jobs))
 		},
 		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
 	return p.PackVersion(ctx, w)

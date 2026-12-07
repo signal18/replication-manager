@@ -10966,61 +10966,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links": {
-            "post": {
-                "description": "On the child cluster's master, every connection key of the Spider links of its indexes' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "ClusterReplicationPlugins"
-                ],
-                "summary": "Rotate the passwords of the cluster's Spider links",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "default": "Bearer <Add access token here>",
-                        "description": "Insert your access token",
-                        "name": "Authorization",
-                        "in": "header",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Cluster Name",
-                        "name": "clusterName",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "The keys rotated, by schema",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "array",
-                                "items": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    },
-                    "400": {
-                        "description": "No master, or a PostgreSQL target",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "403": {
-                        "description": "No valid ACL",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                }
-            }
-        },
         "/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}": {
             "post": {
                 "description": "On the reader's cluster: the feed of the stream (all, or a table-mode index) stops and drops its position (its files and its row of replication_manager_schema.cdc_position on the master), and asks the publisher, in its subscriber object, to reset the stream. The publisher's replication-manager then deletes the stream's checkpoints and markers in the bucket (never the subscribers' objects) and starts its capture again from a new initial load (the source is only read); the feed starts again once the publisher's reset marker names the request (CINF0041 while it waits). Every step is logged.",
@@ -11076,6 +11021,61 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "No such stream",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links": {
+            "post": {
+                "description": "On the child cluster's master, every connection key of the Spider links of its indexes' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Rotate the passwords of the cluster's Spider links",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The keys rotated, by schema",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "No master, or a PostgreSQL target",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -30804,6 +30804,14 @@ const docTemplate = `{
                 "applyPlugin": {
                     "type": "string"
                 },
+                "build": {
+                    "description": "Build: the version of its table being built (a first build, a reload, a reseed), nil when\nnone: what the GUI shows as the reload's progress (indexBuildOf)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.IndexBuild"
+                        }
+                    ]
+                },
                 "capturedGtid": {
                     "type": "string"
                 },
@@ -30929,19 +30937,23 @@ const docTemplate = `{
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
                 },
-                "views": {
-                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
-                    }
-                },
                 "sourceCluster": {
                     "description": "the source: its cluster, the server read, the GTID captured and applied, the database\nuser the plugin reads the binlog and runs the SELECT with (its name only, never a\nsecret) and which repman user that is",
                     "type": "string"
                 },
                 "sourceHost": {
                     "type": "string"
+                },
+                "sourceLanes": {
+                    "description": "SourceLanes: the lanes of the driving key its last init's readers read at once (0: one)",
+                    "type": "integer"
+                },
+                "sourceReadNote": {
+                    "type": "string"
+                },
+                "sourceReaders": {
+                    "description": "SourceReaders, SourceReadNote: the sessions its last init read the source with, and why one\nonly when more were asked",
+                    "type": "integer"
                 },
                 "sourceUser": {
                     "type": "string"
@@ -31019,6 +31031,13 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/wire.IndexVersions"
+                    }
+                },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the\nindex's table (CDC_S3_STREAM.md, \"Generated parallel views of an index\"): v_\u003cname\u003e,\nf_\u003cname\u003e, p_\u003cname\u003e in its schema; empty (the default): none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
                     }
                 },
                 "waitingMb": {
@@ -31751,6 +31770,59 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "whitelist": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.IndexBuild": {
+            "type": "object",
+            "properties": {
+                "checkpointsApplied": {
+                    "type": "integer"
+                },
+                "checkpointsWaiting": {
+                    "type": "integer"
+                },
+                "etaSeconds": {
+                    "type": "integer"
+                },
+                "partsDone": {
+                    "type": "integer"
+                },
+                "partsTotal": {
+                    "type": "integer"
+                },
+                "percent": {
+                    "type": "integer"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "readDoneAt": {
+                    "type": "string"
+                },
+                "rowsExpected": {
+                    "type": "integer"
+                },
+                "rowsKnown": {
+                    "type": "boolean"
+                },
+                "rowsLoaded": {
+                    "type": "integer"
+                },
+                "rowsPerSecond": {
+                    "type": "integer"
+                },
+                "rowsRead": {
+                    "type": "integer"
+                },
+                "startedAt": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "waiting": {
                     "type": "string"
                 }
             }
@@ -33635,29 +33707,6 @@ const docTemplate = `{
                 }
             }
         },
-        "config.ReplicationPluginIndexView": {
-            "type": "object",
-            "properties": {
-                "group": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "measures": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "name": {
-                    "type": "string"
-                },
-                "where": {
-                    "type": "string"
-                }
-            }
-        },
         "config.ReplicationPluginIndex": {
             "type": "object",
             "properties": {
@@ -33727,13 +33776,6 @@ const docTemplate = `{
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
                 },
-                "views": {
-                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the index's table (v_<name>, f_<name>, p_<name>); empty: none",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
-                    }
-                },
                 "sql": {
                     "type": "string"
                 },
@@ -33781,6 +33823,36 @@ const docTemplate = `{
                 },
                 "targetVnodes": {
                     "type": "integer"
+                },
+                "views": {
+                    "description": "Views: the named aggregate queries replication-manager makes parallel objects for over the\nindex's table (CDC_S3_STREAM.md, \"Generated parallel views of an index\"): v_\u003cname\u003e,\nf_\u003cname\u003e, p_\u003cname\u003e in its schema; empty (the default): none",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.ReplicationPluginIndexView"
+                    }
+                }
+            }
+        },
+        "config.ReplicationPluginIndexView": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "measures": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "where": {
+                    "type": "string"
                 }
             }
         },
@@ -37334,6 +37406,15 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/config.ReplicationPluginIndex"
                     }
+                },
+                "replicationPluginInitLanes": {
+                    "type": "boolean"
+                },
+                "replicationPluginLoadPkOrder": {
+                    "type": "boolean"
+                },
+                "replicationPluginLoadPkRebuild": {
+                    "type": "boolean"
                 },
                 "replicationPluginMergeInterval": {
                     "type": "integer"

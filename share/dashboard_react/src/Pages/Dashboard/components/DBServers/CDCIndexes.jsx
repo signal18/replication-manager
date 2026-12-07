@@ -31,6 +31,47 @@ function InitProgress({ init }) {
   )
 }
 
+// fmtEta: seconds as s, min or h
+const fmtEta = (s) => (s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`)
+
+const buildPhases = {
+  reading: 'reading the source and loading',
+  loading: 'loading',
+  finishing: 'finishing (count, partitions packed or published)',
+  'catching-up': 'catching up, switched in once caught up',
+  waiting: 'waiting for room'
+}
+
+// BuildProgress: the version of the index being built (a first build, a reload, a reseed), from the
+// index status' build: its phase and the percent of it (rows loaded against the rows expected while
+// loading, partitions done against the partitions given while finishing), an ETA at the pace so far,
+// and the counts behind them. The live index's own state stays in its other lines.
+function BuildProgress({ build: b }) {
+  if (!b) return null
+  const pct = b.percent >= 0 ? b.percent : null
+  const counts = []
+  if (b.phase === 'finishing' && b.partsTotal) counts.push(`${b.partsDone} of ${b.partsTotal} partitions`)
+  if (b.rowsKnown) counts.push(`${Number(b.rowsLoaded).toLocaleString()} rows loaded${b.rowsExpected ? ` of ${Number(b.rowsExpected).toLocaleString()}${b.readDoneAt ? '' : ' (estimate)'}` : ''}`)
+  else counts.push('rows loaded unknown (its process restarted during the build)')
+  if (b.rowsPerSecond) counts.push(`${Number(b.rowsPerSecond).toLocaleString()} rows/s`)
+  counts.push(`checkpoint ${b.checkpointsApplied}${b.checkpointsWaiting ? `, ${b.checkpointsWaiting} waiting` : ''}`)
+  return (
+    <Box minW={0}>
+      <Text fontSize='sm'>
+        {'version '}
+        {shortId(b.version)}
+        {`: ${buildPhases[b.phase] || b.phase}${pct !== null ? ` ${pct}%` : ''}${b.etaSeconds ? `, about ${fmtEta(b.etaSeconds)} left` : ''}`}
+        {b.waiting ? <Text as='span' color='orange.500'>{` (${b.waiting})`}</Text> : null}
+      </Text>
+      {pct !== null && <Progress size='sm' value={pct} hasStripe isAnimated={b.phase !== 'catching-up'} />}
+      <Text fontSize='xs' color='gray.500'>
+        {counts.join('; ')}
+        {b.startedAt ? `; since ${b.startedAt}` : ''}
+      </Text>
+    </Box>
+  )
+}
+
 function Query({ sql }) {
   const [open, setOpen] = useState(false)
   if (!sql) return '-'
@@ -94,6 +135,7 @@ export const cdcIndexRows = (s) => {
   return [
     { key: 'State', value: <Box>{stateBadge(s)} {s.error ? <Text as='span' fontSize='sm' color='red.500'>{s.error}</Text> : null}</Box> },
     ...(s.initProgress ? [{ key: 'Init', value: <InitProgress init={s.initProgress} /> }] : []),
+    ...(s.build ? [{ key: 'Build', value: <BuildProgress build={s.build} /> }] : []),
     { key: 'Destination', value: `${s.destinationTable} (${s.targetEngine || 'InnoDB'}), written by ${s.plugin || '-'}${s.applyPlugin ? `, ${s.targetEngine || 'its engine'} applied by ${s.applyPlugin} (enterprise)` : ''}` },
     { key: 'Mode / init', value: `${s.mode || 'index'} / ${s.init || 'select'}` },
     { key: 'Query', value: <Query sql={s.sql} /> },

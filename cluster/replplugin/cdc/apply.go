@@ -106,6 +106,9 @@ type applier struct {
 	versionNote     string
 	versionWaiting  string
 	versionAppliers map[string]*applier
+	// builds: the progress of the versions being built, shared with the versions' appliers
+	// (buildprogress.go)
+	builds *buildTrack
 	// inflight: the micro checkpoints in flight, self-tuned (tuner), shared with the versions'
 	// appliers; nil until the first use
 	inflight     *tuner
@@ -160,6 +163,9 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
+	if a.builds != nil {
+		st.Builds = a.builds.progress(a.versions, int64(len(waiting)))
+	}
 	st.ReloadRequired = a.reloadRequired
 	if a.inflight != nil {
 		st.InFlight = a.inflight.N()

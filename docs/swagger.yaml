@@ -1229,6 +1229,12 @@ definitions:
         type: string
       applyPlugin:
         type: string
+      build:
+        allOf:
+        - $ref: '#/definitions/cluster.IndexBuild'
+        description: |-
+          Build: the version of its table being built (a first build, a reload, a reseed), nil when
+          none: what the GUI shows as the reload's progress (indexBuildOf)
       capturedGtid:
         type: string
       destination:
@@ -1372,11 +1378,6 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
-      views:
-        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
-        items:
-          $ref: '#/definitions/config.ReplicationPluginIndexView'
-        type: array
       sourceCluster:
         description: |-
           the source: its cluster, the server read, the GTID captured and applied, the database
@@ -1385,6 +1386,17 @@ definitions:
         type: string
       sourceHost:
         type: string
+      sourceLanes:
+        description: 'SourceLanes: the lanes of the driving key its last init''s readers
+          read at once (0: one)'
+        type: integer
+      sourceReadNote:
+        type: string
+      sourceReaders:
+        description: |-
+          SourceReaders, SourceReadNote: the sessions its last init read the source with, and why one
+          only when more were asked
+        type: integer
       sourceUser:
         type: string
       sourceUserIs:
@@ -1469,6 +1481,14 @@ definitions:
           build waits for (free space)
         items:
           $ref: '#/definitions/wire.IndexVersions'
+        type: array
+      views:
+        description: |-
+          Views: the named aggregate queries replication-manager makes parallel objects for over the
+          index's table (CDC_S3_STREAM.md, "Generated parallel views of an index"): v_<name>,
+          f_<name>, p_<name> in its schema; empty (the default): none
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
         type: array
       waitingMb:
         type: integer
@@ -1985,6 +2005,41 @@ definitions:
       blacklist:
         type: string
       whitelist:
+        type: string
+    type: object
+  cluster.IndexBuild:
+    properties:
+      checkpointsApplied:
+        type: integer
+      checkpointsWaiting:
+        type: integer
+      etaSeconds:
+        type: integer
+      partsDone:
+        type: integer
+      partsTotal:
+        type: integer
+      percent:
+        type: integer
+      phase:
+        type: string
+      readDoneAt:
+        type: string
+      rowsExpected:
+        type: integer
+      rowsKnown:
+        type: boolean
+      rowsLoaded:
+        type: integer
+      rowsPerSecond:
+        type: integer
+      rowsRead:
+        type: integer
+      startedAt:
+        type: string
+      version:
+        type: string
+      waiting:
         type: string
     type: object
   cluster.InventoryItem:
@@ -3444,11 +3499,6 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
-      views:
-        description: 'Views: the named aggregate queries replication-manager makes parallel objects for over the index''s table (v_<name>, f_<name>, p_<name>); empty: none'
-        items:
-          $ref: '#/definitions/config.ReplicationPluginIndexView'
-        type: array
       sql:
         type: string
       tables:
@@ -3507,6 +3557,14 @@ definitions:
         type: integer
       targetVnodes:
         type: integer
+      views:
+        description: |-
+          Views: the named aggregate queries replication-manager makes parallel objects for over the
+          index's table (CDC_S3_STREAM.md, "Generated parallel views of an index"): v_<name>,
+          f_<name>, p_<name> in its schema; empty (the default): none
+        items:
+          $ref: '#/definitions/config.ReplicationPluginIndexView'
+        type: array
     type: object
   config.ReplicationPluginIndexView:
     properties:
@@ -5962,6 +6020,12 @@ definitions:
         items:
           $ref: '#/definitions/config.ReplicationPluginIndex'
         type: array
+      replicationPluginInitLanes:
+        type: boolean
+      replicationPluginLoadPkOrder:
+        type: boolean
+      replicationPluginLoadPkRebuild:
+        type: boolean
       replicationPluginMergeInterval:
         type: integer
       replicationPluginMergeIntervalMax:
@@ -15035,43 +15099,6 @@ paths:
       summary: Start a CDC feed again from a new initial load
       tags:
       - ClusterReplicationPlugins
-  /api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links:
-    post:
-      description: 'On the child cluster''s master, every connection key of the Spider links of its indexes'' schemas (the fronts of S3, packed Aria and sliced indexes, the parallel views) gets a new password: under the named lock of each front reading through the key, its local account and its Spider server are made again, then those fronts are flushed, so none keeps the old password. The passwords are drawn on the target and never returned nor logged.'
-      parameters:
-      - default: Bearer <Add access token here>
-        description: Insert your access token
-        in: header
-        name: Authorization
-        required: true
-        type: string
-      - description: Cluster Name
-        in: path
-        name: clusterName
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: The keys rotated, by schema
-          schema:
-            additionalProperties:
-              items:
-                type: string
-              type: array
-            type: object
-        "400":
-          description: No master, or a PostgreSQL target
-          schema:
-            type: string
-        "403":
-          description: No valid ACL
-          schema:
-            type: string
-      summary: Rotate the passwords of the cluster's Spider links
-      tags:
-      - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}:
     post:
       description: 'On the reader''s cluster: the feed of the stream (all, or a table-mode
@@ -15119,6 +15146,48 @@ paths:
           schema:
             type: string
       summary: Restart an S3 CDC stream from zero
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links:
+    post:
+      description: 'On the child cluster''s master, every connection key of the Spider
+        links of its indexes'' schemas (the fronts of S3, packed Aria and sliced indexes,
+        the parallel views) gets a new password: under the named lock of each front
+        reading through the key, its local account and its Spider server are made
+        again, then those fronts are flushed, so none keeps the old password. The
+        passwords are drawn on the target and never returned nor logged.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The keys rotated, by schema
+          schema:
+            additionalProperties:
+              items:
+                type: string
+              type: array
+            type: object
+        "400":
+          description: No master, or a PostgreSQL target
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+      summary: Rotate the passwords of the cluster's Spider links
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-index-actions/put:

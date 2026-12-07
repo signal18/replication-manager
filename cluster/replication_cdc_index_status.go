@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"fmt"
+	"time"
+
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
@@ -78,6 +80,108 @@ type CDCIndexStatus struct {
 	SourceReadNote string `json:"sourceReadNote,omitempty"`
 	// SourceLanes: the lanes of the driving key its last init's readers read at once (0: one)
 	SourceLanes int `json:"sourceLanes,omitempty"`
+	// Build: the version of its table being built (a first build, a reload, a reseed), nil when
+	// none: what the GUI shows as the reload's progress (indexBuildOf)
+	Build *IndexBuild `json:"build,omitempty"`
+}
+
+// IndexBuild is the progress of the version of an index being built, as its reader and its source
+// read say it:
+//   - Phase: reading (the source read and the load at once), loading (the source read done, the
+//     rows still being loaded), finishing (its init's end: count, assembly, its partitions packed or
+//     published), catching-up (loaded, the changes since its snapshot applied, switched in once
+//     caught up), waiting (for room on the target: Waiting says);
+//   - Percent: of the phase: the rows loaded against the rows expected (the rows read once the read
+//     is done, else the source's estimate) while reading and loading; the partitions done against
+//     the partitions given while finishing (when the destination works per partition); 100 when
+//     catching up; -1 unknown;
+//   - RowsRead, RowsExpected (0 unknown), RowsLoaded (RowsKnown false: a process restarted during
+//     the build and cannot tell them), PartsDone and PartsTotal, CheckpointsApplied and
+//     CheckpointsWaiting (its stream's), StartedAt and ReadDoneAt (RFC 3339), RowsPerSecond loaded
+//     since its start, ETASeconds the phase's end at that rate (0 unknown).
+type IndexBuild struct {
+	Version            string `json:"version"`
+	Phase              string `json:"phase"`
+	Percent            int    `json:"percent"`
+	RowsRead           int64  `json:"rowsRead"`
+	RowsExpected       int64  `json:"rowsExpected"`
+	RowsLoaded         int64  `json:"rowsLoaded"`
+	RowsKnown          bool   `json:"rowsKnown"`
+	PartsDone          int64  `json:"partsDone,omitempty"`
+	PartsTotal         int64  `json:"partsTotal,omitempty"`
+	CheckpointsApplied int64  `json:"checkpointsApplied"`
+	CheckpointsWaiting int64  `json:"checkpointsWaiting"`
+	StartedAt          string `json:"startedAt,omitempty"`
+	ReadDoneAt         string `json:"readDoneAt,omitempty"`
+	RowsPerSecond      int64  `json:"rowsPerSecond,omitempty"`
+	ETASeconds         int64  `json:"etaSeconds,omitempty"`
+	Waiting            string `json:"waiting,omitempty"`
+}
+
+// The phases of IndexBuild: the reader's (wire.Build*), and reading, its loading while the source
+// read is not done.
+const IndexBuildReading = "reading"
+
+// indexBuildOf is the IndexBuild of index name from its feed's status at now, nil when no version
+// of it is being built.
+func indexBuildOf(name string, st *wire.Status, now time.Time) *IndexBuild {
+	if st == nil {
+		return nil
+	}
+	var p *wire.BuildProgress
+	for i := range st.Builds {
+		if st.Builds[i].Index == name {
+			p = &st.Builds[i]
+			break
+		}
+	}
+	if p == nil {
+		return nil
+	}
+	b := &IndexBuild{Version: p.UUID, Phase: p.Phase, Percent: -1, RowsLoaded: p.RowsLoaded, RowsKnown: p.RowsKnown, PartsDone: p.PartsDone, PartsTotal: p.PartsTotal,
+		CheckpointsApplied: p.AppliedSeq, CheckpointsWaiting: p.Waiting, StartedAt: p.StartedAt, Waiting: p.WaitingFor}
+	for _, in := range st.Inits {
+		if in.Index == name {
+			b.RowsRead, b.ReadDoneAt = in.Rows, in.DoneAt
+			b.RowsExpected = in.Estimate
+			if in.DoneAt != "" {
+				b.RowsExpected = in.Rows
+			}
+			if in.StartedAt != "" {
+				b.StartedAt = in.StartedAt
+			}
+		}
+	}
+	if b.Phase == wire.BuildLoading && b.ReadDoneAt == "" && b.RowsRead > 0 {
+		b.Phase = IndexBuildReading
+	}
+	elapsed := int64(0)
+	if t, err := time.Parse(time.RFC3339, b.StartedAt); err == nil && now.After(t) {
+		elapsed = int64(now.Sub(t).Seconds())
+	}
+	if b.RowsKnown && elapsed > 0 {
+		b.RowsPerSecond = b.RowsLoaded / elapsed
+	}
+	switch b.Phase {
+	case IndexBuildReading, wire.BuildLoading:
+		if b.RowsKnown && b.RowsExpected > 0 {
+			b.Percent = int(min(100, b.RowsLoaded*100/b.RowsExpected))
+			if b.RowsPerSecond > 0 && b.RowsExpected > b.RowsLoaded {
+				b.ETASeconds = (b.RowsExpected - b.RowsLoaded) / b.RowsPerSecond
+			}
+		}
+	case wire.BuildFinishing:
+		if b.PartsTotal > 0 {
+			b.Percent = int(b.PartsDone * 100 / b.PartsTotal)
+			// the partitions left at the pace of the ones done since the version's end began
+			if t, err := time.Parse(time.RFC3339, p.FinishingAt); err == nil && b.PartsDone > 0 && now.After(t) {
+				b.ETASeconds = int64(now.Sub(t).Seconds()) * (b.PartsTotal - b.PartsDone) / b.PartsDone
+			}
+		}
+	case wire.BuildCatchingUp:
+		b.Percent = 100
+	}
+	return b
 }
 
 // ReplicationPluginIndexStatus is every index of the cluster (replication-plugin-index) with what
@@ -119,6 +223,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
 				s.Stages, s.ReloadRequired = f.Stages, f.ReloadRequired
 				s.SourceReaders, s.SourceReadNote, s.SourceLanes = f.SourceReaders, f.SourceReadNote, f.SourceLanes
+				s.Build = indexBuildOf(idx.Name, feed.Status, time.Now())
 			}
 		}
 		if (s.State == "waiting" || s.State == "stopped") && s.Error == "" {

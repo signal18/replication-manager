@@ -817,6 +817,7 @@ func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.App
 		if len(vss) == 0 {
 			continue
 		}
+		a.track().setPending(uuid, int64(len(sub.Pending(vss[0].Building.Seq))))
 		ready := true
 		for _, vs := range vss {
 			ready = ready && vs.Building.InitDone
@@ -1073,7 +1074,8 @@ func (a *applier) versionApplier(sub Transport, uuid string, save func(wire.Appl
 		a.loadTables = map[string]bool{}
 	}
 	return &applier{dest: a.dest, cfg: a.cfg, path: a.path, tr: sub, root: a.root, src: a.src, indexes: a.indexes, copies: a.copies,
-		parts: a.parts, loadTables: a.loadTables, versionUUID: uuid, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn), inflight: a.inFlight()}
+		parts: a.parts, loadTables: a.loadTables, versionUUID: uuid, noPosition: true, saveFn: save, deadline: time.Now().Add(versionTurn), inflight: a.inFlight(),
+		builds: a.track()}
 }
 
 // versionTables: the tables of a delta; for the applier of a version's path, the tables of that

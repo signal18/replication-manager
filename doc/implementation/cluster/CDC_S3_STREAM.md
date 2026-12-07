@@ -820,6 +820,22 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   kill -9 during the init and right after the switch, the publisher's split and unpack, a version
   loaded in Aria and moved to InnoDB; the child's binlog unchanged by every build.
 
+### The progress of a build, in the API and the GUI (07/12)
+
+A version being built is reported by its reader in the status line (`wire.Status.Builds`, one
+`BuildProgress` per building version, `buildprogress.go`): its phase (`loading`, `finishing` at its
+init's end, `catching-up` once loaded, `waiting` for room), the rows of its init loaded (the
+reader's count, shared by the version's applier), its checkpoints applied and waiting (the version's
+path listed once per version turn, never by the status), and at its end the destination's jobs per
+partition done and given (`packVersion` counts each partition packed or published: S3, packed Aria).
+replication-manager joins it with the source read (`InitProgress`) into the index status' `build`
+(`IndexBuild`, `indexBuildOf`): the phase (`reading` while the source read is not done), its
+percent (rows loaded against the rows read, or the source's estimate until the read is done; then
+partitions done against given; 100 catching up), the rows per second since the start and an ETA at
+that pace (at the partitions' pace since the end began while finishing). The GUI's index view shows
+it as a line of its own, a progress bar with the phase, the percent and the ETA; the live index's
+lines are unchanged.
+
 ### Generated parallel views of an index (decided 04/12)
 
 Validated by hand on a 214M-row partitioned index (04/12): one GROUP BY per partition sent through

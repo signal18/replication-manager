@@ -695,9 +695,12 @@ type Status struct {
 	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
-	Inits       []InitProgress `json:"inits,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Description string         `json:"description,omitempty"`
+	Inits []InitProgress `json:"inits,omitempty"`
+	// Builds: each version being built, as its reader sees it (its phase, the rows loaded into
+	// it, its checkpoints applied and waiting): the progress of a build or a reload
+	Builds      []BuildProgress `json:"builds,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Description string          `json:"description,omitempty"`
 	// LastDDL: the last DDL read on the source since the plugin started, which no checkpoint
 	// carries: the destination keeps the table's old structure
 	LastDDL string `json:"lastDdl,omitempty"`
@@ -1071,6 +1074,38 @@ type InitProgress struct {
 	Estimate  int64  `json:"estimate"`
 	StartedAt string `json:"startedAt,omitempty"`
 	DoneAt    string `json:"doneAt,omitempty"`
+}
+
+// The phases of a version's build (BuildProgress.Phase), as its reader sees it.
+const (
+	BuildWaiting    = "waiting"     // for room on the target (a second copy), Waiting says
+	BuildLoading    = "loading"     // its init parts loaded as they are published
+	BuildFinishing  = "finishing"   // its init's end: count, assembly, pack or publication of its partitions
+	BuildCatchingUp = "catching-up" // loaded, the changes since its snapshot applied, switched once caught up
+)
+
+// BuildProgress is a version being built (a first build, a reload, a reseed), as its reader sees
+// it: its index (the name), its table (schema.table, the one clients read), its UUID, its phase,
+// the rows of its init loaded so far (RowsKnown false: a process restarted during it and cannot
+// tell them), the checkpoints of its stream applied and waiting, its partitions packed or
+// published at its init's end, its start (RFC 3339) and what it waits for. The rows read from the source are the init's (InitProgress).
+type BuildProgress struct {
+	Index      string `json:"index"`
+	Table      string `json:"table"`
+	UUID       string `json:"uuid"`
+	Phase      string `json:"phase"`
+	RowsLoaded int64  `json:"rowsLoaded"`
+	RowsKnown  bool   `json:"rowsKnown,omitempty"`
+	AppliedSeq int64  `json:"appliedSeq"`
+	Waiting    int64  `json:"waitingCheckpoints"`
+	// PartsDone, PartsTotal: at its init's end (BuildFinishing), the destination's work per
+	// partition done and given (a packed or published partition: S3, packed Aria); 0 none
+	PartsDone  int64 `json:"partsDone,omitempty"`
+	PartsTotal int64 `json:"partsTotal,omitempty"`
+	// FinishingAt: when its init's end began (RFC 3339), "" not there
+	FinishingAt string `json:"finishingAt,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	WaitingFor  string `json:"waitingFor,omitempty"`
 }
 
 // InitKey names one destination table of an index in State.Inits and Applied.Inits.
