@@ -326,21 +326,25 @@ func (r *electionRun) parsedSeq(srv *cluster.ServerMonitor, failedPath bool) (ui
 	if master == nil {
 		return 0, errors.New("no master")
 	}
-	var l *gtid.List
-	if failedPath {
-		ss, err := srv.GetSlaveStatus(srv.ReplicationSourceName)
-		if err != nil {
-			return 0, err
-		}
-		l = gtid.NewList(ss.GtidIOPos.String)
-	} else {
-		l = srv.SlaveGtid
+	return legacyParsedSeq(srv, master.DomainID, failedPath)
+}
+
+// legacyParsedSeq measures the legacy ranking premise from the raw coordinates of the managed replication status, never from a field
+// the build under test fills: the live path is the executed set, which the release parsed with gtid.NewList into the monitor's
+// SlaveGtid (srv.go, from GetSlaveStatus(ReplicationSourceName)) and ranked with GetSeqDomainIdNos(master domain); the failed
+// path is the received coordinate. Reading SlaveGtid would measure the parser of the build under test (the corrected one gives the
+// progress, the release one the number in the UUID), so the premise would change with the build it is meant to compare.
+func legacyParsedSeq(srv *cluster.ServerMonitor, domainID uint64, failedPath bool) (uint64, error) {
+	ss, err := srv.GetSlaveStatus(srv.ReplicationSourceName)
+	if err != nil {
+		return 0, err
 	}
-	if l == nil {
-		return 0, nil
+	set := ss.ExecutedGtidSet.String
+	if failedPath {
+		set = ss.GtidIOPos.String
 	}
 	var sum uint64
-	for _, v := range l.GetSeqDomainIdNos(master.DomainID) {
+	for _, v := range gtid.NewList(set).GetSeqDomainIdNos(domainID) {
 		sum += v
 	}
 	return sum, nil
