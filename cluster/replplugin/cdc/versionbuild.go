@@ -164,6 +164,7 @@ func (c *capture) abortStaleVersions() error {
 					c.state.Inits[k] = sw.GTID
 					delete(c.state.Versions, k)
 				}
+				c.noteBesides()
 				err = wire.WriteState(c.statePath, c.state)
 				c.mu.Unlock()
 				if err != nil {
@@ -386,6 +387,7 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 		c.state.Inits[k] = from
 		delete(c.state.Versions, k)
 	}
+	c.noteBesides()
 	c.mu.Unlock()
 	select {
 	case c.repoint <- req:
@@ -533,4 +535,25 @@ func (c *capture) setLiveIndexes() {
 	defer c.mu.Unlock()
 	c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
 	c.saveState()
+}
+
+// noteBesides copies the init keys built as versions beside the live stream (State.Versions,
+// their path not the live stream's: a fresh feed's first version is the live stream itself) for
+// versionBuiltBeside; called with mu held, by every save of the State.
+func (c *capture) noteBesides() {
+	m := map[string]bool{}
+	for k, v := range c.state.Versions {
+		if v != "" && v != c.state.Stream {
+			m[k] = true
+		}
+	}
+	c.besides.Store(&m)
+}
+
+// versionBuiltBeside says whether the init key is being built as a version beside the live
+// stream (noteBesides), without mu: the applier asks it while the capture may hold mu across an
+// upload's drain.
+func (c *capture) versionBuiltBeside(initKey string) bool {
+	m := c.besides.Load()
+	return m != nil && (*m)[initKey]
 }

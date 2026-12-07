@@ -439,6 +439,7 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	m.Tables = intoTable(m.Tables, buildTable(done, in.Schema, in.Table))
+	a.markInitTables(m.Tables)
 	w, err := a.prepareInitPart(ctx, db, idx, m, files, a.initPartDeletes(key), building(done, in.Schema, in.Table))
 	if err != nil {
 		return err
@@ -567,8 +568,8 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	defer timeStage(stageWindow)()
 	in := window[0].m.Init
 	idx, ok := a.indexByID(in.Index)
-	if !ok || done.Paused[in.Index] != "" {
-		return len(window), nil // an index no longer configured or paused: its parts skipped
+	if !ok || done.Paused[in.Index] != "" || a.initSuperseded(in) {
+		return len(window), nil // an index no longer configured or paused, or its init superseded: its parts skipped
 	}
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	withDeletes := a.initPartDeletes(key)
@@ -584,6 +585,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	for i, c := range window {
 		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
 		c.m.Tables = intoTable(c.m.Tables, buildTable(done, c.m.Init.Schema, c.m.Init.Table))
+		a.markInitTables(c.m.Tables)
 		if c.m.SourceTime > 0 {
 			a.mu.Lock()
 			a.lastSourceTime = c.m.SourceTime
@@ -1616,4 +1618,37 @@ func pausedError(done wire.Applied) error {
 		out = append(out, done.Paused[id])
 	}
 	return fmt.Errorf("%s", strings.Join(out, "; "))
+}
+
+// InitTableMarker is a destination told, from the core's tracked state, that a table is being
+// loaded by its init (an init part of it is applied): Manticore then writes it without the id
+// lookups and the key deletes of its parts, a REPLACE by document id replacing a row of the part
+// applied again. A process restarted in the middle of an init knew it no longer (the mark lived in
+// its memory): every part deleted its keys one by one past its deadline, and the init never ended
+// (a test host, 07/12).
+type InitTableMarker interface {
+	MarkInitTable(table string)
+}
+
+// markInitTables tells the destination the tables of an init part (InitTableMarker).
+func (a *applier) markInitTables(tables []wire.TableFiles) {
+	mk, ok := a.dest.(InitTableMarker)
+	if !ok {
+		return
+	}
+	for _, t := range tables {
+		mk.MarkInitTable(t.Table)
+	}
+}
+
+// initSuperseded: an init part of the live stream whose init the capture builds again as a
+// version beside it (a reload while an in-place init was pending: a stop cut it): the version
+// rebuilds every row, so the old init's parts are skipped, never applied into the live table (its
+// key deletes, one by one, were past the part's deadline: the live apply never got to the
+// version's switch, a test host 07/12). A version's own applier never skips.
+func (a *applier) initSuperseded(in *wire.InitPart) bool {
+	if in == nil || a.versionUUID != "" || a.superseded == nil {
+		return false
+	}
+	return a.superseded(wire.InitKey(in.Index, in.Schema, in.Table))
 }

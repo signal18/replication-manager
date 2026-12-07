@@ -60,6 +60,10 @@ type capture struct {
 	c         *canal.Canal
 	w         Transport // where the checkpoints go: the seam to the apply
 
+	// besides: the init keys built as versions beside the live stream (versionBuiltBeside), a
+	// copy of the State's taken at each save, read without mu (held across a drain)
+	besides atomic.Pointer[map[string]bool]
+
 	mu       sync.Mutex
 	state    wire.State
 	bufs     map[string]*tableBuf
@@ -438,6 +442,7 @@ func (c *capture) savePosition() error {
 // saveState writes the State once every upload in flight is committed: a State that records more
 // than a position (an init's start or end, a version, the stream) never runs ahead of the stream.
 func (c *capture) saveState() error {
+	c.noteBesides()
 	if err := c.push.Drain(); err != nil {
 		return err
 	}
@@ -903,6 +908,8 @@ func MainSource(dest Destination, src Source) {
 	c := &capture{cfg: cfg, statePath: statePath, state: state, bufs: map[string]*tableBuf{}, keyErrs: map[string]bool{}, gtid: state.GTID, opened: time.Now(), ap: ap,
 		maxSize: sizeBytes(cfg.BatchMB), maxAge: time.Duration(cfg.BatchTimeoutMs) * time.Millisecond, packs: map[string]*packBuf{},
 		root: root, repoint: make(chan repointReq)}
+	c.noteBesides()
+	ap.superseded = c.versionBuiltBeside
 	if len(cfg.Indexes) > 0 {
 		// the indexes resolved on the source: the denormalize mode's source tables packed,
 		// the table mode's copied

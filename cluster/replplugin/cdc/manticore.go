@@ -88,6 +88,10 @@ func (m *Manticore) Configure(cfg wire.Config) {
 	}
 }
 
+// MarkInitTable is InitTableMarker: table is loaded by its init (the core's tracked state), so its
+// batches go without the id lookup and the key deletes, as in the process that made it.
+func (m *Manticore) MarkInitTable(table string) { m.setFresh(table, true) }
+
 func (m *Manticore) isFresh(table string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

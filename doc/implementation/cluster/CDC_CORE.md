@@ -1460,6 +1460,14 @@ source's replication links and in the app's Monitor panel. Both modes (index and
     partition the last `_p<digits>` or `_all` of its name). Deletes by attribute run on every
     table of the index; the id lookup, the init's count and every query go through `<t>`. The
     version operations run on the destination's own pool of the app (`Configure`).
+  - **A restart in the middle of an init** (07/12): the core tells the destination which tables
+    an init part loads (`InitTableMarker`, from the part it applies, never from the process's
+    memory), so a restarted process writes them as the one that made them: no key deletes, no id
+    lookups (they took every part of a cut init past its deadline, for good).
+  - **A reload while an in-place init was pending** (07/12): the parts of that init still in the
+    live stream are skipped once the capture builds the index as a version beside it
+    (`initSuperseded`, from the State's versions copied at each save, read without the capture's
+    lock): the version rebuilds every row, and the live table keeps serving until its switch.
   - Next: a partition's purge drops its table.
   The applier also keeps its target pool across its rounds (`targetPool`): reopened each round, an
   app target opened all its connections again.

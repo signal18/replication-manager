@@ -38,6 +38,10 @@ const applyBusyEvery = 50 * time.Millisecond
 var appliedTotal atomic.Int64
 
 type applier struct {
+	// superseded says whether an init (its InitKey) is being built again as a version beside the
+	// live stream (the capture's State.Versions): the live stream's parts of that init, an in-place
+	// init a reload superseded, are skipped (initSuperseded)
+	superseded func(initKey string) bool
 	// pool: the target's pool, kept across the apply rounds (targetPool): reopened each round, an
 	// app target opened every connection again each round, and each new one could catch a lost
 	// handshake (Manticore 32.1.3, 07/12)
@@ -1042,6 +1046,9 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 	case m.Schema != nil:
 		return m.GTID, a.applySchema(ctx, db, *m.Schema, done)
 	case m.Init != nil:
+		if a.initSuperseded(m.Init) {
+			return m.GTID, nil
+		}
 		return m.GTID, a.applyInitPart(ctx, db, m, files, done)
 	case m.DDL != nil:
 		return m.GTID, a.applyDDL(ctx, db, *m.DDL, done)
