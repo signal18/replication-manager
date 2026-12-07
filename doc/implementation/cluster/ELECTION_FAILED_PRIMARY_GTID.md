@@ -2,7 +2,7 @@
 
 Code: `cluster/cluster_fail.go` (`failedPrimaryGTID`, `buildFailedPrimaryGTID`, `newFailedPrimaryGTID`,
 `failedMasterSeqnos`), `utils/gtid/gtid.go` (`Identity`, `List.MergeByIdentity`). Tests:
-`cluster/cluster_fail_gtid_identity_test.go`, `utils/gtid/gtid_identity_test.go`, and the named-only regtest
+`cluster/cluster_fail_gtid_identity_test.go`, `cluster/cluster_fail_ignored_donor_test.go`, `utils/gtid/gtid_identity_test.go`, and the named-only regtest
 `testElectionPendingRelayLogCatchUp` (`regtest/test_election_gtid_pending_catchup.go`).
 
 ## What is ranked
@@ -34,7 +34,8 @@ failed master's history: for each such identity, the higher of its executed and 
   1. those of the master's last-known executed set (`GTIDBinlogPos`, the last refresh that completed; it survives
      the failure and is not modified);
   2. those of the retrieved sets of the replicas whose managed channel has the failed master as its source
-     (`GetMasterFromReplication`, the topology's own resolution);
+     (`GetMasterFromReplication`, the topology's own resolution), leaving out the replicas the election excludes (see
+     "Excluded replicas");
   3. the master's own untagged UUID (`HashUUID`), when known.
 - **Progress** (`failedPrimaryGTID.progress`): `executed.MergeByIdentity(retrieved)`, then the entries whose identity
   is relevant, then the existing `GetSeqNos()`. An identity that is not relevant contributes nothing, whichever set
@@ -61,7 +62,7 @@ PostgreSQL and replicas without GTID replication are unchanged. The ranking whil
   stream; for MySQL the namespace of a sequence is the UUID plus its optional tag, and the same tag under two UUIDs is two sequences.
 - **What it is now.** For a replica on the MySQL or Percona GTID path, the score is its **executed** progress on the identities of the
   master's history: the identities of the master's cached executed set (`GTIDBinlogPos`), the master's own untagged UUID and the
-  identities of the Retrieved sets of the replicas whose managed channel has the master as its source (membership only: received
+  identities of the Retrieved sets of the replicas whose managed channel has the master as its source and that the election does not exclude (membership only: received
   sequences never count while the master is alive). It is the same reference as the failed master's (`masterGTIDFor`, read once per
   election, before the loop) and the same score (`failedPrimaryGTID.progress`, with no Retrieved set). An identity outside the
   reference counts for nothing, whichever set holds it; a historical UUID of the master carrying the same tag is its own identity.
@@ -96,12 +97,13 @@ Each election call writes one line to the election log, after the relevant ident
 gave (the master's last-known executed set, the Retrieved sets of the attributed replicas, the master's own UUID). Counts
 only: no GTID text. A missing last-known executed set alone is not the fallback while another source gives an identity.
 
-- Master failed, at least one replica of the cluster on the MySQL or Percona GTID path, identities established: INFO during a
+- Master failed, at least one replica of the cluster that the election does not exclude on the MySQL or Percona GTID path, identities established: INFO during a
   failover attempt (`forcingLog`), DEBUG on a monitoring tick.
 - Same, no identity established (the compatibility fallback, which may understate a replica with an empty Retrieved set):
   WARN during a failover attempt, DEBUG on a tick, as `elecSkipLevel` does, because `electFailoverCandidate` also runs on every
   tick while the master is failed.
-- Master alive, or no replica on that path (MariaDB, PostgreSQL, no GTID replication, another cluster): no line.
+- Master alive, or no replica on that path that the election keeps (MariaDB, PostgreSQL, no GTID replication, another cluster, ignored or
+  ruled out by its monitor plugin): no line.
 
 It is a diagnostic of one call, not a tracked state: no state is added.
 
@@ -123,6 +125,21 @@ It is a diagnostic of one call, not a tracked state: no state is added.
   external source) are covered by unit tests only: the multi-tier regtest could not establish its premise (inconclusive), and no runtime run
   carried a tag under a second UUID.
 
+## Excluded replicas
+
+Release `4845bb091` decides that an ignored server takes no part in the failover election at any step: `electFailoverCandidate` sets
+`Ignoredconf` for a server that is on the ignore list, belongs to another cluster, or is ruled out by its monitor plugin
+(`!isFailoverCandidate`) and skips it before any comparison; `electSwitchoverCandidate` skips the same servers. That includes the
+reference: `masterGTIDFor` applies the same predicate first, before the managed channel of a replica is read, the replica is counted or an
+identity is added, so an excluded replica adds no identity and cannot change the score or the rank of another replica. A replica donates only
+through the Retrieved_Gtid_Set of its managed channel (membership); its executed set adds no identity directly. The reference then decides which
+sequences in the OTHER replicas' executed and retrieved sets count in their scores: that is how an identity only an excluded replica had
+received could raise another replica's score. The master's last-known executed set and its own UUID still seed the reference; an identity only an excluded replica holds is not recovered from it, which can leave a
+stale reference less complete. The predicate is not `isSlaveElectable`: a replica that cannot be promoted now (SQL thread stopped, semi-sync out of
+sync) still donates, and the refusal of `electFailoverCandidate` when the highest score belongs to such a replica is unchanged.
+`ServerMonitor.IsFailoverCandidate` is constant `true`, so for a database server the monitor-plugin clause is parity with the election and
+is not exercised by the unit tests.
+
 ## Channels (T27)
 
 The change only ranks. It stops, repoints and resets no channel. The regtest stops the receiver of one replica
@@ -135,6 +152,6 @@ only the managed channel: see `REPLICATION_INTERFACE.md`, "The managed link's ch
 
 ## Test
 
-Unit: `go test ./utils/gtid/` and `go test ./cluster/ -run 'FailedPrimaryGTID|IsReplicatingFromFailedMaster|LiveGTID'`.
+Unit: `go test ./utils/gtid/` and `go test ./cluster/ -run 'FailedPrimaryGTID|IsReplicatingFromFailedMaster|LiveGTID|IgnoredDonor'`.
 Regtest (T13), by name only, on a MySQL or Percona master-slave cluster of one master and two replicas:
 `/api/clusters/<cluster>/tests/actions/run/testElectionPendingRelayLogCatchUp`.

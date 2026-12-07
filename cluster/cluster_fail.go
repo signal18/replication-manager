@@ -873,7 +873,7 @@ func (cluster *Cluster) isReplicatingFromFailedMaster(sl *ServerMonitor) bool {
 // master's UUID or its executed set. It is what the election diagnostic logs.
 type failedPrimaryGTIDSources struct {
 	master    string // the failed master's URL
-	applies   bool   // the master is failed and a replica of the cluster is on the MySQL or Percona GTID path: the failed-master reading above is used
+	applies   bool   // the master is failed and a replica of the cluster that the election does not exclude is on the MySQL or Percona GTID path: the failed-master reading above is used
 	reference int    // entries of the master's last-known executed set (0: no refresh of the master ever completed, or the set it read is empty)
 	replicas  int    // replicas whose managed channel has the failed master as its source
 	retrieved int    // entries in their Retrieved sets, counted per replica: an identity held by several replicas counts once for each
@@ -882,8 +882,8 @@ type failedPrimaryGTIDSources struct {
 }
 
 // diagnostic is the line an election logs about its relevant identities, once per election and never per replica; no level and no
-// text when the failed-master reading of the MySQL or Percona GTID path does not apply (the master is alive, or no replica is on that
-// path). The level follows forcingLog as elecSkipLevel does, because electFailoverCandidate also runs on every monitoring tick while
+// text when the failed-master reading of the MySQL or Percona GTID path does not apply (the master is alive, or no replica the
+// election keeps is on that path). The level follows forcingLog as elecSkipLevel does, because electFailoverCandidate also runs on every monitoring tick while
 // the master is failed: the compatibility fallback, a degraded ranking, is a WARNING in a real failover attempt and DEBUG on a poll;
 // the sources of an established set are INFO in an attempt and DEBUG on a poll. A missing last-known executed set alone is not the
 // fallback while a replica's Retrieved set or the master's own UUID gives an identity.
@@ -952,7 +952,11 @@ func (cluster *Cluster) masterGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, fa
 	src := failedPrimaryGTIDSources{master: m.URL, own: m.HashUUID != 0}
 	var retrieved []*gtid.List
 	for _, sl := range l {
-		if sl.SourceClusterName != cluster.Name || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		// A server the election excludes takes no part in it at any step (4845bb091): it is no donor of the reference either, skipped
+		// before its managed channel is read, counted or an identity added, by the predicate of electFailoverCandidate (Ignoredconf) and
+		// electSwitchoverCandidate. Not isSlaveElectable: that decides who may be elected, not whose history is the master's.
+		if sl.IsIgnored() || sl.SourceClusterName != cluster.Name || !isFailoverCandidate(sl) ||
+			!sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
 			continue
 		}
 		src.applies = true
