@@ -204,6 +204,11 @@ type Config struct {
 	// false); by default each load table has one writer at a time, its rows written in the order
 	// they come: its pages land contiguous, and a cold scan reads them with read-ahead
 	NoPkOrder bool `toml:"no_pk_order,omitempty" json:"noPkOrder,omitempty"`
+	// NoLanes: an init read by several source sessions reads its driving key in order, one range
+	// after the other (replication-plugin-init-lanes false); by default it reads lanes of the key at
+	// once (one per destination partition of the key's leading column, else equal spans), each in
+	// key order (CDC_S3_STREAM.md, "The load speed of a build", 15)
+	NoLanes bool `toml:"no_lanes,omitempty" json:"noLanes,omitempty"`
 	// PkRebuild: each InnoDB load table of a version is also rebuilt in primary-key order before
 	// its exchange (ALTER TABLE ... FORCE, Threads at once, no deadline;
 	// replication-plugin-load-pk-rebuild, off by default: a second write of the whole version)
@@ -675,6 +680,9 @@ type Status struct {
 	// when more were asked (the source refused the lock step: its BACKUP privilege), "" none
 	SourceReaders  int    `json:"sourceReaders,omitempty"`
 	SourceReadNote string `json:"sourceReadNote,omitempty"`
+	// SourceLanes: the lanes the last init's readers read at once (one per destination partition,
+	// or equal spans of the driving key: CDC_S3_STREAM.md, "The load speed of a build", 15); 0 one
+	SourceLanes int `json:"sourceLanes,omitempty"`
 	// Stages: the time each stage of a build took since the plugin started (busy time summed over
 	// the goroutines running it, and its count): where a build's time goes (CDC_S3_STREAM.md, "The
 	// load speed of a build")
@@ -1346,6 +1354,10 @@ type TableFiles struct {
 	// KeyColumns in a row of Inserts, for a build that deletes the part's keys first (an in-place
 	// build's first window, a part applied again after a failed one) to take them from the rows
 	KeyPositions []int `json:"keyPositions,omitempty"`
+	// Fresh: the rows are new to the table, none of their keys can be there (an init part of a
+	// version's build, no delete pass): a plain INSERT, never a REPLACE or an upsert (no key lookup
+	// per row; CDC_S3_STREAM.md, "The load speed of a build", 16)
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 // StageTime is the time one stage of a build took: Ms busy (summed over its goroutines), Count runs.

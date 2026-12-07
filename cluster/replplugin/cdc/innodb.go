@@ -153,11 +153,15 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	// a large part (an init's, a bulk change) into a row engine: one LOAD DATA LOCAL when the
 	// target allows it, the INSERTs when it refuses (local_infile off: a hardened target)
 	if t.InsertRows >= bulkLoadMinRows && t.Inserts != "" && !localInfileRefused.Load() {
-		q, err := applyDeleteThenLoadRow(ctx, conn, schema, table, t, files, name, keys)
-		if err == nil || !isLocalInfileRefused(err) {
+		// the keys deleted through a join (one lookup each), the rows loaded with one LOAD DATA LOCAL
+		if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 			return q, err
 		}
-		localInfileRefused.Store(true)
+		loaded, q, err := LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
+		if err != nil || loaded {
+			return q, err
+		}
+		t.Deletes, t.DeleteRows = "", 0 // deleted already: the rows inserted
 	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
 }
@@ -170,24 +174,30 @@ const bulkLoadMinRows = 5000
 // localInfileRefused: the target refused LOAD DATA LOCAL once; this process inserts from then on.
 var localInfileRefused atomic.Bool
 
+// LoadRowsLocal loads rows (LOAD DATA's text, from memory) into schema.table with one LOAD DATA
+// LOCAL, unless the target refused it once (local_infile off: a hardened target): loaded false then,
+// and the caller inserts them (the rule of the MariaDB destination's row engines, shared with the
+// destinations of the plugins: a version's part straight into its partition's table, S3/packed Aria).
+func LoadRowsLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte) (bool, string, error) {
+	if localInfileRefused.Load() {
+		return false, "", nil
+	}
+	q, err := dbhelper.LoadDataLocal(ctx, conn, schema, table, name, rows)
+	if err != nil && isLocalInfileRefused(err) {
+		localInfileRefused.Store(true)
+		return false, q, nil
+	}
+	if err != nil {
+		return false, q, fmt.Errorf("load into %s.%s: %w", schema, table, err)
+	}
+	return true, q, nil
+}
+
 // isLocalInfileRefused: the server refuses LOAD DATA LOCAL (local_infile off: 1148 on MariaDB,
 // 3948 on MySQL, 4166 its client-side form).
 func isLocalInfileRefused(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && (me.Number == 1148 || me.Number == 3948 || me.Number == 4166)
-}
-
-// applyDeleteThenLoadRow is ApplyDeleteThenLoad for a row engine: the keys deleted through a join
-// (one lookup each), the rows loaded with one LOAD DATA LOCAL.
-func applyDeleteThenLoadRow(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error) {
-	if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
-		return q, err
-	}
-	q, err := dbhelper.LoadDataLocal(ctx, conn, schema, table, name, files[t.Inserts])
-	if err != nil {
-		return q, fmt.Errorf("load into %s.%s: %w", schema, table, err)
-	}
-	return "", nil
 }
 
 func (InnoDB) Truncate(ctx context.Context, conn *sqlx.Conn, schema, table string) error {

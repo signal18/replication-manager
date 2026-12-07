@@ -3901,6 +3901,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
 			return err
 		}
+	case "replication-plugin-init-lanes":
+		// an init's source read in lanes of its driving key at once; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginInitLanes(); err != nil {
+			return err
+		}
 	case "replication-plugin-load-pk-rebuild":
 		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {

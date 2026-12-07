@@ -355,7 +355,12 @@ func IndexPartitionTouchedSQL(schema, part, deltaSchema, del string, sk SourceKe
 // caller points the partition's reader at next; after drops current, sets the partition's applied
 // order to upTo, then empties its rows to put. Run again after a stop anywhere, they give the same
 // partition: before the applied order is set, the rows to put still hold their rows with their order.
-func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSchema, replace, del, applied, engine string, sources []SourceKey, from, upTo int64) (build, after []string, err error) {
+//
+// fresh (IndexPartitionFresh): current holds no row and no entry of (from, upTo] exists, so next is
+// the partition's rows to put alone: made empty in engine, then filled by one INSERT ... SELECT of
+// cols (the destination's columns, the order column left out). MariaDB only, as the whole
+// per-partition destination (repl-mariadb-s3-cdc refuses another target).
+func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSchema, replace, del, applied, engine string, sources []SourceKey, from, upTo int64, fresh bool, cols []string) (build, after []string, err error) {
 	t, err := quotedTable(schema, current)
 	if err != nil {
 		return nil, nil, err
@@ -387,6 +392,25 @@ func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSche
 		"INSERT INTO " + w + " SELECT t.*, 0 FROM " + t + " AS t",
 		"REPLACE INTO " + w + " SELECT * FROM " + r + " PARTITION (" + p + ")",
 	}
+	if fresh {
+		// the partition holds nothing yet and no entry reaches its rows to put: next is made empty
+		// in the pack engine (its order column dropped, its engine changed: no row to copy), then
+		// filled from the rows to put with one INSERT (a key is unique in them: no REPLACE, no key
+		// lookup), never through an InnoDB copy converted after (two full writes, the conversion
+		// one at a time: 21k rows/s on a test host, 07/12)
+		if len(cols) == 0 {
+			return nil, nil, fmt.Errorf("partition %q: a fresh rebuild needs the destination's columns", partition)
+		}
+		build = []string{
+			"DROP TABLE IF EXISTS " + w,
+			"CREATE TABLE " + w + " LIKE " + r,
+			"ALTER TABLE " + w + " REMOVE PARTITIONING",
+			"ALTER TABLE " + w + " DROP COLUMN `" + SeqColumn + "`",
+			"ALTER TABLE " + w + " " + EngineClause(engine),
+			"INSERT INTO " + w + " (" + quoteColumns(cols) + ") SELECT " + quoteColumns(cols) + " FROM " + r + " PARTITION (" + p + ")",
+		}
+		sources = nil
+	}
 	for _, sk := range sources {
 		on, err := sourceKeyJoin(sk)
 		if err != nil {
@@ -394,10 +418,12 @@ func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSche
 		}
 		build = append(build, fmt.Sprintf("DELETE w FROM %s AS w JOIN %s AS k ON %s AND w.`%s` < k.`%s` WHERE k.`%s` > %d AND k.`%s` <= %d", w, d, on, SeqColumn, SeqColumn, SeqColumn, from, SeqColumn, upTo))
 	}
-	build = append(build,
-		"ALTER TABLE "+w+" DROP COLUMN `"+SeqColumn+"`",
-		"ALTER TABLE "+w+" "+EngineClause(engine),
-	)
+	if !fresh {
+		build = append(build,
+			"ALTER TABLE "+w+" DROP COLUMN `"+SeqColumn+"`",
+			"ALTER TABLE "+w+" "+EngineClause(engine),
+		)
+	}
 	after = []string{
 		"DROP TABLE IF EXISTS " + t,
 		// the applied order before the rows to put are emptied: a stop between the two keeps
@@ -406,6 +432,30 @@ func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSche
 		"ALTER TABLE " + r + " TRUNCATE PARTITION " + p,
 	}
 	return build, after, nil
+}
+
+// IndexPartitionFresh: the partition table part (in schema) holds no row and the index-mode delete
+// table del (in deltaSchema) holds no entry ordered in (from, upTo]: its rebuild is its rows to put
+// alone (RebuildIndexPartitionStatements' fresh). A missing part counts as empty. MariaDB only (the
+// per-partition destination's).
+func IndexPartitionFresh(ctx context.Context, conn *sqlx.Conn, schema, part, deltaSchema, del string, from, upTo int64) (bool, string, error) {
+	if has, q, err := TableExists(ctx, conn, schema, part); err != nil {
+		return false, q, err
+	} else if has {
+		if rows, q, err := TableHasRows(ctx, conn, schema, part); err != nil || rows {
+			return false, q, err
+		}
+	}
+	d, err := quotedTable(deltaSchema, del)
+	if err != nil {
+		return false, "", err
+	}
+	query := fmt.Sprintf("SELECT 1 FROM %s WHERE `%s` > ? AND `%s` <= ? LIMIT 1", d, SeqColumn, SeqColumn)
+	var one []int
+	if err := conn.SelectContext(ctx, &one, query, from, upTo); err != nil {
+		return false, query, err
+	}
+	return len(one) == 0, query, nil
 }
 
 // IndexDeltaMaxSeq is the highest order the delta tables of an index-mode destination hold.
@@ -475,11 +525,21 @@ func PurgeSourceKeys(ctx context.Context, conn *sqlx.Conn, schema, del string, s
 // ReplaceRowsWithSeq puts rows (the destination's columns) into an index-mode rows-to-put table,
 // each with the order seq.
 func ReplaceRowsWithSeq(ctx context.Context, conn *sqlx.Conn, schema, replace string, seq int64, rows [][]interface{}) (string, error) {
+	return putRowsWithSeq(ctx, conn, "REPLACE", schema, replace, seq, rows)
+}
+
+// InsertRowsWithSeq is ReplaceRowsWithSeq with a plain INSERT: rows new to the table (an init part
+// of a version's build), no key looked up per row. A key already there is an error, never replaced.
+func InsertRowsWithSeq(ctx context.Context, conn *sqlx.Conn, schema, replace string, seq int64, rows [][]interface{}) (string, error) {
+	return putRowsWithSeq(ctx, conn, "INSERT", schema, replace, seq, rows)
+}
+
+func putRowsWithSeq(ctx context.Context, conn *sqlx.Conn, verb, schema, replace string, seq int64, rows [][]interface{}) (string, error) {
 	with := make([][]interface{}, len(rows))
 	for i, r := range rows {
 		with[i] = append(append([]interface{}(nil), r...), seq)
 	}
-	return insertRows(ctx, conn, "REPLACE", schema, replace, with)
+	return insertRows(ctx, conn, verb, schema, replace, with)
 }
 
 // SetTableComment sets the comment of schema.table (at most 2048 characters: a delta table keeps

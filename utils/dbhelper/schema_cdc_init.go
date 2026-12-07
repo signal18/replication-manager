@@ -97,6 +97,31 @@ func keysetCondition(alias string, cols []string, key []interface{}, op string) 
 // the last one, open above). Read on an index of the key only, inside the caller's snapshot.
 // MariaDB and MySQL only (see above).
 func SelectRangeUpperKey(ctx context.Context, conn *sqlx.Conn, schema, table string, key []string, after []interface{}, limit int) ([]interface{}, string, error) {
+	return SelectRangeUpperKeyWithin(ctx, conn, schema, table, key, after, limit, nil)
+}
+
+// KeyLead bounds the leading column of a key, both ends included: one lane of an init's read
+// (the leading column's values From to To), read in key order apart from the other lanes.
+type KeyLead struct {
+	From, To int64
+}
+
+// leadCondition is "<col> BETWEEN ? AND ?" for lead (alias the column's table, "" none); "" for nil.
+func leadCondition(alias, col string, lead *KeyLead) (string, []interface{}) {
+	if lead == nil {
+		return "", nil
+	}
+	c := QuoteMySQLIdentifier(col)
+	if alias != "" {
+		c = alias + "." + c
+	}
+	return c + " BETWEEN ? AND ?", []interface{}{lead.From, lead.To}
+}
+
+// SelectRangeUpperKeyWithin is SelectRangeUpperKey inside a lane: only the keys whose leading
+// column is within lead (nil: every key). MariaDB and MySQL only, as SelectRangeUpperKey: a
+// PostgreSQL source's initial load is its capture's own (an early error).
+func SelectRangeUpperKeyWithin(ctx context.Context, conn *sqlx.Conn, schema, table string, key []string, after []interface{}, limit int, lead *KeyLead) ([]interface{}, string, error) {
 	if IsPostgresConn(conn) {
 		return nil, "", fmt.Errorf("a CDC init range of a PostgreSQL source is not read here: its capture has its own initial load")
 	}
@@ -109,13 +134,19 @@ func SelectRangeUpperKey(ctx context.Context, conn *sqlx.Conn, schema, table str
 	}
 	query := "SELECT " + quoteColumns(key) + " FROM " + quoted
 	var args []interface{}
+	var conds []string
 	if len(after) > 0 {
 		where, a, err := keysetCondition("", key, after, ">")
 		if err != nil {
 			return nil, "", err
 		}
-		query += " WHERE " + where
-		args = a
+		conds, args = append(conds, where), a
+	}
+	if c, a := leadCondition("", key[0], lead); c != "" {
+		conds, args = append(conds, c), append(args, a...)
+	}
+	if len(conds) > 0 {
+		query += " WHERE " + strings.Join(conds, " AND ")
 	}
 	query += fmt.Sprintf(" ORDER BY %s LIMIT 1 OFFSET %d", quoteColumns(key), limit-1)
 	row, err := conn.QueryxContext(ctx, query, args...)
@@ -140,8 +171,22 @@ func SelectRangeUpperKey(ctx context.Context, conn *sqlx.Conn, schema, table str
 // the CDC loads each destination partition in the order its rows come, its pages contiguous only
 // when that is the key's (a sort of one range, nothing when the plan reads the key's order).
 func RangeQuery(sql string, cols []string, after, upTo []interface{}) (string, []interface{}, error) {
+	return RangeQueryWithin(sql, cols, after, upTo, nil)
+}
+
+// RangeQueryWithin is RangeQuery inside a lane: only the rows whose driving key's leading column
+// (cols[0]) is within lead (nil: no lane). A pure statement, every engine's (the PostgreSQL
+// source's initial load is its capture's own: never sent there).
+func RangeQueryWithin(sql string, cols []string, after, upTo []interface{}, lead *KeyLead) (string, []interface{}, error) {
 	var conds []string
 	var args []interface{}
+	if lead != nil {
+		if len(cols) == 0 {
+			return "", nil, fmt.Errorf("a lane of the key needs its columns")
+		}
+		c, a := leadCondition("d", cols[0], lead)
+		conds, args = append(conds, c), append(args, a...)
+	}
 	if len(after) > 0 {
 		c, a, err := keysetCondition("d", cols, after, ">")
 		if err != nil {

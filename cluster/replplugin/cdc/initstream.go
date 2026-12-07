@@ -89,6 +89,9 @@ type selectSource struct {
 	// minOf: index mode, the source table column the partition column comes from: the init's
 	// earliest value is read there (a lower bound of the query's: its index, never the join)
 	minOf *field
+	// part: the destination's partitioning (nil none): its partitions cut the read into lanes when
+	// it partitions by the driving key's leading column (lanes)
+	part *partitioning
 	// readers: the sessions reading the ranges at once, each on a snapshot opened at the same
 	// point of the binary log (openReaders); none: conn reads them one after the other
 	readers []*sqlx.Conn
@@ -244,6 +247,8 @@ func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}
 // open above, the last one).
 type keyRange struct {
 	after, upTo []interface{}
+	// lead: the lane the range belongs to (its leading key column's span), nil none
+	lead *dbhelper.KeyLead
 }
 
 // eachParallel reads the source's ranges with its readers at once: conn gives the ranges' bounds
@@ -324,34 +329,61 @@ func (s *selectSource) eachParallel(parent context.Context, fn func([]interface{
 	return err
 }
 
+// driveKey is the table and the key the ranges of the source follow: the table's own key, or the
+// index's driving table's primary key.
+func (s *selectSource) driveKey() (schema, table string, key []string) {
+	if s.query != "" {
+		return s.drive.schema, s.drive.table, s.drive.pk
+	}
+	return s.schema, s.table, s.key
+}
+
 // bounds gives the ranges of the source one after the other (more: another follows), never
 // walking the keys twice: a key of one integer column is cut by arithmetic, from its MIN and MAX
 // (its index, no scan) and the table's estimated rows, each range range-step rows wide on average
 // and at most 4 x range-step keys (a key is unique: never more rows than keys); another key by a
 // probe of the key range-step rows on (SelectRangeUpperKey), on conn while the readers read.
 func (s *selectSource) bounds(ctx context.Context) (func() (keyRange, bool, error), error) {
-	schema, table, key := s.schema, s.table, s.key
-	if s.query != "" {
-		schema, table, key = s.drive.schema, s.drive.table, s.drive.pk
+	return s.boundsWithin(ctx, nil, 0)
+}
+
+// rangeWidth is the keys one range of a key of one integer column spans, its MIN to its MAX lo..hi:
+// range-step rows on average, at most 4 x range-step keys.
+func (s *selectSource) rangeWidth(ctx context.Context, lo, hi int64) int64 {
+	schema, table, _ := s.driveKey()
+	step := int64(s.step)
+	if est, _, _ := dbhelper.EstimateTableRows(ctx, s.db, schema, table); est > 0 {
+		return max(step, min(4*step, step*(hi-lo+1)/est))
 	}
+	return step
+}
+
+// boundsWithin is bounds inside one lane (lead: the span of the key's leading column; nil the whole
+// key), its ranges cut width keys apart when the key is one integer column (0: rangeWidth).
+func (s *selectSource) boundsWithin(ctx context.Context, lead *dbhelper.KeyLead, width int64) (func() (keyRange, bool, error), error) {
+	schema, table, key := s.driveKey()
 	if len(key) == 1 {
-		lo, hi, ok, q, err := dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0])
-		if err != nil {
-			return nil, fmt.Errorf("%w (%s)", err, q)
+		lo, hi, ok := int64(0), int64(0), false
+		if lead != nil {
+			lo, hi, ok = lead.From, lead.To, true
+		} else {
+			var q string
+			var err error
+			if lo, hi, ok, q, err = dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0]); err != nil {
+				return nil, fmt.Errorf("%w (%s)", err, q)
+			}
 		}
 		if ok {
-			step := int64(s.step)
-			width := step
-			if est, _, _ := dbhelper.EstimateTableRows(ctx, s.db, schema, table); est > 0 {
-				width = max(step, min(4*step, step*(hi-lo+1)/est))
+			if width <= 0 {
+				width = s.rangeWidth(ctx, lo, hi)
 			}
 			var after []interface{}
 			from := lo - 1 // the first range starts at lo
 			return func() (keyRange, bool, error) {
-				r := keyRange{after: after}
+				r := keyRange{after: after, lead: lead}
 				upTo := from + width
 				if upTo >= hi {
-					return r, false, nil // the last range, open above
+					return r, false, nil // the last range, open above (its lane's end bounds it)
 				}
 				r.upTo = []interface{}{upTo}
 				from, after = upTo, []interface{}{upTo}
@@ -361,11 +393,11 @@ func (s *selectSource) bounds(ctx context.Context) (func() (keyRange, bool, erro
 	}
 	var after []interface{}
 	return func() (keyRange, bool, error) {
-		upTo, q, err := dbhelper.SelectRangeUpperKey(ctx, s.conn, schema, table, key, after, s.step)
+		upTo, q, err := dbhelper.SelectRangeUpperKeyWithin(ctx, s.conn, schema, table, key, after, s.step, lead)
 		if err != nil {
 			return keyRange{}, false, fmt.Errorf("%w (%s)", err, q)
 		}
-		r := keyRange{after: after, upTo: upTo}
+		r := keyRange{after: after, upTo: upTo, lead: lead}
 		if upTo == nil {
 			return r, false, nil
 		}
@@ -378,6 +410,80 @@ func (s *selectSource) bounds(ctx context.Context) (func() (keyRange, bool, erro
 		}
 		return r, true, nil
 	}, nil
+}
+
+// leadPartitioned: the destination partitions by a range of integers of col, the driving key's
+// leading column (the index's partition column is that column of the driving table, or the copied
+// table's): its partitions are spans of col.
+func (s *selectSource) leadPartitioned(col string) bool {
+	if s.part == nil || !s.part.integer() {
+		return false
+	}
+	if s.query == "" {
+		return strings.EqualFold(s.partColumn, col)
+	}
+	return s.minOf != nil && s.drive != nil && strings.EqualFold(s.minOf.schema, s.drive.schema) &&
+		strings.EqualFold(s.minOf.orgTable, s.drive.table) && strings.EqualFold(s.minOf.orgName, col)
+}
+
+// noLanes: replication-plugin-init-lanes off (wire.Config.NoLanes), set at the plugin's start: the
+// key read in order, one lane
+var noLanes atomic.Bool
+
+// maxLanes: the most lanes an init's read is cut into (partitions beyond it: one lane, as before)
+const maxLanes = maxPartitions
+
+// lanes cuts the read of the source into lanes of the driving key's leading column, an integer
+// (CDC_S3_STREAM.md, "The load speed of a build", 15): one lane per destination partition when the
+// destination partitions by that column (a warehouse range), else as many equal spans as readers.
+// The readers read the lanes at once, each lane in key order: a part then holds the rows of several
+// partitions, each partition's rows in key order, and the receiver writes them at once, one writer
+// per partition. None (one lane, the whole key in order) with fewer than two readers, a key that
+// does not lead with an integer, or a single lane. width: the keys of one range of a one-column key.
+func (s *selectSource) lanes(ctx context.Context) ([]dbhelper.KeyLead, int64, error) {
+	if len(s.readers) < 2 || !s.rangeable() || noLanes.Load() {
+		return nil, 0, nil
+	}
+	schema, table, key := s.driveKey()
+	lo, hi, ok, q, err := dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0])
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w (%s)", err, q)
+	}
+	if !ok || hi <= lo {
+		return nil, 0, nil
+	}
+	width := int64(0)
+	if len(key) == 1 {
+		width = s.rangeWidth(ctx, lo, hi)
+	}
+	return cutLanes(lo, hi, len(s.readers), width, s.leadPartitioned(key[0]), s.part), width, nil
+}
+
+// cutLanes cuts lo..hi (both included) into lanes: at the partitions' starts of part when
+// partitioned, else into n equal spans, each at least width keys (one range); nil when a single
+// lane comes out or the partitions are more than maxLanes.
+func cutLanes(lo, hi int64, n int, width int64, partitioned bool, part *partitioning) []dbhelper.KeyLead {
+	var out []dbhelper.KeyLead
+	if partitioned {
+		for st := part.start(lo); st <= hi; st = part.next(st) {
+			if len(out) >= maxLanes {
+				return nil
+			}
+			out = append(out, dbhelper.KeyLead{From: max(st, lo), To: min(part.next(st)-1, hi)})
+		}
+	} else {
+		w := max((hi-lo+1+int64(n)-1)/int64(n), width, 1)
+		for f := lo; f <= hi; f += w {
+			out = append(out, dbhelper.KeyLead{From: f, To: min(f+w-1, hi)})
+			if f > hi-w { // the next step would overflow past hi
+				break
+			}
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
 }
 
 // readRange reads range r whole on c: the index's query, or the table's select, restricted to the
@@ -394,7 +500,7 @@ func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) 
 	} else {
 		cols = s.drive.cols
 	}
-	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
+	query, args, err := dbhelper.RangeQueryWithin(sql, cols, r.after, r.upTo, r.lead)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +526,7 @@ type encodedChunk struct {
 type rowEncoder func(c *encodedChunk, vals [][]byte) error
 
 // eachEncoded is the read of a source by several readers that encode their own ranges (CDC_S3_STREAM.md,
-// "The load speed of a build", 11): each reader scans its range into raw values (sql.RawBytes:
+// "The load speed of a build", 11 and 15): each reader scans its range into raw values (sql.RawBytes:
 // no value boxed nor copied), encodes each row with enc into the range's chunk, and sink gets the
 // chunks one at a time. false: no readers, the rows go through each.
 func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink func(*encodedChunk) error) (bool, error) {
@@ -429,51 +535,109 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	next, err := s.bounds(ctx)
+	// the lanes of the read (one per destination partition, or equal spans of the key): read at
+	// once, round-robin, each in key order; none: the whole key, one lane
+	leads, width, err := s.lanes(ctx)
 	if err != nil {
 		return true, err
 	}
-	// the ranges are numbered as cut, and their chunks go to sink in that order (the key's
-	// order): a destination partition then receives its rows in key order, part after part, and
-	// its table's pages land contiguous (replication-plugin-load-pk-order). At most 2 ranges per
-	// reader are between their cut and their hand-over (inFlight: T18), the ones read ahead of a
-	// slow range waiting for it.
+	type lane struct {
+		next func() (keyRange, bool, error)
+		cut  int // the ranges cut so far, numbered in the lane
+	}
+	newLane := func(lead *dbhelper.KeyLead) (*lane, error) {
+		next, err := s.boundsWithin(ctx, lead, width)
+		if err != nil {
+			return nil, err
+		}
+		return &lane{next: next}, nil
+	}
+	var pendingLanes []*dbhelper.KeyLead
+	for i := range leads {
+		pendingLanes = append(pendingLanes, &leads[i])
+	}
+	if len(leads) == 0 {
+		pendingLanes = []*dbhelper.KeyLead{nil}
+	}
+	// at most one lane per reader read at once: a lane done, the next one opens
+	openLanes := min(len(s.readers), len(pendingLanes))
+	laneNote.Store(int64(len(leads)))
+	// the ranges are numbered as cut within their lane, and the chunks of a lane go to sink in that
+	// order (the key's order): a destination partition then receives its rows in key order, part
+	// after part, and its table's pages land contiguous (replication-plugin-load-pk-order). The lanes
+	// are cut in turn (round-robin), so the readers read several lanes at once and a part holds the
+	// rows of several partitions. At most 2 ranges per reader are between their cut and their
+	// hand-over (inFlight: T18), the ones read ahead of a slow range of their lane waiting for it.
 	type numbered struct {
-		i int
-		r keyRange
+		lane, i int
+		r       keyRange
 	}
 	ranges := make(chan numbered)
 	inFlight := make(chan struct{}, 2*len(s.readers))
 	type result struct {
-		i   int
-		c   *encodedChunk
-		err error
+		lane, i int
+		c       *encodedChunk
+		err     error
 	}
 	out := make(chan result)
 	var wg, readers sync.WaitGroup
 	var boundErr error
 	wg.Add(1)
-	go func() { // the bounds, on conn
+	go func() { // the bounds, on conn, the open lanes in turn
 		defer wg.Done()
 		defer close(ranges)
-		for i := 0; ; i++ {
+		active := map[int]*lane{}
+		var order []int // the open lanes' ids, in turn
+		nextID := 0
+		open := func() error {
+			for len(active) < openLanes && len(pendingLanes) > 0 {
+				l, err := newLane(pendingLanes[0])
+				if err != nil {
+					return err
+				}
+				pendingLanes = pendingLanes[1:]
+				active[nextID] = l
+				order = append(order, nextID)
+				nextID++
+			}
+			return nil
+		}
+		if err := open(); err != nil {
+			boundErr = err
+			cancel()
+			return
+		}
+		for turn := 0; len(order) > 0; {
 			select {
 			case inFlight <- struct{}{}:
 			case <-ctx.Done():
 				return
 			}
-			r, more, err := next()
+			turn %= len(order)
+			id := order[turn]
+			l := active[id]
+			r, more, err := l.next()
 			if err != nil {
 				boundErr = err
 				cancel()
 				return
 			}
 			select {
-			case ranges <- numbered{i, r}:
+			case ranges <- numbered{id, l.cut, r}:
 			case <-ctx.Done():
 				return
 			}
-			if !more {
+			l.cut++
+			if more {
+				turn++
+				continue
+			}
+			// the lane is done: the next one takes its turn
+			delete(active, id)
+			order = append(order[:turn], order[turn+1:]...)
+			if err := open(); err != nil {
+				boundErr = err
+				cancel()
 				return
 			}
 		}
@@ -485,7 +649,7 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 			for r := range ranges {
 				ch, err := s.readRangeEncoded(ctx, c, r.r, enc)
 				select {
-				case out <- result{i: r.i, c: ch, err: err}:
+				case out <- result{lane: r.lane, i: r.i, c: ch, err: err}:
 				case <-ctx.Done():
 					return
 				}
@@ -497,16 +661,20 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	}
 	go func() { readers.Wait(); close(out) }()
 	var ferr error
-	pending, nextOut := map[int]*encodedChunk{}, 0
+	pending, nextOut := map[[2]int]*encodedChunk{}, map[int]int{}
 	for r := range out {
 		if ferr == nil && r.err != nil {
 			ferr = r.err
 		}
 		if ferr == nil {
-			pending[r.i] = r.c
-			for c, ok := pending[nextOut]; ok && ferr == nil; c, ok = pending[nextOut] {
-				delete(pending, nextOut)
-				nextOut++
+			pending[[2]int{r.lane, r.i}] = r.c
+			for k := [2]int{r.lane, nextOut[r.lane]}; ferr == nil; k[1] = nextOut[r.lane] {
+				c, ok := pending[k]
+				if !ok {
+					break
+				}
+				delete(pending, k)
+				nextOut[r.lane]++
 				ferr = sink(c)
 				<-inFlight
 			}
@@ -525,6 +693,9 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	return true, ferr
 }
 
+// laneNote: the lanes the last init read its source in (0: one, the whole key in order), for the status
+var laneNote atomic.Int64
+
 // readRangeEncoded reads range r on c into a chunk, each row encoded as it is scanned.
 func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r keyRange, enc rowEncoder) (*encodedChunk, error) {
 	read := timeStage(stageSourceRead)
@@ -539,7 +710,7 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 	} else {
 		cols = s.drive.cols
 	}
-	query, args, err := dbhelper.RangeQuery(sql, cols, r.after, r.upTo)
+	query, args, err := dbhelper.RangeQueryWithin(sql, cols, r.after, r.upTo, r.lead)
 	if err != nil {
 		return nil, err
 	}
@@ -1104,7 +1275,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 		}
 		ss := &selectSource{db: src, schema: tc.srcSchema, table: tc.srcTable, cols: cols, key: tc.pk, step: step}
 		if tc.part != nil {
-			ss.partColumn = tc.part.column
+			ss.partColumn, ss.part = tc.part.column, tc.part
 		}
 		j.src, j.elem.Source = ss, wire.InitSelect
 	case wire.InitBackup:
@@ -1140,7 +1311,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 		ss.drive = &meta.tables[0]
 	}
 	if meta.part != nil {
-		ss.partColumn = meta.part.column
+		ss.partColumn, ss.part = meta.part.column, meta.part
 		ss.minOf = meta.partitionOrigin()
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}

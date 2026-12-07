@@ -193,6 +193,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
 		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
+		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
 		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
@@ -426,6 +427,18 @@ func (cluster *Cluster) SwitchReplicationPluginLoadPkOrder() error {
 	}
 	off := !cluster.Conf.ReplicationPluginLoadPkOrder
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoPkOrder = off })
+}
+
+// SwitchReplicationPluginInitLanes switches replication-plugin-init-lanes (an init's source read in
+// lanes of its driving key at once) and writes it into the plugin TOMLs of the child (no_lanes):
+// each plugin restarts with it.
+func (cluster *Cluster) SwitchReplicationPluginInitLanes() error {
+	cluster.Conf.ReplicationPluginInitLanes = !cluster.Conf.ReplicationPluginInitLanes
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	off := !cluster.Conf.ReplicationPluginInitLanes
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoLanes = off })
 }
 
 // SwitchReplicationPluginLoadPkRebuild switches replication-plugin-load-pk-rebuild (a version's

@@ -126,7 +126,7 @@ export const cdcIndexRows = (s) => {
       ? [
           {
             key: 'Source readers',
-            value: <Text as='span' fontSize='sm' color={s.sourceReadNote ? 'orange.500' : undefined}>{`${s.sourceReaders} session(s) at one point of the binary log${s.sourceReadNote ? `: ${s.sourceReadNote}` : ''}`}</Text>
+            value: <Text as='span' fontSize='sm' color={s.sourceReadNote ? 'orange.500' : undefined}>{`${s.sourceReaders} session(s) at one point of the binary log${s.sourceLanes ? `, ${s.sourceLanes} lanes of the key read at once` : ''}${s.sourceReadNote ? `: ${s.sourceReadNote}` : ''}`}</Text>
           }
         ]
       : []),

@@ -103,7 +103,7 @@ func TestRebuildPartitionStatements(t *testing.T) {
 // emptied.
 func TestRebuildIndexPartitionStatements(t *testing.T) {
 	build, after, err := RebuildIndexPartitionStatements("a", "ol_p20261101", "ol_p20261101_g", "p20261101", "c", "ol_replace", "ol_delete", "ol_applied", "S3",
-		[]SourceKey{{Table: "tpcc.item", Columns: []string{"i_id"}}, {Table: "tpcc.order_line", Columns: []string{"ol_o_id", "ol_number"}}}, 4, 9)
+		[]SourceKey{{Table: "tpcc.item", Columns: []string{"i_id"}}, {Table: "tpcc.order_line", Columns: []string{"ol_o_id", "ol_number"}}}, 4, 9, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,36 @@ func TestRebuildIndexPartitionStatements(t *testing.T) {
 	if strings.Contains(got, "RENAME") {
 		t.Fatal("never a RENAME:\n" + got)
 	}
-	if _, _, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_g", "p1", "c", "r", "d", "x", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1); err == nil {
+	if _, _, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_g", "p1", "c", "r", "d", "x", "S3", []SourceKey{{Table: "tpcc.item'; DROP", Columns: []string{"i_id"}}}, 0, 1, false, nil); err == nil {
 		t.Fatal("an invalid source table must be refused")
+	}
+}
+
+// A fresh partition (a version's first pack): next made empty in the pack engine, then one INSERT of
+// the rows to put, the destination's columns only; no REPLACE, no copy of the empty table, no
+// delete pass, no conversion of a filled table.
+func TestRebuildIndexPartitionStatementsFresh(t *testing.T) {
+	build, after, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_g", "p1", "c", "ol_replace", "ol_delete", "ol_applied", EngineAriaPacked,
+		[]SourceKey{{Table: "tpcc.item", Columns: []string{"i_id"}}}, 4, 9, true, []string{"ol_w_id", "i_id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"DROP TABLE IF EXISTS `a`.`ol_p1_g`",
+		"CREATE TABLE `a`.`ol_p1_g` LIKE `c`.`ol_replace`",
+		"ALTER TABLE `a`.`ol_p1_g` REMOVE PARTITIONING",
+		"ALTER TABLE `a`.`ol_p1_g` DROP COLUMN `_cdc_seq`",
+		"ALTER TABLE `a`.`ol_p1_g` ENGINE=Aria TRANSACTIONAL=0 PAGE_CHECKSUM=0 ROW_FORMAT=PAGE",
+		"INSERT INTO `a`.`ol_p1_g` (`ol_w_id`, `i_id`) SELECT `ol_w_id`, `i_id` FROM `c`.`ol_replace` PARTITION (`p1`)",
+	}
+	if strings.Join(build, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("build:\n%s\nwant:\n%s", strings.Join(build, "\n"), strings.Join(want, "\n"))
+	}
+	if len(after) != 3 || !strings.HasPrefix(after[0], "DROP TABLE IF EXISTS `a`.`ol_p1`") {
+		t.Fatalf("after: %v", after)
+	}
+	if _, _, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_g", "p1", "c", "r", "d", "x", EngineAriaPacked, nil, 0, 1, true, nil); err == nil {
+		t.Fatal("a fresh rebuild without the columns must be refused")
 	}
 }
 

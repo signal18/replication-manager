@@ -40,8 +40,9 @@ const EngineAriaPacked = "AriaPacked"
 // that moves a table to an engine builds its clause here (T1). The engine is checked by the caller.
 func EngineClause(engine string) string {
 	if strings.EqualFold(engine, EngineAriaPacked) {
-		// a table aria_pack will pack: Aria, not transactional (its files closed and whole)
-		return "ENGINE=Aria TRANSACTIONAL=0 ROW_FORMAT=PAGE"
+		// a table aria_pack will pack: Aria, not transactional (its files closed and whole), no page
+		// checksum (written once, packed, rebuilt from its delta after a crash: never repaired)
+		return "ENGINE=Aria TRANSACTIONAL=0 PAGE_CHECKSUM=0 ROW_FORMAT=PAGE"
 	}
 	c := "ENGINE=" + engine
 	if strings.EqualFold(engine, "S3") {

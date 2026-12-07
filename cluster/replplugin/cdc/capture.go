@@ -585,6 +585,7 @@ func (c *capture) statusLocked(state, errText string) {
 	}
 	c.st.Stages = stages.times()
 	c.st.SourceReaders = int(lastSourceReaders.Load())
+	c.st.SourceLanes = int(laneNote.Load())
 	if n, ok := sourceReadNote.Load().(string); ok {
 		c.st.SourceReadNote = n
 	}
@@ -775,6 +776,7 @@ func MainSource(dest Destination, src Source) {
 	spoolMaxMB = cfg.SpoolMaxMB
 	// the sessions an init reads its source with (replication-plugin-threads)
 	sourceReaders = min(threadsOf(cfg.Threads), maxSourceReaders)
+	noLanes.Store(cfg.NoLanes)
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}

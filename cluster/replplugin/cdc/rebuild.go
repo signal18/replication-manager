@@ -437,11 +437,43 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 	if err != nil {
 		return err
 	}
-	build, after, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, cur, next, partition, wire.CDCSchema, r, del, applied, d.Packer.PackEngine(), srcs, from, upTo)
+	fresh, cols, err := d.freshPartition(ctx, w, t, cur, del, from, upTo)
+	if err != nil {
+		return err
+	}
+	build, after, err := dbhelper.RebuildIndexPartitionStatements(t.Schema, cur, next, partition, wire.CDCSchema, r, del, applied, d.Packer.PackEngine(), srcs, from, upTo, fresh, cols)
 	if err != nil {
 		return err
 	}
 	return d.runRebuild(ctx, w, t, partition, next, build, after, round)
+}
+
+// freshPartition: the rebuild of a partition of an index-mode destination is its rows to put alone
+// (a version's first pack: its partition's table empty, no change entry in (from, upTo]), and the
+// pack engine takes rows (packed Aria: an Aria table before aria_pack; an S3 table is read-only):
+// next is then made empty in the pack engine and filled by one INSERT (CDC_S3_STREAM.md, "The load
+// speed of a build", 16). cols: the destination's columns.
+func (d *Rebuilder) freshPartition(ctx context.Context, w PartitionWork, t PartitionedDest, cur, del string, from, upTo int64) (bool, []string, error) {
+	if !strings.EqualFold(d.Packer.PackEngine(), dbhelper.EngineAriaPacked) || d.Describe == nil {
+		return false, nil, nil
+	}
+	conn, err := w.Session(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	defer conn.Close()
+	fresh, q, err := dbhelper.IndexPartitionFresh(ctx, conn, t.Schema, cur, wire.CDCSchema, del, from, upTo)
+	if err != nil {
+		return false, nil, fmt.Errorf("%w (%s)", err, q)
+	}
+	if !fresh {
+		return false, nil, nil
+	}
+	cols, _, err := d.Describe(ctx, conn, t.Schema, t.Table)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, cols, nil
 }
 
 // runRebuild runs a partition's rebuild on a session of its own: build (its next table made and

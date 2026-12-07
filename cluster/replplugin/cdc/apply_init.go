@@ -619,6 +619,9 @@ type initWrite struct {
 	// closed once it wrote it (orderTurns)
 	after map[string]<-chan struct{}
 	turn  map[string]chan struct{}
+	// fresh: a version's part with no delete pass, its rows new to the table (TableFiles.Fresh);
+	// partitioned: its groups are the destination's partitions (TableFiles.Partition)
+	fresh, partitioned bool
 }
 
 // orderTurns gives each load table group of w its turn after the previous part of the window
@@ -734,7 +737,7 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 	}
 	a.countPurgeSkipped(skipped)
 	a.initSkippedAdd(wire.InitKey(in.Index, in.Schema, in.Table), skipped)
-	return &initWrite{m: m, t: t, groups: groups, withDeletes: withDeletes, targets: targets}, nil
+	return &initWrite{m: m, t: t, groups: groups, withDeletes: withDeletes, targets: targets, fresh: v != nil && !withDeletes, partitioned: pt != nil}, nil
 }
 
 // writeInitPart writes a prepared init part, each group on its own session, threads at once,
@@ -769,7 +772,12 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 			if lt := w.targets[name]; lt != "" {
 				table = lt
 			}
-			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n}
+			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n, Fresh: w.fresh}
+			if w.partitioned && w.targets[name] == "" && !strings.HasPrefix(name, "#") {
+				// the partition every row goes to: a destination keeping its version's objects loads a
+				// fresh part straight into that partition's table (repl-mariadb-s3-cdc, packed Aria)
+				tf.Partition = name
+			}
 			keys := g.keys
 			if !w.withDeletes {
 				tf.Deletes, tf.DeleteRows = "", 0
@@ -1470,10 +1478,22 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 	w := PartitionWork{Now: now,
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
 		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
-			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), deadline, jobs)
+			return runPartitions(ctx, versionPackThreads(a.cfg), deadline, jobs)
 		},
 		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
 	return p.PackVersion(ctx, w)
+}
+
+// maxVersionPackThreads: the most partitions of a version packed at once. Each one's table is
+// written by one session; the Aria writes of a server do not add up past a few (dev3 07/12: one
+// session 433k rows/s, four on four tables 443k in all, eight 157k in all).
+const maxVersionPackThreads = 4
+
+// versionPackThreads is the partitions of a version packed at once at its init-end: the build's
+// replication-plugin-threads (nobody reads the version yet; the live index's rebuilds keep
+// replication-plugin-rebuild-threads), at most maxVersionPackThreads, never fewer than the rebuilds'.
+func versionPackThreads(cfg wire.Config) int {
+	return max(rebuildThreadsOf(cfg.RebuildThreads), min(threadsOf(cfg.Threads), maxVersionPackThreads))
 }
 
 // maintainDestination hands the partitioned destinations whose init is done to a
