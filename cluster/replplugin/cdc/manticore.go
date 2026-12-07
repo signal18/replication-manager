@@ -40,6 +40,9 @@ type Manticore struct {
 	// (ManticoreSingleTable), each table's rt_mem_limit (0: from memMB)
 	single  bool
 	rtMemMB int
+	// threads: the writers (Configure), the least number of partitions a RAM chunk budget is
+	// shared by
+	threads int
 	// part: each index table's partitioning (Configure, MakeTable), nil none
 	part map[string]*partitioning
 	// layout: each index table's real-time tables as found on the app (manticore_layout.go)
@@ -76,6 +79,7 @@ func (m *Manticore) Configure(cfg wire.Config) {
 	m.memMB = cfg.TargetMemoryMB
 	m.single = cfg.ManticoreSingleTable
 	m.rtMemMB = cfg.ManticoreRTMemLimitMB
+	m.threads = threadsOf(cfg.Threads)
 	if m.db == nil {
 		if db, err := manticoreVersionDB(cfg); err == nil && db != nil {
 			m.db = db

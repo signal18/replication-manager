@@ -103,12 +103,16 @@ func manticoreLocalsDDL(locals []string) string {
 }
 
 // manticoreRTMemLimitMB is the rt_mem_limit of each of n real-time tables written into an app of
-// memMB, set when it is not 0: one table 1/32 of the memory; one per partition, a quarter of it
-// over them (25 partitions in 16 GB: 163 MB each, 4 GB of RAM chunks, each saved at twice its size
-// at most), between Manticore's default (128 MB) and 2 GB. The default made a bulk init of 212M
-// rows write dozens of 128 MB disk chunks, merged again and again by auto-optimize; a larger RAM
-// chunk writes fewer, larger ones. 0 when the memory is unknown: Manticore's default.
-func manticoreRTMemLimitMB(memMB, n int, partitioned bool, set int) int {
+// memMB, set when it is not 0: one table 1/32 of the memory; one per partition, an eighth of it
+// over them, never over more than threads at the start (the partitions come one after the other:
+// counted from the threads, the first tables do not take the whole budget), between Manticore's
+// default (128 MB) and 2 GB. The RAM chunks of a version built beside the live index add to the
+// live one's, each saved at up to twice its size, beside 16 writers' batches: a quarter of 16 GB
+// over the first tables (2 GB each) took searchd past its 16 GB, OOM-killed (a test host, 07/12).
+// The default made a bulk init of 212M rows write dozens of 128 MB disk chunks, merged again and
+// again by auto-optimize; a larger RAM chunk writes fewer, larger ones. 0 when the memory is
+// unknown: Manticore's default.
+func manticoreRTMemLimitMB(memMB, n, threads int, partitioned bool, set int) int {
 	if set > 0 {
 		return set
 	}
@@ -118,7 +122,7 @@ func manticoreRTMemLimitMB(memMB, n int, partitioned bool, set int) int {
 	if !partitioned {
 		return min(max(memMB/32, 128), 2048)
 	}
-	return min(max(memMB/4/max(n, 1), 128), 2048)
+	return min(max(memMB/8/max(n, threads, 1), 128), 2048)
 }
 
 func (m *Manticore) partitioningOf(t string) *partitioning {
@@ -304,7 +308,7 @@ func (m *Manticore) ensurePartitions(ctx context.Context, conn *sqlx.Conn, t str
 		existing = nil
 	}
 	partitioned := len(missing) > 1 || missing[0] != manticoreAllPart
-	mem := manticoreRTMemLimitMB(m.memMB, len(existing)+len(missing), partitioned, m.rtMemMB)
+	mem := manticoreRTMemLimitMB(m.memMB, len(existing)+len(missing), m.threads, partitioned, m.rtMemMB)
 	live := !versionSuffixed(t)
 	for _, p := range missing {
 		pt := manticorePartTableName(t, p, live)

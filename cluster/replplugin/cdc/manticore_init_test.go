@@ -36,12 +36,13 @@ func manticoreMockConn(t *testing.T) (*sqlx.Conn, sqlmock.Sqlmock) {
 // keeps Manticore's default (no option).
 func TestManticoreRTMemLimit(t *testing.T) {
 	for _, tc := range []struct {
-		mem, n      int
-		partitioned bool
-		set, want   int
-	}{{0, 1, false, 0, 0}, {1024, 1, false, 0, 128}, {49152, 1, false, 0, 1536}, {262144, 1, false, 0, 2048},
-		{16384, 25, true, 0, 163}, {16384, 64, true, 0, 128}, {16384, 1, true, 0, 2048}, {16384, 25, true, 1024, 1024}, {0, 25, true, 512, 512}} {
-		if got := manticoreRTMemLimitMB(tc.mem, tc.n, tc.partitioned, tc.set); got != tc.want {
+		mem, n, threads int
+		partitioned     bool
+		set, want       int
+	}{{0, 1, 16, false, 0, 0}, {1024, 1, 16, false, 0, 128}, {49152, 1, 16, false, 0, 1536}, {262144, 1, 16, false, 0, 2048},
+		{16384, 29, 16, true, 0, 128}, {65536, 29, 16, true, 0, 282}, {16384, 2, 16, true, 0, 128}, {65536, 2, 16, true, 0, 512},
+		{16384, 25, 16, true, 1024, 1024}, {0, 25, 16, true, 512, 512}} {
+		if got := manticoreRTMemLimitMB(tc.mem, tc.n, tc.threads, tc.partitioned, tc.set); got != tc.want {
 			t.Errorf("%+v: %d", tc, got)
 		}
 	}
@@ -137,12 +138,12 @@ func TestManticoreVersionPerPartition(t *testing.T) {
 
 	conn2, mock2 := manticoreMockConn(t)
 	for _, p := range []string{v + "_p00000000000000", v + "_p00000000000025"} {
-		mock2.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS " + p + " (w bigint, v string attribute indexed) engine='columnar' rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock2.ExpectExec(regexp.QuoteMeta("CREATE TABLE IF NOT EXISTS " + p + " (w bigint, v string attribute indexed) engine='columnar' rt_mem_limit='1024M'")).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock2.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " optimize_cutoff='100000'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	mock2.ExpectExec(regexp.QuoteMeta("CREATE TABLE " + v + " type='distributed' local='" + v + "_p00000000000000' local='" + v + "_p00000000000025'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	for _, p := range []string{v + "_p00000000000000", v + "_p00000000000025"} {
-		mock2.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " rt_mem_limit='2048M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock2.ExpectExec(regexp.QuoteMeta("ALTER TABLE " + p + " rt_mem_limit='1024M'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	mock2.ExpectExec(regexp.QuoteMeta("REPLACE INTO " + v + "_p00000000000000 (id,w,v) VALUES (11,1,'a'),(13,2,'c')")).WillReturnResult(sqlmock.NewResult(0, 2))
 	mock2.ExpectExec(regexp.QuoteMeta("REPLACE INTO " + v + "_p00000000000025 (id,w,v) VALUES (12,30,'b')")).WillReturnResult(sqlmock.NewResult(0, 1))

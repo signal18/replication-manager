@@ -1453,8 +1453,10 @@ source's replication links and in the app's Monitor panel. Both modes (index and
     `CREATE TABLE IF NOT EXISTS` from the definition `MakeTable` kept, or `LIKE` an existing one
     after a restart, its merges given back), then its distributed table is defined again in the
     same one statement (CREATE the first time, ALTER after), and each table's `rt_mem_limit` set
-    to its share: a quarter of the app's memory over the partitions, 128 MB to 2 GB, or
-    `replication-plugin-manticore-rt-mem-limit`. A live table's new partition is named
+    to its share: an eighth of the app's memory over the partitions (never over fewer than the
+    threads: the first tables do not take it all), 128 MB to 2 GB, or
+    `replication-plugin-manticore-rt-mem-limit`; a quarter over the first tables (2 GB each) took
+    searchd past its 16 GB with the version's and the live index's RAM chunks together, OOM-killed. A live table's new partition is named
     `<t>_<partition>_v<stamp>`, never the name of a table an older version still keeps.
   - The layout is read back from the app (`SHOW TABLES`, `DESC <t>`: its locals, each one's
     partition the last `_p<digits>` or `_all` of its name). Deletes by attribute run on every
