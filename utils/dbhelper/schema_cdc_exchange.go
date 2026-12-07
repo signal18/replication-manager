@@ -401,13 +401,22 @@ func RebuildIndexPartitionStatements(schema, current, next, partition, deltaSche
 		if len(cols) == 0 {
 			return nil, nil, fmt.Errorf("partition %q: a fresh rebuild needs the destination's columns", partition)
 		}
+		// an S3 table takes no row: the rows go into an Aria table (S3's own format), moved to S3
+		// once filled (one copy of Aria pages, no InnoDB table converted)
+		fill := engine
+		if strings.EqualFold(engine, "S3") {
+			fill = EngineAriaPacked
+		}
 		build = []string{
 			"DROP TABLE IF EXISTS " + w,
 			"CREATE TABLE " + w + " LIKE " + r,
 			"ALTER TABLE " + w + " REMOVE PARTITIONING",
 			"ALTER TABLE " + w + " DROP COLUMN `" + SeqColumn + "`",
-			"ALTER TABLE " + w + " " + EngineClause(engine),
+			"ALTER TABLE " + w + " " + EngineClause(fill),
 			"INSERT INTO " + w + " (" + quoteColumns(cols) + ") SELECT " + quoteColumns(cols) + " FROM " + r + " PARTITION (" + p + ")",
+		}
+		if fill != engine {
+			build = append(build, "ALTER TABLE "+w+" "+EngineClause(engine))
 		}
 		sources = nil
 	}

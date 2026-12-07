@@ -450,11 +450,11 @@ func (d *Rebuilder) rebuildIndex(ctx context.Context, w PartitionWork, t Partiti
 
 // freshPartition: the rebuild of a partition of an index-mode destination is its rows to put alone
 // (a version's first pack: its partition's table empty, no change entry in (from, upTo]), and the
-// pack engine takes rows (packed Aria: an Aria table before aria_pack; an S3 table is read-only):
-// next is then made empty in the pack engine and filled by one INSERT (CDC_S3_STREAM.md, "The load
-// speed of a build", 16). cols: the destination's columns.
+// pack engine is packed Aria or S3: next is then made empty in Aria (an S3 table takes no row: it is
+// moved to S3 once filled) and filled by one INSERT (CDC_S3_STREAM.md, "The load speed of a
+// build", 16). cols: the destination's columns.
 func (d *Rebuilder) freshPartition(ctx context.Context, w PartitionWork, t PartitionedDest, cur, del string, from, upTo int64) (bool, []string, error) {
-	if !strings.EqualFold(d.Packer.PackEngine(), dbhelper.EngineAriaPacked) || d.Describe == nil {
+	if pe := d.Packer.PackEngine(); (!strings.EqualFold(pe, dbhelper.EngineAriaPacked) && !strings.EqualFold(pe, "S3")) || d.Describe == nil {
 		return false, nil, nil
 	}
 	conn, err := w.Session(ctx)

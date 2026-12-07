@@ -66,3 +66,16 @@ func TestListIndexObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A fresh partition of an S3 destination: filled in Aria (S3's own format), moved to S3 last.
+func TestRebuildIndexPartitionStatementsFreshS3(t *testing.T) {
+	build, _, err := RebuildIndexPartitionStatements("a", "ol_p1", "ol_p1_g", "p1", "c", "ol_replace", "ol_delete", "ol_applied", "S3", nil, 4, 9, true, []string{"ol_w_id", "i_id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(build, "\n")
+	want := "ALTER TABLE `a`.`ol_p1_g` ENGINE=Aria TRANSACTIONAL=0 PAGE_CHECKSUM=0 ROW_FORMAT=PAGE\nINSERT INTO `a`.`ol_p1_g` (`ol_w_id`, `i_id`) SELECT `ol_w_id`, `i_id` FROM `c`.`ol_replace` PARTITION (`p1`)\nALTER TABLE `a`.`ol_p1_g` ENGINE=S3 COMPRESSION_ALGORITHM=zlib"
+	if !strings.HasSuffix(got, want) || strings.Contains(got, "REPLACE INTO") {
+		t.Fatalf("%s", got)
+	}
+}

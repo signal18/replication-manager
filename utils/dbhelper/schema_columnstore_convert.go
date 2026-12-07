@@ -322,6 +322,27 @@ func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name str
 	return query, err
 }
 
+// LoadDataLocalWithSeq is LoadDataLocal into an index-mode rows-to-put table (CreateIndexDeltaTables):
+// the rows hold the columns cols, the order column SeqColumn is set to seq. MariaDB and MySQL (LOAD
+// DATA LOCAL); a PostgreSQL target has no such table (the S3 destination is MariaDB's): an error.
+func LoadDataLocalWithSeq(ctx context.Context, conn *sqlx.Conn, schema, table, name string, data []byte, cols []string, seq int64) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("LOAD DATA: MariaDB's")
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	if len(cols) == 0 {
+		return "", fmt.Errorf("%s.%s: no column to load", schema, table)
+	}
+	mysql.RegisterReaderHandler(name, func() io.Reader { return bytes.NewReader(data) })
+	defer mysql.DeregisterReaderHandler(name)
+	query := fmt.Sprintf("LOAD DATA LOCAL INFILE 'Reader::%s' INTO TABLE %s CHARACTER SET binary (%s) SET `%s` = %d", name, quoted, quoteColumns(cols), SeqColumn, seq)
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
 // SessionWarnings are the warnings and notes of the last statement run on conn (MariaDB and MySQL:
 // SHOW WARNINGS, at most limit of them, "Level Code: Message"), so a LOAD DATA LOCAL that turned a
 // value into another (a value the column refuses becomes its zero, a warning only) is seen. The

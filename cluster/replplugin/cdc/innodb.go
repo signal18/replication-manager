@@ -179,10 +179,16 @@ var localInfileRefused atomic.Bool
 // and the caller inserts them (the rule of the MariaDB destination's row engines, shared with the
 // destinations of the plugins: a version's part straight into its partition's table, S3/packed Aria).
 func LoadRowsLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte) (bool, string, error) {
+	return LoadRowsLocalWith(schema, table, func() (string, error) { return dbhelper.LoadDataLocal(ctx, conn, schema, table, name, rows) })
+}
+
+// LoadRowsLocalWith is LoadRowsLocal for a LOAD DATA LOCAL of the caller's (load: a column list, a
+// SET clause): the same refusal rule.
+func LoadRowsLocalWith(schema, table string, load func() (string, error)) (bool, string, error) {
 	if localInfileRefused.Load() {
 		return false, "", nil
 	}
-	q, err := dbhelper.LoadDataLocal(ctx, conn, schema, table, name, rows)
+	q, err := load()
 	if err != nil && isLocalInfileRefused(err) {
 		localInfileRefused.Store(true)
 		return false, q, nil
