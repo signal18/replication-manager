@@ -75,6 +75,15 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   - **WARN0341** for a DDL on the source, which no checkpoint carries: the destination keeps the
     old structure. Measured: after an `ADD COLUMN` on the parent, the next `LOAD DATA` into the
     old table silently dropped the new field. The state is what tells the operator.
+- **A stall is read live, and a plugin never runs twice (07/12)**: every CDC plugin writes a
+  goroutine dump to its stderr on SIGQUIT and goes on (`dumpGoroutinesOnQuit`; `kill -QUIT <pid>`);
+  replication-manager keeps each plugin's stderr whole in `logs/<toml>.stderr.log` beside its TOML,
+  rotated at 16 MB with one previous file (F3, F4), and names that file when the plugin dies (it
+  kept only the last line: a stalled reload's dump was lost). A plugin runs in its own process group
+  with a parent-death signal (SIGTERM when repman dies, Linux), and before a plugin starts, any
+  process still running its TOML (left by a killed repman) is ended, SIGTERM then SIGKILL after
+  10 s: eleven Elasticsearch plugins of one index and a Manticore one beside its successor were
+  found running at once on a test host.
 - **Create** (`replplugin-<name> -create`): at an analytic child's seed, each table of the rules
   on the target, as restored from the parent's backup, is examined. The destination refuses it
   with the reason, or makes it its own. One `wire.CreateResult` line per table.

@@ -545,7 +545,14 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	if err != nil {
 		return err
 	}
+	// never two processes of one TOML: one a previous repman left running is ended first (F2)
+	if replPluginProcRoot != "" {
+		if pids := reapReplPluginProcs(replPluginProcRoot, r.path, signalPid, pidAlive); len(pids) > 0 {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s: process(es) %v of %s left running (by a previous replication-manager) ended before it starts", r.cfg.Plugin, cluster.Name, pids, r.path)
+		}
+	}
 	cmd := exec.CommandContext(ctx, bin, "-config", r.path)
+	cmd.SysProcAttr = replPluginSysProcAttr()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = replPluginStopGrace
 	cmd.Env = cluster.replPluginEnv(r.cfg)
@@ -564,6 +571,16 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	}
 	var stderr capBuffer
 	cmd.Stderr = &stderr
+	// its stderr kept whole too, in a bounded file: a goroutine dump (SIGQUIT) and a death's last
+	// words, where capBuffer keeps the last line's few KB
+	logPath := replPluginStderrLogPath(r.path)
+	if slog, err := openBoundedLog(logPath, replPluginStderrLogMax); err == nil {
+		fmt.Fprintf(slog, "\n=== %s: started (%s)\n", time.Now().UTC().Format(time.RFC3339), bin)
+		cmd.Stderr = io.MultiWriter(&stderr, slog)
+		defer slog.Close()
+	} else {
+		logPath = ""
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -601,10 +618,14 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 		return fmt.Errorf("%s", st.Error)
 	}
 	if werr != nil {
-		if s := strings.TrimSpace(stderr.String()); s != "" {
-			return fmt.Errorf("%v: %s", werr, lastLine(s))
+		where := ""
+		if logPath != "" {
+			where = " (its stderr in " + logPath + ")"
 		}
-		return werr
+		if s := strings.TrimSpace(stderr.String()); s != "" {
+			return fmt.Errorf("%v: %s%s", werr, lastLine(s), where)
+		}
+		return fmt.Errorf("%v%s", werr, where)
 	}
 	return nil
 }

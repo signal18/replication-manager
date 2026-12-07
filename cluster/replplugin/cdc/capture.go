@@ -739,6 +739,7 @@ func Main(dest Destination) { MainSource(dest, nil) }
 // core's binlog capture when src is nil. With -drop, a source that is a Dropper removes what it
 // created on the source server for the feed (State.Owned), and the plugin exits.
 func MainSource(dest Destination, src Source) {
+	dumpGoroutinesOnQuit()
 	configPath := flag.String("config", "", "the plugin's TOML (<cluster datadir>/replication-plugins/<name>.toml)")
 	create := flag.Bool("create", false, "make the tables of the rules the destination's on the target, print one JSON line per table, exit")
 	drop := flag.Bool("drop", false, "remove what the capture source created on the source server for this feed (its State's owned objects), exit")
