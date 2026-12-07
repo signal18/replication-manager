@@ -565,21 +565,12 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 			}
 		}
 	}
-	query, args, err := dbhelper.RestrictedQuery(meta.idx.SQL, conds)
-	if err != nil {
-		return wire.TableFiles{}, nil, err
-	}
-	rows, err := src.QueryContext(ctx, query, args...)
-	if err != nil {
-		return wire.TableFiles{}, nil, fmt.Errorf("index %s: the denormalizing query restricted to the packed keys: %w", meta.idx.Name, err)
-	}
-	defer rows.Close()
-	ins, n, err := scanRows(rows, meta, func(r, k []interface{}, out []byte) []byte {
+	ins, n, err := restrictedRows(ctx, src, meta, conds, func(r, k []interface{}, out []byte) []byte {
 		addKey(k)
 		return wire.EncodeTSV(out, r)
-	}, 0, nil)
+	})
 	if err != nil {
-		return wire.TableFiles{}, nil, fmt.Errorf("index %s: %w", meta.idx.Name, err)
+		return wire.TableFiles{}, nil, err
 	}
 	t := wire.TableFiles{Schema: meta.idx.Schema, Table: meta.idx.Table, KeyColumns: meta.key, DeleteRows: int64(len(seen)), InsertRows: n}
 	files := map[string][]byte{}
@@ -653,18 +644,9 @@ func unpackBySourceKey(ctx context.Context, src *sqlx.DB, meta *indexMeta, m wir
 			out[f] = b
 			t.SourceKeys = append(t.SourceKeys, wire.SourceKeyFile{Table: tbl, Columns: c.Columns, Keys: f})
 		}
-		query, args, err := dbhelper.RestrictedQuery(meta.idx.SQL, conds)
+		ins, n, err := restrictedRows(ctx, src, meta, conds, func(r, _ []interface{}, out []byte) []byte { return wire.EncodeTSV(out, r) })
 		if err != nil {
 			return nil, nil, err
-		}
-		rows, err := src.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, nil, fmt.Errorf("index %s: the denormalizing query restricted to the packed keys: %w", meta.idx.Name, err)
-		}
-		ins, n, err := scanRows(rows, meta, func(r, _ []interface{}, out []byte) []byte { return wire.EncodeTSV(out, r) }, 0, nil)
-		rows.Close()
-		if err != nil {
-			return nil, nil, fmt.Errorf("index %s: %w", meta.idx.Name, err)
 		}
 		if len(ins) > 0 {
 			t.Inserts, t.InsertRows = "d-"+name+".inserts.tsv", n
@@ -673,6 +655,65 @@ func unpackBySourceKey(ctx context.Context, src *sqlx.DB, meta *indexMeta, m wir
 		tables = append(tables, t)
 	}
 	return tables, out, nil
+}
+
+// restrictedRows gives fn each row of the index's query restricted to the keys of conds, once: one
+// query per condition (a source table's changed keys), each streamed, all in one read-only
+// repeatable-read transaction (one snapshot of the source), a row two conditions reach kept once by
+// its key; it returns fn's buffer and the rows kept. Never one UNION of them: its distinct needs a
+// temporary table of every row reached, which a joined key reaching many rows (a customer's 24,000
+// sales, 30 customers in a checkpoint) took past the source session's max_session_mem_used, then,
+// spilled to disk, past its tmpdir (a 256 MB tmpfs): the feed failed on that checkpoint for ever
+// (dev3 07/12, error 1290 then 126).
+func restrictedRows(ctx context.Context, src *sqlx.DB, meta *indexMeta, conds []dbhelper.KeyCondition, fn func(r, k []interface{}, out []byte) []byte) ([]byte, int64, error) {
+	tx, err := src.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, 0, fmt.Errorf("index %s: the snapshot of the restricted queries: %w", meta.idx.Name, err)
+	}
+	defer tx.Rollback()
+	seen := map[string]bool{}
+	var out []byte
+	for _, c := range conds {
+		if len(c.Keys) == 0 {
+			continue
+		}
+		query, args, err := dbhelper.RestrictedQuery(meta.idx.SQL, []dbhelper.KeyCondition{c})
+		if err != nil {
+			return nil, 0, err
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, 0, fmt.Errorf("index %s: the denormalizing query restricted to the packed keys: %w", meta.idx.Name, err)
+		}
+		out, _, err = scanRowsInto(rows, meta, out, func(r, k []interface{}, out []byte) []byte {
+			ks := string(wire.EncodeTSV(nil, k))
+			if seen[ks] {
+				return out
+			}
+			seen[ks] = true
+			return fn(r, k, out)
+		})
+		rows.Close()
+		if err != nil {
+			return nil, 0, fmt.Errorf("index %s: %w", meta.idx.Name, err)
+		}
+	}
+	return out, int64(len(seen)), nil
+}
+
+// scanRowsInto is scanRows appending to out.
+func scanRowsInto(rows *sql.Rows, meta *indexMeta, out []byte, fn func(r, k []interface{}, out []byte) []byte) ([]byte, int64, error) {
+	first := true
+	b, n, err := scanRows(rows, meta, func(r, k []interface{}, o []byte) []byte {
+		if first {
+			o, first = out, false
+		}
+		return fn(r, k, o)
+	}, 0, nil)
+	if first {
+		b = out // no row
+	}
+	return b, n, err
 }
 
 // sourceOfCols is the source table (schema.table) whose key the result columns cols hold.

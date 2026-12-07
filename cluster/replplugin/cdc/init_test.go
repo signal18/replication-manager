@@ -937,7 +937,9 @@ func TestUnpackBySourceKey(t *testing.T) {
 	files := map[string][]byte{"p0.delete.tsv": []byte("6\n")}
 	q := regexp.QuoteMeta("SELECT * FROM (" + meta.idx.SQL + ") AS d WHERE (d.`i_id`) IN ((?))")
 	// a JOIN: item 6 deleted, its lines no longer match: no row
+	smock.ExpectBegin()
 	smock.ExpectQuery(q).WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}))
+	smock.ExpectRollback()
 	tables, out, err := unpackBySourceKey(context.Background(), sqlx.NewDb(sdb, "mysql"), meta, m, files)
 	if err != nil || len(tables) != 1 {
 		t.Fatal(tables, err)
@@ -947,7 +949,9 @@ func TestUnpackBySourceKey(t *testing.T) {
 		t.Fatalf("%+v %q", tf, out)
 	}
 	// a LEFT JOIN: the line re-queried with a NULL item
+	smock.ExpectBegin()
 	smock.ExpectQuery(q).WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}).AddRow("3", nil, nil))
+	smock.ExpectRollback()
 	tables, out, err = unpackBySourceKey(context.Background(), sqlx.NewDb(sdb, "mysql"), meta, m, files)
 	if err != nil || tables[0].InsertRows != 1 || string(out[tables[0].Inserts]) != "3\t\\N\t\\N\n" {
 		t.Fatalf("%+v %q %v", tables, out, err)

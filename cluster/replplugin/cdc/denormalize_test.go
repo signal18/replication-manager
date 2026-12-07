@@ -149,8 +149,10 @@ func TestUnpack(t *testing.T) {
 	// item 5 renamed (two order lines), item 6 deleted (one order line)
 	tmock.ExpectQuery(regexp.QuoteMeta("SELECT `ol_o_id`, `i_id` FROM `dn`.`ol` AS t WHERE (t.`i_id`) IN ((?), (?))")).
 		WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id"}).AddRow("1", "5").AddRow("2", "5").AddRow("3", "6"))
+	smock.ExpectBegin()
 	smock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (" + meta.idx.SQL + ") AS d WHERE (d.`i_id`) IN ((?), (?))")).
 		WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}).AddRow("1", "5", "new").AddRow("2", "5", "new"))
+	smock.ExpectRollback()
 	tables, out, err := unpack(ctx, sqlx.NewDb(sdb, "mysql"), tconn, meta, m, files, false)
 	if err != nil {
 		t.Fatal(err)
@@ -230,5 +232,34 @@ func TestSelectKeysCappedHalvesOn1178(t *testing.T) {
 	})
 	if !errors.Is(err, boom) {
 		t.Fatalf("error %v, want the 1146 as is", err)
+	}
+}
+
+// The restricted queries run one per source table's keys in one snapshot, never one UNION (its
+// distinct's temporary table held every row reached); a row two of them reach is kept once.
+func TestRestrictedRowsOncePerKey(t *testing.T) {
+	sdb, smock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdb.Close()
+	meta := &indexMeta{idx: wire.Index{Name: "ol", SQL: "SELECT ol.ol_o_id, i.i_id, i.i_name FROM tpcc.order_line ol JOIN tpcc.item i ON i.i_id = ol.ol_i_id", Schema: "dn", Table: "ol"},
+		key: []string{"ol_o_id", "i_id"}, columns: []string{"ol_o_id", "i_id", "i_name"}, keyPos: []int{0, 1}}
+	conds := []dbhelper.KeyCondition{{Columns: []string{"ol_o_id"}, Keys: [][]interface{}{{"1"}}}, {Columns: []string{"i_id"}, Keys: [][]interface{}{{"5"}}}}
+	smock.ExpectBegin()
+	smock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (" + meta.idx.SQL + ") AS d WHERE (d.`ol_o_id`) IN ((?))")).
+		WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}).AddRow("1", "5", "new"))
+	smock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (" + meta.idx.SQL + ") AS d WHERE (d.`i_id`) IN ((?))")).
+		WillReturnRows(sqlmock.NewRows([]string{"ol_o_id", "i_id", "i_name"}).AddRow("1", "5", "new").AddRow("2", "5", "new"))
+	smock.ExpectRollback()
+	out, n, err := restrictedRows(context.Background(), sqlx.NewDb(sdb, "mysql"), meta, conds, func(r, _ []interface{}, out []byte) []byte { return wire.EncodeTSV(out, r) })
+	if err != nil || n != 2 || string(out) != "1\t5\tnew\n2\t5\tnew\n" {
+		t.Fatalf("%d %q %v", n, out, err)
+	}
+	if strings.Contains(fmt.Sprint(smock), "UNION") {
+		t.Fatal("a UNION")
+	}
+	if err := smock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

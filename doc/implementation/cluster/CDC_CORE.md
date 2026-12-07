@@ -1609,11 +1609,16 @@ bounded as every checkpoint (64 MB of row events per period, `max_pending_mb`).
 
 1. the denormalized rows whose source-table primary key columns hold a packed key are looked up
    on the child (and in the accumulation's rows when there is one): their keys are deleted;
-2. the denormalizing query restricted to the same keys runs on the source, one branch per source
-   table joined by `UNION` (`SELECT * FROM (<sql>) AS d WHERE (d.k1, d.k2) IN (...) UNION ...`):
-   MariaDB pushes each branch's condition into the derived table, on that table's primary key; an
-   `OR` across the joined tables would read the whole join. The rows it gives are loaded, their
-   keys deleted first.
+2. the denormalizing query restricted to the same keys runs on the source, one query per source
+   table (`SELECT * FROM (<sql>) AS d WHERE (d.k1, d.k2) IN (...)`), all in one read-only
+   repeatable-read transaction (one snapshot), each streamed, a row two of them reach kept once by
+   its key (`restrictedRows`): MariaDB pushes each query's condition into the derived table, on that
+   table's primary key; an `OR` across the joined tables would read the whole join. The rows they
+   give are loaded, their keys deleted first. Until 07/12 the branches were one `UNION`, whose
+   distinct built a temporary table of every row reached: 30 changed customers of 24,000 sales each
+   took it past the source session's `max_session_mem_used` (256 MB, error 1290), then, spilled to
+   disk, past its tmpdir (a 256 MB tmpfs, error 126), and the feed failed on that checkpoint for ever
+   (dev3, three indexes).
 
 Together they are the micro checkpoint, a checkpoint's table like any other: the destination, the
 accumulation and the merge interval apply it unchanged. A customer renamed rewrites the rows of
@@ -1693,8 +1698,8 @@ replication-manager clusters yet (an open point of the S3 stream).
 - No per-source-table mapping query: the primary key columns of every source table are in the
   denormalized table, so the old owner of a changed row is found there and the new one by the
   restricted query.
-- The restricted query is a `UNION` of one branch per source table, not an `OR`, for the index use
-  above.
+- The restricted query is one query per source table (one snapshot), not an `OR`, for the index use
+  above, and not a `UNION` (its temporary table, above).
 - The index mode's init streams the query on one consistent snapshot instead of key ranges: one
   consistent read, no range scan per step, the same snapshot cost on the source. The table mode reads
   its table by ranges of its primary key in the snapshot.
