@@ -293,6 +293,10 @@ destination engine:
   index each, next section), the rules' copy is in the child's own TOML.
 - The DuckDB apply provider writes out of the binlog in every mode (its engine refuses row
   events, `dbhelper.SessionNoBinlogMixed`), hence its `singleServer` child.
+- Only a target with a binary log (a MariaDB or MySQL server: the SQL destinations) gets it
+  (`wire.Config.TargetNoBinlog`): an app written over the MySQL protocol has none, and Manticore
+  refused the session (`Unknown session variable 'sql_log_bin'`): every apply of an index failed and
+  its init never ended (RapidSpace, 07/12).
 - `sql_log_bin` needs SUPER or BINLOG ADMIN on the target: without it every connection of an index's
   link fails with the server's error, said in the link's status.
 

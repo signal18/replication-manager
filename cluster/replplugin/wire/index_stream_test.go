@@ -49,3 +49,20 @@ func TestIndexStreamAndCheckModes(t *testing.T) {
 		}
 	}
 }
+
+// An index's sessions write out of the binary log only on a server that has one: never on an app
+// written over the MySQL protocol (Manticore refuses SET sql_log_bin).
+func TestTargetNoBinlog(t *testing.T) {
+	for _, c := range []struct {
+		engine string
+		want   bool
+	}{{"", true}, {"InnoDB", true}, {"aria-packed", true}, {"manticore", false}, {"clickhouse", false}, {"elasticsearch", false}} {
+		cfg := Config{Indexes: []Index{{Name: "i", TargetEngine: c.engine}}}
+		if got := cfg.TargetNoBinlog(); got != c.want {
+			t.Errorf("%q: %v", c.engine, got)
+		}
+	}
+	if (&Config{Indexes: []Index{{Name: "i", Mode: IndexModeTable}}}).TargetNoBinlog() {
+		t.Error("a table copy keeps the binary log")
+	}
+}

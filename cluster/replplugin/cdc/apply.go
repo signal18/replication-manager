@@ -281,7 +281,7 @@ func closeConn(c *sqlx.Conn) {
 // TargetDB opens the plugin's target with the password of its environment; every connection of
 // an index's link writes out of the target's binary log (wire.Config.IndexStream).
 func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	db, err := endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.IndexStream())
+	db, err := endpointDB(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.TargetNoBinlog())
 	if err != nil {
 		return nil, err
 	}
