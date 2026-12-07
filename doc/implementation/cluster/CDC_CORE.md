@@ -1161,7 +1161,11 @@ publisher still splits each part's rows by destination partition; and **the vers
   external table, one `INSERT ... SELECT ... FROM t FINAL WHERE key IN (SELECT * FROM rm_keys)`); the
   keys a checkpoint deletes written deleted at `v` straight from its file; its rows inserted at `v + 1`
   with `INSERT ... SELECT *, v+1, 0 FROM input(...) FORMAT TabSeparated`: the checkpoint's files go as
-  they are (the core's TSV is ClickHouse's TabSeparated), ClickHouse parses them. A row re-queried
+  they are (the core's TSV is ClickHouse's TabSeparated), ClickHouse parses them. **The rows are written
+  first, the deletes after**: ClickHouse has no transaction over several inserts, and with the deletes
+  first a reader between the two saw every row a changed customer reaches missing (up to 273,000 rows
+  short under `FINAL` during a reload test on dev3, 07/12); rows first, a reader may see a row about to be
+  deleted for a moment, never miss one that stays (a delete at `v` never hides a row at `v + 1`). A row re-queried
   survives the deletes of its change; a row reached and not re-queried is gone; a NULL key reaches the
   NULL rows (`transform_null_in`). Without `FINAL` the reach could take an old version's value and delete
   a row whose key moved.
