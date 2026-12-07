@@ -37419,6 +37419,12 @@ const docTemplate = `{
                 "replicationPluginLoadPkRebuild": {
                     "type": "boolean"
                 },
+                "replicationPluginManticoreRtMemLimit": {
+                    "type": "integer"
+                },
+                "replicationPluginManticoreShards": {
+                    "type": "integer"
+                },
                 "replicationPluginMergeInterval": {
                     "type": "integer"
                 },

@@ -38,6 +38,10 @@ const applyBusyEvery = 50 * time.Millisecond
 var appliedTotal atomic.Int64
 
 type applier struct {
+	// pool: the target's pool, kept across the apply rounds (targetPool): reopened each round, an
+	// app target opened every connection again each round, and each new one could catch a lost
+	// handshake (Manticore 32.1.3, 07/12)
+	pool *sqlx.DB
 	// initClean: the init tables (InitKey) of which this process applied a part (or a load
 	// window) whole, no part failed since: their next parts go without a key delete
 	// (initPartDeletes)
@@ -259,6 +263,23 @@ func (a *applier) setErr(err error) {
 	a.err = err.Error()
 }
 
+// targetPool is the target's pool, opened once and kept across the rounds (a.pool, closed when
+// run ends); a StoreTarget's own client opened each round as before (openTarget, a nil pool).
+func (a *applier) targetPool() (*sqlx.DB, error) {
+	if _, store := a.dest.(StoreTarget); store {
+		return a.openTarget()
+	}
+	if a.pool != nil {
+		return a.pool, nil
+	}
+	db, err := a.openTarget()
+	if err != nil {
+		return nil, err
+	}
+	a.pool = db
+	return db, nil
+}
+
 // openTarget opens the target: a SQL target's pool, or, for a StoreTarget, its own client
 // (OpenStore) and a nil pool: the core then runs none of its SQL on the target.
 func (a *applier) openTarget() (*sqlx.DB, error) {
@@ -443,6 +464,12 @@ func connectBounded(ctx context.Context, db *sqlx.DB) (*sqlx.Conn, error) {
 
 // run applies until ctx ends; a panic is said and the apply starts again a round later.
 func (a *applier) run(ctx context.Context) {
+	defer func() {
+		if a.pool != nil {
+			a.pool.Close()
+			a.pool = nil
+		}
+	}()
 	for ctx.Err() == nil {
 		a.runOnce(ctx)
 		select {
@@ -458,13 +485,10 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(fmt.Errorf("panic in the apply: %v", p))
 		}
 	}()
-	db, err := a.openTarget()
+	db, err := a.targetPool()
 	if err != nil {
 		a.setErr(err)
 		return
-	}
-	if db != nil {
-		defer db.Close()
 	}
 	appliedPath, mergedPath := wire.AppliedPath(a.path), wire.MergedPath(a.path)
 	done, err := readApplied(appliedPath)

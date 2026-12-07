@@ -5528,6 +5528,18 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-manticore-shards", "replication-plugin-manticore-rt-mem-limit":
+		val, err := strconv.Atoi(value)
+		max := 64
+		if name == "replication-plugin-manticore-rt-mem-limit" {
+			max = 65536
+		}
+		if err != nil || val < 0 || val > max {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (the default) to %d", name, value, max)
+		}
+		if err := mycluster.SetReplicationPluginStatementTimeouts(name, val); err != nil {
+			return err
+		}
 	case "replication-plugin-ddl-timeout", "replication-plugin-switch-timeout":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 || val > 86400 {

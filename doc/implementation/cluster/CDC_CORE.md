@@ -1430,6 +1430,21 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   holds its merges (`ALTER TABLE ... optimize_cutoff='100000'`), given back at the init's end
   (`optimize_cutoff='32'`, twice a 16-core app's cores, Manticore's own default rule) with one
   `OPTIMIZE TABLE ... OPTION cutoff=32` in the background: one merge at the end, not hundreds during.
+- **Several real-time tables under a distributed one (07/12)**: one RT table took the 16 writers'
+  REPLACEs nearly one at a time (RapidSpace, 16-core app: Manticore at 2.5 cores, all 16 writers
+  waiting on its answer, 40k rows/s, half the time in disk-chunk saves of up to 37 s). An index's
+  table is now `ManticoreShards` RT tables `<t>_s0..` (default the threads; 1: one RT table `<t>`,
+  the former layout) under a distributed table `<t>` with one `local=` per table: a row goes to
+  `<t>_s<id % n>` (`manticoreShardOf`), so a REPLACE and a DELETE of one document reach the same
+  table; deletes by attribute run on each table; the id lookup, the init's count and every query go
+  through the distributed table (its locals searched in parallel, GROUP BY and SUM merged exactly).
+  The layout is read from the app (`SHOW TABLES LIKE '<t>_s%'`), so a changed setting applies when
+  the table is made again (an init or a reload), which drops the former layout first (the table of
+  its name, distributed or RT, and its former shards). Each table's `rt_mem_limit` is
+  `ManticoreRTMemLimitMB` or a quarter of the app's memory over the tables (16 in 16 GB: 256 MB
+  each), 128 MB to 2 GB. Settings `replication-plugin-manticore-shards`,
+  `replication-plugin-manticore-rt-mem-limit`. The applier also keeps its target pool across its
+  rounds (`targetPool`): reopened each round, an app target opened all its connections again.
 
 #### The read path from MariaDB (SphinxSE)
 

@@ -201,6 +201,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
+	// a Manticore index's tables and their RAM chunk (its indexes' TOMLs are copies of this one)
+	cfg.ManticoreShards = cluster.Conf.ReplicationPluginManticoreShards
+	cfg.ManticoreRTMemLimitMB = cluster.Conf.ReplicationPluginManticoreRtMemLimit
 	if err := writeReplPluginConfig(path, cfg); err != nil {
 		return err
 	}
@@ -480,17 +483,27 @@ func (cluster *Cluster) SetReplicationPluginSpoolMaxGB(gb float64) error {
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.SpoolMaxMB = mb })
 }
 
-// SetReplicationPluginStatementTimeouts sets replication-plugin-ddl-timeout or
-// replication-plugin-switch-timeout (seconds, 0 the default) and writes it into the child's plugin
-// TOMLs (its own and its indexes'): the deadline of a long statement on the target
-// and of a version's switch, bounded by their context, never by a driver read timeout.
-func (cluster *Cluster) SetReplicationPluginStatementTimeouts(name string, sec int) error {
-	set := func(cfg *wire.Config) { cfg.DDLTimeoutMs = sec * 1000 }
-	if name == "replication-plugin-switch-timeout" {
-		cluster.Conf.ReplicationPluginSwitchTimeout = sec
-		set = func(cfg *wire.Config) { cfg.SwitchTimeoutMs = sec * 1000 }
-	} else {
-		cluster.Conf.ReplicationPluginDdlTimeout = sec
+// SetReplicationPluginStatementTimeouts sets one of the CDC plugin settings written into the
+// child's plugin TOMLs (its own and its indexes'): replication-plugin-ddl-timeout and
+// replication-plugin-switch-timeout (seconds, 0 the defaults: the deadlines of a long statement on
+// the target and of a version's switch), replication-plugin-manticore-shards and
+// replication-plugin-manticore-rt-mem-limit (a Manticore index's tables and their RAM chunk, at
+// its next init or reload).
+func (cluster *Cluster) SetReplicationPluginStatementTimeouts(name string, v int) error {
+	var set func(cfg *wire.Config)
+	switch name {
+	case "replication-plugin-switch-timeout":
+		cluster.Conf.ReplicationPluginSwitchTimeout = v
+		set = func(cfg *wire.Config) { cfg.SwitchTimeoutMs = v * 1000 }
+	case "replication-plugin-manticore-shards":
+		cluster.Conf.ReplicationPluginManticoreShards = v
+		set = func(cfg *wire.Config) { cfg.ManticoreShards = v }
+	case "replication-plugin-manticore-rt-mem-limit":
+		cluster.Conf.ReplicationPluginManticoreRtMemLimit = v
+		set = func(cfg *wire.Config) { cfg.ManticoreRTMemLimitMB = v }
+	default:
+		cluster.Conf.ReplicationPluginDdlTimeout = v
+		set = func(cfg *wire.Config) { cfg.DDLTimeoutMs = v * 1000 }
 	}
 	if !cluster.HasAnalyticChild() {
 		return nil
