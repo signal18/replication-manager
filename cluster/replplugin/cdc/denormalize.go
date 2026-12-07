@@ -119,6 +119,10 @@ func indexID(idx wire.Index) string {
 	return fmt.Sprintf("%s@%08x", idx.Name, crc32.ChecksumIEEE([]byte(def)))
 }
 
+// IndexID is indexID for a destination that keys its own records by index (a store's position:
+// an index removed and added again, or redefined, is another index, never the old one's position).
+func IndexID(idx wire.Index) string { return indexID(idx) }
+
 // resolveIndexes resolves the indexes of cfg on the source and returns the source tables they
 // read, as schema.table.
 func resolveIndexes(ctx context.Context, cfg wire.Config, src *sqlx.DB) ([]*indexMeta, map[string]bool, error) {
