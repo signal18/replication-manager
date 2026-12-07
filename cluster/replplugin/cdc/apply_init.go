@@ -60,8 +60,15 @@ func (a *applier) copiesOf(schema, table string) []copyDest {
 }
 
 // partitioned is the partitioned destination table schema.table of idx, nil when idx is not
-// partitioned; read on the target once, then kept.
+// partitioned; read on the target once, then kept. Nil for a store target (StoreTarget: no SQL
+// partition to read, add or drop on it): a store that takes a partitioned index (ClickHouse, its
+// PARTITION BY made from the schema element) partitions its table itself; the publisher still
+// splits each part's rows by partition (TableFiles.Partition), and the init's parts are spread
+// over the threads (InitRowsSplitter).
 func (a *applier) partitioned(ctx context.Context, conn *sqlx.Conn, idx wire.Index, schema, table string) (*partitionedTable, error) {
+	if _, store := a.dest.(StoreTarget); store {
+		return nil, nil
+	}
 	p, err := newPartitioning(idx)
 	if err != nil || p == nil {
 		return nil, err

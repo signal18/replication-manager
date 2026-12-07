@@ -54,9 +54,9 @@ export const rowCardColor = (row) => cardColors[stateWordOf(row?.role, row?.stat
 // channel; the link (its index) stays in the title and the details. The back end names it so
 // (monitor_row.go linkKind); an older back end's name ("<index> (<engine>)", "<index> from
 // <host>:<port>") is read into the same form from the row's details. Any other row: its name.
-const engineOfProduct = { mariadb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', postgresql: 'PostgreSQL', memcached: 'Memcached', valkey: 'Valkey', redis: 'Redis', manticore: 'Manticore', mysql: 'MySQL' }
+const engineOfProduct = { mariadb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', postgresql: 'PostgreSQL', memcached: 'Memcached', valkey: 'Valkey', redis: 'Redis', manticore: 'Manticore', mysql: 'MySQL', clickhouse: 'ClickHouse' }
 const engineNames = { innodb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', aria: 'Aria', 'aria-packed': 'Aria packed', myisam: 'MyISAM', rocksdb: 'RocksDB' }
-const pluginOfProduct = { mariadb: 'mariadb-cdc', columnstore: 'mariadb-cdc', duckdb: 'mariadb-cdc', s3: 's3-cdc', postgresql: 'postgresql-cdc', memcached: 'memcached-cdc', valkey: 'valkey-cdc', redis: 'valkey-cdc', manticore: 'manticore-cdc', elasticsearch: 'elasticsearch-cdc', kafka: 'kafka-cdc', rabbitmq: 'rabbitmq-cdc' }
+const pluginOfProduct = { mariadb: 'mariadb-cdc', columnstore: 'mariadb-cdc', duckdb: 'mariadb-cdc', s3: 's3-cdc', postgresql: 'postgresql-cdc', memcached: 'memcached-cdc', valkey: 'valkey-cdc', redis: 'valkey-cdc', manticore: 'manticore-cdc', elasticsearch: 'elasticsearch-cdc', kafka: 'kafka-cdc', rabbitmq: 'rabbitmq-cdc', clickhouse: 'clickhouse-cdc' }
 export const rowName = (row) => {
   if (row?.kind !== 'replication') return row?.name || ''
   const name = String(row.name || '')

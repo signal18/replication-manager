@@ -1127,6 +1127,64 @@ destination above (`cluster/replplugin/cdc/rabbitmq.go`), on the official AMQP 0
   broker's confirm for the whole checkpoint (confirms and transactions cannot share a channel).
 - **Bounds**: 60 s per broker call (the connection closed when it is passed), heartbeats every 10 s.
 
+### ClickHouse destination (coded 07/12, enterprise)
+
+`repl-mariadb-clickhouse-cdc`, an **enterprise plugin** (signer `source/repl-mariadb-clickhouse-cdc`,
+manifest tier enterprise, `enterpriseOnly` here): an index of a query, or a table copy (index `mode =
+"table"`), kept in a ClickHouse app of the child. A **store target** (`StoreTarget`): the core opens no
+SQL connection to ClickHouse, the plugin speaks its HTTP interface. No new mechanism in the core; one
+change: `applier.partitioned` is nil for a store target, so the core never reads, adds nor drops SQL
+partitions on it, while the publisher still splits each part's rows by destination partition.
+
+- **Set up**: an app from the `clickhouse` template (cloud18-templates: the official
+  `clickhouse/clickhouse-server` 26.8 LTS image, `app-stateful`, a failover volume, its `default` user's
+  password `CLICKHOUSE_PASSWORD` generated for the app), then an index with `target-engine =
+  "clickhouse"`, `target-app` the app. Partitioning and table mode are taken (the only app engine that
+  takes them, `isAppTableEngine`); the document id is optional; `partition-purge-after-days` is refused
+  until it is built. The endpoint is the app's port (8123), its user `CLICKHOUSE_USER` (`cdcEndpoint`), its
+  password the app's secret (`appProductPasswordKeys`), given in the plugin's environment, never logged.
+- **The table** (`TableMaker`): the index's columns in the rows' order, then `replication_manager_version
+  UInt64` and `replication_manager_deleted UInt8`; `ReplacingMergeTree(version, deleted)` `ORDER BY` the
+  index's primary key (the schema element's `Key`: the source row keys, then the partition column),
+  `PARTITION BY` the partition rule (`toYYYYMMDD`, `toMonday`, `toYYYYMM`, `toYear`; `intDiv` for a range
+  of ids). Types: integers of the same width and sign, **DECIMAL as `Decimal(P,S)` (exact sums)**, DATE
+  `Date32`, DATETIME and TIMESTAMP `DateTime64(fsp, 'UTC')` (the wall-clock text kept), the strings,
+  binaries, JSON and TIME `String`, Nullable as the column (`allow_nullable_key` when a key column is). A
+  bloom filter per source key column that does not lead the key. When the server knows them, the settings
+  that merge a partition idle for an hour into one part and drop its deleted rows in that merge
+  (`min_age_to_force_merge_on_partition_only`, `enable_replacing_merge_with_cleanup_for_min_age_to_force_merge`):
+  deletes do not accumulate (F4).
+- **The apply** (`SourceKeyDeleter`): per checkpoint a version `v` from a clock that never goes back
+  (in the process, nor below the table's highest version, read once per process); the rows the changed
+  source keys reach found in ClickHouse with `FINAL` and written again deleted at `v` (the keys as an
+  external table, one `INSERT ... SELECT ... FROM t FINAL WHERE key IN (SELECT * FROM rm_keys)`); the
+  keys a checkpoint deletes written deleted at `v` straight from its file; its rows inserted at `v + 1`
+  with `INSERT ... SELECT *, v+1, 0 FROM input(...) FORMAT TabSeparated`: the checkpoint's files go as
+  they are (the core's TSV is ClickHouse's TabSeparated), ClickHouse parses them. A row re-queried
+  survives the deletes of its change; a row reached and not re-queried is gone; a NULL key reaches the
+  NULL rows (`transform_null_in`). Without `FINAL` the reach could take an old version's value and delete
+  a row whose key moved.
+- **The init**: each part's partitions written at once (`replication-plugin-threads`), an unpartitioned
+  index's part in one slice per thread (`InitRowsSplitter`). A first build loads the table in place. A
+  **reload** loads `<table>__rm_build` beside the table, which keeps serving its rows (not updated while
+  the reload runs: a store target builds in the stream, the delta waits behind the init), then at the
+  init's end (`InitFinisher`) its count with `FINAL` is checked against the rows the init applied and it is
+  swapped in with `EXCHANGE TABLES` (atomic), the old one dropped; a count that differs keeps the old
+  table and fails the index. A build left by a stop is dropped at the next init (never resumed).
+- **The position** (`StoreTransactor`): `replication_manager_schema.cdc_position` in ClickHouse (the
+  names of the MariaDB destination's), one row per reader (source cluster, index, table),
+  `ReplacingMergeTree(written)`, the whole applied record as JSON, written once the checkpoint's rows
+  are. ClickHouse has no transaction over several inserts: a checkpoint cut by a crash is applied again
+  whole, the same values at a newer version, the same table; at start the position in ClickHouse wins
+  when it is past `applied.json`. As every `StoreTransactor`, the init parts are applied one checkpoint at
+  a time (no load window), each with its partitions in parallel.
+- **Exact reads**: `SELECT ... FROM t FINAL` (the newest version of each key, the deleted rows left
+  out). Without `FINAL` a key may count twice until its parts merge. The dev3 numbers are in the
+  analytics bench page.
+- **Not built yet**: the partition purge, a ClickHouse product monitor (the template checks the port;
+  MONITOR_PLUGIN.md), the source DDL (WARN0341, as every destination), the live reload beside the
+  stream (the core's versions for a store target).
+
 ### Sphinx and Manticore: an app fed by the CDC
 
 **Coded (02/12)**: the document id (above), the product monitor plugin

@@ -510,6 +510,8 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 		return ReplicationPluginMariaDBKafkaCDC
 	case "rabbitmq":
 		return ReplicationPluginMariaDBRabbitMQCDC
+	case "clickhouse":
+		return ReplicationPluginMariaDBClickHouseCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }
@@ -718,7 +720,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			cfg.StateTarget = &st
 		}
 		if e.TargetApp != "" {
-			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka): its endpoint, no InnoDB staging
+			// written into an app (Manticore, Valkey, Memcached, Elasticsearch, Kafka, ClickHouse): its endpoint, no InnoDB staging
 			// there (no merge); several apps (a cluster of memcache): the first is the target,
 			// all of them the members the keys are spread over
 			var members []wire.Endpoint

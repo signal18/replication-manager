@@ -173,7 +173,7 @@ func (app *App) appProductMonitorFor() (AppProductMonitor, bool) {
 }
 
 // appProductPasswordKeys: the app secret holding the product's password, first found wins.
-var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD", "ELASTIC_PASSWORD", "RABBITMQ_DEFAULT_PASS"}
+var appProductPasswordKeys = []string{"VALKEY_PASSWORD", "REDIS_PASSWORD", "REQUIREPASS", "MEMCACHED_PASSWORD", "ELASTIC_PASSWORD", "RABBITMQ_DEFAULT_PASS", "CLICKHOUSE_PASSWORD"}
 
 // appProductPassword reads the product's password from the app's secrets (decrypted), "" when the
 // app has none.
@@ -191,7 +191,7 @@ func (app *App) appProductPassword() string {
 }
 
 // appProductUserKeys: the app variable holding the product's user, first found wins.
-var appProductUserKeys = []string{"RABBITMQ_DEFAULT_USER"}
+var appProductUserKeys = []string{"RABBITMQ_DEFAULT_USER", "CLICKHOUSE_USER"}
 
 // appProductUser is the product's user from the app's variables, "" when the app sets none.
 func (app *App) appProductUser() string {
@@ -216,14 +216,18 @@ const (
 )
 
 // cdcEndpoint is where a CDC index of target engine writes into the app: its product host and
-// port, and for RabbitMQ the AMQP port when the app's port is the management one, with its user.
+// port, and for RabbitMQ the AMQP port when the app's port is the management one, with its user;
+// for ClickHouse its user (CLICKHOUSE_USER, "" the plugin's default).
 func (app *App) cdcEndpoint(engine string) wire.Endpoint {
 	port, _ := strconv.Atoi(app.GetPort())
 	e := wire.Endpoint{Host: app.productHost(), Port: port}
-	if strings.EqualFold(strings.TrimSpace(engine), "rabbitmq") {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "rabbitmq":
 		if port == rabbitMQManagementPort {
 			e.Port = rabbitMQAMQPPort
 		}
+		e.User = app.appProductUser()
+	case "clickhouse":
 		e.User = app.appProductUser()
 	}
 	return e

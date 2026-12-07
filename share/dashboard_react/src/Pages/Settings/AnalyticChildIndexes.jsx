@@ -32,10 +32,10 @@ const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 // the target engines written into an app of the cluster (target-app), not into the child's database
-const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq']
+const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq', 'clickhouse']
 // the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
 // its default first; the payloads it takes
-const FORMATS = { sql: ['columns', 'json', 'msgpack', 'avro'], valkey: ['json', 'msgpack', 'avro', 'columns'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'] }
+const FORMATS = { sql: ['columns', 'json', 'msgpack', 'avro'], valkey: ['json', 'msgpack', 'avro', 'columns'], memcached: ['json', 'msgpack', 'avro'], kafka: ['json', 'msgpack', 'avro'], rabbitmq: ['json', 'msgpack', 'avro'], elasticsearch: ['columns'], manticore: ['columns'], clickhouse: ['columns'] }
 const EVENT_KINDS = ['sql', 'valkey', 'memcached', 'kafka', 'rabbitmq', 'elasticsearch']
 const kindOf = (form) => {
   const e = engineOf(form)
@@ -91,7 +91,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       rangeStep: int(form.rangeStep),
       slice: tableMode ? 0 : int(form.slice),
       partitionsAhead: int(form.partitionsAhead),
-      partitionPurgeAfterDays: idRange ? 0 : int(form.partitionPurgeAfterDays),
+      partitionPurgeAfterDays: idRange || engineOf(form) === 'clickhouse' ? 0 : int(form.partitionPurgeAfterDays),
       // empty: the child's replication-plugin-merge-interval
       mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval),
       // empty: the child's replication-plugin-merge-interval-max
@@ -196,7 +196,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               </FormControl>
               <FormControl>
                 <FormLabel>Purge after (days)</FormLabel>
-                <Input value={form.partitionPurgeAfterDays} isDisabled={idRange} onChange={set('partitionPurgeAfterDays')} placeholder='0' />
+                <Input value={form.partitionPurgeAfterDays} isDisabled={idRange || engineOf(form) === 'clickhouse'} onChange={set('partitionPurgeAfterDays')} placeholder='0' />
                 <FormHelperText>0: never. Drops the partitions whose whole period ended that many days ago; older rows are no longer written. Time periods only.</FormHelperText>
               </FormControl>
             </Flex>
@@ -204,6 +204,9 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               <FormControl>
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
+                {engineOf(form) === 'clickhouse' && (
+                  <FormHelperText>ClickHouse (enterprise): written into the ClickHouse app named below, not into this child's database. A reload is loaded beside the table and swapped in at its end (EXCHANGE TABLES); no partition purge yet.</FormHelperText>
+                )}
                 {engineOf(form) === 'aria-packed' && (
                   <FormHelperText>Packed Aria (enterprise): each partition an Aria table packed by aria_pack, read-only and compressed, behind a Spider front; a changed partition is rebuilt from its delta and packed again by the database jobs (task ariapack). Partitioned indexes only.</FormHelperText>
                 )}
@@ -225,6 +228,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                     ? 'The Kafka app of this cluster (template kafka, an enterprise plugin) the index is written into: one message per document changed, key the document id, a tombstone on a delete.'
                     : engineOf(form) === 'rabbitmq'
                     ? 'The RabbitMQ app of this cluster (template rabbitmq) the index is published to: one persistent message per document changed on the exchange, a delete with an empty body and the header rm-op delete.'
+                    : engineOf(form) === 'clickhouse'
+                    ? 'The ClickHouse app of this cluster (template clickhouse, its CLICKHOUSE_PASSWORD secret, an enterprise plugin) the index is written into: a ReplacingMergeTree table named after the slave table in the slave schema, keyed on the index\'s primary key, partitioned by the partition column and period above when set (an index or a table copy). Read it exactly with FINAL.'
                     : engineOf(form) === 'memcached'
                       ? 'The Memcached app of this cluster the index is written into, or several separated by commas (a cluster of memcache: each key on one of them by consistent hashing). One key per row: <slave table>:<document id>, the row as JSON.'
                       : 'The Valkey app of this cluster the index is written into (its VALKEY_PASSWORD secret for AUTH). One key per row: <slave table>:<document id>, the row as JSON.'}</FormHelperText>

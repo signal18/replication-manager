@@ -69,6 +69,7 @@ const (
 	ReplicationPluginMariaDBElasticsearchCDC = "repl-mariadb-elasticsearch-cdc"
 	ReplicationPluginMariaDBKafkaCDC         = "repl-mariadb-kafka-cdc"
 	ReplicationPluginMariaDBRabbitMQCDC      = "repl-mariadb-rabbitmq-cdc"
+	ReplicationPluginMariaDBClickHouseCDC    = "repl-mariadb-clickhouse-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -140,6 +141,9 @@ var cdcPlugins = []cdcPluginDef{
 	enterpriseOnly(cdcDef(ReplicationPluginMariaDBKafkaCDC, "kafka", "Kafka", "kafka", []string{"MariaDB"}, []string{"Kafka"}, CDCTopologyDenormalize)),
 	// an index published to a RabbitMQ app's exchange (CDC_CORE.md "RabbitMQ destination")
 	cdcDef(ReplicationPluginMariaDBRabbitMQCDC, "rabbitmq", "RabbitMQ", "rabbitmq", []string{"MariaDB"}, []string{"RabbitMQ"}, CDCTopologyDenormalize),
+	// an index or a table copy written into a ClickHouse app (target-app): a ReplacingMergeTree
+	// table, an enterprise plugin of the signer's source (CDC_CORE.md "ClickHouse destination")
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBClickHouseCDC, "clickhouse", "ClickHouse", "clickhouse", []string{"MariaDB"}, []string{"ClickHouse"}, CDCTopologyCopy, CDCTopologyDenormalize)),
 }
 
 // enterpriseOnly marks a known plugin of the enterprise tier, whatever its binary's manifest says

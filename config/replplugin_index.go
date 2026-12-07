@@ -123,13 +123,21 @@ type ReplicationPluginIndex struct {
 
 // IsAppIndexEngine: an index of this target engine is written into an app of the cluster
 // (target-app), not into the child's database: Manticore, Valkey (or Redis), Memcached,
-// Elasticsearch, Kafka, RabbitMQ.
+// Elasticsearch, Kafka, RabbitMQ, ClickHouse.
 func IsAppIndexEngine(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka", "rabbitmq":
+	case "manticore", "valkey", "redis", "memcached", "elasticsearch", "kafka", "rabbitmq", "clickhouse":
 		return true
 	}
 	return false
+}
+
+// isAppTableEngine: an app engine whose index is a table of rows with its own key, partitioning
+// and copy mode (ClickHouse: a ReplacingMergeTree keyed on the index's primary key, PARTITION BY
+// its partition rule), not documents by id: partition-column, mode table and doc-id off are
+// taken.
+func isAppTableEngine(engine string) bool {
+	return strings.EqualFold(strings.TrimSpace(engine), "clickhouse")
 }
 
 // IndexTargetApps are the apps of an index's target-app: one name, or several separated by
@@ -179,14 +187,22 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 		if len(apps) > 1 && engine != "memcached" {
 			return fmt.Errorf("index %s: a %s index is written into one app (target-app %s): several apps are a cluster of memcache, target-engine memcached", idx.Name, engine, idx.TargetApp)
 		}
-		if idx.DocID != nil && !*idx.DocID {
-			return fmt.Errorf("index %s: a %s index needs its document id (doc-id): it is the key of each row", idx.Name, engine)
-		}
-		if strings.TrimSpace(idx.PartitionColumn) != "" {
-			return fmt.Errorf("index %s: a %s index is not partitioned", idx.Name, engine)
-		}
-		if strings.EqualFold(idx.Mode, "table") {
-			return fmt.Errorf("index %s: a %s index is an index of a query, not a table copy", idx.Name, engine)
+		if isAppTableEngine(engine) {
+			// the purge drops the partitions of the core's SQL partitioning, which a store
+			// target has not (the table partitions itself): not built for ClickHouse yet
+			if idx.PartitionPurgeAfterDays > 0 {
+				return fmt.Errorf("index %s: partition-purge-after-days is not available on a %s index yet", idx.Name, engine)
+			}
+		} else {
+			if idx.DocID != nil && !*idx.DocID {
+				return fmt.Errorf("index %s: a %s index needs its document id (doc-id): it is the key of each row", idx.Name, engine)
+			}
+			if strings.TrimSpace(idx.PartitionColumn) != "" {
+				return fmt.Errorf("index %s: a %s index is not partitioned", idx.Name, engine)
+			}
+			if strings.EqualFold(idx.Mode, "table") {
+				return fmt.Errorf("index %s: a %s index is an index of a query, not a table copy", idx.Name, engine)
+			}
 		}
 	}
 	if idx.TargetTTL < 0 {

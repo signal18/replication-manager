@@ -254,6 +254,7 @@ const (
 	DestinationKindElasticsearch = "elasticsearch"
 	DestinationKindManticore     = "manticore"
 	DestinationKindRabbitMQ      = "rabbitmq"
+	DestinationKindClickHouse    = "clickhouse"
 )
 
 // The values of Config.TargetRoutingKey (RabbitMQ): the routing key of each message.
@@ -280,15 +281,17 @@ var destinationFormats = map[string]DestinationFormats{
 	DestinationKindRabbitMQ:      {Allowed: []string{TargetFormatJSON, TargetFormatMsgpack, TargetFormatAvro}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindElasticsearch: {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow, TargetPayloadEvent}},
 	DestinationKindManticore:     {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow}},
+	DestinationKindClickHouse:    {Allowed: []string{TargetFormatColumns}, Payloads: []string{TargetPayloadRow}},
 }
 
 // DestinationKindOf is the kind of destination of an index's target engine ("" InnoDB): a product
-// of its own (valkey or redis, memcached, kafka, elasticsearch, manticore), else a SQL engine.
+// of its own (valkey or redis, memcached, kafka, elasticsearch, manticore, rabbitmq, clickhouse),
+// else a SQL engine.
 func DestinationKindOf(engine string) string {
 	switch e := strings.ToLower(strings.TrimSpace(engine)); e {
 	case "valkey", "redis":
 		return DestinationKindValkey
-	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore, DestinationKindRabbitMQ:
+	case DestinationKindMemcached, DestinationKindKafka, DestinationKindElasticsearch, DestinationKindManticore, DestinationKindRabbitMQ, DestinationKindClickHouse:
 		return e
 	}
 	return DestinationKindSQL
