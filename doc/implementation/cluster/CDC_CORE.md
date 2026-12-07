@@ -91,8 +91,12 @@ and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innod
   part while Manticore saved its disk chunks, and 9 of them waited for their handshake's answer
   with no timeout (the driver's `Timeout` bounds the dial only): the reload, its index and the
   publisher behind it stalled for good, read live in the plugin's goroutine dump. A MariaDB or
-  MySQL target is bounded the same way (`targetConfig`: read and write timeouts of the part's
-  deadline, the handshake included), its connections still never kept idle. And each attempt at a
+  MySQL target has no driver read or write timeout: its statements are bounded by their context
+  (the part's deadline, `replication-plugin-ddl-timeout` for a pack or convert ALTER, a partition's
+  rebuild, a load table's rebuild, `replication-plugin-switch-timeout` for a version's RENAME or
+  EXCHANGE, 600 s by default), since a pack ALTER or a RENAME waiting for a metadata lock
+  legitimately sends nothing for long (ALTER FORCE: over 11 min); its connections are never kept
+  idle. And each attempt at a
   connection is bounded on its own (`connectBounded`, 30 s: dial, handshake, wait for a free one)
   and tried again until the caller's deadline: one handshake in eight from the Go driver to
   Manticore 32.1.3 was never answered (reproduced with a bare client; the mysql CLI was answered

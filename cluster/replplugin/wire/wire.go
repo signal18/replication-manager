@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // WireVersion is the version of this contract; a plugin built for another one is refused.
@@ -192,6 +193,15 @@ type Config struct {
 	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
 	// S3 engine does not survive; 0: one
 	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
+	// DDLTimeoutMs: the deadline of one long statement on the target, a pack or convert ALTER, a
+	// partition's rebuild, a load table's rebuild (replication-plugin-ddl-timeout); 0: the
+	// statement's own default (30 min a rebuild, 10 min a load table's preparation). The target's
+	// statements are bounded by their context, never by a driver read timeout: an ALTER FORCE took
+	// over 11 min on a test host.
+	DDLTimeoutMs int `toml:"ddl_timeout_ms,omitzero" json:"ddlTimeoutMs,omitempty"`
+	// SwitchTimeoutMs: the deadline of a version's switch on the target, its RENAME or EXCHANGE
+	// waiting for the readers' metadata locks (replication-plugin-switch-timeout); 0: 10 min
+	SwitchTimeoutMs int `toml:"switch_timeout_ms,omitzero" json:"switchTimeoutMs,omitempty"`
 	// PackThreads: the partitions of a version packed or published at once at its init-end, each
 	// written by one session into an Aria table of its own (replication-plugin-pack-threads); 0:
 	// Threads. Aria's writes of one server do not add up past a few: 16 at once crawled with the
@@ -560,6 +570,25 @@ func (c *Config) IndexStream() bool {
 // every apply failed and its init never ended, 07/12) has none: its sessions set nothing.
 func (c *Config) TargetNoBinlog() bool {
 	return c.IndexStream() && !c.TargetIsApp()
+}
+
+// DDLTimeout is DDLTimeoutMs, def when it is not set.
+func (c *Config) DDLTimeout(def time.Duration) time.Duration {
+	if c.DDLTimeoutMs > 0 {
+		return time.Duration(c.DDLTimeoutMs) * time.Millisecond
+	}
+	return def
+}
+
+// DefaultSwitchTimeout: a switch's deadline when SwitchTimeoutMs is not set.
+const DefaultSwitchTimeout = 10 * time.Minute
+
+// SwitchTimeout is SwitchTimeoutMs, DefaultSwitchTimeout when it is not set.
+func (c *Config) SwitchTimeout() time.Duration {
+	if c.SwitchTimeoutMs > 0 {
+		return time.Duration(c.SwitchTimeoutMs) * time.Millisecond
+	}
+	return DefaultSwitchTimeout
 }
 
 // TargetIsApp: the link writes into an app over the MySQL protocol (Manticore), not into a

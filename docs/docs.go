@@ -37356,6 +37356,9 @@ const docTemplate = `{
                 "replicationPluginColumnstoreVersions": {
                     "type": "boolean"
                 },
+                "replicationPluginDdlTimeout": {
+                    "type": "integer"
+                },
                 "replicationPluginDestination": {
                     "type": "string"
                 },
@@ -37463,6 +37466,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "replicationPluginSubscriberTimeout": {
+                    "type": "integer"
+                },
+                "replicationPluginSwitchTimeout": {
                     "type": "integer"
                 },
                 "replicationPluginTables": {

@@ -389,8 +389,8 @@ func (a *applier) assembleVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.C
 	}
 	// a rebuild of a 1.6 GB table took over 10 minutes with 16 at once on a test host's disks:
 	// with it, no deadline per table (an ALTER cut by one keeps running on the server)
-	prepDeadline := initPartDeadline
-	if a.cfg.PkRebuild {
+	prepDeadline := a.cfg.DDLTimeout(initPartDeadline)
+	if a.cfg.PkRebuild && a.cfg.DDLTimeoutMs <= 0 {
 		prepDeadline = 0
 	}
 	if err := onSessions(ctx, a, db, conn, prepDeadline, lts, func(l *loadTable) string { return l.lt }, func(ctx context.Context, c *sqlx.Conn, l *loadTable) error {

@@ -292,9 +292,11 @@ func TargetDB(cfg wire.Config) (*sqlx.DB, error) {
 	if cfg.TargetIsApp() {
 		return appTargetDB(cfg)
 	}
-	// a MariaDB or MySQL target: bounded like an app's (targetConfig), its connections never kept
-	// idle (each leaves with its session, endpointDB)
-	db, err := sqlx.Open("mysql", targetConfig(cfg).FormatDSN())
+	// a MariaDB or MySQL target: its statements bounded by their context (the part's, the DDL's, the
+	// switch's deadline), never by a driver read timeout: a pack ALTER, an S3 ALTER, a RENAME
+	// waiting for a metadata lock legitimately send nothing for long (ALTER FORCE: over 11 min);
+	// its connect bounded by connectBounded; its connections never kept idle (endpointDB)
+	db, err := sqlx.Open("mysql", sqlTargetDSN(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -339,10 +341,10 @@ func endpointDB(e wire.Endpoint, password string, noBinlog bool) (*sqlx.DB, erro
 	return db, nil
 }
 
-// targetIOTimeout bounds every read and write of a target's connection over the MySQL protocol
-// (MariaDB, MySQL, Manticore), its handshake included: an init part's own deadline, so no call
-// outlives it. A handshake or a read with no timeout is a hang of the link for good (F2).
-const targetIOTimeout = initPartDeadline
+// appTargetIOTimeout bounds every read and write of an app target's connection (Manticore over
+// the MySQL protocol): an init part's own deadline, so no call outlives it (F2). A MariaDB or
+// MySQL target's statements are bounded by their context instead (TargetDB).
+const appTargetIOTimeout = initPartDeadline
 
 // appTargetDB makes db, an app target's pool (cfg.TargetIsApp), safe for its writers: its
 // connections kept idle and reused (an app holds no session of the link: no sql_log_bin), and each
@@ -352,7 +354,7 @@ const targetIOTimeout = initPartDeadline
 // good (RapidSpace 07/12, read in a goroutine dump: readAuthResult, IO wait). F2: no blocking call
 // without a deadline.
 func appTargetDB(cfg wire.Config) (*sqlx.DB, error) {
-	mc := targetConfig(cfg)
+	mc := appTargetConfig(cfg)
 	db, err := sqlx.Open("mysql", mc.FormatDSN())
 	if err != nil {
 		return nil, err
@@ -363,13 +365,17 @@ func appTargetDB(cfg wire.Config) (*sqlx.DB, error) {
 	return db, nil
 }
 
-// targetConfig is the driver's configuration of a target over the MySQL protocol: its session
-// variable when it has a binary log (TargetNoBinlog; an app none), and its reads and writes
-// bounded (the driver's Timeout bounds the dial only, not the handshake).
-func targetConfig(cfg wire.Config) *mysql.Config {
-	mc := mysqlConfig(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.TargetNoBinlog())
-	mc.ReadTimeout = targetIOTimeout
-	mc.WriteTimeout = targetIOTimeout
+// sqlTargetDSN is a MariaDB or MySQL target's DSN: its session variable, no read or write timeout.
+func sqlTargetDSN(cfg wire.Config) string {
+	return mysqlConfig(cfg.Target, os.Getenv(wire.EnvTargetPassword), cfg.TargetNoBinlog()).FormatDSN()
+}
+
+// appTargetConfig is the driver's configuration of an app target: no session variable, and its
+// reads and writes bounded.
+func appTargetConfig(cfg wire.Config) *mysql.Config {
+	mc := mysqlConfig(cfg.Target, os.Getenv(wire.EnvTargetPassword), false)
+	mc.ReadTimeout = appTargetIOTimeout
+	mc.WriteTimeout = appTargetIOTimeout
 	return mc
 }
 

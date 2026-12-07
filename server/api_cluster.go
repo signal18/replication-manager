@@ -5528,6 +5528,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
 			return err
 		}
+	case "replication-plugin-ddl-timeout", "replication-plugin-switch-timeout":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 86400 {
+			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 (the default) to 86400", name, value)
+		}
+		if err := mycluster.SetReplicationPluginStatementTimeouts(name, val); err != nil {
+			return err
+		}
 	case "replication-plugin-subscriber-timeout", "replication-plugin-stall-timeout":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {

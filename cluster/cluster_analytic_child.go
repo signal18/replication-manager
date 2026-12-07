@@ -189,6 +189,8 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Threads:             cluster.Conf.ReplicationPluginThreads,
 		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
 		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		DDLTimeoutMs:        cluster.Conf.ReplicationPluginDdlTimeout * 1000,
+		SwitchTimeoutMs:     cluster.Conf.ReplicationPluginSwitchTimeout * 1000,
 		PackThreads:         cluster.Conf.ReplicationPluginPackThreads,
 		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
@@ -476,6 +478,24 @@ func (cluster *Cluster) SetReplicationPluginSpoolMaxGB(gb float64) error {
 	}
 	mb := cluster.Conf.ReplicationPluginSpoolMaxMB()
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.SpoolMaxMB = mb })
+}
+
+// SetReplicationPluginStatementTimeouts sets replication-plugin-ddl-timeout or
+// replication-plugin-switch-timeout (seconds, 0 the default) and writes it into the child's plugin
+// TOMLs (its own and its indexes'): the deadline of a long statement on the target
+// and of a version's switch, bounded by their context, never by a driver read timeout.
+func (cluster *Cluster) SetReplicationPluginStatementTimeouts(name string, sec int) error {
+	set := func(cfg *wire.Config) { cfg.DDLTimeoutMs = sec * 1000 }
+	if name == "replication-plugin-switch-timeout" {
+		cluster.Conf.ReplicationPluginSwitchTimeout = sec
+		set = func(cfg *wire.Config) { cfg.SwitchTimeoutMs = sec * 1000 }
+	} else {
+		cluster.Conf.ReplicationPluginDdlTimeout = sec
+	}
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), set)
 }
 
 // SetReplicationPluginRebuildThreads sets replication-plugin-rebuild-threads (the partitions a

@@ -1532,7 +1532,7 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
 		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
 			// each partition packed or published counted for the build's progress (the status)
-			return runPartitions(ctx, versionPackThreads(a.cfg), deadline, a.track().countParts(uuid, jobs))
+			return runPartitions(ctx, versionPackThreads(a.cfg), a.cfg.DDLTimeout(deadline), a.track().countParts(uuid, jobs))
 		},
 		Parts: func(given, done int) { a.track().partsAdd(uuid, given, done) },
 		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
@@ -1567,7 +1567,7 @@ func (a *applier) maintainDestination(ctx context.Context, db *sqlx.DB, done *wi
 	w := PartitionWork{Now: now,
 		Session: func(ctx context.Context) (*sqlx.Conn, error) { return a.session(ctx, db) },
 		Run: func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error {
-			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), deadline, jobs)
+			return runPartitions(ctx, rebuildThreadsOf(a.cfg.RebuildThreads), a.cfg.DDLTimeout(deadline), jobs)
 		}}
 	add := func(idx wire.Index, schema, table string) error {
 		pt, err := a.partitioned(ctx, conn, idx, schema, table)

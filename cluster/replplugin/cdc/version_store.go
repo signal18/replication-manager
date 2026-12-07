@@ -75,6 +75,10 @@ func (a *applier) dropTableOn(ctx context.Context, conn *sqlx.Conn, schema, tabl
 
 // renameTables is dbhelper.RenameTables on the target, or the store's.
 func (a *applier) renameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames []dbhelper.TableRename) (string, error) {
+	// the switch's own deadline (replication-plugin-switch-timeout): a RENAME waits for the
+	// readers' metadata locks, the statement is bounded by its context, never by a read timeout
+	ctx, cancel := context.WithTimeout(ctx, a.cfg.SwitchTimeout())
+	defer cancel()
 	if vt := a.storeTables(); vt != nil {
 		return vt.RenameTables(ctx, schema, renames)
 	}

@@ -5986,6 +5986,8 @@ definitions:
         type: integer
       replicationPluginColumnstoreVersions:
         type: boolean
+      replicationPluginDdlTimeout:
+        type: integer
       replicationPluginDestination:
         type: string
       replicationPluginFeedCloud18User:
@@ -6061,6 +6063,8 @@ definitions:
       replicationPluginStallTimeout:
         type: integer
       replicationPluginSubscriberTimeout:
+        type: integer
+      replicationPluginSwitchTimeout:
         type: integer
       replicationPluginTables:
         type: string

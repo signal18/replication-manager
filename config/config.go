@@ -575,6 +575,8 @@ type Config struct {
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
 	ReplicationPluginPackThreads             int                          `mapstructure:"replication-plugin-pack-threads" toml:"replication-plugin-pack-threads" json:"replicationPluginPackThreads"`
 	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
+	ReplicationPluginDdlTimeout              int                          `mapstructure:"replication-plugin-ddl-timeout" toml:"replication-plugin-ddl-timeout" json:"replicationPluginDdlTimeout"`
+	ReplicationPluginSwitchTimeout           int                          `mapstructure:"replication-plugin-switch-timeout" toml:"replication-plugin-switch-timeout" json:"replicationPluginSwitchTimeout"`
 	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
 	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
 	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`

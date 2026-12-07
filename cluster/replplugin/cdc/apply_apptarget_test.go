@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // An app target (Manticore over the MySQL protocol): its connections pooled and every read and
@@ -22,8 +25,8 @@ func TestAppTargetDB(t *testing.T) {
 	if !app.TargetIsApp() || sql.TargetIsApp() {
 		t.Fatal("TargetIsApp")
 	}
-	mc := targetConfig(app)
-	if mc.ReadTimeout != targetIOTimeout || mc.WriteTimeout != targetIOTimeout || len(mc.Params) != 0 {
+	mc := appTargetConfig(app)
+	if mc.ReadTimeout != appTargetIOTimeout || mc.WriteTimeout != appTargetIOTimeout || len(mc.Params) != 0 {
 		t.Fatalf("%+v", mc)
 	}
 	db, err := TargetDB(app)
@@ -36,12 +39,16 @@ func TestAppTargetDB(t *testing.T) {
 	}
 }
 
-// A MariaDB or MySQL target is bounded too, its handshake included, and keeps its session rules:
-// sql_log_bin=0 for an index stream, no idle connection.
-func TestSQLTargetDBBounded(t *testing.T) {
+// A MariaDB or MySQL target has no driver read or write timeout (its statements are bounded by
+// their context: a pack ALTER legitimately sends nothing for over 10 min), keeps its session rules
+// (sql_log_bin=0 for an index stream), and its dial is bounded.
+func TestSQLTargetDBBoundedByContext(t *testing.T) {
 	cfg := wire.Config{Threads: 4, Target: wire.Endpoint{Host: "127.0.0.1", Port: 3306}, Indexes: []wire.Index{{Name: "i", TargetEngine: "innodb"}}}
-	mc := targetConfig(cfg)
-	if mc.ReadTimeout != targetIOTimeout || mc.WriteTimeout != targetIOTimeout || mc.Timeout <= 0 {
+	mc, err := mysql.ParseDSN(sqlTargetDSN(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mc.ReadTimeout != 0 || mc.WriteTimeout != 0 || mc.Timeout <= 0 {
 		t.Fatalf("%+v", mc)
 	}
 	if !cfg.TargetNoBinlog() || len(mc.Params) == 0 {
@@ -96,4 +103,40 @@ func TestConnectBoundedRetriesAHungHandshake(t *testing.T) {
 	if n := accepted.Load(); n < 3 {
 		t.Fatalf("%d attempts: a hung one not dropped and tried again", n)
 	}
+}
+
+// The DDL and switch deadlines: the configured value, else the statement's own default.
+func TestStatementDeadlines(t *testing.T) {
+	var c wire.Config
+	if c.DDLTimeout(30*time.Minute) != 30*time.Minute || c.SwitchTimeout() != wire.DefaultSwitchTimeout {
+		t.Fatal("defaults")
+	}
+	c.DDLTimeoutMs, c.SwitchTimeoutMs = 7200_000, 90_000
+	if c.DDLTimeout(30*time.Minute) != 2*time.Hour || c.SwitchTimeout() != 90*time.Second {
+		t.Fatal("configured")
+	}
+}
+
+// A switch runs under its own deadline (replication-plugin-switch-timeout), on the context its
+// statements are bounded by.
+func TestRenameTablesUnderSwitchDeadline(t *testing.T) {
+	vt := &deadlineStore{storeDest: newStoreDest()}
+	a := &applier{cfg: wire.Config{SwitchTimeoutMs: 90_000}, dest: vt}
+	if _, err := a.renameTables(context.Background(), nil, "s", nil); err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(vt.deadline); left <= 0 || left > 90*time.Second {
+		t.Fatalf("switch deadline in %s", left)
+	}
+}
+
+// deadlineStore records the deadline its switch ran under.
+type deadlineStore struct {
+	*storeDest
+	deadline time.Time
+}
+
+func (d *deadlineStore) RenameTables(ctx context.Context, schema string, renames []dbhelper.TableRename) (string, error) {
+	d.deadline, _ = ctx.Deadline()
+	return d.storeDest.RenameTables(ctx, schema, renames)
 }
