@@ -27,17 +27,10 @@ const PasswordControl = forwardRef((props, ref) => {
     }
   }
 
+  // The reveal button comes AFTER the input in the DOM: Tab from the username field must reach the
+  // password field first, then the button (a user could not tab from username to password).
   const content = (
     <InputGroup>
-        <InputRightElement>
-          <RMIconButton
-            className={props.className}
-            variant='text'
-            aria-label={isOpen ? 'Mask password' : 'Reveal password'}
-            icon={isOpen ? HiEyeOff : HiEye}
-            onClick={onClickReveal}
-          />
-        </InputRightElement>
         <Input
           id='password'
           ref={mergeRef}
@@ -49,6 +42,15 @@ const PasswordControl = forwardRef((props, ref) => {
           {...inputProps}
           className={props.inputClassName}
         />
+        <InputRightElement>
+          <RMIconButton
+            className={props.className}
+            variant='text'
+            aria-label={isOpen ? 'Mask password' : 'Reveal password'}
+            icon={isOpen ? HiEyeOff : HiEye}
+            onClick={onClickReveal}
+          />
+        </InputRightElement>
       </InputGroup>
   )
 
