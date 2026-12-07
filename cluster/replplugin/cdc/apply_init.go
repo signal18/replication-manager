@@ -855,6 +855,14 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		// the status says the version is at its init's end (its count, assembly, pack)
 		a.track().setFinishing(v.UUID, true)
 		defer a.track().setFinishing(v.UUID, false)
+		// its rows, kept with the version: the next build's expected rows (its progress)
+		if in.Last {
+			if in.Rows > 0 {
+				v.Rows = in.Rows
+			} else if written, _, known := a.initRowsSoFar(key); known {
+				v.Rows = written
+			}
+		}
 	}
 	if vt := a.storeTables(); v != nil && vt != nil {
 		// a store's version (VersionTables): its table is the one loaded, nothing to assemble; gone,

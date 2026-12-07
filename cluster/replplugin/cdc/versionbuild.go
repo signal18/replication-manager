@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The publisher's side of a version built beside the live stream (CDC_S3_STREAM.md, "The build
@@ -333,6 +334,11 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 	for _, j := range jobs {
 		j.version = uuid
 		j.startedAt = time.Now().UTC().Format(time.RFC3339)
+		if j.estTable != "" && j.estimate == 0 && c.initSrc != nil {
+			// the source's estimate of the rows, as a build in the live stream takes it: the
+			// progress of a reload (its percent while reading) is measured against it
+			j.estimate, _, _ = dbhelper.EstimateTableRows(ctx, c.initSrc, j.estSchema, j.estTable) // 0 unknown
+		}
 		c.describe(fmt.Sprintf("version %s of %s.%s: init (%s) beside the live stream", uuid, j.elem.Schema, j.elem.Table, j.elem.Source))
 		gtid, err := runInit(ctx, j, func(string) error { return nil }, func(m wire.Manifest, files map[string][]byte) error {
 			seq++

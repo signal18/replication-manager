@@ -119,6 +119,13 @@ func (t *buildTrack) progress(versions []wire.IndexVersions, livePending int64) 
 			RowsLoaded: t.rows[key], RowsKnown: t.known[key], StartedAt: b.At, WaitingFor: b.Waiting}
 		p.Waiting = t.pending[b.UUID]
 		p.PartsDone, p.PartsTotal = t.partsDone[b.UUID], t.partsTotal[b.UUID]
+		if vs.Current != nil {
+			p.PreviousRows = vs.Current.Rows
+		}
+		if !p.RowsKnown && b.Seq == 0 {
+			// nothing of its stream applied yet: no row loaded, known
+			p.RowsKnown = true
+		}
 		if !b.Sub {
 			p.Waiting = livePending
 		}

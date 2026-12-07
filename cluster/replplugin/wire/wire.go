@@ -1046,6 +1046,9 @@ type IndexVersion struct {
 	// for the version's life (S3: its deltas, its S3 tables; only its front is renamed at the
 	// switch); "" for a destination whose version's table is renamed to the front
 	Base string `json:"base,omitempty"`
+	// Rows: the rows its init loaded (the source's rows read, checked at its init's end), 0 unknown:
+	// the expected rows of the next build's progress when the source gives no estimate
+	Rows int64 `json:"rows,omitempty"`
 }
 
 // IndexVersions are the versions of one destination table: Current is what the front <Table>
@@ -1107,6 +1110,9 @@ type BuildProgress struct {
 	// partition done and given (a packed or published partition: S3, packed Aria); 0 none
 	PartsDone  int64 `json:"partsDone,omitempty"`
 	PartsTotal int64 `json:"partsTotal,omitempty"`
+	// PreviousRows: the rows of the version it replaces (IndexVersion.Rows), 0 unknown: what the
+	// build is expected to load when the source read gives no estimate
+	PreviousRows int64 `json:"previousRows,omitempty"`
 	// FinishingAt: when its init's end began (RFC 3339), "" not there
 	FinishingAt string `json:"finishingAt,omitempty"`
 	StartedAt   string `json:"startedAt,omitempty"`

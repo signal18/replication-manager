@@ -44,6 +44,18 @@ func TestIndexBuildOf(t *testing.T) {
 	if b = indexBuildOf("ix", st, now); b.Percent != -1 || b.ETASeconds != 0 {
 		t.Fatalf("rows unknown: %+v", b)
 	}
+	// no estimate from the source read: the rows of the version it replaces
+	st2 := &wire.Status{
+		Inits:  []wire.InitProgress{{Index: "ix", Rows: 111100000, StartedAt: "2026-12-07T14:00:00Z"}},
+		Builds: []wire.BuildProgress{{Index: "ix", UUID: "u", Phase: wire.BuildLoading, RowsLoaded: 107128334, RowsKnown: true, PreviousRows: 214256667}},
+	}
+	if b = indexBuildOf("ix", st2, now); b.Phase != IndexBuildReading || b.RowsExpected != 214256667 || b.Percent != 50 {
+		t.Fatalf("previous rows: %+v", b)
+	}
+	st2.Inits[0].Estimate = 200000000 // the source read's estimate comes first
+	if b = indexBuildOf("ix", st2, now); b.RowsExpected != 200000000 {
+		t.Fatalf("estimate first: %+v", b)
+	}
 	if indexBuildOf("other", st, now) != nil || indexBuildOf("ix", nil, now) != nil {
 		t.Fatal("no build")
 	}

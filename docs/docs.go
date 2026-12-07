@@ -40355,6 +40355,10 @@ const docTemplate = `{
                 "initDone": {
                     "type": "boolean"
                 },
+                "rows": {
+                    "description": "Rows: the rows its init loaded (the source's rows read, checked at its init's end), 0 unknown:\nthe expected rows of the next build's progress when the source gives no estimate",
+                    "type": "integer"
+                },
                 "seq": {
                     "type": "integer"
                 },

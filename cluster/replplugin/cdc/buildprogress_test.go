@@ -47,6 +47,22 @@ func TestBuildProgress(t *testing.T) {
 	}
 }
 
+// A reload's progress knows the rows of the version it replaces, and that nothing is loaded before
+// its stream's first checkpoint is applied.
+func TestBuildProgressPreviousRows(t *testing.T) {
+	tr := newBuildTrack()
+	vs := []wire.IndexVersions{{Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidB, Rows: 214256667},
+		Building: &wire.IndexVersion{UUID: uuidA, Index: "ix@1", Sub: true}}}
+	p := tr.progress(vs, 0)
+	if p[0].PreviousRows != 214256667 || !p[0].RowsKnown || p[0].RowsLoaded != 0 {
+		t.Fatalf("%+v", p)
+	}
+	vs[0].Building.Seq = 3 // applied, its count lost (a restart): unknown
+	if p = tr.progress(vs, 0); p[0].RowsKnown {
+		t.Fatalf("%+v", p)
+	}
+}
+
 // A version's applier counts into its live applier's progress.
 func TestBuildProgressShared(t *testing.T) {
 	a := &applier{}

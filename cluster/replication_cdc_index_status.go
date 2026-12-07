@@ -95,7 +95,9 @@ type CDCIndexStatus struct {
 //     is done, else the source's estimate) while reading and loading; the partitions done against
 //     the partitions given while finishing (when the destination works per partition); 100 when
 //     catching up; -1 unknown;
-//   - RowsRead, RowsExpected (0 unknown), RowsLoaded (RowsKnown false: a process restarted during
+//   - RowsRead, RowsExpected (the rows read once the read is done; before, the source read's
+//     estimate (the driving table's statistics on the source), else the rows of the version it
+//     replaces; 0 only when none is known), RowsLoaded (RowsKnown false: a process restarted during
 //     the build and cannot tell them), PartsDone and PartsTotal, CheckpointsApplied and
 //     CheckpointsWaiting (its stream's), StartedAt and ReadDoneAt (RFC 3339), RowsPerSecond loaded
 //     since its start, ETASeconds the phase's end at that rate (0 unknown).
@@ -151,6 +153,10 @@ func indexBuildOf(name string, st *wire.Status, now time.Time) *IndexBuild {
 				b.StartedAt = in.StartedAt
 			}
 		}
+	}
+	if b.RowsExpected == 0 {
+		// no estimate from the source read: the rows of the version it replaces (the live index's)
+		b.RowsExpected = p.PreviousRows
 	}
 	if b.Phase == wire.BuildLoading && b.ReadDoneAt == "" && b.RowsRead > 0 {
 		b.Phase = IndexBuildReading

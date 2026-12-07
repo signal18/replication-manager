@@ -830,7 +830,11 @@ path listed once per version turn, never by the status), and at its end the dest
 partition done and given (`packVersion` counts each partition packed or published: S3, packed Aria).
 replication-manager joins it with the source read (`InitProgress`) into the index status' `build`
 (`IndexBuild`, `indexBuildOf`): the phase (`reading` while the source read is not done), its
-percent (rows loaded against the rows read, or the source's estimate until the read is done; then
+percent (rows loaded against the rows read once the read is done; before, against the source read's
+estimate, which a version built beside the live stream also takes from the driving table's statistics
+on the source (a parent's plain table), else the rows of the version it replaces (`IndexVersion.Rows`,
+kept at each version's init end), never 0 when one is known; before its first checkpoint applied, 0
+rows loaded is known; then
 partitions done against given; 100 catching up), the rows per second since the start and an ETA at
 that pace (at the partitions' pace since the end began while finishing). The GUI's index view shows
 it as a line of its own, a progress bar with the phase, the percent and the ETA; the live index's
