@@ -571,3 +571,34 @@ func TestPreservedUnknownToServerKeepsLoose(t *testing.T) {
 		t.Fatalf("preserved:\n%s\nagreed:\n%s", pres, agr)
 	}
 }
+
+// A value held in memory from 03_agreed.cnf is no server-specific preserve when the preserved
+// variables are read again: the cluster value still wins (an agreed s3_pagecache_buffer_size of
+// 128M kept the cluster's 10G out of 01_preserved.cnf on a test child, 07/12).
+func TestAgreedInMemoryNotServerSpecific(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{WorkingDir: t.TempDir()}, Name: "c1", ConfigStateMachine: new(state.StateMachine),
+		preservedVars: map[string]string{"S3_PAGECACHE_BUFFER_SIZE": "10737418240"}, preservedVarsLoaded: true}
+	cl.ConfigStateMachine.Init()
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, Datadir: t.TempDir(), VariablesMap: config.NewVariablesMap()}
+	cl.Servers = []*ServerMonitor{s}
+	if err := os.WriteFile(filepath.Join(s.Datadir, "01_preserved.cnf"), []byte("[mysqld]\n# preserved:server-specific\nmax_connections=300\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v := config.NewVariableState("s3_pagecache_buffer_size")
+	v.SetConfigValue("128M")
+	v.SetRuntimeValue("134217728")
+	v.SetPreservedValue("128M") // agreed, in memory
+	s.VariablesMap.Set("s3_pagecache_buffer_size", v)
+	for i := 0; i < 2; i++ {
+		if err := s.ReadPreservedVariables(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WritePreservedVariables(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pres, _ := os.ReadFile(filepath.Join(s.Datadir, "01_preserved.cnf"))
+	if !strings.Contains(string(pres), "# preserved:cluster-level\ns3_pagecache_buffer_size=10737418240") || !strings.Contains(string(pres), "max_connections=300") {
+		t.Fatalf("01_preserved.cnf:\n%s", pres)
+	}
+}

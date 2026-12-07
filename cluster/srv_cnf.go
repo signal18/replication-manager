@@ -848,6 +848,12 @@ func shouldRedactIniKey(keyName string) bool {
 // clusterLevelPreservedNames are the variables a 01_preserved.cnf writes for the cluster file (the
 // line after "# preserved:cluster-level"), lower case, "-" read as "_".
 func clusterLevelPreservedNames(path string) map[string]bool {
+	return preservedFileNames(path, true)
+}
+
+// preservedFileNames are the variables a 01_preserved.cnf writes (clusterOnly: only those after
+// "# preserved:cluster-level"), lower case, "-" read as "_", with and without loose_.
+func preservedFileNames(path string, clusterOnly bool) map[string]bool {
 	out := map[string]bool{}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -860,7 +866,7 @@ func clusterLevelPreservedNames(path string) map[string]bool {
 			next = true
 			continue
 		}
-		if next {
+		if next || (!clusterOnly && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "[")) {
 			if name, _, ok := strings.Cut(line, "="); ok {
 				name = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
 				out[strings.TrimPrefix(name, "loose_")] = true
@@ -895,9 +901,14 @@ func (server *ServerMonitor) ReadPreservedVariables() error {
 	// cluster file ("# preserved:cluster-level" before them, WritePreservedVariables): they stay the
 	// cluster's, released below when the cluster file no longer holds them
 	fromCluster := clusterLevelPreservedNames(filepath.Join(server.Datadir, "01_preserved.cnf"))
+	// only the variables the file writes: a value held in memory from 03_agreed.cnf or an
+	// unknown-variable marker is no server-specific preserve (marked one, an agreed 128M kept the
+	// cluster's s3_pagecache_buffer_size out of 01_preserved.cnf, a test child 07/12)
+	inFile := preservedFileNames(filepath.Join(server.Datadir, "01_preserved.cnf"), false)
 	server.VariablesMap.Range(func(k, v any) bool {
 		if varState, ok := v.(*config.VariableState); ok {
-			if varState.Preserved != nil {
+			name, _ := k.(string)
+			if varState.Preserved != nil && (inFile[strings.ToLower(name)] || inFile[strings.ToLower(varState.VariableName)]) {
 				varState.PreservedSource = "server-specific"
 				varState.PreservedPriority = 1
 				if fromCluster[strings.ToLower(varState.VariableName)] {
