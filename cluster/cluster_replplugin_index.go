@@ -386,12 +386,22 @@ const replIndexDDLWait = 2 * time.Minute
 // dropReplPluginIndexObjects drops the destination schema.table of a removed index and every object
 // made beside it (dbhelper.ListIndexObjects: versions, partitions' and load tables, live views),
 // fronts first, each after any DDL on it is stopped. It returns the statements run and the bases
-// of the versions found (<table>_<uuid>), whose work tables the caller drops. A session that is not
-// a single connection (a copy's pool) drops nothing here: an index always has one.
+// of the versions found (<table>_<uuid>), whose work tables the caller drops. On the server's pool
+// (an index whose writes are in the binlog: cdcTargetConn), one session of it.
 func (cluster *Cluster) dropReplPluginIndexObjects(ctx context.Context, conn dbhelper.RebindQueryExecer, schema, table string) ([]string, []string, error) {
-	c, ok := conn.(*sqlx.Conn)
-	if !ok {
-		return nil, nil, nil
+	var c *sqlx.Conn
+	switch x := conn.(type) {
+	case *sqlx.Conn:
+		c = x
+	case *sqlx.DB:
+		one, err := x.Connx(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer one.Close()
+		c = one
+	default:
+		return nil, nil, fmt.Errorf("no session to drop the tables of %s.%s", schema, table)
 	}
 	objs, q, err := dbhelper.ListIndexObjects(ctx, c, schema, table)
 	if err != nil {
