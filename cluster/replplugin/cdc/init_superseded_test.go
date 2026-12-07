@@ -31,6 +31,13 @@ func TestInitSuperseded(t *testing.T) {
 	if !a.initSuperseded(in) {
 		t.Fatal("a version beside the live stream: the live parts are skipped")
 	}
+	// the in-place init's parts carry the id of the definition they were read with
+	if !a.initSuperseded(&wire.InitPart{Index: "sales@0", Schema: "dwh", Table: "sales"}) {
+		t.Fatal("another definition of the same index: superseded too")
+	}
+	if a.initSuperseded(&wire.InitPart{Index: "other@1", Schema: "dwh", Table: "sales"}) {
+		t.Fatal("another index: applied")
+	}
 	if (&applier{superseded: c.versionBuiltBeside, versionUUID: "a62c19e655a0448bb8d9cf28ae67fc85"}).initSuperseded(in) {
 		t.Fatal("the version's own applier never skips")
 	}

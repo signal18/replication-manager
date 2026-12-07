@@ -544,10 +544,24 @@ func (c *capture) noteBesides() {
 	m := map[string]bool{}
 	for k, v := range c.state.Versions {
 		if v != "" && v != c.state.Stream {
-			m[k] = true
+			m[initKeyByName(k)] = true
 		}
 	}
 	c.besides.Store(&m)
+}
+
+// initKeyByName is an InitKey with its index named, not identified (name@checksum: the id changes
+// with the definition): the parts of an index's in-place init carry the id of the definition they
+// were read with, the version rebuilding it the new one's.
+func initKeyByName(key string) string {
+	index, rest, ok := strings.Cut(key, "|")
+	if !ok {
+		return key
+	}
+	if i := strings.LastIndex(index, "@"); i > 0 {
+		index = index[:i]
+	}
+	return index + "|" + rest
 }
 
 // versionBuiltBeside says whether the init key is being built as a version beside the live
@@ -555,5 +569,5 @@ func (c *capture) noteBesides() {
 // upload's drain.
 func (c *capture) versionBuiltBeside(initKey string) bool {
 	m := c.besides.Load()
-	return m != nil && (*m)[initKey]
+	return m != nil && (*m)[initKeyByName(initKey)]
 }
