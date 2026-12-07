@@ -629,7 +629,18 @@ the in-flight tuner settling at 11-13. Decided:
     **Measured on the dev child (sales_idx and sales_ap: the 24M-row index of 16 columns, 60 day
     partitions, 8 threads; sales_apw: the same query partitioned by its driving key, 25 partitions
     of 1M ids, the large test host's shape), from the reload to the switch:**
-    MEASURES_TABLE
+
+    | build | before (04480d122) | after |
+    |---|---|---|
+    | sales_ap, packed Aria, 8 equal lanes | 9 min 24 s: parts 3 min 40 s (REPLACE into the delta), pack 3 min 06 s on one session (REPLACE ... SELECT into InnoDB, ALTER to Aria, one partition after the other), aria_pack and switch 2 min 38 s | 5 min 46 s: parts 2 min 40 s (8 LOAD DATA at once, each into its partition's Aria table), no rebuild, aria_pack and switch 2 min 10 s; 24,000,000 rows, count and sums equal to the query on the source |
+    | sales_idx, InnoDB, 8 equal lanes | 2 min 16 s, up to 8 LOAD DATA at once; cold scan 0.45 s per partition, 12,680 pages read ahead | 2 min 23 s, up to 8 LOAD DATA at once; cold scan 0.49 s per partition, 11,649 pages read ahead (unchanged) |
+    | sales_apw, packed Aria, partitioned by its key: 25 lanes | lanes off: 5 min 55 s | lanes on: 5 min 04 s, 8 partitions written at once in turn |
+
+    On the dev child a part of a gigabyte spans 4 partitions of 1M rows, so a window wrote several
+    partitions even without lanes; on the large test host a partition (7.4M rows) outlasts several
+    parts, which is where the lanes take the build from one or two writers to N. The cold scan
+    evicted the buffer pool first (`innodb_buffer_pool_size` shrunk to 256 MB and back), then read 5
+    partitions on one session.
 
 ### Several streams into one destination table (decided 04/12)
 
