@@ -1529,6 +1529,9 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 // is written by one session into a table of its own and converted on it: the conversions of a
 // version's own next tables run at once (Rebuilder.exec), the repoints one at a time.
 func versionPackThreads(cfg wire.Config) int {
+	if cfg.PackThreads > 0 {
+		return min(cfg.PackThreads, maxThreads) // replication-plugin-pack-threads
+	}
 	return max(rebuildThreadsOf(cfg.RebuildThreads), threadsOf(cfg.Threads))
 }
 

@@ -175,3 +175,16 @@ func TestColumnstoreThreads(t *testing.T) {
 		t.Fatalf("under one core: %s", got)
 	}
 }
+
+// aria_pagecache_segments: one per core, at most 64, never under 128 MB of cache each, 1 at the least.
+func TestAriaCacheSegments(t *testing.T) {
+	for _, c := range []struct {
+		mb    int64
+		cores string
+		want  int64
+	}{{4096, "16", 16}, {14336, "16", 16}, {1024, "16", 8}, {4096, "128", 32}, {65536, "128", 64}, {64, "16", 1}, {4096, "", 1}, {4096, "0.5", 1}} {
+		if got := ariaCacheSegments(c.mb, c.cores); got != c.want {
+			t.Fatalf("%d MB %s cores: %d, want %d", c.mb, c.cores, got, c.want)
+		}
+	}
+}

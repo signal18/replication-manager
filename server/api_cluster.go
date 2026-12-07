@@ -5512,6 +5512,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginSpoolMaxGB(val); err != nil {
 			return err
 		}
+	case "replication-plugin-pack-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (replication-plugin-threads) to 64 partitions at once", name, value)
+		}
+		if err := mycluster.SetReplicationPluginPackThreads(val); err != nil {
+			return err
+		}
 	case "replication-plugin-rebuild-threads":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 1 || val > 64 {

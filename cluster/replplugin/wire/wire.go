@@ -192,6 +192,11 @@ type Config struct {
 	// init's workers for another index made several S3 rebuilds run at once, which MariaDB 12.3's
 	// S3 engine does not survive; 0: one
 	RebuildThreads int `toml:"rebuild_threads,omitzero" json:"rebuildThreads,omitempty"`
+	// PackThreads: the partitions of a version packed or published at once at its init-end, each
+	// written by one session into an Aria table of its own (replication-plugin-pack-threads); 0:
+	// Threads. Aria's writes of one server do not add up past a few: 16 at once crawled with the
+	// page cache full of dirty pages (a test host, 07/12)
+	PackThreads int `toml:"pack_threads,omitzero" json:"packThreads,omitempty"`
 	// ThreadsMax: the most micro checkpoints in flight the reader's self-tuning reaches
 	// (replication-plugin-threads-max); 0: 4 x threads
 	ThreadsMax int `toml:"threads_max,omitzero" json:"threadsMax,omitempty"`

@@ -573,6 +573,7 @@ type Config struct {
 	ReplicationPluginMergeInterval           int                          `mapstructure:"replication-plugin-merge-interval" toml:"replication-plugin-merge-interval" json:"replicationPluginMergeInterval"`
 	ReplicationPluginMergeIntervalMax        int                          `mapstructure:"replication-plugin-merge-interval-max" toml:"replication-plugin-merge-interval-max" json:"replicationPluginMergeIntervalMax"`
 	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
+	ReplicationPluginPackThreads             int                          `mapstructure:"replication-plugin-pack-threads" toml:"replication-plugin-pack-threads" json:"replicationPluginPackThreads"`
 	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
 	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
 	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`

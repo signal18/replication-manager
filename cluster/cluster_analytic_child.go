@@ -189,6 +189,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Threads:             cluster.Conf.ReplicationPluginThreads,
 		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
 		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		PackThreads:         cluster.Conf.ReplicationPluginPackThreads,
 		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
@@ -485,6 +486,17 @@ func (cluster *Cluster) SetReplicationPluginRebuildThreads(n int) error {
 		return nil
 	}
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RebuildThreads = n })
+}
+
+// SetReplicationPluginPackThreads sets replication-plugin-pack-threads (the partitions of a version
+// packed or published at once, 0: replication-plugin-threads) and writes it into the child's plugin
+// TOMLs.
+func (cluster *Cluster) SetReplicationPluginPackThreads(n int) error {
+	cluster.Conf.ReplicationPluginPackThreads = n
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.PackThreads = n })
 }
 
 // replPluginMergeIntervalMax: a merge interval of one day at most (the staging grows on the

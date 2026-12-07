@@ -141,6 +141,9 @@ func TestVersionPackThreadsAndOwnDDL(t *testing.T) {
 	if n := versionPackThreads(wire.Config{Threads: 2, RebuildThreads: 4}); n != 4 {
 		t.Fatal(n)
 	}
+	if n := versionPackThreads(wire.Config{Threads: 16, PackThreads: 4}); n != 4 {
+		t.Fatal(n) // replication-plugin-pack-threads
+	}
 	own := "`dwh`.`t_p0_g`"
 	for q, want := range map[string]bool{
 		"ALTER TABLE `dwh`.`t_p0_g` ENGINE=S3 COMPRESSION_ALGORITHM=zlib": true,

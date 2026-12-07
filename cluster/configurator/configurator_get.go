@@ -236,6 +236,27 @@ func (configurator *Configurator) GetConfigAriaCacheSize() string {
 	return strconv.FormatInt(configurator.ariaPagecacheMB(usable), 10)
 }
 
+// GetConfigAriaCacheSegments is aria_pagecache_segments: one segment per core of the database
+// (prov-db-cpu-cores), at most 64 and never under 128 MB of the Aria page cache per segment, 1 at the
+// least. One segment (the default) is one mutex for every Aria writer: 16 writers filling their
+// tables at once spun on it with the whole 4 GB cache dirty, 97k rows/s in all (a test host, 07/12).
+func (configurator *Configurator) GetConfigAriaCacheSegments() string {
+	cache, err := strconv.ParseInt(configurator.GetConfigAriaCacheSize(), 10, 64)
+	if err != nil || cache <= 0 {
+		return "1"
+	}
+	return strconv.FormatInt(ariaCacheSegments(cache, configurator.ClusterConfig.ProvCores), 10)
+}
+
+// ariaCacheSegments is GetConfigAriaCacheSegments for an Aria page cache of cacheMB and cores.
+func ariaCacheSegments(cacheMB int64, cores string) int64 {
+	n := int64(1)
+	if c, err := strconv.ParseFloat(strings.TrimSpace(cores), 64); err == nil && c >= 1 {
+		n = int64(c)
+	}
+	return max(1, min(n, 64, cacheMB/128))
+}
+
 func (configurator *Configurator) GetConfigS3CacheSize() string {
 	usable, err := configurator.getUsableMemoryMB()
 	if err != nil {
