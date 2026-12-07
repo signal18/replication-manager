@@ -1132,9 +1132,10 @@ destination above (`cluster/replplugin/cdc/rabbitmq.go`), on the official AMQP 0
 `repl-mariadb-clickhouse-cdc`, an **enterprise plugin** (signer `source/repl-mariadb-clickhouse-cdc`,
 manifest tier enterprise, `enterpriseOnly` here): an index of a query, or a table copy (index `mode =
 "table"`), kept in a ClickHouse app of the child. A **store target** (`StoreTarget`): the core opens no
-SQL connection to ClickHouse, the plugin speaks its HTTP interface. No new mechanism in the core; one
-change: `applier.partitioned` is nil for a store target, so the core never reads, adds nor drops SQL
-partitions on it, while the publisher still splits each part's rows by destination partition.
+SQL connection to ClickHouse, the plugin speaks its HTTP interface. Two core changes: `applier.partitioned`
+is nil for a store target, so the core never reads, adds nor drops SQL partitions on it, while the
+publisher still splits each part's rows by destination partition; and **the versions of a store target**
+(`VersionTables`, below), so a reload is built beside the live table as on a SQL target.
 
 - **Set up**: an app from the `clickhouse` template (cloud18-templates: the official
   `clickhouse/clickhouse-server` 26.8 LTS image, `app-stateful`, a failover volume, its `default` user's
@@ -1165,12 +1166,24 @@ partitions on it, while the publisher still splits each part's rows by destinati
   NULL rows (`transform_null_in`). Without `FINAL` the reach could take an old version's value and delete
   a row whose key moved.
 - **The init**: each part's partitions written at once (`replication-plugin-threads`), an unpartitioned
-  index's part in one slice per thread (`InitRowsSplitter`). A first build loads the table in place. A
-  **reload** loads `<table>__rm_build` beside the table, which keeps serving its rows (not updated while
-  the reload runs: a store target builds in the stream, the delta waits behind the init), then at the
-  init's end (`InitFinisher`) its count with `FINAL` is checked against the rows the init applied and it is
-  swapped in with `EXCHANGE TABLES` (atomic), the old one dropped; a count that differs keeps the old
-  table and fails the index. A build left by a stop is dropped at the next init (never resumed).
+  index's part in one slice per thread (`InitRowsSplitter`). Every build is a **version** of the core
+  (CDC_S3_STREAM.md, "The init and the reload of an index", "The reseed of a reader"): its table
+  `<table>_<uuid>` made by the plugin at the `-schema` element, loaded with plain inserts (no delete pass),
+  its count with `FINAL` checked against the rows the init applied (`InitFinisher`, told the version's
+  table; a count that differs fails the index, the version is never switched in). A reload is built
+  beside the live stream from its own sub-stream while **the live table keeps applying the live
+  stream**, caught up, then switched by the core through the plugin's `RenameTables`: `EXCHANGE TABLES`
+  (atomic for a reader) then a `RENAME` of the old table to `<table>_<its uuid>`, dropped after the
+  rollback window. A build a stop interrupted is dropped and built again, as on a SQL target.
+- **Store versions** (`VersionTables`, `version_store.go`, coded 07/12): the core's version lifecycle
+  (start, build beside from the sub-stream, catch-up, switch, rollback window, interrupted and abandoned
+  versions, a switch a stop cut, the space check) runs for any store target that implements five table
+  operations: `TableExists`, `TablesWithSuffix`, `DropTable`, `RenameTables` (one switch a reader sees at
+  once) and `SpaceForVersion`; it makes the version's table itself (`TableMaker`, the `-schema` element
+  naming `<table>_<uuid>`). The core calls them where it calls dbhelper on a SQL target (`tableExists`,
+  `tablesWithSuffix`, `dropTableOn`, `renameTables`). A store target without them (Manticore,
+  Elasticsearch, the key-value stores, the streams today) builds in place as before; each gets versions by
+  implementing the five operations (Elasticsearch: an index per version and an alias swap).
 - **The position** (`StoreTransactor`): `replication_manager_schema.cdc_position` in ClickHouse (the
   names of the MariaDB destination's), one row per reader (source cluster, index, table),
   `ReplacingMergeTree(written)`, the whole applied record as JSON, written once the checkpoint's rows
@@ -1182,8 +1195,7 @@ partitions on it, while the publisher still splits each part's rows by destinati
   out). Without `FINAL` a key may count twice until its parts merge. The dev3 numbers are in the
   analytics bench page.
 - **Not built yet**: the partition purge, a ClickHouse product monitor (the template checks the port;
-  MONITOR_PLUGIN.md), the source DDL (WARN0341, as every destination), the live reload beside the
-  stream (the core's versions for a store target).
+  MONITOR_PLUGIN.md), the source DDL (WARN0341, as every destination).
 
 ### Sphinx and Manticore: an app fed by the CDC
 

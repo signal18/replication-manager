@@ -125,9 +125,24 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		o.SetColumnOrder(e.Table, schemaColumnOrder(e))
 	}
 	if tm, ok := a.dest.(TableMaker); ok {
-		// a target that is not MariaDB (Manticore): the destination makes or empties its table
-		if err := tm.MakeTable(ctx, conn, e); err != nil {
-			return fmt.Errorf("index %s: the destination %s: %w", idx.Name, e.Table, err)
+		// a target that is not MariaDB (Manticore): the destination makes or empties its table;
+		// a store that versions its tables (VersionTables: ClickHouse) makes the version's table,
+		// the live one serving until the switch, as on a SQL target below
+		made := e
+		if a.storeTables() != nil && a.versioned(conn, idx) {
+			if why := a.spaceForVersion(ctx, db, conn, e.Schema, e.Table); why != "" {
+				a.setVersionWaiting(fmt.Sprintf("index %s: %s", idx.Name, why))
+				return fmt.Errorf("index %s: a new version waits for free space: %s", idx.Name, why)
+			}
+			a.setVersionWaiting("")
+			vt, err := a.startVersion(ctx, conn, e, done)
+			if err != nil {
+				return fmt.Errorf("index %s: %w", idx.Name, err)
+			}
+			made.Table = vt
+		}
+		if err := tm.MakeTable(ctx, conn, made); err != nil {
+			return fmt.Errorf("index %s: the destination %s: %w", idx.Name, made.Table, err)
 		}
 		return a.schemaApplied(e, done)
 	}
@@ -836,7 +851,15 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		}
 	}
 	v := building(done, in.Schema, in.Table)
-	if v != nil && a.keeper() == nil {
+	if vt := a.storeTables(); v != nil && vt != nil {
+		// a store's version (VersionTables): its table is the one loaded, nothing to assemble; gone,
+		// a stop after its switch left the front holding it
+		if has, err := vt.TableExists(ctx, in.Schema, v.Table); err != nil {
+			return fmt.Errorf("index %s: version %s of %s.%s: %w", idx.Name, v.UUID, in.Schema, in.Table, err)
+		} else if !has {
+			loaded = in.Table
+		}
+	} else if v != nil && a.keeper() == nil {
 		// a version: its partitions' tables exchanged into its table; a stop after the switch
 		// left the front holding it already (switchVersion records it)
 		conn, err := a.session(ctx, db)
@@ -885,7 +908,8 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 			if err != nil {
 				return err
 			}
-			err = f.InitFinished(ctx, c, in.Table, rows, known)
+			// the table the init loaded: its version's when it builds one
+			err = f.InitFinished(ctx, c, loaded, rows, known)
 			closeConn(c)
 			if err != nil {
 				return fmt.Errorf("index %s: %w", idx.Name, err)

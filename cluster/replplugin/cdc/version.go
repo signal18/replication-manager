@@ -126,7 +126,13 @@ func versionPartTableName(table, partition, uuid string) string {
 // versioned says whether the builds of idx's destination make versions: a SQL target whose tables
 // the core makes and switches itself, versions not switched off.
 func (a *applier) versioned(conn *sqlx.Conn, idx wire.Index) bool {
-	if a.cfg.NoShadow || conn == nil {
+	if a.cfg.NoShadow {
+		return false
+	}
+	if a.storeTables() != nil {
+		return true // a store target that versions its tables through the core (VersionTables)
+	}
+	if conn == nil {
 		return false
 	}
 	if _, ok := a.dest.(SchemaCreator); ok && a.keeper() == nil {
@@ -192,13 +198,13 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	}
 	if vs.Current == nil {
 		// a front made before versions (or by hand): adopted, renamed by the switch as any other
-		if ok, q, err := dbhelper.TableExists(ctx, conn, e.Schema, e.Table); err != nil {
+		if ok, q, err := a.tableExists(ctx, conn, e.Schema, e.Table); err != nil {
 			return "", fmt.Errorf("%w (%s)", err, q)
 		} else if ok {
 			vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
 		}
 	}
-	pg := dbhelper.IsPostgresConn(conn)
+	pg := isPostgres(conn)
 	uuid := strings.ToLower(e.Version)
 	if len(uuid) != 32 || strings.Trim(uuid, "0123456789abcdef") != "" || (vs.Current != nil && vs.Current.UUID == uuid) {
 		uuid = NewVersionUUID() // a publisher before versions, or a UUID that is not one
@@ -225,7 +231,7 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 	if v.Index != "" {
 		addVersionIndex(uuid, v.Index) // the version's objects are named after its index (IndexOfDest)
 	}
-	tables, q, err := dbhelper.ListTablesWithSuffix(ctx, conn, schema, "_"+uuid)
+	tables, q, err := a.tablesWithSuffix(ctx, conn, schema, "_"+uuid)
 	if err != nil {
 		return fmt.Errorf("the tables of version %s: %w (%s)", uuid, err, q)
 	}
@@ -247,7 +253,7 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 		}
 	}
 	for _, t := range tables {
-		q, err := dropTable(ctx, conn, schema, t)
+		q, err := a.dropTableOn(ctx, conn, schema, t)
 		if err != nil {
 			return fmt.Errorf("version %s: %w (%s)", uuid, err, q)
 		}
@@ -512,13 +518,13 @@ func (a *applier) switchVersion(ctx context.Context, conn *sqlx.Conn, vs *wire.I
 func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wire.IndexVersions, seq int64) error {
 	renames := map[string][]dbhelper.TableRename{}
 	var schemas []string
-	pg := dbhelper.IsPostgresConn(conn)
+	pg := isPostgres(conn)
 	for _, vs := range vss {
 		v := vs.Building
 		if v == nil {
 			continue
 		}
-		has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, v.Table)
+		has, q, err := a.tableExists(ctx, conn, vs.Schema, v.Table)
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, q)
 		}
@@ -528,7 +534,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		}
 		if !has {
 			if vs.Current != nil {
-				if gone, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, old); err != nil {
+				if gone, q, err := a.tableExists(ctx, conn, vs.Schema, old); err != nil {
 					return fmt.Errorf("%w (%s)", err, q)
 				} else if !gone {
 					return fmt.Errorf("version %s of %s.%s: its table %s is missing and the front was not switched: the index is built again at its next reload", v.UUID, vs.Schema, vs.Table, v.Table)
@@ -555,7 +561,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		renames[vs.Schema] = append(renames[vs.Schema], dbhelper.TableRename{From: v.Table, To: vs.Table})
 	}
 	for _, schema := range schemas {
-		q, err := dbhelper.RenameTables(ctx, conn, schema, renames[schema])
+		q, err := a.renameTables(ctx, conn, schema, renames[schema])
 		if err != nil {
 			return fmt.Errorf("the switch of %s to its new version: %w (%s)", schema, err, q)
 		}
@@ -626,7 +632,7 @@ func (a *applier) dropOld(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVe
 			return fmt.Errorf("the version %s.%s switched out: %w", vs.Schema, vs.Old, err)
 		}
 	}
-	q, err := dropTable(ctx, conn, vs.Schema, vs.Old)
+	q, err := a.dropTableOn(ctx, conn, vs.Schema, vs.Old)
 	if err != nil {
 		return fmt.Errorf("the version %s.%s switched out: %w (%s)", vs.Schema, vs.Old, err, q)
 	}
@@ -710,7 +716,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 	switch e.Op {
 	case wire.VersionStart:
 		if !a.versioned(conn, idx) {
-			return fmt.Errorf("index %s: a version built beside the live stream, which this destination does not take (versions off or not a SQL target the core makes): reload the index", idx.Name)
+			return fmt.Errorf("index %s: a version built beside the live stream, which this destination does not take (versions off, or not a target whose tables the core makes: a SQL target or a store with VersionTables): reload the index", idx.Name)
 		}
 		if b := vs.Building; b != nil {
 			if err := a.dropVersionTables(ctx, conn, e.Schema, b); err != nil {
@@ -719,7 +725,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			delete(a.versionAppliers, b.UUID)
 		}
 		if vs.Current == nil {
-			if has, q, err := dbhelper.TableExists(ctx, conn, e.Schema, e.Table); err != nil {
+			if has, q, err := a.tableExists(ctx, conn, e.Schema, e.Table); err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			} else if has {
 				vs.Current = &wire.IndexVersion{UUID: NewVersionUUID(), At: time.Now().UTC().Format(time.RFC3339), Table: e.Table}
@@ -729,7 +735,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 		if strings.HasPrefix(done.Paused[e.Index], reloadRequiredPause) {
 			delete(done.Paused, e.Index)
 		}
-		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, strings.ToLower(e.UUID), dbhelper.IsPostgresConn(conn))}
+		vs.Building = &wire.IndexVersion{UUID: strings.ToLower(e.UUID), Index: e.Index, Sub: true, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, strings.ToLower(e.UUID), isPostgres(conn))}
 		addVersionIndex(strings.ToLower(e.UUID), e.Index)
 		// a second copy beside the live one: room for it on the target, else the build waits
 		vs.Building.Waiting = a.spaceForVersion(ctx, db, conn, e.Schema, e.Table)
@@ -1140,14 +1146,14 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 				cut = false
 				break
 			}
-			has, q, err := dbhelper.TableExists(ctx, conn, vs.Schema, vs.Building.Table)
+			has, q, err := a.tableExists(ctx, conn, vs.Schema, vs.Building.Table)
 			if err == nil && !has {
 				if vs.Current != nil {
 					// the version it replaced is under its own name
-					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, dbhelper.IsPostgresConn(conn)))
+					has, q, err = a.tableExists(ctx, conn, vs.Schema, a.versionTable(vs.Table, vs.Current.UUID, isPostgres(conn)))
 				} else {
 					// a first build: the front holds its table (renamed into place)
-					has, q, err = dbhelper.TableExists(ctx, conn, vs.Schema, vs.Table)
+					has, q, err = a.tableExists(ctx, conn, vs.Schema, vs.Table)
 				}
 				has = !has
 			}
@@ -1213,6 +1219,9 @@ func (a *applier) adoptStream(done *wire.Applied, appliedPath string) error {
 // live one): "" when it has it, or when it cannot tell (no live table yet, the datadir's free
 // space unknown); else the reason the build waits.
 func (a *applier) spaceForVersion(ctx context.Context, db *sqlx.DB, conn *sqlx.Conn, schema, table string) string {
+	if vt := a.storeTables(); vt != nil {
+		return vt.SpaceForVersion(ctx, schema, table)
+	}
 	tables, _, err := dbhelper.GetTablesByEngine(db, nil, "", schema, table)
 	if err != nil {
 		return ""

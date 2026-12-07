@@ -55,7 +55,8 @@ type Configurable interface {
 	Configure(cfg wire.Config)
 }
 
-// InitFinisher is a destination told the end of an init: the rows the init applied (known false
+// InitFinisher is a destination told the end of an init: the table it loaded (its version's when
+// it builds one, VersionTables), the rows the init applied (known false
 // when the process restarted during it and cannot tell them). Manticore writes an init into the
 // table it made without looking each batch's document ids up, and checks here that it holds one
 // document per row: fewer is a collision, an error (the index fails with its state), never silent.

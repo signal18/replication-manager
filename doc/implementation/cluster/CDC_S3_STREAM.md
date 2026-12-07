@@ -875,6 +875,13 @@ builds a new version of each of its indexes, as above: the live version keeps se
 the whole time, the new one is caught up from its snapshot GTID, then switched in by one RENAME.
 Nothing is ever loaded into, nor emptied from, the table clients read.
 
+**Store targets too (decided 07/12, coded):** a destination the core reaches by its own client, not
+SQL (ClickHouse first; Elasticsearch, Manticore and the others when they implement it), takes the same
+versions through `cdc.VersionTables` (CDC_CORE.md, "ClickHouse destination"): it brings only the
+version's table (made at its `-schema` element), its apply, and the swap (`RenameTables`, atomic for a
+reader); the core runs the sub-stream, keeps the live table applying the live stream during the
+reload, catches the version up, switches it, keeps the old one for the rollback window, drops it.
+
 ## Open
 
 - **The liveness timeout (3):** `replication-plugin-subscriber-timeout`, in seconds, 0 off; its
