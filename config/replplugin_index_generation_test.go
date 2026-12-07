@@ -73,7 +73,7 @@ func TestReplicationPluginIndexDocID(t *testing.T) {
 	}
 }
 
-// A Manticore index names its app, keeps its document id and is not partitioned; target-app is
+// A Manticore index names its app, keeps its document id and may be partitioned; target-app is
 // saved in the TOML.
 func TestReplicationPluginIndexManticore(t *testing.T) {
 	conf := &Config{}
@@ -90,6 +90,16 @@ func TestReplicationPluginIndexManticore(t *testing.T) {
 	if err := conf.PutReplicationPluginIndex(idx); err != nil {
 		t.Fatal(err)
 	}
+	// partitioned: one real-time table per partition (its purge not built yet)
+	idx.PartitionColumn, idx.PartitionPeriod = "a", "25"
+	if err := conf.PutReplicationPluginIndex(idx); err != nil {
+		t.Fatalf("partitioned: %v", err)
+	}
+	idx.PartitionPurgeAfterDays = 30
+	if err := conf.PutReplicationPluginIndex(idx); err == nil || !strings.Contains(err.Error(), "purge") {
+		t.Fatalf("purge: %v", err)
+	}
+	idx.PartitionPurgeAfterDays = 0
 	if out, err := conf.ReplicationPluginIndexesToml("c1"); err != nil || !strings.Contains(out, `target-app = "manticore1"`) {
 		t.Fatalf("%v\n%s", err, out)
 	}

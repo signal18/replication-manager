@@ -197,8 +197,13 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 			if idx.DocID != nil && !*idx.DocID {
 				return fmt.Errorf("index %s: a %s index needs its document id (doc-id): it is the key of each row", idx.Name, engine)
 			}
-			if strings.TrimSpace(idx.PartitionColumn) != "" {
+			// a Manticore index is one real-time table per partition (its own partitioning, the
+			// distributed table on top); its purge is not built yet; the other apps take none
+			if strings.TrimSpace(idx.PartitionColumn) != "" && engine != "manticore" {
 				return fmt.Errorf("index %s: a %s index is not partitioned", idx.Name, engine)
+			}
+			if idx.PartitionPurgeAfterDays > 0 {
+				return fmt.Errorf("index %s: partition-purge-after-days is not available on a %s index yet", idx.Name, engine)
 			}
 			if strings.EqualFold(idx.Mode, "table") {
 				return fmt.Errorf("index %s: a %s index is an index of a query, not a table copy", idx.Name, engine)

@@ -91,7 +91,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       rangeStep: int(form.rangeStep),
       slice: tableMode ? 0 : int(form.slice),
       partitionsAhead: int(form.partitionsAhead),
-      partitionPurgeAfterDays: idRange || engineOf(form) === 'clickhouse' ? 0 : int(form.partitionPurgeAfterDays),
+      partitionPurgeAfterDays: idRange || ['clickhouse', 'manticore'].includes(engineOf(form)) ? 0 : int(form.partitionPurgeAfterDays),
       // empty: the child's replication-plugin-merge-interval
       mergeInterval: String(form.mergeInterval ?? '') === '' ? undefined : int(form.mergeInterval),
       // empty: the child's replication-plugin-merge-interval-max
@@ -196,7 +196,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
               </FormControl>
               <FormControl>
                 <FormLabel>Purge after (days)</FormLabel>
-                <Input value={form.partitionPurgeAfterDays} isDisabled={idRange || engineOf(form) === 'clickhouse'} onChange={set('partitionPurgeAfterDays')} placeholder='0' />
+                <Input value={form.partitionPurgeAfterDays} isDisabled={idRange || ['clickhouse', 'manticore'].includes(engineOf(form))} onChange={set('partitionPurgeAfterDays')} placeholder='0' />
                 <FormHelperText>0: never. Drops the partitions whose whole period ended that many days ago; older rows are no longer written. Time periods only.</FormHelperText>
               </FormControl>
             </Flex>
@@ -221,7 +221,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormLabel>Target app</FormLabel>
                   <Input value={form.targetApp || ''} onChange={set('targetApp')} placeholder={engineOf(form) === 'memcached' ? 'memcached1, memcached2' : engineOf(form) + '1'} />
                   <FormHelperText>{engineOf(form) === 'manticore'
-                    ? 'The Manticore app of this cluster (template manticore) the index is written into, a real-time table named after the slave table.'
+                    ? 'The Manticore app of this cluster (template manticore) the index is written into: a real-time table named after the slave table, or with a partition column and period, one real-time table per partition under a distributed table named after the slave table (no partition purge yet).'
                     : engineOf(form) === 'elasticsearch'
                     ? 'The Elasticsearch app of this cluster (template elasticsearch, its ELASTIC_PASSWORD secret) the index is written into: one document per row, _id the document id.'
                     : engineOf(form) === 'kafka'
