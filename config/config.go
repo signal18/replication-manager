@@ -774,6 +774,8 @@ type Config struct {
 	ProvDbDockerXtrabackupImg                 string            `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
 	ProvDbDockerEnginesBundle                 bool              `mapstructure:"prov-db-docker-engines-bundle" toml:"prov-db-docker-engines-bundle" json:"provDbDockerEnginesBundle"`
 	ProvDbColumnstoreThreads                  bool              `mapstructure:"prov-db-columnstore-threads" toml:"prov-db-columnstore-threads" json:"provDbColumnstoreThreads"`
+	ProvDbColumnstoreDiskAggregation          bool              `mapstructure:"prov-db-columnstore-disk-aggregation" toml:"prov-db-columnstore-disk-aggregation" json:"provDbColumnstoreDiskAggregation"`
+	ProvDbColumnstoreDiskJoin                 bool              `mapstructure:"prov-db-columnstore-disk-join" toml:"prov-db-columnstore-disk-join" json:"provDbColumnstoreDiskJoin"`
 	ProvDbColumnstoreBlockCacheMb             int               `mapstructure:"prov-db-columnstore-block-cache-mb" toml:"prov-db-columnstore-block-cache-mb" json:"provDbColumnstoreBlockCacheMb"`
 	ProvDbColumnstoreUmMemMb                  int               `mapstructure:"prov-db-columnstore-um-mem-mb" toml:"prov-db-columnstore-um-mem-mb" json:"provDbColumnstoreUmMemMb"`
 	ProvDBDockerTmpfsSize                     string            `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`

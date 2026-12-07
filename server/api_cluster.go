@@ -3808,6 +3808,10 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDbDockerEnginesBundle = !mycluster.Conf.ProvDbDockerEnginesBundle
 	case "prov-db-columnstore-threads":
 		mycluster.Conf.ProvDbColumnstoreThreads = !mycluster.Conf.ProvDbColumnstoreThreads
+	case "prov-db-columnstore-disk-aggregation":
+		mycluster.Conf.ProvDbColumnstoreDiskAggregation = !mycluster.Conf.ProvDbColumnstoreDiskAggregation
+	case "prov-db-columnstore-disk-join":
+		mycluster.Conf.ProvDbColumnstoreDiskJoin = !mycluster.Conf.ProvDbColumnstoreDiskJoin
 	case "prov-orchestrator-deployment-upgrade-on-start":
 		mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart = !mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart
 	case "prov-db-upgrade-major-reprov":

@@ -268,8 +268,8 @@ func writeColumnstoreEntrypoint(dir string, logger *logrus.Logger) {
 	}
 }
 
-// columnstoreThreadsName is the file of ColumnStore's thread settings beside its entrypoint in
-// the service's init directory: "<Section> <Key> <Value>" lines the entrypoint sets into
+// columnstoreThreadsName is the file of replication-manager's own ColumnStore settings (its
+// threads, its disk aggregation and join) beside its entrypoint in the service's init directory: "<Section> <Key> <Value>" lines the entrypoint sets into
 // Columnstore.xml (mcsSetConfig) at each start, before Columnstore.settings (the moduleset's,
 // which may override them).
 const columnstoreThreadsName = "columnstore_threads.settings"
@@ -294,20 +294,55 @@ func (configurator *Configurator) ColumnstoreThreadSettings() []string {
 	}
 }
 
-// writeColumnstoreThreads writes the thread settings into dir beside the entrypoint, or removes
-// the file when there are none (the switch off: ColumnStore's own sizing at the next start).
+// columnstoreTempDir is ColumnStore's temporary file directory with disk aggregation: on the
+// ColumnStore volume. Its default (/tmp/columnstore_tmp_files) is in the container's /tmp, a
+// tmpfs of prov-db-docker-tmpfs-size (256 MB) counted in the container's memory: an aggregation
+// spilled there fills the memory it leaves.
+const columnstoreTempDir = "/var/lib/columnstore/tmp"
+
+// ColumnstoreDiskSettings let an aggregation (prov-db-columnstore-disk-aggregation) or a join
+// (prov-db-columnstore-disk-join) larger than ColumnStore's join and aggregation memory
+// (TotalUmMemory) go on in temporary files under columnstoreTempDir; none with both switches off.
+// ColumnStore's own is off for both (AllowDiskBasedAggregation, AllowDiskBasedJoin N): a GROUP BY
+// of 21M customers in a 4 GB join memory sat at 0% CPU for 30 min with PrimProc holding 14.3 GB
+// of a 16 GB container, and after it was killed PrimProc kept 14.6 GB and every query failed with
+// MCS-2001 until a restart (a test child 07/12).
+func (configurator *Configurator) ColumnstoreDiskSettings() []string {
+	agg, join := configurator.ClusterConfig.ProvDbColumnstoreDiskAggregation, configurator.ClusterConfig.ProvDbColumnstoreDiskJoin
+	if !agg && !join {
+		return nil
+	}
+	var lines []string
+	if agg {
+		lines = append(lines, "RowAggregation AllowDiskBasedAggregation Y")
+	}
+	if join {
+		lines = append(lines, "HashJoin AllowDiskBasedJoin Y")
+	}
+	return append(lines, "SystemConfig SystemTempFileDir "+columnstoreTempDir)
+}
+
+// ColumnstoreSettings are the lines of replication-manager's ColumnStore settings file: the
+// threads (ColumnstoreThreadSettings) and the disk aggregation (ColumnstoreDiskSettings).
+func (configurator *Configurator) ColumnstoreSettings() []string {
+	return append(configurator.ColumnstoreThreadSettings(), configurator.ColumnstoreDiskSettings()...)
+}
+
+// writeColumnstoreThreads writes replication-manager's ColumnStore settings (ColumnstoreSettings)
+// into dir beside the entrypoint, or removes the file when there are none (every switch off:
+// ColumnStore's own at the next start).
 func (configurator *Configurator) writeColumnstoreThreads(dir string) {
 	path := filepath.Join(dir, columnstoreThreadsName)
-	lines := configurator.ColumnstoreThreadSettings()
+	lines := configurator.ColumnstoreSettings()
 	var err error
 	if len(lines) == 0 {
 		if err = os.Remove(path); os.IsNotExist(err) {
 			err = nil
 		}
 	} else if err = os.MkdirAll(dir, 0775); err == nil {
-		err = os.WriteFile(path, []byte("# ColumnStore threads for prov-db-cpu-cores (prov-db-columnstore-threads)\n"+strings.Join(lines, "\n")+"\n"), 0644)
+		err = os.WriteFile(path, []byte("# ColumnStore settings of replication-manager (prov-db-columnstore-threads, prov-db-columnstore-disk-aggregation, prov-db-columnstore-disk-join)\n"+strings.Join(lines, "\n")+"\n"), 0644)
 	}
 	if err != nil && configurator.Logger != nil {
-		configurator.Logger.Errorf("Failed to write the ColumnStore thread settings: %s", err)
+		configurator.Logger.Errorf("Failed to write the ColumnStore settings: %s", err)
 	}
 }

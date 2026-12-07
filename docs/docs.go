@@ -36572,6 +36572,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provAppDockerNofile": {
+                    "description": "the open files (soft and hard) of a database or storage app (app-stateful) under the node's runtime, 0 the node's",
                     "type": "integer"
                 },
                 "provAppDockerRuntime": {
@@ -36687,6 +36688,12 @@ const docTemplate = `{
                 },
                 "provDbColumnstoreBlockCacheMb": {
                     "type": "integer"
+                },
+                "provDbColumnstoreDiskAggregation": {
+                    "type": "boolean"
+                },
+                "provDbColumnstoreDiskJoin": {
+                    "type": "boolean"
                 },
                 "provDbColumnstoreThreads": {
                     "type": "boolean"

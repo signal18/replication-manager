@@ -525,9 +525,43 @@ echo "left: $(sort "$store" | tr '\n' ' ') mark=$( [ -e "$DIR/mark" ] && echo ye
 	got := string(out)
 	for _, want := range []string{
 		"set: DBBC/NumThreads=16 RowAggregation/RowAggrBuckets=64 RowAggregation/RowAggrThreads=16",
-		"Columnstore.xml DBBC/NumThreads removed (replication-manager's 16, prov-db-columnstore-threads off): mcsSetConfig -x DBBC NumThreads 16",
+		"Columnstore.xml DBBC/NumThreads removed (replication-manager's 16, its switch off): mcsSetConfig -x DBBC NumThreads 16",
 		"Columnstore.xml RowAggregation/RowAggrBuckets kept: 128 is not the value replication-manager set (64)",
 		"left: RowAggregation/RowAggrBuckets=128  mark=no",
+	} {
+		if err != nil || !strings.Contains(got, want) {
+			t.Fatalf("%v: want %q in\n%s", err, want, got)
+		}
+	}
+}
+
+// ColumnStore's disk aggregation and join: the temporary file directory (a path) is set and its
+// directory made; one switch off while the file stays (threads on), only its key is removed.
+func TestColumnstoreEntrypointRepmanDiskSettings(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "s.settings"), []byte("DBBC NumThreads 16\nRowAggregation AllowDiskBasedAggregation Y\nHashJoin AllowDiskBasedJoin Y\nSystemConfig SystemTempFileDir "+dir+"/cstmp\n"), 0644)
+	script := `eval "$(sed -n '/^log()/p;/^make_temp_dir()/,/^}/p;/^apply_settings()/,/^}/p;/^apply_settings_file()/,/^}/p;/^record_repman_threads()/,/^}/p;/^remove_repman_threads()/,/^}/p' ../share/scripts/columnstore_entrypoint.sh | sed 's#/usr/bin/mcsGetConfig#mcsGetConfig#')"
+store="$DIR/xml"; : >"$store"
+mcsGetConfig() { grep "^$1/$2=" "$store" | cut -d= -f2; }
+mcsSetConfig() { if [ "$1" = -x ]; then grep -v "^$2/$3=" "$store" >"$store.n"; mv "$store.n" "$store"; else grep -v "^$1/$2=" "$store" >"$store.n"; echo "$1/$2=$3" >>"$store.n"; mv "$store.n" "$store"; fi; }
+gosu() { shift; local c; c="$(basename "$1")"; shift; "$c" "$@"; }
+CS_SETTINGS="$DIR/none" CS_THREADS="$DIR/s.settings" CS_THREADS_MARK="$DIR/mark"
+apply_settings >/dev/null
+echo "set: $(sort "$store" | tr '\n' ' ') tmpdir=$( [ -d "$DIR/cstmp" ] && echo yes || echo no)"
+grep -v AllowDiskBasedJoin "$DIR/s.settings" >"$DIR/s.n"; mv "$DIR/s.n" "$DIR/s.settings"
+apply_settings | sed 's/^.*columnstore-entrypoint: //'
+echo "left: $(sort "$store" | tr '\n' ' ')"`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	got := string(out)
+	for _, want := range []string{
+		"set: DBBC/NumThreads=16 HashJoin/AllowDiskBasedJoin=Y RowAggregation/AllowDiskBasedAggregation=Y SystemConfig/SystemTempFileDir=" + dir + "/cstmp  tmpdir=yes",
+		"Columnstore.xml HashJoin/AllowDiskBasedJoin removed (replication-manager's Y, its switch off): mcsSetConfig -x HashJoin AllowDiskBasedJoin Y",
+		"left: DBBC/NumThreads=16 RowAggregation/AllowDiskBasedAggregation=Y SystemConfig/SystemTempFileDir=" + dir + "/cstmp ",
 	} {
 		if err != nil || !strings.Contains(got, want) {
 			t.Fatalf("%v: want %q in\n%s", err, want, got)

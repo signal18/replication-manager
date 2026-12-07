@@ -5432,6 +5432,8 @@ definitions:
       provAppDiskSize:
         type: string
       provAppDockerNofile:
+        description: the open files (soft and hard) of a database or storage app (app-stateful)
+          under the node's runtime, 0 the node's
         type: integer
       provAppDockerRuntime:
         description: 'docker runtime of the containers that run a client app image:
@@ -5525,6 +5527,10 @@ definitions:
         type: string
       provDbColumnstoreBlockCacheMb:
         type: integer
+      provDbColumnstoreDiskAggregation:
+        type: boolean
+      provDbColumnstoreDiskJoin:
+        type: boolean
       provDbColumnstoreThreads:
         type: boolean
       provDbColumnstoreUmMemMb:

@@ -116,13 +116,21 @@ install_from_bundle() {
 # the directories the package's post-install makes (columnstore-post-install), which an image
 # install made once and a bundle start makes in each new container
 postinstall_dirs() {
-	local d tmp
+	local d
 	for d in archive corefiles trace cpimport install data/bulk/data/import data/bulk/job data/bulk/rollback data/bulk/tmpjob; do
 		mkdir -p "$CS_LOG_DIR/$d"
 	done
 	chmod 777 "$CS_LOG_DIR/cpimport" "$CS_LOG_DIR/install"
 	chmod -R 777 "$CS_LOG_DIR/data"
 	mkdir -p /var/lib/columnstore/data1/systemFiles/dbrm /var/lib/columnstore/local /var/lock/subsys
+	make_temp_dir
+}
+
+# ColumnStore's temporary file directory (SystemTempFileDir), made at each start: on the
+# container's /tmp by default, on the ColumnStore volume with replication-manager's disk
+# aggregation and join (apply_settings, which calls it again after setting it)
+make_temp_dir() {
+	local tmp
 	tmp="$(/usr/bin/mcsGetConfig SystemConfig SystemTempFileDir 2>/dev/null || true)"
 	if [ -n "$tmp" ]; then
 		mkdir -p "$tmp"
@@ -255,17 +263,20 @@ CS_THREADS=/docker-entrypoint-initdb.d/columnstore_threads.settings
 # what replication-manager set from it, on the ColumnStore volume (Columnstore.xml's lifetime)
 CS_THREADS_MARK="${CS_THREADS_MARK:-/var/lib/columnstore/local/replication-manager.threads}"
 apply_settings() {
-	# the thread settings for the server's cores (replication-manager, prov-db-columnstore-threads):
-	# set and recorded on the ColumnStore volume; the switch off, the keys replication-manager set
-	# are removed (only those still holding its value); then the moduleset's settings, which may
-	# override them
+	# replication-manager's own settings (prov-db-columnstore-threads: the threads for the server's
+	# cores; prov-db-columnstore-disk-aggregation and -disk-join: temporary files on the volume):
+	# set and recorded on the ColumnStore volume; a key no longer in the file (its switch off) is
+	# removed when it still holds replication-manager's value; then the moduleset's settings,
+	# which may override them
+	if [ -r "$CS_THREADS_MARK" ]; then
+		remove_repman_threads
+	fi
 	if [ -r "$CS_THREADS" ]; then
 		apply_settings_file "$CS_THREADS"
 		record_repman_threads
-	elif [ -r "$CS_THREADS_MARK" ]; then
-		remove_repman_threads
 	fi
 	[ -r "$CS_SETTINGS" ] && apply_settings_file "$CS_SETTINGS"
+	make_temp_dir
 	return 0
 }
 
@@ -276,7 +287,7 @@ record_repman_threads() {
 	mkdir -p "$(dirname "$CS_THREADS_MARK")"
 	while read -r section key value _; do
 		case "$section" in '' | '#'*) continue ;; esac
-		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._/-]+$ ]] || continue
 		echo "$section $key $value"
 	done <"$CS_THREADS" >"$CS_THREADS_MARK.tmp" && mv "$CS_THREADS_MARK.tmp" "$CS_THREADS_MARK"
 }
@@ -287,14 +298,18 @@ record_repman_threads() {
 remove_repman_threads() {
 	local section key value cur
 	while read -r section key value _; do
-		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]] || continue
+		[[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._/-]+$ ]] || continue
+		# still in replication-manager's file: set again just after
+		if [ -r "$CS_THREADS" ] && grep -q "^$section $key " "$CS_THREADS"; then
+			continue
+		fi
 		cur="$(mcsGetConfig "$section" "$key" 2>/dev/null)"
 		if [ "$cur" != "$value" ]; then
 			log "Columnstore.xml $section/$key kept: $cur is not the value replication-manager set ($value)"
 			continue
 		fi
 		if gosu mysql /usr/bin/mcsSetConfig -x "$section" "$key" "$value"; then
-			log "Columnstore.xml $section/$key removed (replication-manager's $value, prov-db-columnstore-threads off): mcsSetConfig -x $section $key $value"
+			log "Columnstore.xml $section/$key removed (replication-manager's $value, its switch off): mcsSetConfig -x $section $key $value"
 		else
 			log "could not remove Columnstore.xml $section/$key"
 		fi
@@ -309,7 +324,7 @@ apply_settings_file() {
 			'' | '#'*) continue ;;
 		esac
 		# names and values only: nothing of the file reaches a shell
-		if ! [[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._-]+$ ]]; then
+		if ! [[ "$section" =~ ^[A-Za-z0-9_]+$ && "$key" =~ ^[A-Za-z0-9_]+$ && "${value:-}" =~ ^[A-Za-z0-9%._/-]+$ ]]; then
 			log "Columnstore.settings: line ignored ($section $key)"
 			continue
 		fi

@@ -403,6 +403,34 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
       )
     },
     {
+      clusterSetting: 'prov-db-columnstore-disk-aggregation',
+      key: 'ColumnStore Disk Aggregation',
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbColumnstoreDiskAggregation}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-columnstore-disk-aggregation?'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-columnstore-disk-aggregation' }))
+          }
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-columnstore-disk-join',
+      key: 'ColumnStore Disk Join',
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbColumnstoreDiskJoin}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-columnstore-disk-join?'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-columnstore-disk-join' }))
+          }
+        />
+      )
+    },
+    {
       // ColumnStore's two memories in MB, 0: a third (block cache) and two thirds (join memory) of the
       // columnstore share of prov-db-memory-shared-pct; written at the next config push and restart
       clusterSetting: 'prov-db-columnstore-block-cache-mb',

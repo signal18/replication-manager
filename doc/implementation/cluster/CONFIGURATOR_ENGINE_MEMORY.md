@@ -134,6 +134,23 @@ config push and restart, like the share. The API is the generic cluster setting
 (`/api/clusters/{name}/settings/actions/set/<setting>/<MB>`), the GUI the orchestrator database
 settings beside "ColumnStore Threads From Cores".
 
+**Disk aggregation and join (`prov-db-columnstore-disk-aggregation`, `prov-db-columnstore-disk-join`,
+on by default).** ColumnStore's own is off for both (`RowAggregation/AllowDiskBasedAggregation`,
+`HashJoin/AllowDiskBasedJoin` N): an aggregation or a join beyond `TotalUmMemory` waits for memory
+or fails (MCS-2001). Measured on a 16 GB test child (07/12), block cache 9 GB and join memory 4 GB:
+the customer cube (21M groups) sat at 0% CPU for 30 min with PrimProc at 14.3 GB, and after the
+query was killed PrimProc kept 14.6 GB and every ColumnStore query failed at once with MCS-2001
+until a restart (a ColumnStore memory-release defect). With a switch on, replication-manager's
+ColumnStore settings file (`columnstore_threads.settings` beside the entrypoint, the same file
+and record as the threads, `ColumnstoreSettings`) carries `AllowDiskBasedAggregation Y` and/or
+`AllowDiskBasedJoin Y` and `SystemConfig SystemTempFileDir /var/lib/columnstore/tmp`: ColumnStore's
+default directory is in the container's `/tmp`, a tmpfs of `prov-db-docker-tmpfs-size` (256 MB)
+counted in the container memory. No moduleset change: the file is written by replication-manager.
+The entrypoint makes the directory after setting it (`make_temp_dir`), accepts a `/` in a value,
+and at each start removes a key of the record that is no longer in the file (its switch off) when
+it still holds replication-manager's value (a client's own value stays). ColumnStore has no cap of
+its own on that directory: the ColumnStore volume bounds it.
+
 **The memory check counts ColumnStore (WARN0322).** On a server with the `mcs` tag, the block cache
 and the join memory are added to the global buffers of `preservedGlobalBuffersOverMemory`. A size
 set in MB is an explicit value, as a preserved one: it alone can open WARN0322 when the sum reaches

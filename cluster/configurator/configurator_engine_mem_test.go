@@ -229,3 +229,29 @@ func TestColumnstoreMemoryMB(t *testing.T) {
 		})
 	}
 }
+
+// ColumnStore's disk aggregation and join: each switch its line, the temporary files on the
+// ColumnStore volume (not the container's /tmp tmpfs) with either; nothing with both off.
+func TestColumnstoreDiskSettings(t *testing.T) {
+	c := &Configurator{}
+	if got := c.ColumnstoreDiskSettings(); got != nil {
+		t.Fatalf("both off: %v", got)
+	}
+	c.ClusterConfig.ProvDbColumnstoreDiskAggregation = true
+	c.ClusterConfig.ProvDbColumnstoreDiskJoin = true
+	want := "RowAggregation AllowDiskBasedAggregation Y,HashJoin AllowDiskBasedJoin Y,SystemConfig SystemTempFileDir /var/lib/columnstore/tmp"
+	if got := strings.Join(c.ColumnstoreDiskSettings(), ","); got != want {
+		t.Fatalf("%s", got)
+	}
+	c.ClusterConfig.ProvDbColumnstoreDiskAggregation = false
+	if got := strings.Join(c.ColumnstoreDiskSettings(), ","); got != "HashJoin AllowDiskBasedJoin Y,SystemConfig SystemTempFileDir /var/lib/columnstore/tmp" {
+		t.Fatalf("join only: %s", got)
+	}
+	// written beside the entrypoint with the threads off
+	dir := t.TempDir()
+	c.writeColumnstoreThreads(dir)
+	b, err := os.ReadFile(filepath.Join(dir, columnstoreThreadsName))
+	if err != nil || !strings.Contains(string(b), "HashJoin AllowDiskBasedJoin Y\n") || strings.Contains(string(b), "NumThreads") {
+		t.Fatalf("%q %v", b, err)
+	}
+}
