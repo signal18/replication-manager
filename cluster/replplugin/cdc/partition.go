@@ -589,6 +589,9 @@ type PartitionWork struct {
 	// under deadline, and returns the failed ones by name
 	Run func(ctx context.Context, deadline time.Duration, jobs map[string]func(context.Context) error) map[string]error
 	Now time.Time
+	// Parts, when set (a version's init end): the destination tells n more pieces of work given
+	// (given > 0) or done (given 0) outside Run (a seal of packed tables), for the build's progress
+	Parts func(given, done int)
 }
 
 // PartitionedDest is one partitioned destination table of a PartitionWork.

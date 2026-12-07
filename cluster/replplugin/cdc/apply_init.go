@@ -1534,6 +1534,7 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 			// each partition packed or published counted for the build's progress (the status)
 			return runPartitions(ctx, versionPackThreads(a.cfg), deadline, a.track().countParts(uuid, jobs))
 		},
+		Parts: func(given, done int) { a.track().partsAdd(uuid, given, done) },
 		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
 	return p.PackVersion(ctx, w)
 }

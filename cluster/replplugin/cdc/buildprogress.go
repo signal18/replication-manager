@@ -83,6 +83,17 @@ func (t *buildTrack) partDone(uuid string) {
 	t.mu.Unlock()
 }
 
+// partsAdd adds given pieces of work and done ones to version uuid's progress (PartitionWork.Parts).
+func (t *buildTrack) partsAdd(uuid string, given, done int) {
+	if uuid == "" {
+		return
+	}
+	t.mu.Lock()
+	t.partsTotal[uuid] += int64(given)
+	t.partsDone[uuid] += int64(done)
+	t.mu.Unlock()
+}
+
 // countParts wraps the jobs of a version's init end so each one ended is counted.
 func (t *buildTrack) countParts(uuid string, jobs map[string]func(context.Context) error) map[string]func(context.Context) error {
 	if uuid == "" {

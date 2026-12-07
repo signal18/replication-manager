@@ -158,3 +158,16 @@ func TestVersionPackThreadsAndOwnDDL(t *testing.T) {
 		}
 	}
 }
+
+// Work a destination does outside Run at a version's init end (a seal of packed tables) counts in
+// the build's progress through PartitionWork.Parts.
+func TestBuildPartsAdd(t *testing.T) {
+	tr := newBuildTrack()
+	tr.partsAdd("u", 28, 0)
+	tr.partsAdd("u", 0, 3)
+	tr.partsAdd("", 5, 5)
+	p := tr.progress([]wire.IndexVersions{{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: "u", Index: "i@1"}}}, 0)
+	if len(p) != 1 || p[0].PartsDone != 3 || p[0].PartsTotal != 28 {
+		t.Fatal(p)
+	}
+}
