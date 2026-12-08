@@ -597,3 +597,26 @@ func (c *capture) keepRebuilding() {
 	}
 	c.noteBesides()
 }
+
+// initsInPlace: the inits of jobs are published in the live stream itself (no version beside it: a
+// fresh feed, or a destination that builds its reload in place): their indexes leave
+// State.Rebuilding, which a reload request set, so the reader no longer takes their live-stream
+// parts for an init a version supersedes. Left there, every part of the in-place init was skipped
+// and the table stayed empty (ColumnStore, 08/12).
+func (c *capture) initsInPlace(jobs []*initJob) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for _, j := range jobs {
+		n := initKeyByName(j.key)
+		if slices.Contains(c.state.Rebuilding, n) {
+			c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(r string) bool { return r == n })
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return c.saveState()
+}
+

@@ -700,3 +700,26 @@ func TestKeyOrderedLoad(t *testing.T) {
 		t.Fatal("a column store's part waits for no turn")
 	}
 }
+
+// A reload request marks its indexes rebuilding (a version expected beside the live stream); when
+// the capture builds them in place instead (a fresh feed, a destination without versions), they
+// leave Rebuilding first, so the reader applies their live-stream parts: left marked, every part
+// was taken for a superseded init and skipped, the table left empty (08/12).
+func TestInitsInPlaceClearRebuilding(t *testing.T) {
+	dir := t.TempDir()
+	c := &capture{statePath: filepath.Join(dir, "p.state.json"), state: wire.State{Rebuilding: []string{"sales|dwh.sales", "other|dwh.o"}}}
+	c.noteBesides()
+	if !c.versionBuiltBeside("sales@aaaa|dwh.sales") {
+		t.Fatal("marked rebuilding: superseded")
+	}
+	if err := c.initsInPlace([]*initJob{{key: "sales@bbbb|dwh.sales"}}); err != nil {
+		t.Fatal(err)
+	}
+	if c.versionBuiltBeside("sales@bbbb|dwh.sales") || !c.versionBuiltBeside("other@1|dwh.o") {
+		t.Fatalf("in place: its parts applied, the other index kept: %v", c.state.Rebuilding)
+	}
+	st, err := wire.ReadState(c.statePath)
+	if err != nil || len(st.Rebuilding) != 1 || st.Rebuilding[0] != "other|dwh.o" {
+		t.Fatalf("saved %+v %v", st.Rebuilding, err)
+	}
+}
