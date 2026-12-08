@@ -422,6 +422,12 @@ the in-flight tuner settling at 11-13. Decided:
    disk-safety bound only (F3, `loadWindowBytes`): half the spool's bound (`spool_max_mb`, default
    64 GB; 32 GB when the TOML has none) and half the free space above the spool's reserve, never under 4 GB; when it limits the
    window, the status says so (`versionNote`). Without a spool (parts in memory) the bound stays 4 GB.
+   The window's writers are one pool of `replication-plugin-threads` (08/12): each job (a part's
+   partition, or slice) takes a writer once its turn has come, never while it waits for it; the threads
+   split between the parts with each partition written in turn left 3 to 5 LOAD sessions. The turn (one
+   writer per table, in the source's order, for contiguous pages) is kept for the key-ordered engines
+   only (`keyOrderedLoad`: InnoDB, RocksDB, Aria, the S3 delta); a column store's version (DuckDB,
+   ColumnStore) takes no turn and is sliced, every writer writing at once.
    Only the engines that load an init concurrently take a window (`ConcurrentInitLoader`: InnoDB,
    RocksDB); Aria, ColumnStore and S3 keep one writer per table, and the store destinations
    (ClickHouse, Manticore, Elasticsearch) their own writers.

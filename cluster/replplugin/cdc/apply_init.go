@@ -621,7 +621,12 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 	// each part written as soon as it is prepared (its partitions and load tables made, one part
 	// at a time: metadata), the next one prepared meanwhile: the target idled while a whole window
 	// was prepared (04/12)
-	threads := max(1, threadsOf(a.cfg.Threads)/len(window))
+	// one pool of replication-plugin-threads writers for the whole window: each job (a part's
+	// partition, or slice of rows) takes a writer once its turn has come (orderTurns), never while
+	// it waits for it. The threads split between the parts (threads/len(window) each) with each
+	// partition's writes in turn left three to five LOAD sessions where 16 were in flight (08/12)
+	slots := make(chan struct{}, threadsOf(a.cfg.Threads))
+	unordered := !keyOrderedLoad(idx.TargetEngineName())
 	started := time.Now()
 	errs := make([]error, len(window))
 	rows := make([]int64, len(window))
@@ -644,6 +649,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 		if w == nil {
 			continue
 		}
+		w.slots, w.unordered = slots, unordered
 		a.orderTurns(w, turns)
 		wg.Add(1)
 		go func(i int, w *initWrite) {
@@ -653,7 +659,7 @@ func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*re
 					errs[i] = fmt.Errorf("panic in the write: %v", p)
 				}
 			}()
-			rows[i], errs[i] = a.writeInitPart(ctx, db, idx, w, threads)
+			rows[i], errs[i] = a.writeInitPart(ctx, db, idx, w, max(1, len(w.groups)))
 		}(i, w)
 	}
 	wg.Wait()
@@ -694,6 +700,24 @@ type initWrite struct {
 	// fresh: a version's part with no delete pass, its rows new to the table (TableFiles.Fresh);
 	// partitioned: its groups are the destination's partitions (TableFiles.Partition)
 	fresh, partitioned bool
+	// slots: the window's writers, shared by its parts (applyInitWindow), taken once a job's turn
+	// has come; nil: the part's own threads. unordered: the destination's engine gains nothing from
+	// rows written in key order (keyOrderedLoad): no turn, every writer at once
+	slots     chan struct{}
+	unordered bool
+}
+
+// keyOrderedLoad: the engine keeps its rows in pages ordered by the clustered key (InnoDB, RocksDB,
+// Aria, the S3 delta packed from Aria), where one writer at a time per table, in the source's order,
+// lands the rows on contiguous pages (orderTurns). A column store (DuckDB, ColumnStore) gains nothing
+// from it: its writers all write the one table at once (16 writers into one DuckDB table, 1.12M rows/s,
+// 08/12; the turn held them to one per table).
+func keyOrderedLoad(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "duckdb", "columnstore":
+		return false
+	}
+	return true
 }
 
 // orderTurns gives each load table group of w its turn after the previous part of the window
@@ -702,7 +726,7 @@ type initWrite struct {
 // one writer at a time, so its pages land contiguous. Nothing with replication-plugin-load-pk-order
 // off.
 func (a *applier) orderTurns(w *initWrite, last map[string]chan struct{}) {
-	if a.cfg.NoPkOrder || w == nil {
+	if a.cfg.NoPkOrder || w == nil || w.unordered {
 		return
 	}
 	for name := range w.groups {
@@ -805,13 +829,14 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 			return nil, fmt.Errorf("index %s: %w", idx.Name, err)
 		}
 	}
-	if targets != nil && a.loadsConcurrently(m) && a.cfg.NoPkOrder {
+	if targets != nil && a.loadsConcurrently(m) && (a.cfg.NoPkOrder || !keyOrderedLoad(idx.TargetEngineName())) {
 		// a partition's rows of a large part in slices loaded at once into its load table (a row-lock
 		// engine: disjoint keys, no wait on each other): a gigabyte in one partition was one LOAD
 		// DATA, one target core, for 75 s (04/12). Only with replication-plugin-load-pk-order off:
 		// several writers into one InnoDB table interleave their pages, and a cold scan of it
 		// read every page alone (no read-ahead); by default a load table has one writer at a time
-		// (writeInitPart), the parallelism is the partitions'
+		// (writeInitPart), the parallelism is the partitions'. A column store's version (DuckDB,
+		// ColumnStore: keyOrderedLoad) is sliced always: no page order to keep
 		groups, targets = sliceGroups(groups, targets, threadsOf(a.cfg.Threads))
 	}
 	a.countPurgeSkipped(skipped)
@@ -838,6 +863,15 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 				case <-ctx.Done():
 					return ctx.Err()
 				}
+			}
+			if w.slots != nil {
+				// a writer of the window's pool, taken once the turn has come
+				select {
+				case w.slots <- struct{}{}:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				defer func() { <-w.slots }()
 			}
 			// the write's deadline from its turn on, never counting the wait for it
 			ctx, cancel := context.WithTimeout(ctx, initPartDeadline)

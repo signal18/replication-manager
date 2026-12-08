@@ -681,3 +681,22 @@ func TestAdoptStreamBackToSwitch(t *testing.T) {
 		t.Fatal("a position of the path kept", done.Seq)
 	}
 }
+
+// A column store gains nothing from rows written in key order: its parts take no turn, every
+// writer at once; a row store keeps one writer per table in order.
+func TestKeyOrderedLoad(t *testing.T) {
+	for engine, ordered := range map[string]bool{"": true, "InnoDB": true, "RocksDB": true, "Aria": true, "S3": true, "DuckDB": false, "Columnstore": false} {
+		if keyOrderedLoad(engine) != ordered {
+			t.Errorf("%q: key ordered %v expected", engine, ordered)
+		}
+	}
+	a := &applier{}
+	last := map[string]chan struct{}{}
+	w1 := &initWrite{unordered: true, groups: map[string]*partRows{"p1": {}}, targets: map[string]string{"p1": "t_p1_u"}}
+	w2 := &initWrite{unordered: true, groups: map[string]*partRows{"p1": {}}, targets: map[string]string{"p1": "t_p1_u"}}
+	a.orderTurns(w1, last)
+	a.orderTurns(w2, last)
+	if w2.after != nil || w2.turn != nil {
+		t.Fatal("a column store's part waits for no turn")
+	}
+}
