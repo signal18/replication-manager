@@ -1054,6 +1054,18 @@ rest is one code path:
   delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
   checkpoint that touches the document.
 
+**Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
+Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore
+(`VersionTables`, through `KeyValue` when its store is a `kvVersionStore`; `VersionsTables` says so
+from the configuration, before the store is opened, so the capture builds a reload beside the live
+stream; Valkey and Memcached still build in place). A version is its own documents' and meta indexes
+`<t>_<uuid>` and `<t>_<uuid>-rm-meta`; `<t>` and `<t>-rm-meta` are aliases. The switch
+(`RenameTables`) moves both in one `_aliases` call (atomic in Elasticsearch: a reader sees the old
+index or the new one); the front's own index keeps its version's name (`<t>_<old uuid>`), dropped
+with that version (`DropTable` deletes only indexes no other alias names). An index made before
+versions (a concrete index `<t>`) is deleted, then aliased, by the first switch: the one gap. A
+reload used to delete the live index (count 0 for the whole load).
+
 **Parallel init of the key-value destinations** (04/12): the key-value destination (Valkey,
 Memcached, Elasticsearch, the SQL key-value shape) is an `InitRowsSplitter`, like Manticore: an init part
 is applied by `replication-plugin-threads` workers, its documents distinct and the reverse sets taking

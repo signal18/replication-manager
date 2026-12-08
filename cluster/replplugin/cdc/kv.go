@@ -49,6 +49,8 @@ type KeyValue struct {
 	open  func(cfg wire.Config, password string) (kvStore, error)
 	store kvStore
 	ttl   int
+	// versions: the store versions its tables (Configure: Elasticsearch without target_name)
+	versions bool
 	// format, payload: the index's target_format and target_payload, resolved (OpenStore)
 	format, payload string
 	ck              checkpointInfo

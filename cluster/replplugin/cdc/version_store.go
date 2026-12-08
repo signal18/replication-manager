@@ -44,6 +44,9 @@ func (a *applier) storeTables() VersionTables {
 	if !store && !maker {
 		return nil
 	}
+	if vc, ok := a.dest.(interface{ VersionsTables() bool }); ok && !vc.VersionsTables() {
+		return nil // a destination whose store keeps no versions (Valkey, Memcached)
+	}
 	vt, _ := a.dest.(VersionTables)
 	return vt
 }
