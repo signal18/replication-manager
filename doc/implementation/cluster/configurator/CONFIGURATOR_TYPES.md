@@ -249,6 +249,7 @@ From today's work (08/12), before this job:
 | Views over DuckDB tables | fail on 12.3.4 (error 122), unrelated to the swap | check the test child's cube views |
 | Index created stopped | impossible: a put always starts the init | bug to file |
 | Pre-existing test failures | TestAppReloadSandboxTask, TestNoOrchestratorDispatchOutsideRegistry, TestK8SParity_NoExplicitStopTimeoutWhereOpenSVCHasNone, TestChildTypesListed; TestInstancePeerLogin flaky | owners to fix |
+| Elasticsearch `indexsort` tag (proposed 08/12) | not coded. Measured on the test host (214M documents, 16 shards on one 16-core node, 4.0.1 head): the warehouse/district cube (a composite aggregation on the two key columns with 3 sums and a filter) spends its shard time in the composite (collect 3.3 s, build 2.2 s per shard, query 0.05 s), against 0.86 s for a plain sum over every document; nothing read from disk. A DDL tag `indexsort` (filterset `elasticsearch.mapping.indexsort`) would give a new version `index.sort.field` on the destination's key columns (the group keys of the analytic cubes), so a composite on a prefix of them reads in index order. Separate finding, not a tag: a search runs 5 shards of a node at a time by default (`max_concurrent_shard_requests`): 12.5 s -> 4.4 s with 16 for the same cube | Stéphane to decide the tag; measure on a new version first |
 
 For this job:
 
