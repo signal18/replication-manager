@@ -7,6 +7,7 @@ package dbhelper
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -24,12 +25,36 @@ const RocksDBBulkLoadPrevious = "SELECT @@SESSION.sql_log_bin, @@SESSION.unique_
 // Loading"): out of the binary log, no unique checks, secondary keys and unsorted rows allowed
 // (allow_unsorted only changes while rocksdb_bulk_load is 0: set before it), then the mode on. The
 // rows of the next LOAD DATA are written to SST files, ingested when the mode ends.
-var RocksDBBulkLoadBeginStatements = []string{
-	"SET SESSION sql_log_bin = 0",
-	"SET SESSION unique_checks = 0",
-	"SET SESSION rocksdb_bulk_load_allow_sk = 1",
-	"SET SESSION rocksdb_bulk_load_allow_unsorted = 1",
-	"SET SESSION rocksdb_bulk_load = 1",
+var RocksDBBulkLoadBeginStatements = rocksDBBulkLoadBegin(false)
+
+// RocksDBBulkLoadSortedBeginStatements are RocksDBBulkLoadBeginStatements for rows in primary key
+// order (allow_unsorted 0): written straight to the SST files, no merge buffer. An unsorted bulk
+// load sorts in memory, about 130 MB per session, part of it kept after the load: 16 sessions
+// killed a 16 GB server; sorted, about 3 MB per session and a quarter faster (MyRocks, 08/12).
+var RocksDBBulkLoadSortedBeginStatements = rocksDBBulkLoadBegin(true)
+
+func rocksDBBulkLoadBegin(sorted bool) []string {
+	unsorted := 1
+	if sorted {
+		unsorted = 0
+	}
+	return []string{
+		"SET SESSION sql_log_bin = 0",
+		"SET SESSION unique_checks = 0",
+		"SET SESSION rocksdb_bulk_load_allow_sk = 1",
+		fmt.Sprintf("SET SESSION rocksdb_bulk_load_allow_unsorted = %d", unsorted),
+		"SET SESSION rocksdb_bulk_load = 1",
+	}
+}
+
+// RocksDBBulkLoadRefusedOrder says whether err is MyRocks refusing a sorted bulk load's rows: a
+// key out of primary key order, or rows overlapping the table's (its errors 2014 and 2015 text).
+func RocksDBBulkLoadRefusedOrder(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "primary key order") || strings.Contains(m, "must not overlap")
 }
 
 // RocksDBBulkLoadEndStatement ends the mode: the SST files are ingested here and the rows become
@@ -41,6 +66,12 @@ const RocksDBBulkLoadEndStatement = "SET SESSION rocksdb_bulk_load = 0"
 // ended and the session given back before returning. MariaDB and MySQL with MyRocks; PostgreSQL has
 // no such mode: an explicit error, nothing run.
 func RocksDBBulkLoadBegin(ctx context.Context, conn *sqlx.Conn) (RocksDBBulkSession, []string, error) {
+	return RocksDBBulkLoadBeginWith(ctx, conn, false)
+}
+
+// RocksDBBulkLoadBeginWith is RocksDBBulkLoadBegin, its rows in primary key order when sorted
+// (RocksDBBulkLoadSortedBeginStatements).
+func RocksDBBulkLoadBeginWith(ctx context.Context, conn *sqlx.Conn, sorted bool) (RocksDBBulkSession, []string, error) {
 	var prev RocksDBBulkSession
 	if IsPostgresConn(conn) {
 		return prev, nil, fmt.Errorf("MyRocks bulk load: no such mode on PostgreSQL")
@@ -49,7 +80,11 @@ func RocksDBBulkLoadBegin(ctx context.Context, conn *sqlx.Conn) (RocksDBBulkSess
 	if err := conn.QueryRowxContext(ctx, RocksDBBulkLoadPrevious).Scan(&prev.SqlLogBin, &prev.UniqueChecks, &prev.AllowSk, &prev.AllowUnsorted); err != nil {
 		return prev, run, err
 	}
-	for _, q := range RocksDBBulkLoadBeginStatements {
+	statements := RocksDBBulkLoadBeginStatements
+	if sorted {
+		statements = RocksDBBulkLoadSortedBeginStatements
+	}
+	for _, q := range statements {
 		run = append(run, q)
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			// whatever was set is given back: never a session left half in the mode

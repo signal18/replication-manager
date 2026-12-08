@@ -73,3 +73,20 @@ func TestRocksDBBulkLoadSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The sorted bulk load sets allow_unsorted 0; MyRocks' refusals of an unsorted row or an overlap are
+// recognized (its fallback reloads unsorted), any other error is not.
+func TestRocksDBBulkLoadSorted(t *testing.T) {
+	if RocksDBBulkLoadSortedBeginStatements[3] != "SET SESSION rocksdb_bulk_load_allow_unsorted = 0" || RocksDBBulkLoadBeginStatements[3] != "SET SESSION rocksdb_bulk_load_allow_unsorted = 1" {
+		t.Fatal(RocksDBBulkLoadSortedBeginStatements, RocksDBBulkLoadBeginStatements)
+	}
+	for msg, refused := range map[string]bool{
+		"Error 2014 (HY000): Rows must be inserted in primary key order during bulk load operation": true,
+		"Error 2015: Rows inserted during bulk load must not overlap existing rows":                 true,
+		"Error 1296: Got error 10 'Operation aborted' from ROCKSDB":                                false,
+	} {
+		if RocksDBBulkLoadRefusedOrder(errors.New(msg)) != refused {
+			t.Errorf("%q: refused %v expected", msg, refused)
+		}
+	}
+}

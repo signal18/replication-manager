@@ -152,6 +152,10 @@ type Config struct {
 	// MaxPendingMB: the plugin pauses (no more input read, no more binlog read) while the
 	// checkpoints waiting to be applied take more than this; 0: 1024
 	MaxPendingMB int `toml:"max_pending_mb" json:"maxPendingMb"`
+	// InitWriterMemoryMB: the memory an init's writers may take on the target, in MB (repman's
+	// replication-plugin-init-writer-memory-mb): the write pool takes at most this over the
+	// destination's per-writer cost (InitWriterCoster) writers at once; 0: no bound but the threads
+	InitWriterMemoryMB int `toml:"init_writer_memory_mb,omitzero" json:"initWriterMemoryMb,omitempty"`
 	// A checkpoint closes at its period's time or size, whichever is reached first.
 	// BatchMB: the size of the binlog's row events in a period; 0: 64
 	BatchMB int `toml:"batch_mb" json:"batchMb"`

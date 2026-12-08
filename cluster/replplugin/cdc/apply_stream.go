@@ -60,7 +60,7 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	threads := threadsOf(a.cfg.Threads)
 	deleteFirst := a.initPartDeletes(key)
-	slots := make(chan struct{}, threads)
+	slots := make(chan struct{}, a.initWriters(idx, threads))
 	unordered := !keyOrderedLoad(idx.TargetEngineName())
 	turns := map[string]chan struct{}{}
 	maxParts := 2 * threads
@@ -221,4 +221,24 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 		a.inFlight().Observe(float64(total) / took)
 	}
 	return next, failed
+}
+
+// initWriters is the writers of an init's pool: the threads, at most the writer memory
+// (InitWriterMemoryMB) over the destination's cost per writer of the index's engine; the status says
+// so when it bounds them. Unbounded, 16 MyRocks bulk loads killed a 16 GB server twice (08/12).
+func (a *applier) initWriters(idx wire.Index, threads int) int {
+	c, ok := a.dest.(InitWriterCoster)
+	if !ok || a.cfg.InitWriterMemoryMB <= 0 {
+		return threads
+	}
+	cost := c.InitWriterMB(loadEngine(idx, !a.cfg.NoShadow))
+	if cost <= 0 {
+		return threads
+	}
+	n := max(1, a.cfg.InitWriterMemoryMB/cost)
+	if n < threads {
+		a.setVersionNote(fmt.Sprintf("init writers bounded to %d of %d: %d MB of writer memory (replication-plugin-init-writer-memory-mb) at %d MB per writer", n, threads, a.cfg.InitWriterMemoryMB, cost))
+		return n
+	}
+	return threads
 }

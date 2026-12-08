@@ -619,4 +619,3 @@ func (c *capture) initsInPlace(jobs []*initJob) error {
 	}
 	return c.saveState()
 }
-
