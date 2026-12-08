@@ -7,7 +7,6 @@ package cdc
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -996,7 +995,7 @@ func (s *selectSource) openReaders(ctx context.Context, n int) (string, error) {
 			ectx, ecancel := context.WithTimeout(context.Background(), lockStepMax)
 			defer ecancel()
 			if _, err := dbhelper.BackupStage(ectx, ctl, "END"); err != nil {
-				ctl.Raw(func(any) error { return driver.ErrBadConn }) // the session dropped: its lock with it
+				dropConn(ctl) // the session dropped: its lock with it
 			}
 		}
 	}

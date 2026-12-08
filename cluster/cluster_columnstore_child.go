@@ -80,6 +80,7 @@ func (cluster *Cluster) startColumnstoreChild(parent *Cluster, target *ServerMon
 		StartGTID:          meta.GTID,
 		MaxPendingMB:       cluster.Conf.ReplicationPluginMaxPendingMBOf(),
 		InitWriterMemoryMB: cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
+		RocksdbCommitRows:  cluster.Conf.ReplicationPluginRocksdbCommitRows,
 		BatchMB:            64,
 		// the seed's checkpoints at 30 s or 64 MB: bigger CSVs, fewer LOAD DATA
 		RestoreBatchTimeoutMs: 30000,

@@ -336,6 +336,24 @@ func LoadDataLocalPartition(ctx context.Context, conn *sqlx.Conn, schema, table,
 	return query, err
 }
 
+// SetRocksdbLoadCommitRows sets the implicit commits of a MyRocks load on the session of conn:
+// rows > 0, rocksdb_commit_in_the_middle on and a commit every rows rows (rocksdb_bulk_load_size),
+// so the load never holds its whole transaction in one write batch; rows <= 0, both given back to
+// the server's values (SET SESSION ... = DEFAULT: the global value, the session's own before).
+// Session only, never the server's (SET GLOBAL). MariaDB and Percona with MyRocks; PostgreSQL has
+// no MyRocks: an error, nothing sent.
+func SetRocksdbLoadCommitRows(ctx context.Context, conn *sqlx.Conn, rows int) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("rocksdb_commit_in_the_middle: MyRocks's (MariaDB, Percona), not PostgreSQL's")
+	}
+	query := "SET SESSION rocksdb_commit_in_the_middle = DEFAULT, rocksdb_bulk_load_size = DEFAULT"
+	if rows > 0 {
+		query = fmt.Sprintf("SET SESSION rocksdb_commit_in_the_middle = 1, rocksdb_bulk_load_size = %d", rows)
+	}
+	_, err := conn.ExecContext(ctx, query)
+	return query, err
+}
+
 // LoadDataLocalWithSeq is LoadDataLocal into an index-mode rows-to-put table (CreateIndexDeltaTables):
 // the rows hold the columns cols, the order column SeqColumn is set to seq. MariaDB and MySQL (LOAD
 // DATA LOCAL); a PostgreSQL target has no such table (the S3 destination is MariaDB's): an error.

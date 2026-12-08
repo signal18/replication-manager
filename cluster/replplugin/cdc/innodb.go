@@ -163,9 +163,31 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if (InnoDB{}).LoadsVersionInPartitions(engine) {
 			partition = t.Partition
 		}
+		// a MyRocks version's part commits every rocksdbCommitRows rows (rocksdbLoadCommitRows), its
+		// session given back after
+		commitRows := rocksdbLoadCommitRows(engine, t.Fresh)
+		if commitRows > 0 {
+			if q, err := dbhelper.SetRocksdbLoadCommitRows(ctx, conn, commitRows); err != nil {
+				return q, err
+			}
+		}
 		loaded, q, err := LoadRowsLocalWith(schema, table, func() (string, error) {
 			return dbhelper.LoadDataLocalPartition(ctx, conn, schema, table, partition, name, files[t.Inserts])
 		})
+		if commitRows > 0 {
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRestoreTimeout)
+			rq, rerr := dbhelper.SetRocksdbLoadCommitRows(rctx, conn, 0)
+			rcancel()
+			if rerr != nil {
+				// a session that kept its commits in the middle never goes back to the pool: dropped,
+				// the load's own outcome kept (its rows are in, or its error said); the INSERTs that
+				// follow a refused LOAD DATA have no session left: the restore's error
+				dropConn(conn)
+				if err == nil && !loaded {
+					return rq, fmt.Errorf("%s.%s: the session given back: %w", schema, table, rerr)
+				}
+			}
+		}
 		if err != nil || loaded {
 			return q, err
 		}
@@ -183,11 +205,15 @@ func (InnoDB) LoadsVersionInPartitions(engine string) bool {
 }
 
 // InitWriterMB is InitWriterCoster: a LOAD DATA of one MyRocks part holds its rows' write batch until
-// the commit (its whole transaction in memory, the parts kept small through
-// replication-plugin-restore-batch-gb for that); measured, CDC_S3_STREAM.md. InnoDB: no bound (its
-// buffer pool is shared).
+// the commit: its whole transaction in memory (rocksdbWriterMB, the parts kept small through
+// replication-plugin-restore-batch-gb for that), or rocksdbCommitRows rows of it when the version's
+// parts commit in the middle (rocksdbCommitWriterMB); measured, CDC_S3_STREAM.md. InnoDB: no bound
+// (its buffer pool is shared).
 func (InnoDB) InitWriterMB(engine string) int {
 	if strings.EqualFold(strings.TrimSpace(engine), "rocksdb") {
+		if rocksdbCommitRows.Load() > 0 {
+			return rocksdbCommitWriterMB
+		}
 		return rocksdbWriterMB
 	}
 	return 0
@@ -195,6 +221,33 @@ func (InnoDB) InitWriterMB(engine string) int {
 
 // rocksdbWriterMB: the memory one MyRocks LOAD DATA writer of an init part takes, measured
 var rocksdbWriterMB = 160
+
+// rocksdbCommitWriterMB: the memory one MyRocks LOAD DATA writer of a version's part takes when it
+// commits every rocksdbCommitRows rows, measured: 8 writers at 250 to 1000 rows per commit took 400
+// to 490 MB outside the memtables, against 1.36 GB in one transaction per part (CDC_CORE.md, "MyRocks
+// version loads: commits in the middle")
+var rocksdbCommitWriterMB = 64
+
+// rocksdbCommitRows: the rows per commit of a MyRocks version's part (wire.Config.RocksdbCommitRows,
+// replication-plugin-rocksdb-commit-rows); 0 one transaction per part
+var rocksdbCommitRows atomic.Int64
+
+// rocksdbLoadCommitRows is the rows per commit of a LOAD DATA into a table of engine: a version's
+// init part (fresh: its rows new to the table, no delete pass) into a MyRocks table commits every
+// rocksdbCommitRows rows (rocksdb_commit_in_the_middle on its session, SetRocksdbLoadCommitRows).
+// In one transaction MyRocks keeps the whole part in its write batch and writes it to the memtable
+// at the commit: seconds per commit, the commits of the writers never grouped (one write stream; a
+// 214M-row version 38.5 min against 15.7 on InnoDB, 08/12), and past rocksdb_max_row_locks an
+// error (1296). A part cut by a failure is safe: its rows are in the version's table only, never
+// the live one; the part is applied again with its delete pass (initPartFailed: its own rows
+// replaced) and the version's count is checked against the source at its init-end. 0 for any other engine, for a live
+// checkpoint or a part with a delete pass (their transaction is the unit: the position with it).
+func rocksdbLoadCommitRows(engine string, fresh bool) int {
+	if !fresh || !strings.EqualFold(strings.TrimSpace(engine), "rocksdb") {
+		return 0
+	}
+	return int(rocksdbCommitRows.Load())
+}
 
 // bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one
 // statement) rather than multi-row INSERTs of insertRowsBatch rows: a 210M-row InnoDB init

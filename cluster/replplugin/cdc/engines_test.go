@@ -6,6 +6,8 @@ package cdc
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -199,5 +201,90 @@ func TestInitEndRecordsThePosition(t *testing.T) {
 	}
 	if done.Inits[wire.InitKey(indexID(idx), "dwh", "sales")] != "0-1-42" {
 		t.Fatalf("the init is not recorded done: %v", done.Inits)
+	}
+}
+
+// A version's init part (Fresh) into a MyRocks table commits every rocksdbCommitRows rows, set on
+// its session before its LOAD DATA and given back after, also when the load fails; a session whose
+// restore fails is dropped from the pool, the load's outcome kept. An InnoDB or Aria part, a part
+// with a delete pass or a live checkpoint (not Fresh), and rocksdbCommitRows 0 set nothing. With
+// commits in the middle a MyRocks writer costs rocksdbCommitWriterMB, else rocksdbWriterMB.
+func TestRocksdbVersionLoadSession(t *testing.T) {
+	errFake := errors.New("fake")
+	defer func(n int64) { rocksdbCommitRows.Store(n) }(rocksdbCommitRows.Load())
+	rocksdbCommitRows.Store(10000)
+	engineQ := regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES")
+	set := regexp.QuoteMeta("SET SESSION rocksdb_commit_in_the_middle = 1, rocksdb_bulk_load_size = 10000")
+	reset := regexp.QuoteMeta("SET SESSION rocksdb_commit_in_the_middle = DEFAULT, rocksdb_bulk_load_size = DEFAULT")
+	load := regexp.QuoteMeta("LOAD DATA LOCAL INFILE")
+	part := func(fresh bool) wire.TableFiles {
+		return wire.TableFiles{Schema: "dwh", Table: "sales_v", KeyColumns: []string{"id"}, Inserts: "i", InsertRows: bulkLoadMinRows, Fresh: fresh, Partition: "p1"}
+	}
+	cases := []struct {
+		name, engine string
+		fresh        bool
+		loadErr      error
+		resetErr     error
+		session      bool // the session set and given back
+		wantErr      bool
+		dropped      bool
+	}{
+		{"rocksdb version part", "ROCKSDB", true, nil, nil, true, false, false},
+		{"rocksdb version part, load failed", "ROCKSDB", true, errFake, nil, true, true, false},
+		{"rocksdb version part, restore failed", "ROCKSDB", true, nil, errFake, true, false, true},
+		{"rocksdb live or delete pass", "ROCKSDB", false, nil, nil, false, false, false},
+		{"innodb version part", "InnoDB", true, nil, nil, false, false, false},
+		{"aria version part", "Aria", true, nil, nil, false, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			mock.ExpectQuery(engineQ).WithArgs("dwh", "sales_v").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(c.engine))
+			if c.session {
+				mock.ExpectExec(set).WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+			if c.loadErr != nil {
+				mock.ExpectExec(load).WillReturnError(c.loadErr)
+			} else {
+				mock.ExpectExec(load).WillReturnResult(sqlmock.NewResult(0, int64(bulkLoadMinRows)))
+			}
+			if c.session {
+				if c.resetErr != nil {
+					mock.ExpectExec(reset).WillReturnError(c.resetErr)
+				} else {
+					mock.ExpectExec(reset).WillReturnResult(sqlmock.NewResult(0, 0))
+				}
+			}
+			q, err := (InnoDB{}).Apply(context.Background(), conn, "dwh", "sales_v", part(c.fresh), map[string][]byte{"i": []byte("1\n")}, "t", nil)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("error %v (%s), want error %v", err, q, c.wantErr)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+			_, err = conn.ExecContext(context.Background(), "SELECT 1")
+			if dropped := errors.Is(err, sql.ErrConnDone); dropped != c.dropped {
+				t.Fatalf("session dropped %v, want %v (%v)", dropped, c.dropped, err)
+			}
+		})
+	}
+	if mb := (InnoDB{}).InitWriterMB("RocksDB"); mb != rocksdbCommitWriterMB {
+		t.Fatalf("commits in the middle: %d MB per writer", mb)
+	}
+	rocksdbCommitRows.Store(0)
+	if mb := (InnoDB{}).InitWriterMB("RocksDB"); mb != rocksdbWriterMB {
+		t.Fatalf("one transaction per part: %d MB per writer", mb)
+	}
+	if n := rocksdbLoadCommitRows("RocksDB", true); n != 0 {
+		t.Fatalf("off: %d rows per commit", n)
 	}
 }

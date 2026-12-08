@@ -187,6 +187,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		StartGTID:           gtid,
 		MaxPendingMB:        cluster.Conf.ReplicationPluginMaxPendingMBOf(),
 		InitWriterMemoryMB:  cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
+		RocksdbCommitRows:   cluster.Conf.ReplicationPluginRocksdbCommitRows,
 		BatchMB:             64,
 		SourceChannel:       channel,
 		Destination:         plugin,
@@ -447,6 +448,17 @@ func (cluster *Cluster) SetReplicationPluginInitWriterMemoryMB(mb int) error {
 	}
 	v := cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.InitWriterMemoryMB = v })
+}
+
+// SetReplicationPluginRocksdbCommitRows sets replication-plugin-rocksdb-commit-rows (0: one
+// transaction per part) and writes it into the plugin TOMLs of the child (rocksdb_commit_rows): each
+// plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginRocksdbCommitRows(rows int) error {
+	cluster.Conf.ReplicationPluginRocksdbCommitRows = rows
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RocksdbCommitRows = rows })
 }
 
 // SetReplicationPluginMaxPendingMB sets replication-plugin-max-pending-mb (0: max(1024, threads x

@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -304,6 +305,18 @@ func closeConn(c *sqlx.Conn) {
 		c.Close()
 	}
 }
+
+// dropConn drops c from its pool (driver.ErrBadConn from Raw closes it): a session left in a state
+// nobody could give back (a lock, a setting) never serves another statement.
+func dropConn(c *sqlx.Conn) {
+	if c != nil {
+		_ = c.Raw(func(any) error { return driver.ErrBadConn })
+	}
+}
+
+// sessionRestoreTimeout bounds the statement that gives a session back its settings, run whatever
+// the context of the work it followed (ended or not): past it, the session is dropped (dropConn)
+var sessionRestoreTimeout = 30 * time.Second
 
 // TargetDB opens the plugin's target with the password of its environment; every connection of
 // an index's link writes out of the target's binary log (wire.Config.IndexStream).

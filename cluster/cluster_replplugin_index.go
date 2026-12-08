@@ -703,6 +703,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// again, 08/12)
 		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
 		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
+		cfg.RocksdbCommitRows = cluster.Conf.ReplicationPluginRocksdbCommitRows
 		cfg.RestoreBatchMB = indexPartMB(e, cfg.RestoreBatchMB)
 		cfg.ColumnstoreCpimport, cfg.CpimportBind, cfg.CpimportPorts = cluster.Conf.ReplicationPluginColumnstoreCpimport, cluster.Conf.BindAddr, cluster.Conf.SchedulerSenderPorts
 		cfg.Enabled = true

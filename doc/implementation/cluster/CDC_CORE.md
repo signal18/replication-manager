@@ -388,8 +388,9 @@ Its ruleset on the collector, `mariadb.svc.mrm.db.cnf.generic.opt_withanalytic` 
 `mariadb.optimizer.analytic`, file variable `db_cnf_opt_with_analytic` in the generic ruleset,
 symlink `conf.d/99_with_opt_analytic.cnf`), carries `loose_rocksdb_max_row_locks = 1073741824`,
 applied live (`SET GLOBAL`): a version load into MyRocks is one LOAD DATA in one transaction
-(7.4M rows on a test child) and failed with Error 1296 at the 1M default; the maximum keeps it
-atomic, where `rocksdb_commit_in_the_middle` would not.
+(7.4M rows on a test child) and failed with Error 1296 at the 1M default. Since 09/12 a version's
+part commits in the middle on its own session (below, "MyRocks version loads: commits in the
+middle"): the maximum stays the safety net for `replication-plugin-rocksdb-commit-rows` 0.
 
 The inits run in the capture, **before the binlog is read**, and publish into the transport; the
 delta follows them in the stream. Where the delta starts:
@@ -1099,6 +1100,54 @@ table, even one of the same definition, PK only (Error 1736, tested 08/12 on 12.
 the same tables), so the per-partition load tables of the other engines could never be put in place.
 The version table is made partitioned and its partitions added ahead as for the others; the parts of a
 partition are written one after the other (`orderTurns`), the init-end has no exchange to run.
+
+**MyRocks version loads: commits in the middle** (09/12, `rocksdbLoadCommitRows`,
+`dbhelper.SetRocksdbLoadCommitRows`, `replication-plugin-rocksdb-commit-rows`, wire
+`rocksdb_commit_rows`): the LOAD DATA of a version's init part (`TableFiles.Fresh`: its rows new to
+the table, no delete pass) into a RocksDB table runs with `rocksdb_commit_in_the_middle = 1` and
+`rocksdb_bulk_load_size = <rows>` on its session, given back after (`SET SESSION ... = DEFAULT`), also
+when the load fails. Never `SET GLOBAL`, never another engine, never a live checkpoint nor a part with
+a delete pass (their one transaction carries the position, or replaces the rows). A session whose
+restore fails (or times out, `sessionRestoreTimeout`) is dropped from the pool (`dropConn`), never
+handed back with commits in the middle; the load's own outcome is kept.
+
+Why: in one transaction MyRocks keeps the whole part (about 1M rows x 3 keys) in its write batch and
+writes it at the commit. RocksDB joins a write group only while the group stays under
+`max_write_batch_group_size_bytes` (1 MB by default): a batch of hundreds of MB is always written
+alone, its WAL write and memtable insert serialized behind the others'. On a 214M-row index
+(RapidSpace, 16 cores) 7 of the 8 writers sat in "Commit" 3 to 19 s each, "1.0 writes per commit
+group", disk 7%, CPU 96% idle: 38.5 min against 15.7 on InnoDB. Commits small enough to group (a batch
+under 1 MB: about 1000 rows of 3 keys) are written together, their memtable inserts concurrent
+(`rocksdb_allow_concurrent_memtable_write`, on in MariaDB's default).
+
+Atomicity: a part is no longer one transaction. That is acceptable on a version's table only: a part
+cut by a failure has its rows in the version's table, never in the live one; the part is applied
+again with its delete pass (`initPartFailed`: its own rows replaced), and the version's count is
+checked against the source at its init-end (a version short of rows is never switched in, it is
+built again).
+
+Writer memory: with commits in the middle one writer holds `rows` rows of write batch, not its
+part: `InitWriterMB` gives `rocksdbCommitWriterMB` instead of `rocksdbWriterMB`, so the pool of
+`replication-plugin-init-writer-memory-mb` runs more writers (64 MB against 160: more than twice as many writers in the same budget).
+
+Measured (09/12, a test child, MariaDB 11.8.9, a 24.0M-row RocksDB index partitioned by id, 8
+writers, 0.1 GB parts, block cache 128 MB; a reload each, count and checksum equal to the source's
+join every time). The build there is bound by its source read (77 to 95 s whatever the setting), so
+the writers' own time (`write part`, summed over the 32 parts) is the measure:
+
+| rows per commit | write part (s) | writes per group | LOAD sessions sampled in Commit | memory outside the memtables |
+|---|---|---|---|---|
+| 0 (one transaction) | 401 | 1.00 | 29 of 121 | +1.36 GB |
+| 250 | 233 | 2.10 | 0 | +0.46 GB |
+| 500 | 349 | 1.99 | 0 | +0.40 GB |
+| 1000 (default) | 262 | 1.76 | 1 | +0.49 GB |
+| 10000 | - | 1.01 | 6 | - |
+| 50000 | 317 | 1.00 | 6 | - |
+
+From 10000 rows a commit's batch passes 1 MB and is written alone again (1.0 writes per group). The
+default, 1000, is MyRocks' own `rocksdb_bulk_load_size` and keeps the batch of a row of a few
+hundred bytes under 1 MB. The writer's cost, `rocksdbCommitWriterMB`, is 64 MB (about 60 MB a writer
+measured).
 
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore

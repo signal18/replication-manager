@@ -45,3 +45,37 @@ func TestLoadDataLocalPartition(t *testing.T) {
 		t.Fatal("nothing run on PostgreSQL", err)
 	}
 }
+
+// A MyRocks load's implicit commits are set on the session (a commit every rows rows) and given
+// back (DEFAULT, the server's values), never the server's; PostgreSQL has no MyRocks: an error,
+// nothing run.
+func TestSetRocksdbLoadCommitRows(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mock.ExpectExec(regexp.QuoteMeta("SET SESSION rocksdb_commit_in_the_middle = 1, rocksdb_bulk_load_size = 10000")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("SET SESSION rocksdb_commit_in_the_middle = DEFAULT, rocksdb_bulk_load_size = DEFAULT")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := SetRocksdbLoadCommitRows(context.Background(), conn, 10000); err != nil {
+		t.Fatal(q, err)
+	}
+	if q, err := SetRocksdbLoadCommitRows(context.Background(), conn, 0); err != nil {
+		t.Fatal(q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pconn, pmock := pgMock(t)
+	if _, err := SetRocksdbLoadCommitRows(context.Background(), pconn, 10000); err == nil {
+		t.Fatal("PostgreSQL: an error")
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
+		t.Fatal("nothing run on PostgreSQL", err)
+	}
+}

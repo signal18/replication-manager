@@ -166,6 +166,10 @@ type Config struct {
 	// replication-plugin-init-writer-memory-mb): the write pool takes at most this over the
 	// destination's per-writer cost (InitWriterCoster) writers at once; 0: no bound but the threads
 	InitWriterMemoryMB int `toml:"init_writer_memory_mb,omitzero" json:"initWriterMemoryMb,omitempty"`
+	// RocksdbCommitRows: the rows per commit of a version's init part loaded into a MyRocks table
+	// (repman's replication-plugin-rocksdb-commit-rows: rocksdb_commit_in_the_middle and
+	// rocksdb_bulk_load_size on the load's session, given back after); 0 one transaction per part
+	RocksdbCommitRows int `toml:"rocksdb_commit_rows,omitzero" json:"rocksdbCommitRows,omitempty"`
 	// A checkpoint closes at its period's time or size, whichever is reached first.
 	// BatchMB: the size of the binlog's row events in a period; 0: 64
 	BatchMB int `toml:"batch_mb" json:"batchMb"`

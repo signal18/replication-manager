@@ -784,6 +784,8 @@ func MainSource(dest Destination, src Source) {
 	// the sessions an init reads its source with (replication-plugin-threads)
 	sourceReaders = min(threadsOf(cfg.Threads), maxSourceReaders)
 	noLanes.Store(cfg.NoLanes)
+	// the rows per commit of a MyRocks version's part (replication-plugin-rocksdb-commit-rows)
+	rocksdbCommitRows.Store(int64(max(0, cfg.RocksdbCommitRows)))
 	if c, ok := dest.(Configurable); ok {
 		c.Configure(cfg)
 	}
