@@ -168,6 +168,10 @@ func (c *capture) abortStaleVersions() error {
 					delete(c.state.Versions, k)
 					c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(n string) bool { return n == initKeyByName(k) })
 				}
+				// the live stream is the configured definitions' now (moveTo's, for a switch this
+				// process follows): left at the definitions before a re-put, the stream kept
+				// computing the old SQL beside the new one and listed it as the live one
+				c.state.LiveIndexes = append([]wire.Index(nil), c.cfg.Indexes...)
 				c.noteBesides()
 				err = wire.WriteState(c.statePath, c.state)
 				c.mu.Unlock()

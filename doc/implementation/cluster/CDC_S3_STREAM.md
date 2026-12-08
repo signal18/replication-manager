@@ -840,7 +840,10 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   table of the build, the inits into the version's path, then `runVersionCursor`, a second canal
   from the first snapshot's GTID, replica id + 100000), `moveTo` (the live capture repointed to the
   version's path from the second cursor's last checkpoint, `current.json` rewritten, the old path
-  deleted), `abortStaleVersions` (a stop: aborted, or recorded when its switch mark is there),
+  deleted), `abortStaleVersions` (a stop: aborted, or recorded when its switch mark is there: the
+  capture moves to the version's path and its `liveIndexes` become the configured definitions, as
+  `moveTo` does; before 08/12 that path left them at the definitions before the re-put, the old SQL
+  computed beside the new one and listed as the live one after every later start),
   `takeRebuildRequest` (repman's "Reload index" keeps the position: `<toml>.rebuild`),
   `liveIndexesReplaced` (a changed definition computed in both until the switch). The State holds
   `stream`, `versions` and `liveIndexes`.

@@ -744,7 +744,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			// all of them the members the keys are spread over
 			var members []wire.Endpoint
 			missing := ""
-			memMB := 0
+			memMB, diskMB := 0, 0
 			cfg.TargetTags = nil
 			for _, name := range config.IndexTargetApps(e.TargetApp) {
 				app := cluster.indexTargetApp(name)
@@ -766,8 +766,12 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 						memMB = int(mb)
 					}
 				}
+				if diskMB == 0 {
+					// the app's disk: the destination checks the room for a version against it
+					diskMB = appDiskGB(cluster.GetAppDisk(app.AppConfig)) * 1024
+				}
 			}
-			cfg.TargetMemoryMB = memMB
+			cfg.TargetMemoryMB, cfg.TargetDiskMB = memMB, diskMB
 			if missing != "" || len(members) == 0 {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: its target app %s is not an app of %s, not written", e.Name, missing, cluster.Name)
 				continue

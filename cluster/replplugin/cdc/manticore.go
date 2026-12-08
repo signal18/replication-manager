@@ -34,6 +34,9 @@ type Manticore struct {
 	report func([]string)
 	// memMB: the memory of the app the table is written into (Configure), its rt_mem_limit's base
 	memMB int
+	// diskMB: the disk of the app (Configure, wire.Config.TargetDiskMB), 0 unknown: the room for a
+	// version is checked against it (SpaceForVersion)
+	diskMB int
 	// tags: the target's configurator tags (Configure, wire.Config.TargetTags), the DDL of the tables
 	// MakeTable makes (manticoreDDL)
 	tags []string
@@ -82,6 +85,7 @@ func (m *Manticore) SetColumnScales(table string, scales map[string]int) {
 // partitioning makes its real-time tables, one per partition (unless ManticoreSingleTable).
 func (m *Manticore) Configure(cfg wire.Config) {
 	m.memMB = cfg.TargetMemoryMB
+	m.diskMB = cfg.TargetDiskMB
 	m.tags = append([]string(nil), cfg.TargetTags...)
 	m.single = cfg.ManticoreSingleTable
 	m.rtMemMB = cfg.ManticoreRTMemLimitMB

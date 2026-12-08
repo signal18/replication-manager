@@ -550,9 +550,92 @@ func (m *Manticore) RenameTables(ctx context.Context, _ string, renames []dbhelp
 	return strings.Join(ran, "; "), nil
 }
 
-// SpaceForVersion is VersionTables: the app's room is not checked (a version of a Manticore index
-// is as large as the live one; the app's disk is the monitor's)
-func (m *Manticore) SpaceForVersion(context.Context, string, string) string { return "" }
+// SpaceForVersion is VersionTables: a version of a Manticore index is as large as the live one,
+// built beside it on the app's disk. Its SQL does not tell the free space: the app's disk
+// (wire.Config.TargetDiskMB, prov-app-disk-size) less what its tables hold (SHOW TABLE ... STATUS
+// disk_bytes of each real-time table) must take the live table's size and a tenth more, else the
+// build waits with the reason (the version's state, checked again each turn), as on a SQL target.
+// "" when it cannot tell (the app's disk unknown, no live table yet, the app not answering). A
+// version built on a full app failed every part past the disk's end, searchd's binlog refused (a
+// 4 GB app for a 24M-row index, 08/12).
+func (m *Manticore) SpaceForVersion(ctx context.Context, _, table string) string {
+	m.mu.Lock()
+	diskMB := m.diskMB
+	m.mu.Unlock()
+	if diskMB <= 0 {
+		return ""
+	}
+	conn, err := m.versionConn(ctx)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	kinds, err := manticoreTables(ctx, conn, "")
+	if err != nil {
+		return ""
+	}
+	live := map[string]bool{}
+	switch kinds[strings.ToLower(table)] {
+	case "":
+		return "" // no live table: its size unknown
+	case "distributed":
+		locals, err := manticoreLocals(ctx, conn, table)
+		if err != nil {
+			return ""
+		}
+		for _, l := range locals {
+			live[strings.ToLower(l)] = true
+		}
+	default:
+		live[strings.ToLower(table)] = true
+	}
+	var used, size int64
+	for name, kind := range kinds {
+		if kind == "distributed" || kind == "template" {
+			continue // no data of its own
+		}
+		b, err := manticoreDiskBytes(ctx, conn, name)
+		if err != nil {
+			return ""
+		}
+		used += b
+		if live[name] {
+			size += b
+		}
+	}
+	if size == 0 {
+		return ""
+	}
+	need := size + size/10
+	free := int64(diskMB)<<20 - used
+	if free < need {
+		return fmt.Sprintf("its app needs %d MB free for a second copy of %s, %d MB free of its %d MB disk (prov-app-disk-size, its tables hold %d MB): grow the app's disk", need>>20, table, max(free, 0)>>20, diskMB, used>>20)
+	}
+	return ""
+}
+
+// manticoreDiskBytes is the disk_bytes of table t (SHOW TABLE t STATUS).
+func manticoreDiskBytes(ctx context.Context, conn *sqlx.Conn, t string) (int64, error) {
+	rows, err := conn.QueryContext(ctx, "SHOW TABLE "+t+" STATUS")
+	if err != nil {
+		return 0, fmt.Errorf("SHOW TABLE %s STATUS: %w", t, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return 0, err
+		}
+		if strings.EqualFold(k, "disk_bytes") {
+			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("SHOW TABLE %s STATUS: disk_bytes %q: %w", t, v, err)
+			}
+			return n, nil
+		}
+	}
+	return 0, rows.Err()
+}
 
 // manticoreVersionDB opens the app's pool the version operations use.
 func manticoreVersionDB(cfg wire.Config) (*sqlx.DB, error) {

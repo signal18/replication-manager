@@ -168,3 +168,70 @@ func TestStoreRecoverSwitch(t *testing.T) {
 		t.Fatalf("%+v", vs)
 	}
 }
+
+// A store target's version built beside the live stream (an app: Elasticsearch, Manticore) whose
+// init is done and which caught up with the live position is switched in by the reader's turn
+// (applyVersions): the front is the version, the reader reads its path, its publisher told. A
+// restart after it rebuilds nothing: the reader has no building version left to drop, and the
+// publisher, finding the switched mark, moves to the version's path instead of aborting it.
+func TestStoreVersionReachesCurrentAndSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := newStoreDest("dwh.t_" + uuidA) // the version's table; no front yet (its first build)
+	idx := wire.Index{Name: "i", Schema: "dwh", Table: "t"}
+	id := indexID(idx)
+	root := &diskQueue{dir: filepath.Join(dir, "q"), maxPending: 1 << 30}
+	applied := filepath.Join(dir, "index-i.applied.json")
+	a := &applier{dest: s, tr: root, root: root, cfg: wire.Config{Indexes: []wire.Index{idx}}, path: filepath.Join(dir, "index-i.toml")}
+	vs := &wire.IndexVersions{Schema: "dwh", Table: "t", Building: &wire.IndexVersion{UUID: uuidA, Index: id, Sub: true, InitDone: true, Table: "t_" + uuidA, Seq: 3, Applied: "0-1-9", GTID: "0-1-5"}}
+	done := &wire.Applied{Stream: uuidB, Seq: 7, GTID: "0-1-9", Versions: map[string]*wire.IndexVersions{"dwh.t": vs}}
+	if err := writeApplied(applied, *done); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.applyVersions(ctx, nil, done, applied); err != nil {
+		t.Fatal(err)
+	}
+	if vs.Building != nil || vs.Current == nil || vs.Current.UUID != uuidA || !s.tables["dwh.t"] || s.tables["dwh.t_"+uuidA] {
+		t.Fatalf("not switched in: %+v %+v %v", vs.Building, vs.Current, s.tables)
+	}
+	if done.Stream != uuidA || done.Seq != 3 || done.Inits[wire.InitKey(id, "dwh", "t")] != "0-1-5" {
+		t.Fatalf("the reader stays on the old stream: %+v", done)
+	}
+	sub, _ := a.streamAt(uuidA)
+	if !hasMark(sub, VersionSwitchedMark) {
+		t.Fatal("its publisher not told")
+	}
+	// a restart: applied.json read again, nothing building, nothing rebuilt
+	got, err := readApplied(applied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Stream != uuidA || got.Versions["dwh.t"].Current == nil || got.Versions["dwh.t"].Building != nil {
+		t.Fatalf("applied.json after the switch: %+v", got)
+	}
+	b := &applier{dest: s, tr: root, root: root, cfg: a.cfg, path: a.path}
+	ran := len(s.ran)
+	if err := b.dropInterruptedVersions(ctx, nil, &got, applied); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ReloadRequired) > 0 || len(s.ran) != ran || !s.tables["dwh.t"] {
+		t.Fatalf("a restart after the switch rebuilt: %+v %v", got.ReloadRequired, s.ran[ran:])
+	}
+	// the publisher's side of the restart: its State still names the version (a stop before it
+	// saw the switch); the switched mark moves it to the version's path, the old path deleted,
+	// the version's index the live one
+	c := &capture{root: root, statePath: filepath.Join(dir, "index-i.state.json"), cfg: a.cfg}
+	key := wire.InitKey(id, "dwh", "t")
+	c.state = wire.State{Stream: uuidB, Seq: 7, GTID: "0-1-9", Versions: map[string]string{key: uuidA}, Rebuilding: []string{initKeyByName(key)},
+		LiveIndexes: []wire.Index{{Name: "i", Schema: "dwh", Table: "t", SQL: "SELECT id FROM s.t"}}} // before a re-put
+	if err := c.abortStaleVersions(); err != nil {
+		t.Fatal(err)
+	}
+	if c.state.Stream != uuidA || len(c.state.Versions) != 0 || len(c.state.Rebuilding) != 0 || c.state.Inits[key] != "0-1-9" {
+		t.Fatalf("the publisher did not follow the switch: %+v", c.state)
+	}
+	// the re-put's definition is the live stream's now, never the SQL before it
+	if len(c.state.LiveIndexes) != 1 || indexID(c.state.LiveIndexes[0]) != id || len(liveIndexesReplaced(c.state.LiveIndexes, a.cfg.Indexes)) != 0 {
+		t.Fatalf("the stream keeps the old definition: %+v", c.state.LiveIndexes)
+	}
+}

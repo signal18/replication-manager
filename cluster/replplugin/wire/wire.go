@@ -114,6 +114,10 @@ type Config struct {
 	// TargetMemoryMB: the memory of the app the index is written into (its plan), 0 unknown; a
 	// destination sizes its write buffers from it (Manticore: the RT table's rt_mem_limit)
 	TargetMemoryMB int `toml:"target_memory_mb,omitzero" json:"targetMemoryMb,omitempty"`
+	// TargetDiskMB: the disk of the app the index is written into (prov-app-disk-size), 0 unknown;
+	// a destination whose SQL does not tell its free space checks the room for a version against
+	// it (Manticore: the app's disk less what its tables hold)
+	TargetDiskMB int `toml:"target_disk_mb,omitzero" json:"targetDiskMb,omitempty"`
 	// TargetTags: the configurator tags in force for the target app's type (prov-<type>-tags,
 	// CONFIGURATOR_TYPES.md), filled where the index resolves its target app. A destination applies
 	// its DDL tags (Manticore, Elasticsearch) to the tables of a new version only; a change of them
