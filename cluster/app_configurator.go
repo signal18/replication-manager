@@ -377,8 +377,17 @@ func (cluster *Cluster) appConfiguratorRender(app *App, redact bool) AppConfigur
 
 // initDBSizingFromEngineApp initializes the database plan of the cluster from the plan of
 // the first engine app that becomes one of its servers: prov-db-memory, prov-db-cpu-cores,
-// prov-db-disk-size, prov-db-disk-iops and prov-db-agents. Once only: with an engine server
-// already there, the database plan is the one in force and the app plan is not consulted.
+// prov-db-disk-size, prov-db-disk-iops and prov-db-agents. Once only, and only a plan nobody
+// set: it is called at every config push of the app (a tag push, a resize, a template push),
+// so the "once" is the plan itself, never the server count. The plan is initialized only while
+// prov-db-memory was never set (dbPlanValueNeverSet: still the setting's default, which the
+// saved config does not even keep, and not in the cluster configuration file); the
+// initialization sets it, so no later push initializes again. Within it, a key is taken from
+// the app plan only when it was never set either: a value the operator, the API or the file
+// set is kept. With an engine server already there, the database plan is the one in force and
+// the app plan is not consulted. The initialization is saved (Save: the config change events
+// record it) and logged once. Before this guard, a single-server PostgreSQL cluster pushing a
+// configurator tag had its operator-set prov-db-memory replaced by the app's at every push.
 func (cluster *Cluster) initDBSizingFromEngineApp(app *App) {
 	server := cluster.engineServerOfApp(app)
 	if server == nil {
@@ -389,25 +398,69 @@ func (cluster *Cluster) initDBSizingFromEngineApp(app *App) {
 			return
 		}
 	}
-	// a value defined in the cluster's configuration file (immutable) is the operator's:
-	// the file would win again at the next restart, so it is kept and said
-	set := func(key, v string, apply func(string)) {
+	if !cluster.dbPlanValueNeverSet("prov-db-memory", cluster.Conf.ProvMem) {
+		return // the database plan is set: the one in force
+	}
+	var done []string
+	set := func(key, current, v string, apply func(string)) {
 		v = strings.TrimSpace(v)
-		if v == "" {
+		if v == "" || v == strings.TrimSpace(current) {
 			return
 		}
 		if cluster.IsVariableImmutable(key) {
+			// a value defined in the cluster's configuration file (immutable) is the
+			// operator's: the file would win again at the next restart, so it is kept and said
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "%s is defined in the cluster configuration file: kept, the plan of %s would have set %s", key, app.Name, v)
 			return
 		}
+		if !cluster.dbPlanValueNeverSet(key, current) {
+			return // set by the operator or the API: kept
+		}
 		apply(v)
+		done = append(done, key+" "+v)
 	}
-	set("prov-db-memory", cluster.GetAppMemory(app.AppConfig), cluster.SetDBMemorySize)
-	set("prov-db-cpu-cores", cluster.GetAppCores(app.AppConfig), cluster.SetDBCores)
-	set("prov-db-disk-size", cluster.GetAppDisk(app.AppConfig), cluster.SetDBDiskSize)
-	set("prov-db-disk-iops", cluster.GetAppDiskIops(app.AppConfig), cluster.SetDBDiskIOPS)
-	set("prov-db-agents", cluster.GetAppAgents(app.AppConfig), func(v string) { cluster.SetProvDbAgents(v) })
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Database plan of the cluster initialized from the plan of %s: memory %s, cores %s, disk %s, iops %s, agents %s", app.Name, cluster.Conf.ProvMem, cluster.Conf.ProvCores, cluster.Conf.ProvDisk, cluster.Conf.ProvIops, cluster.Conf.ProvAgents)
+	set("prov-db-memory", cluster.Conf.ProvMem, cluster.GetAppMemory(app.AppConfig), cluster.SetDBMemorySize)
+	set("prov-db-cpu-cores", cluster.Conf.ProvCores, cluster.GetAppCores(app.AppConfig), cluster.SetDBCores)
+	set("prov-db-disk-size", cluster.Conf.ProvDisk, cluster.GetAppDisk(app.AppConfig), cluster.SetDBDiskSize)
+	set("prov-db-disk-iops", cluster.Conf.ProvIops, cluster.GetAppDiskIops(app.AppConfig), cluster.SetDBDiskIOPS)
+	set("prov-db-agents", cluster.Conf.ProvAgents, cluster.GetAppAgents(app.AppConfig), func(v string) { cluster.SetProvDbAgents(v) })
+	if len(done) == 0 {
+		return
+	}
+	cluster.Save()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Database plan of the cluster initialized once from the plan of %s: %s", app.Name, strings.Join(done, ", "))
+}
+
+// dbPlanValueNeverSet: a database plan key still holds the setting's default (the saved config
+// keeps only the values that differ from it, SaveConfigFile) and is not defined in the cluster's
+// configuration file. Memory and disk compare by size, whatever the unit they were written in
+// ("4G" and "4096" are the same plan). A key without a known default is never set while empty.
+func (cluster *Cluster) dbPlanValueNeverSet(key, current string) bool {
+	if cluster.IsVariableImmutable(key) {
+		return false
+	}
+	current = strings.TrimSpace(current)
+	def, ok := cluster.Conf.DefaultFlagMap[key]
+	if !ok || def == nil {
+		return current == ""
+	}
+	d := strings.TrimSpace(fmt.Sprintf("%v", def))
+	if d == current {
+		return true
+	}
+	unit := ""
+	switch key {
+	case "prov-db-memory":
+		unit = "M,bytes,required"
+	case "prov-db-disk-size":
+		unit = "G,bytes,required"
+	}
+	if unit == "" || current == "" {
+		return false
+	}
+	dv, derr := config.ParseUnitMeasurementToInt(unit, d, true)
+	cv, cerr := config.ParseUnitMeasurementToInt(unit, current, true)
+	return derr == nil && cerr == nil && dv == cv
 }
 
 // manticoreConfiguratorSizing is the searchd sizing of a Manticore app (moduleset manticore,
