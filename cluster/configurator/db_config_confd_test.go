@@ -38,10 +38,10 @@ func TestGeneratedDBConfigSatisfiesKubernetesGuard(t *testing.T) {
 			var c Configurator
 			c.SetLogger(logrus.New())
 			c.SetConfig(config.Config{ProvOrchestrator: config.ConstOrchestratorKubernetes, ProvDBConfig: true})
-			if err := c.LoadDBModules(); err != nil {
+			if err := c.loadModule(TypeDB); err != nil {
 				t.Fatal(err)
 			}
-			c.SetDBTags(tc.tags)
+			c.SetTags(TypeDB, tc.tags)
 			datadir := t.TempDir()
 			if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", map[string]string{}, "test", true); err != nil {
 				t.Fatal(err)

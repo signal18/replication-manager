@@ -12,6 +12,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"runtime"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func (server *ServerMonitor) CheckDBConfigPath() {
 			value = v.Runtime
 		}
 
-		if value != nil && value.String() == "/var/lib/mysql/.system/innodb" && cluster.Configurator.HaveDBTag("nosplitpath") {
+		if value != nil && value.String() == "/var/lib/mysql/.system/innodb" && cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 			_, file, no, ok := runtime.Caller(1)
 			if ok {
 				server.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Path Cookie called from %s#%d\n", file, no)
@@ -50,7 +51,7 @@ func (server *ServerMonitor) CheckDBConfigPath() {
 			changed = true
 		}
 
-		if (value == nil || value.String() == "") && !cluster.Configurator.HaveDBTag("nosplitpath") {
+		if (value == nil || value.String() == "") && !cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 			_, file, no, ok := runtime.Caller(1)
 			if ok {
 				server.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Path Cookie called from %s#%d\n", file, no)
@@ -69,7 +70,7 @@ func (server *ServerMonitor) CheckDBConfigPath() {
 		}
 
 		if !changed {
-			if value != nil && value.String() == "/var/lib/mysql/.system/innodb" && !cluster.Configurator.HaveDBTag("nosplitpath") {
+			if value != nil && value.String() == "/var/lib/mysql/.system/innodb" && !cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 				_, file, no, ok := runtime.Caller(1)
 				if ok {
 					server.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Path Cookie called from %s#%d\n", file, no)
@@ -78,7 +79,7 @@ func (server *ServerMonitor) CheckDBConfigPath() {
 				changed = true
 			}
 
-			if (value == nil || value.String() == "") && cluster.Configurator.HaveDBTag("nosplitpath") {
+			if (value == nil || value.String() == "") && cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 				_, file, no, ok := runtime.Caller(1)
 				if ok {
 					server.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Path Cookie called from %s#%d\n", file, no)

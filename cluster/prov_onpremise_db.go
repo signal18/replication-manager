@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"os"
 	"regexp"
@@ -77,10 +78,10 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 	}
 	dbtype := "mariadb"
 	path := "repository/debian/" + dbtype
-	if cluster.Configurator.HaveDBTag("rpm") {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
 		path = "repository/redhat/" + dbtype
 	}
-	if cluster.Configurator.HaveDBTag("package") {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, "package") {
 		path = "package/linux/" + dbtype
 	}
 	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
@@ -191,7 +192,7 @@ func (cluster *Cluster) OnPremiseGetNodes() ([]Agent, error) {
 
 		agent.Id = strconv.Itoa(id)
 
-		if cluster.Configurator.HaveDBTag("linux") {
+		if cluster.Configurator.HaveTag(configurator.TypeDB, "linux") {
 			agent.OsName = "linux"
 			//get cpu core
 			cmd := "cat /proc/cpuinfo | grep 'cpu cores' | wc -l | awk '{print $1}'"

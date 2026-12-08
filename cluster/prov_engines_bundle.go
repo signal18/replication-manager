@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -106,7 +107,7 @@ func (cluster *Cluster) enginesBundleEngines() []string {
 		if e.engine == "columnstore" && isColumnstoreImage(cluster.Conf.ProvDbImg) {
 			continue
 		}
-		if cluster.Configurator.HaveDBTag(e.tag) {
+		if cluster.Configurator.HaveTag(configurator.TypeDB, e.tag) {
 			out = append(out, e.engine)
 		}
 	}

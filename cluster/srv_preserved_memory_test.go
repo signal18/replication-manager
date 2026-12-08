@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -114,7 +115,7 @@ func TestColumnstoreMemoryInMemoryCheck(t *testing.T) {
 		cl.Configurator.ClusterConfig.ProvMemSharedPct = "threads:10,innodb:74,aria:25,columnstore:1"
 		cl.Configurator.ClusterConfig.ProvDbColumnstoreBlockCacheMb = 10240
 		cl.Configurator.ClusterConfig.ProvDbColumnstoreUmMemMb = umMB
-		cl.Configurator.SetDBTags(tags)
+		cl.Configurator.SetTags(configurator.TypeDB, tags)
 		s := &ServerMonitor{URL: "db1:3306", ClusterGroup: cl, VariablesMap: config.NewVariablesMap()}
 		for name, cfg := range map[string]string{"innodb_buffer_pool_size": "512M", "aria_pagecache_buffer_size": aria} {
 			v := config.NewVariableState(name)

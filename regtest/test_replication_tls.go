@@ -8,6 +8,7 @@ package regtest
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"time"
 
@@ -286,7 +287,7 @@ func (regtest *RegTest) TestReplicationTLSVerifyOffWarns(cl *cluster.Cluster, co
 //     keep the tag, #1976), the replicas' CA emptied on the way.
 func (regtest *RegTest) TestReplicationTLSSSLTagLifecycle(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	orch := cl.GetOrchestrator()
-	if (orch != config.ConstOrchestratorOpenSVC && orch != config.ConstOrchestratorKubernetes) || !tlsTopology(cl) || !tlsZeroConfig(cl) || cl.Configurator.HaveDBTag("ssl") {
+	if (orch != config.ConstOrchestratorOpenSVC && orch != config.ConstOrchestratorKubernetes) || !tlsTopology(cl) || !tlsZeroConfig(cl) || cl.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 		tlsLogf(cl, "Skipping ReplicationTLSSSLTagLifecycle: needs a provisioned MariaDB 11.4+ master-slave cluster without the ssl tag")
 		return true
 	}

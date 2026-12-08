@@ -7,6 +7,7 @@ package regtest
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -94,7 +95,7 @@ func (regtest *RegTest) TestCredentialPersistTagReload(cl *cluster.Cluster, conf
 	// cluster does not have, add it then drop it, the tags end as they began
 	tag := ""
 	for _, t := range []string{"pfs", "localinfile", "logaudit"} {
-		if !cl.Configurator.HaveDBTag(t) {
+		if !cl.Configurator.HaveTag(configurator.TypeDB, t) {
 			tag = t
 			break
 		}

@@ -47,7 +47,7 @@ func (configurator *Configurator) memoryPctShared() (map[string]int, error) {
 	}
 	taken := 0
 	for _, e := range memoryShareEngineTags {
-		if pcts[e.share] < 0 || !configurator.HaveDBTag(e.tag) {
+		if pcts[e.share] < 0 || !configurator.HaveTag(TypeDB, e.tag) {
 			pcts[e.share] = 0
 		}
 		taken += pcts[e.share]
@@ -142,7 +142,7 @@ func (configurator *Configurator) sharedMemMB(share string) int64 {
 // a part with neither, ColumnStore's own then applies. explicit tells that one absolute setting
 // applies: the sizes no longer follow the share, so the memory check counts them (WARN0322).
 func (configurator *Configurator) ColumnstoreMemoryMB() (cacheMB, umMB int64, explicit bool) {
-	if !configurator.HaveDBTag("mcs") {
+	if !configurator.HaveTag(TypeDB, "mcs") {
 		return 0, 0, false
 	}
 	if mb := configurator.sharedMemMB("columnstore"); mb > 0 {
@@ -230,7 +230,7 @@ func (configurator *Configurator) GetConfigDuckDBMemory() string {
 // GetConfigDuckDBDisk is the line switch of the DuckDB temp directory cap: on whenever the server
 // loads DuckDB (its db tag), share or not, since the disk is bounded whatever the memory sizing.
 func (configurator *Configurator) GetConfigDuckDBDisk() string {
-	return configLineSwitch(configurator.HaveDBTag("duckdb"))
+	return configLineSwitch(configurator.HaveTag(TypeDB, "duckdb"))
 }
 
 func configLineSwitch(on bool) string {

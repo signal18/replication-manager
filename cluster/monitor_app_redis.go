@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
 	"strings"
@@ -24,7 +25,8 @@ func init() { registerAppProductMonitor(redisProductMonitor{}) }
 
 type redisProductMonitor struct{}
 
-func (redisProductMonitor) Product() string { return "redis" }
+func (redisProductMonitor) Product() string          { return "redis" }
+func (redisProductMonitor) ConfiguratorType() string { return configurator.TypeValkey }
 
 // maxRedisReply bounds one reply read (INFO is a few KiB).
 const maxRedisReply = 1 << 20

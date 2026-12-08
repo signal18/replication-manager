@@ -7,6 +7,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"maps"
 	"slices"
 	"strings"
@@ -120,7 +121,7 @@ func (cluster *Cluster) ensureFrontSpider(m *ServerMonitor) string {
 			return ""
 		}
 	}
-	if !cluster.Configurator.HaveDBTag("spider") {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, "spider") {
 		return "the Spider engine is not loaded on the child and its db tag spider is not set: put the sliced index again (it adds the tag)"
 	}
 	if !m.IsMariaDB() {

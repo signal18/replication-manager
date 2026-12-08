@@ -12,53 +12,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
-	v3 "github.com/signal18/replication-manager/repmanv3"
 )
-
-func (configurator *Configurator) GetDBModuleTags() []*v3.Tag {
-	tags := make([]*v3.Tag, 0, len(configurator.DBModule.Filtersets))
-	for _, value := range configurator.DBModule.Filtersets {
-		s := strings.Split(value.Name, ".")
-		tags = append(tags, &v3.Tag{
-			Id:       uint64(value.ID),
-			Name:     s[len(s)-1],
-			Category: s[len(s)-2],
-		})
-	}
-	return tags
-}
-
-func (configurator *Configurator) GetDBModuleCategories() map[string]string {
-	cats := make(map[string]string)
-	for _, value := range configurator.DBModule.Filtersets {
-		var t v3.Tag
-		t.Id = uint64(value.ID)
-		s := strings.Split(value.Name, ".")
-		t.Name = s[len(s)-1]
-		t.Category = s[len(s)-2]
-		cats[t.Category] = t.Name
-	}
-	return cats
-}
-
-func (configurator *Configurator) GetDBTags() []string {
-	return configurator.DBTags
-}
-func (configurator *Configurator) GetProxyTags() []string {
-	return configurator.ProxyTags
-}
-
-func (configurator *Configurator) GetProxyModuleTags() []*v3.Tag {
-	tags := make([]*v3.Tag, 0, len(configurator.ProxyModule.Filtersets))
-	for _, value := range configurator.ProxyModule.Filtersets {
-		s := strings.SplitAfter(value.Name, ".")
-		tags = append(tags, &v3.Tag{
-			Id:   uint64(value.ID),
-			Name: s[len(s)-1],
-		})
-	}
-	return tags
-}
 
 func (configurator *Configurator) GetConfigMaxConnections() string {
 	return strconv.Itoa(configurator.ClusterConfig.ProvMaxConnections)
@@ -522,7 +476,7 @@ func redoPow2MB(n int64) int64 {
 // floor.
 func (configurator *Configurator) GetConfigInnoDBLogFileSize() string {
 	//result in MB
-	if configurator.HaveDBTag("smallredolog") {
+	if configurator.HaveTag(TypeDB, "smallredolog") {
 		return strconv.FormatInt(redoFloorMB, 10)
 	}
 	bp, err := strconv.ParseInt(configurator.GetConfigInnoDBBPSize(), 10, 64)
@@ -609,7 +563,7 @@ func (configurator *Configurator) GetConfigInnoDBPurgeThreads() string {
 // belair ran semi-sync from its compliance configuration with the flag off and got a pool
 // sized for asynchronous replication (2026-10-07, #1902).
 func (configurator *Configurator) IsSemiSync(observed bool) bool {
-	return configurator.ClusterConfig.ForceSlaveSemisync || configurator.HaveDBTag("semisync") || observed
+	return configurator.ClusterConfig.ForceSlaveSemisync || configurator.HaveTag(TypeDB, "semisync") || observed
 }
 
 // GetConfigThreadPoolSize is thread_pool_size for pool-of-threads: one group per core,
@@ -655,14 +609,6 @@ func (configurator *Configurator) GetConfigDBMaxConnections() int {
 	return configurator.ClusterConfig.ProvMaxConnections
 }
 
-func (configurator *Configurator) GetConfigProxyTags() string {
-	return strings.Join(configurator.ProxyTags, ",")
-}
-
-func (configurator *Configurator) GetConfigDBTags() string {
-	return strings.Join(configurator.DBTags, ",")
-}
-
 // GetConfigDBReplicationParallelThreads is slave_parallel_threads for the templates
 // (SVC_CONF_ENV_SLAVE_PARALLEL_THREADS): concurrency, never derived from the cores.
 func (configurator *Configurator) GetConfigDBReplicationParallelThreads() int {
@@ -703,10 +649,10 @@ func (configurator *Configurator) GetSshStartDBScript() string {
 	if configurator.ClusterConfig.OnPremiseSSHStartDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHStartDbScript
 	}
-	if configurator.HaveDBTag("rpm") {
+	if configurator.HaveTag(TypeDB, "rpm") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/start"
 	}
-	if configurator.HaveDBTag("package") {
+	if configurator.HaveTag(TypeDB, "package") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/start"
 	}
 	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/start"
@@ -717,7 +663,7 @@ func (configurator *Configurator) GetActiveDBOsFamily() *DBOsFamily {
 	if configurator.DBDistributions == nil {
 		return nil
 	}
-	return configurator.DBDistributions.GetOsFamily(configurator.HaveDBTag)
+	return configurator.DBDistributions.GetOsFamily(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 }
 
 // GetActiveDBDeployMethod returns the deploy method (docker/tarball/repository) matching the cluster's active DB tags.
@@ -726,7 +672,7 @@ func (configurator *Configurator) GetActiveDBDeployMethod() *DBDeployMethod {
 	if configurator.DBDistributions == nil {
 		return nil
 	}
-	dm := configurator.DBDistributions.GetDeployMethod(configurator.HaveDBTag)
+	dm := configurator.DBDistributions.GetDeployMethod(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 	// If no explicit deploy tag matched and the orchestrator is container-based,
 	// the default should be docker, not repository.
 	if dm != nil && dm.Filter == "" && isContainerOrchestrator(configurator.ClusterConfig.ProvOrchestrator) {
@@ -742,10 +688,10 @@ func (configurator *Configurator) GetSshUpgradeDBScript() string {
 	if configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript
 	}
-	if configurator.HaveDBTag("rpm") {
+	if configurator.HaveTag(TypeDB, "rpm") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/upgrade"
 	}
-	if configurator.HaveDBTag("package") {
+	if configurator.HaveTag(TypeDB, "package") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/upgrade"
 	}
 	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/upgrade"

@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1410,7 +1411,7 @@ func buildClusterContext(cluster *Cluster, server *ServerMonitor) logplugin.Clus
 		BackupEncrypted:  cluster.Conf.BackupRestic && cluster.Conf.BackupResticPassword != "",
 		ConfigClearPwd:   cluster.SecurityClearPwdConfig,
 		HistoryClearPwd:  cluster.SecurityClearPwdHistory,
-		DockerDeployment: cluster.Configurator.IsFilterInDBTags("docker"),
+		DockerDeployment: cluster.Configurator.IsFilterInTags(configurator.TypeDB, "docker"),
 		ToolVersions:     toolVersions,
 	}
 }

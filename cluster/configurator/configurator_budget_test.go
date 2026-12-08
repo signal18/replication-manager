@@ -57,7 +57,7 @@ func TestGetConfigInnoDBLogFileSize(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newConfiguratorWithMem(tt.mem)
-			c.DBTags = []string{tt.tag}
+			c.SetTags(TypeDB, []string{tt.tag})
 			if got := c.GetConfigInnoDBLogFileSize(); got != tt.want {
 				t.Errorf("GetConfigInnoDBLogFileSize(mem=%s tag=%q) = %s, want %s", tt.mem, tt.tag, got, tt.want)
 			}

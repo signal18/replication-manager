@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1176,7 +1177,7 @@ func (server *ServerMonitor) ReplicationTLSFor(host, port string, useSSL bool) R
 	// that path; on-premise and local servers carry their own certificates.
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes:
-		if cluster.Configurator.HaveDBTag("ssl") {
+		if cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 			return ReplicationTLS{CA: ReplicationSSLCaProvisioned}
 		}
 	}

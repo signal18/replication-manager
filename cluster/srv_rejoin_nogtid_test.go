@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
 
@@ -176,7 +177,7 @@ func TestAddMySQLGTIDTag(t *testing.T) {
 		}
 		c.Servers = []*ServerMonitor{{URL: "db1:3306", State: state, DBVersion: dbVersion, ClusterGroup: c}}
 		c.addMySQLGTIDTag()
-		if got := c.Configurator.HaveDBTag(ProvisionMySQLGTIDTag); got != tc.want {
+		if got := c.Configurator.HaveTag(configurator.TypeDB, ProvisionMySQLGTIDTag); got != tc.want {
 			t.Errorf("%s: tag %t, want %t (tags %s)", tc.name, got, tc.want, c.Conf.ProvTags)
 		}
 	}

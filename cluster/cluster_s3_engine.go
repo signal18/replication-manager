@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strings"
 
@@ -258,7 +259,7 @@ func (cluster *Cluster) s3EngineProviderChanged(name string) {
 // database gets the config cookies (new config to deploy, variables to refresh) and the restart
 // cookie (the "restart needed" state): nothing is restarted here.
 func (cluster *Cluster) s3EngineBackendChanged(why string) {
-	if cluster.Configurator.HaveDBTag("s3") {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, "s3") {
 		cluster.SetConfigChangeCookie()
 		cluster.SetDBRestartCookie()
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,

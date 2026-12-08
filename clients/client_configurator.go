@@ -101,14 +101,14 @@ var configuratorCmd = &cobra.Command{
 			log.Infof("Generate database config datadir %s/config.tar.gz", server.Datadir)
 		}
 
-		dbCategories = cluster.Configurator.GetDBModuleCategories()
+		dbCategories = cluster.Configurator.Categories(configurator.TypeDB)
 		dbCategoriesSortedKeys = make([]string, 0, len(dbCategories))
 		for k := range dbCategories {
 			dbCategoriesSortedKeys = append(dbCategoriesSortedKeys, k)
 		}
 
 		sort.Strings(dbCategoriesSortedKeys)
-		defaultTags := cluster.Configurator.GetDBTags()
+		defaultTags := cluster.Configurator.Tags(configurator.TypeDB)
 		for _, v := range defaultTags {
 
 			addedTags[v] = true
@@ -431,7 +431,7 @@ var configuratorCmd = &cobra.Command{
 	},
 }
 
-func cliDisplayConfigurator(configurator *configurator.Configurator) {
+func cliDisplayConfigurator(cfgr *configurator.Configurator) {
 
 	termbox.Clear(termbox.ColorWhite, termbox.ColorBlack)
 	headstr := fmt.Sprintf(" Signal18 Replication Manager Configurator")
@@ -440,7 +440,7 @@ func cliDisplayConfigurator(configurator *configurator.Configurator) {
 	cliPrintfTb(0, 1, termbox.ColorRed, termbox.ColorBlack|termbox.AttrReverse|termbox.AttrBold, "%s", cliConfirm)
 	cliTlog.Line = 3
 	tableau := "─"
-	tags := configurator.GetDBModuleTags()
+	tags := cfgr.Catalogue(configurator.TypeDB)
 	width, _ := termbox.Size()
 
 	//PanIndex = 0 -- TAGS
@@ -494,10 +494,10 @@ func cliDisplayConfigurator(configurator *configurator.Configurator) {
 	curWitdh = 1
 
 	dbCurrentCategoryTags = make([]*v3.Tag, 0, len(tags))
-	dbUsedTags = configurator.GetDBTags()
+	dbUsedTags = cfgr.Tags(configurator.TypeDB)
 
 	for _, tag := range tags {
-		if dbCurrentCategory == tag.Category /*&& !configurator.HaveDBTag(tag.Name)*/ {
+		if dbCurrentCategory == tag.Category /*&& !cfgr.HaveTag(tag.Name)*/ {
 			dbCurrentCategoryTags = append(dbCurrentCategoryTags, tag)
 		}
 	}

@@ -5503,6 +5503,8 @@ definitions:
         type: string
       provAutoUpdateCompliance:
         type: boolean
+      provClickhouseTags:
+        type: string
       provDBApplyDynamicConfig:
         type: boolean
       provDBCompliance:
@@ -5723,10 +5725,14 @@ definitions:
         type: boolean
       provDockerRegistryCredentials:
         type: string
+      provElasticsearchTags:
+        type: string
       provEventTimeout:
         type: integer
       provGatewayUnits:
         type: integer
+      provKafkaTags:
+        type: string
       provKubeImageForcePull:
         type: boolean
       provKubeProxyStorageClass:
@@ -5736,6 +5742,10 @@ definitions:
           (default) or legacy (#2395)'
         type: string
       provKubeStorageClass:
+        type: string
+      provManticoreTags:
+        type: string
+      provMemcachedTags:
         type: string
       provNetCni:
         type: boolean
@@ -5753,7 +5763,14 @@ definitions:
         type: boolean
       provOrchestratorEnable:
         type: string
+      provPhpTags:
+        type: string
       provPlanIncreaseScript:
+        type: string
+      provPostgresTags:
+        description: |-
+          the configurator tags of each app type (cluster/configurator/module.go), as prov-db-tags and
+          prov-proxy-tags for the databases and the proxies
         type: string
       provProxyActionScript:
         type: string
@@ -5825,6 +5842,8 @@ definitions:
         type: string
       provProxyVolumeData:
         type: string
+      provRabbitmqTags:
+        type: string
       provSerialized:
         type: boolean
       provServicePlan:
@@ -5877,6 +5896,8 @@ definitions:
         type: string
       provUseIpv6:
         type: boolean
+      provValkeyTags:
+        type: string
       proxmoxApiInsecure:
         type: boolean
       proxmoxApiToken:
@@ -6075,6 +6096,8 @@ definitions:
       replicationPluginManticorePerPartition:
         type: boolean
       replicationPluginManticoreRtMemLimit:
+        type: integer
+      replicationPluginMaxPendingMb:
         type: integer
       replicationPluginMergeInterval:
         type: integer

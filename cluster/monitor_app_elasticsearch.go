@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net"
 	"net/http"
@@ -27,7 +28,8 @@ func init() { registerAppProductMonitor(elasticsearchProductMonitor{}) }
 
 type elasticsearchProductMonitor struct{}
 
-func (elasticsearchProductMonitor) Product() string { return "elasticsearch" }
+func (elasticsearchProductMonitor) Product() string          { return "elasticsearch" }
+func (elasticsearchProductMonitor) ConfiguratorType() string { return configurator.TypeElasticsearch }
 
 // The bounds of one check (F4): the indices whose values are kept, the bytes read of one answer.
 const (

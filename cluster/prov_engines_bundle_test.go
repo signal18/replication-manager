@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"encoding/base64"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,7 @@ func newEnginesBundleCluster(dbImage string, tags ...string) *Cluster {
 	c := newIdentityCluster(dbImage, "", "")
 	c.Conf.ProvDbDockerEnginesBundle = true
 	c.Conf.ProvType = "docker"
-	c.Configurator.SetDBTags(tags)
+	c.Configurator.SetTags(configurator.TypeDB, tags)
 	return c
 }
 

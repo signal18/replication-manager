@@ -9,6 +9,7 @@ package regtest
 import (
 	"context"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"os"
 	"slices"
@@ -276,7 +277,7 @@ func (r *k8sCPRun) run() bool {
 	if r.server.IsDown() || r.server.DBVersion == nil {
 		return r.fail("C0", k8sSWHarness, "the database %s is not healthy before the test", r.server.URL)
 	}
-	r.env = k8sCPEnv{Maria: r.server.DBVersion.IsMariaDB(), GTIDTag: r.cl.Configurator.HaveDBTag("mysqlgtid")}
+	r.env = k8sCPEnv{Maria: r.server.DBVersion.IsMariaDB(), GTIDTag: r.cl.Configurator.HaveTag(configurator.TypeDB, "mysqlgtid")}
 	if r.server.DBVersion.IsPostgreSQL() {
 		return r.skip("the test is for MariaDB, MySQL and Percona")
 	}

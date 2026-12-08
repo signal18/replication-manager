@@ -2645,7 +2645,7 @@ func (repman *ReplicationManager) handlerMuxClusterTags(w http.ResponseWriter, r
 	if mycluster != nil {
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
-		err := e.Encode(mycluster.Configurator.GetDBModuleTags())
+		err := e.Encode(mycluster.Configurator.Catalogue(configurator.TypeDB))
 		if err != nil {
 			http.Error(w, "Encoding error", http.StatusInternalServerError)
 			return

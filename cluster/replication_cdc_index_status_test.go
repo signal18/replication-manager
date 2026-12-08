@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
 
@@ -39,13 +40,13 @@ func TestIndexEngineTag(t *testing.T) {
 	cl := newColumnstoreTestCluster()
 	cl.Name = "dwh"
 	cl.Conf.ProvDbDockerEnginesBundle, cl.Conf.ProvDbImg = true, "mariadb:13.0.2"
-	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "a", TargetEngine: "Aria"}); err != nil || cl.Configurator.HaveDBTag("myrocks") {
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "a", TargetEngine: "Aria"}); err != nil || cl.Configurator.HaveTag(configurator.TypeDB, "myrocks") {
 		t.Fatalf("a built-in engine: %v", err)
 	}
-	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "r", TargetEngine: "RocksDB"}); err != nil || !cl.Configurator.HaveDBTag("myrocks") {
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "r", TargetEngine: "RocksDB"}); err != nil || !cl.Configurator.HaveTag(configurator.TypeDB, "myrocks") {
 		t.Fatalf("RocksDB: tag not added: %v", err)
 	}
-	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "d", TargetEngine: "DuckDB"}); err != nil || !cl.Configurator.HaveDBTag("duckdb") {
+	if err := cl.indexEngineTag(config.ReplicationPluginIndex{Name: "d", TargetEngine: "DuckDB"}); err != nil || !cl.Configurator.HaveTag(configurator.TypeDB, "duckdb") {
 		t.Fatalf("DuckDB: tag not added: %v", err)
 	}
 	cl.Conf.ProvDbImg = "example.org/custom:1"

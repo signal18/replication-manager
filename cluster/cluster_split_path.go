@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
@@ -21,12 +22,12 @@ func (cluster *Cluster) SplitPathAtCreation() bool {
 	if cluster.Conf.ProvOrchestrator != config.ConstOrchestratorOpenSVC || !strings.EqualFold(strings.TrimSpace(cluster.Conf.ProvDiskFS), "zfs") {
 		return false
 	}
-	if !cluster.Configurator.HaveDBTag("nosplitpath") {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return false
 	}
 	// the tag list only (DropDBTagConfig's credentials step belongs to a running cluster's change)
-	cluster.Configurator.DropDBTag("nosplitpath")
-	cluster.Conf.ProvTags = strings.Join(cluster.Configurator.GetDBTags(), ",")
+	cluster.Configurator.DropTag(configurator.TypeDB, "nosplitpath")
+	cluster.Conf.ProvTags = strings.Join(cluster.Configurator.Tags(configurator.TypeDB), ",")
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Cluster %s created on OpenSVC with the ZFS storage template: db tag nosplitpath dropped (inherited from the default tags), the database gets the split path layout (binlogs, InnoDB, redo and tmpdir on datasets of their own under .system)", cluster.Name)
 	return true

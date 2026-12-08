@@ -715,104 +715,115 @@ type Config struct {
 	// resources up. Today this behaviour was fixed at 1 minute; this makes it a client knob.
 	// A duration string; the default 1m is the current (fastest) behaviour. The down/plan
 	// variants (ScaleDownConfigInPlan, ScaleUp/DownPlan) will follow the same naming when wired.
-	ScaleUpConfigInPlanSpeed                  string            `mapstructure:"prov-db-scale-up-config-in-plan-speed" toml:"prov-db-scale-up-config-in-plan-speed" json:"scaleUpConfigInPlanSpeed"`       // sustain duration before scaling UP a server's config resources within the plan. Default 1m
-	ScaleDownConfigInPlanSpeed                string            `mapstructure:"prov-db-scale-down-config-in-plan-speed" toml:"prov-db-scale-down-config-in-plan-speed" json:"scaleDownConfigInPlanSpeed"` // sustain duration before scaling DOWN a server's config resources within the plan. Default 5m
-	ScaleUpPlanSpeed                          string            `mapstructure:"prov-db-scale-up-plan-speed" toml:"prov-db-scale-up-plan-speed" json:"scaleUpPlanSpeed"`                                   // sustain duration before raising the PLAN (cap up) -- commercial, slower than in-plan. Default 30m
-	ScaleDownPlanSpeed                        string            `mapstructure:"prov-db-scale-down-plan-speed" toml:"prov-db-scale-down-plan-speed" json:"scaleDownPlanSpeed"`                             // sustain duration before lowering the PLAN (cap down) -- most conservative, don't yo-yo the billed plan. Default 1h
-	ProvDBDynamicResourceCanChangeScript      string            `mapstructure:"prov-db-dynamic-resource-can-change-script" toml:"prov-db-dynamic-resource-can-change-script" json:"provDbDynamicResourceCanChangeScript"`
-	ProvDBDynamicResourceChangeScript         string            `mapstructure:"prov-db-dynamic-resource-change-script" toml:"prov-db-dynamic-resource-change-script" json:"provDbDynamicResourceChangeScript"`
-	ProvPlanIncreaseScript                    string            `mapstructure:"prov-plan-increase-script" toml:"prov-plan-increase-script" json:"provPlanIncreaseScript"`
-	ProvDBResourceRaisedOverPlanScript        string            `mapstructure:"prov-db-resource-raised-over-plan-script" toml:"prov-db-resource-raised-over-plan-script" json:"provDbResourceRaisedOverPlanScript"`
-	ProvDBConfig                              bool              `mapstructure:"prov-db-config" toml:"prov-db-config" json:"provDbConfig"`
-	ProvDBForceWriteConfig                    bool              `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
-	ProvDBConfigPreserve                      bool              `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
-	ProvDBConfigPreserveVars                  string            `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
-	ProvDBHttpProxy                           string            `mapstructure:"prov-db-http-proxy" toml:"prov-db-http-proxy" json:"provDbHttpProxy"`    // HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none
-	ProvDBNoProxy                             string            `mapstructure:"prov-db-no-proxy" toml:"prov-db-no-proxy" json:"provDbNoProxy"`          // names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names
-	ProvDbS3Provider                          string            `mapstructure:"prov-db-s3-provider" toml:"prov-db-s3-provider" json:"provDbS3Provider"` // S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend
-	ProvDBClientBasedir                       string            `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
-	ProvDBBinaryBasedir                       string            `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
-	ProvDBBinaryLogName                       string            `mapstructure:"prov-db-binary-log-name" toml:"prov-db-binary-log-name" json:"provDbBinaryLogName"`
-	ProvType                                  string            `mapstructure:"prov-db-service-type" toml:"prov-db-service-type" json:"provDbServiceType"`
-	ProvAgents                                string            `mapstructure:"prov-db-agents" toml:"prov-db-agents" json:"provDbAgents"`
-	ProvMem                                   string            `measurement:"M,bytes,required" mapstructure:"prov-db-memory" toml:"prov-db-memory" json:"provDbMemory"`
-	ProvMemSharedPct                          string            `mapstructure:"prov-db-memory-shared-pct" toml:"prov-db-memory-shared-pct" json:"provDbMemorySharedPct"`
-	ProvMemThreadedPct                        string            `mapstructure:"prov-db-memory-threaded-pct" toml:"prov-db-memory-threaded-pct" json:"provDbMemoryThreadedPct"`
-	ProvIops                                  string            `mapstructure:"prov-db-disk-iops" toml:"prov-db-disk-iops" json:"provDbDiskIops"`
-	ProvIopsLatency                           string            `mapstructure:"prov-db-disk-iops-latency" toml:"prov-db-disk-iops-latency" json:"provDbDiskIopsLatency"`
-	ProvExpireLogDays                         int               `mapstructure:"prov-db-expire-log-days" toml:"prov-db-expire-log-days" json:"provDbExpireLogDays"`
-	ProvBinlogTotalSizePct                    int               `mapstructure:"prov-db-binlog-total-size-pct" toml:"prov-db-binlog-total-size-pct" json:"provDbBinlogTotalSizePct"`                                           // max_binlog_total_size as a % of prov-db-disk-size (template env SVC_CONF_ENV_MAX_BINLOG_TOTAL_SIZE, 2G floor, #2124)
-	ProvReplicationParallelThreads            int               `mapstructure:"prov-db-replication-parallel-threads" toml:"prov-db-replication-parallel-threads" json:"provDbReplicationParallelThreads"`                     // slave_parallel_threads written by the configurator (template env SVC_CONF_ENV_SLAVE_PARALLEL_THREADS); concurrency to absorb latency, NOT tied to cores
-	ProvReplicationDomainParallelThreads      int               `mapstructure:"prov-db-replication-domain-parallel-threads" toml:"prov-db-replication-domain-parallel-threads" json:"provDbReplicationDomainParallelThreads"` // slave_domain_parallel_threads (SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS); 0 = no per-domain cap (MariaDB default)
-	ProvMaxConnections                        int               `mapstructure:"prov-db-max-connections" toml:"prov-db-max-connections" json:"provDbMaxConnections"`
-	ProvCores                                 string            `mapstructure:"prov-db-cpu-cores" toml:"prov-db-cpu-cores" json:"provDbCpuCores"`
-	ProvTags                                  string            `mapstructure:"prov-db-tags" toml:"prov-db-tags" json:"provDbTags"`
-	ProvBinaryInTarball                       bool              `mapstructure:"prov-db-binary-in-tarball" toml:"prov-db-binary-in-tarball" json:"provDbBinaryInTarball"`
-	ProvBinaryTarballName                     string            `mapstructure:"prov-db-binary-tarball-name" toml:"prov-db-binary-tarball-name" json:"provDbBinaryTarballName"`
-	ProvDomain                                string            `mapstructure:"prov-db-domain" toml:"prov-db-domain" json:"provDbDomain"`
-	ProvDisk                                  string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-size" toml:"prov-db-disk-size" json:"provDbDiskSize"`
-	ProvDiskSystemSize                        string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-system-size" toml:"prov-db-disk-system-size" json:"provDbDiskSystemSize"`
-	ProvDiskTempSize                          string            `measurement:"M,bytes,required" mapstructure:"prov-db-disk-temp-size" toml:"prov-db-disk-temp-size" json:"provDbDiskTempSize"`
-	ProvDiskDockerSize                        string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-docker-size" toml:"prov-db-disk-docker-size" json:"provDbDiskDockerSize"`
-	ProvVolumeDocker                          string            `mapstructure:"prov-db-volume-docker" toml:"prov-db-volume-docker" json:"provDbVolumeDocker"`
-	ProvVolumeData                            string            `mapstructure:"prov-db-volume-data" toml:"prov-db-volume-data" json:"provDbVolumeData"`
-	ProvVolumeDataFailover                    string            `mapstructure:"prov-db-volume-data-failover" toml:"prov-db-volume-data-failover" json:"provDbVolumeDataFailover"` // active-passive: the failover-capable pool of the single server's data volume (#2004)
-	ProvDBRunAsUID                            string            `mapstructure:"prov-db-run-as-uid" toml:"prov-db-run-as-uid" json:"provDbRunAsUid"`
-	ProvDBVolumeUID                           string            `mapstructure:"prov-db-volume-uid" toml:"prov-db-volume-uid" json:"provDbVolumeUid"`
-	ProvDiskFS                                string            `mapstructure:"prov-db-disk-fs" toml:"prov-db-disk-fs" json:"provDbDiskFs"`
-	ProvDiskFSCompress                        string            `mapstructure:"prov-db-disk-fs-compress" toml:"prov-db-disk-fs-compress" json:"provDbDiskFsCompress"`
-	ProvDiskPool                              string            `mapstructure:"prov-db-disk-pool" toml:"prov-db-disk-pool" json:"provDbDiskPool"`
-	ProvDiskDevice                            string            `mapstructure:"prov-db-disk-device" toml:"prov-db-disk-device" json:"provDbDiskDevice"`
-	ProvDiskType                              string            `mapstructure:"prov-db-disk-type" toml:"prov-db-disk-type" json:"provDbDiskType"`
-	ProvDiskSnapshot                          bool              `mapstructure:"prov-db-disk-snapshot-prefered-master" toml:"prov-db-disk-snapshot-prefered-master" json:"provDbDiskSnapshotPreferedMaster"`
-	ProvDiskSnapshotKeep                      int               `mapstructure:"prov-db-disk-snapshot-keep" toml:"prov-db-disk-snapshot-keep" json:"provDbDiskSnapshotKeep"`
-	ProvNetIface                              string            `mapstructure:"prov-db-net-iface" toml:"prov-db-net-iface" json:"provDbNetIface"`
-	ProvNetmask                               string            `mapstructure:"prov-db-net-mask" toml:"prov-db-net-mask" json:"provDbNetMask"`
-	ProvGateway                               string            `mapstructure:"prov-db-net-gateway" toml:"prov-db-net-gateway" json:"provDbNetGateway"`
-	ProvUseIpv6                               bool              `mapstructure:"prov-use-ipv6" toml:"prov-use-ipv6" json:"provUseIpv6"`
-	ProvDbImg                                 string            `mapstructure:"prov-db-docker-img" toml:"prov-db-docker-img" json:"provDbDockerImg"`
-	ProvDbImgResolved                         string            `mapstructure:"prov-db-docker-img-resolved" toml:"prov-db-docker-img-resolved" json:"provDbDockerImgResolved"`
-	ProvDbDockerXtrabackupImg                 string            `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
-	ProvDbDockerEnginesBundle                 bool              `mapstructure:"prov-db-docker-engines-bundle" toml:"prov-db-docker-engines-bundle" json:"provDbDockerEnginesBundle"`
-	ProvDbColumnstoreThreads                  bool              `mapstructure:"prov-db-columnstore-threads" toml:"prov-db-columnstore-threads" json:"provDbColumnstoreThreads"`
-	ProvDbColumnstoreDiskAggregation          bool              `mapstructure:"prov-db-columnstore-disk-aggregation" toml:"prov-db-columnstore-disk-aggregation" json:"provDbColumnstoreDiskAggregation"`
-	ProvDbColumnstoreDiskJoin                 bool              `mapstructure:"prov-db-columnstore-disk-join" toml:"prov-db-columnstore-disk-join" json:"provDbColumnstoreDiskJoin"`
-	ProvDbColumnstoreBlockCacheMb             int               `mapstructure:"prov-db-columnstore-block-cache-mb" toml:"prov-db-columnstore-block-cache-mb" json:"provDbColumnstoreBlockCacheMb"`
-	ProvDbColumnstoreUmMemMb                  int               `mapstructure:"prov-db-columnstore-um-mem-mb" toml:"prov-db-columnstore-um-mem-mb" json:"provDbColumnstoreUmMemMb"`
-	ProvDBDockerTmpfsSize                     string            `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`
-	ProvDBDockerRunArgs                       string            `mapstructure:"prov-db-docker-run-args" toml:"prov-db-docker-run-args" json:"provDbDockerRunArgs"`
-	ProvDBDockerRunArgsLimit                  bool              `mapstructure:"prov-db-docker-run-args-limit" toml:"prov-db-docker-run-args-limit" json:"provDbDockerRunArgsLimit"`
-	ProvDBDockerJemallocPreload               string            `mapstructure:"prov-db-docker-jemalloc-preload" toml:"prov-db-docker-jemalloc-preload" json:"provDbDockerJemallocPreload"`
-	ProvDBJobsDockerRunArgs                   string            `mapstructure:"prov-db-jobs-docker-run-args" toml:"prov-db-jobs-docker-run-args" json:"provDbJobsDockerRunArgs"`
-	ProvDatadirVersion                        string            `mapstructure:"prov-db-datadir-version" toml:"prov-db-datadir-version" json:"provDbDatadirVersion"`
-	ProvDBLoadSQL                             string            `mapstructure:"prov-db-load-sql" toml:"prov-db-load-sql" json:"provDbLoadSql"`
-	ProvDBLoadCSV                             string            `mapstructure:"prov-db-load-csv" toml:"prov-db-load-csv" json:"provDbLoadCsv"`
-	ProvProxType                              string            `mapstructure:"prov-proxy-service-type" toml:"prov-proxy-service-type" json:"provProxyServiceType"`
-	ProvProxAgents                            string            `mapstructure:"prov-proxy-agents" toml:"prov-proxy-agents" json:"provProxyAgents"`
-	ProvProxAgentsFailover                    string            `mapstructure:"prov-proxy-agents-failover" toml:"prov-proxy-agents-failover" json:"provProxyAgentsFailover"`
-	ProvProxMem                               string            `measurement:"M,bytes,required" mapstructure:"prov-proxy-memory" toml:"prov-proxy-memory" json:"provProxyMemory"`
-	ProvProxCores                             string            `mapstructure:"prov-proxy-cpu-cores" toml:"prov-proxy-cpu-cores" json:"provProxyCpuCores"`
-	ProvProxDisk                              string            `measurement:"G,bytes,required" mapstructure:"prov-proxy-disk-size" toml:"prov-proxy-disk-size" json:"provProxyDiskSize"`
-	ProvProxyApu                              int               `mapstructure:"prov-proxy-apu" toml:"prov-proxy-apu" json:"provProxyApu"`
-	ProvProxDiskFS                            string            `mapstructure:"prov-proxy-disk-fs" toml:"prov-proxy-disk-fs" json:"provProxyDiskFs"`
-	ProvProxDiskPool                          string            `mapstructure:"prov-proxy-disk-pool" toml:"prov-proxy-disk-pool" json:"provProxyDiskPool"`
-	ProvProxDiskDevice                        string            `mapstructure:"prov-proxy-disk-device" toml:"prov-proxy-disk-device" json:"provProxyDiskDevice"`
-	ProvProxDiskType                          string            `mapstructure:"prov-proxy-disk-type" toml:"prov-proxy-disk-type" json:"provProxyDiskType"`
-	ProvProxVolumeData                        string            `mapstructure:"prov-proxy-volume-data" toml:"prov-proxy-volume-data" json:"provProxyVolumeData"`
-	ProvProxNetIface                          string            `mapstructure:"prov-proxy-net-iface" toml:"prov-proxy-net-iface" json:"provProxyNetIface"`
-	ProvProxNetmask                           string            `mapstructure:"prov-proxy-net-mask" toml:"prov-proxy-net-mask" json:"provProxyNetMask"`
-	ProvProxGateway                           string            `mapstructure:"prov-proxy-net-gateway" toml:"prov-proxy-net-gateway" json:"provProxyNetGateway"`
-	ProvProxRouteAddr                         string            `mapstructure:"prov-proxy-route-addr" toml:"prov-proxy-route-addr" json:"provProxyRouteAddr"`
-	ProvProxRoutePort                         string            `mapstructure:"prov-proxy-route-port" toml:"prov-proxy-route-port" json:"provProxyRoutePort"`
-	ProvProxRouteMask                         string            `mapstructure:"prov-proxy-route-mask" toml:"prov-proxy-route-mask" json:"provProxyRouteMask"`
-	ProvProxRoutePolicy                       string            `mapstructure:"prov-proxy-route-policy" toml:"prov-proxy-route-policy" json:"provProxyRoutePolicy"`
-	ProvProxShardingImg                       string            `mapstructure:"prov-proxy-docker-shardproxy-img" toml:"prov-proxy-docker-shardproxy-img" json:"provProxyDockerShardproxyImg"`
-	ProvProxMaxscaleImg                       string            `mapstructure:"prov-proxy-docker-maxscale-img" toml:"prov-proxy-docker-maxscale-img" json:"provProxyDockerMaxscaleImg"`
-	ProvProxHaproxyImg                        string            `mapstructure:"prov-proxy-docker-haproxy-img" toml:"prov-proxy-docker-haproxy-img" json:"provProxyDockerHaproxyImg"`
-	ProvProxProxysqlImg                       string            `mapstructure:"prov-proxy-docker-proxysql-img" toml:"prov-proxy-docker-proxysql-img" json:"provProxyDockerProxysqlImg"`
-	ProvProxMysqlRouterImg                    string            `mapstructure:"prov-proxy-docker-mysqlrouter-img" toml:"prov-proxy-docker-mysqlrouter-img" json:"provProxyDockerMysqlrouterImg"`
-	ProvProxDockerRunArgs                     string            `mapstructure:"prov-proxy-docker-run-args" toml:"prov-proxy-docker-run-args" json:"provProxyDockerRunArgs"`
-	ProvProxTags                              string            `mapstructure:"prov-proxy-tags" toml:"prov-proxy-tags" json:"provProxyTags"`
+	ScaleUpConfigInPlanSpeed             string `mapstructure:"prov-db-scale-up-config-in-plan-speed" toml:"prov-db-scale-up-config-in-plan-speed" json:"scaleUpConfigInPlanSpeed"`       // sustain duration before scaling UP a server's config resources within the plan. Default 1m
+	ScaleDownConfigInPlanSpeed           string `mapstructure:"prov-db-scale-down-config-in-plan-speed" toml:"prov-db-scale-down-config-in-plan-speed" json:"scaleDownConfigInPlanSpeed"` // sustain duration before scaling DOWN a server's config resources within the plan. Default 5m
+	ScaleUpPlanSpeed                     string `mapstructure:"prov-db-scale-up-plan-speed" toml:"prov-db-scale-up-plan-speed" json:"scaleUpPlanSpeed"`                                   // sustain duration before raising the PLAN (cap up) -- commercial, slower than in-plan. Default 30m
+	ScaleDownPlanSpeed                   string `mapstructure:"prov-db-scale-down-plan-speed" toml:"prov-db-scale-down-plan-speed" json:"scaleDownPlanSpeed"`                             // sustain duration before lowering the PLAN (cap down) -- most conservative, don't yo-yo the billed plan. Default 1h
+	ProvDBDynamicResourceCanChangeScript string `mapstructure:"prov-db-dynamic-resource-can-change-script" toml:"prov-db-dynamic-resource-can-change-script" json:"provDbDynamicResourceCanChangeScript"`
+	ProvDBDynamicResourceChangeScript    string `mapstructure:"prov-db-dynamic-resource-change-script" toml:"prov-db-dynamic-resource-change-script" json:"provDbDynamicResourceChangeScript"`
+	ProvPlanIncreaseScript               string `mapstructure:"prov-plan-increase-script" toml:"prov-plan-increase-script" json:"provPlanIncreaseScript"`
+	ProvDBResourceRaisedOverPlanScript   string `mapstructure:"prov-db-resource-raised-over-plan-script" toml:"prov-db-resource-raised-over-plan-script" json:"provDbResourceRaisedOverPlanScript"`
+	ProvDBConfig                         bool   `mapstructure:"prov-db-config" toml:"prov-db-config" json:"provDbConfig"`
+	ProvDBForceWriteConfig               bool   `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
+	ProvDBConfigPreserve                 bool   `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
+	ProvDBConfigPreserveVars             string `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
+	ProvDBHttpProxy                      string `mapstructure:"prov-db-http-proxy" toml:"prov-db-http-proxy" json:"provDbHttpProxy"`    // HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none
+	ProvDBNoProxy                        string `mapstructure:"prov-db-no-proxy" toml:"prov-db-no-proxy" json:"provDbNoProxy"`          // names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names
+	ProvDbS3Provider                     string `mapstructure:"prov-db-s3-provider" toml:"prov-db-s3-provider" json:"provDbS3Provider"` // S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend
+	ProvDBClientBasedir                  string `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
+	ProvDBBinaryBasedir                  string `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
+	ProvDBBinaryLogName                  string `mapstructure:"prov-db-binary-log-name" toml:"prov-db-binary-log-name" json:"provDbBinaryLogName"`
+	ProvType                             string `mapstructure:"prov-db-service-type" toml:"prov-db-service-type" json:"provDbServiceType"`
+	ProvAgents                           string `mapstructure:"prov-db-agents" toml:"prov-db-agents" json:"provDbAgents"`
+	ProvMem                              string `measurement:"M,bytes,required" mapstructure:"prov-db-memory" toml:"prov-db-memory" json:"provDbMemory"`
+	ProvMemSharedPct                     string `mapstructure:"prov-db-memory-shared-pct" toml:"prov-db-memory-shared-pct" json:"provDbMemorySharedPct"`
+	ProvMemThreadedPct                   string `mapstructure:"prov-db-memory-threaded-pct" toml:"prov-db-memory-threaded-pct" json:"provDbMemoryThreadedPct"`
+	ProvIops                             string `mapstructure:"prov-db-disk-iops" toml:"prov-db-disk-iops" json:"provDbDiskIops"`
+	ProvIopsLatency                      string `mapstructure:"prov-db-disk-iops-latency" toml:"prov-db-disk-iops-latency" json:"provDbDiskIopsLatency"`
+	ProvExpireLogDays                    int    `mapstructure:"prov-db-expire-log-days" toml:"prov-db-expire-log-days" json:"provDbExpireLogDays"`
+	ProvBinlogTotalSizePct               int    `mapstructure:"prov-db-binlog-total-size-pct" toml:"prov-db-binlog-total-size-pct" json:"provDbBinlogTotalSizePct"`                                           // max_binlog_total_size as a % of prov-db-disk-size (template env SVC_CONF_ENV_MAX_BINLOG_TOTAL_SIZE, 2G floor, #2124)
+	ProvReplicationParallelThreads       int    `mapstructure:"prov-db-replication-parallel-threads" toml:"prov-db-replication-parallel-threads" json:"provDbReplicationParallelThreads"`                     // slave_parallel_threads written by the configurator (template env SVC_CONF_ENV_SLAVE_PARALLEL_THREADS); concurrency to absorb latency, NOT tied to cores
+	ProvReplicationDomainParallelThreads int    `mapstructure:"prov-db-replication-domain-parallel-threads" toml:"prov-db-replication-domain-parallel-threads" json:"provDbReplicationDomainParallelThreads"` // slave_domain_parallel_threads (SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS); 0 = no per-domain cap (MariaDB default)
+	ProvMaxConnections                   int    `mapstructure:"prov-db-max-connections" toml:"prov-db-max-connections" json:"provDbMaxConnections"`
+	ProvCores                            string `mapstructure:"prov-db-cpu-cores" toml:"prov-db-cpu-cores" json:"provDbCpuCores"`
+	ProvTags                             string `mapstructure:"prov-db-tags" toml:"prov-db-tags" json:"provDbTags"`
+	ProvBinaryInTarball                  bool   `mapstructure:"prov-db-binary-in-tarball" toml:"prov-db-binary-in-tarball" json:"provDbBinaryInTarball"`
+	ProvBinaryTarballName                string `mapstructure:"prov-db-binary-tarball-name" toml:"prov-db-binary-tarball-name" json:"provDbBinaryTarballName"`
+	ProvDomain                           string `mapstructure:"prov-db-domain" toml:"prov-db-domain" json:"provDbDomain"`
+	ProvDisk                             string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-size" toml:"prov-db-disk-size" json:"provDbDiskSize"`
+	ProvDiskSystemSize                   string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-system-size" toml:"prov-db-disk-system-size" json:"provDbDiskSystemSize"`
+	ProvDiskTempSize                     string `measurement:"M,bytes,required" mapstructure:"prov-db-disk-temp-size" toml:"prov-db-disk-temp-size" json:"provDbDiskTempSize"`
+	ProvDiskDockerSize                   string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-docker-size" toml:"prov-db-disk-docker-size" json:"provDbDiskDockerSize"`
+	ProvVolumeDocker                     string `mapstructure:"prov-db-volume-docker" toml:"prov-db-volume-docker" json:"provDbVolumeDocker"`
+	ProvVolumeData                       string `mapstructure:"prov-db-volume-data" toml:"prov-db-volume-data" json:"provDbVolumeData"`
+	ProvVolumeDataFailover               string `mapstructure:"prov-db-volume-data-failover" toml:"prov-db-volume-data-failover" json:"provDbVolumeDataFailover"` // active-passive: the failover-capable pool of the single server's data volume (#2004)
+	ProvDBRunAsUID                       string `mapstructure:"prov-db-run-as-uid" toml:"prov-db-run-as-uid" json:"provDbRunAsUid"`
+	ProvDBVolumeUID                      string `mapstructure:"prov-db-volume-uid" toml:"prov-db-volume-uid" json:"provDbVolumeUid"`
+	ProvDiskFS                           string `mapstructure:"prov-db-disk-fs" toml:"prov-db-disk-fs" json:"provDbDiskFs"`
+	ProvDiskFSCompress                   string `mapstructure:"prov-db-disk-fs-compress" toml:"prov-db-disk-fs-compress" json:"provDbDiskFsCompress"`
+	ProvDiskPool                         string `mapstructure:"prov-db-disk-pool" toml:"prov-db-disk-pool" json:"provDbDiskPool"`
+	ProvDiskDevice                       string `mapstructure:"prov-db-disk-device" toml:"prov-db-disk-device" json:"provDbDiskDevice"`
+	ProvDiskType                         string `mapstructure:"prov-db-disk-type" toml:"prov-db-disk-type" json:"provDbDiskType"`
+	ProvDiskSnapshot                     bool   `mapstructure:"prov-db-disk-snapshot-prefered-master" toml:"prov-db-disk-snapshot-prefered-master" json:"provDbDiskSnapshotPreferedMaster"`
+	ProvDiskSnapshotKeep                 int    `mapstructure:"prov-db-disk-snapshot-keep" toml:"prov-db-disk-snapshot-keep" json:"provDbDiskSnapshotKeep"`
+	ProvNetIface                         string `mapstructure:"prov-db-net-iface" toml:"prov-db-net-iface" json:"provDbNetIface"`
+	ProvNetmask                          string `mapstructure:"prov-db-net-mask" toml:"prov-db-net-mask" json:"provDbNetMask"`
+	ProvGateway                          string `mapstructure:"prov-db-net-gateway" toml:"prov-db-net-gateway" json:"provDbNetGateway"`
+	ProvUseIpv6                          bool   `mapstructure:"prov-use-ipv6" toml:"prov-use-ipv6" json:"provUseIpv6"`
+	ProvDbImg                            string `mapstructure:"prov-db-docker-img" toml:"prov-db-docker-img" json:"provDbDockerImg"`
+	ProvDbImgResolved                    string `mapstructure:"prov-db-docker-img-resolved" toml:"prov-db-docker-img-resolved" json:"provDbDockerImgResolved"`
+	ProvDbDockerXtrabackupImg            string `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
+	ProvDbDockerEnginesBundle            bool   `mapstructure:"prov-db-docker-engines-bundle" toml:"prov-db-docker-engines-bundle" json:"provDbDockerEnginesBundle"`
+	ProvDbColumnstoreThreads             bool   `mapstructure:"prov-db-columnstore-threads" toml:"prov-db-columnstore-threads" json:"provDbColumnstoreThreads"`
+	ProvDbColumnstoreDiskAggregation     bool   `mapstructure:"prov-db-columnstore-disk-aggregation" toml:"prov-db-columnstore-disk-aggregation" json:"provDbColumnstoreDiskAggregation"`
+	ProvDbColumnstoreDiskJoin            bool   `mapstructure:"prov-db-columnstore-disk-join" toml:"prov-db-columnstore-disk-join" json:"provDbColumnstoreDiskJoin"`
+	ProvDbColumnstoreBlockCacheMb        int    `mapstructure:"prov-db-columnstore-block-cache-mb" toml:"prov-db-columnstore-block-cache-mb" json:"provDbColumnstoreBlockCacheMb"`
+	ProvDbColumnstoreUmMemMb             int    `mapstructure:"prov-db-columnstore-um-mem-mb" toml:"prov-db-columnstore-um-mem-mb" json:"provDbColumnstoreUmMemMb"`
+	ProvDBDockerTmpfsSize                string `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`
+	ProvDBDockerRunArgs                  string `mapstructure:"prov-db-docker-run-args" toml:"prov-db-docker-run-args" json:"provDbDockerRunArgs"`
+	ProvDBDockerRunArgsLimit             bool   `mapstructure:"prov-db-docker-run-args-limit" toml:"prov-db-docker-run-args-limit" json:"provDbDockerRunArgsLimit"`
+	ProvDBDockerJemallocPreload          string `mapstructure:"prov-db-docker-jemalloc-preload" toml:"prov-db-docker-jemalloc-preload" json:"provDbDockerJemallocPreload"`
+	ProvDBJobsDockerRunArgs              string `mapstructure:"prov-db-jobs-docker-run-args" toml:"prov-db-jobs-docker-run-args" json:"provDbJobsDockerRunArgs"`
+	ProvDatadirVersion                   string `mapstructure:"prov-db-datadir-version" toml:"prov-db-datadir-version" json:"provDbDatadirVersion"`
+	ProvDBLoadSQL                        string `mapstructure:"prov-db-load-sql" toml:"prov-db-load-sql" json:"provDbLoadSql"`
+	ProvDBLoadCSV                        string `mapstructure:"prov-db-load-csv" toml:"prov-db-load-csv" json:"provDbLoadCsv"`
+	ProvProxType                         string `mapstructure:"prov-proxy-service-type" toml:"prov-proxy-service-type" json:"provProxyServiceType"`
+	ProvProxAgents                       string `mapstructure:"prov-proxy-agents" toml:"prov-proxy-agents" json:"provProxyAgents"`
+	ProvProxAgentsFailover               string `mapstructure:"prov-proxy-agents-failover" toml:"prov-proxy-agents-failover" json:"provProxyAgentsFailover"`
+	ProvProxMem                          string `measurement:"M,bytes,required" mapstructure:"prov-proxy-memory" toml:"prov-proxy-memory" json:"provProxyMemory"`
+	ProvProxCores                        string `mapstructure:"prov-proxy-cpu-cores" toml:"prov-proxy-cpu-cores" json:"provProxyCpuCores"`
+	ProvProxDisk                         string `measurement:"G,bytes,required" mapstructure:"prov-proxy-disk-size" toml:"prov-proxy-disk-size" json:"provProxyDiskSize"`
+	ProvProxyApu                         int    `mapstructure:"prov-proxy-apu" toml:"prov-proxy-apu" json:"provProxyApu"`
+	ProvProxDiskFS                       string `mapstructure:"prov-proxy-disk-fs" toml:"prov-proxy-disk-fs" json:"provProxyDiskFs"`
+	ProvProxDiskPool                     string `mapstructure:"prov-proxy-disk-pool" toml:"prov-proxy-disk-pool" json:"provProxyDiskPool"`
+	ProvProxDiskDevice                   string `mapstructure:"prov-proxy-disk-device" toml:"prov-proxy-disk-device" json:"provProxyDiskDevice"`
+	ProvProxDiskType                     string `mapstructure:"prov-proxy-disk-type" toml:"prov-proxy-disk-type" json:"provProxyDiskType"`
+	ProvProxVolumeData                   string `mapstructure:"prov-proxy-volume-data" toml:"prov-proxy-volume-data" json:"provProxyVolumeData"`
+	ProvProxNetIface                     string `mapstructure:"prov-proxy-net-iface" toml:"prov-proxy-net-iface" json:"provProxyNetIface"`
+	ProvProxNetmask                      string `mapstructure:"prov-proxy-net-mask" toml:"prov-proxy-net-mask" json:"provProxyNetMask"`
+	ProvProxGateway                      string `mapstructure:"prov-proxy-net-gateway" toml:"prov-proxy-net-gateway" json:"provProxyNetGateway"`
+	ProvProxRouteAddr                    string `mapstructure:"prov-proxy-route-addr" toml:"prov-proxy-route-addr" json:"provProxyRouteAddr"`
+	ProvProxRoutePort                    string `mapstructure:"prov-proxy-route-port" toml:"prov-proxy-route-port" json:"provProxyRoutePort"`
+	ProvProxRouteMask                    string `mapstructure:"prov-proxy-route-mask" toml:"prov-proxy-route-mask" json:"provProxyRouteMask"`
+	ProvProxRoutePolicy                  string `mapstructure:"prov-proxy-route-policy" toml:"prov-proxy-route-policy" json:"provProxyRoutePolicy"`
+	ProvProxShardingImg                  string `mapstructure:"prov-proxy-docker-shardproxy-img" toml:"prov-proxy-docker-shardproxy-img" json:"provProxyDockerShardproxyImg"`
+	ProvProxMaxscaleImg                  string `mapstructure:"prov-proxy-docker-maxscale-img" toml:"prov-proxy-docker-maxscale-img" json:"provProxyDockerMaxscaleImg"`
+	ProvProxHaproxyImg                   string `mapstructure:"prov-proxy-docker-haproxy-img" toml:"prov-proxy-docker-haproxy-img" json:"provProxyDockerHaproxyImg"`
+	ProvProxProxysqlImg                  string `mapstructure:"prov-proxy-docker-proxysql-img" toml:"prov-proxy-docker-proxysql-img" json:"provProxyDockerProxysqlImg"`
+	ProvProxMysqlRouterImg               string `mapstructure:"prov-proxy-docker-mysqlrouter-img" toml:"prov-proxy-docker-mysqlrouter-img" json:"provProxyDockerMysqlrouterImg"`
+	ProvProxDockerRunArgs                string `mapstructure:"prov-proxy-docker-run-args" toml:"prov-proxy-docker-run-args" json:"provProxyDockerRunArgs"`
+	ProvProxTags                         string `mapstructure:"prov-proxy-tags" toml:"prov-proxy-tags" json:"provProxyTags"`
+	// the configurator tags of each app type (cluster/configurator/module.go), as prov-db-tags and
+	// prov-proxy-tags for the databases and the proxies
+	ProvPostgresTags                          string            `mapstructure:"prov-postgres-tags" toml:"prov-postgres-tags" json:"provPostgresTags"`
+	ProvPhpTags                               string            `mapstructure:"prov-php-tags" toml:"prov-php-tags" json:"provPhpTags"`
+	ProvManticoreTags                         string            `mapstructure:"prov-manticore-tags" toml:"prov-manticore-tags" json:"provManticoreTags"`
+	ProvClickhouseTags                        string            `mapstructure:"prov-clickhouse-tags" toml:"prov-clickhouse-tags" json:"provClickhouseTags"`
+	ProvElasticsearchTags                     string            `mapstructure:"prov-elasticsearch-tags" toml:"prov-elasticsearch-tags" json:"provElasticsearchTags"`
+	ProvKafkaTags                             string            `mapstructure:"prov-kafka-tags" toml:"prov-kafka-tags" json:"provKafkaTags"`
+	ProvValkeyTags                            string            `mapstructure:"prov-valkey-tags" toml:"prov-valkey-tags" json:"provValkeyTags"`
+	ProvMemcachedTags                         string            `mapstructure:"prov-memcached-tags" toml:"prov-memcached-tags" json:"provMemcachedTags"`
+	ProvRabbitmqTags                          string            `mapstructure:"prov-rabbitmq-tags" toml:"prov-rabbitmq-tags" json:"provRabbitmqTags"`
 	ProvSphinxAgents                          string            `mapstructure:"prov-sphinx-agents" toml:"prov-sphinx-agents" json:"provSphinxAgents"`
 	ProvSphinxImg                             string            `mapstructure:"prov-sphinx-docker-img" toml:"prov-sphinx-docker-img" json:"provSphinxDockerImg"`
 	ProvSphinxMem                             string            `measurement:"M,bytes,required" mapstructure:"prov-sphinx-memory" toml:"prov-sphinx-memory" json:"provSphinxMemory"`

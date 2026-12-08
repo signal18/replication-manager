@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"sync"
 	"time"
 
@@ -54,6 +55,10 @@ type Monitor interface {
 	ProvisionSections() map[string]map[string]string
 	// Row: its row in the servers table of cluster c (monitor_row.go), as seen from c
 	Row(c *Cluster) MonitorRow
+	// ConfiguratorType: the configurator type (moduleset) the monitor declares, "" none
+	// (cluster/configurator/module.go). Many to one: a MariaDB and a MySQL monitor both declare
+	// "db" (one moduleset, its version filters), a PostgreSQL monitor "postgres"
+	ConfiguratorType() string
 }
 
 // The roles of a monitored object.
@@ -110,6 +115,15 @@ var (
 )
 
 func (server *ServerMonitor) Kind() string { return MonitorKindRDBMS }
+
+// ConfiguratorType: a MariaDB or MySQL server declares "db" (the mariadb moduleset serves both,
+// its version filters telling them apart), a PostgreSQL server "postgres".
+func (server *ServerMonitor) ConfiguratorType() string {
+	if server.IsPostgreSQLHost() {
+		return configurator.TypePostgres
+	}
+	return configurator.TypeDB
+}
 
 func (server *ServerMonitor) GetId() string { return server.Id }
 

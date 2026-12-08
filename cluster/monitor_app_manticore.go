@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"context"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,7 +25,8 @@ func init() { registerAppProductMonitor(manticoreProductMonitor{}) }
 
 type manticoreProductMonitor struct{}
 
-func (manticoreProductMonitor) Product() string { return "manticore" }
+func (manticoreProductMonitor) Product() string          { return "manticore" }
+func (manticoreProductMonitor) ConfiguratorType() string { return configurator.TypeManticore }
 
 // maxManticoreTables bounds the tables one check reads the status of (F4).
 const maxManticoreTables = 16

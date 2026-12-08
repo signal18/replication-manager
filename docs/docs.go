@@ -36732,6 +36732,9 @@ const docTemplate = `{
                 "provAutoUpdateCompliance": {
                     "type": "boolean"
                 },
+                "provClickhouseTags": {
+                    "type": "string"
+                },
                 "provDBApplyDynamicConfig": {
                     "type": "boolean"
                 },
@@ -37028,11 +37031,17 @@ const docTemplate = `{
                 "provDockerRegistryCredentials": {
                     "type": "string"
                 },
+                "provElasticsearchTags": {
+                    "type": "string"
+                },
                 "provEventTimeout": {
                     "type": "integer"
                 },
                 "provGatewayUnits": {
                     "type": "integer"
+                },
+                "provKafkaTags": {
+                    "type": "string"
                 },
                 "provKubeImageForcePull": {
                     "type": "boolean"
@@ -37045,6 +37054,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provKubeStorageClass": {
+                    "type": "string"
+                },
+                "provManticoreTags": {
+                    "type": "string"
+                },
+                "provMemcachedTags": {
                     "type": "string"
                 },
                 "provNetCni": {
@@ -37071,7 +37086,14 @@ const docTemplate = `{
                 "provOrchestratorEnable": {
                     "type": "string"
                 },
+                "provPhpTags": {
+                    "type": "string"
+                },
                 "provPlanIncreaseScript": {
+                    "type": "string"
+                },
+                "provPostgresTags": {
+                    "description": "the configurator tags of each app type (cluster/configurator/module.go), as prov-db-tags and\nprov-proxy-tags for the databases and the proxies",
                     "type": "string"
                 },
                 "provProxyActionScript": {
@@ -37179,6 +37201,9 @@ const docTemplate = `{
                 "provProxyVolumeData": {
                     "type": "string"
                 },
+                "provRabbitmqTags": {
+                    "type": "string"
+                },
                 "provSerialized": {
                     "type": "boolean"
                 },
@@ -37256,6 +37281,9 @@ const docTemplate = `{
                 },
                 "provUseIpv6": {
                     "type": "boolean"
+                },
+                "provValkeyTags": {
+                    "type": "string"
                 },
                 "proxmoxApiInsecure": {
                     "type": "boolean"
@@ -37550,6 +37578,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "replicationPluginManticoreRtMemLimit": {
+                    "type": "integer"
+                },
+                "replicationPluginMaxPendingMb": {
                     "type": "integer"
                 },
                 "replicationPluginMergeInterval": {

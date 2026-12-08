@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"database/sql"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
 
@@ -77,7 +78,7 @@ func TestReplicationTLSFor(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Cluster{Name: "c1", Conf: &config.Config{ProvOrchestrator: tc.orch, ReplicationSSLCa: tc.setting}}
-			c.Configurator.DBTags = tc.tags
+			c.Configurator.SetTags(configurator.TypeDB, tc.tags)
 			primary, _ := tlsTestServer(t, c, "db1", tc.primaryRelease, tc.primary)
 			replica, _ := tlsTestServer(t, c, "db2", "12.3.3", tc.replica)
 			c.Servers = []*ServerMonitor{primary, replica}
@@ -104,7 +105,7 @@ func TestReplicationTLSForUnreachablePrimary(t *testing.T) {
 // configured certificate.
 func TestServerChangeMasterReplicationTLS(t *testing.T) {
 	c := &Cluster{Name: "c1", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
-	c.Configurator.DBTags = []string{"ssl"}
+	c.Configurator.SetTags(configurator.TypeDB, []string{"ssl"})
 	primary, _ := tlsTestServer(t, c, "db1", "12.3.3", map[string]string{"SSL_CERT": "/etc/mysql/ssl/server-cert.pem", "HAVE_SSL": "YES"})
 	replica, mock := tlsTestServer(t, c, "db2", "12.3.3", nil)
 	c.Servers = []*ServerMonitor{primary, replica}

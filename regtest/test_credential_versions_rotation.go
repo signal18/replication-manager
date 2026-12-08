@@ -6,6 +6,7 @@ package regtest
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net/http"
 	"strings"
 	"time"
@@ -187,7 +188,7 @@ func (regtest *RegTest) credentialVersionsRotation(cl *cluster.Cluster, withVaul
 	// a database tag added then dropped: each rereads every credential
 	tag := ""
 	for _, t := range []string{"pfs", "localinfile", "logaudit"} {
-		if !cl.Configurator.HaveDBTag(t) {
+		if !cl.Configurator.HaveTag(configurator.TypeDB, t) {
 			tag = t
 			break
 		}

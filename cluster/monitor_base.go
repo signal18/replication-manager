@@ -24,16 +24,19 @@ type MonitorBase struct {
 	ClusterGroup         *Cluster `json:"-"`
 }
 
-func (b *MonitorBase) Kind() string           { return b.MonitorKind }
-func (b *MonitorBase) GetId() string          { return b.Id }
-func (b *MonitorBase) GetName() string        { return b.Name }
-func (b *MonitorBase) GetHost() string        { return b.Host }
-func (b *MonitorBase) GetPort() string        { return b.Port }
-func (b *MonitorBase) GetURL() string         { return b.URL }
-func (b *MonitorBase) GetState() string       { return b.State }
-func (b *MonitorBase) GetPrevState() string   { return b.PrevState }
-func (b *MonitorBase) GetServiceName() string { return b.ServiceName }
-func (b *MonitorBase) GetAgent() string       { return b.Agent }
+func (b *MonitorBase) Kind() string { return b.MonitorKind }
+
+// ConfiguratorType: a row or a link has no configurator of its own.
+func (b *MonitorBase) ConfiguratorType() string { return "" }
+func (b *MonitorBase) GetId() string            { return b.Id }
+func (b *MonitorBase) GetName() string          { return b.Name }
+func (b *MonitorBase) GetHost() string          { return b.Host }
+func (b *MonitorBase) GetPort() string          { return b.Port }
+func (b *MonitorBase) GetURL() string           { return b.URL }
+func (b *MonitorBase) GetState() string         { return b.State }
+func (b *MonitorBase) GetPrevState() string     { return b.PrevState }
+func (b *MonitorBase) GetServiceName() string   { return b.ServiceName }
+func (b *MonitorBase) GetAgent() string         { return b.Agent }
 
 // setState moves the object to state, its previous state kept (the transition the GUI and the
 // states read).

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net/http"
 	"strings"
@@ -155,7 +156,7 @@ func (cluster *Cluster) SetupCloud18S3Engine(ctx context.Context) (Cloud18S3Engi
 			return res, err
 		}
 	}
-	if !cluster.Configurator.HaveDBTag("s3") {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, "s3") {
 		cluster.AddDBTag("s3", false)
 	}
 	res.Restart = "a rolling restart loads the S3 engine with this bucket: it reads its keys (engine_s3.cnf) at start"

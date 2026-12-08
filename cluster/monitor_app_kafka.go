@@ -7,6 +7,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"sort"
 	"strconv"
@@ -32,7 +33,8 @@ func init() { registerAppProductMonitor(kafkaProductMonitor{}) }
 
 type kafkaProductMonitor struct{}
 
-func (kafkaProductMonitor) Product() string { return "kafka" }
+func (kafkaProductMonitor) Product() string          { return "kafka" }
+func (kafkaProductMonitor) ConfiguratorType() string { return configurator.TypeKafka }
 
 // maxKafkaTopics bounds the topics whose end offsets one check reads and keeps (F4).
 const maxKafkaTopics = 32

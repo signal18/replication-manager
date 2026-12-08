@@ -46,9 +46,15 @@ type Configurator struct {
 - **Creation**: `db` and `proxy` at cluster start, as today; any other type when the first app
   of that type appears (`EnsureModule(type)`), from the embedded export or the pull copy in
   `<share>/plugins/data` (the same `ReloadComplianceFromDataDir` / CRC logic, per type).
-- **The app's type**: its monitor's — `rdbms` → `db` (`postgres` for a PostgreSQL flavor), the
-  product monitors (`AppProductMonitor.Product()`: valkey, memcached, manticore, elasticsearch,
-  kafka, rabbitmq). ClickHouse and PHP have no product monitor yet: see loose ends.
+- **The app's type**: the one its **monitor declares**. The monitor interface carries
+  `ConfiguratorType() string`: each monitor declares which configurator type (moduleset) it uses.
+  The mapping is **many to one**: MariaDB and MySQL share the `mariadb` moduleset (its version
+  filters tell them apart), so both declare `db` even when their monitors are different instances;
+  PostgreSQL declares `postgres`. Monitors may differ in instance or implementation as long as they
+  implement the same interface (the PostgreSQL path is not forced into a shared monitor). The
+  product monitors declare theirs (`AppProductMonitor.Product()`: valkey, memcached, manticore,
+  elasticsearch, kafka, rabbitmq); monitor_clickhouse and monitor_php are written in this job
+  (decided 08/12), so no type is named by `prov-app-configurator` any more.
 - Cluster-scoped values (server ids, domain ids, topology, node ids) are resolved by the
   configurator in the cluster, as for `db` today (`ServerMonitor.GetEnv`).
 
@@ -142,8 +148,10 @@ From today's work (08/12), before this job:
 
 For this job:
 
-| Item | Decision needed |
+| Item | State |
 |---|---|
-| ClickHouse and PHP have no product monitor: their type cannot come from the monitor yet | keep `prov-app-configurator` only for them until monitor_clickhouse / monitor_php exist, or create those monitors in this job |
-| Single-file rendering for engines without fragments depends on #1495 | Manticore/ES tags of step 3 are DDL (no config file needed); config-level tags for Manticore/Kafka wait for #1495 |
-| PostgreSQL servers: type `postgres` for the db configurator of a PG cluster | confirm `db` stays MariaDB/MySQL and `postgres` is its own type |
+| ClickHouse and PHP have no product monitor | decided 08/12: monitor_clickhouse (HTTP ping, system tables: version, memory, merges, parts) and monitor_php (php-fpm status/ping) written in this job; `prov-app-configurator` deleted |
+| Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL first; config-level tags for Manticore/Kafka after #1495 |
+| PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
+| PostgreSQL WAL sizing | to do on the collector (postgres moduleset, T21) as **base sizing** (decided: a 1 GB max_wal_size is wrong for any sized server; measured on an analytic PostgreSQL: 76 checkpoints in 36 min, the load from 161k to about 50k rows/s): max_wal_size 5% of prov-db-disk-size within [4 GB, 64 GB] (bounded, F3), min_wal_size 2 GB, checkpoint_timeout 15 min, checkpoint_completion_target 0.9, wal_compression lz4; a token for max_wal_size computed from the disk |
+| Accept flow per type | the accept of WARN0168 accepts every pending type at once (as db+proxy did); a per-type accept is open |

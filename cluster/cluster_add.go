@@ -9,6 +9,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"maps"
 	"net/mail"
 	"path"
@@ -81,9 +82,9 @@ func (cluster *Cluster) declaredDBServer(srv string) string {
 }
 
 func (cluster *Cluster) AddDBTagConfig(tag string) {
-	if !cluster.Configurator.HaveDBTag(tag) {
-		cluster.Configurator.AddDBTag(tag)
-		cluster.Conf.ProvTags = cluster.Configurator.GetConfigDBTags()
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
+		cluster.Configurator.AddTag(configurator.TypeDB, tag)
+		cluster.Conf.ProvTags = cluster.Configurator.TagsString(configurator.TypeDB)
 		cluster.SetClusterCredentialsFromConfig()
 	}
 }
@@ -92,8 +93,8 @@ func (cluster *Cluster) AddDBTagConfig(tag string) {
 // provisioned yet: a new child takes its parent's (#2013). Nothing to apply live and no
 // restart: the provisioning renders them.
 func (cluster *Cluster) SetDBTagsConfig(tags []string) {
-	cluster.Configurator.SetDBTags(append([]string(nil), tags...))
-	cluster.Conf.ProvTags = cluster.Configurator.GetConfigDBTags()
+	cluster.Configurator.SetTags(configurator.TypeDB, append([]string(nil), tags...))
+	cluster.Conf.ProvTags = cluster.Configurator.TagsString(configurator.TypeDB)
 	cluster.SetClusterCredentialsFromConfig()
 }
 
@@ -106,7 +107,7 @@ func (cluster *Cluster) addColumnstoreTag() {
 		return
 	}
 	for _, tag := range []string{"mcs", "localinfile"} {
-		if !cluster.Configurator.HaveDBTag(tag) {
+		if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s for topology %s", tag, config.TopoColumnstore)
 			cluster.AddDBTagConfig(tag)
 		}
@@ -138,7 +139,7 @@ func (cluster *Cluster) provDbImageIsMySQL() bool {
 // (gtid_mode through OFF_PERMISSIVE and ON_PERMISSIVE), never a tag rendered behind its
 // back for its next restart.
 func (cluster *Cluster) addMySQLGTIDTag() {
-	if !cluster.provDbImageIsMySQL() || cluster.Conf.MultiMasterGrouprep || cluster.Conf.MultiMasterWsrep || cluster.Configurator.HaveDBTag(ProvisionMySQLGTIDTag) {
+	if !cluster.provDbImageIsMySQL() || cluster.Conf.MultiMasterGrouprep || cluster.Conf.MultiMasterWsrep || cluster.Configurator.HaveTag(configurator.TypeDB, ProvisionMySQLGTIDTag) {
 		return
 	}
 	if cluster.hasDatabaseServerUp() {
@@ -204,7 +205,7 @@ func (cluster *Cluster) raiseColumnstoreDBU() {
 
 func (cluster *Cluster) AddDBTag(tag string, dynamic bool) {
 
-	if !cluster.Configurator.HaveDBTag(tag) {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s ", tag)
 		cluster.AddDBTagConfig(tag)
 		cluster.markTagChanged(tag)
@@ -234,8 +235,8 @@ func (cluster *Cluster) AddDBTag(tag string, dynamic bool) {
 }
 
 func (cluster *Cluster) AddProxyTag(tag string) {
-	cluster.Configurator.AddProxyTag(tag)
-	cluster.Conf.ProvProxTags = cluster.Configurator.GetConfigProxyTags()
+	cluster.Configurator.AddTag(configurator.TypeProxy, tag)
+	cluster.Conf.ProvProxTags = cluster.Configurator.TagsString(configurator.TypeProxy)
 	cluster.SetClusterCredentialsFromConfig()
 	cluster.SetProxiesRestartCookie()
 }

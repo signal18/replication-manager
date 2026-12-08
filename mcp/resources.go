@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/signal18/replication-manager/cluster"
@@ -147,7 +148,7 @@ func (s *MCPServer) registerClusterResourceTemplates() {
 			if err != nil {
 				return nil, err
 			}
-			return jsonResource(req.Params.URI, cl.Configurator.GetDBModuleTags()), nil
+			return jsonResource(req.Params.URI, cl.Configurator.Catalogue(configurator.TypeDB)), nil
 		},
 	)
 

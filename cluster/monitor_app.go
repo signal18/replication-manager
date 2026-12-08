@@ -121,6 +121,9 @@ type AppProductStatus struct {
 // product reports and returns it; it must return within the context's deadline.
 type AppProductMonitor interface {
 	Product() string
+	// ConfiguratorType: the configurator type (moduleset) the product declares (the redis monitor:
+	// valkey), "" none
+	ConfiguratorType() string
 	Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
 }
 
@@ -362,6 +365,24 @@ func (app *App) sendProductMetrics(st *AppProductStatus) {
 var _ Monitor = (*App)(nil)
 
 func (app *App) Kind() string { return MonitorKindApp }
+
+// ConfiguratorType: the configurator type the app's monitor declares: the database server it runs
+// (an engine app: db or postgres), else its product monitor's (app-monitor-mode, whatever the
+// product monitoring switch), "" none.
+func (app *App) ConfiguratorType() string {
+	if app == nil || app.AppConfig == nil {
+		return ""
+	}
+	if app.ClusterGroup != nil {
+		if s := app.ClusterGroup.engineServerOfApp(app); s != nil {
+			return s.ConfiguratorType()
+		}
+	}
+	if m, ok := appProductMonitorByName(app.AppConfig.AppMonitorMode); ok {
+		return m.ConfiguratorType()
+	}
+	return ""
+}
 
 // Check is the per-tick check of an app: its Refresh (the product check inside, when it has one).
 func (app *App) Check(wg *sync.WaitGroup) {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"sort"
@@ -100,7 +101,7 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 // (local_infile): the init of a DuckDB index failed with error 4166 (dev4-dwh 30/11).
 func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
 	// an index destination is an analytic server (AnalyticDBTag), applied live like the others
-	if !cluster.Configurator.HaveDBTag(AnalyticDBTag) {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, AnalyticDBTag) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s", idx.Name, AnalyticDBTag)
 		cluster.AddDBTag(AnalyticDBTag, true)
 	}
@@ -112,7 +113,7 @@ func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
 		if tag == "s3" && strings.EqualFold(strings.TrimSpace(idx.TargetEngine), wire.EngineAriaPacked) {
 			continue // packed Aria goes through the S3 destination without the S3 engine
 		}
-		if !cluster.Configurator.HaveDBTag(tag) {
+		if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s for its destination %s", idx.Name, tag, m.Name)
 			cluster.AddDBTag(tag, true)
 		}
@@ -137,7 +138,7 @@ func (cluster *Cluster) indexEngineTag(idx config.ReplicationPluginIndex) error 
 			}
 		}
 	}
-	if cluster.Configurator.HaveDBTag(tag) {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 		return nil // asked already: WARN0369 says it is not loaded yet
 	}
 	if !ok {

@@ -28,16 +28,16 @@ function ProxyConfig({ selectedCluster, user, part }) {
   const [availableTags, setAvailableTags] = useState([])
   const [usingTags, setUsingTags] = useState([])
   useEffect(() => {
-    if (selectedCluster?.configurator?.configPrxTags?.length > 0) {
-      setAvailableTags(selectedCluster.configurator.configPrxTags)
+    if (selectedCluster?.configurator?.modules?.proxy?.catalogue?.length > 0) {
+      setAvailableTags(selectedCluster.configurator.modules.proxy.catalogue)
     }
-  }, [selectedCluster?.configurator?.configPrxTags])
+  }, [selectedCluster?.configurator?.modules?.proxy?.catalogue])
 
   useEffect(() => {
-    if (selectedCluster?.configurator?.proxyServersTags?.length > 0) {
-      setUsingTags(selectedCluster.configurator.proxyServersTags)
+    if (selectedCluster?.configurator?.modules?.proxy?.tags?.length > 0) {
+      setUsingTags(selectedCluster.configurator.modules.proxy.tags)
     }
-  }, [selectedCluster?.configurator?.proxyServersTags])
+  }, [selectedCluster?.configurator?.modules?.proxy?.tags])
 
   const closeConfirmModal = () => {
     setIsConfirmModalOpen(false)

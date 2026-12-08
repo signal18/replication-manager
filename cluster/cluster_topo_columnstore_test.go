@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestColumnstoreTopology(t *testing.T) {
 	if got := cl.GetTopologyFromConf(); got != config.TopoColumnstore {
 		t.Fatalf("topology from conf %q, want %q", got, config.TopoColumnstore)
 	}
-	if !cl.Configurator.HaveDBTag("mcs") || !cl.Configurator.HaveDBTag("localinfile") || cl.Conf.ProvTags != "mcs,localinfile" {
+	if !cl.Configurator.HaveTag(configurator.TypeDB, "mcs") || !cl.Configurator.HaveTag(configurator.TypeDB, "localinfile") || cl.Conf.ProvTags != "mcs,localinfile" {
 		t.Fatalf("mcs and localinfile tags not added: tags %q", cl.Conf.ProvTags)
 	}
 	cl.addColumnstoreTag()
@@ -81,7 +82,7 @@ func TestColumnstoreTopology(t *testing.T) {
 	// #2021: the topology chosen before provisioning raises prov-db-dbu to 2, never lowers
 	// it, and leaves a provisioned cluster's contract alone
 	for _, c := range []struct {
-		dbu, want int
+		dbu, want   int
 		provisioned bool
 	}{{1, 2, false}, {4, 4, false}, {1, 1, true}} {
 		cs := newColumnstoreTestCluster()
@@ -99,7 +100,7 @@ func TestColumnstoreTopology(t *testing.T) {
 	if err := ap.BootstrapTopology(config.TopoActivePassive); err != nil {
 		t.Fatalf("bootstrap active-passive: %v", err)
 	}
-	if ap.Configurator.HaveDBTag("mcs") || ap.HasConfigTopoColumnstore() {
+	if ap.Configurator.HaveTag(configurator.TypeDB, "mcs") || ap.HasConfigTopoColumnstore() {
 		t.Fatal("active-passive must not get the mcs tag")
 	}
 	if dirs := ap.openSVCGetVolumeDataSection("")["directories"]; strings.Contains(dirs, columnstoreVolumeDir) {

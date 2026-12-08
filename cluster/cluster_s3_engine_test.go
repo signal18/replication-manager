@@ -7,6 +7,7 @@ package cluster
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,7 +226,7 @@ func TestUseS3EngineProviderOf(t *testing.T) {
 	if err := child.UseS3EngineProviderOf(parent, "store"); err != nil {
 		t.Fatal(err)
 	}
-	if child.Conf.ProvDbS3Provider != "store" || !child.Configurator.HaveDBTag("s3") {
+	if child.Conf.ProvDbS3Provider != "store" || !child.Configurator.HaveTag(configurator.TypeDB, "s3") {
 		t.Fatalf("setting %q, tags %s", child.Conf.ProvDbS3Provider, child.Conf.ProvTags)
 	}
 	if b := child.S3EngineBackend(); !b.Set || b.SecretKey != testS3Secret || b.Bucket != "cdc" {

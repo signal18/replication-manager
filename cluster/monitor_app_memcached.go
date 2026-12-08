@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
 	"strings"
@@ -22,7 +23,8 @@ func init() { registerAppProductMonitor(memcachedProductMonitor{}) }
 
 type memcachedProductMonitor struct{}
 
-func (memcachedProductMonitor) Product() string { return "memcached" }
+func (memcachedProductMonitor) Product() string          { return "memcached" }
+func (memcachedProductMonitor) ConfiguratorType() string { return configurator.TypeMemcached }
 
 // maxMemcachedStatLines bounds the lines read from one "stats" reply.
 const maxMemcachedStatLines = 512

@@ -7,6 +7,7 @@ package regtest
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"time"
 
@@ -49,7 +50,7 @@ func (regtest *RegTest) TestProxySQLPostgresRouting(cl *cluster.Cluster, conf st
 		return fail("needs a ProxySQL as the first proxy of the cluster")
 	}
 	prx := cl.Proxies[0]
-	readSplit := cl.Configurator.IsFilterInProxyTags("proxy.route.pgsqlrwsplit")
+	readSplit := cl.Configurator.IsFilterInTags(configurator.TypeProxy, "proxy.route.pgsqlrwsplit")
 	original := master
 
 	// --- 1. placement ---

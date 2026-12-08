@@ -295,7 +295,7 @@ var ClusterError = map[string]string{
 	"WARN0165":  "Restart container cookie deferred on %s: %s",
 	"WARN0166":  "Restic reseed queued on server %s (snapshot %s, method %s, strategy %s)",
 	"WARN0167":  "Failed to get sysbench version on repman: %s",
-	"WARN0168":  "New compliance moduleset available from back office (DB CRC: %08x → %08x, Proxy CRC: %08x → %08x). Accept the update via Settings to apply.",
+	"WARN0168":  "New compliance moduleset available from back office (%s). Accept the update via Settings to apply.",
 	"WARN0169":  "On-premise SSH enabled but private key not found: %s. Generate a key for the repman user or set onpremise-ssh-private-key",
 	"WARN0170":  "Configurator enabled (prov-db-config=true) but %s. Config tracking will not work until this is resolved.",
 	"WARN0171":  "Server %s connection failed: %s",

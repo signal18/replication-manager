@@ -31,7 +31,7 @@ const (
 // galeraSplitPathSST: a Galera cluster needs the [sst] cpat, split path or not: the
 // .system mount points exist in both layouts.
 func (configurator *Configurator) galeraSplitPathSST() bool {
-	return configurator.IsFilterInDBTags("wsrep")
+	return configurator.IsFilterInTags(TypeDB, "wsrep")
 }
 
 // writeGaleraSSTCpat renders the [sst] cpat in conf.d (included by my.cnf, read by the SST

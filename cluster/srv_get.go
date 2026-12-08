@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"hash/crc64"
 	"io"
 	"os"
@@ -1669,16 +1670,16 @@ func (server *ServerMonitor) GetSSLClientParam(tool string) []string {
 
 		// If any of the SSL files are empty, we need to use the generated certs (or use Zero Config SSL MariaDB 11.3+)
 		if cluster.Conf.HostsTLSCA == "" || cluster.Conf.HostsTlsCliCert == "" || cluster.Conf.HostsTlsCliKey == "" {
-			if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveDBTag("ssl") || server.HasSSL() {
+			if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") || server.HasSSL() {
 				// Use generated certificate, add skipVerify
 				skipVerify = true
 
 				// Use Zero Config SSL certificate
-				if server.DBVersion.IsMariaDBGreater113() && !cluster.Configurator.HaveDBTag("ssl") {
+				if server.DBVersion.IsMariaDBGreater113() && !cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 					noSSLParams = true // Auto SSL Zero Config SSL MariaDB 11.3+
 				}
 
-				if cluster.Configurator.HaveDBTag("ssl") {
+				if cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 					cacertfile = path + "/ca-cert.pem"
 					clicertfile = path + "/client-cert.pem"
 					clikeyfile = path + "/client-key.pem"

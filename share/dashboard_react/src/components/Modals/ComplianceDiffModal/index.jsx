@@ -84,7 +84,7 @@ function ComplianceDiffModal({ isOpen, closeModal, diffData, loading, onAccept, 
     )
   }
 
-  const totalChanges = (diffData?.db_changes?.length || 0) + (diffData?.prx_changes?.length || 0)
+  const totalChanges = (diffData?.types || []).reduce((n, t) => n + (t.changes?.length || 0), 0)
 
   return (
     <Modal isOpen={isOpen} onClose={closeModal} size='4xl' scrollBehavior='inside'>
@@ -114,8 +114,7 @@ function ComplianceDiffModal({ isOpen, closeModal, diffData, loading, onAccept, 
                   {' '}Review the changes below and click Accept to apply the new compliance.
                 </Text>
               </Alert>
-              {diffData?.db_changes?.length > 0 && renderChanges(diffData.db_changes, 'Database Compliance')}
-              {diffData?.prx_changes?.length > 0 && renderChanges(diffData.prx_changes, 'Proxy Compliance')}
+              {(diffData?.types || []).filter((t) => t.changes?.length > 0).map((t) => <Box key={t.type}>{renderChanges(t.changes, `${t.type} compliance`)}</Box>)}
             </>
           )}
         </ModalBody>

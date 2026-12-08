@@ -41,7 +41,7 @@ func TestAnalyticEngineMemory(t *testing.T) {
 			c := &Configurator{}
 			c.ClusterConfig.ProvMem = tc.mem
 			c.ClusterConfig.ProvMemSharedPct = tc.shares
-			c.SetDBTags(tc.tags)
+			c.SetTags(TypeDB, tc.tags)
 			pcts, err := c.memoryPctShared()
 			if err != nil {
 				t.Fatal(err)
@@ -93,11 +93,11 @@ func TestAnalyticEngineLineSwitch(t *testing.T) {
 	c := &Configurator{}
 	c.ClusterConfig.ProvMem = "16G"
 	c.ClusterConfig.ProvMemSharedPct = defaultSharedPct
-	c.SetDBTags([]string{"mcs"})
+	c.SetTags(TypeDB, []string{"mcs"})
 	if c.GetConfigColumnstoreMemory() != "\n" || c.GetConfigDuckDBMemory() != "" {
 		t.Errorf("mcs only: columnstore %q duckdb %q", c.GetConfigColumnstoreMemory(), c.GetConfigDuckDBMemory())
 	}
-	c.SetDBTags([]string{"duckdb"})
+	c.SetTags(TypeDB, []string{"duckdb"})
 	if c.GetConfigColumnstoreMemory() != "" || c.GetConfigDuckDBMemory() != "\n" {
 		t.Errorf("duckdb only: columnstore %q duckdb %q", c.GetConfigColumnstoreMemory(), c.GetConfigDuckDBMemory())
 	}
@@ -119,11 +119,11 @@ func TestDuckDBMaxTempDirectorySize(t *testing.T) {
 	}
 	c := &Configurator{}
 	c.ClusterConfig.ProvMemSharedPct = "innodb:45,duckdb:0"
-	c.SetDBTags([]string{"duckdb"})
+	c.SetTags(TypeDB, []string{"duckdb"})
 	if c.GetConfigDuckDBDisk() != "\n" {
 		t.Errorf("duckdb tag, no memory share: disk switch %q, want a line break", c.GetConfigDuckDBDisk())
 	}
-	c.SetDBTags([]string{"mcs"})
+	c.SetTags(TypeDB, []string{"mcs"})
 	if c.GetConfigDuckDBDisk() != "" {
 		t.Errorf("no duckdb tag: disk switch %q", c.GetConfigDuckDBDisk())
 	}
@@ -213,7 +213,7 @@ func TestColumnstoreMemoryMB(t *testing.T) {
 			c.ClusterConfig.ProvMemSharedPct = tc.shares
 			c.ClusterConfig.ProvDbColumnstoreBlockCacheMb = tc.cacheMB
 			c.ClusterConfig.ProvDbColumnstoreUmMemMb = tc.umMB
-			c.SetDBTags(tc.tags)
+			c.SetTags(TypeDB, tc.tags)
 			if got := c.GetConfigColumnstoreCacheSize(); got != tc.cache {
 				t.Errorf("block cache %s, want %s", got, tc.cache)
 			}

@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -23,13 +24,13 @@ func TestSplitPathAtCreation(t *testing.T) {
 	} {
 		cl := newTestClusterForAddApp(t, "c1")
 		cl.Conf.ProvOrchestrator, cl.Conf.ProvDiskFS = c.orch, c.fs
-		cl.Configurator.SetDBTags([]string{"innodb", "nosplitpath", "spider"})
+		cl.Configurator.SetTags(configurator.TypeDB, []string{"innodb", "nosplitpath", "spider"})
 		cl.Conf.ProvTags = "innodb,nosplitpath,spider"
 		if got := cl.SplitPathAtCreation(); got != c.drop {
 			t.Fatalf("%s %s: dropped %v", c.orch, c.fs, got)
 		}
-		if cl.Configurator.HaveDBTag("nosplitpath") == c.drop || !cl.Configurator.HaveDBTag("spider") {
-			t.Fatalf("%s %s: tags %v", c.orch, c.fs, cl.Configurator.GetDBTags())
+		if cl.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") == c.drop || !cl.Configurator.HaveTag(configurator.TypeDB, "spider") {
+			t.Fatalf("%s %s: tags %v", c.orch, c.fs, cl.Configurator.Tags(configurator.TypeDB))
 		}
 	}
 }

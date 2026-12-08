@@ -217,7 +217,7 @@ func (server *ServerMonitor) GetDbErrorLog() string {
 	}
 
 	// If has nosplitpath
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return server.GetDatabaseDatadir() + "/error.log"
 	}
 
@@ -235,7 +235,7 @@ func (server *ServerMonitor) GetDbSlowLog() string {
 	}
 
 	// If has nosplitpath
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return server.GetDatabaseDatadir() + "/slow-query.log"
 	}
 
@@ -253,7 +253,7 @@ func (server *ServerMonitor) GetServerAuditFilePath() string {
 	}
 
 	// If has nosplitpath
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return server.GetDatabaseDatadir() + "/server_audit.log"
 	}
 
@@ -270,7 +270,7 @@ func (server *ServerMonitor) GetSqlErrorLogFilename() string {
 	}
 
 	// If has nosplitpath
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return server.GetDatabaseDatadir() + "/sql_errors.log"
 	}
 
@@ -404,7 +404,7 @@ func (server *ServerMonitor) getDatabaseConfig(preserve bool) error {
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Database Config generation "+server.Datadir+"/config.tar.gz")
 	if server.IsCompute {
-		cluster.Configurator.AddDBTag("spider")
+		cluster.Configurator.AddTag(configurator.TypeDB, "spider")
 	}
 
 	err := cluster.Configurator.GenerateDatabaseConfig(server.Datadir, cluster.Conf.WorkingDir+"/"+cluster.Name, server.GetDatabaseBasedir(), server.GetEnv(), cluster.RepMgrVersion, preserve)
@@ -538,7 +538,7 @@ func (server *ServerMonitor) GetBinaryLogDir() string {
 		return strings.Join(parts[:len(parts)-1], "/")
 	}
 
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {
 		return server.GetDatabaseDatadir()
 	}
 
@@ -550,7 +550,7 @@ func (server *ServerMonitor) GetBinaryLogDir() string {
 // server that does not ignore .system, which would list it as a database and fail every
 // --all-databases dump on it (#2202).
 func (server *ServerMonitor) GetJobDatadir() string {
-	if server.ClusterGroup.Configurator.HaveDBTag("nosplitpath") || !server.IsSystemDirIgnored() {
+	if server.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") || !server.IsSystemDirIgnored() {
 		return "/var/lib/replication-manager-jobs"
 	}
 

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net/http"
 	"os"
@@ -226,8 +227,8 @@ func (cluster *Cluster) SetDBIOPSFromConfigurator() {
 }
 
 func (cluster *Cluster) SetTagsFromConfigurator() {
-	cluster.Conf.ProvTags = cluster.Configurator.GetConfigDBTags()
-	cluster.Conf.ProvProxTags = cluster.Configurator.GetConfigProxyTags()
+	cluster.Conf.ProvTags = cluster.Configurator.TagsString(configurator.TypeDB)
+	cluster.Conf.ProvProxTags = cluster.Configurator.TagsString(configurator.TypeProxy)
 	cluster.SetConfigRefreshCookie() //Need to refresh the config
 }
 
@@ -2333,6 +2334,7 @@ func (cluster *Cluster) SetProvProxySQLImage(value string) error {
 	cluster.SetProxiesReprovCookie()
 	return nil
 }
+
 // SetProvSphinxIndexName and SetProvSphinxIndexQuery: the plain index the Manticore image's
 // configuration declares (prov_opensvc_sphinx.go), applied at the proxy's next reprovision.
 func (cluster *Cluster) SetProvSphinxIndexName(value string) error {

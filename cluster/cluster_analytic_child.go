@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,7 +96,7 @@ func (cluster *Cluster) addAnalyticTags() {
 		return // the plugin is missing: ERR00132 at the seed
 	}
 	for _, tag := range append([]string{AnalyticDBTag}, m.Tags...) {
-		if !cluster.Configurator.HaveDBTag(tag) {
+		if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s for the destination %s", tag, m.Name)
 			cluster.AddDBTagConfig(tag)
 		}

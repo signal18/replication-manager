@@ -189,8 +189,8 @@ function DBConfigs({ selectedCluster, user, part }) {
   }
 
   useEffect(() => {
-    if (selectedCluster?.configurator?.configTags?.length > 0) {
-      const allTags = selectedCluster.configurator.configTags
+    if (selectedCluster?.configurator?.modules?.db?.catalogue?.length > 0) {
+      const allTags = selectedCluster.configurator.modules.db.catalogue
       setReplicationTags(allTags.filter((tag) => tag.category === 'replication'))
       setLogsTags(allTags.filter((tag) => tag.category === 'log'))
       setEngineTags(allTags.filter((tag) => tag.category === 'engine'))
@@ -201,11 +201,11 @@ function DBConfigs({ selectedCluster, user, part }) {
       setCharsetTags(allTags.filter((tag) => tag.category === 'charset'))
       setSystemTags(allTags.filter((tag) => tag.category === 'system'))
     }
-  }, [selectedCluster?.configurator?.configTags])
+  }, [selectedCluster?.configurator?.modules?.db?.catalogue])
 
   useEffect(() => {
-    if (selectedCluster?.configurator?.dbServersTags?.length > 0) {
-      const dbServersTagsWithName = selectedCluster.configurator.dbServersTags.map((tag) => {
+    if (selectedCluster?.configurator?.modules?.db?.tags?.length > 0) {
+      const dbServersTagsWithName = selectedCluster.configurator.modules.db.tags.map((tag) => {
         const repTag = replicationTags.length > 0 ? replicationTags.find((x) => x.name === tag) : null
         if (repTag) {
           return repTag
@@ -275,7 +275,7 @@ function DBConfigs({ selectedCluster, user, part }) {
     securityTags,
     charsetTags,
     systemTags,
-    selectedCluster?.configurator?.dbServersTags
+    selectedCluster?.configurator?.modules?.db?.tags
   ])
 
   const hFetchConfig = `**Pull Config On Start**\n\nWhen enabled (default), a database server fetches fresh configuration from replication-manager on startup.\n\nOn Kubernetes, disabling this skips that fetch entirely and starts from whatever configuration was already persisted on the server's own volume from a previous boot — nothing is re-fetched as a fallback. On other orchestrators, disabling it skips the on-start refresh the same way.\n\nThis is checked live on every startup, not baked into the server's spec at provision time — toggling it takes effect on the server's next restart.\n\nConfig: \`prov-db-start-fetch-config\``

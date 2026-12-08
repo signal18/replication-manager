@@ -241,14 +241,14 @@ type ChildType struct {
 	// Value: the replication plugin the child is fed by (repl-mariadb-mariadb-native,
 	// repl-mariadb-mariadb-cdc, repl-columnstore-columnstore-native): a kind of child is a
 	// replication plugin type, never a storage engine (the engine is chosen per index)
-	Value   string `json:"value"`
-	Label   string `json:"label"` // the plugin manifest's label
-	Help    string `json:"help"`
-	CDC     bool   `json:"cdc"`
+	Value string `json:"value"`
+	Label string `json:"label"` // the plugin manifest's label
+	Help  string `json:"help"`
+	CDC   bool   `json:"cdc"`
 	// Topology: the child's topology-target the kind needs ("" the default), its request's topology
 	Topology string `json:"topology,omitempty"`
 	// Staging: the kind takes the staging option (a detached copy, the native plugin only)
-	Staging bool `json:"staging,omitempty"`
+	Staging bool   `json:"staging,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Reason  string `json:"reason,omitempty"`
 	// Engines: the destination engines of an index through this kind (the MariaDB destination)
@@ -838,11 +838,11 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 		// PostgreSQL's own configuration, with the parallel query settings of an analytic server
 		cl.AddDBTagConfig(cluster.AnalyticDBTag)
 	} else {
-		cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
+		cl.SetDBTagsConfig(parent.Configurator.Tags(configurator.TypeDB))
 	}
 	// and its own: the tag of each index's engine (the child's engines are its own, not the parent's)
 	for _, tag := range childEngineTags(parent.Conf, plan.DBImage, plan.Indexes) {
-		if !cl.Configurator.HaveDBTag(tag) {
+		if !cl.Configurator.HaveTag(configurator.TypeDB, tag) {
 			cl.AddDBTagConfig(tag)
 		}
 	}

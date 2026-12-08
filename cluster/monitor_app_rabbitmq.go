@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net"
 	"net/http"
@@ -30,7 +31,8 @@ func init() { registerAppProductMonitor(rabbitmqProductMonitor{}) }
 
 type rabbitmqProductMonitor struct{}
 
-func (rabbitmqProductMonitor) Product() string { return "rabbitmq" }
+func (rabbitmqProductMonitor) Product() string          { return "rabbitmq" }
+func (rabbitmqProductMonitor) ConfiguratorType() string { return configurator.TypeRabbitMQ }
 
 // The bounds of one check (F4): the queues kept, the bytes read of one answer, the queues asked.
 const (
