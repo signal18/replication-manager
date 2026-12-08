@@ -64,3 +64,48 @@ func TestCpimportResultFrame(t *testing.T) {
 		t.Fatal("a refused row, an exit code or a fallback is not OK")
 	}
 }
+
+// TestCpimportVerbatim: rows without a quote, whose backslashes are all NULL fields, go as they are.
+func TestCpimportVerbatim(t *testing.T) {
+	for in, want := range map[string]bool{
+		"1\tabc\t\\N\n2\t\\N\tx\n": true,
+		"\\N\t1\n":                 true,
+		"1\t\\N":                   true,
+		"1\ta\\tb\n":               false, // an escaped tab
+		"1\t\\Nx\n":                false,
+		"1\tsay \"hi\"\n":          false,
+		"1\tback\\\\slash\n":       false,
+		"":                         true,
+	} {
+		if got := CpimportVerbatim([]byte(in)); got != want {
+			t.Errorf("%q: %v, want %v", in, got, want)
+		}
+	}
+}
+
+// BenchmarkEncodeCpimport: TPC-C order_line rows (about 70 bytes each).
+func BenchmarkEncodeCpimport(b *testing.B) {
+	var rows []byte
+	for i := 0; i < 100000; i++ {
+		rows = EncodeTSV(rows, []interface{}{"3001", "7", "42", "11", "88231", "42", "2026-12-08 10:11:12", "5", "432.17", "abcdefghijklmnopqrstuvwx"})
+	}
+	b.SetBytes(int64(len(rows)))
+	var out []byte
+	for i := 0; i < b.N; i++ {
+		out = EncodeCpimport(out[:0], rows)
+	}
+}
+
+// BenchmarkCpimportVerbatim: the check of the same rows, sent as they are.
+func BenchmarkCpimportVerbatim(b *testing.B) {
+	var rows []byte
+	for i := 0; i < 100000; i++ {
+		rows = EncodeTSV(rows, []interface{}{"3001", "7", "42", "11", "88231", "42", nil, "5", "432.17", "abcdefghijklmnopqrstuvwx"})
+	}
+	b.SetBytes(int64(len(rows)))
+	for i := 0; i < b.N; i++ {
+		if !CpimportVerbatim(rows) {
+			b.Fatal("not verbatim")
+		}
+	}
+}

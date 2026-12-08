@@ -275,7 +275,8 @@ func (s *cpimportSession) write(ctx context.Context, rows []byte, n int64) error
 			return ctx.Err()
 		}
 	}
-	// encoded and written in chunks of whole rows: a part of a gigabyte is never copied whole
+	// written in chunks of whole rows, as they are when they are cpimport's text already
+	// (CpimportVerbatim), else encoded: a part of a gigabyte is never copied whole
 	for len(rows) > 0 {
 		cut := len(rows)
 		if cut > cpimportChunk {
@@ -283,10 +284,14 @@ func (s *cpimportSession) write(ctx context.Context, rows []byte, n int64) error
 				cut = cpimportChunk + i + 1
 			}
 		}
-		s.buf = wire.EncodeCpimport(s.buf[:0], rows[:cut])
+		out := rows[:cut]
+		if !wire.CpimportVerbatim(out) {
+			s.buf = wire.EncodeCpimport(s.buf[:0], out)
+			out = s.buf
+		}
 		rows = rows[cut:]
 		s.conn.SetWriteDeadline(time.Now().Add(initPartDeadline))
-		if _, err := s.conn.Write(s.buf); err != nil {
+		if _, err := s.conn.Write(out); err != nil {
 			return fmt.Errorf("the stream to cpimport: %w", err)
 		}
 	}

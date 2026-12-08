@@ -952,6 +952,29 @@ func EncodeCpimport(buf, rows []byte) []byte {
 	return buf
 }
 
+// CpimportVerbatim: rows (LOAD DATA's text) are already cpimport's text, so they are sent as they
+// are, never re-encoded: no double quote, and every backslash the start of a NULL field (\N). An
+// empty field then reaches cpimport as an empty field, NULL, where EncodeCpimport encloses it: the
+// same NULL in ColumnStore, which stores the empty string as NULL whatever the loader. One pass
+// with the library's byte search: most parts (numbers, dates, plain text) take this path.
+func CpimportVerbatim(rows []byte) bool {
+	if bytes.IndexByte(rows, '"') >= 0 {
+		return false
+	}
+	for i := 0; ; {
+		k := bytes.IndexByte(rows[i:], '\\')
+		if k < 0 {
+			return true
+		}
+		k += i
+		if (k > 0 && rows[k-1] != '\t' && rows[k-1] != '\n') || k+1 >= len(rows) || rows[k+1] != 'N' ||
+			(k+2 < len(rows) && rows[k+2] != '\t' && rows[k+2] != '\n') {
+			return false
+		}
+		i = k + 2
+	}
+}
+
 // appendTSVUnescaped appends field f of EncodeTSV's text with its escapes undone.
 func appendTSVUnescaped(buf, f []byte) []byte {
 	for i := 0; i < len(f); i++ {
