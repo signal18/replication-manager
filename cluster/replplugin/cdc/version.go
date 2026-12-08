@@ -214,6 +214,7 @@ func (a *applier) startVersion(ctx context.Context, conn *sqlx.Conn, e wire.Sche
 	}
 	vs.Building = &wire.IndexVersion{UUID: uuid, GTID: e.GTID, At: time.Now().UTC().Format(time.RFC3339), Table: a.versionTable(e.Table, uuid, pg), Index: e.Index}
 	delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
+	a.recordDDL(done, e.Index)                      // made with the target's DDL tags now
 	addVersionIndex(uuid, e.Index)
 	if sub != nil {
 		vs.Building.Sub, vs.Building.Seq, vs.Building.Applied, vs.Building.At = true, sub.Seq, sub.Applied, sub.At
@@ -735,6 +736,7 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			}
 		}
 		delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
+		a.recordDDL(done, e.Index)                      // made with the target's DDL tags now
 		if strings.HasPrefix(done.Paused[e.Index], reloadRequiredPause) {
 			delete(done.Paused, e.Index)
 		}

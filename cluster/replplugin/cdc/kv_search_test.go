@@ -43,7 +43,7 @@ func (s *searchStore) SetAdd(ctx context.Context, sets map[string][]string, ttl 
 	return s.memStore.SetAdd(ctx, sets, ttl)
 }
 func (s *searchStore) WriteBatch() int { return 3 }
-func (s *searchStore) Map(context.Context, string, []string, []string) error {
+func (s *searchStore) Map(context.Context, string, []string, []string, map[string]bool) error {
 	s.typed = true
 	return nil
 }

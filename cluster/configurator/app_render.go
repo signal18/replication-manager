@@ -120,3 +120,20 @@ func (configurator *Configurator) AppTokens(t string, env map[string]string) map
 	}
 	return out
 }
+
+// TagRendersFiles tells whether a tag of type t selects a ruleset of its moduleset (a file of its
+// apps changes with it), false for a DDL tag (a destination's tables only) or a tag the moduleset
+// does not filter on.
+func (configurator *Configurator) TagRendersFiles(t, tag string) bool {
+	for _, rule := range configurator.Rulesets(t) {
+		if rule.Filter == "" || !filterMatchesTag(rule.Filter, tag) || !strings.HasPrefix(rule.Name, ModulesetOf(t)+".cnf") {
+			continue
+		}
+		for _, v := range rule.Variables {
+			if v.Class == "file" {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -33,7 +33,103 @@
 			]
 		}
 	], 
-	"filtersets": [], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 439, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "columnar", 
+						"f_table": "v_tags", 
+						"id": 395
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.storage.columnar"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 440, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "rowwise", 
+						"f_table": "v_tags", 
+						"id": 396
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.storage.rowwise"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 441, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "notextsearch", 
+						"f_table": "v_tags", 
+						"id": 397
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.text.notextsearch"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 442, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "nofastfetch", 
+						"f_table": "v_tags", 
+						"id": 398
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.docstore.nofastfetch"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 443, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "compression", 
+						"f_table": "v_tags", 
+						"id": 399
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.docstore.compression"
+		}
+	], 
 	"rulesets": [
 		{
 			"fset_name": null, 
@@ -66,12 +162,92 @@
 			"ruleset_public": false, 
 			"ruleset_type": "explicit", 
 			"rulesets": [
-				"manticore.svc.mrm.db.cnf.generic"
+				"manticore.svc.mrm.db.cnf.generic", 
+				"manticore.svc.mrm.db.cnf.ddlcolumnar", 
+				"manticore.svc.mrm.db.cnf.ddlrowwise", 
+				"manticore.svc.mrm.db.cnf.ddlnotextsearch", 
+				"manticore.svc.mrm.db.cnf.ddlnofastfetch", 
+				"manticore.svc.mrm.db.cnf.ddlcompression"
 			], 
 			"publications": [
 				"replication-manager"
 			], 
 			"id": 1196, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.storage.columnar", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlcolumnar", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1212, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.storage.rowwise", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlrowwise", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1213, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.text.notextsearch", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlnotextsearch", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1214, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.docstore.nofastfetch", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlnofastfetch", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1215, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.docstore.compression", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlcompression", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1216, 
 			"responsibles": [
 				"replication-manager"
 			]

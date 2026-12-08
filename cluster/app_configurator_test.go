@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,6 +47,17 @@ func TestAppConfiguratorPostgresModuleset(t *testing.T) {
 	}
 	if len(tags) != 0 || len(files) != 2 || files[0].Path != "/etc/postgresql/replication-manager.d/01_memory.conf" || files[1].Path != "/etc/postgresql/replication-manager.d/02_vacuum.conf" {
 		t.Fatalf("files: %+v tags %v", files, tags)
+	}
+	// the WAL base sizing comes with the tag walsizing (its monitor ensures it), never without
+	c.AddTag(configurator.TypePostgres, PostgresWalSizingTag)
+	env := appConfiguratorSizing(2048, 2, 1000)
+	env["%%ENV:SVC_CONF_ENV_PG_MAX_WAL_SIZE%%"] = strconv.FormatInt(configurator.PGMaxWalSizeMB(500), 10)
+	wal, tags, err := c.RenderAppFiles(configurator.TypePostgres, env)
+	if err != nil || len(wal) != 3 || tags[0] != PostgresWalSizingTag || !strings.Contains(wal[2].Content, "max_wal_size = 25600MB") || !strings.Contains(wal[2].Content, "wal_compression = lz4") {
+		t.Fatalf("walsizing: %v %v %+v", err, tags, wal)
+	}
+	if configurator.PGMaxWalSizeMB(10) != 4096 || configurator.PGMaxWalSizeMB(10000) != 65536 {
+		t.Fatal("max_wal_size bounded to [4 GB, 64 GB]")
 	}
 	for _, want := range []string{"shared_buffers = 512MB", "max_connections = 100", "maintenance_work_mem = 128MB"} {
 		if !strings.Contains(files[0].Content, want) {

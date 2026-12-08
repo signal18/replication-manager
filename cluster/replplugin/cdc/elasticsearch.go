@@ -42,7 +42,7 @@ import (
 // app's ELASTIC_PASSWORD secret, given by replication-manager in the plugin's environment, never
 // logged). Plain HTTP: the app template keeps TLS off on its HTTP layer, inside the cluster network.
 func NewElasticsearch() *KeyValue {
-	return newKeyValue("elasticsearch", func(cfg wire.Config, password string) (kvStore, error) {
+	kv := newKeyValue("elasticsearch", func(cfg wire.Config, password string) (kvStore, error) {
 		if cfg.Target.Host == "" || cfg.Target.Port == 0 {
 			return nil, fmt.Errorf("the Elasticsearch destination has no target (target-app)")
 		}
@@ -56,12 +56,53 @@ func NewElasticsearch() *KeyValue {
 			password: password,
 			name:     strings.ToLower(cfg.TargetName),
 			hc:       &http.Client{Timeout: esTimeout},
+			ddl:      esOptionsOf(cfg.TargetTags),
 		}
 		if err := e.ping(context.Background()); err != nil {
 			return nil, err
 		}
 		return e, nil
 	})
+	kv.ddl = func(tags []string) string { return esOptionsOf(tags).signature() }
+	return kv
+}
+
+// The Elasticsearch DDL tags (prov-elasticsearch-tags, CONFIGURATOR_TYPES.md step 3), applied to the
+// documents' index of a new version: nosource (synthetic _source, index.mapping.source.mode: the
+// document rebuilt from doc values, never stored; the CDC still reads its documents back),
+// keywordonly (strings keyword only, no full-text subfield), noindexnumerics (numeric fields not
+// indexed, their doc values kept: aggregations and sorts work, a range filter reads the doc values;
+// the partition column and the key columns stay indexed, filterColumnsOf), bestcompression
+// (index.codec best_compression).
+const (
+	ESTagNoSource        = "nosource"
+	ESTagKeywordOnly     = "keywordonly"
+	ESTagNoIndexNumerics = "noindexnumerics"
+	ESTagBestCompression = "bestcompression"
+)
+
+type esOptions struct {
+	synthetic, keywordOnly, noIndexNumerics, bestCompression bool
+}
+
+func esOptionsOf(tags []string) esOptions {
+	return esOptions{
+		synthetic:       hasTag(tags, ESTagNoSource),
+		keywordOnly:     hasTag(tags, ESTagKeywordOnly),
+		noIndexNumerics: hasTag(tags, ESTagNoIndexNumerics),
+		bestCompression: hasTag(tags, ESTagBestCompression),
+	}
+}
+
+func (o esOptions) signature() string {
+	v := func(on bool, yes, no string) string {
+		if on {
+			return yes
+		}
+		return no
+	}
+	return ddlSigOf(v(o.synthetic, "source=synthetic", "source=stored"), v(o.keywordOnly, "strings=keyword", "strings=keyword+text"),
+		v(o.noIndexNumerics, "numerics=doc_values", "numerics=indexed"), v(o.bestCompression, "codec=best_compression", "codec=default"))
 }
 
 // esTimeout bounds one HTTP call (a bulk of up to kvBatch actions); esMaxBody one response read.
@@ -74,6 +115,7 @@ type esStore struct {
 	base, user, password string
 	name                 string // target_name, "" the table's
 	hc                   *http.Client
+	ddl                  esOptions // the target's DDL tags
 
 	mu sync.Mutex
 	// fields: what the store knows of each documents' index's fields (set by Map, or read from
@@ -382,8 +424,15 @@ func (e *esStore) Clear(ctx context.Context, prefix string) (bool, error) {
 			return false, err
 		}
 	}
-	settings := fmt.Sprintf(`{"settings":{"index":{"auto_expand_replicas":"0-1","number_of_shards":%d}}}`, e.shards(ctx))
-	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table)), "application/json", []byte(settings)); err != nil {
+	index := map[string]interface{}{"auto_expand_replicas": "0-1", "number_of_shards": e.shards(ctx)}
+	if e.ddl.bestCompression {
+		index["codec"] = "best_compression"
+	}
+	if e.ddl.synthetic {
+		index["mapping.source.mode"] = "synthetic"
+	}
+	settings, _ := json.Marshal(map[string]interface{}{"settings": map[string]interface{}{"index": index}})
+	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table)), "application/json", settings); err != nil {
 		return false, err
 	}
 	meta := `{"settings":{"index":{"auto_expand_replicas":"0-1"}},"mappings":{"dynamic":false}}`
@@ -653,6 +702,35 @@ const esExact = int64(1) << 53
 // drift by cents over millions of rows). A DECIMAL whose one value cannot be exact (p > 15) is an
 // error: the index is refused rather than summed approximately.
 func esFieldType(t string) (map[string]interface{}, bool, int, int64, error) {
+	return esFieldTypeWith(t, esOptions{}, false)
+}
+
+// esFieldTypeWith is esFieldType with the DDL tags: keyword-only strings, numerics not indexed
+// unless keep (a column a reader filters on).
+func esFieldTypeWith(t string, o esOptions, keep bool) (map[string]interface{}, bool, int, int64, error) {
+	m, kw, sc, maxv, err := esFieldTypeDefault(t)
+	if err != nil {
+		return m, kw, sc, maxv, err
+	}
+	switch m["type"] {
+	case "keyword":
+		if o.keywordOnly {
+			m = map[string]interface{}{"type": "keyword"}
+		}
+	case "text":
+		if o.keywordOnly {
+			m, kw = map[string]interface{}{"type": "keyword", "ignore_above": 8191}, false
+		}
+	case "long", "unsigned_long", "double":
+		if o.noIndexNumerics && !keep {
+			m["index"] = false
+		}
+	}
+	return m, kw, sc, maxv, nil
+}
+
+// esFieldTypeDefault is the mapping without tags (esFieldType's).
+func esFieldTypeDefault(t string) (map[string]interface{}, bool, int, int64, error) {
 	l := strings.ToLower(strings.TrimSpace(t))
 	base := l
 	if i := strings.IndexAny(base, "( "); i >= 0 {
@@ -707,7 +785,7 @@ type esMeta struct {
 }
 
 // Map is kvMapper: the documents' index typed from the columns (made by Clear just before, empty).
-func (e *esStore) Map(ctx context.Context, table string, cols, types []string) error {
+func (e *esStore) Map(ctx context.Context, table string, cols, types []string, keep map[string]bool) error {
 	props := map[string]interface{}{}
 	f := &esFields{text: map[string]bool{}, scale: map[string]int{}}
 	for i, c := range cols {
@@ -715,7 +793,7 @@ func (e *esStore) Map(ctx context.Context, table string, cols, types []string) e
 		if i < len(types) {
 			t = types[i]
 		}
-		m, kw, sc, maxv, err := esFieldType(t)
+		m, kw, sc, maxv, err := esFieldTypeWith(t, e.ddl, keep[strings.ToLower(c)])
 		if err != nil {
 			return fmt.Errorf("column %s: %w", c, err)
 		}

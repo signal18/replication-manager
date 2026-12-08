@@ -18,7 +18,7 @@ func TestManticoreDDL(t *testing.T) {
 	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", Columns: []wire.Column{
 		{Name: "ol_w_id", Type: "int(11)"}, {Name: "ol_amount", Type: "decimal(6,2)"}, {Name: "o_entry_d", Type: "datetime"},
 		{Name: "c_last", Type: "varchar(16)"}, {Name: "i_id", Type: "int(10) unsigned"}, docIDColumn()}}
-	ddl, err := manticoreDDL(e)
+	ddl, err := manticoreDDL(e, nil)
 	want := "CREATE TABLE sales (ol_w_id bigint, ol_amount bigint, o_entry_d timestamp, c_last string attribute indexed, i_id int) engine='columnar'"
 	if err != nil || ddl != want {
 		t.Fatalf("%v\n%s\n%s", err, ddl, want)
@@ -35,9 +35,30 @@ func TestManticoreDDL(t *testing.T) {
 			return e
 		},
 	} {
-		if _, err := manticoreDDL(bad(e)); err == nil || !strings.Contains(err.Error(), why) {
+		if _, err := manticoreDDL(bad(e), nil); err == nil || !strings.Contains(err.Error(), why) {
 			t.Fatalf("%s: %v", why, err)
 		}
+	}
+}
+
+// The DDL tags (CONFIGURATOR_TYPES.md step 3): rowwise, notextsearch, nofastfetch (columnar only),
+// compression; a signature per effect, columnar the default.
+func TestManticoreDDLTags(t *testing.T) {
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales", Columns: []wire.Column{
+		{Name: "ol_w_id", Type: "int(11)"}, {Name: "c_last", Type: "varchar(16)"}, docIDColumn()}}
+	for tags, want := range map[string]string{
+		"notextsearch,nofastfetch,compression": "CREATE TABLE sales (ol_w_id bigint fast_fetch='0', c_last string attribute fast_fetch='0') engine='columnar' docstore_compression='lz4hc'",
+		"rowwise,nofastfetch":                  "CREATE TABLE sales (ol_w_id bigint, c_last string attribute indexed) engine='rowwise'",
+		"columnar":                             "CREATE TABLE sales (ol_w_id bigint, c_last string attribute indexed) engine='columnar'",
+	} {
+		ddl, err := manticoreDDL(e, strings.Split(tags, ","))
+		if err != nil || ddl != want {
+			t.Fatalf("%s: %v\n%s\n%s", tags, err, ddl, want)
+		}
+	}
+	m := &Manticore{}
+	if m.DDLSignature(nil) != m.DDLSignature([]string{"columnar", "other"}) || m.DDLSignature(nil) == m.DDLSignature([]string{"nofastfetch"}) {
+		t.Fatal("the signature follows the effect of the tags, columnar the default")
 	}
 }
 

@@ -88,6 +88,7 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 		}
 	}
 	cluster.indexPluginTags(idx)
+	cluster.indexTargetDefaultTags(idx)
 	if err := cluster.Conf.PutReplicationPluginIndex(idx); err != nil {
 		return err
 	}
@@ -737,6 +738,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 			var members []wire.Endpoint
 			missing := ""
 			memMB := 0
+			cfg.TargetTags = nil
 			for _, name := range config.IndexTargetApps(e.TargetApp) {
 				app := cluster.indexTargetApp(name)
 				if app == nil {
@@ -744,6 +746,14 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 					break
 				}
 				members = append(members, app.cdcEndpoint(e.TargetEngine))
+				if cfg.TargetTags == nil {
+					// the target type's tags (CONFIGURATOR_TYPES.md section 5): the destination's DDL
+					// tags, applied to a new version, a change marking the index reload required
+					if t := app.ConfiguratorType(); t != "" {
+						cfg.TargetTags = append([]string{}, cluster.Configurator.Tags(t)...)
+						sort.Strings(cfg.TargetTags)
+					}
+				}
 				if memMB == 0 {
 					if mb, err := config.ParseUnitMeasurementToInt("M,bytes", cluster.GetAppMemory(app.AppConfig), false); err == nil {
 						memMB = int(mb)
@@ -878,4 +888,58 @@ func rewriteReplPluginConfigs(paths []string, change func(*wire.Config)) error {
 		}
 	}
 	return nil
+}
+
+// AnalyticTargetTags are the DDL tags an analytic index gives its target app's type by default
+// (CONFIGURATOR_TYPES.md step 4): Manticore columnar, attributes only, no fast-fetch copy, lz4hc
+// docstore; Elasticsearch synthetic source, keyword-only strings, numerics not indexed (the
+// filtered columns excepted), best compression. Set at the put of the first index into an app of
+// the type, as the user's tags (unclaimed): the user may drop any of them, the indexes built after
+// take it at their next version.
+var AnalyticTargetTags = map[string][]string{
+	configurator.TypeManticore:     {"columnar", "notextsearch", "nofastfetch", "compression"},
+	configurator.TypeElasticsearch: {"nosource", "keywordonly", "noindexnumerics", "bestcompression"},
+}
+
+// indexTargetDefaultTags gives the target app's type of idx its analytic tags when no index of the
+// cluster writes into an app of that type yet (the first one sets the type's defaults; a later put
+// never sets back a tag the user dropped). A default excluding a tag in force is skipped.
+func (cluster *Cluster) indexTargetDefaultTags(idx config.ReplicationPluginIndex) {
+	t := cluster.indexTargetType(idx)
+	defaults := AnalyticTargetTags[t]
+	if len(defaults) == 0 {
+		return
+	}
+	for _, e := range cluster.Conf.ReplicationPluginIndexList() {
+		if e.Name != idx.Name && cluster.indexTargetType(e) == t {
+			return // the type has its tags already, the user's choice since
+		}
+	}
+	for _, tag := range defaults {
+		if cluster.Configurator.HaveTag(t, tag) {
+			continue
+		}
+		skip := false
+		for _, other := range configurator.ExclusiveGroup(t, tag) {
+			if other != tag && cluster.Configurator.HaveTag(t, other) {
+				skip = true
+			}
+		}
+		if skip {
+			continue
+		}
+		if err := cluster.AddTypeTag(t, tag, configurator.ClaimUser); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Index %s: %s tag %s not set: %s", idx.Name, t, tag, err)
+		}
+	}
+}
+
+// indexTargetType is the configurator type of the first target app of idx, "" without one.
+func (cluster *Cluster) indexTargetType(idx config.ReplicationPluginIndex) string {
+	for _, name := range config.IndexTargetApps(idx.TargetApp) {
+		if app := cluster.indexTargetApp(name); app != nil {
+			return app.ConfiguratorType()
+		}
+	}
+	return ""
 }

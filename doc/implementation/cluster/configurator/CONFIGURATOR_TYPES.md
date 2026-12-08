@@ -166,9 +166,62 @@ type Configurator struct {
   pending change in approval mode, before only a pull copy was); WARN0168 stays while another type
   waits. GUI: Configs > Apps, one block per app type the cluster has (its moduleset, its catalogue as
   pills, the claims, the per-type Accept). The configurator part of a type exists from the first app
-  of the type (`newAppList`). The consumers (the analytic CDC indexes) call `AddTypeTag` with
-  `index:<name>` in step 3, where their tags are defined.
-- 2e: T13 regtests for db and proxy at each sub-step.
+  of the type (`newAppList`), with the tags its monitor relies on (`appMonitorTags`, claimed by
+  `monitor:<name>`: php `status`, postgres `walsizing`).
+- 2e: T13 regtests for db and proxy at each sub-step (dev3, cluster dev3): after 2b and after 2c
+  switchover and failover PASS, ProxySQL stale offline row PASS; proxy read backend reconciliation
+  and config cookie push basic FAIL as on the baseline of 13:58 (before this job); the failover test
+  leaves its old master stopped (db2), which the next test's DisableSemisync dereferences (a nil
+  connection): a regtest fragility, not this work (loose ends).
+- **A configuration of 4.0.1 never reaches a 3.1 app** (08/12, after an untagged php ruleset change
+  was reverted on the collector before any refresh took it): the modulesets are shared with the 3.1
+  instances through the back office's refresh, and 3.1 renders the unfiltered rulesets of every app
+  type it knows. A 4.0.1 addition to an app moduleset is a TAGGED ruleset (a filterset
+  `<engine>.<category>.<tag>`, `compliance_modulesets.py`'s `filterset`), the tag ensured by the 4.0.1
+  consumer (a monitor, an index); 3.1 has no tag for an app type.
+
+### Step 3 (08/12): DDL tags of the CDC destinations
+
+On the collector as empty contextual rulesets on their filtersets (the catalogue of the type; source
+in the back office's `compliance/modulesets/`), applied by the destination plugin to the tables of a
+**new version** only (`wire.Config.TargetTags`, filled where an index resolves its target app; the
+plugin keeps per index the DDL signature its table was made with, `wire.Applied.DDL`, and marks an
+index reload required when the target's tags give another one: `cdc/ddltags.go`):
+
+| Type | Tag (filterset) | DDL |
+|---|---|---|
+| manticore | `columnar` (storage), default | `engine='columnar'` |
+| manticore | `rowwise` (storage), exclusive with columnar | `engine='rowwise'` (no docstore copy) |
+| manticore | `notextsearch` (text) | strings `string attribute` (no full-text field) |
+| manticore | `nofastfetch` (docstore) | `fast_fetch='0'` on every attribute of a columnar table: the `.spds` of a columnar table is the fast-fetch copy of its attributes (9.23 GB of a 177-chunk test index; 391 KB -> 80 KB measured on 20k rows) |
+| manticore | `compression` (docstore) | `docstore_compression='lz4hc'` |
+| elasticsearch | `nosource` (source) | synthetic `_source` (`index.mapping.source.mode`, basic licence on 8.17.4): the document rebuilt from doc values, never stored; the CDC still reads its documents back (`_source: enabled false` would break its updates) |
+| elasticsearch | `keywordonly` (mapping) | strings `keyword` only, no full-text subfield |
+| elasticsearch | `noindexnumerics` (mapping) | numeric fields `index: false`, doc values kept (aggregations, sorts, a range filter on doc values); **kept indexed: the partition column and the key columns** (the destination's key and the source tables' key columns, `filterColumnsOf`: what the index definition already knows a reader filters on); another filtered column gets an index option when a client needs it (decided 08/12) |
+| elasticsearch | `bestcompression` (storage) | `index.codec: best_compression` |
+
+Dropped (08/12): Manticore `nosecondary` (32.1.3 builds the secondary indexes whatever the option:
+the attribute option `secondary_index='0'` and the table option `secondary_indexes='0'` are accepted
+silently, the `.spidx` files still written; the searchd setting acts at query time only) and
+`stored` (a stored text field cannot be filtered on; no consumer needs highlights: added when a
+full-text consumer asks).
+
+### Step 4 (08/12): the analytic defaults
+
+The first index put into an app of a type gives the type its analytic tags (`AnalyticTargetTags`,
+`indexTargetDefaultTags`) as the user's tags (unclaimed: the user may drop any; a later put never sets
+back a dropped one; a default excluding a tag in force is skipped): Manticore columnar, notextsearch,
+nofastfetch, compression; Elasticsearch nosource, keywordonly, noindexnumerics, bestcompression.
+
+### PostgreSQL WAL base sizing (08/12)
+
+Collector ruleset `postgres.svc.mrm.db.cnf.walsizing` (1217) on filterset `postgres.storage.walsizing`,
+file `replication-manager.d/03_wal.conf`: `max_wal_size` = `SVC_CONF_ENV_PG_MAX_WAL_SIZE` (5% of the
+plan's disk within [4 GB, 64 GB], `configurator.PGMaxWalSizeMB`, from prov-db-disk-size for an engine
+server, the app's disk otherwise), `min_wal_size` 2GB, `checkpoint_timeout` 15min,
+`checkpoint_completion_target` 0.9, `wal_compression` lz4 (PostgreSQL 15+; the template runs 17). The
+PostgreSQL monitor ensures the tag (`appMonitorTags`), so every 4.0.1 PostgreSQL app renders it and a
+3.1 one never does.
 
 ## 8. Loose ends (updated at each milestone; nothing is done while one is open without a decision)
 
@@ -194,8 +247,11 @@ For this job:
 | Item | State |
 |---|---|
 | ClickHouse and PHP have no product monitor | done 08/12 (2b): monitor_clickhouse, monitor_php; `prov-app-configurator` migrated and deleted |
-| Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL first; config-level tags for Manticore/Kafka after #1495 |
+| Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL (done 08/12); config-level tags for Manticore/Kafka after #1495 |
 | PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
-| PostgreSQL WAL sizing | to do on the collector (postgres moduleset, T21) as **base sizing** (decided: a 1 GB max_wal_size is wrong for any sized server; measured on an analytic PostgreSQL: 76 checkpoints in 36 min, the load from 161k to about 50k rows/s): max_wal_size 5% of prov-db-disk-size within [4 GB, 64 GB] (bounded, F3), min_wal_size 2 GB, checkpoint_timeout 15 min, checkpoint_completion_target 0.9, wal_compression lz4; a token for max_wal_size computed from the disk |
+| PostgreSQL WAL sizing | done 08/12: tagged ruleset 1217, ensured by the PostgreSQL monitor (section 7b); not yet seen live on a PostgreSQL app (dev3 test per engine) |
+| Regtest fragility | the failover regtest leaves the old master stopped; the next test's `DisableSemisync` dereferences its nil connection (panic, recovered by the API): owners to fix |
+| Index claims | no index relies on a tag yet (the analytic defaults are the user's); `ReleaseTypeTag` is there for the first consumer that does |
+| dev3 test per engine | open: Manticore and Elasticsearch indexes built with the DDL tags, a tag change marking reload required, php status, PostgreSQL WAL, ClickHouse monitor values |
 | A php app whose operator chose an http check | the migration gives it `app-monitor-mode php` (its type needs its monitor); a custom `app-monitor-path` / expected status is no longer checked (the routes still are). Accepted 08/12: the php monitor checks the site (`GET /`) and the pool |
 | Accept flow per type | done 08/12 (2c): `accept-compliance/{type}`, a binary upgrade pending in approval mode |

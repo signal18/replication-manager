@@ -583,6 +583,13 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(err)
 			return
 		}
+		// an index built with other DDL tags than its target's now: reload required
+		if a.checkDDLTags(&done) {
+			if err := writeApplied(appliedPath, done); err != nil {
+				a.setErr(err)
+				return
+			}
+		}
 		a.startedVersions = true
 	}
 	a.setBases(&done)

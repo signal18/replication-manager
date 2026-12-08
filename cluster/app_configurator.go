@@ -50,6 +50,27 @@ func appConfiguratorTypeOf(cnf *config.AppConfig) string {
 	return ""
 }
 
+// PostgresWalSizingTag is the postgres tag of the WAL base sizing (collector ruleset
+// postgres.svc.mrm.db.cnf.walsizing), which the PostgreSQL monitor relies on (appMonitorTags).
+const PostgresWalSizingTag = "walsizing"
+
+// appMonitorTags are the configurator tags an app's monitor relies on and the consumer that claims
+// them: a product monitor's (AppProductMonitorTags: the php pool status), the PostgreSQL monitor's
+// WAL base sizing (a 1 GB max_wal_size is wrong for any sized server). Tags a 3.1 instance never
+// matches, so a 4.0.1 configuration reaches only the 4.0.1 apps.
+func appMonitorTags(app *App) (string, []string) {
+	mode := strings.ToLower(strings.TrimSpace(app.AppConfig.AppMonitorMode))
+	if mode == AppMonitorModePostgres || app.ConfiguratorType() == configurator.TypePostgres {
+		return "monitor:postgres", []string{PostgresWalSizingTag}
+	}
+	if m, ok := appProductMonitorByName(mode); ok {
+		if mt, ok := m.(AppProductMonitorTags); ok {
+			return "monitor:" + m.Product(), mt.ConfiguratorTags()
+		}
+	}
+	return "", nil
+}
+
 // appMonitorModeOfEngine is the monitor mode of an app whose configuration named the engine of the
 // former prov-app-configurator: the monitor that declares that configurator type ("" none).
 func appMonitorModeOfEngine(engine string) string {
@@ -218,6 +239,8 @@ func (cluster *Cluster) appConfiguratorEnv(app *App) map[string]string {
 	for k, v := range manticoreConfiguratorSizing(int(memMB), cores) {
 		env[k] = v
 	}
+	diskGB, _ := config.ParseUnitMeasurementToInt("G,bytes,required", cluster.GetAppDisk(app.AppConfig), true)
+	env["%%ENV:SVC_CONF_ENV_PG_MAX_WAL_SIZE%%"] = strconv.FormatInt(configurator.PGMaxWalSizeMB(int64(diskGB)), 10)
 	env["%%ENV:SVC_NAMESPACE%%"] = cluster.Name
 	env["%%ENV:SVC_NAME%%"] = app.Name
 	env["%%ENV:SERVER_PORT%%"] = app.Port

@@ -937,6 +937,7 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		done.Inits[wire.InitKey(in.Index, in.Schema, in.Table)] = in.GTID
 		if !idx.TableMode() && !slices.Contains(done.Indexes, in.Index) {
 			done.Indexes = append(done.Indexes, in.Index)
+			a.recordDDL(done, in.Index) // its table made with the target's DDL tags now
 		}
 		// the init's end is a position like a checkpoint's: recorded in the destination once its
 		// rows are committed (each partition's part commits on its own, so after them, before

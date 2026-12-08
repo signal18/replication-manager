@@ -125,10 +125,21 @@ func (cluster *Cluster) applyTypeTagChange(t, tag string, add bool) {
 	if p, _ := cluster.Conf.TypeTags(t); p != nil {
 		*p = cluster.Configurator.TagsString(t)
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: its apps render it at their next reprovision", verb, t, tag)
-	for _, app := range cluster.GetAppsCopy() {
-		if app != nil && app.ConfiguratorType() == t {
-			app.SetReprovCookie()
+	if cluster.Configurator.TagRendersFiles(t, tag) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: its apps render it at their next reprovision", verb, t, tag)
+		for _, app := range cluster.GetAppsCopy() {
+			if app != nil && app.ConfiguratorType() == t {
+				app.SetReprovCookie()
+			}
+		}
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: a DDL tag, the indexes written into its apps take it at their next version (reload)", verb, t, tag)
+	}
+	// the indexes written into an app of the type carry its tags (TargetTags): their plugins see
+	// the change, an index built with other DDL tags is marked reload required
+	if cluster.HasAnalyticChild() {
+		if err := cluster.writeReplPluginIndexes(); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "%s tag %s: the index configurations not written: %s", t, tag, err)
 		}
 	}
 	cluster.Save()

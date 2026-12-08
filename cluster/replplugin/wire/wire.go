@@ -113,6 +113,11 @@ type Config struct {
 	// TargetMemoryMB: the memory of the app the index is written into (its plan), 0 unknown; a
 	// destination sizes its write buffers from it (Manticore: the RT table's rt_mem_limit)
 	TargetMemoryMB int `toml:"target_memory_mb,omitzero" json:"targetMemoryMb,omitempty"`
+	// TargetTags: the configurator tags in force for the target app's type (prov-<type>-tags,
+	// CONFIGURATOR_TYPES.md), filled where the index resolves its target app. A destination applies
+	// its DDL tags (Manticore, Elasticsearch) to the tables of a new version only; a change of them
+	// on a built index marks it reload required (Applied.DDL), the live table is never altered
+	TargetTags []string `toml:"target_tags,omitempty" json:"targetTags,omitempty"`
 	// ManticoreSingleTable: a partitioned Manticore index written into one real-time table, not
 	// one per partition under a distributed table of its name (the default,
 	// replication-plugin-manticore-per-partition): one table took the 16 writers' REPLACEs
@@ -1047,6 +1052,10 @@ type Applied struct {
 	// scratch (a version a stop of the reader interrupted: never resumed); cleared when a new
 	// version of its table starts. A tracked state, shown in the index status.
 	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
+	// DDL: per index (its name), the DDL its destination made its table with (DDLTagged's
+	// signature of the target tags): a different signature now marks the index reload required.
+	// No entry: made before the tags, with the destination's defaults
+	DDL map[string]string `json:"ddl,omitempty"`
 	// SourceTime: the source time (unix) of the last transaction applied, from its checkpoint's
 	// manifest: the link's delay after a restart, before its next checkpoint is applied
 	SourceTime int64 `json:"sourceTime,omitempty"`

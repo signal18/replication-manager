@@ -38,6 +38,19 @@ func (configurator *Configurator) GetConfigMaxBinlogTotalSize() string {
 	return strconv.FormatInt(size, 10)
 }
 
+// PGMaxWalSizeMB is PostgreSQL's max_wal_size, in MB, for a disk of diskGB (the postgres tag
+// walsizing, CONFIGURATOR_TYPES.md): 5% of the disk within [4 GB, 64 GB], bounded both ways (F3):
+// a 1 GB max_wal_size forced a checkpoint every 30 s under a load, 64 GB bounds a large disk.
+func PGMaxWalSizeMB(diskGB int64) int64 {
+	return min(max(diskGB*1024*5/100, 4096), 65536)
+}
+
+// GetConfigPGMaxWalSize is PGMaxWalSizeMB of prov-db-disk-size (4 GB when unknown).
+func (configurator *Configurator) GetConfigPGMaxWalSize() string {
+	diskGB, _ := config.ParseUnitMeasurementToInt("G,bytes,required", configurator.ClusterConfig.ProvDisk, true)
+	return strconv.FormatInt(PGMaxWalSizeMB(int64(diskGB)), 10)
+}
+
 func (configurator *Configurator) GetConfigRelaySpaceLimit() string {
 	return strconv.Itoa(10 * 1024 * 1024)
 }

@@ -34,6 +34,9 @@ type Manticore struct {
 	report func([]string)
 	// memMB: the memory of the app the table is written into (Configure), its rt_mem_limit's base
 	memMB int
+	// tags: the target's configurator tags (Configure, wire.Config.TargetTags), the DDL of the tables
+	// MakeTable makes (manticoreDDL)
+	tags []string
 	// db: the app's pool the version operations run on (VersionTables, Configure)
 	db *sqlx.DB
 	// single, rtMemMB: one real-time table per index instead of one per partition
@@ -79,6 +82,7 @@ func (m *Manticore) SetColumnScales(table string, scales map[string]int) {
 // partitioning makes its real-time tables, one per partition (unless ManticoreSingleTable).
 func (m *Manticore) Configure(cfg wire.Config) {
 	m.memMB = cfg.TargetMemoryMB
+	m.tags = append([]string(nil), cfg.TargetTags...)
 	m.single = cfg.ManticoreSingleTable
 	m.rtMemMB = cfg.ManticoreRTMemLimitMB
 	m.threads = threadsOf(cfg.Threads)
@@ -271,9 +275,59 @@ func manticoreType(mariadb string) string {
 	return ""
 }
 
+// The Manticore DDL tags (prov-manticore-tags, CONFIGURATOR_TYPES.md step 3), applied to the tables
+// of a new version: rowwise (row-wise attribute storage; columnar, the default, its exclusive
+// alternative), notextsearch (strings attributes only, no full-text field), nofastfetch (no copy of
+// the columnar attributes in the docstore, fast_fetch='0': the .spds of a columnar table is that
+// copy, 9 GB of a 177-chunk index), compression (docstore_compression='lz4hc'). nosecondary and
+// stored were dropped (08/12): Manticore 32.1.3 builds the secondary indexes whatever the option,
+// and a stored text field cannot be filtered on.
+const (
+	ManticoreTagRowwise      = "rowwise"
+	ManticoreTagColumnar     = "columnar"
+	ManticoreTagNoTextSearch = "notextsearch"
+	ManticoreTagNoFastFetch  = "nofastfetch"
+	ManticoreTagCompression  = "compression"
+)
+
+// manticoreDDLOptions are the DDL settings the tags give (defaults: columnar, strings full-text
+// indexed, fast fetch, the docstore's default compression).
+type manticoreDDLOptions struct {
+	rowwise, noText, noFastFetch, lz4hc bool
+}
+
+func manticoreOptionsOf(tags []string) manticoreDDLOptions {
+	return manticoreDDLOptions{
+		rowwise:     hasTag(tags, ManticoreTagRowwise) && !hasTag(tags, ManticoreTagColumnar),
+		noText:      hasTag(tags, ManticoreTagNoTextSearch),
+		noFastFetch: hasTag(tags, ManticoreTagNoFastFetch),
+		lz4hc:       hasTag(tags, ManticoreTagCompression),
+	}
+}
+
+// DDLSignature is DDLTagged.
+func (m *Manticore) DDLSignature(tags []string) string {
+	o := manticoreOptionsOf(tags)
+	engine, text, fetch, comp := "engine=columnar", "text=indexed", "fast_fetch=1", "docstore=lz4"
+	if o.rowwise {
+		engine, fetch = "engine=rowwise", "fast_fetch=-"
+	} else if o.noFastFetch {
+		fetch = "fast_fetch=0"
+	}
+	if o.noText {
+		text = "text=none"
+	}
+	if o.lz4hc {
+		comp = "docstore=lz4hc"
+	}
+	return ddlSigOf(engine, text, fetch, comp)
+}
+
 // manticoreDDL is the CREATE TABLE of e: the document id is Manticore's id, every other column
-// an attribute or field of its type, columnar storage (an analytic index).
-func manticoreDDL(e wire.SchemaElement) (string, error) {
+// an attribute or field of its type, columnar storage (an analytic index) unless the tags say
+// otherwise (manticoreOptionsOf).
+func manticoreDDL(e wire.SchemaElement, tags []string) (string, error) {
+	o := manticoreOptionsOf(tags)
 	if !manticoreName.MatchString(e.Table) {
 		return "", fmt.Errorf("table %q: a Manticore table name is letters, digits and _", e.Table)
 	}
@@ -295,9 +349,23 @@ func manticoreDDL(e wire.SchemaElement) (string, error) {
 		if mt == "" {
 			return "", fmt.Errorf("column %s: Manticore has no type for %s, cast it in the query", c.Name, c.Type)
 		}
+		if o.noText {
+			mt = strings.TrimSuffix(mt, " indexed")
+		}
+		if o.noFastFetch && !o.rowwise {
+			mt += " fast_fetch='0'"
+		}
 		defs = append(defs, c.Name+" "+mt)
 	}
-	return fmt.Sprintf("CREATE TABLE %s (%s) engine='columnar'", e.Table, strings.Join(defs, ", ")), nil
+	engine := "columnar"
+	if o.rowwise {
+		engine = "rowwise"
+	}
+	opts := ""
+	if o.lz4hc {
+		opts = " docstore_compression='lz4hc'"
+	}
+	return fmt.Sprintf("CREATE TABLE %s (%s) engine='%s'%s", e.Table, strings.Join(defs, ", "), engine, opts), nil
 }
 
 // withRTMemLimit adds the table option rt_mem_limit to a CREATE TABLE (0: Manticore's default).
@@ -315,7 +383,7 @@ func withRTMemLimit(ddl string, mb int) string {
 // "all" table) is made with its first rows under the distributed table of its name
 // (ensurePartitions).
 func (m *Manticore) MakeTable(ctx context.Context, conn *sqlx.Conn, e wire.SchemaElement) error {
-	ddl, err := manticoreDDL(e)
+	ddl, err := manticoreDDL(e, m.tags)
 	if err != nil {
 		return err
 	}

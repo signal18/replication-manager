@@ -206,13 +206,10 @@ func (cluster *Cluster) newAppList() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: configurator type %s: %s", app.Name, t, err)
 		}
 		// the tags its monitor relies on, claimed by the monitor
-		if m, ok := appProductMonitorByName(app.AppConfig.AppMonitorMode); ok {
-			if mt, ok := m.(AppProductMonitorTags); ok {
-				for _, tag := range mt.ConfiguratorTags() {
-					if err := cluster.AddTypeTag(t, tag, "monitor:"+m.Product()); err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s", app.Name, err)
-					}
-				}
+		consumer, tags := appMonitorTags(app)
+		for _, tag := range tags {
+			if err := cluster.AddTypeTag(t, tag, consumer); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s", app.Name, err)
 			}
 		}
 	}

@@ -45,3 +45,18 @@ func TestClusterTypeTags(t *testing.T) {
 		t.Fatal("no refusal left, no state")
 	}
 }
+
+// The first analytic index into a Manticore app gives the type its analytic DDL tags as the user's
+// (CONFIGURATOR_TYPES.md step 4); an exclusive one already in force is kept.
+func TestIndexTargetDefaultTags(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	cl.Apps = []*App{{Id: "ap1", Name: "manticore1", AppConfig: &config.AppConfig{AppMonitorMode: "manticore"}}}
+	cl.Configurator.SetTags(configurator.TypeManticore, []string{"rowwise"})
+	cl.indexTargetDefaultTags(config.ReplicationPluginIndex{Name: "sales", TargetApp: "manticore1"})
+	if cl.Conf.ProvManticoreTags != "rowwise,notextsearch,nofastfetch,compression" {
+		t.Fatalf("%q", cl.Conf.ProvManticoreTags)
+	}
+	if err := cl.DropTypeTag(configurator.TypeManticore, "notextsearch", configurator.ClaimUser); err != nil {
+		t.Fatalf("a default is the user's: %v", err)
+	}
+}

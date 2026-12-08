@@ -49,6 +49,8 @@ type KeyValue struct {
 	open  func(cfg wire.Config, password string) (kvStore, error)
 	store kvStore
 	ttl   int
+	// ddl: the DDL signature of the target tags (DDLTagged), nil for a store without DDL tags
+	ddl func(tags []string) string
 	// versions: the store versions its tables (Configure: Elasticsearch without target_name)
 	versions bool
 	// format, payload: the index's target_format and target_payload, resolved (OpenStore)
@@ -182,8 +184,10 @@ type kvIniter interface {
 // kvMapper is a store that types the index's fields from the columns' MariaDB types before the
 // first document (Elasticsearch: an explicit mapping, so a datetime is a date and a decimal a
 // double rather than what dynamic mapping guesses from the first value).
+// keep: the columns the index definition knows a reader filters on (its partition column and its
+// key columns), kept indexed whatever the tags (Elasticsearch's noindexnumerics).
 type kvMapper interface {
-	Map(ctx context.Context, table string, cols, types []string) error
+	Map(ctx context.Context, table string, cols, types []string, keep map[string]bool) error
 }
 
 // kvBatcher is a store with its own write batch (documents per call): Elasticsearch's _bulk is
@@ -260,7 +264,15 @@ func newKeyValue(name string, open func(wire.Config, string) (kvStore, error)) *
 	return &KeyValue{name: name, open: open}
 }
 
-func (k *KeyValue) Name() string                   { return k.name }
+func (k *KeyValue) Name() string { return k.name }
+
+// DDLSignature is DDLTagged: the store's, "" for a store without DDL tags.
+func (k *KeyValue) DDLSignature(tags []string) string {
+	if k.ddl == nil {
+		return ""
+	}
+	return k.ddl(tags)
+}
 func (k *KeyValue) SetCheckpoint(c checkpointInfo) { k.ck = c }
 func (*KeyValue) Refuse(TableDesc) string          { return "" }
 func (*KeyValue) Session() []string                { return nil }
@@ -532,7 +544,7 @@ func (k *KeyValue) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaEle
 		for _, c := range e.Columns[:len(e.Columns)-1] {
 			cols, types = append(cols, c.Name), append(types, c.Type)
 		}
-		if err := m.Map(ctx, e.Table, cols, types); err != nil {
+		if err := m.Map(ctx, e.Table, cols, types, filterColumnsOf(e)); err != nil {
 			return fmt.Errorf("the fields of %s: %w", e.Table, err)
 		}
 	}
@@ -984,4 +996,22 @@ func (k *KeyValue) DocIDHolders(ctx context.Context, _ *sqlx.Conn, _ string, tab
 // id is checked before its write (writeRows), so the count reports nothing.
 func (*KeyValue) DocIDCount(context.Context, *sqlx.Conn, string, string) (int64, int64, error) {
 	return 0, 0, nil
+}
+
+// filterColumnsOf: the columns the index definition knows a reader filters on: its partition
+// column, its key and the key columns of its source tables (the driving key), lower-cased.
+func filterColumnsOf(e wire.SchemaElement) map[string]bool {
+	keep := map[string]bool{}
+	if e.PartitionColumn != "" {
+		keep[strings.ToLower(e.PartitionColumn)] = true
+	}
+	for _, c := range e.Key {
+		keep[strings.ToLower(c)] = true
+	}
+	for _, sk := range e.SourceKeys {
+		for _, c := range sk.Columns {
+			keep[strings.ToLower(c)] = true
+		}
+	}
+	return keep
 }
