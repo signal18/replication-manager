@@ -361,6 +361,12 @@ func (s *selectSource) rangeWidth(ctx context.Context, lo, hi int64) int64 {
 // boundsWithin is bounds inside one lane (lead: the span of the key's leading column; nil the whole
 // key), its ranges cut width keys apart when the key is one integer column (0: rangeWidth).
 func (s *selectSource) boundsWithin(ctx context.Context, lead *dbhelper.KeyLead, width int64) (func() (keyRange, bool, error), error) {
+	return s.boundsWithinOn(ctx, s.conn, lead, width)
+}
+
+// boundsWithinOn is boundsWithin with its bounds cut on conn: a lane's reader cuts its own on its
+// session (its consistent snapshot, the same as every reader's), never one session for every lane.
+func (s *selectSource) boundsWithinOn(ctx context.Context, conn *sqlx.Conn, lead *dbhelper.KeyLead, width int64) (func() (keyRange, bool, error), error) {
 	schema, table, key := s.driveKey()
 	if len(key) == 1 {
 		lo, hi, ok := int64(0), int64(0), false
@@ -369,7 +375,7 @@ func (s *selectSource) boundsWithin(ctx context.Context, lead *dbhelper.KeyLead,
 		} else {
 			var q string
 			var err error
-			if lo, hi, ok, q, err = dbhelper.IntegerKeySpan(ctx, s.conn, schema, table, key[0]); err != nil {
+			if lo, hi, ok, q, err = dbhelper.IntegerKeySpan(ctx, conn, schema, table, key[0]); err != nil {
 				return nil, fmt.Errorf("%w (%s)", err, q)
 			}
 		}
@@ -393,7 +399,8 @@ func (s *selectSource) boundsWithin(ctx context.Context, lead *dbhelper.KeyLead,
 	}
 	var after []interface{}
 	return func() (keyRange, bool, error) {
-		upTo, q, err := dbhelper.SelectRangeUpperKeyWithin(ctx, s.conn, schema, table, key, after, s.step, lead)
+		defer timeStage(stageBoundCut)()
+		upTo, q, err := dbhelper.SelectRangeUpperKeyWithin(ctx, conn, schema, table, key, after, s.step, lead)
 		if err != nil {
 			return keyRange{}, false, fmt.Errorf("%w (%s)", err, q)
 		}
@@ -541,17 +548,6 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	if err != nil {
 		return true, err
 	}
-	type lane struct {
-		next func() (keyRange, bool, error)
-		cut  int // the ranges cut so far, numbered in the lane
-	}
-	newLane := func(lead *dbhelper.KeyLead) (*lane, error) {
-		next, err := s.boundsWithin(ctx, lead, width)
-		if err != nil {
-			return nil, err
-		}
-		return &lane{next: next}, nil
-	}
 	var pendingLanes []*dbhelper.KeyLead
 	for i := range leads {
 		pendingLanes = append(pendingLanes, &leads[i])
@@ -559,20 +555,13 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 	if len(leads) == 0 {
 		pendingLanes = []*dbhelper.KeyLead{nil}
 	}
-	// at most one lane per reader read at once: a lane done, the next one opens
-	openLanes := min(len(s.readers), len(pendingLanes))
 	laneNote.Store(int64(len(leads)))
-	// the ranges are numbered as cut within their lane, and the chunks of a lane go to sink in that
-	// order (the key's order): a destination partition then receives its rows in key order, part
-	// after part, and its table's pages land contiguous (replication-plugin-load-pk-order). The lanes
-	// are cut in turn (round-robin), so the readers read several lanes at once and a part holds the
-	// rows of several partitions. At most 2 ranges per reader are between their cut and their
-	// hand-over (inFlight: T18), the ones read ahead of a slow range of their lane waiting for it.
-	type numbered struct {
-		lane, i int
-		r       keyRange
-	}
-	ranges := make(chan numbered)
+	// each reader takes a lane and reads it whole, in key order: it cuts the lane's range bounds on
+	// its own session, then reads each range (the bounds of every lane cut in turn on one session,
+	// 7 ms each, held 16 readers to that session's pace: 320k rows/s, 08/12), then takes the next
+	// lane still pending. The ranges of a lane are numbered as cut and go to sink in that order (the
+	// key's order): a destination partition then receives its rows in key order, part after part.
+	// At most 2 ranges per reader are between their cut and their hand-over (inFlight: T18).
 	inFlight := make(chan struct{}, 2*len(s.readers))
 	type result struct {
 		lane, i int
@@ -580,81 +569,65 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 		err     error
 	}
 	out := make(chan result)
-	var wg, readers sync.WaitGroup
-	var boundErr error
-	wg.Add(1)
-	go func() { // the bounds, on conn, the open lanes in turn
-		defer wg.Done()
-		defer close(ranges)
-		active := map[int]*lane{}
-		var order []int // the open lanes' ids, in turn
-		nextID := 0
-		open := func() error {
-			for len(active) < openLanes && len(pendingLanes) > 0 {
-				l, err := newLane(pendingLanes[0])
-				if err != nil {
-					return err
-				}
-				pendingLanes = pendingLanes[1:]
-				active[nextID] = l
-				order = append(order, nextID)
-				nextID++
-			}
-			return nil
+	var mu sync.Mutex
+	nextID := 0
+	takeLane := func() (int, *dbhelper.KeyLead, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(pendingLanes) == 0 {
+			return 0, nil, false
 		}
-		if err := open(); err != nil {
-			boundErr = err
-			cancel()
-			return
-		}
-		for turn := 0; len(order) > 0; {
-			select {
-			case inFlight <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			turn %= len(order)
-			id := order[turn]
-			l := active[id]
-			r, more, err := l.next()
-			if err != nil {
-				boundErr = err
-				cancel()
-				return
-			}
-			select {
-			case ranges <- numbered{id, l.cut, r}:
-			case <-ctx.Done():
-				return
-			}
-			l.cut++
-			if more {
-				turn++
-				continue
-			}
-			// the lane is done: the next one takes its turn
-			delete(active, id)
-			order = append(order[:turn], order[turn+1:]...)
-			if err := open(); err != nil {
-				boundErr = err
-				cancel()
-				return
-			}
-		}
-	}()
+		l := pendingLanes[0]
+		pendingLanes = pendingLanes[1:]
+		id := nextID
+		nextID++
+		return id, l, true
+	}
+	var readers sync.WaitGroup
 	for _, c := range s.readers {
 		readers.Add(1)
 		go func(c *sqlx.Conn) {
 			defer readers.Done()
-			for r := range ranges {
-				ch, err := s.readRangeEncoded(ctx, c, r.r, enc)
+			send := func(r result) bool {
+				defer timeStage(stageHandOver)()
 				select {
-				case out <- result{lane: r.lane, i: r.i, c: ch, err: err}:
+				case out <- r:
+					return true
 				case <-ctx.Done():
+					return false
+				}
+			}
+			for {
+				id, lead, ok := takeLane()
+				if !ok {
 					return
 				}
+				next, err := s.boundsWithinOn(ctx, c, lead, width)
 				if err != nil {
+					send(result{lane: id, err: err})
 					return
+				}
+				for i := 0; ; i++ {
+					wait := timeStage(stageInFlightWait)
+					select {
+					case inFlight <- struct{}{}:
+					case <-ctx.Done():
+						wait()
+						return
+					}
+					wait()
+					r, more, err := next()
+					if err != nil {
+						send(result{lane: id, i: i, err: err})
+						return
+					}
+					ch, err := s.readRangeEncoded(ctx, c, r, enc)
+					if !send(result{lane: id, i: i, c: ch, err: err}) || err != nil {
+						return
+					}
+					if !more {
+						break
+					}
 				}
 			}
 		}(c)
@@ -682,10 +655,6 @@ func (s *selectSource) eachEncoded(parent context.Context, enc rowEncoder, sink 
 		if ferr != nil {
 			cancel()
 		}
-	}
-	wg.Wait()
-	if ferr == nil {
-		ferr = boundErr
 	}
 	if ferr == nil {
 		ferr = parent.Err()

@@ -128,7 +128,7 @@ type applier struct {
 	// up with it (applyVersions); zero: no hold
 	holdLiveUntil time.Time
 	versions      []wire.IndexVersions
-	// ahead: the checkpoints read ahead for the next load window (readAhead), by sequence
+	// ahead: checkpoints read ahead, by sequence (none since the init's write pool reads its parts as they come)
 	aheadMu sync.Mutex
 	ahead   map[int64]*readCheckpoint
 	// startedVersions: this process dropped the versions its start found building
@@ -727,45 +727,20 @@ func (a *applier) applyPending(ctx context.Context, db *sqlx.DB, done *wire.Appl
 			}
 			cp = &readCheckpoint{seq: seq, m: m, files: files}
 		}
-		if !transacted {
-			if window := a.loadWindow(cp, run[i+1:], &next); len(window) > 1 {
-				// the load mode: init parts written at once, the position the highest
-				// checkpoint with every one before it applied; the next window's parts read and
-				// decompressed meanwhile (the target idled 20 s between windows, dev3 04/12)
-				after := run[min(i+len(window), len(run)):]
-				if next != nil && len(after) > 0 && after[0] == next.seq {
-					after = after[1:]
-				}
-				ahead := a.readAhead(after, filesBytes(cp.files))
-				applied, err := a.applyInitWindow(ctx, db, window, done)
-				ahead()
-				for _, w := range window {
-					releaseSpool(w.files) // applied or to read again: its spooled entries go
-				}
-				for _, w := range window[:applied] {
-					done.Seq = w.seq
-					if w.m.GTID != "" {
-						done.GTID = w.m.GTID
-					}
-				}
-				if applied > 0 {
-					if err := a.save(appliedPath, *done); err != nil {
-						failed = err
-						break
-					}
-					for _, w := range window[:applied] {
-						a.tr.Ack(w.seq)
-					}
-					a.progressed(*done)
-					a.tellInFlight()
-				}
-				if err != nil {
-					failed = err
-					break
-				}
-				i += len(window) - 1
-				continue
+		if !transacted && threadsOf(a.cfg.Threads) > 1 && a.loadsConcurrently(cp.m) {
+			// the load mode: the init's parts written by one pool of writers as the publisher cuts
+			// them (applyInitStream), the position the highest part with every earlier one written;
+			// the run read before is stale once it returns: the queue is read again
+			n, err := a.applyInitStream(ctx, db, cp, done, appliedPath)
+			next = n
+			if err != nil {
+				failed = err
+				break
 			}
+			// the queue as it is now, from the position the pool reached
+			run, _ = continuous(done.Seq, a.tr.Pending(done.Seq), func() (int64, bool) { return publishedMark(a.tr) })
+			i = -1
+			continue
 		}
 		var before wire.Applied
 		if transacted {
@@ -968,39 +943,7 @@ type readCheckpoint struct {
 	files map[string][]byte
 }
 
-// readAhead reads, in the background, up to a window's checkpoints of seqs (the in-flight count,
-// and loadWindowBytesMax of them, each the size of the part measured), each decompressed into the
-// spool, for the next load window to take (readCached) while this one writes; the function
-// returned waits for the reads.
-func (a *applier) readAhead(seqs []int64, partBytes int64) func() {
-	k := min(a.inFlight().N(), len(seqs))
-	if partBytes > 0 {
-		k = min(k, int(loadWindowBytes()/partBytes))
-	}
-	if k <= 0 {
-		return func() {}
-	}
-	var wg sync.WaitGroup
-	for _, seq := range seqs[:k] {
-		wg.Add(1)
-		go func(seq int64) {
-			defer wg.Done()
-			m, files, err := readSeq(a.tr, seq)
-			if err != nil {
-				return // read again, and its error said, when its turn comes
-			}
-			a.aheadMu.Lock()
-			if a.ahead == nil {
-				a.ahead = map[int64]*readCheckpoint{}
-			}
-			a.ahead[seq] = &readCheckpoint{seq: seq, m: m, files: files}
-			a.aheadMu.Unlock()
-		}(seq)
-	}
-	return wg.Wait
-}
-
-// readCached is checkpoint seq read ahead (readAhead), else read now.
+// readCached is checkpoint seq read ahead, else read now.
 func (a *applier) readCached(seq int64) (wire.Manifest, map[string][]byte, error) {
 	a.aheadMu.Lock()
 	c := a.ahead[seq]

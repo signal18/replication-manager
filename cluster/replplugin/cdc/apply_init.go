@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -487,67 +486,6 @@ type ConcurrentInitLoader interface {
 	LoadsInitConcurrently(engine string) bool
 }
 
-// loadWindow is the load mode of an init (between its init-start, the -schema element, and its
-// init-end, the last part): cp, an init part that is not the last, and the parts of the same init
-// after it in rest, up to replication-plugin-threads checkpoints, to apply at once
-// (applyInitWindow). The checkpoint read past the window (another element, the init-end, a part
-// of another init) is left in next, applied after the window in order. One checkpoint (cp
-// alone) when the destination does not load concurrently, a thread only, or cp is not such a part.
-func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckpoint) []*readCheckpoint {
-	window := []*readCheckpoint{cp}
-	n := a.inFlight().N()
-	if n < 2 || !a.loadsConcurrently(cp.m) {
-		return window
-	}
-	in := cp.m.Init
-	held := filesBytes(cp.files)
-	// the next parts read at once (each its own decompression: one after the other they held the
-	// writers 21 s per window of four parts of a gigabyte, dev3 04/12), as many as the window's
-	// count and its bytes allow, the first part's size the measure of the others'
-	k := min(n-1, len(rest))
-	capBytes := loadWindowBytes()
-	if held > 0 {
-		if byBytes := int((capBytes - held) / held); byBytes < k {
-			k = byBytes
-			a.setVersionNote(fmt.Sprintf("load window of %d parts instead of %d: %d MB parts, the window bounded to %d MB (the spool's room: replication-plugin-spool-max-gb, its filesystem's free space)", max(k, 0)+1, n, held>>20, capBytes>>20))
-		}
-	}
-	if k <= 0 {
-		return window
-	}
-	read := make([]*readCheckpoint, k)
-	var wg sync.WaitGroup
-	for i := 0; i < k; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			if m, files, err := a.readCached(rest[i]); err == nil {
-				read[i] = &readCheckpoint{seq: rest[i], m: m, files: files}
-			}
-		}(i)
-	}
-	wg.Wait()
-	stop := false
-	for _, c := range read {
-		switch {
-		case stop || c == nil:
-			stop = true // read again, and its error said, when its turn comes
-			if c != nil {
-				releaseSpool(c.files)
-			}
-		case held >= capBytes:
-			stop = true
-			releaseSpool(c.files) // the window's bytes (its parts' files, spooled or in memory: T18)
-		case c.m.Init == nil || c.m.Init.Last || c.m.Init.Index != in.Index || c.m.Init.Schema != in.Schema || c.m.Init.Table != in.Table || !a.loadsConcurrently(c.m):
-			*next, stop = c, true
-		default:
-			window = append(window, c)
-			held += filesBytes(c.files)
-		}
-	}
-	return window
-}
-
 // loadWindowBytesMax: the most bytes of parts a load window holds when they are held in memory (no
 // spool: tests, a capture without a directory)
 const loadWindowBytesMax = 4 << 30
@@ -604,84 +542,6 @@ func (a *applier) loadsConcurrently(m wire.Manifest) bool {
 	return ok && l.LoadsInitConcurrently(loadEngine(idx, !a.cfg.NoShadow))
 }
 
-// applyInitWindow applies the init parts of a load window at once: prepared one at a time (the
-// partitions they need made ahead), then written concurrently, the threads shared between them.
-// It returns how many of the window's first parts are applied whole, in order: the position
-// moves to the last of them; a part applied after a failed one is applied again, its keys
-// deleted first (initPartFailed).
-func (a *applier) applyInitWindow(ctx context.Context, db *sqlx.DB, window []*readCheckpoint, done *wire.Applied) (int, error) {
-	defer timeStage(stageWindow)()
-	in := window[0].m.Init
-	idx, ok := a.indexByID(in.Index)
-	if !ok || done.Paused[in.Index] != "" || a.initSuperseded(in) {
-		return len(window), nil // an index no longer configured or paused, or its init superseded: its parts skipped
-	}
-	key := wire.InitKey(in.Index, in.Schema, in.Table)
-	withDeletes := a.initPartDeletes(key)
-	// each part written as soon as it is prepared (its partitions and load tables made, one part
-	// at a time: metadata), the next one prepared meanwhile: the target idled while a whole window
-	// was prepared (04/12)
-	// one pool of replication-plugin-threads writers for the whole window: each job (a part's
-	// partition, or slice of rows) takes a writer once its turn has come (orderTurns), never while
-	// it waits for it. The threads split between the parts (threads/len(window) each) with each
-	// partition's writes in turn left three to five LOAD sessions where 16 were in flight (08/12)
-	slots := make(chan struct{}, threadsOf(a.cfg.Threads))
-	unordered := !keyOrderedLoad(idx.TargetEngineName())
-	started := time.Now()
-	errs := make([]error, len(window))
-	rows := make([]int64, len(window))
-	var wg sync.WaitGroup
-	turns := map[string]chan struct{}{} // each load table's latest writer in the window (orderTurns)
-	for i, c := range window {
-		wire.MapManifestSchemas(&c.m, a.cfg.SchemaMap)
-		c.m.Tables = intoTable(c.m.Tables, buildTable(done, c.m.Init.Schema, c.m.Init.Table))
-		a.markInitTables(c.m.Tables)
-		if c.m.SourceTime > 0 {
-			a.mu.Lock()
-			a.lastSourceTime = c.m.SourceTime
-			a.mu.Unlock()
-		}
-		w, err := a.prepareInitPart(ctx, db, idx, c.m, c.files, withDeletes, building(done, c.m.Init.Schema, c.m.Init.Table))
-		if err != nil {
-			errs[i] = err // the parts after it not started: applied again with it
-			break
-		}
-		if w == nil {
-			continue
-		}
-		w.slots, w.unordered = slots, unordered
-		a.orderTurns(w, turns)
-		wg.Add(1)
-		go func(i int, w *initWrite) {
-			defer wg.Done()
-			defer func() {
-				if p := recover(); p != nil {
-					errs[i] = fmt.Errorf("panic in the write: %v", p)
-				}
-			}()
-			rows[i], errs[i] = a.writeInitPart(ctx, db, idx, w, max(1, len(w.groups)))
-		}(i, w)
-	}
-	wg.Wait()
-	// the rows counted of the parts applied in order only: those after a failed one are
-	// applied again, and counted then
-	var total int64
-	for i, err := range errs {
-		if err != nil {
-			a.initPartFailed(key)
-			return i, fmt.Errorf("checkpoint %d: %w", window[i].seq, err)
-		}
-		a.initRowsAdd(key, rows[i])
-		total += rows[i]
-	}
-	a.initPartsApplied(key)
-	// the rows/s of this count in flight: the next window one more, or one less (tuner)
-	if took := time.Since(started).Seconds(); took > 0 && len(window) == a.inFlight().N() {
-		a.inFlight().Observe(float64(total) / took)
-	}
-	return len(window), nil
-}
-
 // initWrite is an init part ready to be written: its rows split by partition (or by thread).
 type initWrite struct {
 	m           wire.Manifest
@@ -700,7 +560,7 @@ type initWrite struct {
 	// fresh: a version's part with no delete pass, its rows new to the table (TableFiles.Fresh);
 	// partitioned: its groups are the destination's partitions (TableFiles.Partition)
 	fresh, partitioned bool
-	// slots: the window's writers, shared by its parts (applyInitWindow), taken once a job's turn
+	// slots: the window's writers, shared by its parts (applyInitStream), taken once a job's turn
 	// has come; nil: the part's own threads. unordered: the destination's engine gains nothing from
 	// rows written in key order (keyOrderedLoad): no turn, every writer at once
 	slots     chan struct{}
@@ -764,7 +624,7 @@ func (w *initWrite) rows() int64 {
 // prepareInitPart makes the partitions an init part's rows need and splits its rows by
 // partition; nil when the part holds no rows (an empty last part). It runs on the target's
 // metadata (partitions made ahead), so the parts of a load window are prepared one at a time,
-// then written at once (applyInitWindow).
+// then written at once (applyInitStream).
 func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index, m wire.Manifest, files map[string][]byte, withDeletes bool, v *wire.IndexVersion) (*initWrite, error) {
 	defer timeStage(stagePrepare)()
 	if len(m.Tables) == 0 {
@@ -813,9 +673,13 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 	groups, skipped := initGroups(m.Tables, files, pt, time.Now().UTC())
 	if pt == nil {
 		// a table not partitioned: one group, one worker, unless the destination's writes
-		// of an init's rows are independent (InitRowsSplitter): the part's rows then split
-		// into one slice per thread, applied in parallel (an init's keys are distinct)
-		if sp, ok := a.dest.(InitRowsSplitter); ok && sp.SplitsInitRows() {
+		// of an init's rows are independent (InitRowsSplitter), or the part loads a version of a
+		// column store (keyOrderedLoad: no page order to keep, its writers all write the one table
+		// at once; one writer per part held a DuckDB version to as many writers as parts queued,
+		// 08/12): the part's rows then split into one slice per thread, applied in parallel (an
+		// init's keys are distinct)
+		sp, ok := a.dest.(InitRowsSplitter)
+		if (ok && sp.SplitsInitRows()) || (v != nil && a.loadsConcurrently(m) && !keyOrderedLoad(idx.TargetEngineName())) {
 			if g := groups[""]; g != nil {
 				groups = splitRows(g, threadsOf(a.cfg.Threads))
 			}

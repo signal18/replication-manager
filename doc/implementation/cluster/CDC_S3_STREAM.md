@@ -422,7 +422,17 @@ the in-flight tuner settling at 11-13. Decided:
    disk-safety bound only (F3, `loadWindowBytes`): half the spool's bound (`spool_max_mb`, default
    64 GB; 32 GB when the TOML has none) and half the free space above the spool's reserve, never under 4 GB; when it limits the
    window, the status says so (`versionNote`). Without a spool (parts in memory) the bound stays 4 GB.
-   The window's writers are one pool of `replication-plugin-threads` (08/12): each job (a part's
+   No windows since 08/12 (`applyInitStream`): one pool of `replication-plugin-threads` writers spans the
+   init, each part read, prepared and handed to the pool as soon as the publisher has cut it, a writer
+   that ends taking the next job at once (a window written whole before the next was read left the
+   writers idle between windows and held only the parts queued when it started: 1, 8, 8, 3 for 16
+   threads). At most twice the threads' parts and the window's bytes are held; the position moves to the
+   highest part with every earlier one written whole, saved as it moves; the first threads' parts delete
+   their keys first (what a previous attempt may have written), the next ones insert only. A column
+   store's version that is not partitioned is sliced per thread. On the publisher, each lane's reader
+   cuts its own range bounds on its session (one session cut them for every lane, 7 ms each: 320k
+   rows/s); the stages `bound cut`, `in-flight wait` and `hand-over` time the readers' waits.
+   Within the pool (08/12): each job (a part's
    partition, or slice) takes a writer once its turn has come, never while it waits for it; the threads
    split between the parts with each partition written in turn left 3 to 5 LOAD sessions. The turn (one
    writer per table, in the source's order, for contiguous pages) is kept for the key-ordered engines

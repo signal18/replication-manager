@@ -16,25 +16,28 @@ import (
 // times it ran. A stage whose busy time follows the wall time while the others wait is the serial
 // one. Bounded (T18): one entry per stage name, the names fixed below.
 const (
-	stageSourceRead = "source read"       // the init's range SELECTs, read whole
-	stageEncode     = "encode"            // rows to TSV, split per destination partition
-	stageHandOff    = "hand-off"          // a part handed to an upload: the wait for a free one
-	stageRoomWait   = "room wait"         // the transport's wait for room (the reader's in flight)
-	stageCompress   = "compress+write"    // a checkpoint compressed and written (per upload)
-	stageRead       = "read+decompress"   // the reader's read of a checkpoint
-	stagePrepare    = "prepare"           // a part's partitions made, its rows grouped
-	stageWrite      = "write part"        // a part's rows written into the target (per part)
-	stageWindow     = "load window"       // a load window, wall time (its parts at once)
-	stageApplyOne   = "apply checkpoint"  // a checkpoint applied alone (not in a window)
-	stageIdle       = "reader idle"       // the reader's wait between two passes
-	stageInitEnd    = "init-end assembly" // a version's partitions put together (checks, exchanges, drops)
-	stageExchange   = "exchanges"         // the exchanges of the assembly, one after the other
-	stagePkOrder    = "pk order rebuild"  // a load table rebuilt in primary-key order (per table, at once)
-	stageAnalyze    = "analyze"           // the init-end's ANALYZE TABLE
-	stageDocIDCheck = "doc id check"      // the count of rows and distinct document ids of a table
+	stageSourceRead   = "source read"       // the init's range SELECTs, read whole
+	stageBoundCut     = "bound cut"         // a range's upper key found on the source (per range, its reader's session)
+	stageInFlightWait = "in-flight wait"    // a reader waiting for room among the ranges read and not handed over yet
+	stageHandOver     = "hand-over"         // a reader waiting for the in-order sink to take its range
+	stageEncode       = "encode"            // rows to TSV, split per destination partition
+	stageHandOff      = "hand-off"          // a part handed to an upload: the wait for a free one
+	stageRoomWait     = "room wait"         // the transport's wait for room (the reader's in flight)
+	stageCompress     = "compress+write"    // a checkpoint compressed and written (per upload)
+	stageRead         = "read+decompress"   // the reader's read of a checkpoint
+	stagePrepare      = "prepare"           // a part's partitions made, its rows grouped
+	stageWrite        = "write part"        // a part's rows written into the target (per part)
+	stageWindow       = "load window"       // a load window, wall time (its parts at once)
+	stageApplyOne     = "apply checkpoint"  // a checkpoint applied alone (not in a window)
+	stageIdle         = "reader idle"       // the reader's wait between two passes
+	stageInitEnd      = "init-end assembly" // a version's partitions put together (checks, exchanges, drops)
+	stageExchange     = "exchanges"         // the exchanges of the assembly, one after the other
+	stagePkOrder      = "pk order rebuild"  // a load table rebuilt in primary-key order (per table, at once)
+	stageAnalyze      = "analyze"           // the init-end's ANALYZE TABLE
+	stageDocIDCheck   = "doc id check"      // the count of rows and distinct document ids of a table
 )
 
-var stageOrder = []string{stageSourceRead, stageEncode, stageHandOff, stageRoomWait, stageCompress,
+var stageOrder = []string{stageBoundCut, stageInFlightWait, stageSourceRead, stageHandOver, stageEncode, stageHandOff, stageRoomWait, stageCompress,
 	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stagePkOrder, stageExchange, stageAnalyze, stageDocIDCheck, stageIdle}
 
 type stageAcc struct {
