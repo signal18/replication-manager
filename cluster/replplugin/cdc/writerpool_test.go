@@ -102,3 +102,20 @@ func TestInitWriters(t *testing.T) {
 		t.Fatal("no budget: the threads", n)
 	}
 }
+
+// A MyRocks version is loaded straight into its table's partitions (MyRocks refuses EXCHANGE
+// PARTITION): no load table; every other engine keeps its load tables.
+func TestVersionInPartitions(t *testing.T) {
+	a := &applier{dest: InnoDB{}}
+	if !a.versionInPartitions(wire.Index{Name: "r", TargetEngine: "RocksDB"}) {
+		t.Fatal("MyRocks: in the partitions")
+	}
+	for _, e := range []string{"", "InnoDB", "Aria", "DuckDB", "Columnstore"} {
+		if a.versionInPartitions(wire.Index{Name: "x", TargetEngine: e}) {
+			t.Fatalf("%q: load tables", e)
+		}
+	}
+	if (&applier{dest: &poolDest{}}).versionInPartitions(wire.Index{TargetEngine: "RocksDB"}) {
+		t.Fatal("a destination without the interface: load tables")
+	}
+}

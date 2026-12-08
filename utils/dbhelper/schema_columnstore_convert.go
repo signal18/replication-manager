@@ -311,13 +311,27 @@ func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string,
 // nothing is written on the server's disk. CHARACTER SET binary: the bytes are the
 // source's, in the column's charset already.
 func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name string, data []byte) (string, error) {
+	return LoadDataLocalPartition(ctx, conn, schema, table, "", name, data)
+}
+
+// LoadDataLocalPartition is LoadDataLocal into one partition of schema.table (INTO TABLE ...
+// PARTITION (p): a row outside it is refused), the whole table when partition is "". MariaDB and
+// MySQL (LOAD DATA LOCAL); PostgreSQL has no LOAD DATA: an error, nothing run.
+func LoadDataLocalPartition(ctx context.Context, conn *sqlx.Conn, schema, table, partition, name string, data []byte) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("LOAD DATA into %s.%s: MariaDB's and MySQL's, not PostgreSQL's", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
 	}
+	into := quoted
+	if partition != "" {
+		into += " PARTITION (" + QuoteMySQLIdentifier(partition) + ")"
+	}
 	mysql.RegisterReaderHandler(name, func() io.Reader { return bytes.NewReader(data) })
 	defer mysql.DeregisterReaderHandler(name)
-	query := "LOAD DATA LOCAL INFILE 'Reader::" + name + "' INTO TABLE " + quoted + " CHARACTER SET binary"
+	query := "LOAD DATA LOCAL INFILE 'Reader::" + name + "' INTO TABLE " + into + " CHARACTER SET binary"
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }

@@ -686,7 +686,7 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 		}
 	}
 	var targets map[string]string
-	if v != nil && pt != nil && a.keeper() == nil {
+	if v != nil && pt != nil && a.keeper() == nil && !a.versionInPartitions(idx) {
 		// a version: each partition into a table of its own, exchanged in at the init-end (a
 		// VersionKeeper loads its version's own objects through Apply)
 		if targets, err = a.partLoadTables(ctx, db, idx, t.Schema, v, in.Table, groups); err != nil {
@@ -1594,4 +1594,11 @@ func (a *applier) initSuperseded(in *wire.InitPart) bool {
 		return false
 	}
 	return a.superseded(wire.InitKey(in.Index, in.Schema, in.Table))
+}
+
+// versionInPartitions: the destination loads a version of idx straight into its table's partitions
+// (VersionPartitionLoader), no load table.
+func (a *applier) versionInPartitions(idx wire.Index) bool {
+	l, ok := a.dest.(VersionPartitionLoader)
+	return ok && l.LoadsVersionInPartitions(loadEngine(idx, !a.cfg.NoShadow))
 }

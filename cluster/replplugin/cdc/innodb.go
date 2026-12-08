@@ -157,13 +157,29 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 			return q, err
 		}
-		loaded, q, err := LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
+		// a MyRocks version's part straight into its partition of the version table
+		// (LoadsVersionInPartitions); any other load into the table, as before
+		partition := ""
+		if (InnoDB{}).LoadsVersionInPartitions(engine) {
+			partition = t.Partition
+		}
+		loaded, q, err := LoadRowsLocalWith(schema, table, func() (string, error) {
+			return dbhelper.LoadDataLocalPartition(ctx, conn, schema, table, partition, name, files[t.Inserts])
+		})
 		if err != nil || loaded {
 			return q, err
 		}
 		t.Deletes, t.DeleteRows = "", 0 // deleted already: the rows inserted
 	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
+}
+
+// LoadsVersionInPartitions is VersionPartitionLoader: a MyRocks version's parts are loaded straight
+// into the version table's partitions (LOAD DATA ... PARTITION (p)), no load table: MyRocks refuses
+// EXCHANGE PARTITION with any table, even one of the same definition (Error 1736, 08/12), so the
+// load tables could never be put in place.
+func (InnoDB) LoadsVersionInPartitions(engine string) bool {
+	return strings.EqualFold(strings.TrimSpace(engine), "rocksdb")
 }
 
 // InitWriterMB is InitWriterCoster: a LOAD DATA of one MyRocks part holds its rows' write batch until
