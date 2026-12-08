@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"modset_name": "rabbitmq.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 379, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"modset_name": "rabbitmq.svc.mrm.db", 
+			"modulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 380, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/90-cloud18-sizing.conf\",\"fmt\":\"# sized from the app plan by replication-manager: the memory alarm at 60% of the app memory, absolute\\nvm_memory_high_watermark.absolute = %%ENV:SVC_CONF_ENV_RABBITMQ_MEMORY%%MB\\n\"}", 
+					"var_updated": "2026-12-08 09:10:39", 
+					"var_name": "rabbitmq_sizing_conf", 
+					"id": 6395
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1205, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1206, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

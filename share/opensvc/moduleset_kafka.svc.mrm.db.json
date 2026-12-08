@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"kafka.svc.mrm.db.cnf"
+			], 
+			"modset_name": "kafka.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 373, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"kafka.svc.mrm.db.cnf"
+			], 
+			"modset_name": "kafka.svc.mrm.db", 
+			"modulesets": [
+				"kafka.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 374, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "kafka.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/opt/kafka/config/cloud18-sizing.env\",\"fmt\":\"# sized from the app plan by replication-manager, read by the start command before the broker\\nexport KAFKA_HEAP_OPTS=\\\"-Xms%%ENV:SVC_CONF_ENV_KAFKA_HEAP%%m -Xmx%%ENV:SVC_CONF_ENV_KAFKA_HEAP%%m\\\"\\nexport KAFKA_NUM_NETWORK_THREADS=%%ENV:SVC_CONF_ENV_KAFKA_NETWORK_THREADS%%\\nexport KAFKA_NUM_IO_THREADS=%%ENV:SVC_CONF_ENV_KAFKA_IO_THREADS%%\\n\"}", 
+					"var_updated": "2026-12-08 09:09:53", 
+					"var_name": "kafka_sizing_env", 
+					"id": 6392
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1199, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "kafka.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"kafka.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1200, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

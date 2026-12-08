@@ -150,6 +150,26 @@ func appConfiguratorSizing(memMB, cores, iops int) map[string]string {
 		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_QUERY_MEMORY%%":   mb(memMB * 60 / 100),
 		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%":     mb(memMB / 4),
 		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_THREADS%%":        s(cores),
+		// Elasticsearch (elasticsearch ruleset): the JVM heap half the app memory (the rest for the
+		// file system cache Lucene reads through), at most 31 GB (compressed object pointers)
+		"%%ENV:SVC_CONF_ENV_ES_HEAP%%": s(clamp(memMB/2, 256, 31744)),
+		// Kafka (kafka ruleset): the broker's heap a third of the memory, at most 6 GB (the log is
+		// read through the page cache, not the heap); network threads one per core from 3, I/O
+		// threads two per core from 8 (the broker's defaults)
+		"%%ENV:SVC_CONF_ENV_KAFKA_HEAP%%":            s(clamp(memMB/3, 256, 6144)),
+		"%%ENV:SVC_CONF_ENV_KAFKA_NETWORK_THREADS%%": s(clamp(cores, 3, 32)),
+		"%%ENV:SVC_CONF_ENV_KAFKA_IO_THREADS%%":      s(clamp(2*cores, 8, 64)),
+		// Memcached (memcached ruleset): the item memory 75% of the app memory in MB, a worker
+		// thread per core from 4 (its default)
+		"%%ENV:SVC_CONF_ENV_MEMCACHED_MEMORY%%":  s(memMB * 75 / 100),
+		"%%ENV:SVC_CONF_ENV_MEMCACHED_THREADS%%": s(clamp(cores, 4, 64)),
+		// Valkey (valkey ruleset): maxmemory 70% of the app memory in MB (the rest for the fork of
+		// a rewrite of its append-only file and the buffers), an I/O thread per core up to 8
+		"%%ENV:SVC_CONF_ENV_VALKEY_MAXMEMORY%%":  s(memMB * 70 / 100),
+		"%%ENV:SVC_CONF_ENV_VALKEY_IO_THREADS%%": s(clamp(cores, 1, 8)),
+		// RabbitMQ (rabbitmq ruleset): its memory alarm at 60% of the app memory in MB, an absolute
+		// value: without a container memory limit the relative default reads the host's memory
+		"%%ENV:SVC_CONF_ENV_RABBITMQ_MEMORY%%":         s(memMB * 60 / 100),
 		"%%ENV:SVC_CONF_ENV_MAX_CONNECTIONS%%":         s(connections),
 		"%%ENV:SVC_CONF_ENV_INNODB_BUFFER_POOL_SIZE%%": s(memMB / 4),
 		"%%ENV:SVC_CONF_ENV_JOIN_BUFFER_SIZE%%":        s(clamp(memMB/4/connections, 1, 64)),

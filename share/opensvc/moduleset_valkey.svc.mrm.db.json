@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"valkey.svc.mrm.db.cnf"
+			], 
+			"modset_name": "valkey.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 377, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"valkey.svc.mrm.db.cnf"
+			], 
+			"modset_name": "valkey.svc.mrm.db", 
+			"modulesets": [
+				"valkey.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 378, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "valkey.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# sized from the app plan by replication-manager, the server's configuration file\\nmaxmemory %%ENV:SVC_CONF_ENV_VALKEY_MAXMEMORY%%mb\\nmaxmemory-policy allkeys-lru\\nio-threads %%ENV:SVC_CONF_ENV_VALKEY_IO_THREADS%%\\n\"}", 
+					"var_updated": "2026-12-08 09:10:24", 
+					"var_name": "valkey_sizing_conf", 
+					"id": 6394
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1203, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "valkey.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"valkey.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1204, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

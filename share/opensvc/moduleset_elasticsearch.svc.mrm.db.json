@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"modset_name": "elasticsearch.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 371, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"modset_name": "elasticsearch.svc.mrm.db", 
+			"modulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 372, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/usr/share/elasticsearch/config/jvm.options.d/cloud18-heap.options\",\"fmt\":\"## sized from the app plan by replication-manager: the heap half the app memory, at most 31 GB\\n-Xms%%ENV:SVC_CONF_ENV_ES_HEAP%%m\\n-Xmx%%ENV:SVC_CONF_ENV_ES_HEAP%%m\\n\"}", 
+					"var_updated": "2026-12-08 09:09:38", 
+					"var_name": "es_jvm_heap", 
+					"id": 6391
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1197, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1198, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

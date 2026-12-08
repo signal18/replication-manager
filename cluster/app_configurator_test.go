@@ -292,3 +292,29 @@ func TestAppConfiguratorManticoreModuleset(t *testing.T) {
 		t.Fatalf("a token left:\n%s", script)
 	}
 }
+
+// The product engines from their app plan (collector exports): a 4 GB, 2 cores app gets its
+// Elasticsearch heap at half, its Kafka heap at a third with the broker's threads, memcached 75%
+// with 4 threads, Valkey maxmemory 70% with 2 I/O threads, RabbitMQ's memory alarm at 60%.
+func TestAppConfiguratorProductEngines(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	cl.Name = "c1"
+	for engine, want := range map[string][]string{
+		"elasticsearch": {"/usr/share/elasticsearch/config/jvm.options.d/cloud18-heap.options", "-Xms2048m\n-Xmx2048m"},
+		"kafka":         {"/opt/kafka/config/cloud18-sizing.env", `KAFKA_HEAP_OPTS="-Xms1365m -Xmx1365m"`, "KAFKA_NUM_NETWORK_THREADS=3", "KAFKA_NUM_IO_THREADS=8"},
+		"memcached":     {"/tmp/cloud18-sizing.env", "MEMCACHED_MEMORY=3072", "MEMCACHED_THREADS=4"},
+		"valkey":        {"/tmp/cloud18-valkey.conf", "maxmemory 2867mb", "io-threads 2"},
+		"rabbitmq":      {"/etc/rabbitmq/conf.d/90-cloud18-sizing.conf", "vm_memory_high_watermark.absolute = 2457MB"},
+	} {
+		ac := &config.AppConfig{AppHost: "a1", AppPort: "1", ProvAppConfigurator: engine, ProvAppMem: "4096", ProvAppCpuCores: "2"}
+		v := cl.AppConfiguratorView(&App{Name: "a1", Host: "a1", Port: "1", AppConfig: ac})
+		if v.Error != "" || len(v.Files) != 1 {
+			t.Fatalf("%s: %+v", engine, v)
+		}
+		for _, w := range want {
+			if !strings.Contains(v.Files[0].Path+"\n"+v.Files[0].Content, w) {
+				t.Errorf("%s: %q missing in %s\n%s", engine, w, v.Files[0].Path, v.Files[0].Content)
+			}
+		}
+	}
+}

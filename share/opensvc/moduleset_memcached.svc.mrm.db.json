@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"memcached.svc.mrm.db.cnf"
+			], 
+			"modset_name": "memcached.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 375, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"memcached.svc.mrm.db.cnf"
+			], 
+			"modset_name": "memcached.svc.mrm.db", 
+			"modulesets": [
+				"memcached.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 376, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "memcached.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env\",\"fmt\":\"# sized from the app plan by replication-manager, read by the start command: memcached -m and -t\\nMEMCACHED_MEMORY=%%ENV:SVC_CONF_ENV_MEMCACHED_MEMORY%%\\nMEMCACHED_THREADS=%%ENV:SVC_CONF_ENV_MEMCACHED_THREADS%%\\n\"}", 
+					"var_updated": "2026-12-08 09:10:08", 
+					"var_name": "memcached_sizing_env", 
+					"id": 6393
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1201, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "memcached.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"memcached.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1202, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}
