@@ -140,10 +140,11 @@ func TestChildTypesListed(t *testing.T) {
 	}
 	tags := childEngineTags(parent.Conf, "mariadb:11.4", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}, {Name: "b", TargetEngine: "InnoDB"}, {Name: "c", TargetEngine: "rocksdb"}, {Name: "d", TargetEngine: "DuckDB"}, {Name: "e", TargetEngine: "Columnstore"}})
 	// a ColumnStore index: the mcs tag (the bundle's ColumnStore) and localinfile (its loads)
-	if strings.Join(tags, ",") != "myrocks,duckdb,mcs,localinfile" {
+	// and analytic: a CDC index destination's own settings
+	if strings.Join(tags, ",") != "myrocks,duckdb,mcs,localinfile,analytic" {
 		t.Errorf("the child's engine tags: %v", tags)
 	}
-	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); len(tags) != 0 {
+	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); strings.Join(tags, ",") != "analytic" {
 		t.Errorf("no bundle on a custom image: %v", tags)
 	}
 	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "columnstore": false, "duckdb": false, "aria-packed": false} {

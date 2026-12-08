@@ -367,6 +367,11 @@ func childEngineTags(conf *config.Config, image string, indexes []config.Replica
 			add("localinfile")
 		}
 	}
+	// a CDC index destination is an analytic server: its own settings (a version load in one
+	// transaction past MyRocks' default row lock limit), never a client server's
+	if len(indexes) > 0 {
+		add(cluster.AnalyticDBTag)
+	}
 	return out
 }
 
@@ -831,7 +836,7 @@ func (repman *ReplicationManager) CreateChildCluster(parent *cluster.Cluster, pl
 	postgres := isPostgresChild(plan.Destination)
 	if postgres {
 		// PostgreSQL's own configuration, with the parallel query settings of an analytic server
-		cl.AddDBTagConfig("analytic")
+		cl.AddDBTagConfig(cluster.AnalyticDBTag)
 	} else {
 		cl.SetDBTagsConfig(parent.Configurator.GetDBTags())
 	}

@@ -2562,6 +2562,25 @@
                 }
             ],
             "fset_name": "mariadb.engine.duckdb"
+        },
+        {
+            "fset_stats": false,
+            "id": 433,
+            "filters": [
+                {
+                    "filter": {
+                        "f_op": "=",
+                        "f_field": "tag_name",
+                        "f_value": "analytic",
+                        "f_table": "v_tags",
+                        "id": 389
+                    },
+                    "f_order": 0,
+                    "f_log_op": "AND",
+                    "filterset": null
+                }
+            ],
+            "fset_name": "mariadb.optimizer.analytic"
         }
     ],
     "rulesets": [
@@ -3139,7 +3158,7 @@
                     "var_author": "admin Manager",
                     "var_class": "file",
                     "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_aria.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# ARIA\\n# ----\\n\\n# mariadb_command: EXECUTE IMMEDIATE IF(@@aria_pagecache_buffer_size= %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024,\\\"SELECT 'Unchanged aria_pagecache_buffer_size'\\\",  \\\"SET GLOBAL aria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024\\\");SET GLOBAL aria_group_commit = hard;EXECUTE IMMEDIATE IF(@@aria_pagecache_file_hash_size=1024,\\\"SELECT 'Unchanged aria_pagecache_file_hash_size'\\\",\\\"SET GLOBAL aria_pagecache_file_hash_size = 1024\\\");\\n\\n[mariadb]\\n\\naria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%M\\naria_group_commit = hard\\n#aria_used_for_temp_tables = 1\\naria_pagecache_file_hash_size = 1024\\n#aria_block_size=1024\"}",
-                    "var_updated": "2024-07-29 18:53:11",
+                    "var_updated": "2026-12-07 16:31:32",
                     "var_name": "db_cnf_engine_aria",
                     "id": 5936
                 },
@@ -4430,6 +4449,14 @@
                     "var_updated": "2026-12-01 18:11:38",
                     "var_name": "db_cnf_engine_duckdb",
                     "id": 6384
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_opt_analytic.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# ANALYTIC: an analytic server, a CDC index destination or an analytic child (replication-manager\\n# adds the tag to those clusters only, never to a client's own servers).\\n# A version load of an index is one LOAD DATA in one transaction (millions of rows): MyRocks' default\\n# rocksdb_max_row_locks (1M) failed it with Error 1296. The maximum keeps the load atomic; a client\\n# server's transactions keep the default.\\n# mariadb_command: SET GLOBAL rocksdb_max_row_locks=1073741824;\\n# mariadb_default: SET GLOBAL rocksdb_max_row_locks=1048576;\\n\\n[mariadb]\\nloose_rocksdb_max_row_locks = 1073741824\\n\"}",
+                    "var_updated": "2026-12-08 08:44:01",
+                    "var_name": "db_cnf_opt_with_analytic",
+                    "id": 6386
                 }
             ],
             "ruleset_public": false,
@@ -4565,7 +4592,8 @@
                 "mariadb.svc.mrm.db.cnf.generic.rep_no128krowmaxsize",
                 "mariadb.svc.mrm.db.cnf.generic.enginetidesdb",
                 "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory",
-                "mariadb.svc.mrm.db.cnf.generic.engineduckdb"
+                "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+                "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic"
             ],
             "publications": [
                 "replication-manager"
@@ -8041,6 +8069,30 @@
                 "replication-manager"
             ],
             "id": 1191,
+            "responsibles": [
+                "replication-manager"
+            ]
+        },
+        {
+            "fset_name": "mariadb.optimizer.analytic",
+            "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic",
+            "variables": [
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "symlink",
+                    "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_with_opt_analytic.cnf\",\"target\":\"../replication-manager.d/with_opt_analytic.cnf\"}",
+                    "var_updated": "2026-12-08 08:44:04",
+                    "var_name": "db_link_withanalytic",
+                    "id": 6387
+                }
+            ],
+            "ruleset_public": false,
+            "ruleset_type": "contextual",
+            "rulesets": [],
+            "publications": [
+                "replication-manager"
+            ],
+            "id": 1192,
             "responsibles": [
                 "replication-manager"
             ]

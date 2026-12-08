@@ -45,7 +45,8 @@ one creation (`server/server_child_cluster.go`) and differ in two things:
   RocksDB needed the myrocks tag on the parent): an engine that is not built in is enabled when
   the engines bundle can load it on the image the child runs (`EnginesBundleLoads`: the bundle on,
   an official MariaDB image) or the parent's image already carries it, and the child gets the tag
-  of each index's engine (`childEngineTags`: myrocks, tidesdb, mcs with localinfile, duckdb, s3) on top of the parent's
+  of each index's engine (`childEngineTags`: myrocks, tidesdb, mcs with localinfile, duckdb, s3, and `analytic` for any
+  index: CDC_CORE.md) on top of the parent's
   tags at its creation; the plan lists them. A refused plan (confirm false: no logical backup on the
   parent, name taken...) still answers them: HTTP 400 with `{refusal, childTypes, action, plan}`
   (`writePlanRefusal`), the modal shows the reason, keeps every kind, the mode and the index rows

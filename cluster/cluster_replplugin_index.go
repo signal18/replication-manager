@@ -99,6 +99,11 @@ func (cluster *Cluster) PutReplicationPluginIndex(idx config.ReplicationPluginIn
 // own destination plugin's are (addAnalyticTags), applied live where the tag's settings are dynamic
 // (local_infile): the init of a DuckDB index failed with error 4166 (dev4-dwh 30/11).
 func (cluster *Cluster) indexPluginTags(idx config.ReplicationPluginIndex) {
+	// an index destination is an analytic server (AnalyticDBTag), applied live like the others
+	if !cluster.Configurator.HaveDBTag(AnalyticDBTag) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s: adding database tag %s", idx.Name, AnalyticDBTag)
+		cluster.AddDBTag(AnalyticDBTag, true)
+	}
 	m, err := cluster.replPluginManifest(cluster.analyticIndexDest(idx))
 	if err != nil {
 		return // the plugin is missing: its own state says so

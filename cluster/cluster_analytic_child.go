@@ -78,8 +78,14 @@ func analyticRules(patterns string) []wire.Rule {
 	return wire.RulesOf(tables)
 }
 
-// addAnalyticTags: an analytic child's servers carry the tags its plugin's manifest names
-// (its engine, localinfile for LOAD DATA LOCAL).
+// AnalyticDBTag is the configurator tag of an analytic server: an analytic child, a CDC index
+// destination (PostgreSQL's parallel query settings, MariaDB's rocksdb_max_row_locks at its
+// maximum so a version load stays one transaction). Only those clusters carry it, never a
+// client's own servers.
+const AnalyticDBTag = "analytic"
+
+// addAnalyticTags: an analytic child's servers carry the analytic tag and the tags its plugin's
+// manifest names (its engine, localinfile for LOAD DATA LOCAL).
 func (cluster *Cluster) addAnalyticTags() {
 	if !cluster.HasAnalyticChild() {
 		return
@@ -88,7 +94,7 @@ func (cluster *Cluster) addAnalyticTags() {
 	if err != nil {
 		return // the plugin is missing: ERR00132 at the seed
 	}
-	for _, tag := range m.Tags {
+	for _, tag := range append([]string{AnalyticDBTag}, m.Tags...) {
 		if !cluster.Configurator.HaveDBTag(tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s for the destination %s", tag, m.Name)
 			cluster.AddDBTagConfig(tag)

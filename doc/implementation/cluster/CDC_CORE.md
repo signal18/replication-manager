@@ -379,6 +379,18 @@ one) is refused, nothing stored. The tags the manifest of the index's destinatio
 added too, applied live where dynamic (`indexPluginTags`: DuckDB's `localinfile`, or its init
 fails with error 4166), as the child's own destination plugin's are (`addAnalyticTags`).
 
+**The `analytic` tag** (`AnalyticDBTag`) marks an analytic server: `childEngineTags` gives it to a
+child created with indexes, `indexPluginTags` to the cluster an index is added to (live),
+`addAnalyticTags` to an analytic child, and a PostgreSQL child had it already. Only those clusters
+carry it, never a client's own servers: settings a CDC destination needs and a client server must
+not get go in its ruleset, not in an engine's tag (the myrocks tag reaches every MyRocks server).
+Its ruleset on the collector, `mariadb.svc.mrm.db.cnf.generic.opt_withanalytic` (filterset
+`mariadb.optimizer.analytic`, file variable `db_cnf_opt_with_analytic` in the generic ruleset,
+symlink `conf.d/99_with_opt_analytic.cnf`), carries `loose_rocksdb_max_row_locks = 1073741824`,
+applied live (`SET GLOBAL`): a version load into MyRocks is one LOAD DATA in one transaction
+(7.4M rows on a test child) and failed with Error 1296 at the 1M default; the maximum keeps it
+atomic, where `rocksdb_commit_in_the_middle` would not.
+
 The inits run in the capture, **before the binlog is read**, and publish into the transport; the
 delta follows them in the stream. Where the delta starts:
 
