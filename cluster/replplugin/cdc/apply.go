@@ -532,7 +532,7 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(fmt.Errorf("the position in the destination: %w", err))
 			return
 		}
-		if pos.Seq > done.Seq {
+		if pos.Seq > done.Seq && a.positionOfStream(done, pos) {
 			// committed with the messages, applied.json not written yet (a kill in between)
 			done = pos
 			if err := writeApplied(appliedPath, done); err != nil {
@@ -552,7 +552,7 @@ func (a *applier) runOnce(ctx context.Context) {
 		if pos, err := a.position(ctx, db, p); err != nil {
 			a.setErr(err)
 			return
-		} else if pos.Seq > done.Seq {
+		} else if pos.Seq > done.Seq && a.positionOfStream(done, pos) {
 			done.Seq, done.GTID = pos.Seq, pos.GTID
 			if err := writeApplied(appliedPath, done); err != nil {
 				a.setErr(err)
@@ -1216,6 +1216,31 @@ func (a *applier) resetPosition(ctx context.Context, db *sqlx.DB, p Positioner) 
 		return fmt.Errorf("the position in the destination, set back for a new initial load: %w", err)
 	}
 	return nil
+}
+
+// positionOfStream: the position committed in the destination (a sequence and a GTID, no stream)
+// can be one of done's stream. Once a version switched in, the reader reads that version's path,
+// numbered from its own start: a position committed in the stream before it (a larger sequence,
+// nothing applied since the switch) is past everything the path ever published, and taking it skipped
+// every checkpoint of the path, the next build's announce included (its publisher then waited for
+// room forever, 08/12). The switch commits its own position (moveStream); this guards what an older
+// switch left.
+func (a *applier) positionOfStream(done wire.Applied, pos wire.Applied) bool {
+	if done.Stream == "" {
+		return true
+	}
+	tr, err := a.streamAt(done.Stream)
+	if err != nil {
+		return false
+	}
+	published, ok := publishedMark(tr)
+	if !ok {
+		published = done.Seq
+		for _, s := range tr.Pending(done.Seq) {
+			published = max(published, s)
+		}
+	}
+	return pos.Seq <= published
 }
 
 // position reads the position a Positioner destination committed.

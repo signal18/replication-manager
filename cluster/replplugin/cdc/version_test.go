@@ -356,6 +356,9 @@ func TestRecoverSwitches(t *testing.T) {
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidA).WillReturnRows(n(0))
 	mock.ExpectQuery("information_schema.TABLES").WithArgs("dwh", "t_"+uuidB).WillReturnRows(n(1))
+	// the switch commits the reader's position in the new path first (positionOfStream)
+	mock.ExpectExec("SET SESSION sql_mode").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("REPLACE INTO").WithArgs(sqlmock.AnyArg(), int64(7), "0-1-20").WillReturnResult(sqlmock.NewResult(0, 1))
 	applied := filepath.Join(dir, "a.applied.json")
 	changed, err := a.recoverSwitches(context.Background(), db, done, applied)
 	if err != nil || !changed || vs.Building != nil || vs.Current.UUID != uuidA || vs.Old != "t_"+uuidB {
@@ -626,5 +629,32 @@ func TestRecoverFirstBuildSwitch(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// After a version switched in, the reader reads the version's path, numbered from its own start:
+// the destination's position committed in the previous stream (a larger sequence, nothing applied
+// since the switch) is never taken at a restart; one of the path (a kill between the rows and
+// applied.json) still is (08/12: seq 595 taken in a path that published 23, its next build never
+// read).
+func TestPositionOfStreamAfterSwitch(t *testing.T) {
+	root := &diskQueue{dir: t.TempDir(), maxPending: 1 << 40}
+	a := &applier{tr: root}
+	sub, err := a.streamAt("1d79ed80a8624c3980f4dd6599c216e3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.(SubStreamer).PutMark(wire.PublishedMark, wire.Published{Seq: 23}); err != nil {
+		t.Fatal(err)
+	}
+	done := wire.Applied{Stream: "1d79ed80a8624c3980f4dd6599c216e3", Seq: 22}
+	if a.positionOfStream(done, wire.Applied{Seq: 595}) {
+		t.Fatal("the previous stream's position (595) taken in a path that published 23")
+	}
+	if !a.positionOfStream(done, wire.Applied{Seq: 23}) {
+		t.Fatal("a position of the path (23) refused")
+	}
+	if !a.positionOfStream(wire.Applied{Seq: 10}, wire.Applied{Seq: 595}) {
+		t.Fatal("the root stream: the committed position is the reader's")
 	}
 }

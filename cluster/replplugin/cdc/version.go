@@ -852,7 +852,7 @@ func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.App
 		if err != nil {
 			return err
 		}
-		if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
+		if err := a.moveStream(ctx, db, done, uuid, seq, gtid, appliedPath); err != nil {
 			return err
 		}
 	}
@@ -897,7 +897,7 @@ func (a *applier) streamAt(uuid string) (Transport, error) {
 // moveStream makes the path of version uuid the live stream of this reader, at its position (seq,
 // gtid: what the version applied there), the version's inits the live ones, and tells its
 // publisher (the switched mark in that path).
-func (a *applier) moveStream(done *wire.Applied, uuid string, seq int64, gtid, appliedPath string) error {
+func (a *applier) moveStream(ctx context.Context, db *sqlx.DB, done *wire.Applied, uuid string, seq int64, gtid, appliedPath string) error {
 	tr, err := a.streamAt(uuid)
 	if err != nil {
 		return err
@@ -935,6 +935,13 @@ func (a *applier) moveStream(done *wire.Applied, uuid string, seq int64, gtid, a
 	}
 	done.Stream, done.Seq, done.GTID = uuid, seq, gtid
 	delete(a.versionAppliers, uuid)
+	// the destination's committed position follows the stream first: left at the previous stream's
+	// sequence, a restart before the next live checkpoint took it for the newer one and skipped the
+	// new path (positionOfStream); a stop between the two leaves applied.json on the previous stream,
+	// whose position is then the larger one, never adopted
+	if err := a.commitPosition(ctx, db, *done); err != nil {
+		return fmt.Errorf("version %s switched in, its position not committed: %w", uuid, err)
+	}
 	if err := writeApplied(appliedPath, *done); err != nil {
 		return err
 	}
@@ -1179,7 +1186,7 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 			return changed, err
 		}
 		if sub {
-			if err := a.moveStream(done, uuid, seq, gtid, appliedPath); err != nil {
+			if err := a.moveStream(ctx, db, done, uuid, seq, gtid, appliedPath); err != nil {
 				return changed, err
 			}
 		} else if err := writeApplied(appliedPath, *done); err != nil {
@@ -1402,4 +1409,29 @@ func (a *applier) targetSpace() (int64, bool) {
 		return 0, false
 	}
 	return ts.FreeBytes, true
+}
+
+// commitPosition records done as the position committed in the destination, where the reader commits
+// it with the rows (a StoreTransactor, or a Positioner): nothing for a destination without one.
+func (a *applier) commitPosition(ctx context.Context, db *sqlx.DB, done wire.Applied) error {
+	if tx, ok := a.dest.(StoreTransactor); ok {
+		if err := tx.BeginCheckpoint(ctx); err != nil {
+			return err
+		}
+		if err := tx.CommitCheckpoint(ctx, done); err != nil {
+			tx.AbortCheckpoint()
+			return err
+		}
+		return nil
+	}
+	p, ok := a.positioner()
+	if !ok || db == nil {
+		return nil
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeConn(conn)
+	return p.SavePosition(ctx, conn, a.plugin(), done)
 }
