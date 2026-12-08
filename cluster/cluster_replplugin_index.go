@@ -696,6 +696,12 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.Indexes = []wire.Index{cluster.replPluginIndexOf(base.SourceCluster, e)}
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
 		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
+		// the settings that follow the configuration now, not the main TOML's copy of a former one
+		// (a new index got max_pending_mb 1024 and no writer memory bound until the threads were set
+		// again, 08/12)
+		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
+		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
+		cfg.RocksdbSortedBulkLoad = cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a

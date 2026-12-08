@@ -220,3 +220,27 @@ func TestWriteReplPluginTOMLUnchangedKeepsTime(t *testing.T) {
 		t.Fatal("a changed TOML was not written")
 	}
 }
+
+// An index's TOML takes the settings as they are now (max_pending_mb, the writer memory, the sorted
+// MyRocks load), not the main TOML's copy of a former value.
+func TestAnalyticIndexTakesCurrentSettings(t *testing.T) {
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb", ReplicationPluginThreads: 16, ProvMem: "16384", ReplicationPluginRocksdbSortedBulkLoad: true}}
+	base := wire.Config{Plugin: CanonicalReplicationPluginName("innodb"), Enabled: true, SourceCluster: "tpcc", MaxPendingMB: 1024,
+		Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306}, Target: wire.Endpoint{Host: "db1.dwh", Port: 3306}, ServerID: 7}
+	if err := writeReplPluginConfig(cl.analyticPluginPath(), base); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Conf.PutReplicationPluginIndex(config.ReplicationPluginIndex{Name: "r", Mode: "table", Tables: []string{"app.r"}, SlaveSchema: "dwh_r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.writeReplPluginIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	var c wire.Config
+	if _, err := toml.DecodeFile(cl.analyticIndexPath("r"), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxPendingMB != 8192 || c.InitWriterMemoryMB != 2048 || !c.RocksdbSortedBulkLoad {
+		t.Fatalf("max_pending_mb %d init_writer_memory_mb %d sorted %v", c.MaxPendingMB, c.InitWriterMemoryMB, c.RocksdbSortedBulkLoad)
+	}
+}
