@@ -843,7 +843,10 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   deleted), `abortStaleVersions` (a stop: aborted, or recorded when its switch mark is there: the
   capture moves to the version's path and its `liveIndexes` become the configured definitions, as
   `moveTo` does; before 08/12 that path left them at the definitions before the re-put, the old SQL
-  computed beside the new one and listed as the live one after every later start),
+  computed beside the new one and listed as the live one after every later start). Both switch
+  paths record it through `versionSwitchedIn`: the version's init the live one, the previous
+  definition's init forgotten, the index out of `rebuilding` (the running path left it there, the
+  index marked superseded after its switch; `keepRebuilding` clears such an entry at the start),
   `takeRebuildRequest` (repman's "Reload index" keeps the position: `<toml>.rebuild`),
   `liveIndexesReplaced` (a changed definition computed in both until the switch). The State holds
   `stream`, `versions` and `liveIndexes`.

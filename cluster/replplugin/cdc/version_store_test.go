@@ -235,3 +235,40 @@ func TestStoreVersionReachesCurrentAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("the stream keeps the old definition: %+v", c.state.LiveIndexes)
 	}
 }
+
+// A switch the running publisher follows (runVersionBuild) leaves the State as a restart's does:
+// the version's init the live one, the previous definition's init forgotten, the index no longer
+// rebuilding (left there, it stayed superseded after its switch, dev3 08/12).
+func TestVersionSwitchedInState(t *testing.T) {
+	c := &capture{}
+	key, old := wire.InitKey("i@new", "dwh", "t"), wire.InitKey("i@old", "dwh", "t")
+	other := wire.InitKey("j@1", "dwh", "u")
+	c.state = wire.State{Inits: map[string]string{old: "0-1-3", other: "0-1-2"}, Versions: map[string]string{key: uuidA},
+		Rebuilding: []string{initKeyByName(key), initKeyByName(other)}}
+	c.versionSwitchedIn(key, "0-1-9")
+	if c.state.Inits[key] != "0-1-9" || c.state.Inits[old] != "" || c.state.Inits[other] != "0-1-2" || len(c.state.Versions) != 0 {
+		t.Fatalf("%+v", c.state)
+	}
+	if !slices.Equal(c.state.Rebuilding, []string{initKeyByName(other)}) {
+		t.Fatalf("still rebuilding: %v", c.state.Rebuilding)
+	}
+	// a State a switch left before the fix (dev3: the version current, its index still
+	// rebuilding): cleared at the start; a reload under way (its version building, or its inits
+	// forgotten by the request) keeps its mark
+	idx := wire.Index{Name: "i", Schema: "dwh", Table: "t"}
+	cur := wire.InitKey(indexID(idx), "dwh", "t")
+	c = &capture{cfg: wire.Config{Indexes: []wire.Index{idx}}}
+	c.state = wire.State{Inits: map[string]string{cur: "0-1-9"}, Rebuilding: []string{initKeyByName(cur)}}
+	c.keepRebuilding()
+	if len(c.state.Rebuilding) != 0 {
+		t.Fatalf("a switched index kept rebuilding: %v", c.state.Rebuilding)
+	}
+	c.state = wire.State{Rebuilding: []string{initKeyByName(cur)}} // a reload request: inits forgotten
+	c.keepRebuilding()
+	c.state.Inits = map[string]string{cur: "0-1-9"}
+	c.state.Versions = map[string]string{wire.InitKey("i@other", "dwh", "t"): uuidA} // a build of it under way
+	c.keepRebuilding()
+	if !slices.Equal(c.state.Rebuilding, []string{initKeyByName(cur)}) {
+		t.Fatalf("a reload under way lost its mark: %v", c.state.Rebuilding)
+	}
+}

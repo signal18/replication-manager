@@ -161,12 +161,7 @@ func (c *capture) abortStaleVersions() error {
 				old := c.state.Stream
 				c.w, c.state.Stream, c.state.Seq, c.state.GTID, c.gtid = w, uuid, seq, gtid, gtid
 				for _, k := range keys {
-					if c.state.Inits == nil {
-						c.state.Inits = map[string]string{}
-					}
-					c.state.Inits[k] = sw.GTID
-					delete(c.state.Versions, k)
-					c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(n string) bool { return n == initKeyByName(k) })
+					c.versionSwitchedIn(k, sw.GTID)
 				}
 				// the live stream is the configured definitions' now (moveTo's, for a switch this
 				// process follows): left at the definitions before a re-put, the stream kept
@@ -193,6 +188,27 @@ func (c *capture) abortStaleVersions() error {
 		}
 	}
 	return nil
+}
+
+// versionSwitchedIn records in the State the init key k of a version its reader switched in, its
+// init at gtid: the live one now, the init of the index's previous definition (another id, same
+// name) forgotten, k no longer building nor superseded by a reload (State.Rebuilding). Left in
+// Rebuilding by the switch a running process follows (only a restart's abortStaleVersions took it
+// out), the index stayed marked rebuilt beside the live stream after its switch: a later init of it
+// in the live stream would have its parts skipped (dev3, 08/12). With mu held.
+func (c *capture) versionSwitchedIn(k, gtid string) {
+	if c.state.Inits == nil {
+		c.state.Inits = map[string]string{}
+	}
+	n := initKeyByName(k)
+	for old := range c.state.Inits {
+		if old != k && initKeyByName(old) == n {
+			delete(c.state.Inits, old)
+		}
+	}
+	c.state.Inits[k] = gtid
+	delete(c.state.Versions, k)
+	c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(r string) bool { return r == n })
 }
 
 // lastPublished is where a capture goes on in a version's path after a stop: its last checkpoint
@@ -394,11 +410,7 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 	c.mu.Lock()
 	req.old = c.state.Stream
 	for _, k := range keys {
-		if c.state.Inits == nil {
-			c.state.Inits = map[string]string{}
-		}
-		c.state.Inits[k] = from
-		delete(c.state.Versions, k)
+		c.versionSwitchedIn(k, from)
 	}
 	c.noteBesides()
 	c.mu.Unlock()
@@ -594,6 +606,26 @@ func (c *capture) versionBuiltBeside(initKey string) bool {
 // the live stream's former init of their index until one is switched in (State.Rebuilding). With
 // mu held.
 func (c *capture) keepRebuilding() {
+	// an index whose configured definition's init is done and that has no version building was
+	// switched in: a Rebuilding entry of it is what a switch followed before 08/12 left there
+	// (versionSwitchedIn), dropped
+	ids := map[string]bool{}
+	for _, idx := range c.cfg.Indexes {
+		ids[indexID(idx)] = true
+	}
+	c.state.Rebuilding = slices.DeleteFunc(c.state.Rebuilding, func(n string) bool {
+		for k := range c.state.Versions {
+			if initKeyByName(k) == n {
+				return false
+			}
+		}
+		for k := range c.state.Inits {
+			if index, _, _ := splitInitKey(k); initKeyByName(k) == n && ids[index] {
+				return true
+			}
+		}
+		return false
+	})
 	for k, u := range c.state.Versions {
 		if u != c.state.Stream && !slices.Contains(c.state.Rebuilding, initKeyByName(k)) {
 			c.state.Rebuilding = append(c.state.Rebuilding, initKeyByName(k))
