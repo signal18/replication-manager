@@ -49,7 +49,9 @@ func streamedJob(t *testing.T, n, w int) (*initJob, sqlmock.Sqlmock) {
 func streamedSetup(t *testing.T, maxMB int) {
 	t.Helper()
 	d, readers, max, chunk, free := spoolDir, sourceReaders, spoolMaxMB, streamChunkBytes, spoolFree
-	t.Cleanup(func() { spoolDir, sourceReaders, spoolMaxMB, streamChunkBytes, spoolFree = d, readers, max, chunk, free })
+	t.Cleanup(func() {
+		spoolDir, sourceReaders, spoolMaxMB, streamChunkBytes, spoolFree = d, readers, max, chunk, free
+	})
 	if err := initSpool(filepath.Join(t.TempDir(), "x.spool")); err != nil {
 		t.Fatal(err)
 	}

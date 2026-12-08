@@ -6,7 +6,6 @@ package cdc
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The MariaDB destination writes any engine the target supports: InnoDB with no question, the
@@ -201,79 +199,5 @@ func TestInitEndRecordsThePosition(t *testing.T) {
 	}
 	if done.Inits[wire.InitKey(indexID(idx), "dwh", "sales")] != "0-1-42" {
 		t.Fatalf("the init is not recorded done: %v", done.Inits)
-	}
-}
-
-// A version's init part into a MyRocks table is loaded in MyRocks' bulk load mode, the session
-// given back after; an InnoDB or Aria table, and a live checkpoint into MyRocks, load as before. A
-// failed ingestion (the mode's end) fails the part, the session given back all the same.
-func TestRocksdbBulkLoad(t *testing.T) {
-	for _, c := range []struct {
-		engine string
-		fresh  bool
-		want   bool
-	}{{"RocksDB", true, true}, {"ROCKSDB", true, true}, {"RocksDB", false, false}, {"InnoDB", true, false}, {"Aria", true, false}, {"", true, false}} {
-		if got := rocksdbBulkLoad(c.engine, c.fresh); got != c.want {
-			t.Errorf("%+v: %v", c, got)
-		}
-	}
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	conn, err := sqlx.NewDb(db, "sqlmock").Connx(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq := regexp.QuoteMeta("SELECT IFNULL(ENGINE, '') FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")
-	rows := []byte(strings.Repeat("1\tx\n", bulkLoadMinRows))
-	files := map[string][]byte{"i": rows}
-	prev := regexp.QuoteMeta(dbhelper.RocksDBBulkLoadPrevious)
-	begin := func() {
-		mock.ExpectQuery(prev).WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d"}).AddRow(1, 1, 0, 0))
-		for _, q := range dbhelper.RocksDBBulkLoadBeginStatements {
-			mock.ExpectExec(regexp.QuoteMeta(q)).WillReturnResult(sqlmock.NewResult(0, 0))
-		}
-	}
-	restore := regexp.QuoteMeta("SET SESSION rocksdb_bulk_load_allow_unsorted = 0, rocksdb_bulk_load_allow_sk = 0, unique_checks = 1, sql_log_bin = 1")
-	tf := wire.TableFiles{Schema: "d", Table: "v1", KeyColumns: []string{"id"}, Inserts: "i", InsertRows: bulkLoadMinRows, Fresh: true}
-
-	// a fresh part into MyRocks: the mode around its one LOAD DATA, the session given back
-	mock.ExpectQuery(eq).WithArgs("d", "v1").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("ROCKSDB"))
-	begin()
-	mock.ExpectExec("LOAD DATA LOCAL INFILE 'Reader::n' INTO TABLE `d`.`v1`").WillReturnResult(sqlmock.NewResult(0, int64(bulkLoadMinRows)))
-	mock.ExpectExec(regexp.QuoteMeta(dbhelper.RocksDBBulkLoadEndStatement)).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(restore).WillReturnResult(sqlmock.NewResult(0, 0))
-	if q, err := (InnoDB{}).Apply(context.Background(), conn, "d", "v1", tf, files, "n", nil); err != nil {
-		t.Fatalf("MyRocks fresh part: %v (%s)", err, q)
-	}
-	// a live checkpoint into MyRocks, a fresh part into InnoDB: LOAD DATA alone
-	for _, c := range []struct {
-		engine string
-		fresh  bool
-	}{{"ROCKSDB", false}, {"InnoDB", true}, {"Aria", true}} {
-		mock.ExpectQuery(eq).WithArgs("d", "v1").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow(c.engine))
-		mock.ExpectExec("LOAD DATA LOCAL INFILE 'Reader::n' INTO TABLE `d`.`v1`").WillReturnResult(sqlmock.NewResult(0, int64(bulkLoadMinRows)))
-		tf.Fresh = c.fresh
-		if q, err := (InnoDB{}).Apply(context.Background(), conn, "d", "v1", tf, files, "n", nil); err != nil {
-			t.Fatalf("%+v: %v (%s)", c, err, q)
-		}
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-	// the ingestion fails: the part fails, the session is given back all the same
-	tf.Fresh = true
-	mock.ExpectQuery(eq).WithArgs("d", "v1").WillReturnRows(sqlmock.NewRows([]string{"e"}).AddRow("ROCKSDB"))
-	begin()
-	mock.ExpectExec("LOAD DATA LOCAL INFILE 'Reader::n' INTO TABLE `d`.`v1`").WillReturnResult(sqlmock.NewResult(0, int64(bulkLoadMinRows)))
-	mock.ExpectExec(regexp.QuoteMeta(dbhelper.RocksDBBulkLoadEndStatement)).WillReturnError(errors.New("ingest failed"))
-	mock.ExpectExec(restore).WillReturnResult(sqlmock.NewResult(0, 0))
-	if _, err := (InnoDB{}).Apply(context.Background(), conn, "d", "v1", tf, files, "n", nil); err == nil || !strings.Contains(err.Error(), "ingest failed") {
-		t.Fatalf("the ingestion's error: %v", err)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
 	}
 }

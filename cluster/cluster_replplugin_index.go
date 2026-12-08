@@ -701,7 +701,6 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// again, 08/12)
 		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
 		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
-		cfg.RocksdbSortedBulkLoad = cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a

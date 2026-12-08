@@ -6,7 +6,6 @@ package cdc
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -158,17 +157,7 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 			return q, err
 		}
-		var loaded bool
-		if rocksdbBulkLoad(engine, t.Fresh) {
-			loaded, q, err = loadRocksdbBulkWith(ctx, conn, schema, table, name, files[t.Inserts], t.BulkSorted)
-			if err != nil && t.BulkSorted && dbhelper.RocksDBBulkLoadRefusedOrder(err) {
-				// MyRocks refused the order or an overlap: the caller loads it again unsorted on a
-				// new session (this one may be discarded)
-				err = fmt.Errorf("%w: %w", ErrBulkSortedRefused, err)
-			}
-		} else {
-			loaded, q, err = LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
-		}
+		loaded, q, err := LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
 		if err != nil || loaded {
 			return q, err
 		}
@@ -177,69 +166,19 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
 }
 
-// InitWriterMB is InitWriterCoster: a MyRocks bulk load session, unsorted, takes about 130 MB (160
-// counted); sorted about 3 MB (measured, 08/12). InnoDB: no bound (its buffer pool
-// is shared).
+// InitWriterMB is InitWriterCoster: a LOAD DATA of one MyRocks part holds its rows' write batch until
+// the commit (its whole transaction in memory, the parts kept small through
+// replication-plugin-restore-batch-gb for that); measured, CDC_S3_STREAM.md. InnoDB: no bound (its
+// buffer pool is shared).
 func (InnoDB) InitWriterMB(engine string) int {
 	if strings.EqualFold(strings.TrimSpace(engine), "rocksdb") {
-		// the unsorted bulk load's cost (its default and the sorted one's fallback): counted at the
-		// sorted 16 MB, 16 writers killed the server (08/12)
-		return 160
+		return rocksdbWriterMB
 	}
 	return 0
 }
 
-// rocksdbBulkLoad: a version's init part (t.Fresh: its rows new to the table, no delete pass) into
-// a MyRocks table is loaded in MyRocks' bulk load mode (loadRocksdbBulk). In one transaction a 7.4M
-// row part passed rocksdb_max_row_locks (1M by default): Error 1296 (a test host, 08/12). Never for
-// another engine, nor for a live checkpoint (its transaction carries the position, its rows may
-// replace existing ones).
-func rocksdbBulkLoad(engine string, fresh bool) bool {
-	return fresh && strings.EqualFold(strings.TrimSpace(engine), "rocksdb")
-}
-
-// loadRocksdbBulk is LoadRowsLocal in MyRocks' bulk load mode (MyRocks wiki, "Data Loading",
-// https://github.com/facebook/mysql-5.6/wiki/Data-Loading): the session out of the binary log
-// (an index is a stream), no unique checks, secondary keys and unsorted rows allowed, the rows
-// written to SST files and ingested when the mode ends, where the load's error shows. One table
-// per mode, never interleaved: each part's writer opens and closes it around its one LOAD DATA
-// (the parts of a partition write one after the other, orderTurns). The table is a version's,
-// its keys new. On an error the mode is ended, the session given back and the version fails (it is
-// rebuilt); a session whose end or restore failed is discarded, never returned to the pool still
-// in the mode.
-// ErrBulkSortedRefused: MyRocks refused a sorted bulk load's rows (their order, an overlap); the
-// part is applied again unsorted on a new session (writeInitPart).
-var ErrBulkSortedRefused = errors.New("sorted bulk load refused")
-
-// loadRocksdbBulkWith is one bulk load of rows, sorted or not.
-func loadRocksdbBulkWith(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte, sorted bool) (bool, string, error) {
-	prev, run, err := dbhelper.RocksDBBulkLoadBeginWith(ctx, conn, sorted)
-	if err != nil {
-		discardConn(conn)
-		return false, strings.Join(run, "; "), fmt.Errorf("MyRocks bulk load of %s.%s: %w", schema, table, err)
-	}
-	loaded, q, lerr := LoadRowsLocal(ctx, conn, schema, table, name, rows)
-	// ended whatever the load did, even when its context ended: the session must leave the mode
-	end, eerr := dbhelper.RocksDBBulkLoadEnd(context.WithoutCancel(ctx), conn, prev)
-	if eerr != nil {
-		discardConn(conn)
-	}
-	if lerr != nil {
-		return loaded, q, lerr
-	}
-	if eerr != nil {
-		return false, strings.Join(end, "; "), fmt.Errorf("MyRocks bulk load of %s.%s: %w", schema, table, eerr)
-	}
-	return loaded, q, nil
-}
-
-// discardConn marks a pooled connection bad: closed when released, never handed out again (a
-// session whose state could not be given back).
-func discardConn(conn *sqlx.Conn) {
-	if conn != nil {
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-	}
-}
+// rocksdbWriterMB: the memory one MyRocks LOAD DATA writer of an init part takes, measured
+var rocksdbWriterMB = 160
 
 // bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one
 // statement) rather than multi-row INSERTs of insertRowsBatch rows: a 210M-row InnoDB init

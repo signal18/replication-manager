@@ -5,7 +5,6 @@ package cdc
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -101,33 +100,5 @@ func TestInitWriters(t *testing.T) {
 	a.cfg.InitWriterMemoryMB = 0
 	if n := a.initWriters(idx, 16); n != 16 {
 		t.Fatal("no budget: the threads", n)
-	}
-}
-
-// sortedDest refuses a sorted bulk load, takes the same rows unsorted.
-type sortedDest struct {
-	poolDest
-	sorted, unsorted atomic.Int32
-}
-
-func (d *sortedDest) Apply(ctx context.Context, c *sqlx.Conn, s, table string, t wire.TableFiles, f map[string][]byte, name string, k func([][]interface{}) error) (string, error) {
-	if t.BulkSorted {
-		d.sorted.Add(1)
-		return "", fmt.Errorf("%w: Error 2014: Rows must be inserted in primary key order during bulk load operation", ErrBulkSortedRefused)
-	}
-	d.unsorted.Add(1)
-	return "", nil
-}
-
-// MyRocks refusing a sorted part: the part is applied again unsorted, on a new session.
-func TestSortedBulkLoadRefusedFallsBack(t *testing.T) {
-	d := &sortedDest{}
-	a := &applier{dest: d, cfg: wire.Config{RocksdbSortedBulkLoad: true}}
-	w := &initWrite{groups: map[string]*partRows{"p1": {n: 1}}, targets: map[string]string{"p1": "t_p1"}}
-	if _, err := a.writeInitPart(context.Background(), nil, wire.Index{Name: "i"}, w, 1); err != nil {
-		t.Fatal(err)
-	}
-	if d.sorted.Load() != 1 || d.unsorted.Load() != 1 {
-		t.Fatalf("sorted %d unsorted %d, want 1 then 1", d.sorted.Load(), d.unsorted.Load())
 	}
 }
