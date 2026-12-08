@@ -62,3 +62,29 @@ func TestMeetAuthRequiredStateKeptAndBounded(t *testing.T) {
 		t.Fatalf("%d accounts tracked, bound %d", n, meetAuthMax)
 	}
 }
+
+// A hold is logged once: the next logins of the held account are not news until its reason
+// changes, and repman's own logins do not ask GitLab again before meetAuthRetryInterval.
+func TestMeetAuthRequiredLoggedOnce(t *testing.T) {
+	var m meetAuthState
+	consent := &meethelper.MeetAuthRequiredError{User: "a", Reason: meethelper.MeetAuthConsent}
+	if !m.track("a", consent) {
+		t.Fatalf("first hold must be logged")
+	}
+	if m.track("a", consent) {
+		t.Fatalf("same hold again must not be logged")
+	}
+	if !m.heldRecently("a") {
+		t.Fatalf("a just held must be skipped by repman's own logins")
+	}
+	if !m.track("a", &meethelper.MeetAuthRequiredError{User: "a", Reason: meethelper.MeetAuthSignIn}) {
+		t.Fatalf("a new reason must be logged")
+	}
+	if !m.track("a", errors.New("timeout")) {
+		t.Fatalf("another failure must be logged")
+	}
+	m.track("a", nil)
+	if m.heldRecently("a") {
+		t.Fatalf("a login that got its token releases the account")
+	}
+}

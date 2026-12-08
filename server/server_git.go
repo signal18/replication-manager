@@ -527,13 +527,15 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 		}
 
 		//to get meet token and create a client while login
-		userID, err := meethelper.CreateMeetUserClient(gituser, gitpassword, repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
-		repman.meetAuthRequired.track(gituser, err)
-		if err != nil {
-			if repman.Conf.LogSupport {
+		// GitLab holds this account (GWARN028): not asked again before meetAuthRetryInterval
+		if repman.meetAuthRequired.heldRecently(gituser) {
+			// keep the chat client as it is
+		} else if userID, err := meethelper.CreateMeetUserClient(gituser, gitpassword, repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR")); err != nil {
+			if repman.meetAuthRequired.track(gituser, err) && repman.Conf.LogSupport {
 				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlWarn, "Error retrieving meet token: %s", err)
 			}
 		} else {
+			repman.meetAuthRequired.track(gituser, nil)
 			repman.MeetUserID = userID
 			for _, cluster := range repman.Clusters {
 				cluster.MeetUserID = userID

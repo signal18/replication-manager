@@ -1039,7 +1039,12 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 			return
 		}
 		resetAuthTry()
-		meetUserID := repman.instanceMeetUser()
+		// The support chat opens for an admin account only: an API user that is not an admin
+		// (a script, an automation account) never logs in to Meet.
+		meetUserID := ""
+		if repman.isAdminUser(user.Username) {
+			meetUserID = repman.instanceMeetUser()
+		}
 		finalInfo := struct {
 			Name       string
 			Role       string
@@ -1135,9 +1140,9 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 	if meetUser == "" {
 		meetUser = user.Username
 	}
-	meetUserID, err := repman.ssoMeetUser(meetUser, user.Password, sso)
+	meetUserID, logIt, err := repman.ssoMeetUser(meetUser, user.Password, sso)
 	if err != nil {
-		if repman.Conf.LogSupport {
+		if logIt && repman.Conf.LogSupport {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlErr, "Error retrieving meet token: %v", err)
 		}
 	} else {
@@ -2972,10 +2977,12 @@ func (repman *ReplicationManager) instanceMeetUser() string {
 	if repman.Conf.Cloud18PasswordRealmOnly() {
 		meetPassword = "" // the kept Cloud18 password goes to the realm only, never to GitLab's sign-in
 	}
+	if repman.meetAuthRequired.heldRecently(repman.Conf.Cloud18GitUser) {
+		return "" // GitLab holds this account (GWARN028): not asked again at each API login
+	}
 	meetUserID, err := meethelper.CreateMeetUserClient(repman.Conf.Cloud18GitUser, meetPassword,
 		repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
-	repman.meetAuthRequired.track(repman.Conf.Cloud18GitUser, err)
-	if err != nil && repman.Conf.LogSupport {
+	if repman.meetAuthRequired.track(repman.Conf.Cloud18GitUser, err) && repman.Conf.LogSupport {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlErr, "Error retrieving meet token: %v", err)
 	}
 	return meetUserID

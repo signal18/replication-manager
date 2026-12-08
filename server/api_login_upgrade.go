@@ -512,8 +512,8 @@ func (repman *ReplicationManager) runAsyncSSOUpgrade(
 		meetUser = username
 	}
 
-	meetUserID, err := repman.ssoMeetUser(meetUser, password, sso)
-	if err != nil {
+	meetUserID, logIt, err := repman.ssoMeetUser(meetUser, password, sso)
+	if err != nil && logIt {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlErr,
 			"SSO upgrade: error retrieving meet token: %v", err)
 	}
