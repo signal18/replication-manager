@@ -508,3 +508,32 @@ func TestReplicationLinkState(t *testing.T) {
 		t.Errorf("no cluster: %q", got)
 	}
 }
+
+// After a restart, before the child's topology is discovered, its master is unknown and its CDC link
+// waits on it: no WARN0368 for that tick (it opened and resolved two seconds later at each restart).
+func TestParentLinkNoStateBeforeChildMasterKnown(t *testing.T) {
+	dwh := &Cluster{Name: "dwh", Conf: &config.Config{}}
+	dm := &ServerMonitor{Host: "db1.dwh", Port: "3306", URL: "db1.dwh:3306", ClusterGroup: dwh, State: stateMaster}
+	dwh.Servers = serverList{dm}
+	feed := channel("cdc:innodb", "db1.parent", "No", "No")
+	feed.Kind = string(ReplicationKindCDC)
+	dm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: feed, name: "cdc:innodb"}}
+	parent := &Cluster{Name: "parent", Conf: &config.Config{}}
+	pm := &ServerMonitor{Host: "db1.parent", Port: "3306", URL: "db1.parent:3306", ClusterGroup: parent, State: stateMaster}
+	parent.Servers, parent.master = serverList{pm}, pm
+	all := map[string]*Cluster{"parent": parent, "dwh": dwh}
+	for _, c := range all {
+		c.clusterList = all
+		c.StateMachine = new(state.StateMachine)
+		c.StateMachine.Init()
+	}
+	dwh.checkParentLinks(dm)
+	if dwh.StateMachine.CurState.Search("WARN0368@"+dm.URL) || dm.ParentLinkStopped != "" {
+		t.Fatal("no master known yet: the waiting link opens no WARN0368")
+	}
+	dwh.master = dm
+	dwh.checkParentLinks(dm)
+	if !dwh.StateMachine.CurState.Search("WARN0368@" + dm.URL) {
+		t.Fatal("master known: the stopped link opens WARN0368")
+	}
+}

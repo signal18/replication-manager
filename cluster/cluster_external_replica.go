@@ -339,6 +339,13 @@ func (cluster *Cluster) crossClusterLink(sv *ServerMonitor) bool {
 func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 	stopped := ""
 	defer func() { sv.ParentLinkStopped = stopped }()
+	// No master known yet (the first ticks after a restart, before the topology is discovered): a
+	// CDC link then waits on that master by design (childMasterDownReason), it has not stopped; a
+	// WARN0368 opened and resolved two seconds later at every restart is noise in the HA view (T4).
+	// A child whose master stays unknown says so by its own cluster states.
+	if cluster.GetMaster() == nil {
+		return
+	}
 	for _, l := range cluster.parentLinks(sv) {
 		ss := l.rep.Row()
 		// A CDC feed turned off in its TOML (enabled = false) is stopped on purpose, not broken:
