@@ -505,8 +505,12 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 	// writers 21 s per window of four parts of a gigabyte, dev3 04/12), as many as the window's
 	// count and its bytes allow, the first part's size the measure of the others'
 	k := min(n-1, len(rest))
+	capBytes := loadWindowBytes()
 	if held > 0 {
-		k = min(k, int((loadWindowBytesMax-held)/held))
+		if byBytes := int((capBytes - held) / held); byBytes < k {
+			k = byBytes
+			a.setVersionNote(fmt.Sprintf("load window of %d parts instead of %d: %d MB parts, the window bounded to %d MB (the spool's room: replication-plugin-spool-max-gb, its filesystem's free space)", max(k, 0)+1, n, held>>20, capBytes>>20))
+		}
 	}
 	if k <= 0 {
 		return window
@@ -531,7 +535,7 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 			if c != nil {
 				releaseSpool(c.files)
 			}
-		case held >= loadWindowBytesMax:
+		case held >= capBytes:
 			stop = true
 			releaseSpool(c.files) // the window's bytes (its parts' files, spooled or in memory: T18)
 		case c.m.Init == nil || c.m.Init.Last || c.m.Init.Index != in.Index || c.m.Init.Schema != in.Schema || c.m.Init.Table != in.Table || !a.loadsConcurrently(c.m):
@@ -544,9 +548,28 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 	return window
 }
 
-// loadWindowBytesMax: the most bytes of parts a load window holds (their files, on the spool's
-// disk or in memory), whatever its count in flight: parts of a gigabyte make a window of four
+// loadWindowBytesMax: the most bytes of parts a load window holds when they are held in memory (no
+// spool: tests, a capture without a directory)
 const loadWindowBytesMax = 4 << 30
+
+// loadWindowBytes is the most bytes of parts a load window holds. A window is sized by its count
+// (replication-plugin-threads parts, one writer each); the bytes are a disk-safety bound only (F3).
+// The parts of a build are spooled (spool.go: mapped files, the page cache, never the heap): the
+// window and the one read ahead take at most half the spool's bound each (spool_max_mb, default
+// 64 GB: 16 parts of a gigabyte) and half the free space above the spool's filesystem reserve. A
+// window held to 4 GB made parts of a gigabyte a window of four, three or four LOAD sessions where 16
+// were in flight (08/12). Without a spool the parts are in memory: loadWindowBytesMax.
+func loadWindowBytes() int64 {
+	if spoolDir == "" || spoolMaxBytes() <= 0 {
+		return loadWindowBytesMax
+	}
+	capBytes := spoolMaxBytes() / 2
+	if free, size, err := spoolFree(spoolDir); err == nil {
+		room := (free - max(spoolReserveMin, size/100*spoolReservePct)) / 2
+		capBytes = min(capBytes, max(room, loadWindowBytesMax))
+	}
+	return max(capBytes, loadWindowBytesMax)
+}
 
 // filesBytes is the bytes of a checkpoint's files.
 func filesBytes(files map[string][]byte) int64 {
@@ -1551,7 +1574,7 @@ func (a *applier) packVersion(ctx context.Context, db *sqlx.DB, idx wire.Index, 
 			// each partition packed or published counted for the build's progress (the status)
 			return runPartitions(ctx, versionPackThreads(a.cfg), a.cfg.DDLTimeout(deadline), a.track().countParts(uuid, jobs))
 		},
-		Parts: func(given, done int) { a.track().partsAdd(uuid, given, done) },
+		Parts:  func(given, done int) { a.track().partsAdd(uuid, given, done) },
 		Tables: []PartitionedDest{{Index: idx, Schema: schema, Table: table, Base: a.baseOf(schema, table), Closed: pt.closed(now), Range: pt.ranges()}}}
 	return p.PackVersion(ctx, w)
 }

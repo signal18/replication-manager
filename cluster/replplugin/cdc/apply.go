@@ -975,7 +975,7 @@ type readCheckpoint struct {
 func (a *applier) readAhead(seqs []int64, partBytes int64) func() {
 	k := min(a.inFlight().N(), len(seqs))
 	if partBytes > 0 {
-		k = min(k, int(loadWindowBytesMax/partBytes))
+		k = min(k, int(loadWindowBytes()/partBytes))
 	}
 	if k <= 0 {
 		return func() {}
