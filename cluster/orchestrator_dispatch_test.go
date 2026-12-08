@@ -34,7 +34,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       18,
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   34, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter)
+	"cluster/orchestrator_opensvc.go":   35, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped
 	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
 	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
 	"cluster/orchestrator_slapos.go":    8,

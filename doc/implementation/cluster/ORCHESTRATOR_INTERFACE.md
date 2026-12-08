@@ -296,6 +296,7 @@ type AppOrchestrator interface {
 	AbortAppService(app *App) error
 	ClearAppInstanceState(app *App, node string) error
 	AppInstanceNodes(app *App) ([]string, error) // the nodes running an instance, so an action acts on one instance at a time (cluster action workflow)
+	AppServiceStopped(app *App, node string) (bool, string, error) // the orchestrator observes the app (or its instance on node) stopped: the stop step of a restart / apply-config waits on it before the start
 }
 
 type SecretOrchestrator interface {
@@ -462,6 +463,7 @@ terminal, 6 the configuration model (section 5).
 | `ProvisionAppRoutes`, `WithdrawAppRoutes` | today (the gateway's HAProxy fragments) | step 3: an Ingress | step 3: the fragment on the cluster's own HAProxy on the host (`withdrawGatewayRoutes` generalized to that gateway) | step 3: the local HAProxy | step 3 | hook |
 | `AbortAppService`, `ClearAppInstanceState` | today (v3) | step 3 | step 3 | step 3 | step 3 | hook |
 | `AppInstanceNodes` (added with the cluster action workflow) | today (v3 daemon state; v2: not supported, the service acted on as a whole) | not supported | not supported | not supported | not supported | hook |
+| `AppServiceStopped` (the stop step waits on the orchestrator, not on the app's check) | today (v3 daemon instances: avail and monitor state; v2: not supported, the app's monitor state decides) | not supported | not supported | not supported | not supported | hook |
 | `SecretStore` | today (`openSVCStore`) | today (`k8sStore`) | step 2: `hostCredentialStore`, the credentials directory on each database host (11.2) | step 2: `localCredentialStore` (11.3) | step 2: the host store over the SlapOS channel (11.3) | hook `secret-write`, value on fd 3 (11.3) |
 | `ServerSecretStore` | today | today | step 2: the same directory, prefixed keys | step 2 | step 2 | hook `secret-write` with the server prefix |
 | `InitCredentials` | today | today | step 2: `REPLICATION_MANAGER_PASSWORD`, `JOBS_API_KEY` in the directory | step 2 | step 2 | hook `init-credentials` |

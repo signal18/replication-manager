@@ -76,8 +76,7 @@ func (phpProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppPro
 			return 0, nil, err
 		}
 		// the site's own redirects (to https, to a login) are answers: never followed
-		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := client.Do(req)
+		resp, err := appProductHTTPNoRedirect.Do(req)
 		if err != nil {
 			return 0, nil, err
 		}

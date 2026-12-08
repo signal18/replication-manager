@@ -173,6 +173,13 @@ type AppOrchestrator interface {
 	// one instance at a time (OpenSVC v3). ErrOrchestratorNotSupported: the app is acted on
 	// as a whole service.
 	AppInstanceNodes(app *App) ([]string, error)
+	// AppServiceStopped reads the orchestrator's observed state of the app (the instance on
+	// node, every instance when node is "", ALL or *): stopped when no instance runs and none
+	// is still in its stop. detail says what was read, for the logs and the action state. An
+	// error is a stop the orchestrator reports failed, or a read that failed;
+	// ErrOrchestratorNotSupported: the orchestrator does not tell, the app's monitor state
+	// decides.
+	AppServiceStopped(app *App, node string) (stopped bool, detail string, err error)
 	// ReloadAppService makes the running app reload its configuration (its template's
 	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
 	ReloadAppService(app *App) error

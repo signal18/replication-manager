@@ -574,6 +574,49 @@ func (collector *Collector) GetServiceNodeFromStateV3(svc string) ([]string, err
 	return agents, nil
 }
 
+// InstanceStateV3 is one instance of an object as the daemon observes it: its node, its
+// availability (status.avail: up, down, warn, n/a, stdby up/down) and its instance monitor state
+// (monitor.state: idle, stopping, stopped, stop failed, starting...).
+type InstanceStateV3 struct {
+	Node         string
+	Avail        string
+	MonitorState string
+}
+
+// GetInstanceStatesV3 reads the instances of namespace/kind/name from the daemon: what the
+// orchestrator observes, the state a stop or a start waits on.
+func (collector *Collector) GetInstanceStatesV3(svc string) ([]InstanceStateV3, error) {
+	if len(strings.SplitN(svc, "/", 3)) != 3 {
+		return nil, fmt.Errorf("invalid service format: %s, expected namespace/kind/name", svc)
+	}
+	client, err := collector.GetClientV3()
+	if err != nil {
+		return nil, err
+	}
+	path := apiv3.PathOptional(svc)
+	ctx, cancel := collector.requestContext(context.Background())
+	defer cancel()
+	resp, err := client.GetInstancesWithResponse(ctx, &apiv3.GetInstancesParams{Path: &path}, collector.RequestCloserV3())
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, &StatusError{StatusCode: resp.StatusCode(), Body: string(resp.Body)}
+	}
+	out := make([]InstanceStateV3, 0, len(resp.JSON200.Items))
+	for _, it := range resp.JSON200.Items {
+		st := InstanceStateV3{Node: it.Meta.Node}
+		if it.Data.Status != nil {
+			st.Avail = it.Data.Status.Avail.String()
+		}
+		if it.Data.Monitor != nil {
+			st.MonitorState = it.Data.Monitor.State.String()
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
 func (collector *Collector) CreateSecretV3(namespace, service, agent string) error {
 	_, err := collector.CreateObjectV3(namespace, "sec", service, []byte{})
 	return err

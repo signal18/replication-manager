@@ -364,6 +364,9 @@ func (u *unsupportedOrchestrator) ReloadAppService(*App) error {
 func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
 	return nil, notSupported("AppInstanceNodes", u.orch)
 }
+func (u *unsupportedOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
+	return false, "", notSupported("AppServiceStopped", u.orch)
+}
 
 func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {
 	return &notSupportedStore{orch: u.orch}

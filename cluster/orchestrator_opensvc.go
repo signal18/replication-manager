@@ -279,6 +279,20 @@ func (o *openSVCOrchestrator) AppInstanceNodes(app *App) ([]string, error) {
 	return svc.GetServiceNodeFromStateV3(app.GetServiceName())
 }
 
+// AppServiceStopped reads the instances of the app service from the v3 daemon state
+// (openSVCInstancesStopped); the v2 collector API does not tell.
+func (o *openSVCOrchestrator) AppServiceStopped(app *App, node string) (bool, string, error) {
+	svc := o.cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return false, "", notSupported("AppServiceStopped", o)
+	}
+	states, err := svc.GetInstanceStatesV3(app.GetServiceName())
+	if err != nil {
+		return false, "", err
+	}
+	return openSVCInstancesStopped(states, node)
+}
+
 func (o *openSVCOrchestrator) SecretStore() orchestratorStore { return o.cluster.openSVCStore() }
 
 func (o *openSVCOrchestrator) ServerSecretStore(namespace string) (credstore.StoreWriter, error) {

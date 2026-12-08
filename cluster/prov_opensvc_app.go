@@ -185,7 +185,7 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 	svc := cluster.OpenSVCConnect()
 	if svc.IsV3() && !AppRestartAllNodes(node) {
 		// a node given: that instance only, then unfrozen (its stop on the node froze it)
-		if err := svc.StartInstanceV3(node, app.GetServiceName()); err != nil {
+		if err := startWhenStopped(func() error { return svc.StartInstanceV3(node, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app %s on %s: %s", app.Name, node, err)
 			return err
 		}
@@ -196,7 +196,7 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 		return nil
 	}
 	if svc.IsV3() {
-		err := cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName())
+		err := startWhenStopped(func() error { return cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app:  %s ", err)
 			return err
@@ -226,6 +226,59 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 		return nil
 	}
 	return nil
+}
+
+// appStartStoppingTimeout bounds how long an app start is sent again while the orchestrator
+// answers that the instance is still stopping; appStartStoppingPause is the pause between two
+// sends (variables for the tests).
+var (
+	appStartStoppingTimeout = 3 * time.Minute
+	appStartStoppingPause   = 5 * time.Second
+)
+
+// startWhenStopped sends a start and, while the orchestrator refuses it because the instance is
+// still in its stop (408 "<svc> is stopping on <node>: the instance monitor reads the request
+// when the action ends, and may refuse it then"), sends it again every pause until it is
+// accepted or the deadline passes. The restart's stop step waits on the orchestrator's stopped
+// state first; this covers a start sent by hand, or one that races a stop asked elsewhere. Any
+// other answer is returned as is.
+func startWhenStopped(start func() error, deadline, pause time.Duration) error {
+	until := time.Now().Add(deadline)
+	for {
+		err := start()
+		if err == nil || !isStopStillRunning(err) || time.Now().After(until) {
+			return err
+		}
+		time.Sleep(pause)
+	}
+}
+
+// openSVCInstancesStopped judges the daemon's instances of an app (the one on node, every one
+// when node is "", ALL or *): stopped when none is available (avail up, warn or stdby up) and
+// none is in an action (a monitor state ending in "ing": stopping, shutting, starting...). An
+// instance whose stop failed is not stopped: the wait reports it at its deadline. No instance
+// (none on that node) is stopped. detail lists what was read.
+func openSVCInstancesStopped(states []opensvc.InstanceStateV3, node string) (bool, string, error) {
+	all := AppRestartAllNodes(node)
+	stopped := true
+	parts := []string{}
+	for _, st := range states {
+		if !all && !strings.EqualFold(st.Node, node) {
+			continue
+		}
+		avail, mon := st.Avail, st.MonitorState
+		parts = append(parts, fmt.Sprintf("%s avail %q monitor %q", st.Node, avail, mon))
+		switch {
+		case strings.HasSuffix(mon, "ing"), strings.HasSuffix(mon, "failed"):
+			stopped = false
+		case avail == "up", avail == "warn", avail == "stdby up":
+			stopped = false
+		}
+	}
+	if len(parts) == 0 {
+		return true, "no instance", nil
+	}
+	return stopped, strings.Join(parts, ", "), nil
 }
 
 // openSVCStartOrRecoverV3 starts a service by orchestration and, when the orchestrator

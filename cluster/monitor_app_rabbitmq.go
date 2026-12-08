@@ -102,7 +102,7 @@ func (rabbitmqProductMonitor) Check(ctx context.Context, t AppProductTarget) (*A
 			return err
 		}
 		req.SetBasicAuth(user, t.Password)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := appProductHTTP.Do(req)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +81,28 @@ type AppProductTarget struct {
 	Password string
 	Timeout  time.Duration
 	Prev     *AppProductStatus
+}
+
+// appProductHTTP is the HTTP client of the product checks (Elasticsearch, ClickHouse, RabbitMQ,
+// PHP): never through an HTTP proxy. A product check reads the app at its cluster-internal
+// address; http.DefaultClient takes HTTP_PROXY / HTTPS_PROXY from repman's environment, and a
+// proxy answers for an app that is gone (a 503 of the proxy while Elasticsearch restarted): the
+// stopped app read as a product error instead of a refused port (appProductGone), and the
+// restart gave up at its stop step. One shared transport: the checks run every interval.
+var appProductHTTP = &http.Client{Transport: appProductTransport()}
+
+// appProductHTTPNoRedirect is appProductHTTP returning a redirect as the answer (the PHP check:
+// the site's own redirects, to https or a login, are answers, never followed).
+var appProductHTTPNoRedirect = &http.Client{
+	Transport:     appProductHTTP.Transport,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// appProductTransport is Go's default transport without its proxy.
+func appProductTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
 }
 
 // AppProductLink is a replication link the product reports (a Redis replica and its master),

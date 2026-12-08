@@ -524,10 +524,38 @@ func (m *appActionMember) Stop(a DeployAction) error {
 	if err := m.c.Orchestrator().StopAppService(m.app, m.node); err != nil {
 		return err
 	}
-	if m.instanceLevel() {
-		return m.c.waitMemberState(m.ActionName(), "instance down", m.c.memberWait(nil), func() bool { return !m.instanceUp() }, nil)
+	return m.waitStopped()
+}
+
+// waitStopped waits until the orchestrator observes the app (or its instance on the node)
+// stopped: no instance running and none still in its stop. The app's own check is not the
+// signal: its port refuses or its name stops resolving at the first second of the stop, while
+// the orchestrator stops the rest of the service (volumes, sidecars, a slow container exit);
+// a start sent then is refused, 408 "<svc> is stopping on <node>" (Elasticsearch and Manticore
+// on dev3, the CDC apps on RapidSpace: the restart and the apply-config ended at their start
+// step and the app was started by hand). Only an orchestrator that does not tell
+// (ErrOrchestratorNotSupported) leaves the decision to the app's monitor state. The wait is
+// bounded by memberWait; past it the step fails with what the orchestrator still shows, and the
+// action's failure state (ERR00143) names the member and the stop step.
+func (m *appActionMember) waitStopped() error {
+	orch := m.c.Orchestrator()
+	if _, _, err := orch.AppServiceStopped(m.app, m.node); errors.Is(err, ErrOrchestratorNotSupported) {
+		return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(m.app), m.IsDown, m.markDue)
 	}
-	return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(m.app), m.IsDown, m.markDue)
+	detail := ""
+	stopped := func() bool {
+		ok, d, err := orch.AppServiceStopped(m.app, m.node)
+		if err != nil {
+			detail = "orchestrator state not read: " + err.Error()
+			return false
+		}
+		detail = d
+		return ok
+	}
+	if err := m.c.waitMemberState(m.ActionName(), "stopped by the orchestrator", m.c.memberWait(m.app), stopped, m.markDue); err != nil {
+		return fmt.Errorf("%w (%s)", err, detail)
+	}
+	return nil
 }
 
 // Act: apply-config pushes the definition and the config and secret maps (#2488's apply);

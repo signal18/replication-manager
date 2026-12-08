@@ -47,7 +47,7 @@ func (elasticsearchProductMonitor) Check(ctx context.Context, t AppProductTarget
 		if t.Password != "" {
 			req.SetBasicAuth("elastic", t.Password)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := appProductHTTP.Do(req)
 		if err != nil {
 			return err
 		}
