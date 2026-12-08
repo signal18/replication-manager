@@ -281,10 +281,16 @@ type TableRename struct{ From, To string }
 
 // RenameTables renames the tables of schema in one atomic statement: a query never finds one of
 // them missing nor sees a part of the renames (MariaDB: one RENAME TABLE a TO b, c TO d;
-// PostgreSQL: the ALTER TABLE ... RENAME TO in one transaction).
-func RenameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames []TableRename) (string, error) {
+// PostgreSQL: the ALTER TABLE ... RENAME TO in one transaction). then: PostgreSQL statements run in
+// the same transaction after the renames (ViewRepointStatements: the views of a switched table
+// recreated on the table now under its name); MariaDB and MySQL take none (their views follow
+// names), refused when given.
+func RenameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames []TableRename, then ...string) (string, error) {
 	if len(renames) == 0 {
 		return "", nil
+	}
+	if len(then) > 0 && !IsPostgresConn(conn) {
+		return "", fmt.Errorf("statements after a RENAME TABLE are PostgreSQL's only (a MariaDB view follows the name)")
 	}
 	if IsPostgresConn(conn) {
 		stmts := make([]string, 0, len(renames))
@@ -298,7 +304,7 @@ func RenameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames [
 			}
 			stmts = append(stmts, "ALTER TABLE "+f+" RENAME TO "+QuotePostgresIdentifier(r.To))
 		}
-		return runInTransaction(ctx, conn, stmts)
+		return runInTransaction(ctx, conn, append(stmts, then...))
 	}
 	parts := make([]string, 0, len(renames))
 	for _, r := range renames {

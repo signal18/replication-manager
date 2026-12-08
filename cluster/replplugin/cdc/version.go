@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -520,6 +521,7 @@ func (a *applier) switchVersion(ctx context.Context, conn *sqlx.Conn, vs *wire.I
 // checkpoint after it is applied (dropOldVersions).
 func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wire.IndexVersions, seq int64) error {
 	renames := map[string][]dbhelper.TableRename{}
+	views := map[string][]string{} // PostgreSQL: the fronts' views, recreated in the renames' transaction
 	var schemas []string
 	pg := isPostgres(conn)
 	for _, vs := range vss {
@@ -556,6 +558,16 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 				return err
 			}
 			renames[vs.Schema] = append(renames[vs.Schema], r...)
+			// a PostgreSQL view is bound to the table, not its name: the front's views would
+			// follow it to the old version (and keep it from being dropped). Read now, made again
+			// after the renames, on the table then under the front's name
+			if vs.Current != nil {
+				v, err := pgFrontViews(ctx, conn, vs.Schema, vs.Table)
+				if err != nil {
+					return err
+				}
+				views[vs.Schema] = append(views[vs.Schema], v...)
+			}
 			continue
 		}
 		if vs.Current != nil {
@@ -564,7 +576,7 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 		renames[vs.Schema] = append(renames[vs.Schema], dbhelper.TableRename{From: v.Table, To: vs.Table})
 	}
 	for _, schema := range schemas {
-		q, err := a.renameTables(ctx, conn, schema, renames[schema])
+		q, err := a.renameTables(ctx, conn, schema, renames[schema], views[schema]...)
 		if err != nil {
 			return fmt.Errorf("the switch of %s to its new version: %w (%s)", schema, err, q)
 		}
@@ -629,18 +641,61 @@ func (a *applier) switchVersions(ctx context.Context, conn *sqlx.Conn, vss []*wi
 }
 
 // dropOld drops the version vs switched out: its front, and with a VersionKeeper its objects.
+// PostgreSQL: the views left on it (a switch before its views were recreated with the renames)
+// are first made to read the front; a DROP still refused for an object depending on the old
+// version is a versionDropBlocked naming it, never a CASCADE (it would drop a client's view).
 func (a *applier) dropOld(ctx context.Context, conn *sqlx.Conn, vs *wire.IndexVersions) error {
 	if k := a.keeper(); k != nil && vs.OldBase != "" {
 		if err := k.DropVersion(ctx, conn, vs.Schema, vs.Old, vs.OldBase); err != nil {
 			return fmt.Errorf("the version %s.%s switched out: %w", vs.Schema, vs.Old, err)
 		}
 	}
+	if isPostgres(conn) {
+		if q, err := dbhelper.RepointViews(ctx, conn, vs.Schema, vs.Old, vs.Table); err != nil {
+			return fmt.Errorf("the views of the version %s.%s switched out, to %s: %w (%s)", vs.Schema, vs.Old, vs.Table, err, q)
+		} else if q != "" && !strings.HasPrefix(q, "SELECT") {
+			a.ranOnTarget(q, 0)
+		}
+	}
 	q, err := a.dropTableOn(ctx, conn, vs.Schema, vs.Old)
 	if err != nil {
+		if isPostgres(conn) {
+			if objs, _, berr := dbhelper.BlockingObjects(ctx, conn, vs.Schema, vs.Old); berr == nil && len(objs) > 0 {
+				return &versionDropBlocked{schema: vs.Schema, table: vs.Old, objects: objs, err: err}
+			}
+		}
 		return fmt.Errorf("the version %s.%s switched out: %w (%s)", vs.Schema, vs.Old, err, q)
 	}
 	a.ranOnTarget(q, 0)
 	return nil
+}
+
+// versionDropBlocked: the DROP of a version switched out is refused for objects that depend on it
+// (PostgreSQL: a view of a client's, a foreign key): the version is kept and the status says which
+// objects (WARN0382), the index keeps applying.
+type versionDropBlocked struct {
+	schema, table string
+	objects       []string
+	err           error
+}
+
+func (e *versionDropBlocked) Error() string {
+	return fmt.Sprintf("the version %s.%s switched out is kept: its DROP is refused for %s (%v)", e.schema, e.table, strings.Join(e.objects, ", "), e.err)
+}
+
+func (e *versionDropBlocked) Unwrap() error { return e.err }
+
+// versionDropRetry: how long a version whose drop is blocked waits before the next attempt
+const versionDropRetry = 10 * time.Minute
+
+// pgFrontViews are the statements that make the views of schema.table again after a switch's
+// renames: their definitions as they read now, naming the front, which then names the new version.
+func pgFrontViews(ctx context.Context, conn *sqlx.Conn, schema, table string) ([]string, error) {
+	vw, q, err := dbhelper.DependentViews(ctx, conn, schema, table)
+	if err != nil {
+		return nil, fmt.Errorf("the views of %s.%s: %w (%s)", schema, table, err, q)
+	}
+	return dbhelper.ViewRepointStatements(vw, schema, table, table)
 }
 
 // versionRollbackWindow: the longest a version switched out is kept as the rollback (the same
@@ -654,6 +709,7 @@ const versionRollbackWindow = 2 * time.Minute
 func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.Applied) (bool, error) {
 	changed := false
 	now := time.Now()
+	var blocks []string
 	for _, vs := range done.Versions {
 		if vs.Old == "" {
 			continue
@@ -671,18 +727,35 @@ func (a *applier) dropOldVersions(ctx context.Context, db *sqlx.DB, done *wire.A
 		if !due {
 			continue
 		}
+		if until, ok := a.dropBlockedUntil[vs.Old]; ok && now.Before(until) {
+			blocks = append(blocks, a.dropBlockedWhy[vs.Old]) // refused at the last attempt: kept until the next
+			continue
+		}
 		conn, err := a.session(ctx, db)
 		if err != nil {
 			return changed, err
 		}
 		err = a.dropOld(ctx, conn, vs)
 		closeConn(conn)
+		var blocked *versionDropBlocked
+		if errors.As(err, &blocked) {
+			// kept, tried again later; the index goes on applying
+			blocks = append(blocks, blocked.Error())
+			if a.dropBlockedUntil == nil {
+				a.dropBlockedUntil, a.dropBlockedWhy = map[string]time.Time{}, map[string]string{}
+			}
+			a.dropBlockedUntil[vs.Old], a.dropBlockedWhy[vs.Old] = now.Add(versionDropRetry), blocked.Error()
+			continue
+		}
+		delete(a.dropBlockedUntil, vs.Old)
+		delete(a.dropBlockedWhy, vs.Old)
 		if err != nil {
 			return changed, err
 		}
 		vs.Old, vs.OldAfterSeq, vs.OldBase, vs.OldDropAt = "", 0, "", ""
 		changed = true
 	}
+	a.setVersionBlocked(strings.Join(blocks, "; "))
 	return changed, nil
 }
 
@@ -1278,6 +1351,13 @@ func (a *applier) versionRoom(ctx context.Context, db *sqlx.DB, done *wire.Appli
 		}
 	}
 	return why
+}
+
+// setVersionBlocked records the versions switched out whose drop is refused, for the status ("" none).
+func (a *applier) setVersionBlocked(s string) {
+	a.mu.Lock()
+	a.versionBlocked = s
+	a.mu.Unlock()
 }
 
 // setVersionWaiting records what a version's build waits for, for the status ("" none).

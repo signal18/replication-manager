@@ -7,6 +7,7 @@ package cdc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -416,6 +417,55 @@ func TestPostgresVersionSwitch(t *testing.T) {
 		if r[i].From+">"+r[i].To != w {
 			t.Fatalf("%d: %v, want %s", i, r[i], w)
 		}
+	}
+}
+
+// sessionDest: a destination with no session statements, nothing else (the drop of a version).
+type sessionDest struct{ Destination }
+
+func (sessionDest) Session() []string { return nil }
+
+// On PostgreSQL the views a switch left on the old version (bound to the table, not its name) are
+// made to read the front before its DROP; a DROP still refused names the objects that keep it,
+// the old version is kept and tried again after versionDropRetry, the index keeps applying.
+func TestPostgresVersionDropViews(t *testing.T) {
+	raw, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	db := sqlx.NewDb(raw, "postgres")
+	old := "t_" + uuidB
+	done := &wire.Applied{Seq: 30, Versions: map[string]*wire.IndexVersions{"dwh.t": {Schema: "dwh", Table: "t", Current: &wire.IndexVersion{UUID: uuidA, Table: "t"}, Old: old, OldAfterSeq: 26}}}
+	a := &applier{dest: sessionDest{}}
+	// the cube view still on the old version: repointed, then the DROP runs
+	mock.ExpectQuery("pg_rewrite").WithArgs("dwh", old).WillReturnRows(sqlmock.NewRows([]string{"schema", "name", "definition"}).AddRow("dwh", "t_cube", " SELECT count(*) AS n\n   FROM dwh."+old+";"))
+	mock.ExpectExec("BEGIN").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(`CREATE OR REPLACE VIEW "dwh"."t_cube" AS SELECT count(*) AS n` + "\n" + `   FROM "dwh"."t"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("information_schema.tables").WithArgs("dwh", old).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta(`DROP TABLE "dwh"."` + old + `"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	if changed, err := a.dropOldVersions(context.Background(), db, done); err != nil || !changed || done.Versions["dwh.t"].Old != "" || a.versionBlocked != "" {
+		t.Fatal(changed, err, done.Versions["dwh.t"], a.versionBlocked)
+	}
+	// a client's view of its own on the old version, which no repoint touched: refused, named, kept
+	done.Versions["dwh.t"].Old, done.Versions["dwh.t"].OldAfterSeq = old, 26
+	mock.ExpectQuery("pg_rewrite").WithArgs("dwh", old).WillReturnRows(sqlmock.NewRows([]string{"schema", "name", "definition"}))
+	mock.ExpectQuery("information_schema.tables").WithArgs("dwh", old).WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+	mock.ExpectExec("DROP TABLE").WillReturnError(errors.New("ERROR: cannot drop table because other objects depend on it (SQLSTATE 2BP01)"))
+	mock.ExpectQuery("pg_describe_object").WithArgs("dwh", old).WillReturnRows(sqlmock.NewRows([]string{"object"}).AddRow("constraint fk_x on table dwh.mine"))
+	if _, err := a.dropOldVersions(context.Background(), db, done); err != nil {
+		t.Fatal("a blocked drop never fails the index", err)
+	}
+	if done.Versions["dwh.t"].Old != old || !strings.Contains(a.versionBlocked, "constraint fk_x on table dwh.mine") || strings.Contains(a.versionBlocked, "CASCADE") {
+		t.Fatal(done.Versions["dwh.t"], a.versionBlocked)
+	}
+	// not tried again before versionDropRetry, still reported
+	if _, err := a.dropOldVersions(context.Background(), db, done); err != nil || !strings.Contains(a.versionBlocked, "fk_x") {
+		t.Fatal(err, a.versionBlocked)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
