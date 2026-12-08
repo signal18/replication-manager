@@ -1093,6 +1093,12 @@ the commit, so RocksDB parts are kept small through `replication-plugin-restore-
 GB, about 1M rows: under `rocksdb_max_row_locks`' 1M default), and the analytic tag's
 `loose_rocksdb_max_row_locks` stays the safety net. The pool's writers are bounded by the writer memory
 over the measured cost of one such writer (`InitWriterCoster`, `rocksdbWriterMB`).
+A MyRocks version is loaded straight into its table's partitions (`VersionPartitionLoader`, LOAD DATA
+... PARTITION (p), `dbhelper.LoadDataLocalPartition`): MyRocks refuses EXCHANGE PARTITION with any
+table, even one of the same definition, PK only (Error 1736, tested 08/12 on 12.3.4: InnoDB exchanges
+the same tables), so the per-partition load tables of the other engines could never be put in place.
+The version table is made partitioned and its partitions added ahead as for the others; the parts of a
+partition are written one after the other (`orderTurns`), the init-end has no exchange to run.
 
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore

@@ -39,6 +39,13 @@ type Destination interface {
 	Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error)
 }
 
+// VersionPartitionLoader is a destination that loads a version's parts of an index's engine straight
+// into the version table's partitions (TableFiles.Partition), with no load table to exchange in at
+// the init-end (an engine refusing EXCHANGE PARTITION: MyRocks).
+type VersionPartitionLoader interface {
+	LoadsVersionInPartitions(engine string) bool
+}
+
 // InitWriterCoster is a destination that knows the memory one writer of an init takes on the
 // target for an index's engine, in MB (0: unknown, no bound): the write pool takes at most
 // InitWriterMemoryMB over it writers at once (initWriters).
