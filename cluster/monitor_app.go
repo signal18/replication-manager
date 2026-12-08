@@ -40,6 +40,7 @@ const (
 	ErrAppProductConnections = "APPERR018" // connections refused or at their limit
 	ErrAppProductHealth      = "APPERR021" // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
 	ErrAppCheckSlow          = "APPERR022" // the check timed out or outlived its tick while the product answered within appProductGraceChecks: busy, not down (a warning)
+	ErrAppProductStatus      = "APPERR024" // the product answers but does not serve the status its monitor reads (a PHP-FPM pool status): a configuration to render
 )
 
 // appProductGraceChecks: a check that fails within this many check intervals of the product's last
@@ -55,7 +56,7 @@ const (
 )
 
 // appProductFindingKeys: every key a finding may open, reset when absent.
-var appProductFindingKeys = []string{ErrAppProductPersistence, ErrAppProductReplication, ErrAppProductMemory, ErrAppProductNoMaxMemory, ErrAppProductConnections, ErrAppProductHealth}
+var appProductFindingKeys = []string{ErrAppProductPersistence, ErrAppProductReplication, ErrAppProductMemory, ErrAppProductNoMaxMemory, ErrAppProductConnections, ErrAppProductHealth, ErrAppProductStatus}
 
 // appProductStateDomain: the state machine an app state goes to (EmitAppErrors). Every other app
 // state is the app's health, in the HA view.
@@ -63,7 +64,7 @@ func appProductStateDomain(key string) string {
 	switch key {
 	case ErrAppProductMemory, ErrAppProductConnections:
 		return AppProductDomainWorkload
-	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict:
+	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppProductStatus:
 		return AppProductDomainConfig
 	}
 	return AppProductDomainHA
