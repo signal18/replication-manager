@@ -58,6 +58,11 @@ func TestCheckDDLTags(t *testing.T) {
 	if a.checkDDLTags(done) {
 		t.Fatal("made with the tags: nothing to reload")
 	}
+	// an index whose version is being built with other tags (its init list empty: an app target)
+	v := &wire.Applied{DDL: map[string]string{"sales": a.ddlSignature(nil)}, Versions: map[string]*wire.IndexVersions{"s.sales": {Building: &wire.IndexVersion{Index: "sales@abc"}}}}
+	if !a.checkDDLTags(v) || v.ReloadRequired["sales"] == "" {
+		t.Fatalf("a version made with other tags: %v", v.ReloadRequired)
+	}
 	kv := &applier{dest: newKeyValue("valkey", nil), cfg: a.cfg}
 	if kv.checkDDLTags(&wire.Applied{Indexes: []string{"sales@abc"}}) {
 		t.Fatal("no DDL tags")

@@ -61,8 +61,17 @@ func (a *applier) checkDDLTags(done *wire.Applied) bool {
 	changed := false
 	for _, idx := range a.cfg.Indexes {
 		name := idx.Name
-		built := slices.ContainsFunc(done.Indexes, func(id string) bool { return indexName(id) == name })
 		prev, ok := done.DDL[name]
+		// made: its table recorded (DDL), or a version of its table there (current or building:
+		// a build started before the change runs with the old tags), or its init done
+		built := ok || slices.ContainsFunc(done.Indexes, func(id string) bool { return indexName(id) == name })
+		for _, vs := range done.Versions {
+			for _, v := range []*wire.IndexVersion{vs.Current, vs.Building} {
+				if v != nil && indexName(v.Index) == name {
+					built = true
+				}
+			}
+		}
 		if !ok {
 			prev = a.ddlSignature(nil) // made before the tags: the destination's defaults
 		}
