@@ -1,0 +1,88 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"clickhouse.svc.mrm.db.cnf"
+			], 
+			"modset_name": "clickhouse.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 367, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"clickhouse.svc.mrm.db.cnf"
+			], 
+			"modset_name": "clickhouse.svc.mrm.db", 
+			"modulesets": [
+				"clickhouse.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 368, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/config.d/zz-cloud18-sizing.xml\",\"fmt\":\"<!-- sized from the app plan by replication-manager: the server's memory and caches, in bytes -->\\n<clickhouse>\\n    <max_server_memory_usage>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_SERVER_MEMORY%%</max_server_memory_usage>\\n    <mark_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MARK_CACHE%%</mark_cache_size>\\n    <index_mark_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_INDEX_MARK_CACHE%%</index_mark_cache_size>\\n    <uncompressed_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_UNCOMPRESSED_CACHE%%</uncompressed_cache_size>\\n    <query_cache>\\n        <max_size_in_bytes>%%ENV:SVC_CONF_ENV_CLICKHOUSE_QUERY_CACHE%%</max_size_in_bytes>\\n    </query_cache>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-08 08:57:51", 
+					"var_name": "clickhouse_server_sizing", 
+					"id": 6388
+				}, 
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zz-cloud18-sizing.xml\",\"fmt\":\"<!-- sized from the app plan by replication-manager: one query's memory and threads, in bytes; GROUP BY and ORDER BY spill to disk past the external limit -->\\n<clickhouse>\\n    <profiles>\\n        <default>\\n            <max_memory_usage>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_QUERY_MEMORY%%</max_memory_usage>\\n            <max_threads>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_THREADS%%</max_threads>\\n            <max_bytes_before_external_group_by>%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%</max_bytes_before_external_group_by>\\n            <max_bytes_before_external_sort>%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%</max_bytes_before_external_sort>\\n        </default>\\n    </profiles>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-08 08:57:51", 
+					"var_name": "clickhouse_profile_sizing", 
+					"id": 6389
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1193, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"clickhouse.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1194, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

@@ -218,3 +218,23 @@ func TestAppConfiguratorView(t *testing.T) {
 		t.Fatalf("unknown engine: %+v", v)
 	}
 }
+
+// ClickHouse from its app plan (the clickhouse moduleset, a collector export): an 8 GB, 4 cores app
+// stops at 85% of its memory, a query at 60% spilling past a quarter, over its 4 cores, in bytes.
+func TestAppConfiguratorClickHouse(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	cl.Name = "c1"
+	ch := &config.AppConfig{AppHost: "ch1", AppPort: "8123", ProvAppConfigurator: "clickhouse", ProvAppMem: "8192", ProvAppCpuCores: "4"}
+	v := cl.AppConfiguratorView(&App{Name: "ch1", Host: "ch1", Port: "8123", AppConfig: ch})
+	if v.Error != "" || len(v.Files) != 2 {
+		t.Fatalf("%+v", v)
+	}
+	all := v.Files[0].Path + v.Files[0].Content + v.Files[1].Path + v.Files[1].Content
+	for _, want := range []string{"/etc/clickhouse-server/config.d/zz-cloud18-sizing.xml", "/etc/clickhouse-server/users.d/zz-cloud18-sizing.xml",
+		"<max_server_memory_usage>7301234688</max_server_memory_usage>", "<max_memory_usage>5153751040</max_memory_usage>",
+		"<max_threads>4</max_threads>", "<max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>", "<mark_cache_size>536870912</mark_cache_size>"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("%s missing in\n%s", want, all)
+		}
+	}
+}

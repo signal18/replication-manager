@@ -134,7 +134,22 @@ func appConfiguratorSizing(memMB, cores, iops int) map[string]string {
 	phpMinSpare := max(1, phpChildren/8)
 	phpMaxSpare := max(phpMinSpare, phpChildren/2)
 	s := strconv.Itoa
+	mb := func(v int) string { return strconv.FormatInt(int64(v)*1024*1024, 10) } // bytes
 	return map[string]string{
+		// ClickHouse (clickhouse ruleset), in bytes: the server stops at 85% of the app memory
+		// (the rest for the process outside its tracker); the caches a sixteenth each (marks,
+		// uncompressed blocks), the index marks a sixty-fourth, the query cache a thirty-second;
+		// one query up to 60% of the memory, its GROUP BY and ORDER BY spilling to disk past a
+		// quarter; a query over every core. The merge pool keeps its default (16): under 20 free
+		// entries a MergeTree table refuses its mutations
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_SERVER_MEMORY%%":  mb(memMB * 85 / 100),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MARK_CACHE%%":         mb(clamp(memMB/16, 64, 5120)),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_INDEX_MARK_CACHE%%":   mb(clamp(memMB/64, 16, 5120)),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_UNCOMPRESSED_CACHE%%": mb(clamp(memMB/16, 64, 8192)),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_QUERY_CACHE%%":        mb(clamp(memMB/32, 16, 1024)),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_QUERY_MEMORY%%":   mb(memMB * 60 / 100),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%":     mb(memMB / 4),
+		"%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_THREADS%%":        s(cores),
 		"%%ENV:SVC_CONF_ENV_MAX_CONNECTIONS%%":         s(connections),
 		"%%ENV:SVC_CONF_ENV_INNODB_BUFFER_POOL_SIZE%%": s(memMB / 4),
 		"%%ENV:SVC_CONF_ENV_JOIN_BUFFER_SIZE%%":        s(clamp(memMB/4/connections, 1, 64)),
