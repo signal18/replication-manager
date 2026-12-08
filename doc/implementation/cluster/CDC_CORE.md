@@ -1054,6 +1054,14 @@ rest is one code path:
   delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
   checkpoint that touches the document.
 
+**MyRocks version loads** (08/12): the LOAD DATA of a version's init part (`TableFiles.Fresh`) into
+a RocksDB table runs with `rocksdb_commit_in_the_middle = 1` on its session, given back after
+(`rocksdbLoadSession`): in one transaction a 7.4M-row part passed `rocksdb_max_row_locks` (1M)
+on every partition (Error 1296). A part cut by a failure is safe (a version's part applied again
+replaces its rows); a live checkpoint keeps one transaction (its position). `rocksdb_bulk_load` is
+not set: it wants the rows in primary-key order and skips the unique checks, and a part comes in
+the driving key's order.
+
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore
 (`VersionTables`, through `KeyValue` when its store is a `kvVersionStore`; `VersionsTables` says so

@@ -157,13 +157,40 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 			return q, err
 		}
+		set, reset := rocksdbLoadSession(engine, t.Fresh)
+		for _, q := range set {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return q, err
+			}
+		}
 		loaded, q, err := LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
+		for _, r := range reset {
+			if _, rerr := conn.ExecContext(ctx, r); rerr != nil && err == nil {
+				return r, rerr
+			}
+		}
 		if err != nil || loaded {
 			return q, err
 		}
 		t.Deletes, t.DeleteRows = "", 0 // deleted already: the rows inserted
 	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
+}
+
+// rocksdbLoadSession is what a session sets before, and gives back after, the LOAD DATA of a
+// version's init part into a MyRocks table (t.Fresh: its rows new to the table, no delete pass):
+// rocksdb_commit_in_the_middle, the load committed every rocksdb_bulk_load_size rows. In one
+// transaction a 7.4M-row part passed rocksdb_max_row_locks (1M by default) on every partition:
+// Error 1296, "Failed to acquire lock due to rocksdb_max_row_locks limit" (a test host, 08/12). A
+// part cut by a failure is safe: a version's part applied again replaces its own rows. Nothing for
+// another engine, nor for a live checkpoint (its transaction carries the position). rocksdb_bulk_load
+// is not set: it takes the rows in primary-key order and skips the unique checks, and a part comes
+// in the driving key's order, not the table's primary key's, its secondary keys built apart.
+func rocksdbLoadSession(engine string, fresh bool) (set, reset []string) {
+	if !fresh || !strings.EqualFold(engine, "rocksdb") {
+		return nil, nil
+	}
+	return []string{"SET SESSION rocksdb_commit_in_the_middle = 1"}, []string{"SET SESSION rocksdb_commit_in_the_middle = 0"}
 }
 
 // bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one

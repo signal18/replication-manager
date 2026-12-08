@@ -201,3 +201,21 @@ func TestInitEndRecordsThePosition(t *testing.T) {
 		t.Fatalf("the init is not recorded done: %v", done.Inits)
 	}
 }
+
+// A version's init part into a MyRocks table commits in the middle of its LOAD DATA (its rows
+// past rocksdb_max_row_locks in one transaction failed), given back after; nothing for another
+// engine nor for a live checkpoint.
+func TestRocksdbLoadSession(t *testing.T) {
+	set, reset := rocksdbLoadSession("RocksDB", true)
+	if len(set) != 1 || set[0] != "SET SESSION rocksdb_commit_in_the_middle = 1" || len(reset) != 1 || reset[0] != "SET SESSION rocksdb_commit_in_the_middle = 0" {
+		t.Fatalf("%v %v", set, reset)
+	}
+	for _, c := range []struct {
+		engine string
+		fresh  bool
+	}{{"RocksDB", false}, {"InnoDB", true}, {"Aria", true}, {"", true}} {
+		if set, reset := rocksdbLoadSession(c.engine, c.fresh); set != nil || reset != nil {
+			t.Fatalf("%+v: %v %v", c, set, reset)
+		}
+	}
+}
