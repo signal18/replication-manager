@@ -161,7 +161,7 @@ func (app *App) GetMonitoringStatus() string {
 		app.keepCheckResults(map[string]bool{"app-port": true})
 		if res.err != nil {
 			desc := app.noRouteProbeErrDesc(res.errKey, res.err)
-			if ago, busy := app.productAnsweredRecently(time.Now()); busy && res.errKey == ErrAppProductCheck {
+			if ago, busy := app.productAnsweredRecently(time.Now()); busy && res.errKey == ErrAppProductCheck && !appProductGone(res.err) {
 				// the product answered a few checks ago: a busy app (a load, a merge) whose check
 				// timed out, a warning with the probe's error, never Failed (APPERR022)
 				app.ResetAppErrConsecutiveCnt("app-port")

@@ -404,6 +404,25 @@ func (app *App) CheckLate(running time.Duration) {
 	app.commitStateTransitionAlert()
 }
 
+// appProductGone: the product check failed because nothing is there any more (its name no longer
+// resolves, its port refuses), not because a busy product answered late: such a failure is never
+// "slow" (APPERR022), it counts as a failure. A stopped OpenSVC service drops its DNS name at once;
+// counted as slow, the app stayed AppWarning, never Failed, and an apply-config waiting for it to be
+// down timed out at its stop step (valkey1 and memcache1, 08/12). probeProduct returns the error as
+// text (masked), so the causes are read from it.
+func appProductGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, gone := range []string{"no such host", "connection refused", "no route to host", "host is unreachable", "network is unreachable"} {
+		if strings.Contains(msg, gone) {
+			return true
+		}
+	}
+	return false
+}
+
 // productAnsweredRecently: how long ago the product monitor last read the product, and whether
 // that is within appProductGraceChecks check intervals of now (the app is busy, not down).
 func (app *App) productAnsweredRecently(now time.Time) (time.Duration, bool) {

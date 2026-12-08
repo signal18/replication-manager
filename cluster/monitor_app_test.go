@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -432,5 +433,23 @@ func TestNoRouteAppState(t *testing.T) {
 		if got := noRouteAppState(m, c.ha); got != c.want {
 			t.Errorf("%v ha=%v: %s, want %s", c.keys, c.ha, got, c.want)
 		}
+	}
+}
+
+// A product that is gone (no DNS name, a refused port) is a failure, never a slow check: only a
+// timeout of a product that answered recently is "busy".
+func TestAppProductGone(t *testing.T) {
+	for msg, gone := range map[string]bool{
+		"redis check of valkey1.x:6379 failed: dial tcp: lookup valkey1.x on [::1]:53: no such host": true,
+		"dial tcp 10.0.0.1:11211: connect: connection refused":                                       true,
+		"dial tcp 10.0.0.1:9200: i/o timeout":                                                        false,
+		"context deadline exceeded":                                                                  false,
+	} {
+		if appProductGone(errors.New(msg)) != gone {
+			t.Errorf("%q: gone %v expected", msg, gone)
+		}
+	}
+	if appProductGone(nil) {
+		t.Error("nil is not gone")
 	}
 }
