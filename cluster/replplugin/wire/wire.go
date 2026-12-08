@@ -238,7 +238,9 @@ type Config struct {
 	// replication-plugin-load-pk-rebuild, off by default: a second write of the whole version)
 	PkRebuild bool `toml:"pk_rebuild,omitempty" json:"pkRebuild,omitempty"`
 	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
-	// off until tested on a ColumnStore server): off, it builds in place
+	// on by default since its RENAME swap was tested on MariaDB 12.3.4 with ColumnStore 25.10.8: the
+	// readers saw the old or the new table, never none; a view over it follows); off, it builds in
+	// place
 	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`
 	// S3Compression: the COMPRESSION_ALGORITHM of the tables moved to S3 (replication-plugin-s3-compression):
 	// zlib (empty) or none

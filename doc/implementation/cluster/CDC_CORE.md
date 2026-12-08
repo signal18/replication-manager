@@ -1066,6 +1066,23 @@ rest is one code path:
   delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
   checkpoint that touches the document.
 
+**DuckDB and ColumnStore versions** (08/12). A DuckDB index builds its versions beside the live
+index like InnoDB: the enterprise plugin is a plain destination (`versioned`, `versionBuildsBeside`),
+`emptyOrMake` makes `<t>_<uuid>` and the plugin's Create converts it to DuckDB, the switch is one
+RENAME TABLE (seen on a test child: the version built 07:49-08:23, RENAME then DROP of the old one).
+Its version load was one writer (102k rows/s) and, in its first load window, deleted its keys (each
+DELETE a scan of the table on every core: 5,000 rows/s for 16 writers). Now: a version's table made
+by this process loads its init without a delete pass from the first part (`versionTableMade`: the
+parts are `Fresh`; a failed part brings the deletes back, a process that did not make the table
+deletes on its first part as before), and the plugin declares `ConcurrentInitLoader` for DuckDB, so
+the parts of a load window write the one table at once (16 writers 1.1M rows/s on a test host).
+ColumnStore builds versions by default (`replication-plugin-columnstore-versions`, on since this
+test; off builds in place). The swap was tested on MariaDB 12.3.4 with the engines bundle (ColumnStore
+25.10.8, DuckDB), 4 sessions reading during `RENAME TABLE t TO t_old, t_new TO t`: every read saw the
+old or the new table, none failed. A view over a ColumnStore table follows the swap (bound by name).
+A view over a DuckDB table fails on that engine whatever the swap (error 122, the select handler
+sends the view's name to DuckDB; ALGORITHM=TEMPTABLE fails too): to check on the child's own views.
+
 **MyRocks version loads: the bulk load mode** (08/12, `rocksdbBulkLoad`, `loadRocksdbBulk`,
 `dbhelper.RocksDBBulkLoadBegin/End`): the LOAD DATA of a version's init part (`TableFiles.Fresh`:
 its rows new to the table, no delete pass) into a RocksDB table runs in MyRocks' bulk load mode, per

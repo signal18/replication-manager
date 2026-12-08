@@ -826,9 +826,11 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
   of `current.json`'s version; WARN0378; the index status's `versions`, `versionNote`,
   `versionWaiting`, `inFlight`; `replication-plugin-s3-compression`, `replication-plugin-threads-max`,
   the index key `shadow-reload-engine` (GUI: Reload engine).
-- **Not built yet**: versions of a staged destination (Aria through the staging: its staged rows
-  must be dropped at the switch, the version holding them), of the S3, DuckDB and ColumnStore
-  plugins and PostgreSQL (in place until then; the `dbhelper` functions answer for PostgreSQL); the
+- **Built since**: versions of a staged destination (`dropStagedOf`), of the S3 plugin
+  (VersionKeeper), of DuckDB (the plugin is a plain destination) and ColumnStore
+  (`replication-plugin-columnstore-versions`, on by default since 08/12: CDC_CORE.md, "DuckDB and
+  ColumnStore versions"). **Not built yet**: PostgreSQL (in place; the `dbhelper` functions answer
+  for it); the
   Spider front's connection keys of a single-stream front; the S3 end-to-end run (it needs a Cloud18 login or a provider with keys).
 - **Tested on dev3** (a 2.1M-row index-mode index partitioned by day, under a write load, every
   check a full line diff of the index against its query on the source): the first build, a reload,
