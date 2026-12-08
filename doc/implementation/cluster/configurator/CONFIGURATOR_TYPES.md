@@ -1,0 +1,149 @@
+# One configurator per app type (4.0.1)
+
+Decided by Stéphane (08/12): the cluster holds a **list of configurators, one per app type**
+(db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached,
+rabbitmq). The same `cluster/configurator` code serves every type (T2). Each app brings its
+monitor; the monitor brings its configurator type (its moduleset). Tags are part of the
+configurator, cluster-wide, per type. No compatibility layer: every path replaced here is migrated
+and deleted in the same work, existing TOMLs migrated on load.
+
+## 1. Today
+
+- `Configurator` (cluster/configurator/configurator.go) hard-codes two modules: `DBModule`
+  (`mariadb.svc.mrm.db`) and `ProxyModule` (`mariadb.svc.mrm.proxy`), their tag catalogues
+  (`ConfigDBTags`, `ConfigPrxTags`), their tag lists (`DBTags`/`ProxyTags`, from `prov-db-tags` /
+  `prov-proxy-tags`, and their `…Discover` twins), and their CRC accept flow (`ActiveDBCRC`,
+  `PendingDBCRC`, `ActivePrxCRC`, `PendingPrxCRC`, `CheckComplianceUpdate`,
+  `AcceptComplianceUpdate`, `ReloadComplianceFromDataDir`, the accepted copies on disk).
+- A parallel path for apps, `cluster/app_configurator.go`: `loadAppConfiguratorModule` (embedded or
+  pull copy of `moduleset_<engine>.svc.mrm.db.json`, no CRC, no accept), `renderAppConfigurator`
+  (unfiltered rulesets only: no tags), keyed by `prov-app-configurator` on the app.
+
+## 2. Target
+
+```go
+// configurator.Module: one app type's configurator part, the same code for every type
+type Module struct {
+    Type        string            // "db", "proxy", "manticore"...
+    Moduleset   string            // collector moduleset: "mariadb.svc.mrm.db", "manticore.svc.mrm.db"
+    Compliance  config.Compliance // the moduleset (embedded export, or the back office's pull copy)
+    Catalogue   []*v3.Tag         // the tags its filtersets define (was ConfigDBTags / ConfigPrxTags)
+    Tags        []string          // the tags in force (prov-<type>-tags)
+    Discover    []string          // the tags discovered on a running server (db, proxy)
+    ActiveCRC, PendingCRC uint32  // the accept flow, per type
+    claims      map[string]map[string]bool // tag -> consumers that rely on it (section 4)
+}
+
+type Configurator struct {
+    Modules map[string]*Module   // replaces DBModule, ProxyModule and their fields
+    ...                          // the database-specific sizing (budgets, GenerateDatabaseConfig) stays,
+                                 // reading Modules["db"]
+}
+```
+
+- **Type registry** (code, one table): type → moduleset name → embedded file
+  `share/opensvc/moduleset_<moduleset>.json` → render mode (fragments or single file, section 5).
+- **Creation**: `db` and `proxy` at cluster start, as today; any other type when the first app
+  of that type appears (`EnsureModule(type)`), from the embedded export or the pull copy in
+  `<share>/plugins/data` (the same `ReloadComplianceFromDataDir` / CRC logic, per type).
+- **The app's type**: its monitor's — `rdbms` → `db` (`postgres` for a PostgreSQL flavor), the
+  product monitors (`AppProductMonitor.Product()`: valkey, memcached, manticore, elasticsearch,
+  kafka, rabbitmq). ClickHouse and PHP have no product monitor yet: see loose ends.
+- Cluster-scoped values (server ids, domain ids, topology, node ids) are resolved by the
+  configurator in the cluster, as for `db` today (`ServerMonitor.GetEnv`).
+
+## 3. Tags, per type, cluster-wide
+
+- **Key** (T16/T19): `prov-<type>-tags`, the naming of `prov-db-tags` and `prov-proxy-tags`:
+  `prov-manticore-tags`, `prov-elasticsearch-tags`, `prov-clickhouse-tags`, `prov-kafka-tags`,
+  `prov-valkey-tags`, `prov-memcached-tags`, `prov-rabbitmq-tags`, `prov-php-tags`,
+  `prov-postgres-tags`. Values without the type prefix, like the database tags: the filterset
+  `manticore.storage.columnar` is matched by `columnar` (`filterMatchesTag`, the type's own
+  moduleset only).
+- **API** (T6): the routes of `add-db-tag` / `drop-db-tag` generalised:
+  `settings/actions/add-tag/{type}/{tag}`, `drop-tag/{type}/{tag}`; the db and proxy routes are
+  re-pointed to them and removed (no compatibility layer: the GUI calls the new ones). ACL: the
+  grant of the db tags. Swagger regenerated.
+- **GUI**: the Configs page shows one pill block per type present in the cluster (the catalogue of
+  its moduleset), the db and proxy blocks being two of them.
+- **Accept flow**: `compliance-diff` and `accept-compliance` take the type; WARN0168 names it.
+
+## 4. Who sets a tag (consumers)
+
+- A consumer that relies on a functionality ensures its tag: an analytic CDC index ensures its
+  target type's tags (`EnsureTag(type, tag, consumer)`, consumer `index:<name>`); a user's add is
+  consumer `user`.
+- Claims are re-derived at every start (each index ensures its tags when its configuration is
+  written, `writeReplPluginIndexes`), so they need no storage of their own; the list in
+  `prov-<type>-tags` stays the source of what is in force.
+- **Conflicts**: each type declares its exclusive groups in the registry (manticore
+  `storage`: columnar | rowwise; elasticsearch `source`: …). A tag conflicting with one in force
+  and claimed by another consumer (or the user) is **refused**: a state of the config domain
+  (new WARN code: type, tag, the holder), never a silent swap.
+- A drop by the user of a tag a consumer still claims is refused, saying which consumer.
+
+## 5. Rendering
+
+- One function renders a type's files: its moduleset's unfiltered rulesets plus the rulesets whose
+  filter matches a tag in force (`IsFilterInTags(type, filter)`), with the env of the app (its
+  plan) or of the server (`db`). The db path keeps its tarball, conf.d symlinks and
+  preserved/delta/agreed flow; the app path keeps `APP_CONFIGURATOR_SCRIPT` and the Configurator
+  tab and endpoint (now listing the tags applied).
+- **Fragments** where the engine reads them (verified 08/12 on the catalogue images): ClickHouse
+  config.d/users.d, Valkey `include` (last), RabbitMQ conf.d, Elasticsearch jvm.options.d, one file
+  per tag ruleset. **Single file** otherwise (Manticore, Kafka, elasticsearch.yml, Memcached
+  command line): the #1495 deployment option. Manticore keeps the first value of a duplicated key:
+  its merge replaces, never appends.
+- **DDL tags**: the CDC destination reads its target type's tags (`wire.Config.TargetTags`, filled
+  where the index resolves its target app) and applies them to the tables/indexes of a **new
+  version** only. A DDL tag change on a running index marks it "reload required" (the existing
+  `ReloadRequired`); the live table is never altered.
+
+## 6. Migration on load (no compatibility layer)
+
+- `prov-db-tags`, `prov-proxy-tags`: unchanged keys, now read into `Modules["db"]` / `["proxy"]`.
+- `prov-app-configurator`: the type of an app whose monitor gives one is the monitor's; the key is
+  dropped from those apps on load. It stays only for apps whose monitor has no type yet (loose ends).
+- Accepted compliance copies on disk (`accepted_compliance_*`): renamed per type on load.
+- Deleted: `DBModule`, `ProxyModule`, `ConfigDBTags`, `ConfigPrxTags`, `DBTags`, `ProxyTags`,
+  `…Discover`, `Active/PendingDBCRC`, `Active/PendingPrxCRC` fields; `loadAppConfiguratorModule`,
+  `loadAppConfiguratorModuleFrom`, `renderAppConfigurator`; the add/drop db/proxy tag routes.
+
+## 7. Order of work
+
+1. This design (committed first).
+2. Plumbing: `Modules`, per-type tags and claims, routes, GUI, accept flow per type, DB/proxy
+   migrated without behaviour change (unit tests + T13 regtests for db and proxy), the app path
+   moved onto it and deleted.
+3. Manticore tags (notextsearch, nosecondary, columnar/rowwise, stored, compression) and
+   Elasticsearch tags (nosource, keywordonly, noindexnumerics with filtered exceptions,
+   bestcompression): on the collector (T21) and in the plugins' DDL.
+4. The analytic child templates carry the analytic tags by default.
+5. dev3 test per engine. 6. User and technical docs.
+
+## 8. Loose ends (updated at each milestone; nothing is done while one is open without a decision)
+
+From today's work (08/12), before this job:
+
+| Item | State | Decision needed / next |
+|---|---|---|
+| Configurator view (API + tab) | API proved on dev3; the tab never opened in a browser | a browser check at the plumbing milestone |
+| Product modulesets 368-380 | on the collector and embedded; their source files in the back office not committed yet; the back office's export pushes only the mariadb db/proxy and php modulesets | commit them in the back office; extend its export per type (the accept flow per type needs the pull copies) |
+| Analytic tag | coded and on the collector; an existing analytic child does not carry it until an index is put (given at child creation and index put) | add it to the existing test child at its next deploy |
+| App disk live grow | coded, tested on dev3; not deployed on the test host; its cluster needs `prov-app-dynamic-resource` on and the Manticore app's `prov-app-disk-size` raised | at the next test host deploy |
+| Secret redaction | config-files API and the variables JSON; other surfaces not audited | audit the other endpoints that serve config or variables |
+| False UNKNOWN | the jobs container mounts the engines bundle: only after its template is re-rendered; never checked live on a bundle server | check on the first bundle server re-rendered |
+| MyRocks bulk load | not run live; `SET sql_log_bin` needs SUPER/BINLOG ADMIN | first live RocksDB version load |
+| DuckDB concurrent version load | not measured live (target >= 1M rows/s) | next DuckDB reload on the test host |
+| ColumnStore versions on by default | RENAME tested; never a full versioned reload on a ColumnStore child | next ColumnStore reload |
+| Views over DuckDB tables | fail on 12.3.4 (error 122), unrelated to the swap | check the test child's cube views |
+| Index created stopped | impossible: a put always starts the init | bug to file |
+| Pre-existing test failures | TestAppReloadSandboxTask, TestNoOrchestratorDispatchOutsideRegistry, TestK8SParity_NoExplicitStopTimeoutWhereOpenSVCHasNone, TestChildTypesListed; TestInstancePeerLogin flaky | owners to fix |
+
+For this job:
+
+| Item | Decision needed |
+|---|---|
+| ClickHouse and PHP have no product monitor: their type cannot come from the monitor yet | keep `prov-app-configurator` only for them until monitor_clickhouse / monitor_php exist, or create those monitors in this job |
+| Single-file rendering for engines without fragments depends on #1495 | Manticore/ES tags of step 3 are DDL (no config file needed); config-level tags for Manticore/Kafka wait for #1495 |
+| PostgreSQL servers: type `postgres` for the db configurator of a PG cluster | confirm `db` stays MariaDB/MySQL and `postgres` is its own type |
