@@ -25,6 +25,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -254,6 +255,8 @@ func (server *ServerMonitor) rejoinMaster() error {
 					return nil
 				}
 				if err != nil {
+					// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line, which must end with the server URL, as the mark of the
+					// divergent path of the rejoin: keep its wording.
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed to autojoin incremental to master %s", server.URL)
 					sstErr := server.RejoinMasterSST()
 					if sstErr != nil {
@@ -432,6 +435,8 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	cluster := server.ClusterGroup
 	if server.HasGTIDReplication() {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads the start of this line, "Found same or lower GTID", and its
+		// end, " and new elected master was <FailoverIOGtid>", as the mark of the synchronous rejoin: keep its wording.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", server.CurrentGtid.Sprint(), crash.FailoverIOGtid.Sprint())
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower sequence %s , %s", server.BinaryLogFile, server.BinaryLogPos)
@@ -743,6 +748,10 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 		return errors.New("autorejoin-force-restore is on can't just rejoin from current pos")
 	}
 
+	// testFailoverRejoinTaggedGtidDivergence (regtest/) tells the branch a rejoin took from the general-log lines of one
+	// attempt: it reads the start line below (which must end with the server URL), the "Crash info" line and, in it, the %+v field names
+	// URL, ElectedMasterURL, UnixTimestamp, FailoverIOGtidString and ArchiveDir of Crash, and the end line of the attempt ("Rejoin of ... ended:",
+	// crash.go). It reads them from the general-log ring, which can drop lines, and not every loss is detected: keep their wording and those field names.
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoin master incremental %s", server.URL)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash info %+v", crash)
 	server.Refresh()
@@ -752,8 +761,7 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 	}
 
 	if crash.FailoverIOGtid != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID sequence  %d from server id %d", server.CurrentGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID sequence %d from server id %d", crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+		server.logRejoinGtidSequences(crash)
 	}
 	if !server.isReplicationAheadOfMasterElection(crash) || cluster.Conf.MxsBinlogOn {
 		server.rejoinMasterSync(crash)
@@ -1156,14 +1164,116 @@ func (server *ServerMonitor) setRejoinBound(ctx *ResolveContext) {
 	ctx.RejoinFailoverTs = crash.UnixTimestamp
 }
 
+// hasGtidIdentity tells whether the GTIDs of the server are identified by its UUID and their tag (MySQL and Percona 5.7 and later), as
+// GetUniversalGtidServerID gives their ServerID and as the crash record is made (FailoverIOGtid is then a gtid.NewMySQLList): one UUID
+// is several entries of a list, its untagged group and each of its tags. MariaDB (one position per domain, the real server_id) and the
+// other versions are not.
+func (server *ServerMonitor) hasGtidIdentity() bool {
+	return server.DBVersion.IsMySQLOrPerconaGreater57()
+}
+
+// gtidOfServer returns the entries of l that belong to serverID, in the order of l.
+func gtidOfServer(l gtid.List, serverID uint64) gtid.List {
+	var own gtid.List
+	for _, g := range l {
+		if g.ServerID == serverID {
+			own = append(own, g)
+		}
+	}
+	return own
+}
+
+// gtidHasSequence tells whether l holds a sequence above zero for serverID, under any of its identities.
+func gtidHasSequence(l gtid.List, serverID uint64) bool {
+	for _, g := range l {
+		if g.ServerID == serverID && g.SeqNo > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// gtidFirstAhead looks, identity by identity (ServerID and DomainID: the untagged group of a UUID and each of its tags), for an entry
+// of serverID in current that is beyond recorded: a sequence above the highest one recorded for the same identity, or above zero for an
+// identity that recorded does not hold. It returns the first such entry of current and the sequence recorded for its identity
+// (inRecorded is false when there is none). The entries of other servers do not count, a lower sequence of one identity does not offset
+// a higher one of another, and neither list is modified. It compares the upper endpoints the lists hold, not the intervals.
+func gtidFirstAhead(current, recorded gtid.List, serverID uint64) (ahead gtid.Gtid, recordedSeq uint64, inRecorded, found bool) {
+	highest := make(map[gtid.Identity]uint64, len(recorded))
+	for _, g := range recorded {
+		if s, ok := highest[g.Identity()]; g.ServerID == serverID && (!ok || g.SeqNo > s) {
+			highest[g.Identity()] = g.SeqNo
+		}
+	}
+	for _, g := range current {
+		if g.ServerID != serverID || g.SeqNo == 0 {
+			continue
+		}
+		if s, ok := highest[g.Identity()]; !ok || g.SeqNo > s {
+			return g, s, ok, true
+		}
+	}
+	return gtid.Gtid{}, 0, false, false
+}
+
+// logRejoinGtidSequences logs the GTID sequences of the rejoining server and of the crash record that the comparison reads. For GTIDs
+// identified by UUID and tag it logs every identity of the server (domain-server-seq), not the sequence of the first entry alone.
+func (server *ServerMonitor) logRejoinGtidSequences(crash *Crash) {
+	cluster := server.ClusterGroup
+	if server.hasGtidIdentity() {
+		serverID := server.GetUniversalGtidServerID()
+		identities := func(l gtid.List) string {
+			if s := gtidOfServer(l, serverID).Sprint(); s != "" {
+				return s
+			}
+			return "none"
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID identities (domain-server-seq) %s from server id %d", identities(*server.CurrentGtid), serverID)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID identities (domain-server-seq) %s from server id %d", identities(*crash.FailoverIOGtid), serverID)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID sequence  %d from server id %d", server.CurrentGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID sequence %d from server id %d", crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+}
+
+// isMySQLGtidAheadOfMasterElection is isReplicationAheadOfMasterElection for GTIDs identified by UUID and tag: the returning server is
+// ahead when any of its identities is beyond the executed set recorded at the election, whichever one it is.
+func (server *ServerMonitor) isMySQLGtidAheadOfMasterElection(crash *Crash) bool {
+	cluster := server.ClusterGroup
+	serverID := server.GetUniversalGtidServerID()
+	// FailoverIOGtid is fetch at failover from the executed set of the new master
+	// If the server can't be found in it, or with no sequence, can state cascading master failover
+	if !gtidHasSequence(*crash.FailoverIOGtid, serverID) {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+		// gives no verdict on the attempt: keep its wording.
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
+		return true
+	}
+	ahead, recordedSeq, inRecorded, found := gtidFirstAhead(*server.CurrentGtid, *crash.FailoverIOGtid, serverID)
+	if !found {
+		return false
+	}
+	if inRecorded {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining node seq %d, master seq %d on GTID domain %d of server id %d", ahead.SeqNo, recordedSeq, ahead.DomainID, ahead.ServerID)
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining node seq %d, master has no seq on GTID domain %d of server id %d", ahead.SeqNo, ahead.DomainID, ahead.ServerID)
+	}
+	return true
+}
+
 func (server *ServerMonitor) isReplicationAheadOfMasterElection(crash *Crash) bool {
 	cluster := server.ClusterGroup
 	if server.UsedGtidAtElection(crash) {
+		if server.hasGtidIdentity() {
+			return server.isMySQLGtidAheadOfMasterElection(crash)
+		}
 
 		// CurrentGtid fetch from show global variables GTID_CURRENT_POS
 		// FailoverIOGtid is fetch at failover from show slave status of the new master
 		// If server-id can't be found in FailoverIOGtid can state cascading master failover
 		if crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()) == 0 {
+			// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+			// gives no verdict on the attempt: keep its wording.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
 			return true
 		}

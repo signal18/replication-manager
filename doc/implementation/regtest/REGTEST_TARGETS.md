@@ -217,3 +217,23 @@ runtime change, required option missing, GTID only with the tag, MariaDB without
 GTID continuity checks, the observation script run for real on a fixture tree and its parser (an output without
 END is not complete), the mount and tree checks with their coverage (hash-compared, presence-only, a file over the hash limit or out of the observed depth is INCONCLUSIVE, never PASS and never PRODUCT), the gating of PASS on the required checks, registration
 (not in ALL, no targets, dispatched) and the absence of any delete, patch or update in the test's own code.
+
+## A MySQL/Percona rejoin test run by name (`testFailoverRejoinTaggedGtidDivergence`)
+
+Issue #2498. Not in ALL, no targets, dispatched in `server/regtest.go`, and it runs only on a cluster the operator declared: the exact cluster
+name (no wildcard) must be listed in `REPMAN_REGTEST_DISPOSABLE_CLUSTERS` (comma-separated), set in the environment of the replication-manager
+**server** process; the client that calls the API is not read. The declaration records that an operator said so, the test cannot tell that the
+cluster is isolated or disposable. It is a SKIP (with a reason, before any change) without the declaration, and when the cluster is not a healthy
+three-server MySQL or Percona master-slave cluster with GTID auto-position, a lifecycle to restart the primary through, no pending crash record
+and a readable general log.
+
+It commits five transactions under an existing GTID tag on the primary only (the server confirms with `GTID_SUBTRACT` that they are the whole
+difference), stops the primary, lets the product fail it over and rejoin it, and reads from the general log which branch the rejoin took: the
+synchronous rejoin (FAIL: the tail was missed) or the divergent path (PASS). It asserts the recovery-path selection, not a repair: no repair
+method is enabled, the former primary stays diverged whichever build runs, and the cluster must be disposed of or recovered by an operator.
+Anything it cannot establish is a SKIP, never a PASS: a cleanup that did not run or a restart still running ends in a SKIP, and an established
+FAIL stays a FAIL. The branch is read from the general-log ring, which can lose lines.
+
+`regtest/test_failover_rejoin_tagged_gtid_divergence_test.go` covers it without a cluster: the registration (not in ALL, no targets, dispatched),
+the branch classification, the boundary and tail checks, the GTID intervals, the declaration (exact names, no wildcard), the log capture, the
+verdict of an unfinished run and the cleanup refusal.

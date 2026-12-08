@@ -373,6 +373,8 @@ func (cluster *Cluster) finishCrash(moved *Crash, url string, result string) *Cr
 	// Rebuild history from disk so it reflects the real archived crashes (deduped,
 	// one per dir) rather than an accumulating in-memory list.
 	cluster.LoadFailoverHistory()
+	// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line, "Rejoin of <url> ended: <result>", as the end of a
+	// rejoin attempt and its result: keep its wording.
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rejoin of %s ended: %s", url, result)
 	return moved
 }

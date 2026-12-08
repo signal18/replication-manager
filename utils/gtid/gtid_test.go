@@ -155,8 +155,9 @@ func TestNewMySQLGtidIsTheFirstGroup(t *testing.T) {
 	}
 }
 
-// The consumers of the list read it by domain (the election: the master's domain 0) and by server (the rejoin: the first
-// entry of a server). Tagged groups stay in their own domain, they are not folded into domain 0.
+// The consumers of the list read it by domain (the election: the master's domain 0) and by server (GetSeqServerIdNos: the first
+// entry of a server; the rejoin of a MariaDB server reads it so, the rejoin of a MySQL or Percona server compares each identity of
+// its UUID, see isReplicationAheadOfMasterElection). Tagged groups stay in their own domain, they are not folded into domain 0.
 func TestNewMySQLListConsumers(t *testing.T) {
 	u := mysqlTestUUID1
 	serverU := mysqlWant(u, "", 0).ServerID
