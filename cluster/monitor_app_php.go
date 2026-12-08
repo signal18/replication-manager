@@ -20,7 +20,8 @@ import (
 // signal18/php-fpm image (nginx in front of PHP-FPM). Two reads under the check's deadline:
 //   - the site: GET / on the app's port, any answer below 500 (a 502 or 504 is nginx without its
 //     PHP-FPM): the app's check, a failure is the app's (APPERR013);
-//   - the pool: GET /fpm-status?json on phpFPMStatusPort, a server the php configurator writes
+//   - the pool: GET /fpm-status?json on phpFPMStatusPort, a server the php configurator writes with
+//     the php tag status (ensured by this monitor, ConfiguratorTags)
 //     (an nginx conf.d server on that port, not routed, passing to the pool's pm.status_listen, so
 //     a pool busy with long requests still answers). Its values: the pool's processes (active,
 //     idle, total, the most active), the connections accepted, the listen queue, how many times
@@ -37,6 +38,13 @@ type phpProductMonitor struct{}
 
 func (phpProductMonitor) Product() string          { return "php" }
 func (phpProductMonitor) ConfiguratorType() string { return configurator.TypePHP }
+
+// ConfiguratorTags: the php tag status renders the pool status this monitor reads (collector ruleset
+// php.svc.mrm.db.cnf.monitorstatus, filterset php.monitor.status).
+func (phpProductMonitor) ConfiguratorTags() []string { return []string{phpStatusTag} }
+
+// phpStatusTag is the php configurator tag of the pool status.
+const phpStatusTag = "status"
 
 // phpFPMStatusPort: the port of the pool status server the php configurator writes (nginx conf.d).
 const phpFPMStatusPort = "9180"

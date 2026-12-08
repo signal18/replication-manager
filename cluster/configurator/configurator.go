@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,9 +97,10 @@ func (configurator *Configurator) ReloadComplianceFromDataDir(pluginDataDir stri
 	return reloaded, nil
 }
 
-// CheckComplianceUpdate checks, for every type the cluster has, whether its moduleset (the back
-// office's file in pluginDataDir, else the in-memory one: an embedded module changed by a binary
-// upgrade) differs from the last accepted CRC; sets its PendingCRC when a change is pending.
+// CheckComplianceUpdate checks, for every type the cluster has, whether the moduleset it would take
+// (candidateModule: the back office's pull copy, else the one the binary carries, so a binary upgrade
+// is a pending change too) differs from the last accepted CRC; sets its PendingCRC when a change is
+// pending.
 func (configurator *Configurator) CheckComplianceUpdate(pluginDataDir string) bool {
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
@@ -111,13 +113,8 @@ func (configurator *Configurator) CheckComplianceUpdate(pluginDataDir string) bo
 		// Always use complianceCRC (json.Marshal) for consistent comparison: a BO file is
 		// unmarshalled first, then its CRC computed from the re-marshalled output.
 		crc := uint32(0)
-		if data, err := os.ReadFile(filepath.Join(pluginDataDir, moduleFile(t))); err == nil {
-			var module config.Compliance
-			if err := json.Unmarshal(data, &module); err == nil {
-				crc = complianceCRC(module)
-			}
-		} else {
-			crc = complianceCRC(m.Compliance)
+		if module, ok := configurator.candidateModule(t, pluginDataDir); ok {
+			crc = complianceCRC(module)
 		}
 		if crc != 0 && crc != m.ActiveCRC {
 			m.PendingCRC = crc
@@ -160,15 +157,23 @@ func (configurator *Configurator) ComplianceCRCSummary(pending bool) string {
 	return strings.Join(parts, ", ")
 }
 
-// AcceptComplianceUpdate loads the pending compliance of every type (from PluginDataDir or the
+// AcceptComplianceUpdate loads the pending compliance of the types given, every type when none (from PluginDataDir or the
 // new embedded modules after a binary upgrade), persists the accepted modules to disk, and clears
 // the pending state. On next restart the accepted version is loaded from disk.
-func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string) error {
+func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string, types ...string) error {
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
+	for _, t := range types {
+		if configurator.Modules[t] == nil {
+			return fmt.Errorf("configurator type %q: the cluster has none", t)
+		}
+	}
 	for _, t := range configurator.sortedModuleTypes() {
 		if len(configurator.Modules[t].Compliance.Rulesets) == 0 {
 			continue // a part holding tags only: its moduleset loads with its first app
+		}
+		if len(types) > 0 && !slices.Contains(types, t) {
+			continue // the accept of other types
 		}
 		// the BO's push first; without it the change is an embedded module upgrade
 		if !configurator.reloadModuleFromDataDir(t, pluginDataDir) {
@@ -178,8 +183,8 @@ func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string) e
 		}
 		m := configurator.Modules[t]
 		m.ActiveCRC, m.PendingCRC = complianceCRC(m.Compliance), 0
+		configurator.saveAcceptedModule(t)
 	}
-	configurator.saveAcceptedCompliance()
 	return nil
 }
 

@@ -23420,11 +23420,13 @@ paths:
       summary: Retrieve settings for a specific cluster
       tags:
       - ClusterSettings
-  /api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue}:
+  /api/clusters/{clusterName}/settings/actions/accept-compliance:
     post:
-      consumes:
-      - application/json
-      description: This endpoint adds a tag to the specified cluster.
+      description: Accepts the new moduleset (the back office's pull copy, or the
+        one a binary upgrade carries) of every configurator type waiting for its accept
+        (WARN0168), or of the one type given (db, proxy, postgres, php, manticore,
+        clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays
+        open while another type waits.
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -23437,34 +23439,39 @@ paths:
         name: clusterName
         required: true
         type: string
-      - description: Tag Value
-        in: path
-        name: tagValue
-        required: true
-        type: string
       produces:
       - application/json
       responses:
         "200":
-          description: Tag added successfully
+          description: compliance update accepted
           schema:
             type: string
         "403":
           description: No valid ACL
           schema:
             type: string
-        "500":
+        "404":
           description: Cluster Not Found
           schema:
             type: string
-      summary: Add a tag to a specific cluster
+        "409":
+          description: No pending compliance update
+          schema:
+            type: string
+        "500":
+          description: Accept failed
+          schema:
+            type: string
+      summary: Accept a pending configurator moduleset
       tags:
-      - ClusterTags
-  /api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue}:
+      - ClusterSettings
+  /api/clusters/{clusterName}/settings/actions/accept-compliance/{type}:
     post:
-      consumes:
-      - application/json
-      description: This endpoint adds a proxy tag to the specified cluster.
+      description: Accepts the new moduleset (the back office's pull copy, or the
+        one a binary upgrade carries) of every configurator type waiting for its accept
+        (WARN0168), or of the one type given (db, proxy, postgres, php, manticore,
+        clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays
+        open while another type waits.
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -23477,27 +23484,91 @@ paths:
         name: clusterName
         required: true
         type: string
-      - description: Tag Value
+      - description: Configurator type (the accept-compliance/{type} route)
         in: path
-        name: tagValue
-        required: true
+        name: type
         type: string
       produces:
       - application/json
       responses:
         "200":
-          description: Tag added successfully
+          description: compliance update accepted
           schema:
             type: string
         "403":
           description: No valid ACL
           schema:
             type: string
+        "404":
+          description: Cluster Not Found
+          schema:
+            type: string
+        "409":
+          description: No pending compliance update
+          schema:
+            type: string
+        "500":
+          description: Accept failed
+          schema:
+            type: string
+      summary: Accept a pending configurator moduleset
+      tags:
+      - ClusterSettings
+  /api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue}:
+    post:
+      description: Puts a tag of a configurator type (db, proxy, postgres, php, manticore,
+        clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq) in force for
+        the cluster (prov-<type>-tags), claimed by the user. The db tags are applied
+        live or by restart as before, the proxy tags restart the proxies, the other
+        types' apps are marked for a reprovision (their files render the tag). A tag
+        that excludes one in force held by another consumer (an analytic index) is
+        refused with 409 and the config state WARN0382.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Configurator type (db, proxy, manticore...)
+        in: path
+        name: type
+        required: true
+        type: string
+      - description: Tag Value
+        in: path
+        name: tagValue
+        required: true
+        type: string
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: Tag added
+          schema:
+            type: string
+        "400":
+          description: Unknown type or empty tag
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "409":
+          description: Conflicts with a tag held by another consumer
+          schema:
+            type: string
         "500":
           description: Cluster Not Found
           schema:
             type: string
-      summary: Add a proxy tag to a specific cluster
+      summary: Add a configurator tag of a type to a cluster
       tags:
       - ClusterTags
   /api/clusters/{clusterName}/settings/actions/apply-dynamic-config:
@@ -23698,11 +23769,11 @@ paths:
       summary: Discover settings for a specific cluster
       tags:
       - ClusterSettings
-  /api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue}:
+  /api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue}:
     post:
-      consumes:
-      - application/json
-      description: This endpoint removes a tag from the specified cluster.
+      description: Removes a tag of a configurator type from the cluster (prov-<type>-tags),
+        with the effects of its type (see add-tag). Refused with 409 while another
+        consumer (an analytic index) claims it.
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token
@@ -23715,44 +23786,9 @@ paths:
         name: clusterName
         required: true
         type: string
-      - description: Tag Value
+      - description: Configurator type (db, proxy, manticore...)
         in: path
-        name: tagValue
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: Tag removed successfully
-          schema:
-            type: string
-        "403":
-          description: No valid ACL
-          schema:
-            type: string
-        "500":
-          description: Cluster Not Found
-          schema:
-            type: string
-      summary: Remove a tag from a specific cluster
-      tags:
-      - ClusterTags
-  /api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue}:
-    post:
-      consumes:
-      - application/json
-      description: This endpoint removes a proxy tag from the specified cluster.
-      parameters:
-      - default: Bearer <Add access token here>
-        description: Insert your access token
-        in: header
-        name: Authorization
-        required: true
-        type: string
-      - description: Cluster Name
-        in: path
-        name: clusterName
+        name: type
         required: true
         type: string
       - description: Tag Value
@@ -23761,21 +23797,29 @@ paths:
         required: true
         type: string
       produces:
-      - application/json
+      - text/plain
       responses:
         "200":
-          description: Tag removed successfully
+          description: Tag dropped
+          schema:
+            type: string
+        "400":
+          description: Unknown type
           schema:
             type: string
         "403":
           description: No valid ACL
           schema:
             type: string
+        "409":
+          description: Claimed by another consumer
+          schema:
+            type: string
         "500":
           description: Cluster Not Found
           schema:
             type: string
-      summary: Remove a proxy tag from a specific cluster
+      summary: Drop a configurator tag of a type from a cluster
       tags:
       - ClusterTags
   /api/clusters/{clusterName}/settings/actions/generate-configs/{servertype}:

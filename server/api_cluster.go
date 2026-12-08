@@ -495,6 +495,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAcceptCompliance)),
 	)).Methods("POST")
+	router.Handle("/api/clusters/{clusterName}/settings/actions/accept-compliance/{type}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAcceptCompliance)),
+	)).Methods("POST")
 	router.Handle("/api/clusters/{clusterName}/settings/actions/git-push", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterGitPush)),
@@ -602,13 +606,13 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxSetCron)),
 	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue}", negroni.New(
+	router.Handle("/api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddTag)),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddTypeTag)),
 	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue}", negroni.New(
+	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropTag)),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropTypeTag)),
 	))
 	router.Handle("/api/clusters/{clusterName}/settings/preserved-variables-cnf", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -621,14 +625,6 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	router.Handle("/api/clusters/{clusterName}/configurator/tags/{tagName}/content", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxGetTagContent)),
-	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue}", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddProxyTag)),
-	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue}", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropProxyTag)),
 	))
 	router.Handle("/api/clusters/{clusterName}/actions/reset-failover-control", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -7230,31 +7226,70 @@ func (repman *ReplicationManager) handlerMuxReloadPlanInfo(w http.ResponseWriter
 	}
 }
 
-// handlerMuxAddTag handles the addition of a tag to a given cluster.
-// @Summary Add a tag to a specific cluster
-// @Description This endpoint adds a tag to the specified cluster.
+// handlerMuxAddTypeTag puts a configurator tag of a type in force for the user.
+// @Summary Add a configurator tag of a type to a cluster
+// @Description Puts a tag of a configurator type (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq) in force for the cluster (prov-<type>-tags), claimed by the user. The db tags are applied live or by restart as before, the proxy tags restart the proxies, the other types' apps are marked for a reprovision (their files render the tag). A tag that excludes one in force held by another consumer (an analytic index) is refused with 409 and the config state WARN0382.
 // @Tags ClusterTags
-// @Accept json
-// @Produce json
+// @Produce plain
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
+// @Param type path string true "Configurator type (db, proxy, manticore...)"
 // @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag added successfully"
+// @Success 200 {string} string "Tag added"
+// @Failure 400 {string} string "Unknown type or empty tag"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 409 {string} string "Conflicts with a tag held by another consumer"
 // @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxAddTag(w http.ResponseWriter, r *http.Request) {
+// @Router /api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue} [post]
+func (repman *ReplicationManager) handlerMuxAddTypeTag(w http.ResponseWriter, r *http.Request) {
+	repman.handleTypeTag(w, r, true)
+}
+
+// handlerMuxDropTypeTag removes a configurator tag of a type for the user.
+// @Summary Drop a configurator tag of a type from a cluster
+// @Description Removes a tag of a configurator type from the cluster (prov-<type>-tags), with the effects of its type (see add-tag). Refused with 409 while another consumer (an analytic index) claims it.
+// @Tags ClusterTags
+// @Produce plain
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param type path string true "Configurator type (db, proxy, manticore...)"
+// @Param tagValue path string true "Tag Value"
+// @Success 200 {string} string "Tag dropped"
+// @Failure 400 {string} string "Unknown type"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 409 {string} string "Claimed by another consumer"
+// @Failure 500 {string} string "Cluster Not Found"
+// @Router /api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue} [post]
+func (repman *ReplicationManager) handlerMuxDropTypeTag(w http.ResponseWriter, r *http.Request) {
+	repman.handleTypeTag(w, r, false)
+}
+
+// handleTypeTag is the add (add true) or the drop of a type's tag by the user.
+func (repman *ReplicationManager) handleTypeTag(w http.ResponseWriter, r *http.Request, add bool) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.AddDBTag(vars["tagValue"], false)
-	} else {
+	if mycluster == nil {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	t, tag := vars["type"], vars["tagValue"]
+	if !configurator.IsType(t) || strings.TrimSpace(tag) == "" {
+		http.Error(w, fmt.Sprintf("configurator type %q and a tag expected (%s)", t, strings.Join(configurator.Types(), ", ")), http.StatusBadRequest)
+		return
+	}
+	var err error
+	if add {
+		err = mycluster.AddTypeTag(t, tag, configurator.ClaimUser)
+	} else {
+		err = mycluster.DropTypeTag(t, tag, configurator.ClaimUser)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 }
@@ -7316,98 +7351,6 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
-}
-
-// handlerMuxAddProxyTag handles the addition of a proxy tag to a given cluster.
-// @Summary Add a proxy tag to a specific cluster
-// @Description This endpoint adds a proxy tag to the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag added successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxAddProxyTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-
-		if vars["tagValue"] == "" {
-			http.Error(w, "Empty tag value", http.StatusInternalServerError)
-			return
-		}
-		mycluster.AddProxyTag(vars["tagValue"])
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
-}
-
-// handlerMuxDropTag handles the removal of a tag from a given cluster.
-// @Summary Remove a tag from a specific cluster
-// @Description This endpoint removes a tag from the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag removed successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxDropTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.DropDBTag(vars["tagValue"], false)
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
-}
-
-// handlerMuxDropProxyTag handles the removal of a proxy tag from a given cluster.
-// @Summary Remove a proxy tag from a specific cluster
-// @Description This endpoint removes a proxy tag from the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag removed successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxDropProxyTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.DropProxyTag(vars["tagValue"])
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
 }
 
 // handlerMuxLog handles the retrieval of logs for a given cluster.
@@ -7683,7 +7626,22 @@ func (repman *ReplicationManager) handlerMuxSettingsReload(w http.ResponseWriter
 
 }
 
-// handlerMuxAcceptCompliance accepts a pending compliance update for a cluster.
+// handlerMuxAcceptCompliance accepts a pending compliance update for a cluster: every type, or the
+// one type of the path.
+// @Summary Accept a pending configurator moduleset
+// @Description Accepts the new moduleset (the back office's pull copy, or the one a binary upgrade carries) of every configurator type waiting for its accept (WARN0168), or of the one type given (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays open while another type waits.
+// @Tags ClusterSettings
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {string} string "compliance update accepted"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "Cluster Not Found"
+// @Failure 409 {string} string "No pending compliance update"
+// @Failure 500 {string} string "Accept failed"
+// @Param type path string false "Configurator type (the accept-compliance/{type} route)"
+// @Router /api/clusters/{clusterName}/settings/actions/accept-compliance [post]
+// @Router /api/clusters/{clusterName}/settings/actions/accept-compliance/{type} [post]
 func (repman *ReplicationManager) handlerMuxAcceptCompliance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
@@ -7696,11 +7654,19 @@ func (repman *ReplicationManager) handlerMuxAcceptCompliance(w http.ResponseWrit
 		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
-	if !mycluster.Configurator.HasPendingComplianceUpdate() {
+	var types []string
+	if t := vars["type"]; t != "" {
+		m := mycluster.Configurator.Module(t)
+		if m == nil || m.PendingCRC == 0 {
+			http.Error(w, `{"error":"No pending compliance update for this type"}`, http.StatusConflict)
+			return
+		}
+		types = []string{t}
+	} else if !mycluster.Configurator.HasPendingComplianceUpdate() {
 		http.Error(w, `{"error":"No pending compliance update"}`, http.StatusConflict)
 		return
 	}
-	if err := mycluster.AcceptComplianceUpdate(); err != nil {
+	if err := mycluster.AcceptComplianceUpdate(types...); err != nil {
 		errJSON, _ := json.Marshal(map[string]string{"error": err.Error()})
 		http.Error(w, string(errJSON), http.StatusInternalServerError)
 		return

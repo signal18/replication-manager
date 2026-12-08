@@ -2,6 +2,8 @@ import { getApi } from './apiHelper'
 
 export const configService = {
   cloud18S3Engine,
+  addTypeTag,
+  dropTypeTag,
   addDBTag,
   dropDBTag,
   addProxyTag,
@@ -21,20 +23,29 @@ function cloud18S3Engine(clusterName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/cloud18-s3-engine`)
 }
 
+// the tags of a configurator type (db, proxy, manticore...): one route for every type
+function addTypeTag(clusterName, type, tag, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/add-tag/${type}/${tag}`)
+}
+
+function dropTypeTag(clusterName, type, tag, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/drop-tag/${type}/${tag}`)
+}
+
 function addDBTag(clusterName, tag, baseURL) {
-  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/add-db-tag/${tag}`)
+  return addTypeTag(clusterName, 'db', tag, baseURL)
 }
 
 function dropDBTag(clusterName, tag, baseURL) {
-  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/drop-db-tag/${tag}`)
+  return dropTypeTag(clusterName, 'db', tag, baseURL)
 }
 
 function addProxyTag(clusterName, tag, baseURL) {
-  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/add-proxy-tag/${tag}`)
+  return addTypeTag(clusterName, 'proxy', tag, baseURL)
 }
 
 function dropProxyTag(clusterName, tag, baseURL) {
-  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/drop-proxy-tag/${tag}`)
+  return dropTypeTag(clusterName, 'proxy', tag, baseURL)
 }
 
 function generateConfig(clusterName, host, port, baseURL) {
@@ -65,6 +76,7 @@ function getComplianceDiff(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/configurator/compliance-diff`)
 }
 
-function acceptCompliance(clusterName, baseURL) {
-  return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/accept-compliance`)
+// every type waiting for its accept, or the one type given
+function acceptCompliance(clusterName, baseURL, type) {
+  return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/accept-compliance${type ? `/${type}` : ''}`)
 }

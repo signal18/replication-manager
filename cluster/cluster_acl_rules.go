@@ -341,11 +341,13 @@ var clusterACLRules = []ACLRule{
 	{"/actions/rotate-passwords", nil, []string{config.GrantClusterRotatePasswords}},
 
 	// Configuration
-	{"/settings/actions/drop-db-tag", nil, []string{config.GrantDBConfigFlag}},
-	{"/settings/actions/add-db-tag", nil, []string{config.GrantDBConfigFlag}},
+	// the tags of every configurator type: the db grant, the proxy grant for the proxy type
+	// (the longest pattern matching wins)
+	{"/settings/actions/drop-tag/", nil, []string{config.GrantDBConfigFlag}},
+	{"/settings/actions/add-tag/", nil, []string{config.GrantDBConfigFlag}},
 	{"/settings/actions/apply-dynamic-config", nil, []string{config.GrantDBConfigFlag}},
-	{"/settings/actions/drop-proxy-tag", nil, []string{config.GrantProxyConfigFlag}},
-	{"/settings/actions/add-proxy-tag", nil, []string{config.GrantProxyConfigFlag}},
+	{"/settings/actions/drop-tag/proxy/", nil, []string{config.GrantProxyConfigFlag}},
+	{"/settings/actions/add-tag/proxy/", nil, []string{config.GrantProxyConfigFlag}},
 	{"/settings/actions/generate-configs", nil, []string{config.GrantProxyConfigFlag}},
 	{"/settings/actions/preserve-variable", nil, []string{config.GrantProxyConfigFlag}},
 

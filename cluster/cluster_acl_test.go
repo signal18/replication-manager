@@ -1166,10 +1166,10 @@ func TestIsURLPassACLComprehensiveCoverage(t *testing.T) {
 		{"Security", "/api/clusters/test/actions/rotate-passwords", true},
 
 		// Configuration
-		{"Config", "/api/clusters/test/settings/actions/drop-db-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/add-db-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/drop-proxy-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/add-proxy-tag", true},
+		{"Config", "/api/clusters/test/settings/actions/drop-tag/db/x", true},
+		{"Config", "/api/clusters/test/settings/actions/add-tag/manticore/columnar", true},
+		{"Config", "/api/clusters/test/settings/actions/drop-tag/proxy/x", true},
+		{"Config", "/api/clusters/test/settings/actions/add-tag/proxy/x", true},
 
 		// Provisioning
 		{"Provisioning", "/api/clusters/test/services/actions/provision", true},

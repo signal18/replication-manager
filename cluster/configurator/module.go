@@ -167,8 +167,21 @@ func (configurator *Configurator) EnsureModule(t string) (*Module, error) {
 }
 
 // loadModule reads the embedded moduleset of type t (in test mode the share directory's file, or
-// prov-db-compliance / prov-proxy-compliance).
+// prov-db-compliance / prov-proxy-compliance) into its part.
 func (configurator *Configurator) loadModule(t string) error {
+	module, err := configurator.embeddedModule(t)
+	if err != nil {
+		return err
+	}
+	m := configurator.mod(t)
+	m.Compliance, m.Source = module, "embedded"
+	m.Catalogue = catalogueOf(module)
+	return nil
+}
+
+// embeddedModule reads the moduleset of type t the binary carries (loadModule's source).
+func (configurator *Configurator) embeddedModule(t string) (config.Compliance, error) {
+	var module config.Compliance
 	var b []byte
 	name := moduleFile(t)
 	if configurator.ClusterConfig.Test && (t == TypeDB || t == TypeProxy) {
@@ -181,24 +194,33 @@ func (configurator *Configurator) loadModule(t string) error {
 		}
 		f, err := os.Open(file)
 		if err != nil {
-			return fmt.Errorf("Failed opened module %s %s", file, err)
+			return module, fmt.Errorf("Failed opened module %s %s", file, err)
 		}
 		defer f.Close()
 		b, _ = io.ReadAll(f)
 	} else {
 		var err error
 		if b, err = share.EmbededDbModuleFS.ReadFile("opensvc/" + name); err != nil {
-			return fmt.Errorf("configurator type %s: no moduleset opensvc/%s", t, name)
+			return module, fmt.Errorf("configurator type %s: no moduleset opensvc/%s", t, name)
 		}
 	}
-	m := configurator.mod(t)
-	var module config.Compliance
 	if err := json.Unmarshal(b, &module); err != nil {
-		return fmt.Errorf("Failed unmarshal file %s %s", "opensvc/"+name, err)
+		return module, fmt.Errorf("Failed unmarshal file %s %s", "opensvc/"+name, err)
 	}
-	m.Compliance, m.Source = module, "embedded"
-	m.Catalogue = catalogueOf(module)
-	return nil
+	return module, nil
+}
+
+// candidateModule is the moduleset type t would take at an accept: the back office's pull copy when
+// it parses and carries rulesets, else the one the binary carries.
+func (configurator *Configurator) candidateModule(t, pluginDataDir string) (config.Compliance, bool) {
+	if data, err := os.ReadFile(filepath.Join(pluginDataDir, moduleFile(t))); err == nil {
+		var module config.Compliance
+		if json.Unmarshal(data, &module) == nil && len(module.Rulesets) > 0 {
+			return module, true
+		}
+	}
+	module, err := configurator.embeddedModule(t)
+	return module, err == nil
 }
 
 // SetModule sets type t's moduleset (a moduleset read elsewhere: a test, a file given).

@@ -9,6 +9,7 @@ import OrchestratorImages from './components/OrchestratorImages'
 import OrchestratorDisks from './components/OrchestratorDisks'
 import OrchestratorDbVM from './components/OrchestratorDbVM'
 import Certificates from './components/Certificates'
+import AppTypeTags from './components/AppTypeTags'
 import QueryRules from '../QueryRules'
 import { useDispatch, useSelector } from 'react-redux'
 import { getClusterCertificates } from '../../redux/clusterSlice'
@@ -36,7 +37,7 @@ function Configs({ selectedCluster, user }) {
     <VStack className={styles.configContainer}>
       <TabItems
         className={styles.fullWidthTabs}
-        options={['Databases', 'Proxies', 'Certificates']}
+        options={['Databases', 'Proxies', 'Apps', 'Certificates']}
         tabIndex={tabIndex}
         onChange={setTabIndex}
         tabContents={[
@@ -79,6 +80,9 @@ function Configs({ selectedCluster, user }) {
                 ...(showQueryRules ? [<QueryRules key='queryrules' selectedCluster={selectedCluster} />] : [])
             ]}
           />,
+          <VStack key='apps' className={styles.configContainer}>
+            <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'App Configurator Tags'} body={<AppTypeTags selectedCluster={selectedCluster} user={user} />} />
+          </VStack>,
           <VStack key='certificates' className={styles.configContainer}>
             <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Certificates'} body={<Certificates selectedCluster={selectedCluster} user={user} />} />
           </VStack>

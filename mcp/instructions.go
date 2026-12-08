@@ -95,7 +95,7 @@ To create a group replication cluster (multi-master-grprep):
   built with a testedSetupWarning, say so to the user.
 - On a cluster of this instance: cluster-set-setting topology-target=multi-master-grprep,
   then the grouprep database tag in place of semisync (configurator in the GUI, or the
-  API settings/actions/add-db-tag and drop-db-tag), then a reprovision so the servers get
+  API settings/actions/add-tag/db/<tag> and drop-tag/db/<tag>), then a reprovision so the servers get
   the group replication configuration, then cluster-bootstrap-replication. The preferred
   master (db-servers-prefered-master) bootstraps the group, the others join it.
 - Afterwards get-cluster-topology shows one master (the group's PRIMARY) and the other

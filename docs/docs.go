@@ -22679,19 +22679,16 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue}": {
+        "/api/clusters/{clusterName}/settings/actions/accept-compliance": {
             "post": {
-                "description": "This endpoint adds a tag to the specified cluster.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Accepts the new moduleset (the back office's pull copy, or the one a binary upgrade carries) of every configurator type waiting for its accept (WARN0168), or of the one type given (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays open while another type waits.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
-                    "ClusterTags"
+                    "ClusterSettings"
                 ],
-                "summary": "Add a tag to a specific cluster",
+                "summary": "Accept a pending configurator moduleset",
                 "parameters": [
                     {
                         "type": "string",
@@ -22707,18 +22704,11 @@ const docTemplate = `{
                         "name": "clusterName",
                         "in": "path",
                         "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Tag Value",
-                        "name": "tagValue",
-                        "in": "path",
-                        "required": true
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "Tag added successfully",
+                        "description": "compliance update accepted",
                         "schema": {
                             "type": "string"
                         }
@@ -22729,8 +22719,20 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
-                    "500": {
+                    "404": {
                         "description": "Cluster Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "No pending compliance update",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Accept failed",
                         "schema": {
                             "type": "string"
                         }
@@ -22738,19 +22740,16 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue}": {
+        "/api/clusters/{clusterName}/settings/actions/accept-compliance/{type}": {
             "post": {
-                "description": "This endpoint adds a proxy tag to the specified cluster.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Accepts the new moduleset (the back office's pull copy, or the one a binary upgrade carries) of every configurator type waiting for its accept (WARN0168), or of the one type given (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays open while another type waits.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
-                    "ClusterTags"
+                    "ClusterSettings"
                 ],
-                "summary": "Add a proxy tag to a specific cluster",
+                "summary": "Accept a pending configurator moduleset",
                 "parameters": [
                     {
                         "type": "string",
@@ -22769,6 +22768,80 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "Configurator type (the accept-compliance/{type} route)",
+                        "name": "type",
+                        "in": "path"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "compliance update accepted",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "No pending compliance update",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Accept failed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue}": {
+            "post": {
+                "description": "Puts a tag of a configurator type (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq) in force for the cluster (prov-\u003ctype\u003e-tags), claimed by the user. The db tags are applied live or by restart as before, the proxy tags restart the proxies, the other types' apps are marked for a reprovision (their files render the tag). A tag that excludes one in force held by another consumer (an analytic index) is refused with 409 and the config state WARN0382.",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "ClusterTags"
+                ],
+                "summary": "Add a configurator tag of a type to a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Configurator type (db, proxy, manticore...)",
+                        "name": "type",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
                         "description": "Tag Value",
                         "name": "tagValue",
                         "in": "path",
@@ -22777,13 +22850,25 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Tag added successfully",
+                        "description": "Tag added",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Unknown type or empty tag",
                         "schema": {
                             "type": "string"
                         }
                     },
                     "403": {
                         "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflicts with a tag held by another consumer",
                         "schema": {
                             "type": "string"
                         }
@@ -23071,19 +23156,16 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue}": {
+        "/api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue}": {
             "post": {
-                "description": "This endpoint removes a tag from the specified cluster.",
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Removes a tag of a configurator type from the cluster (prov-\u003ctype\u003e-tags), with the effects of its type (see add-tag). Refused with 409 while another consumer (an analytic index) claims it.",
                 "produces": [
-                    "application/json"
+                    "text/plain"
                 ],
                 "tags": [
                     "ClusterTags"
                 ],
-                "summary": "Remove a tag from a specific cluster",
+                "summary": "Drop a configurator tag of a type from a cluster",
                 "parameters": [
                     {
                         "type": "string",
@@ -23102,60 +23184,8 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Tag Value",
-                        "name": "tagValue",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "Tag removed successfully",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "403": {
-                        "description": "No valid ACL",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "500": {
-                        "description": "Cluster Not Found",
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue}": {
-            "post": {
-                "description": "This endpoint removes a proxy tag from the specified cluster.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "ClusterTags"
-                ],
-                "summary": "Remove a proxy tag from a specific cluster",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "default": "Bearer \u003cAdd access token here\u003e",
-                        "description": "Insert your access token",
-                        "name": "Authorization",
-                        "in": "header",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Cluster Name",
-                        "name": "clusterName",
+                        "description": "Configurator type (db, proxy, manticore...)",
+                        "name": "type",
                         "in": "path",
                         "required": true
                     },
@@ -23169,13 +23199,25 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Tag removed successfully",
+                        "description": "Tag dropped",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Unknown type",
                         "schema": {
                             "type": "string"
                         }
                     },
                     "403": {
                         "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Claimed by another consumer",
                         "schema": {
                             "type": "string"
                         }

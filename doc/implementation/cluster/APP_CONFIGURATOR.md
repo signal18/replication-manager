@@ -77,8 +77,14 @@ applies at the next start.
 
 ## PHP: the pool status of the php monitor
 
-The php moduleset (collector 366) also serves the pool status the php product monitor reads
-(`monitor_app_php.go`): `pm.status_path = /fpm-status` on its own listener `pm.status_listen =
-127.0.0.1:9181` (answers while the pool is busy), and an nginx `conf.d/zz-cloud18-fpm-status.conf`
-server on port 9180 (`phpFPMStatusPort`, not routed: the cluster network only) passing to it. An
-app whose files predate it gets the config state APPERR024 until its next start.
+The php moduleset (collector 366) serves the pool status the php product monitor reads
+(`monitor_app_php.go`) in a **tagged** ruleset, `php.svc.mrm.db.cnf.monitorstatus` on filterset
+`php.monitor.status` (ruleset 1207, source in the back office's `compliance/modulesets/`): a pool
+fragment `pm.status_path = /fpm-status` on its own listener `pm.status_listen = 127.0.0.1:9181`
+(answers while the pool is busy), and an nginx `conf.d/zz-cloud18-fpm-status.conf` server on port 9180
+(`phpFPMStatusPort`, not routed: the cluster network only) passing to it. The php monitor ensures the
+php tag `status` (`AppProductMonitorTags`, claimed by `monitor:php`) when a php app appears, so a 4.0.1
+cluster renders it; a 3.1 instance, which renders the unfiltered rulesets only, never does (a change
+of an unfiltered ruleset reaches every 3.1 app of every client at the next back-office refresh: never
+for a 4.0.1 feature). An app whose files predate it gets the config state APPERR024 until its next
+reprovision.

@@ -201,9 +201,17 @@ func TestAppConfiguratorView(t *testing.T) {
 	if err != nil || !strings.Contains(script, v.Files[0].Content) {
 		t.Fatalf("the script is the view's render: %v", err)
 	}
-	// the php monitor reads the pool status the php configurator serves
-	if !strings.Contains(script, "listen "+phpFPMStatusPort+";") || !strings.Contains(script, "pm.status_path = /fpm-status") {
-		t.Fatalf("the php render serves no pool status on %s:\n%s", phpFPMStatusPort, script)
+	// the pool status the php monitor reads comes with the tag it ensures, never without
+	if strings.Contains(script, "pm.status_path") || len(v.Tags) != 0 {
+		t.Fatalf("the pool status is rendered without its tag:\n%s", script)
+	}
+	if err := cl.AddTypeTag(configurator.TypePHP, phpStatusTag, "monitor:php"); err != nil {
+		t.Fatal(err)
+	}
+	v = cl.AppConfiguratorView(app)
+	script, _ = cl.AppConfiguratorScript(app)
+	if !strings.Contains(script, "listen "+phpFPMStatusPort+";") || !strings.Contains(script, "pm.status_path = /fpm-status") || len(v.Tags) != 1 || v.Tags[0] != phpStatusTag {
+		t.Fatalf("the php render with the tag status serves no pool status on %s (tags %v):\n%s", phpFPMStatusPort, v.Tags, script)
 	}
 	php.AppMonitorMode = "http"
 	if v := cl.AppConfiguratorView(app); v.Type != "" || v.Error != "" || len(v.Files) != 0 {

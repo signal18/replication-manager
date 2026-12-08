@@ -133,7 +133,9 @@ type Configurator struct {
   `prov-<type>-tags` keys, every tag caller on the per-type functions, WARN0168 and the compliance
   diff per type (GUI), `ConfiguratorType()` on the monitor interface and the product monitors.
 - 2b done (08/12): monitor_clickhouse and monitor_php (MONITOR_PLUGIN.md 4c; the php moduleset
-  serves the pool status the php monitor reads, collector 366, APP_CONFIGURATOR.md); the app path on
+  serves the pool status the php monitor reads in a ruleset tagged `status`, which the php monitor
+  ensures, collector 366 ruleset 1207, APP_CONFIGURATOR.md: a 3.1 instance never renders a tagged
+  ruleset); the app path on
   the type modules: `App.ConfiguratorType()` from its server or its monitor mode
   (`appConfiguratorTypeOf`: `rdbms` db, `postgres` postgres, a product monitor's),
   `Configurator.EnsureModule(type)` with the per-type accepted copy (approval mode) and a
@@ -149,8 +151,23 @@ type Configurator struct {
   the templates repository (app-monitor-mode, no prov-app-configurator, clickhouse), the default
   `prov-app-template-repo-branch` of 4.0.1 (`config.DefaultAppTemplateRepoBranch`); `main` stays the
   3.1 catalogue (3.1 has no product modulesets).
-- 2c: the per-type tag routes (`add-tag/{type}/{tag}`, `drop-tag/{type}/{tag}`) replacing the
-  db/proxy ones, the GUI pills per type, the claims and the conflicts (`EnsureTag`).
+- 2c done (08/12): `settings/actions/add-tag/{type}/{tag}` and `drop-tag/{type}/{tag}` replace the
+  db and proxy routes (deleted; the GUI, the regtests, the Cloud18 infra calls and the MCP
+  instructions use the new ones; ACL: the db config grant, the proxy config grant for the proxy type,
+  the longest pattern winning). `Cluster.AddTypeTag/DropTypeTag/ReleaseTypeTag` (cluster_type_tags.go)
+  keep the db and proxy effects (applied live, restart cookies) and, for the other types, write
+  `prov-<type>-tags` and mark the type's apps for a reprovision (their files render the tag).
+  Claims and conflicts (`configurator/tag_claims.go`): `EnsureTag(type, tag, consumer)`, the exclusive
+  groups in a registry (manticore: columnar | rowwise), a tag in force nobody claimed since the start
+  is the user's; a conflict is refused (`*TagConflict`, HTTP 409) and opens WARN0382 (config domain)
+  while it stands; a drop of a tag an index claims is refused naming it. Accept per type:
+  `accept-compliance/{type}` beside `accept-compliance` (every type); the pending moduleset of a type is
+  the back office's pull copy or the one the binary carries (`candidateModule`: a binary upgrade is a
+  pending change in approval mode, before only a pull copy was); WARN0168 stays while another type
+  waits. GUI: Configs > Apps, one block per app type the cluster has (its moduleset, its catalogue as
+  pills, the claims, the per-type Accept). The configurator part of a type exists from the first app
+  of the type (`newAppList`). The consumers (the analytic CDC indexes) call `AddTypeTag` with
+  `index:<name>` in step 3, where their tags are defined.
 - 2e: T13 regtests for db and proxy at each sub-step.
 
 ## 8. Loose ends (updated at each milestone; nothing is done while one is open without a decision)
@@ -181,4 +198,4 @@ For this job:
 | PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
 | PostgreSQL WAL sizing | to do on the collector (postgres moduleset, T21) as **base sizing** (decided: a 1 GB max_wal_size is wrong for any sized server; measured on an analytic PostgreSQL: 76 checkpoints in 36 min, the load from 161k to about 50k rows/s): max_wal_size 5% of prov-db-disk-size within [4 GB, 64 GB] (bounded, F3), min_wal_size 2 GB, checkpoint_timeout 15 min, checkpoint_completion_target 0.9, wal_compression lz4; a token for max_wal_size computed from the disk |
 | A php app whose operator chose an http check | the migration gives it `app-monitor-mode php` (its type needs its monitor); a custom `app-monitor-path` / expected status is no longer checked (the routes still are). Accepted 08/12: the php monitor checks the site (`GET /`) and the pool |
-| Accept flow per type | the accept of WARN0168 accepts every pending type at once (as db+proxy did); a per-type accept is open |
+| Accept flow per type | done 08/12 (2c): `accept-compliance/{type}`, a binary upgrade pending in approval mode |

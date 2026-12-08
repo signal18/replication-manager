@@ -104,12 +104,12 @@ func (regtest *RegTest) TestCredentialPersistTagReload(cl *cluster.Cluster, conf
 		logf(config.LvlErr, "FAIL no free database tag to add and drop")
 		return false
 	}
-	if code, body := api("/settings/actions/add-db-tag/" + tag); code != http.StatusOK {
+	if code, body := api("/settings/actions/add-tag/db/" + tag); code != http.StatusOK {
 		logf(config.LvlErr, "FAIL adding the tag %s (%d): %s", tag, code, body)
 		return false
 	}
 	added := cl.Conf.GetDecryptedValue(key) == marker
-	if code, body := api("/settings/actions/drop-db-tag/" + tag); code != http.StatusOK {
+	if code, body := api("/settings/actions/drop-tag/db/" + tag); code != http.StatusOK {
 		logf(config.LvlErr, "FAIL dropping the tag %s (%d): %s", tag, code, body)
 		return false
 	}

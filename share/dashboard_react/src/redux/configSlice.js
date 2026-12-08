@@ -2,6 +2,31 @@ import { createSlice, createAsyncThunk } from '@reduxjs/toolkit'
 import { handleError, showErrorBanner, showSuccessBanner } from '../utility/common'
 import { configService } from '../services/configService'
 
+// the tag of a configurator type (db, proxy, manticore...): one route for every type
+export const addTypeTag = createAsyncThunk('configs/addTypeTag', async ({ clusterName, type, tag }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await configService.addTypeTag(clusterName, type, tag, baseURL)
+    showSuccessBanner(`${type} tag ${tag} added`, status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner(`Adding ${type} tag ${tag} failed!`, error, thunkAPI)
+    handleError(error, thunkAPI)
+  }
+})
+
+export const dropTypeTag = createAsyncThunk('configs/dropTypeTag', async ({ clusterName, type, tag }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await configService.dropTypeTag(clusterName, type, tag, baseURL)
+    showSuccessBanner(`${type} tag ${tag} dropped`, status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner(`Dropping ${type} tag ${tag} failed!`, error, thunkAPI)
+    handleError(error, thunkAPI)
+  }
+})
+
 export const addDBTag = createAsyncThunk('configs/addDBTag', async ({ clusterName, tag }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''

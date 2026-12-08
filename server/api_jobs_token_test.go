@@ -75,7 +75,7 @@ func TestIsValidClusterACLJobsToken(t *testing.T) {
 		"/api/clusters/c1/servers/db1/3306/actions/backup-physical",
 		"/api/clusters/c1/servers/db1/3306/config", // the config editor's
 		"/api/clusters/c1/settings/actions/apply-dynamic-config",
-		"/api/clusters/c1/settings/actions/add-db-tag/x",
+		"/api/clusters/c1/settings/actions/add-tag/db/x",
 		"/api/clusters/c1/secret-kv-list",
 		"/api/clusters/c1/actions/switchover",
 	} {

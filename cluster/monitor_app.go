@@ -128,6 +128,13 @@ type AppProductMonitor interface {
 	Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
 }
 
+// AppProductMonitorTags is a product monitor that relies on tags of its configurator type: the
+// cluster ensures them, claimed by "monitor:<product>", when an app of the monitor appears (the php
+// monitor reads the pool status the php tag status renders). CONFIGURATOR_TYPES.md section 4.
+type AppProductMonitorTags interface {
+	ConfiguratorTags() []string
+}
+
 // maxAppProductLinks bounds the links of one status (F4).
 const maxAppProductLinks = 32
 
