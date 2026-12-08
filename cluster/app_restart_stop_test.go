@@ -84,6 +84,19 @@ type stopRecordingOrchestrator struct {
 	stoppingReads int
 	never         bool
 	notSupported  bool
+	downReads     int // AppInstanceNodes: no instance up for that many reads, then one
+	nodeReads     int
+}
+
+func (o *stopRecordingOrchestrator) StartAppService(*App, string) error { return nil }
+func (o *stopRecordingOrchestrator) AppInstanceNodes(*App) ([]string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.nodeReads++
+	if o.nodeReads <= o.downReads {
+		return []string{}, nil
+	}
+	return []string{"n1"}, nil
 }
 
 func newStopRecordingOrchestrator() *stopRecordingOrchestrator {
@@ -190,5 +203,28 @@ func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
 	_, err = elasticsearchProductMonitor{}.Check(ctx, AppProductTarget{Host: host, Port: port})
 	if err == nil || !appProductGone(err) {
 		t.Fatalf("a refused Elasticsearch is gone, never slow: %v", err)
+	}
+}
+
+// The start step: the app's monitor state still reads the one from before the restart (not
+// down), the orchestrator has not started an instance yet. The step waits for the
+// orchestrator's running instance before it trusts the monitor state.
+func TestAppMemberStartWaitsForARunningInstance(t *testing.T) {
+	savePoll := actionWaitPoll
+	defer func() { actionWaitPoll = savePoll }()
+	actionWaitPoll = time.Millisecond
+
+	orch := newStopRecordingOrchestrator()
+	cl, app := stopTestApp(t, orch)
+	app.SetState("AppWarning") // stale: from before the restart
+	m := cl.AppActionMembers(app, "")[0]
+	orch.mu.Lock()
+	orch.nodeReads, orch.downReads = 0, 4
+	orch.mu.Unlock()
+	if err := m.Start(DeployAction{Kind: ActionRestart}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if orch.nodeReads != 5 {
+		t.Fatalf("the start step must wait for a running instance: %d reads", orch.nodeReads)
 	}
 }

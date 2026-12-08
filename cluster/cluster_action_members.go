@@ -584,7 +584,23 @@ func (m *appActionMember) Start(a DeployAction) error {
 	if m.instanceLevel() {
 		return m.c.waitMemberState(m.ActionName(), "instance up", m.c.memberWait(nil), m.instanceUp, nil)
 	}
-	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(m.app), func() bool { return !m.IsDown() }, m.markDue)
+	return m.c.waitMemberState(m.ActionName(), "up", m.c.memberWait(m.app), m.serviceUp, m.markDue)
+}
+
+// serviceUp: the orchestrator runs an instance of the app, and the app's monitor state is not
+// down. The monitor state alone is the one before the restart until the next check ends: an
+// Elasticsearch already in AppWarning (a yellow cluster) passed the wait at once while OpenSVC
+// had not started it yet (dev3, 08/12). An orchestrator that does not list its instances
+// (ErrOrchestratorNotSupported) leaves the monitor state alone to decide.
+func (m *appActionMember) serviceUp() bool {
+	nodes, err := m.c.Orchestrator().AppInstanceNodes(m.app)
+	if err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+		return false
+	}
+	if err == nil && len(nodes) == 0 {
+		return false
+	}
+	return !m.IsDown()
 }
 
 func (m *appActionMember) Restore(a DeployAction, failedStep string) string {
