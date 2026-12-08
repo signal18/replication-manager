@@ -60,6 +60,10 @@ func (repman *ReplicationManager) apiAppProtectedHandler(router *mux.Router) {
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxGetAppServiceConfig)),
 	))
+	router.Handle("/api/clusters/{clusterName}/apps/{appName}/configurator", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppConfigurator)),
+	)).Methods("GET")
 	router.Handle("/api/clusters/{clusterName}/apps/{appName}/substitution", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAppSubstitutionVariables)),
@@ -3529,6 +3533,39 @@ func (repman *ReplicationManager) handlerMuxGetAppServiceConfig(w http.ResponseW
 		http.Error(w, "No cluster", http.StatusInternalServerError)
 		return
 	}
+}
+
+// @Summary Get App Configurator
+// @Description The configurator of an app that names an engine (prov-app-configurator: php, postgres, the product engines): its engine, the moduleset's copy (pull: the back office's, embedded), the plan it is sized from (the app's, or the database plan for an engine server) and its values, the sizing tokens, and the files its start command writes, rendered now without restarting anything. An app without an engine returns an empty engine; a render that fails returns its error in the body.
+// @Tags Apps
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param appName path string true "App Name"
+// @Success 200 {object} cluster.AppConfiguratorView "The app's configurator"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "App Not Found"
+// @Failure 500 {string} string "No cluster"
+// @Router /api/clusters/{clusterName}/apps/{appName}/configurator [get]
+func (repman *ReplicationManager) handlerMuxAppConfigurator(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	app := mycluster.GetAppFromName(vars["appName"])
+	if app == nil {
+		http.Error(w, "App Not Found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(mycluster.AppConfiguratorView(app))
 }
 
 // @Summary Get App Substitution Variables

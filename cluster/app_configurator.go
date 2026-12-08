@@ -54,28 +54,42 @@ type appConfiguratorFile struct {
 // embedded export. pluginDataDir empty = embedded only. Read at each render, no cache: a
 // refreshed copy applies to the next render.
 func loadAppConfiguratorModule(pluginDataDir, engine string) (*config.Compliance, error) {
+	module, _, err := loadAppConfiguratorModuleFrom(pluginDataDir, engine)
+	return module, err
+}
+
+// appConfiguratorSourcePull, appConfiguratorSourceEmbedded: where a render's moduleset came
+// from (AppConfiguratorView).
+const (
+	appConfiguratorSourcePull     = "pull"
+	appConfiguratorSourceEmbedded = "embedded"
+)
+
+// loadAppConfiguratorModuleFrom is loadAppConfiguratorModule, and which copy it read: the back
+// office's pull copy or the embedded export.
+func loadAppConfiguratorModuleFrom(pluginDataDir, engine string) (*config.Compliance, string, error) {
 	if !appConfiguratorEngineRe.MatchString(engine) {
-		return nil, fmt.Errorf("prov-app-configurator %q: an engine name such as postgres is expected", engine)
+		return nil, "", fmt.Errorf("prov-app-configurator %q: an engine name such as postgres is expected", engine)
 	}
 	name := "moduleset_" + engine + ".svc.mrm.db.json"
 	if pluginDataDir != "" {
 		if b, err := os.ReadFile(filepath.Join(pluginDataDir, name)); err == nil {
 			module := &config.Compliance{}
 			if json.Unmarshal(b, module) == nil && len(module.Rulesets) > 0 {
-				return module, nil
+				return module, appConfiguratorSourcePull, nil
 			}
 		}
 	}
 	file := "opensvc/" + name
 	b, err := share.EmbededDbModuleFS.ReadFile(file)
 	if err != nil {
-		return nil, fmt.Errorf("prov-app-configurator %q: no moduleset %s", engine, file)
+		return nil, "", fmt.Errorf("prov-app-configurator %q: no moduleset %s", engine, file)
 	}
 	module := &config.Compliance{}
 	if err := json.Unmarshal(b, module); err != nil {
-		return nil, fmt.Errorf("prov-app-configurator %q: %s does not parse: %w", engine, file, err)
+		return nil, "", fmt.Errorf("prov-app-configurator %q: %s does not parse: %w", engine, file, err)
 	}
-	return module, nil
+	return module, appConfiguratorSourceEmbedded, nil
 }
 
 // appConfiguratorPluginDataDir is where the back office's moduleset copies land
@@ -253,26 +267,120 @@ func (cluster *Cluster) engineServerOfApp(app *App) *ServerMonitor {
 // its DBU; the app plan only initialized it (initDBSizingFromEngineApp). An engine app that
 // is not a server (an application's own store) renders from its app plan.
 func (cluster *Cluster) AppConfiguratorScript(app *App) (string, error) {
-	engine := strings.TrimSpace(app.AppConfig.ProvAppConfigurator)
-	module, err := loadAppConfiguratorModule(cluster.appConfiguratorPluginDataDir(), engine)
-	if err != nil {
-		return "", err
+	v := cluster.renderAppConfigurator(app, false)
+	if v.Error != "" {
+		return "", fmt.Errorf("%s", v.Error)
 	}
+	files := make([]appConfiguratorFile, len(v.Files))
+	for i, f := range v.Files {
+		files[i] = appConfiguratorFile(f)
+	}
+	return appConfiguratorScript(files), nil
+}
+
+// AppConfiguratorFile is one file a configurator renders: its path in the container and its
+// content.
+type AppConfiguratorFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// AppConfiguratorView is an app's configurator as the API and the GUI show it, rendered without
+// restarting anything: its engine (prov-app-configurator, "" none), the moduleset's copy (pull,
+// embedded), the plan it was sized from (the app's, or the database plan for an engine server)
+// and its values, the tokens, the files the start command writes, and the error that stops the
+// render, if any.
+type AppConfiguratorView struct {
+	Engine   string                `json:"engine"`
+	Source   string                `json:"source,omitempty"`
+	Plan     string                `json:"plan,omitempty"`
+	MemoryMB int                   `json:"memoryMb"`
+	Cores    int                   `json:"cores"`
+	Iops     int                   `json:"iops"`
+	Tokens   map[string]string     `json:"tokens,omitempty"`
+	Files    []AppConfiguratorFile `json:"files"`
+	Error    string                `json:"error,omitempty"`
+}
+
+// AppConfiguratorView renders the configuration of an app that names an engine, as the API
+// shows it: the script's render, where a token whose name says it is a secret
+// (shouldRedactIniKey: password, secret, key...) reads <redacted> in the tokens and in the
+// files (F10). The tokens are the ones the engine's moduleset uses, not the whole environment.
+func (cluster *Cluster) AppConfiguratorView(app *App) AppConfiguratorView {
+	return cluster.renderAppConfigurator(app, true)
+}
+
+// renderAppConfigurator renders the configuration of an app that names an engine: the view
+// (redacted) and the script (AppConfiguratorScript, not redacted) come from it.
+//
+// A monitored server renders from the DATABASE configurator (server.GetEnv(), the prov-db-*
+// plan): the database plan is the source of truth for a server's sizing, its moduleset and
+// its DBU; the app plan only initialized it (initDBSizingFromEngineApp). An engine app that
+// is not a server (an application's own store) renders from its app plan.
+func (cluster *Cluster) renderAppConfigurator(app *App, redact bool) AppConfiguratorView {
+	v := AppConfiguratorView{Files: []AppConfiguratorFile{}}
+	if app == nil || app.AppConfig == nil {
+		v.Error = "no app"
+		return v
+	}
+	v.Engine = strings.TrimSpace(app.AppConfig.ProvAppConfigurator)
+	if v.Engine == "" {
+		return v
+	}
+	module, source, err := loadAppConfiguratorModuleFrom(cluster.appConfiguratorPluginDataDir(), v.Engine)
+	if err != nil {
+		v.Error = err.Error()
+		return v
+	}
+	v.Source = source
+	mem, _ := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.GetAppMemory(app.AppConfig), true)
+	v.MemoryMB = int(mem)
+	v.Cores, _ = strconv.Atoi(strings.TrimSpace(cluster.GetAppCores(app.AppConfig)))
+	v.Iops, _ = strconv.Atoi(strings.TrimSpace(app.AppConfig.ProvAppDiskIops))
+	v.Plan = "app"
 	env := cluster.appConfiguratorEnv(app)
 	if server := cluster.engineServerOfApp(app); server != nil {
 		env = server.GetEnv()
 		env["%%ENV:SVC_NAMESPACE%%"] = cluster.Name
 		env["%%ENV:SVC_NAME%%"] = app.Name
 		env["%%ENV:SERVER_PORT%%"] = app.Port
+		v.Plan = "database"
+		dbMem, _ := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.Conf.ProvMem, true)
+		v.MemoryMB = int(dbMem)
+		v.Cores, _ = strconv.Atoi(strings.TrimSpace(cluster.Conf.ProvCores))
+		v.Iops, _ = strconv.Atoi(strings.TrimSpace(cluster.Conf.ProvIops))
 	}
-	files, err := renderAppConfiguratorFiles(module, engine, env)
+	if redact {
+		for k := range env {
+			if shouldRedactIniKey(k) {
+				env[k] = "<redacted>"
+			}
+		}
+	}
+	// the tokens the moduleset uses (the path tokens excepted), with the values rendered
+	v.Tokens = map[string]string{}
+	for _, rule := range module.Rulesets {
+		for _, variable := range rule.Variables {
+			for _, token := range appConfiguratorTokenRe.FindAllString(variable.Value, -1) {
+				if val, ok := env[token]; ok && token != "%%ENV:POD%%" && token != "%%ENV:SVC_CONF_ENV_BASE_DIR%%" {
+					v.Tokens[strings.TrimSuffix(strings.TrimPrefix(token, "%%ENV:"), "%%")] = val
+				}
+			}
+		}
+	}
+	files, err := renderAppConfiguratorFiles(module, v.Engine, env)
 	if err != nil {
-		return "", err
+		v.Error = err.Error()
+		return v
 	}
 	if len(files) == 0 {
-		return "", fmt.Errorf("moduleset %s renders no file for an app", engine)
+		v.Error = fmt.Sprintf("moduleset %s renders no file for an app", v.Engine)
+		return v
 	}
-	return appConfiguratorScript(files), nil
+	for _, f := range files {
+		v.Files = append(v.Files, AppConfiguratorFile(f))
+	}
+	return v
 }
 
 // initDBSizingFromEngineApp initializes the database plan of the cluster from the plan of

@@ -782,6 +782,38 @@ definitions:
       weight:
         type: string
     type: object
+  cluster.AppConfiguratorFile:
+    properties:
+      content:
+        type: string
+      path:
+        type: string
+    type: object
+  cluster.AppConfiguratorView:
+    properties:
+      cores:
+        type: integer
+      engine:
+        type: string
+      error:
+        type: string
+      files:
+        items:
+          $ref: '#/definitions/cluster.AppConfiguratorFile'
+        type: array
+      iops:
+        type: integer
+      memoryMb:
+        type: integer
+      plan:
+        type: string
+      source:
+        type: string
+      tokens:
+        additionalProperties:
+          type: string
+        type: object
+    type: object
   cluster.AppProductFinding:
     properties:
       key:
@@ -1187,19 +1219,14 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
-        format: float64
         type: number
       bau:
-        format: float64
         type: number
       bku:
-        format: float64
         type: number
       dbu:
-        format: float64
         type: number
       gwu:
-        format: float64
         type: number
       overPct:
         type: integer
@@ -1642,7 +1669,6 @@ definitions:
       accrued:
         additionalProperties:
           items:
-            format: float64
             type: number
           type: array
         description: |-
@@ -6443,7 +6469,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       extension:
         type: string
@@ -6467,7 +6492,6 @@ definitions:
       channelID:
         type: string
       createAt:
-        format: int64
         type: integer
       fileIds:
         items:
@@ -11592,6 +11616,54 @@ paths:
           schema:
             type: string
       summary: Update App Routes
+      tags:
+      - Apps
+  /api/clusters/{clusterName}/apps/{appName}/configurator:
+    get:
+      description: 'The configurator of an app that names an engine (prov-app-configurator:
+        php, postgres, the product engines): its engine, the moduleset''s copy (pull:
+        the back office''s, embedded), the plan it is sized from (the app''s, or the
+        database plan for an engine server) and its values, the sizing tokens, and
+        the files its start command writes, rendered now without restarting anything.
+        An app without an engine returns an empty engine; a render that fails returns
+        its error in the body.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: App Name
+        in: path
+        name: appName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The app's configurator
+          schema:
+            $ref: '#/definitions/cluster.AppConfiguratorView'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: App Not Found
+          schema:
+            type: string
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: Get App Configurator
       tags:
       - Apps
   /api/clusters/{clusterName}/apps/{appName}/deployment:

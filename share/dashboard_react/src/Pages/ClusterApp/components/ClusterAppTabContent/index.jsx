@@ -9,6 +9,7 @@ import ServiceOpenSvc from '../../../ClusterDB/components/ServiceOpenSvc'
 import ServerStatus from '../../../../components/ServerStatus'
 import StoragePage from '../Storage'
 import Templates from '../Templates'
+import Configurator from '../Configurator'
 
 function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, config }) {
   const [currentTab, setCurrentTab] = useState('')
@@ -71,6 +72,16 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
     )
   }, [clusterName, appConfig, user])
 
+  const appEngine = appConfig?.provAppConfigurator || ''
+  const configuratorComponent = useMemo(() => {
+    return (
+      <Configurator
+        clusterName={clusterName}
+        appId={appId}
+        engine={appEngine}
+      />
+    )
+  }, [clusterName, appId, appEngine])
 
   useEffect(() => {
     setCurrentTab(tab)
@@ -109,6 +120,7 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
         : currentTab === "storages" ? (storagesComponent)
         : currentTab === "opensvc" ? (serviceOpenSvcComponent) 
         : currentTab === "templates" ? (templatesComponent)
+        : currentTab === "configurator" ? (configuratorComponent)
         : null }
     </VStack>
   )

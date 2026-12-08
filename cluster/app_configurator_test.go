@@ -188,3 +188,33 @@ func TestAppConfiguratorPhpIsNotAnEngineServer(t *testing.T) {
 		}
 	}
 }
+
+// The configurator view of an app: its engine, the moduleset's copy, the plan it was sized from
+// and its values, the tokens and the rendered files (the script is made from the same render); an
+// app without an engine has none, an unknown engine says why.
+func TestAppConfiguratorView(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	cl.Name = "c1"
+	php := &config.AppConfig{AppHost: "php1", AppPort: "80", ProvAppConfigurator: "php", ProvAppMem: "2048", ProvAppCpuCores: "2"}
+	app := &App{Name: "php1", Host: "php1", Port: "80", AppConfig: php}
+	v := cl.AppConfiguratorView(app)
+	if v.Error != "" || v.Engine != "php" || v.Source != appConfiguratorSourceEmbedded || v.Plan != "app" || v.MemoryMB != 2048 || v.Cores != 2 || len(v.Files) == 0 {
+		t.Fatalf("%+v", v)
+	}
+	// the tokens the moduleset uses, never the path tokens
+	if v.Tokens["SVC_CONF_ENV_PHP_FPM_MAX_CHILDREN"] == "" || v.Tokens["POD"] != "" || v.Tokens["SVC_CONF_ENV_BASE_DIR"] != "" || len(v.Files) != 2 || !strings.HasSuffix(v.Files[1].Path, ".conf") {
+		t.Fatalf("tokens %v files %v", v.Tokens, v.Files)
+	}
+	script, err := cl.AppConfiguratorScript(app)
+	if err != nil || !strings.Contains(script, v.Files[0].Content) {
+		t.Fatalf("the script is the view's render: %v", err)
+	}
+	php.ProvAppConfigurator = ""
+	if v := cl.AppConfiguratorView(app); v.Engine != "" || v.Error != "" || len(v.Files) != 0 {
+		t.Fatalf("no engine: %+v", v)
+	}
+	php.ProvAppConfigurator = "nosuch"
+	if v := cl.AppConfiguratorView(app); !strings.Contains(v.Error, "no moduleset") {
+		t.Fatalf("unknown engine: %+v", v)
+	}
+}

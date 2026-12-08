@@ -178,6 +178,8 @@ var appACLRules = []ACLRule{
 	{"/deployment/", nil, []string{config.GrantAppDeployment}},
 	{"/storages/", nil, []string{config.GrantAppDeployment}},
 	{"/substitution", nil, []string{config.GrantAppDeployment}},
+	// the app's rendered configurator (read): the grant that reads its service definition
+	{"/configurator", nil, []string{config.GrantProvAppProvision}},
 	{"/resolve-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/reset-from-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/save-to-template", nil, []string{config.GrantAppDeployment}},
