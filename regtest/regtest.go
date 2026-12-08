@@ -119,6 +119,15 @@ var tests = []string{
 	// testFailoverRejoinLogicalBackupOfNewPrimary is not in this list either: the same failover,
 	// then the rejoin must restore the new primary's backup taken after it (MariaDB, #2365).
 	// Run it by name: /api/clusters/<cluster>/tests/actions/run/testFailoverRejoinLogicalBackupOfNewPrimary
+	// testFailoverRejoinTaggedGtidDivergence is not in this list either: it commits transactions under a GTID tag
+	// on the primary that no replica has, stops the primary, fails it over and rejoins it (#2498). The former primary
+	// comes back holding rows the new primary lacks, which the test never repairs (the rejoin methods that could are
+	// disabled for it), on a build with the fix as on one without: the cluster is left diverged. For a dedicated,
+	// disposable MySQL or Percona cluster of three servers only. It checks its own applicability (SKIP, before anything
+	// is changed) and runs only on a cluster the operator declared: REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment
+	// of the replication-manager server process, lists the exact cluster names (comma-separated, no wildcard). The
+	// declaration records that an operator said so: the test cannot tell that the cluster is isolated or disposable. Run it by name:
+	// /api/clusters/<cluster>/tests/actions/run/testFailoverRejoinTaggedGtidDivergence
 	// testBackupRegisterArchive is not in this list either: it registers copies of a backup,
 	// archives them to restic, reseeds the first replica and needs backup-restic and
 	// backup-verification-host. Run it by name:

@@ -492,6 +492,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testFailoverRejoinLogicalBackupOfNewPrimary" {
 			res = regtest.TestFailoverRejoinLogicalBackupOfNewPrimary(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testFailoverRejoinTaggedGtidDivergence" {
+			res = regtest.TestFailoverRejoinTaggedGtidDivergence(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testBackupRegisterArchive" {
 			res = regtest.TestBackupRegisterArchive(cl, test.ConfigFile, &test)
 		}
