@@ -1101,21 +1101,6 @@ the pool in the mode. A live checkpoint (its transaction carries the position) a
 load as before. No server variable is changed: the server-side row lock limit is the analytic tag's
 (`loose_rocksdb_max_row_locks`, see above), for whatever does not go through this path.
 
-**PostgreSQL versions keep their views** (08/12, `pgFrontViews`, `dbhelper.DependentViews`,
-`ViewRepointStatements`, `RepointViews`, `BlockingObjects`): a PostgreSQL view is bound to its table
-(its oid), not its name, so after a switch's RENAMEs the index's views (the cube views) still read
-the old version, which then could not be dropped ("cannot drop table ... because other objects depend
-on it", 2BP01): a test child kept a 52 GB old version for days, its views on stale data, the index
-"failing". The switch now reads the front's views (pg_depend through pg_rewrite, never by name) and
-their definitions (pg_get_viewdef) before the RENAMEs, and makes them again (CREATE OR REPLACE VIEW)
-in the same transaction after them, on the table then under the front's name; a view that cannot be
-made again rolls the whole switch back. Before an old version's DROP, the views still on it (left by
-a switch before this) are made to read the front, which cleans such a child at its next pass. A DROP
-still refused never uses CASCADE (it would drop a client's object): the version is kept, tried again
-every 10 min (`versionDropRetry`), the objects that keep it are named in the status
-(`VersionBlocked`) and in WARN0382 (config domain, on the target server), and the index goes on
-applying. MariaDB and MySQL views resolve their tables by name: nothing to do there (T23).
-
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore
 (`VersionTables`, through `KeyValue` when its store is a `kvVersionStore`; `VersionsTables` says so

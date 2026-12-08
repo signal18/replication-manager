@@ -65,8 +65,6 @@ type CDCIndexStatus struct {
 	Versions       []wire.IndexVersions `json:"versions,omitempty"`
 	VersionNote    string               `json:"versionNote,omitempty"`
 	VersionWaiting string               `json:"versionWaiting,omitempty"`
-	// VersionBlocked: versions switched out kept because their DROP is refused (WARN0382)
-	VersionBlocked string `json:"versionBlocked,omitempty"`
 	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now
 	InFlight int `json:"inFlight,omitempty"`
 	// PushInFlight: the checkpoint uploads its publisher runs at once now (its self-tuning)
@@ -228,7 +226,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.CapturedGTID, s.AppliedGTID, s.Error, s.Init, s.State = f.CapturedGTID, f.AppliedGTID, f.Error, f.Init, f.State
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
-				s.Versions, s.VersionNote, s.VersionWaiting, s.VersionBlocked, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.VersionBlocked, f.InFlight, f.PushInFlight
+				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
 				s.Stages, s.ReloadRequired = f.Stages, f.ReloadRequired
 				s.SourceReaders, s.SourceReadNote, s.SourceLanes = f.SourceReaders, f.SourceReadNote, f.SourceLanes
 				s.Build = indexBuildOf(idx.Name, feed.Status, time.Now())
@@ -279,7 +277,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.CapturedGTID, s.AppliedGTID, s.Error = st.GTID, st.AppliedGTID, st.Error
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
-	s.Versions, s.VersionNote, s.VersionWaiting, s.VersionBlocked, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.VersionBlocked, st.InFlight, st.PushInFlight
+	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight, st.PushInFlight
 	s.Stages, s.ReloadRequired = st.Stages, st.ReloadRequired[name]
 	s.SourceReaders, s.SourceReadNote, s.SourceLanes = st.SourceReaders, st.SourceReadNote, st.SourceLanes
 	s.State = "waiting"

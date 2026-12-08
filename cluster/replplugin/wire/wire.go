@@ -738,9 +738,6 @@ type Status struct {
 	// VersionWaiting: a version's build waits for free space on the target, with the reason
 	// (WARN0378), "" none
 	VersionWaiting string `json:"versionWaiting,omitempty"`
-	// VersionBlocked: the versions switched out whose DROP the target refuses, with the objects
-	// that depend on them (a view, a foreign key): kept until those are removed (WARN0382), "" none
-	VersionBlocked string `json:"versionBlocked,omitempty"`
 	// InFlight: the micro checkpoints in flight the reader's self-tuning holds now: what it loads
 	// at once, and what its publisher may cut ahead of it
 	InFlight int `json:"inFlight,omitempty"`

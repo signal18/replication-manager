@@ -708,12 +708,6 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			if st.VersionWaiting != "" {
 				cluster.WorkloadStateMachine.AddState("WARN0378@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0378", ErrDesc: fmt.Sprintf(clusterError["WARN0378"], name, cluster.Name, st.VersionWaiting), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			}
-			// a version switched out that the target refuses to drop (objects depending on it):
-			// kept beside the live one, its space held, on that server (config domain: an object
-			// to remove by hand, T3)
-			if st.VersionBlocked != "" {
-				cluster.ConfigStateMachine.AddState("WARN0382@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0382", ErrDesc: fmt.Sprintf(clusterError["WARN0382"], name, cluster.Name, st.VersionBlocked), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
-			}
 			if st.MergeBehind {
 				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
 					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})

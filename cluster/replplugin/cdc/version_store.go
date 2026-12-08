@@ -80,9 +80,8 @@ func (a *applier) dropTableOn(ctx context.Context, conn *sqlx.Conn, schema, tabl
 	return dropTable(ctx, conn, schema, table)
 }
 
-// renameTables is dbhelper.RenameTables on the target, or the store's. then: statements run in the
-// same transaction after the renames (PostgreSQL: the switched table's views recreated).
-func (a *applier) renameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames []dbhelper.TableRename, then ...string) (string, error) {
+// renameTables is dbhelper.RenameTables on the target, or the store's.
+func (a *applier) renameTables(ctx context.Context, conn *sqlx.Conn, schema string, renames []dbhelper.TableRename) (string, error) {
 	// the switch's own deadline (replication-plugin-switch-timeout): a RENAME waits for the
 	// readers' metadata locks, the statement is bounded by its context, never by a read timeout
 	ctx, cancel := context.WithTimeout(ctx, a.cfg.SwitchTimeout())
@@ -90,5 +89,5 @@ func (a *applier) renameTables(ctx context.Context, conn *sqlx.Conn, schema stri
 	if vt := a.storeTables(); vt != nil {
 		return vt.RenameTables(ctx, schema, renames)
 	}
-	return dbhelper.RenameTables(ctx, conn, schema, renames, then...)
+	return dbhelper.RenameTables(ctx, conn, schema, renames)
 }

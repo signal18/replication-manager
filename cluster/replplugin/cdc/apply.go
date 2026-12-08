@@ -111,13 +111,9 @@ type applier struct {
 	deadline    time.Time
 	// versionNote: the last abort of a version's build, for the status; versionAppliers: the
 	// applier of each version's sub-stream (by UUID), kept across turns (its init's counts)
-	versionNote    string
-	versionWaiting string
-	versionBlocked string // versions switched out whose drop is refused (WARN0382)
-	// dropBlockedUntil: a version switched out whose drop was refused, not tried again before then
-	dropBlockedUntil map[string]time.Time
-	dropBlockedWhy   map[string]string
-	versionAppliers  map[string]*applier
+	versionNote     string
+	versionWaiting  string
+	versionAppliers map[string]*applier
 	// builds: the progress of the versions being built, shared with the versions' appliers
 	// (buildprogress.go)
 	builds *buildTrack
@@ -174,7 +170,7 @@ func (a *applier) fill(st *wire.Status) {
 			st.PublishedSeq = a.done.Seq
 		}
 	}
-	st.Versions, st.VersionNote, st.VersionWaiting, st.VersionBlocked = a.versions, a.versionNote, a.versionWaiting, a.versionBlocked
+	st.Versions, st.VersionNote, st.VersionWaiting = a.versions, a.versionNote, a.versionWaiting
 	if a.builds != nil {
 		st.Builds = a.builds.progress(a.versions, int64(len(waiting)))
 	}
