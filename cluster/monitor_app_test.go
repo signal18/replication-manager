@@ -353,16 +353,33 @@ func TestProductAppsAreMasters(t *testing.T) {
 // is a warning with the probe's error (APPERR022), never Failed; past the grace, or never read, its
 // failure counts as before (APPERR013, Failed).
 func TestBusyProductAppIsNotFailedByASlowCheck(t *testing.T) {
+	// a busy product: it accepts the connection and does not answer in time (a refused port is an app
+	// that is gone, never a slow check: TestAppProductGone)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	cl := &Cluster{Conf: &config.Config{Timeout: 1, MonitorAppProduct: true, AppErrorDebounceThreshold: 1}}
-	app := &App{Id: "ap1", Name: "search", Host: "127.0.0.1", Port: "1", ClusterGroup: cl, Mutex: &sync.Mutex{},
+	app := &App{Id: "ap1", Name: "search", Host: "127.0.0.1", Port: port, ClusterGroup: cl, Mutex: &sync.Mutex{},
 		AppErrConsecutiveMap: map[string]int{}, ErrState: map[string]state.State{},
-		AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: "1", AppMonitorMode: "memcached", Deployment: &config.Deployment{}}}
+		AppConfig: &config.AppConfig{AppHost: "127.0.0.1", AppPort: port, AppMonitorMode: "memcached", Deployment: &config.Deployment{}}}
 	app.setProductStatus(&AppProductStatus{Product: "memcached", CheckedAt: time.Now(), LastOK: time.Now().Add(-2 * time.Second)})
 	if got := app.GetMonitoringStatus(); got != stateAppWarning {
 		t.Fatalf("a busy app: want %s, got %s", stateAppWarning, got)
 	}
 	slow, ok := app.ErrState[ErrAppCheckSlow]
-	if !ok || slow.ErrType != "WARN" || !strings.Contains(slow.ErrDesc, "memcached check of 127.0.0.1:1 failed") {
+	if !ok || slow.ErrType != "WARN" || !strings.Contains(slow.ErrDesc, "memcached check of 127.0.0.1:"+port+" failed") {
 		t.Fatalf("APPERR022 with the probe's error not recorded: %v", app.ErrState)
 	}
 	if _, failed := app.ErrState[ErrAppProductCheck]; failed {
@@ -380,7 +397,7 @@ func TestBusyProductAppIsNotFailedByASlowCheck(t *testing.T) {
 	if _, ok := app.ErrState[ErrAppCheckSlow]; ok {
 		t.Fatalf("APPERR022 must close once the app fails: %v", app.ErrState)
 	}
-	if why := app.stateReason(); !strings.Contains(why, "memcached check of 127.0.0.1:1 failed") {
+	if why := app.stateReason(); !strings.Contains(why, "memcached check of 127.0.0.1:"+port+" failed") {
 		t.Fatalf("the alert's reason: %q", why)
 	}
 }
