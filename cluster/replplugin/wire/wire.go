@@ -13,6 +13,7 @@ package wire
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
@@ -251,6 +252,16 @@ type Config struct {
 	// readers saw the old or the new table, never none; a view over it follows); off, it builds in
 	// place
 	ColumnstoreVersions bool `toml:"columnstore_versions,omitempty" json:"columnstoreVersions,omitempty"`
+	// ColumnstoreCpimport: a version's init into a ColumnStore table is loaded by cpimport on the
+	// database node (replication-plugin-columnstore-cpimport, off by default): the rows streamed
+	// over TCP to the jobs of the child's server (CDC_CORE.md, "The cpimport loader"), not LOAD DATA
+	ColumnstoreCpimport bool `toml:"columnstore_cpimport,omitempty" json:"columnstoreCpimport,omitempty"`
+	// CpimportBind, CpimportPorts: the address the plugin's cpimport receivers listen on
+	// (replication-manager's bind-address) and the ports they may take, comma separated
+	// (scheduler-db-servers-sender-ports, the range the database nodes reach replication-manager
+	// on); none: a port the system chooses
+	CpimportBind  string `toml:"cpimport_bind,omitempty" json:"cpimportBind,omitempty"`
+	CpimportPorts string `toml:"cpimport_ports,omitempty" json:"cpimportPorts,omitempty"`
 	// S3Compression: the COMPRESSION_ALGORITHM of the tables moved to S3 (replication-plugin-s3-compression):
 	// zlib (empty) or none
 	S3Compression string `toml:"s3_compression,omitempty" json:"s3Compression,omitempty"`
@@ -842,6 +853,141 @@ type Status struct {
 	// written, since the plugin started
 	PartitionsDropped int64 `json:"partitionsDropped,omitempty"`
 	PurgedRowsSkipped int64 `json:"purgedRowsSkipped,omitempty"`
+	// CpimportRequests: the cpimport loads waiting for replication-manager (a version's init of a
+	// ColumnStore table, ColumnstoreCpimport), repeated in every status line until its
+	// InputCpimportResult frame answers it
+	CpimportRequests []CpimportRequest `json:"cpimportRequests,omitempty"`
+}
+
+// CpimportRequest asks replication-manager to run cpimport on the database node of the plugin's
+// target into Schema.Table, reading its rows from the plugin's receiver Addr (host:port, the
+// host the plugin's: replication-manager's own). The loader sends Token and a newline first; the
+// receiver streams the rows (CpimportArgs' format) to that connection only, then closes it.
+type CpimportRequest struct {
+	ID     string `json:"id"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Addr   string `json:"addr"`
+	Token  string `json:"token"`
+}
+
+// InputCpimportResult is the frame on the plugin's stdin that answers a CpimportRequest: its
+// payload a CpimportResult JSON.
+const InputCpimportResult = "cpimport-result"
+
+// CpimportResult is the end of a cpimport load: the rows cpimport inserted and refused, its exit
+// code and its message. Fallback: the load never started (the database node's preflight failed:
+// /dev/shm, the ColumnStore ports, no cpimport; or the task could not be armed): no row was read
+// from the receiver, the plugin loads the table with LOAD DATA instead.
+type CpimportResult struct {
+	ID       string `json:"id"`
+	Rows     int64  `json:"rows"`
+	Errors   int64  `json:"errors"`
+	Exit     int    `json:"exit"`
+	Message  string `json:"message,omitempty"`
+	Fallback bool   `json:"fallback,omitempty"`
+}
+
+// OK: cpimport ended well and refused no row.
+func (r CpimportResult) OK() bool {
+	return !r.Fallback && r.Exit == 0 && r.Errors == 0
+}
+
+// CpimportThreads are cpimport's read and parse threads (-r, -w): measured on a ColumnStore
+// child, more add nothing (2.38M rows/s from stdin).
+const (
+	CpimportReadThreads  = 4
+	CpimportParseThreads = 8
+)
+
+// CpimportArgs are the options of cpimport for the rows EncodeCpimport writes (before the
+// database and the table): fields separated by a tab, enclosed by a double quote when they need
+// it, the quote doubled inside (the escape character is the quote: a backslash is data), no
+// error allowed, the read and parse threads.
+func CpimportArgs() []string {
+	return []string{"-s", "\\t", "-E", "\"", "-C", "\"", "-e", "0",
+		"-r", strconv.Itoa(CpimportReadThreads), "-w", strconv.Itoa(CpimportParseThreads)}
+}
+
+// EncodeCpimport appends rows, in LOAD DATA's text (EncodeTSV), to buf in cpimport's text
+// (CpimportArgs): NULL (\N) an empty field, which cpimport reads as NULL; a value holding a tab,
+// a newline, a carriage return or a double quote, the empty string and the text \N, enclosed in double quotes
+// with every quote doubled; any other value as it is. LOAD DATA's escapes are undone first, so
+// the bytes cpimport stores are those LOAD DATA stores. A row is ended by a newline.
+func EncodeCpimport(buf, rows []byte) []byte {
+	var scratch []byte
+	for len(rows) > 0 {
+		line := rows
+		if i := bytes.IndexByte(rows, '\n'); i >= 0 {
+			line, rows = rows[:i], rows[i+1:]
+		} else {
+			rows = nil
+		}
+		for k := 0; ; k++ {
+			f := line
+			j := bytes.IndexByte(line, '\t')
+			if j >= 0 {
+				f, line = line[:j], line[j+1:]
+			}
+			if k > 0 {
+				buf = append(buf, '\t')
+			}
+			switch {
+			case len(f) == 2 && f[0] == '\\' && f[1] == 'N':
+				// NULL: an empty field
+			case bytes.IndexByte(f, '\\') < 0:
+				buf = appendCpimportField(buf, f)
+			default:
+				scratch = appendTSVUnescaped(scratch[:0], f)
+				buf = appendCpimportField(buf, scratch)
+			}
+			if j < 0 {
+				break
+			}
+		}
+		buf = append(buf, '\n')
+	}
+	return buf
+}
+
+// appendTSVUnescaped appends field f of EncodeTSV's text with its escapes undone.
+func appendTSVUnescaped(buf, f []byte) []byte {
+	for i := 0; i < len(f); i++ {
+		c := f[i]
+		if c != '\\' || i+1 == len(f) {
+			buf = append(buf, c)
+			continue
+		}
+		i++
+		switch f[i] {
+		case 't':
+			buf = append(buf, '\t')
+		case 'n':
+			buf = append(buf, '\n')
+		case 'r':
+			buf = append(buf, '\r')
+		case '0':
+			buf = append(buf, 0)
+		default:
+			buf = append(buf, f[i])
+		}
+	}
+	return buf
+}
+
+// appendCpimportField appends one value of EncodeCpimport.
+func appendCpimportField(buf, f []byte) []byte {
+	if len(f) > 0 && bytes.IndexAny(f, "\t\n\r\"") < 0 && !(len(f) == 2 && f[0] == '\\' && f[1] == 'N') {
+		return append(buf, f...)
+	}
+	buf = append(buf, '"')
+	for _, c := range f {
+		if c == '"' {
+			buf = append(buf, '"')
+		}
+		buf = append(buf, c)
+	}
+	return append(buf, '"')
 }
 
 // MaxSourceStatements bounds Status.SourceStatements.

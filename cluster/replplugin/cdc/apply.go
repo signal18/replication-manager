@@ -159,6 +159,7 @@ func (a *applier) fill(st *wire.Status) {
 		}
 	}
 	st.PendingMB = a.tr.PendingBytes() >> 20
+	st.CpimportRequests = cpimports.requests()
 	waiting := a.tr.Pending(a.done.Seq)
 	st.LagSeconds = a.lagSeconds(waiting, time.Now())
 	if a.cfg.Role == wire.RoleApply {

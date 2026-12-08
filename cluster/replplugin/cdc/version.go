@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -232,6 +233,9 @@ func (a *applier) dropVersionTables(ctx context.Context, conn *sqlx.Conn, schema
 		return nil
 	}
 	uuid := v.UUID
+	if v.Table != "" {
+		cpimports.abortTable(schema, v.Table) // its load, if one is open, broken: cpimport rolls it back
+	}
 	if v.Index != "" {
 		addVersionIndex(uuid, v.Index) // the version's objects are named after its index (IndexOfDest)
 	}
@@ -815,6 +819,20 @@ func (a *applier) applyVersions(ctx context.Context, db *sqlx.DB, done *wire.App
 				break
 			}
 		}
+		var vf *versionFailedError
+		if errors.As(failed, &vf) {
+			// a failure no retry from the position can mend (a cpimport load that broke): the
+			// version dropped, built again from scratch
+			for _, vs := range versionsOf(done, uuid) {
+				if err := a.rebuildVersion(ctx, db, done, vs, fmt.Sprintf("version %s of %s.%s: %s", uuid, vs.Schema, vs.Table, vf.why)); err != nil {
+					return err
+				}
+			}
+			if err := writeApplied(appliedPath, *done); err != nil {
+				return err
+			}
+			continue
+		}
 		if failed != nil {
 			return fmt.Errorf("version %s: %w", uuid, failed)
 		}
@@ -999,44 +1017,60 @@ func (a *applier) dropInterruptedVersions(ctx context.Context, db *sqlx.DB, done
 			continue
 		}
 		why := fmt.Sprintf("version %s of %s.%s interrupted by a stop of its reader (applied to checkpoint %d): dropped, built again from scratch", b.UUID, vs.Schema, vs.Table, b.Seq)
-		conn, err := a.session(ctx, db)
-		if err != nil {
+		if err := a.rebuildVersion(ctx, db, done, vs, why); err != nil {
 			return err
 		}
-		err = a.dropVersionTables(ctx, conn, vs.Schema, b)
-		closeConn(conn)
-		if err != nil {
-			return err
-		}
-		name := indexName(b.Index)
-		if done.ReloadRequired == nil {
-			done.ReloadRequired = map[string]string{}
-		}
-		done.ReloadRequired[name] = why
-		if b.Sub {
-			if sub, err := a.streamAt(b.UUID); err == nil && (len(sub.Pending(0)) > 0 || hasMark(sub, wire.PublishedMark)) {
-				if ss, ok := sub.(SubStreamer); ok {
-					if err := ss.PutMark(VersionAbandonedMark, versionAbandoned{UUID: b.UUID, Reason: why, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
-						return fmt.Errorf("version %s dropped, its publisher not told: %w", b.UUID, err)
-					}
-				}
-			}
-		} else if b.Index != "" {
-			// built in the live stream: its next parts skipped until its init is published again
-			if done.Paused == nil {
-				done.Paused = map[string]string{}
-			}
-			done.Paused[b.Index] = reloadRequiredPause + why
-		}
-		delete(a.versionAppliers, b.UUID)
-		vs.Building = nil
-		a.setVersionNote(why)
 		changed = true
 	}
 	if !changed {
 		return nil
 	}
 	return writeApplied(appliedPath, *done)
+}
+
+// rebuildVersion drops the building version of vs and has it built again from scratch, why its
+// reason: its index marked reload required (a tracked state, until a new version of its table
+// starts); a version built beside the live stream gets the abandon mark in its path (its
+// publisher's next write there is refused, the build aborted and started again), a version built
+// in the live stream pauses its index until its init is published again.
+func (a *applier) rebuildVersion(ctx context.Context, db *sqlx.DB, done *wire.Applied, vs *wire.IndexVersions, why string) error {
+	b := vs.Building
+	if b == nil {
+		return nil
+	}
+	conn, err := a.session(ctx, db)
+	if err != nil {
+		return err
+	}
+	err = a.dropVersionTables(ctx, conn, vs.Schema, b)
+	closeConn(conn)
+	if err != nil {
+		return err
+	}
+	name := indexName(b.Index)
+	if done.ReloadRequired == nil {
+		done.ReloadRequired = map[string]string{}
+	}
+	done.ReloadRequired[name] = why
+	if b.Sub {
+		if sub, err := a.streamAt(b.UUID); err == nil && (len(sub.Pending(0)) > 0 || hasMark(sub, wire.PublishedMark)) {
+			if ss, ok := sub.(SubStreamer); ok {
+				if err := ss.PutMark(VersionAbandonedMark, versionAbandoned{UUID: b.UUID, Reason: why, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+					return fmt.Errorf("version %s dropped, its publisher not told: %w", b.UUID, err)
+				}
+			}
+		}
+	} else if b.Index != "" {
+		// built in the live stream: its next parts skipped until its init is published again
+		if done.Paused == nil {
+			done.Paused = map[string]string{}
+		}
+		done.Paused[b.Index] = reloadRequiredPause + why
+	}
+	delete(a.versionAppliers, b.UUID)
+	vs.Building = nil
+	a.setVersionNote(why)
+	return nil
 }
 
 // reloadRequiredPause begins the pause of an index whose version built in the live stream was

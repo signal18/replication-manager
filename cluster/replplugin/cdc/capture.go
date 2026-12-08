@@ -646,8 +646,7 @@ func (c *capture) pausedStatus() {
 // written with the backup's GTID and started is closed, the binlog streams from there.
 // Reading waits while a checkpoint waits for room (c.mu is held): the restore's writes
 // block, the restore slows down.
-func (c *capture) restore(stdin io.Reader, started chan<- struct{}) error {
-	br := bufio.NewReaderSize(stdin, 1<<20)
+func (c *capture) restore(br *bufio.Reader, started chan<- struct{}) error {
 	for {
 		in, payload, err := wire.ReadInput(br)
 		if err == io.EOF {
@@ -661,6 +660,8 @@ func (c *capture) restore(stdin io.Reader, started chan<- struct{}) error {
 			if err := c.restoreRows(in.Schema, in.Table, payload); err != nil {
 				return fmt.Errorf("restore of %s.%s: %w", in.Schema, in.Table, err)
 			}
+		case wire.InputCpimportResult:
+			cpimports.deliver(payload)
 		case wire.InputRestoreDone:
 			if in.GTID == "" {
 				return fmt.Errorf("the restore's end has no GTID")
@@ -844,7 +845,7 @@ func MainSource(dest Destination, src Source) {
 		if cfg.Role != wire.RoleCapture {
 			capped = nil // only a publisher with a separate reader is capped (CDC_S3_STREAM.md)
 		}
-		go readS3Credentials(os.Stdin, keys, capped) // the short-lived keys renewed by replication-manager, the cap
+		go readInputs(stdinFrames, keys, capped) // the short-lived keys renewed by replication-manager, the cap, the cpimport results
 		tr, setPaused = s3q, func(f func(int64)) { s3q.paused = f }
 	} else {
 		dq := &diskQueue{dir: wire.CheckpointDir(*configPath), maxPending: mbBytes(cfg.MaxPendingMB)}
@@ -1102,7 +1103,7 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 		c.maxSize, c.maxAge = sizeBytes(min(cfg.RestoreBatchMB, restoreBatchMBMax)), time.Duration(cfg.RestoreBatchTimeoutMs)*time.Millisecond
 		c.mu.Unlock()
 		restored := make(chan error, 1)
-		go func() { restored <- c.restore(os.Stdin, started) }()
+		go func() { restored <- c.restore(stdinFrames, started) }()
 	restoring:
 		for {
 			select {
@@ -1123,6 +1124,10 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 		c.mu.Unlock()
 	}
 	<-started
+	if cfg.Transport != wire.TransportS3 {
+		// the frames after the restore's (none in S3, read from the start): the cpimport results
+		go readInputs(stdinFrames, nil, nil)
+	}
 	var beside []*initJob // the versions built beside the live stream, once it runs
 	if c.initSrc != nil {
 		// replication-manager's reload of the indexes: built again, as new versions

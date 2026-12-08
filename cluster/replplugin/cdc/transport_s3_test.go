@@ -365,7 +365,7 @@ func TestReadS3Credentials(t *testing.T) {
 	wire.WriteInput(&buf, wire.Input{Type: wire.InputS3Credentials}, b)
 	keys := &S3Keys{}
 	keys.Set(wire.S3Credentials{AccessKey: "a1", SecretKey: "s1"})
-	readS3Credentials(&buf, keys, nil)
+	readInputs(&buf, keys, nil)
 	c, err := keys.Retrieve(context.Background())
 	if err != nil || c.AccessKeyID != "a2" || c.SessionToken != "t2" {
 		t.Fatalf("keys not renewed: %v", err)

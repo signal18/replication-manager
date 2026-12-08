@@ -7,6 +7,7 @@ package cdc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -451,6 +452,23 @@ func (a *applier) applyInitPart(ctx context.Context, db *sqlx.DB, m wire.Manifes
 	key := wire.InitKey(in.Index, in.Schema, in.Table)
 	m.Tables = intoTable(m.Tables, buildTable(done, in.Schema, in.Table))
 	a.markInitTables(m.Tables)
+	if v := building(done, in.Schema, in.Table); a.cpimportFor(idx, v, key) {
+		// a ColumnStore version loaded by cpimport on the database node (cpimport.go)
+		n, err := a.cpimportPart(ctx, in.Schema, v, m, files)
+		switch {
+		case err == nil:
+			a.initRowsAdd(key, n)
+			if in.Last {
+				return a.finishInit(ctx, db, idx, m, done)
+			}
+			return nil
+		case !errors.Is(err, errCpimportFallback):
+			return err
+		}
+		// the load did not start, nothing streamed: this part and the next ones with LOAD DATA
+	} else if v != nil && cpimports.busy(in.Schema, v.Table) {
+		return fmt.Errorf("index %s: a cpimport load of %s.%s is open: never two loaders on one ColumnStore table", idx.Name, in.Schema, v.Table)
+	}
 	w, err := a.prepareInitPart(ctx, db, idx, m, files, a.initPartDeletes(key), building(done, in.Schema, in.Table))
 	if err != nil {
 		return err
