@@ -1221,6 +1221,21 @@ func (a *applier) adoptStream(done *wire.Applied, appliedPath string) error {
 	if err != nil {
 		return err
 	}
+	// a position past everything the path published: the previous stream's, taken at a restart
+	// before the switch committed its own (positionOfStream); every checkpoint of the path was
+	// skipped. Back to where the switch left the reader (its switched mark), the checkpoints after
+	// it applied again (row images: applied twice, the same rows).
+	if ss, ok := tr.(SubStreamer); ok && done.Stream != "" {
+		var sw versionSwitched
+		published, known := publishedMark(tr)
+		if found, err := ss.Mark(VersionSwitchedMark, &sw); err == nil && found && known && done.Seq > published && sw.Seq <= published {
+			a.setVersionNote(fmt.Sprintf("position %d past the %d of stream %s: back to its switch (%d)", done.Seq, published, done.Stream, sw.Seq))
+			done.Seq, done.GTID = sw.Seq, sw.GTID
+			if err := writeApplied(appliedPath, *done); err != nil {
+				return err
+			}
+		}
+	}
 	a.mu.Lock()
 	a.tr = tr
 	a.mu.Unlock()

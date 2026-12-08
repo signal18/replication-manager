@@ -658,3 +658,26 @@ func TestPositionOfStreamAfterSwitch(t *testing.T) {
 		t.Fatal("the root stream: the committed position is the reader's")
 	}
 }
+
+// A reader left past everything its path published (the stale position taken before the fix) goes
+// back to its switch at its start, so the path's checkpoints are read again.
+func TestAdoptStreamBackToSwitch(t *testing.T) {
+	dir := t.TempDir()
+	root := &diskQueue{dir: dir, maxPending: 1 << 40}
+	a := &applier{tr: root}
+	sub, _ := a.streamAt(uuidA)
+	sub.(SubStreamer).PutMark(wire.PublishedMark, wire.Published{Seq: 23})
+	sub.(SubStreamer).PutMark(VersionSwitchedMark, versionSwitched{UUID: uuidA, GTID: "0-1-9", Seq: 22})
+	done := &wire.Applied{Stream: uuidA, Seq: 595, GTID: "0-1-9"}
+	if err := a.adoptStream(done, filepath.Join(dir, "a.applied.json")); err != nil {
+		t.Fatal(err)
+	}
+	if done.Seq != 22 || done.GTID != "0-1-9" {
+		t.Fatalf("back to the switch: %+v", done)
+	}
+	done.Seq = 23
+	a.adoptStream(done, filepath.Join(dir, "a.applied.json"))
+	if done.Seq != 23 {
+		t.Fatal("a position of the path kept", done.Seq)
+	}
+}
