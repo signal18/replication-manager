@@ -50,6 +50,16 @@ func replSourceRefusal(server *ServerMonitor, replica bool) string {
 	return strings.Join(why, ", ")
 }
 
+// replSourceLost: the source server is gone for the plugin (none, failed, or refusing its
+// credentials). A suspect one is not: the failure detection still counts its retries (one DNS
+// lookup that timed out made the master of a test cluster suspect for 2 s, 08/12), and pausing the
+// plugin then stopped every index of the child and dropped the versions they were building, 15
+// minutes of load each, built again from scratch; the plugin's binlog reader rides out a short
+// loss of its source by itself.
+func replSourceLost(srv *ServerMonitor) bool {
+	return srv == nil || srv.IsFailed()
+}
+
 // resolveReplPluginSource is the server the plugin of cfg must read now, from its source
 // cluster and replication-plugin-source; nil with the state raised when there is none.
 func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor {
@@ -66,7 +76,7 @@ func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor 
 	var srv *ServerMonitor
 	replica := false
 	if want == "" || strings.EqualFold(want, replPluginSourceMaster) {
-		if srv = parent.GetMaster(); srv == nil || srv.IsDown() {
+		if srv = parent.GetMaster(); replSourceLost(srv) {
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, "the master of "+parent.Name, "is down or unknown", parent.Name), ErrFrom: "REPL"})
 			return nil
 		}
@@ -76,7 +86,7 @@ func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor 
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, want, "is not a server of "+parent.Name, parent.Name), ErrFrom: "REPL"})
 			return nil
 		}
-		if srv.IsDown() {
+		if replSourceLost(srv) {
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, want, "is down", parent.Name), ErrFrom: "REPL"})
 			return nil
 		}

@@ -1680,6 +1680,13 @@ Setting `replication-plugin-source` (`cluster/cluster_repl_source.go`):
 - `host:port`: a dedicated replica of the parent. When it is lost (down, removed), the plugin is
   paused with **ERR00131** and never moved to another server: the operator points the setting
   elsewhere.
+- **Lost** means no server, a failed one or one refusing the credentials (`replSourceLost`), never
+  a **suspect** one: the failure detection is still counting its retries, and the plugin's binlog
+  reader rides out a short loss by itself. Before 08/12 a suspect master paused the plugins: one
+  DNS lookup that timed out made a test cluster's master suspect for 2 s, every index of its child
+  was stopped and started again 3 s later, and the versions they were building (a 24M-row
+  Elasticsearch index at 71% of a 15-minute load) were dropped and built again from scratch, by
+  design for a stopped build: on a shared dev instance an index never reached its switch.
 - The source is checked every tick before the plugin runs. It is refused with **ERR00130** (HA
   domain of the child, ERROR: the copies stop until someone acts) when:
   - `log_bin` is OFF;
