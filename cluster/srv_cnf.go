@@ -745,6 +745,12 @@ func (server *ServerMonitor) ReadVariablesFromConfigFile(srcpath string, cnftype
 						normalizedName := strings.ToLower(strings.TrimSpace(
 							strings.TrimPrefix(strings.ReplaceAll(varName, "-", "_"), "loose_")))
 
+						// the running server reports it: it is known, whatever the check said (a
+						// check run without the server's plugins marked every engine variable)
+						if vs, exists := server.VariablesMap.CheckAndGet(normalizedName); exists && vs.Runtime != nil {
+							continue
+						}
+
 						// Remove from preserved if present (would crash DB)
 						if vs, exists := server.VariablesMap.CheckAndGet(normalizedName); exists {
 							if vs.IsPreserved() {
@@ -810,40 +816,10 @@ func formatIniSectionRedacted(section *ini.Section) string {
 }
 
 func redactIniValue(keyName string, value string) string {
-	if shouldRedactIniKey(keyName) {
-		return "<redacted>"
+	if config.IsSecretVariableName(keyName) {
+		return config.RedactedValue
 	}
 	return value
-}
-
-func shouldRedactIniKey(keyName string) bool {
-	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(keyName), "-", "_"))
-	sensitiveTokens := []string{
-		"password",
-		"passwd",
-		"secret",
-		"token",
-		"ssl_key",
-		"ssl_cert",
-		"ssl_ca",
-		"private_key",
-		"access_key",
-		"secret_key",
-		"api_key",
-	}
-
-	for _, token := range sensitiveTokens {
-		if strings.Contains(normalized, token) {
-			return true
-		}
-	}
-
-	// MySQL/MariaDB auth keys often end with "_auth" (e.g., wsrep_sst_auth).
-	if normalized == "wsrep_sst_auth" || strings.HasSuffix(normalized, "_auth") {
-		return true
-	}
-
-	return false
 }
 
 // clusterLevelPreservedNames are the variables a 01_preserved.cnf writes for the cluster file (the
@@ -1244,6 +1220,13 @@ func (server *ServerMonitor) WritePreservedVariables() error {
 					"Preserved variables of %s: skipping invalid key %q (would emit a fatal bare loose_= line, #2278)", server.URL, key)
 			}
 			continue
+		}
+		if v.PreservedSource == "unknown-variable" && v.Runtime != nil {
+			// marked unknown before the server reported it (the marker is read before the first
+			// runtime values): the running server knows it, so it is no unknown variable and
+			// the marker's agreed value is dropped
+			v.Preserved = nil
+			v.PreservedSource = ""
 		}
 		if v.Preserved != nil {
 			// Prefix with loose_ if the variable has no config counterpart, or the server does not

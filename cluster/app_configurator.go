@@ -304,7 +304,7 @@ type AppConfiguratorView struct {
 
 // AppConfiguratorView renders the configuration of an app that names an engine, as the API
 // shows it: the script's render, where a token whose name says it is a secret
-// (shouldRedactIniKey: password, secret, key...) reads <redacted> in the tokens and in the
+// (config.IsSecretVariableName: password, secret, key...) reads <redacted> in the tokens and in the
 // files (F10). The tokens are the ones the engine's moduleset uses, not the whole environment.
 func (cluster *Cluster) AppConfiguratorView(app *App) AppConfiguratorView {
 	return cluster.renderAppConfigurator(app, true)
@@ -352,8 +352,8 @@ func (cluster *Cluster) renderAppConfigurator(app *App, redact bool) AppConfigur
 	}
 	if redact {
 		for k := range env {
-			if shouldRedactIniKey(k) {
-				env[k] = "<redacted>"
+			if config.IsSecretVariableName(k) {
+				env[k] = config.RedactedValue
 			}
 		}
 	}

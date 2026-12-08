@@ -867,11 +867,16 @@ func (v *VariableState) PrintDeployedDelta() string {
 func (vs VariableState) MarshalJSON() ([]byte, error) {
 	type Alias VariableState
 
+	// the JSON is what the API shows: a secret variable's values never go out in clear (F10)
+	secret := IsSecretVariableName(vs.VariableName)
 	toStr := func(v VariableValue) *string {
 		if v == nil {
 			return nil
 		}
 		s := v.String()
+		if secret {
+			s = RedactedValue
+		}
 		return &s
 	}
 

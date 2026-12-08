@@ -697,6 +697,33 @@ db_server_binary() {
     return 1
 }
 
+# ENGINES_BUNDLE_MOUNT: where the jobs container sees the engines bundle (prov_engines_bundle.go
+# enginesBundleMount), mounted read-only when the server's db tags ask for engines its image lacks.
+ENGINES_BUNDLE_MOUNT="/usr/lib/mysql/plugin-bundle"
+
+# server_plugin_dir prints the plugin directory the running server uses, for the config check: the
+# --plugin-dir / --plugin_dir of its command line (its PID file, readable when the jobs share its
+# process namespace), else the engines bundle's when it is mounted here, else nothing (the image's
+# default directory). Without it, mariadbd --help --verbose could not load the engines of
+# plugin-load-add and reported every rocksdb_*, spider_*, s3_*, duckdb_* variable unknown on a
+# server where they were active.
+server_plugin_dir() {
+    local pid_file="$1" pid arg
+    if [[ -n "$pid_file" && -r "$pid_file" ]]; then
+        pid=$(tr -d '[:space:]' < "$pid_file")
+        if [[ -n "$pid" && -r "/proc/$pid/cmdline" ]]; then
+            while IFS= read -r arg; do
+                case "$arg" in
+                    --plugin-dir=*|--plugin_dir=*) echo "${arg#*=}"; return 0 ;;
+                esac
+            done < <(tr '\0' '\n' < "/proc/$pid/cmdline")
+        fi
+    fi
+    if [[ -d "$ENGINES_BUNDLE_MOUNT/plugin" ]]; then
+        echo "$ENGINES_BUNDLE_MOUNT/plugin"
+    fi
+}
+
 # Send MariaDB defaults over TCP
 send_mariadb_defaults() {
     local defaults_file="$1"
@@ -725,7 +752,18 @@ send_mariadb_defaults() {
     # so repman can present them in the configurator for user action.
     # The grep+sed pattern matches MariaDB/MySQL "unknown variable 'name=value'" format.
     # If the message format changes in future versions, this silently produces no output.
-    local unknown_vars=$($command --defaults-file="$defaults_file" --help --verbose 2>&1 | grep "unknown variable" | sed "s/.*unknown variable '\\([^']*\\)'.*/\\1/" || true)
+    # With the server's plugin directory (server_plugin_dir), and the bundle's libraries for this
+    # command only, the engines of plugin-load-add load and their variables are known.
+    local plugin_dir plugin_args=() lib_path="${LD_LIBRARY_PATH:-}"
+    plugin_dir=$(server_plugin_dir "${CURRENT_PID_FILE:-}")
+    if [[ -n "$plugin_dir" ]]; then
+        plugin_args=(--plugin-dir="$plugin_dir")
+        if [[ "$plugin_dir" == "$ENGINES_BUNDLE_MOUNT"/* && -d "$ENGINES_BUNDLE_MOUNT/lib" ]]; then
+            lib_path="$ENGINES_BUNDLE_MOUNT/lib${lib_path:+:$lib_path}"
+        fi
+        send_lines_to_api "Config check with the server's plugin directory $plugin_dir" "print-defaults" "$LVL_DEBUG"
+    fi
+    local unknown_vars=$(LD_LIBRARY_PATH="$lib_path" $command --defaults-file="$defaults_file" "${plugin_args[@]}" --help --verbose 2>&1 | grep "unknown variable" | sed "s/.*unknown variable '\\([^']*\\)'.*/\\1/" || true)
     if [[ -n "$unknown_vars" ]]; then
         while IFS= read -r bad_var; do
             if [[ -n "$bad_var" ]]; then
@@ -867,6 +905,8 @@ run_config_print_jobs() {
     local current_config_port=$(parse_json_field "$receiver_json" "current_config_port")
     local current_pid_file=$(parse_json_field "$receiver_json" "current_pid_file")
     local default_config_path=$(parse_json_field "$receiver_json" "default_config_dir")
+    # read by send_mariadb_defaults (server_plugin_dir) in both checks
+    CURRENT_PID_FILE="$current_pid_file"
 
     send_lines_to_api "Monitor Address: $monitor_address, Dummy Port: $dummy_config_port, Current Port: $current_config_port" "print-defaults" "$LVL_DEBUG"
 

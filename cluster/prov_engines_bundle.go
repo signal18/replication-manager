@@ -255,6 +255,19 @@ func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engine
 	}
 }
 
+// openSVCAddEnginesBundleToJobsContainer mounts the bundle read-only in the jobs container too: its
+// config check runs mariadbd --help --verbose on the server's configuration, and without the
+// bundle's plugin directory every variable of an engine the bundle loads (rocksdb_*, spider_*,
+// s3_*, duckdb_*) was reported unknown on a server where the engine was active. The script
+// (dbjobs_new.sh server_plugin_args) points that check at the bundle; LD_LIBRARY_PATH is set for
+// that one command, never for the container's other tools.
+func openSVCAddEnginesBundleToJobsContainer(svccontainer map[string]string, engines []string) {
+	if len(engines) == 0 || len(svccontainer) == 0 {
+		return
+	}
+	svccontainer["volume_mounts"] += " {name}/" + enginesBundleVolumeDir + ":" + enginesBundleMount + ":ro"
+}
+
 // k8sAddEnginesBundle adds the bundle's emptyDir, its init container and, on the database
 // container, the read-only mount, the plugin directory and the library path. An emptyDir lives with
 // the pod: a new pod fetches the engines again.
@@ -297,6 +310,11 @@ func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMon
 			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
 			c.Env = append(c.Env, apiv1.EnvVar{Name: "LD_LIBRARY_PATH", Value: enginesBundleLibraryPath()})
 			c.Args = append(c.Args, enginesBundleServerArgs())
+		}
+		if spec.Containers[i].Name == s.Name+"-dbjobs" {
+			// the config check of the jobs (openSVCAddEnginesBundleToJobsContainer)
+			c := &spec.Containers[i]
+			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
 		}
 	}
 }

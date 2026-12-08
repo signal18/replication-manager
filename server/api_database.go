@@ -6102,7 +6102,8 @@ func (repman *ReplicationManager) handlerMuxServerConfigFiles(w http.ResponseWri
 		if err != nil {
 			return ""
 		}
-		return string(data)
+		// a secret variable (s3_secret_key, a password) is never served in clear (F10)
+		return config.RedactCnfContent(string(data))
 	}
 
 	result := map[string]string{

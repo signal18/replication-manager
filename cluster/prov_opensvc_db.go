@@ -1548,6 +1548,7 @@ func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]strin
 		svcsection["volume#03"] = server.ClusterGroup.openSVCGetColumnstoreShmSection()
 	}
 	svcsection["container#jobs"] = server.openSVCGetJobsContainerSection(xtrabackupImage)
+	openSVCAddEnginesBundleToJobsContainer(svcsection["container#jobs"], engines)
 
 	//	svcsection["task#01"] = server.ClusterGroup.OpenSVCGetTaskJobsSection()
 	svcsection["env"] = server.OpenSVCGetDBEnvSection()

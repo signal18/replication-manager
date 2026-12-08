@@ -100,6 +100,11 @@ func TestEnginesBundleOpenSVC(t *testing.T) {
 		db["command"] != "--plugin-dir="+enginesBundleMount+"/plugin" {
 		t.Fatalf("the database container: %v", db)
 	}
+	jobs := map[string]string{"volume_mounts": "a:b", "environment": "X=1"}
+	openSVCAddEnginesBundleToJobsContainer(jobs, c.enginesBundleEngines())
+	if jobs["volume_mounts"] != "a:b {name}/engines:"+enginesBundleMount+":ro" || jobs["environment"] != "X=1" || jobs["command"] != "" {
+		t.Fatalf("the jobs container: %v", jobs)
+	}
 	galera := map[string]string{"command": "--wsrep-new-cluster"}
 	openSVCAddEnginesBundleToDBContainer(galera, c.enginesBundleEngines())
 	if galera["command"] != "--wsrep-new-cluster --plugin-dir="+enginesBundleMount+"/plugin" {
@@ -127,8 +132,11 @@ func TestEnginesBundleK8s(t *testing.T) {
 		len(db.Env) != 1 || db.Env[0].Value != enginesBundleMount+"/lib" || len(db.Args) != 1 || db.Args[0] != "--plugin-dir="+enginesBundleMount+"/plugin" {
 		t.Fatalf("the database container: %+v", db)
 	}
-	if len(spec.Containers[1].VolumeMounts) != 0 {
-		t.Error("the jobs container is not the engines' business")
+	// the jobs container sees the bundle read-only for its config check, nothing else (no library
+	// path, no argument: its other tools are not concerned)
+	jobs := spec.Containers[1]
+	if len(jobs.VolumeMounts) != 1 || !jobs.VolumeMounts[0].ReadOnly || jobs.VolumeMounts[0].MountPath != enginesBundleMount || len(jobs.Env) != 0 || len(jobs.Args) != 0 {
+		t.Errorf("the jobs container: %+v", jobs)
 	}
 	off := newEnginesBundleCluster("mysql:8.4", "s3")
 	dep2 := &appsv1.Deployment{}
