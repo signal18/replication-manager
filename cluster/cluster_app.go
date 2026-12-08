@@ -1130,6 +1130,9 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 	// a monitored server and its agents join prov-db-agents; the template only gives the
 	// deployment definition and the placement.
 	cluster.registerEngineAppAsServer(appcnf)
+	// the template gave the app its monitor mode: its configurator type and the tags its monitor
+	// relies on (the app list was built before the template was read)
+	cluster.ensureAppConfigurator(app)
 	return nil
 }
 

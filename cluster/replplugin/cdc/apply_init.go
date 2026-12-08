@@ -147,6 +147,10 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 		if err := tm.MakeTable(ctx, conn, made); err != nil {
 			return fmt.Errorf("index %s: the destination %s: %w", idx.Name, made.Table, err)
 		}
+		// its table made now with the target's DDL tags (a tag changed later marks it reload
+		// required, checkDDLTags): recorded when the table is made, not when its init ends (a
+		// restart between the two takes the new tags)
+		a.recordDDL(done, e.Index)
 		return a.schemaApplied(e, done)
 	}
 	if why := refuseTarget(a.dest, db); why != "" {
@@ -955,7 +959,6 @@ func (a *applier) finishInit(ctx context.Context, db *sqlx.DB, idx wire.Index, m
 		done.Inits[wire.InitKey(in.Index, in.Schema, in.Table)] = in.GTID
 		if !idx.TableMode() && !slices.Contains(done.Indexes, in.Index) {
 			done.Indexes = append(done.Indexes, in.Index)
-			a.recordDDL(done, in.Index) // its table made with the target's DDL tags now
 		}
 		// the init's end is a position like a checkpoint's: recorded in the destination once its
 		// rows are committed (each partition's part commits on its own, so after them, before

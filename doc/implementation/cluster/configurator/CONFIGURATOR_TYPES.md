@@ -188,7 +188,8 @@ type Configurator struct {
 
 ### Step 3 (08/12): DDL tags of the CDC destinations
 
-On the collector as empty contextual rulesets on their filtersets (the catalogue of the type; source
+On the collector as empty contextual rulesets on their filtersets (manticore 1212-1216, elasticsearch
+1209-1211) (the catalogue of the type; source
 in the back office's `compliance/modulesets/`), applied by the destination plugin to the tables of a
 **new version** only (`wire.Config.TargetTags`, filled where an index resolves its target app; the
 plugin keeps per index the DDL signature its table was made with, `wire.Applied.DDL`, and marks an
@@ -201,7 +202,6 @@ index reload required when the target's tags give another one: `cdc/ddltags.go`)
 | manticore | `notextsearch` (text) | strings `string attribute` (no full-text field) |
 | manticore | `nofastfetch` (docstore) | `fast_fetch='0'` on every attribute of a columnar table: the `.spds` of a columnar table is the fast-fetch copy of its attributes (9.23 GB of a 177-chunk test index; 391 KB -> 80 KB measured on 20k rows) |
 | manticore | `compression` (docstore) | `docstore_compression='lz4hc'` |
-| elasticsearch | `nosource` (source) | synthetic `_source` (`index.mapping.source.mode`, basic licence on 8.17.4): the document rebuilt from doc values, never stored; the CDC still reads its documents back (`_source: enabled false` would break its updates) |
 | elasticsearch | `keywordonly` (mapping) | strings `keyword` only, no full-text subfield |
 | elasticsearch | `noindexnumerics` (mapping) | numeric fields `index: false`, doc values kept (aggregations, sorts, a range filter on doc values); **kept indexed: the partition column and the key columns** (the destination's key and the source tables' key columns, `filterColumnsOf`: what the index definition already knows a reader filters on); another filtered column gets an index option when a client needs it (decided 08/12) |
 | elasticsearch | `bestcompression` (storage) | `index.codec: best_compression` |
@@ -210,14 +210,16 @@ Dropped (08/12): Manticore `nosecondary` (32.1.3 builds the secondary indexes wh
 the attribute option `secondary_index='0'` and the table option `secondary_indexes='0'` are accepted
 silently, the `.spidx` files still written; the searchd setting acts at query time only) and
 `stored` (a stored text field cannot be filtered on; no consumer needs highlights: added when a
-full-text consumer asks).
+full-text consumer asks), and Elasticsearch `nosource` (the CDC reads its documents back: `_source`
+cannot be dropped, `enabled: false` breaks its updates; and on the basic licence 8.17.4 accepts
+`index.mapping.source.mode = synthetic` and silently keeps the source `STORED`, seen live on dev3).
 
 ### Step 4 (08/12): the analytic defaults
 
 The first index put into an app of a type gives the type its analytic tags (`AnalyticTargetTags`,
 `indexTargetDefaultTags`) as the user's tags (unclaimed: the user may drop any; a later put never sets
 back a dropped one; a default excluding a tag in force is skipped): Manticore columnar, notextsearch,
-nofastfetch, compression; Elasticsearch nosource, keywordonly, noindexnumerics, bestcompression.
+nofastfetch, compression; Elasticsearch keywordonly, noindexnumerics, bestcompression.
 
 ### PostgreSQL WAL base sizing (08/12)
 

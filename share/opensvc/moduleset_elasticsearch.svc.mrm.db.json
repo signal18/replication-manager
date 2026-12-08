@@ -36,25 +36,6 @@
 	"filtersets": [
 		{
 			"fset_stats": false, 
-			"id": 435, 
-			"filters": [
-				{
-					"filter": {
-						"f_op": "=", 
-						"f_field": "tag_name", 
-						"f_value": "nosource", 
-						"f_table": "v_tags", 
-						"id": 391
-					}, 
-					"f_order": 0, 
-					"f_log_op": "AND", 
-					"filterset": null
-				}
-			], 
-			"fset_name": "elasticsearch.source.nosource"
-		}, 
-		{
-			"fset_stats": false, 
 			"id": 436, 
 			"filters": [
 				{
@@ -144,7 +125,6 @@
 			"ruleset_type": "explicit", 
 			"rulesets": [
 				"elasticsearch.svc.mrm.db.cnf.generic", 
-				"elasticsearch.svc.mrm.db.cnf.ddlnosource", 
 				"elasticsearch.svc.mrm.db.cnf.ddlkeywordonly", 
 				"elasticsearch.svc.mrm.db.cnf.ddlnoindexnumerics", 
 				"elasticsearch.svc.mrm.db.cnf.ddlbestcompression"
@@ -153,21 +133,6 @@
 				"replication-manager"
 			], 
 			"id": 1198, 
-			"responsibles": [
-				"replication-manager"
-			]
-		}, 
-		{
-			"fset_name": "elasticsearch.source.nosource", 
-			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlnosource", 
-			"variables": [], 
-			"ruleset_public": false, 
-			"ruleset_type": "contextual", 
-			"rulesets": [], 
-			"publications": [
-				"replication-manager"
-			], 
-			"id": 1208, 
 			"responsibles": [
 				"replication-manager"
 			]

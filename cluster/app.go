@@ -195,28 +195,33 @@ func (cluster *Cluster) newAppList() error {
 	if migrated {
 		cluster.Save()
 	}
-	// the configurator part of each type an app's monitor declares (CONFIGURATOR_TYPES.md): its
-	// moduleset, catalogue and accept flow exist from the first app of the type
 	for _, app := range newApps {
-		t := app.ConfiguratorType()
-		if t == "" {
-			continue
-		}
-		if _, err := cluster.Configurator.EnsureModule(t); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: configurator type %s: %s", app.Name, t, err)
-		}
-		// the tags its monitor relies on, claimed by the monitor
-		consumer, tags := appMonitorTags(app)
-		for _, tag := range tags {
-			if err := cluster.AddTypeTag(t, tag, consumer); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s", app.Name, err)
-			}
-		}
+		cluster.ensureAppConfigurator(app)
 	}
 
 	cluster.LoadAllAppTemplateMD5Provisioned()
 
 	return nil
+}
+
+// ensureAppConfigurator: the configurator part of the type the app's monitor declares
+// (CONFIGURATOR_TYPES.md): its moduleset, catalogue and accept flow exist from the first app of the
+// type, with the tags its monitor relies on (appMonitorTags, claimed by the monitor). Run at every
+// app list rebuild and when an app's template gives it its monitor mode (AddSeededApp).
+func (cluster *Cluster) ensureAppConfigurator(app *App) {
+	t := app.ConfiguratorType()
+	if t == "" {
+		return
+	}
+	if _, err := cluster.Configurator.EnsureModule(t); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: configurator type %s: %s", app.Name, t, err)
+	}
+	consumer, tags := appMonitorTags(app)
+	for _, tag := range tags {
+		if err := cluster.AddTypeTag(t, tag, consumer); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s", app.Name, err)
+		}
+	}
 }
 
 // appGetsDefaultRoute: an app declared from a docker image gets the default https route;

@@ -68,26 +68,24 @@ func NewElasticsearch() *KeyValue {
 }
 
 // The Elasticsearch DDL tags (prov-elasticsearch-tags, CONFIGURATOR_TYPES.md step 3), applied to the
-// documents' index of a new version: nosource (synthetic _source, index.mapping.source.mode: the
-// document rebuilt from doc values, never stored; the CDC still reads its documents back),
-// keywordonly (strings keyword only, no full-text subfield), noindexnumerics (numeric fields not
+// documents' index of a new version: keywordonly (strings keyword only, no full-text subfield), noindexnumerics (numeric fields not
 // indexed, their doc values kept: aggregations and sorts work, a range filter reads the doc values;
 // the partition column and the key columns stay indexed, filterColumnsOf), bestcompression
-// (index.codec best_compression).
+// (index.codec best_compression). No nosource (dropped 08/12): the CDC reads its documents back, and
+// on the basic licence Elasticsearch 8.17.4 accepts index.mapping.source.mode=synthetic and keeps
+// the source stored.
 const (
-	ESTagNoSource        = "nosource"
 	ESTagKeywordOnly     = "keywordonly"
 	ESTagNoIndexNumerics = "noindexnumerics"
 	ESTagBestCompression = "bestcompression"
 )
 
 type esOptions struct {
-	synthetic, keywordOnly, noIndexNumerics, bestCompression bool
+	keywordOnly, noIndexNumerics, bestCompression bool
 }
 
 func esOptionsOf(tags []string) esOptions {
 	return esOptions{
-		synthetic:       hasTag(tags, ESTagNoSource),
 		keywordOnly:     hasTag(tags, ESTagKeywordOnly),
 		noIndexNumerics: hasTag(tags, ESTagNoIndexNumerics),
 		bestCompression: hasTag(tags, ESTagBestCompression),
@@ -101,7 +99,7 @@ func (o esOptions) signature() string {
 		}
 		return no
 	}
-	return ddlSigOf(v(o.synthetic, "source=synthetic", "source=stored"), v(o.keywordOnly, "strings=keyword", "strings=keyword+text"),
+	return ddlSigOf(v(o.keywordOnly, "strings=keyword", "strings=keyword+text"),
 		v(o.noIndexNumerics, "numerics=doc_values", "numerics=indexed"), v(o.bestCompression, "codec=best_compression", "codec=default"))
 }
 
@@ -427,9 +425,6 @@ func (e *esStore) Clear(ctx context.Context, prefix string) (bool, error) {
 	index := map[string]interface{}{"auto_expand_replicas": "0-1", "number_of_shards": e.shards(ctx)}
 	if e.ddl.bestCompression {
 		index["codec"] = "best_compression"
-	}
-	if e.ddl.synthetic {
-		index["mapping.source.mode"] = "synthetic"
 	}
 	settings, _ := json.Marshal(map[string]interface{}{"settings": map[string]interface{}{"index": index}})
 	if _, _, err := e.do(ctx, http.MethodPut, "/"+url.PathEscape(e.index(table)), "application/json", settings); err != nil {

@@ -12,8 +12,8 @@ import (
 )
 
 // The Elasticsearch DDL tags: keyword-only strings, numerics not indexed except a column a reader
-// filters on (the partition column, the keys), synthetic source and best compression in the
-// signature.
+// filters on (the partition column, the keys), best compression in the signature; nosource is not a
+// tag (dropped).
 func TestElasticsearchDDLTags(t *testing.T) {
 	o := esOptionsOf([]string{ESTagKeywordOnly, ESTagNoIndexNumerics})
 	m, kw, _, _, _ := esFieldTypeWith("text", o, false)
@@ -37,7 +37,7 @@ func TestElasticsearchDDLTags(t *testing.T) {
 		t.Fatalf("filter columns %v", keep)
 	}
 	es := NewElasticsearch()
-	if es.DDLSignature(nil) == es.DDLSignature([]string{ESTagNoSource}) || !strings.Contains(es.DDLSignature([]string{ESTagBestCompression}), "best_compression") {
+	if es.DDLSignature(nil) != es.DDLSignature([]string{"nosource"}) || !strings.Contains(es.DDLSignature([]string{ESTagBestCompression}), "best_compression") {
 		t.Fatal("signature")
 	}
 }

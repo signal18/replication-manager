@@ -897,13 +897,13 @@ func rewriteReplPluginConfigs(paths []string, change func(*wire.Config)) error {
 
 // AnalyticTargetTags are the DDL tags an analytic index gives its target app's type by default
 // (CONFIGURATOR_TYPES.md step 4): Manticore columnar, attributes only, no fast-fetch copy, lz4hc
-// docstore; Elasticsearch synthetic source, keyword-only strings, numerics not indexed (the
+// docstore; Elasticsearch keyword-only strings, numerics not indexed (the
 // filtered columns excepted), best compression. Set at the put of the first index into an app of
 // the type, as the user's tags (unclaimed): the user may drop any of them, the indexes built after
 // take it at their next version.
 var AnalyticTargetTags = map[string][]string{
 	configurator.TypeManticore:     {"columnar", "notextsearch", "nofastfetch", "compression"},
-	configurator.TypeElasticsearch: {"nosource", "keywordonly", "noindexnumerics", "bestcompression"},
+	configurator.TypeElasticsearch: {"keywordonly", "noindexnumerics", "bestcompression"},
 }
 
 // indexTargetDefaultTags gives the target app's type of idx its analytic tags when no index of the
