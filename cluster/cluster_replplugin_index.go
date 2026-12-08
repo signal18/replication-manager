@@ -703,6 +703,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		// again, 08/12)
 		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
 		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
+		cfg.RestoreBatchMB = indexPartMB(e, cfg.RestoreBatchMB)
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a
@@ -947,4 +948,22 @@ func (cluster *Cluster) indexTargetType(idx config.ReplicationPluginIndex) strin
 		}
 	}
 	return ""
+}
+
+// rocksdbPartMB: the most a MyRocks index's init part holds, in MB (about 1M rows of the sales
+// index): a version part into MyRocks is one transaction, one row lock a row, and its write batch
+// held until the commit; under rocksdb_max_row_locks' 1M default it needs no server setting, and its
+// memory stays small (16 writers of 1 GB parts killed a 16 GB server, 08/12)
+const rocksdbPartMB = 100
+
+// indexPartMB is the init part size of index e's plugin: replication-plugin-restore-batch-gb (mb, 0
+// the plugin's 1 GB), at most rocksdbPartMB for a MyRocks index. The other engines keep the setting.
+func indexPartMB(e config.ReplicationPluginIndex, mb int) int {
+	if !strings.EqualFold(strings.TrimSpace(e.TargetEngine), "rocksdb") {
+		return mb
+	}
+	if mb <= 0 || mb > rocksdbPartMB {
+		return rocksdbPartMB
+	}
+	return mb
 }

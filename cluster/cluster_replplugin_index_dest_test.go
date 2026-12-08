@@ -243,3 +243,17 @@ func TestAnalyticIndexTakesCurrentSettings(t *testing.T) {
 		t.Fatalf("max_pending_mb %d init_writer_memory_mb %d", c.MaxPendingMB, c.InitWriterMemoryMB)
 	}
 }
+
+// A MyRocks index's parts are at most rocksdbPartMB (one transaction under the row lock default);
+// every other engine keeps replication-plugin-restore-batch-gb.
+func TestIndexPartMB(t *testing.T) {
+	rocks := config.ReplicationPluginIndex{Name: "r", TargetEngine: "RocksDB"}
+	for in, want := range map[int]int{0: 100, 1024: 100, 64: 64} {
+		if got := indexPartMB(rocks, in); got != want {
+			t.Errorf("MyRocks, setting %d: %d, want %d", in, got, want)
+		}
+	}
+	if got := indexPartMB(config.ReplicationPluginIndex{Name: "d", TargetEngine: "DuckDB"}, 1024); got != 1024 {
+		t.Errorf("DuckDB keeps the setting: %d", got)
+	}
+}
