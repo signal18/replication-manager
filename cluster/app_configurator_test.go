@@ -238,3 +238,57 @@ func TestAppConfiguratorClickHouse(t *testing.T) {
 		}
 	}
 }
+
+// The searchd sizing of a Manticore app from its plan: threads the cores, the secondary-index
+// block cache 1 MB per 16 GB (per attribute and per disk chunk: its 8 MB default passed a 16 GB app),
+// the docstore and query caches a 128th, one chunk merge at a time.
+func TestManticoreConfiguratorSizing(t *testing.T) {
+	s := manticoreConfiguratorSizing(16384, 16)
+	for k, want := range map[string]string{
+		"%%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%":               "16",
+		"%%ENV:SVC_CONF_ENV_MANTICORE_SI_BLOCK_CACHE_MB%%":     "1",
+		"%%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%":     "128",
+		"%%ENV:SVC_CONF_ENV_MANTICORE_QCACHE_BYTES%%":          "134217728",
+		"%%ENV:SVC_CONF_ENV_MANTICORE_PARALLEL_CHUNK_MERGES%%": "1",
+	} {
+		if s[k] != want {
+			t.Errorf("%s = %s, want %s", k, s[k], want)
+		}
+	}
+	if s := manticoreConfiguratorSizing(262144, 128); s["%%ENV:SVC_CONF_ENV_MANTICORE_SI_BLOCK_CACHE_MB%%"] != "8" || s["%%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%"] != "64" || s["%%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%"] != "256" {
+		t.Fatalf("large plan: %v", s)
+	}
+	if s := manticoreConfiguratorSizing(0, 0); s["%%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%"] != "1" || s["%%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%"] != "8" {
+		t.Fatalf("no plan: %v", s)
+	}
+}
+
+// A Manticore app renders its searchd configuration from the manticore moduleset (the collector's
+// export), sized from its plan, at the path the image reads.
+func TestAppConfiguratorManticoreModuleset(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	cl.Name = "c1"
+	mt := &config.AppConfig{AppHost: "manticore1", AppPort: "9306", ProvAppConfigurator: "manticore", ProvAppMem: "16384", ProvAppCpuCores: "16"}
+	app := &App{Name: "manticore1", Host: "manticore1", Port: "9306", AppConfig: mt}
+	script, err := cl.AppConfiguratorScript(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"cat > '/etc/manticoresearch/manticore.conf'",
+		"threads = 16",
+		"secondary_index_block_cache = 1M",
+		"docstore_cache_size = 128M",
+		"qcache_max_bytes = 134217728",
+		"parallel_chunk_merges = 1",
+		"listen = 127.0.0.1:9306:mysql",
+		"data_dir = /var/lib/manticore",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("manticore render misses %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "%%ENV:") {
+		t.Fatalf("a token left:\n%s", script)
+	}
+}

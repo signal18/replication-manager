@@ -1,0 +1,80 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"modset_name": "manticore.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 369, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"modset_name": "manticore.svc.mrm.db", 
+			"modulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 370, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/manticoresearch/manticore.conf\",\"fmt\":\"# sized from the app plan by replication-manager (moduleset manticore.svc.mrm.db)\\n# The RAM chunks are each table's rt_mem_limit, set by replication-manager's CDC (an eighth of the\\n# memory shared by an index's partitions, as much again for a version reloading beside it). The\\n# secondary-index block cache is per attribute and per disk chunk: small, or many chunks pass the\\n# memory. One chunk merge at a time beside the loads.\\nsearchd {\\n    listen = 127.0.0.1:9312\\n    listen = 127.0.0.1:9306:mysql\\n    listen = 127.0.0.1:9308:http\\n    pid_file = /run/manticore/searchd.pid\\n    data_dir = /var/lib/manticore\\n    threads = %%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%\\n    secondary_index_block_cache = %%ENV:SVC_CONF_ENV_MANTICORE_SI_BLOCK_CACHE_MB%%M\\n    docstore_cache_size = %%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%M\\n    qcache_max_bytes = %%ENV:SVC_CONF_ENV_MANTICORE_QCACHE_BYTES%%\\n    parallel_chunk_merges = %%ENV:SVC_CONF_ENV_MANTICORE_PARALLEL_CHUNK_MERGES%%\\n    max_open_files = max\\n}\\n\"}", 
+					"var_updated": "2026-12-08 08:59:30", 
+					"var_name": "manticore_searchd_conf", 
+					"id": 6390
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1195, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "manticore.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf.generic"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1196, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

@@ -1512,6 +1512,10 @@ source's replication links and in the app's Monitor panel. Both modes (index and
     live stream are skipped once the capture builds the index as a version beside it
     (`initSuperseded`, from the State's versions copied at each save, read without the capture's
     lock): the version rebuilds every row, and the live table keeps serving until its switch.
+  - **A cut init's settings given back** (08/12): the first write of a table outside an init in a
+    process reads its tables' settings and gives back what a cut init left (held merges, a RAM
+    chunk above its share): `restoreLoadSettings`. searchd's own caches are sized by the
+    configurator (MANTICORE_CONFIGURATOR.md).
   - Next: a partition's purge drops its table.
   The applier also keeps its target pool across its rounds (`targetPool`): reopened each round, an
   app target opened all its connections again.

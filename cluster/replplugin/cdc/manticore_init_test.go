@@ -193,6 +193,9 @@ func TestManticoreVersionPerPartition(t *testing.T) {
 	mock5.ExpectQuery(regexp.QuoteMeta("SHOW TABLES LIKE 'sales%'")).WillReturnRows(noRows().AddRow("sales", "distributed").AddRow("sales_p00000000000000_vabc", "rt"))
 	mock5.ExpectQuery(regexp.QuoteMeta("DESC sales")).WillReturnRows(sqlmock.NewRows([]string{"Agent", "Type"}).
 		AddRow("sales_0123456789abcdef0123456789abcdef_p00000000000025", "local").AddRow("sales_p00000000000000_vabc", "local"))
+	for _, pt := range []string{"sales_0123456789abcdef0123456789abcdef_p00000000000025", "sales_p00000000000000_vabc"} {
+		mock5.ExpectQuery(regexp.QuoteMeta("SHOW CREATE TABLE " + pt)).WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow(pt, "CREATE TABLE "+pt+" (w bigint) rt_mem_limit='134217728'"))
+	}
 	mock5.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
 	mock5.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_0123456789abcdef0123456789abcdef_p00000000000025 WHERE w IN (1)")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock5.ExpectExec(regexp.QuoteMeta("DELETE FROM sales_p00000000000000_vabc WHERE w IN (1)")).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -344,6 +347,7 @@ func TestManticoreInitPartNoKeyDeletes(t *testing.T) {
 	}
 	m.setFresh("sales", false)
 	conn2, mock2 := manticoreMockConn(t)
+	mock2.ExpectQuery(regexp.QuoteMeta("SHOW CREATE TABLE sales")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow("sales", "CREATE TABLE sales (k bigint) optimize_cutoff='32'"))
 	mock2.ExpectQuery(regexp.QuoteMeta("SELECT id FROM sales LIMIT 1")).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
 	mock2.ExpectExec(regexp.QuoteMeta("DELETE FROM sales WHERE k IN (1)")).WillReturnResult(sqlmock.NewResult(0, 1))
 	if q, err := m.Apply(ctx, conn2, "", "sales", wire.TableFiles{Table: "sales", KeyColumns: []string{"k"}, Deletes: "d"}, map[string][]byte{"d": []byte("1\n")}, "", nil); err != nil {
@@ -351,5 +355,40 @@ func TestManticoreInitPartNoKeyDeletes(t *testing.T) {
 	}
 	if err := mock2.ExpectationsWereMet(); err != nil {
 		t.Fatalf("a checkpoint's deleted keys after the init: %v", err)
+	}
+}
+
+// A cut init's settings are given back at the first write outside an init, read from the tables
+// (a restart after a crash finds them): held merges back to the cutoff with one OPTIMIZE, a RAM
+// chunk above its share lowered; once per process, never for a table in its init.
+func TestManticoreRestoresCutInitSettings(t *testing.T) {
+	ctx := context.Background()
+	m := &Manticore{}
+	m.Configure(wire.Config{TargetMemoryMB: 16384, Threads: 16})
+	l := &manticoreLayout{kind: "distributed", locals: map[string]string{"p00000000000000": "sales_p00000000000000_va", "p00000000000025": "sales_p00000000000025_va"}}
+	conn, mock := manticoreMockConn(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW CREATE TABLE sales_p00000000000000_va")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).
+		AddRow("sales_p00000000000000_va", "CREATE TABLE sales_p00000000000000_va (w bigint) engine='columnar' rt_mem_limit='2147483648' optimize_cutoff='100000'"))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales_p00000000000000_va optimize_cutoff='32'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("OPTIMIZE TABLE sales_p00000000000000_va OPTION cutoff=32")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE sales_p00000000000000_va rt_mem_limit='128M'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SHOW CREATE TABLE sales_p00000000000025_va")).WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).
+		AddRow("sales_p00000000000025_va", "CREATE TABLE sales_p00000000000025_va (w bigint) engine='columnar' rt_mem_limit='134217728' optimize_cutoff='32'"))
+	if q, err := m.restoreLoadSettings(ctx, conn, "sales", l); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	// once per process; never while the table is in its init
+	if q, err := m.restoreLoadSettings(ctx, conn, "sales", l); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	m.setFresh("other", true)
+	if q, err := m.restoreLoadSettings(ctx, conn, "other", l); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

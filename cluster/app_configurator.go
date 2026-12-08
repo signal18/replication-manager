@@ -243,6 +243,9 @@ func (cluster *Cluster) appConfiguratorEnv(app *App) map[string]string {
 	cores, _ := strconv.Atoi(strings.TrimSpace(cluster.GetAppCores(app.AppConfig)))
 	iops, _ := strconv.Atoi(strings.TrimSpace(app.AppConfig.ProvAppDiskIops))
 	env := appConfiguratorSizing(memMB, cores, iops)
+	for k, v := range manticoreConfiguratorSizing(int(memMB), cores) {
+		env[k] = v
+	}
 	env["%%ENV:SVC_NAMESPACE%%"] = cluster.Name
 	env["%%ENV:SVC_NAME%%"] = app.Name
 	env["%%ENV:SERVER_PORT%%"] = app.Port
@@ -431,4 +434,30 @@ func (cluster *Cluster) initDBSizingFromEngineApp(app *App) {
 	set("prov-db-disk-iops", cluster.GetAppDiskIops(app.AppConfig), cluster.SetDBDiskIOPS)
 	set("prov-db-agents", cluster.GetAppAgents(app.AppConfig), func(v string) { cluster.SetProvDbAgents(v) })
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Database plan of the cluster initialized from the plan of %s: memory %s, cores %s, disk %s, iops %s, agents %s", app.Name, cluster.Conf.ProvMem, cluster.Conf.ProvCores, cluster.Conf.ProvDisk, cluster.Conf.ProvIops, cluster.Conf.ProvAgents)
+}
+
+// manticoreConfiguratorSizing is the searchd sizing of a Manticore app (moduleset manticore,
+// manticore.conf), from its plan. searchd has no memory cap of its own: what it holds is the
+// tables' RAM chunks (each table's rt_mem_limit, set by the CDC: an eighth of the memory shared by
+// the partitions of an index, as much again for a version reloading beside it), and caches whose
+// worst case multiplies by the disk chunks: secondary_index_block_cache is per attribute AND per
+// disk chunk (8 MB by default: 14 attributes over 29 partitions of several chunks each passed the
+// 16 GB of a 16 GB app with a live index and a version, OOM-killed, a test host 07-08/12), so it
+// is 1 MB per 16 GB; the docstore and query caches a 128th each; one chunk merge at a time
+// (parallel_chunk_merges) beside the loads; the threads the cores.
+func manticoreConfiguratorSizing(memMB, cores int) map[string]string {
+	if memMB < 256 {
+		memMB = 256
+	}
+	if cores < 1 {
+		cores = 1
+	}
+	s := strconv.Itoa
+	return map[string]string{
+		"%%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%":               s(min(cores, 64)),
+		"%%ENV:SVC_CONF_ENV_MANTICORE_SI_BLOCK_CACHE_MB%%":     s(min(max(memMB/16384, 1), 8)),
+		"%%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%":     s(min(max(memMB/128, 8), 256)),
+		"%%ENV:SVC_CONF_ENV_MANTICORE_QCACHE_BYTES%%":          strconv.FormatInt(int64(min(max(memMB/128, 16), 256))<<20, 10),
+		"%%ENV:SVC_CONF_ENV_MANTICORE_PARALLEL_CHUNK_MERGES%%": "1",
+	}
 }

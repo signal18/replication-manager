@@ -49,6 +49,8 @@ type Manticore struct {
 	layout map[string]*manticoreLayout
 	// partMu: one partition table made at a time (its distributed table defined again after it)
 	partMu sync.Mutex
+	// restored: the tables whose load settings this process gave back (restoreLoadSettings)
+	restored map[string]bool
 	// fresh: the tables this process made (or emptied) for an init and not finished yet: their
 	// batches are written without the id lookup, the init's end checks the count (InitFinished)
 	fresh map[string]bool
@@ -544,6 +546,11 @@ func (m *Manticore) Apply(ctx context.Context, conn *sqlx.Conn, schema, table st
 		return "SHOW TABLES", err
 	}
 	shards := layout.tables(table)
+	// what a cut init left on the tables (held merges, a RAM chunk above its share), given back at
+	// the first write outside an init, read from the tables: a crash never leaves them held
+	if q, err := m.restoreLoadSettings(ctx, conn, table, layout); err != nil {
+		return q, err
+	}
 	typeOf := map[string]manticoreColumn{}
 	for _, c := range cols {
 		typeOf[strings.ToLower(c.name)] = c
