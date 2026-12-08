@@ -32,6 +32,14 @@ import (
 	"github.com/signal18/replication-manager/utils/state"
 )
 
+// gtidTaggedLogEvent is GTID_TAGGED_LOG_EVENT, the GTID event of a MySQL transaction committed under
+// a GTID tag: event type 42 in mysql-server (tag mysql-8.4.0, libs/mysql/binlog/event/binlog_event.h,
+// Log_event_type; Log_event_type_helper::is_assigned_gtid_event there is GTID_LOG_EVENT (33) or this
+// one). go-mysql v1.7.0 names the event types only up to XA_PREPARE_LOG_EVENT (38) and hands an
+// unnamed one to the callback as a generic event whose header keeps the numeric type, so it is
+// matched by number. A go-mysql that names it (GTID_TAGGED_LOG_EVENT, as v1.16.0 does) replaces this.
+const gtidTaggedLogEvent replication.EventType = 42
+
 // analyzeLostEvents parses the captured delta natively (the archive is
 // PLAINTEXT — the server dump thread decrypts on capture) and classifies its
 // content into the verdict fields of the crash record.
@@ -45,7 +53,7 @@ func (server *ServerMonitor) analyzeLostEvents(crash *Crash, archive string) {
 	parser := replication.NewBinlogParser()
 	err := parser.ParseFile(archive, 4, func(e *replication.BinlogEvent) error {
 		switch e.Header.EventType {
-		case replication.MARIADB_GTID_EVENT, replication.GTID_EVENT:
+		case replication.MARIADB_GTID_EVENT, replication.GTID_EVENT, gtidTaggedLogEvent:
 			crash.DeltaTransactions++
 			if g, ok := e.Event.(*replication.MariadbGTIDEvent); ok {
 				crash.DeltaGTIDs = append(crash.DeltaGTIDs, gtid.Gtid{DomainID: uint64(g.GTID.DomainID), ServerID: uint64(g.GTID.ServerID), SeqNo: g.GTID.SequenceNumber})
