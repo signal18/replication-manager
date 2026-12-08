@@ -244,6 +244,21 @@ func (app *App) deriveUnitFromStoredResources() int {
 	return appUnit
 }
 
+// refreshIndexTargets writes again the TOMLs of the CDC indexes of the app's cluster, which carry
+// the memory and the disk of the app they are written into (wire.Config TargetMemoryMB,
+// TargetDiskMB: Manticore sizes its RAM chunks and checks the room for a version with them);
+// writeReplPluginIndexes rewrites only a TOML whose content changed, so an index of another app
+// keeps running. Without it a grown disk reached the plugin only at the next index put.
+func (app *App) refreshIndexTargets() {
+	cluster := app.ClusterGroup
+	if cluster == nil || !cluster.HasAnalyticChild() {
+		return
+	}
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "App %s: the index configurations not written: %s", app.Name, err)
+	}
+}
+
 func (app *App) SetSetting(key, value string) error {
 	switch key {
 	case "prov-app-docker-img":
@@ -483,6 +498,9 @@ func (app *App) SetSetting(key, value string) error {
 	case "prov-app-memory":
 		old := app.AppConfig.ProvAppMem
 		app.AppConfig.ProvAppMem = value
+		if value != old {
+			app.refreshIndexTargets()
+		}
 		if value != old && app.onAppResize(appPlanGrows(old, value, "", "")) {
 			break // applied live (prov-app-dynamic-resource)
 		}
@@ -492,6 +510,9 @@ func (app *App) SetSetting(key, value string) error {
 	case "prov-app-disk-size":
 		old := app.AppConfig.ProvAppDisk
 		app.AppConfig.ProvAppDisk = value
+		if value != old {
+			app.refreshIndexTargets()
+		}
 		if value != old && app.onAppDiskResize(old, value) {
 			break // its volumes moved live (prov-app-dynamic-resource, app_resize_disk.go)
 		}

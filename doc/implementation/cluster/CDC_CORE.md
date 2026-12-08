@@ -1601,7 +1601,8 @@ source's replication links and in the app's Monitor panel. Both modes (index and
   - **Room for a version** (08/12): a version is as large as the live index and is built beside it
     on the app's disk, which Manticore's SQL does not report. replication-manager writes the app's
     disk into the TOML (`wire.Config.TargetDiskMB`, from `prov-app-disk-size`, filled where the
-    index resolves its target app, beside `TargetMemoryMB`); `SpaceForVersion` takes that disk less
+    index resolves its target app, beside `TargetMemoryMB`, and written again when the app's
+    memory or disk changes, `App.refreshIndexTargets`); `SpaceForVersion` takes that disk less
     what the app's tables hold (`SHOW TABLE <t> STATUS` `disk_bytes` of each real-time table) and
     needs the live index's size and a tenth more. Short of it the build waits with the reason in
     its version's state (`Building.Waiting`, the status' `versionWaiting`), checked again each turn,
