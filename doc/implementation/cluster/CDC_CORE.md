@@ -1129,6 +1129,15 @@ Two loaders on one ColumnStore table do not work: the second LOAD DATA or cpimpo
 table lock about 10 s, then fails with ERROR 1030 and its rows are lost. ColumnStore needs a
 `/dev/shm` of about 2 GB, otherwise its workernode dies ("DBRM is in READ-ONLY mode").
 
+**Measured** (dev child, ColumnStore 25.10 from the engines bundle, TPC-C order_line: 15.13M rows):
+a version reload loaded by cpimport in 15 s (1.0M rows/s; cpimport 1.5 to 2.8 cores in the jobs
+container, the server idle), by LOAD DATA in about 38 s (about 400k rows/s, 1.8 cores in `mariadbd`);
+the first init by LOAD DATA about 190k rows/s. The checksum per warehouse and district (count, sums,
+`BIT_XOR(CRC32(...))` of every column) equal to the parent's InnoDB table. The rows cross the network
+from replication-manager's host (about 75 MB/s there): below the 2M rows/s of a local stdin. dbjobs'
+poll adds about 30 s before cpimport starts, so the loader pays off on tables larger than a few
+million rows.
+
 **Setting.** `replication-plugin-columnstore-cpimport`, off by default (cluster setting, its switch in
 the analytic child settings), written into the index TOMLs as `columnstore_cpimport` with
 `cpimport_bind` (repman's `http-bind-address`) and `cpimport_ports`
