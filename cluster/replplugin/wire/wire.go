@@ -161,10 +161,6 @@ type Config struct {
 	// replication-plugin-init-writer-memory-mb): the write pool takes at most this over the
 	// destination's per-writer cost (InitWriterCoster) writers at once; 0: no bound but the threads
 	InitWriterMemoryMB int `toml:"init_writer_memory_mb,omitzero" json:"initWriterMemoryMb,omitempty"`
-	// RocksdbSortedBulkLoad: a version's parts into MyRocks are bulk loaded sorted (repman's
-	// replication-plugin-rocksdb-sorted-bulk-load, off by default: the parts of a partition are not
-	// yet proven in key order across parts)
-	RocksdbSortedBulkLoad bool `toml:"rocksdb_sorted_bulk_load,omitempty" json:"rocksdbSortedBulkLoad,omitempty"`
 	// A checkpoint closes at its period's time or size, whichever is reached first.
 	// BatchMB: the size of the binlog's row events in a period; 0: 64
 	BatchMB int `toml:"batch_mb" json:"batchMb"`
@@ -1487,10 +1483,6 @@ type TableFiles struct {
 	// version's build, no delete pass): a plain INSERT, never a REPLACE or an upsert (no key lookup
 	// per row; CDC_S3_STREAM.md, "The load speed of a build", 16)
 	Fresh bool `json:"fresh,omitempty"`
-	// BulkSorted: a Fresh part into a MyRocks table is bulk loaded sorted (allow_unsorted 0), its
-	// rows in primary key order (Config.RocksdbSortedBulkLoad); refused, it is loaded again unsorted
-	// on a new session
-	BulkSorted bool `json:"bulkSorted,omitempty"`
 }
 
 // StageTime is the time one stage of a build took: Ms busy (summed over its goroutines), Count runs.

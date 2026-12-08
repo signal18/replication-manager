@@ -180,35 +180,34 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		ServerID: columnstorePluginServerID(cluster.Name + "/" + plugin),
 		// the source's user is the parent's, like its password (replPluginSourcePass): a
 		// PostgreSQL child's own user is PostgreSQL's (its engine app's generated credential)
-		Source:                wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
-		Target:                cluster.replPluginTargetEndpoint(target),
-		Rules:                 rules,
-		BatchTimeoutMs:        cluster.replPluginCheckpointMs(),
-		StartGTID:             gtid,
-		MaxPendingMB:          cluster.Conf.ReplicationPluginMaxPendingMBOf(),
-		InitWriterMemoryMB:    cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
-		BatchMB:               64,
-		SourceChannel:         channel,
-		Destination:           plugin,
-		SourceCluster:         parent.Name,
-		MergeIntervalMs:       cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		MergeIntervalMaxMs:    cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
-		Indexes:               nil, // each index its own process (writeReplPluginIndexes)
-		Threads:               cluster.Conf.ReplicationPluginThreads,
-		ThreadsMax:            cluster.Conf.ReplicationPluginThreadsMax,
-		RebuildThreads:        cluster.Conf.ReplicationPluginRebuildThreads,
-		DDLTimeoutMs:          cluster.Conf.ReplicationPluginDdlTimeout * 1000,
-		SwitchTimeoutMs:       cluster.Conf.ReplicationPluginSwitchTimeout * 1000,
-		PackThreads:           cluster.Conf.ReplicationPluginPackThreads,
-		RestoreBatchMB:        cluster.Conf.ReplicationPluginRestoreBatchMB(),
-		SpoolMaxMB:            cluster.Conf.ReplicationPluginSpoolMaxMB(),
-		NoShadow:              !cluster.Conf.ReplicationPluginReloadShadow,
-		NoPkOrder:             !cluster.Conf.ReplicationPluginLoadPkOrder,
-		NoLanes:               !cluster.Conf.ReplicationPluginInitLanes,
-		RocksdbSortedBulkLoad: cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad,
-		PkRebuild:             cluster.Conf.ReplicationPluginLoadPkRebuild,
-		ColumnstoreVersions:   cluster.Conf.ReplicationPluginColumnstoreVersions,
-		S3Compression:         cluster.Conf.ReplicationPluginS3Compression,
+		Source:              wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: parent.GetDbUser()},
+		Target:              cluster.replPluginTargetEndpoint(target),
+		Rules:               rules,
+		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
+		StartGTID:           gtid,
+		MaxPendingMB:        cluster.Conf.ReplicationPluginMaxPendingMBOf(),
+		InitWriterMemoryMB:  cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
+		BatchMB:             64,
+		SourceChannel:       channel,
+		Destination:         plugin,
+		SourceCluster:       parent.Name,
+		MergeIntervalMs:     cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs:  cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		Indexes:             nil, // each index its own process (writeReplPluginIndexes)
+		Threads:             cluster.Conf.ReplicationPluginThreads,
+		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
+		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
+		DDLTimeoutMs:        cluster.Conf.ReplicationPluginDdlTimeout * 1000,
+		SwitchTimeoutMs:     cluster.Conf.ReplicationPluginSwitchTimeout * 1000,
+		PackThreads:         cluster.Conf.ReplicationPluginPackThreads,
+		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
+		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
+		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
+		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
+		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
+		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
+		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
 	// a Manticore index's tables and their RAM chunk (its indexes' TOMLs are copies of this one)
 	cfg.ManticoreSingleTable = !cluster.Conf.ReplicationPluginManticorePerPartition
@@ -467,18 +466,6 @@ func (cluster *Cluster) SwitchReplicationPluginLoadPkOrder() error {
 	}
 	off := !cluster.Conf.ReplicationPluginLoadPkOrder
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoPkOrder = off })
-}
-
-// SwitchReplicationPluginRocksdbSortedBulkLoad switches replication-plugin-rocksdb-sorted-bulk-load (a
-// version's MyRocks parts bulk loaded sorted) and writes it into the plugin TOMLs of the child
-// (rocksdb_sorted_bulk_load): each plugin restarts with it.
-func (cluster *Cluster) SwitchReplicationPluginRocksdbSortedBulkLoad() error {
-	cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad = !cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad
-	if !cluster.HasAnalyticChild() {
-		return nil
-	}
-	on := cluster.Conf.ReplicationPluginRocksdbSortedBulkLoad
-	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.RocksdbSortedBulkLoad = on })
 }
 
 // SwitchReplicationPluginInitLanes switches replication-plugin-init-lanes (an init's source read in

@@ -1083,23 +1083,16 @@ old or the new table, none failed. A view over a ColumnStore table follows the s
 A view over a DuckDB table fails on that engine whatever the swap (error 122, the select handler
 sends the view's name to DuckDB; ALGORITHM=TEMPTABLE fails too): to check on the child's own views.
 
-**MyRocks version loads: the bulk load mode** (08/12, `rocksdbBulkLoad`, `loadRocksdbBulk`,
-`dbhelper.RocksDBBulkLoadBegin/End`): the LOAD DATA of a version's init part (`TableFiles.Fresh`:
-its rows new to the table, no delete pass) into a RocksDB table runs in MyRocks' bulk load mode, per
-the MyRocks wiki, "Data Loading" (https://github.com/facebook/mysql-5.6/wiki/Data-Loading): on its
-session `sql_log_bin = 0`, `unique_checks = 0`, `rocksdb_bulk_load_allow_sk = 1`,
-`rocksdb_bulk_load_allow_unsorted = 1` (only changeable while the mode is off: set before it), then
-`rocksdb_bulk_load = 1`; the one LOAD DATA; `rocksdb_bulk_load = 0`, where the SST files are ingested
-and the rows become visible, so its error is the load's; then the session's previous values given
-back. In one transaction a 7.4M-row part passed `rocksdb_max_row_locks` (1M by default): Error 1296.
-The wiki's rules hold by construction: one table per mode, never interleaved (each part's writer
-opens and closes it around its one table; the parts of a partition write one after the other,
-`orderTurns`); a version's table is new, its keys fresh (no overlap); its secondary keys are allowed
-by `allow_sk`. On any error the mode is ended, the session given back and the version fails (it is
-rebuilt); a session whose end or restore failed is discarded (`driver.ErrBadConn`), never returned to
-the pool in the mode. A live checkpoint (its transaction carries the position) and every other engine
-load as before. No server variable is changed: the server-side row lock limit is the analytic tag's
-(`loose_rocksdb_max_row_locks`, see above), for whatever does not go through this path.
+**MyRocks version loads: plain LOAD DATA, small parts** (08/12): a version's init part into a RocksDB
+table is one LOAD DATA in one transaction, like InnoDB. MyRocks' bulk load mode (`rocksdb_bulk_load`)
+was tried and removed: it ingests each part's SST files at the bottom of the tree and refuses rows
+overlapping the table's (Error 4055, sorted or not), which the parts of one partition can do, and an
+unsorted bulk load sorted in memory, about 130 MB a session, part of it kept: 16 sessions killed a 16
+GB server three times. A part's transaction holds its rows' write batch and one row lock each until
+the commit, so RocksDB parts are kept small through `replication-plugin-restore-batch-gb` (about 0.1
+GB, about 1M rows: under `rocksdb_max_row_locks`' 1M default), and the analytic tag's
+`loose_rocksdb_max_row_locks` stays the safety net. The pool's writers are bounded by the writer memory
+over the measured cost of one such writer (`InitWriterCoster`, `rocksdbWriterMB`).
 
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore
