@@ -260,6 +260,18 @@ func (cluster *Cluster) openSVCWriteServiceKeywords(server *ServerMonitor, secti
 // openSVCWriteObjectKeywords is openSVCWriteServiceKeywords for any object path
 // (<namespace>/<kind>/<name>): a database server's service, an app's.
 func (cluster *Cluster) openSVCWriteObjectKeywords(serviceName string, section string, kv map[string]string) (ns, kind, svcname string, err error) {
+	return cluster.openSVCEditObjectConfig(serviceName, func(cfg *ini.File) bool {
+		for k, v := range kv {
+			cfg.Section(section).Key(k).SetValue(v)
+		}
+		return true
+	})
+}
+
+// openSVCEditObjectConfig reads the configuration of the object <namespace>/<kind>/<name>,
+// lets edit change it, and writes it back when edit reports a change (UpdateObjectV3, the
+// whole file): the one read-modify-write of an om3 object's configuration.
+func (cluster *Cluster) openSVCEditObjectConfig(serviceName string, edit func(cfg *ini.File) bool) (ns, kind, svcname string, err error) {
 	svc := cluster.OpenSVCConnect()
 	svcparts := strings.SplitN(serviceName, "/", 3)
 	if len(svcparts) != 3 {
@@ -274,8 +286,8 @@ func (cluster *Cluster) openSVCWriteObjectKeywords(serviceName string, section s
 	if err != nil {
 		return ns, kind, svcname, fmt.Errorf("failed to parse service config for %s: %w", serviceName, err)
 	}
-	for k, v := range kv {
-		cfg.Section(section).Key(k).SetValue(v)
+	if !edit(cfg) {
+		return ns, kind, svcname, nil
 	}
 	var buf bytes.Buffer
 	if _, err = cfg.WriteTo(&buf); err != nil {
@@ -333,8 +345,14 @@ func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, 
 // refusal ("resize failed") or a resize that does not settle is an error. who names the owner
 // in the logs.
 func (cluster *Cluster) openSVCResizeVolume(ns, volname string, gb int, who string) (applied bool, above int64, err error) {
+	return cluster.openSVCResizeVolumeTo(ns, volname, strconv.Itoa(gb)+"g", int64(gb)*1024*1024*1024, who)
+}
+
+// openSVCResizeVolumeTo is openSVCResizeVolume for any size: size as om3 reads it ("2g",
+// "512m"), want the same in bytes (a volume of a pushed service definition, whose size is
+// not always whole GB: openSVCGrowDefinitionVolumes).
+func (cluster *Cluster) openSVCResizeVolumeTo(ns, volname, size string, want int64, who string) (applied bool, above int64, err error) {
 	svc := cluster.OpenSVCConnect()
-	size := strconv.Itoa(gb) + "g"
 	id, err := svc.ResizeVolumeV3(ns, volname, size)
 	if err != nil {
 		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize
@@ -345,7 +363,7 @@ func (cluster *Cluster) openSVCResizeVolume(ns, volname string, gb int, who stri
 				volBytes = -1
 			}
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), gb, who)
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %s on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), size, who)
 			return false, volBytes, nil
 		}
 		return false, 0, err
@@ -362,9 +380,9 @@ func (cluster *Cluster) openSVCResizeVolume(ns, volname string, gb int, who stri
 	case "idle":
 		// Read the size back: rc40's action grows only ("asking for less is nothing to
 		// do"), so a shrink comes back "idle" with the volume untouched.
-		if volBytes, verr := svc.GetVolumeSizeV3(ns, volname); verr == nil && volBytes > int64(gb)*1024*1024*1024 {
+		if volBytes, verr := svc.GetVolumeSizeV3(ns, volname); verr == nil && volBytes > want {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), gb, who)
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %s on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), size, who)
 			return false, volBytes, nil
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,

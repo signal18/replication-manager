@@ -239,7 +239,12 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 	// asynchronously: the rolling restart's start issued right after this PUT ran
 	// on the PREVIOUS config and recreated the containers without the pushed
 	// change (#1792, belair 2026-09-14). Return only once the node has loaded it.
-	return svc.WaitObjectConfigSettledV3(s.Agent, ns, kind, svcname, openSVCConfigSettleTimeout)
+	if err := svc.WaitObjectConfigSettledV3(s.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
+		return err
+	}
+	// its volume objects follow the sizes it declares (a ColumnStore /dev/shm made at 512m)
+	cluster.openSVCGrowDefinitionVolumes(svc, s.ServiceName, res, s.URL, s.URL, true)
+	return nil
 }
 
 func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {

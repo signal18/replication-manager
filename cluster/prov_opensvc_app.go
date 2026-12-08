@@ -399,7 +399,12 @@ func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
 		return err
 	}
 	app.TemplateMD5 = misc.GetMD5HashFromBytes(res)
-	return svc.WaitObjectConfigSettledV3(app.Agent, ns, kind, svcname, openSVCConfigSettleTimeout)
+	if err := svc.WaitObjectConfigSettledV3(app.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
+		return err
+	}
+	// its volume objects follow the sizes it declares (prov_opensvc_volume_push.go)
+	cluster.openSVCGrowDefinitionVolumes(svc, app.ServiceName, res, app.Name, app.GetId(), false)
+	return nil
 }
 
 // AppRestartAllNodes: no node, ALL or * restarts every instance.

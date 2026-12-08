@@ -318,6 +318,9 @@ type Cluster struct {
 	ConfigStateMachine *state.StateMachine `json:"configStateMachine" groups:"web"`
 	// tagRefusals: the tags refused to a consumer while another holds a conflicting one (WARN0382)
 	tagRefusals tagRefusals
+	// volumeResizeRefusals: the volumes the orchestrator refused to grow to the size of their
+	// pushed service definition (WARN0384, prov_opensvc_volume_push.go)
+	volumeResizeRefusals volumeResizeRefusals
 	// SecurityStates is a snapshot of all open security findings from the current monitoring
 	// tick, serialised into the cluster JSON for the dashboard (SecurityStateMachine.CurState
 	// has json:"-" so it cannot be read directly). Updated by CheckLogPlugins.
@@ -1570,7 +1573,8 @@ func (cluster *Cluster) tickBody() {
 				if heartbeats%60 != 0 {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
-				cluster.checkTagRefusals() // WARN0382 while a tag refusal stands
+				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
+				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {
 					cluster.StateMachine.PreserveState(pstates3600...)
 					cluster.ConfigStateMachine.PreserveState("WARN0168")

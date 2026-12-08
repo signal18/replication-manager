@@ -172,7 +172,8 @@ COLUMNSTORE_REBALANCE.md) runs on the official image as on ours: the topology ad
 (`addColumnstoreTag`), the bundle brings ColumnStore, the entrypoint is the same. A server with
 ColumnStore from the bundle, in any topology, gets ColumnStore's volume directories
 (`columnstore`, `columnstore-etc`), its `/dev/shm` volume and the stop timeout
-(`HasColumnstore`).
+(`HasColumnstore`). A server whose `/dev/shm` volume was made smaller (512 MB before 4.0.1) is
+grown to the declared size by the next push of its definition (OPENSVC_DEFINITION_VOLUMES.md).
 
 **Never a broken server:** no ColumnStore in the bundle (the fetch failed: the status file says
 why), a container not started as root, or ColumnStore's processes not coming up: the server
