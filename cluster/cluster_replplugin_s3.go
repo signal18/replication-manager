@@ -392,6 +392,9 @@ func (cluster *Cluster) replPublishConfig(index string, def *wire.Index) (wire.C
 		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
 		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		ColumnstoreCpimport: cluster.Conf.ReplicationPluginColumnstoreCpimport,
+		CpimportBind:        cluster.Conf.BindAddr,
+		CpimportPorts:       cluster.Conf.SchedulerSenderPorts,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 		Indexes:             idx,
 	}, keys, true
@@ -442,6 +445,9 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
 		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		ColumnstoreCpimport: cluster.Conf.ReplicationPluginColumnstoreCpimport,
+		CpimportBind:        cluster.Conf.BindAddr,
+		CpimportPorts:       cluster.Conf.SchedulerSenderPorts,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}, keys, true
 }

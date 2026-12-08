@@ -680,6 +680,11 @@ type Cluster struct {
 	// and why each front it could not make was not made (WARN0379), by schema.table
 	sharedFrontAt  time.Time         `json:"-"`
 	sharedFrontWhy map[string]string `json:"-"`
+	// the cpimport loads armed for the plugins' versions (cluster_replplugin_cpimport.go), by request
+	// id, and the servers whose last cpimport preflight failed (WARN0383), under cpimportMu
+	cpimportMu        sync.Mutex              `json:"-"`
+	cpimportArms      map[string]*cpimportArm `json:"-"`
+	cpimportPreflight map[string]string       `json:"-"`
 	// parallelViewAt, parallelViewRunning, parallelViewWhy: the last check of the indexes' parallel
 	// views (cluster_replplugin_views.go), one at a time, and why each view failed (WARN0380)
 	parallelViewAt      time.Time                         `json:"-"`

@@ -658,6 +658,7 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 		}
 		cluster.checkReplPluginSourceStates(r, st)
 		cluster.checkReplPluginStall(r, st)
+		cluster.checkCpimportRequests(r, st)
 		if st.ApplyError != "" {
 			// on the target server: the apply fails there (T3, server level); the index's own
 			// process names its index in the error, and the index list shows it failing
@@ -715,6 +716,7 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 		}
 	}
 	cluster.checkAnalyticChildStates()
+	cluster.raiseCpimportPreflight()
 	for path, err := range errs {
 		cluster.SetState("WARN0242", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0242"], filepath.Base(path), cluster.Name, "its TOML does not parse: "+err.Error(), time.Duration(0)), ErrFrom: "REPL"})
 	}

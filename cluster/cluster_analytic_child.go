@@ -207,6 +207,9 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
 		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
+		ColumnstoreCpimport: cluster.Conf.ReplicationPluginColumnstoreCpimport,
+		CpimportBind:        cluster.Conf.BindAddr,
+		CpimportPorts:       cluster.Conf.SchedulerSenderPorts,
 		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
 	}
 	// a Manticore index's tables and their RAM chunk (its indexes' TOMLs are copies of this one)
@@ -466,6 +469,21 @@ func (cluster *Cluster) SwitchReplicationPluginLoadPkOrder() error {
 	}
 	off := !cluster.Conf.ReplicationPluginLoadPkOrder
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoPkOrder = off })
+}
+
+// SwitchReplicationPluginColumnstoreCpimport switches replication-plugin-columnstore-cpimport (a
+// ColumnStore index's versions loaded by cpimport on the database node) and writes it into the
+// plugin TOMLs of the child (columnstore_cpimport, with the receivers' address and ports): each
+// plugin restarts with it.
+func (cluster *Cluster) SwitchReplicationPluginColumnstoreCpimport() error {
+	cluster.Conf.ReplicationPluginColumnstoreCpimport = !cluster.Conf.ReplicationPluginColumnstoreCpimport
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	on, bind, ports := cluster.Conf.ReplicationPluginColumnstoreCpimport, cluster.Conf.BindAddr, cluster.Conf.SchedulerSenderPorts
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) {
+		cfg.ColumnstoreCpimport, cfg.CpimportBind, cfg.CpimportPorts = on, bind, ports
+	})
 }
 
 // SwitchReplicationPluginInitLanes switches replication-plugin-init-lanes (an init's source read in

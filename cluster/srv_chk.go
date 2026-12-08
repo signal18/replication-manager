@@ -737,6 +737,11 @@ func (server *ServerMonitor) CheckTaskNeeded(checktype string) (bool, error) {
 			server.delCookie(ariaPackCookie)
 			return true, nil
 		}
+	case config.ConstTaskCpimport:
+		if server.hasCookie(cpimportCookie) {
+			server.delCookie(cpimportCookie)
+			return true, nil
+		}
 	default:
 		return false, fmt.Errorf("unknown checktype %s", checktype)
 	}

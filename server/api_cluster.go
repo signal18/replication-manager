@@ -3901,6 +3901,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
 			return err
 		}
+	case "replication-plugin-columnstore-cpimport":
+		// a ColumnStore index's versions loaded by cpimport on the database node; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginColumnstoreCpimport(); err != nil {
+			return err
+		}
 	case "replication-plugin-init-lanes":
 		// an init's source read in lanes of its driving key at once; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginInitLanes(); err != nil {

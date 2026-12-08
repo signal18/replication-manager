@@ -6050,6 +6050,8 @@ definitions:
         type: boolean
       replicationPluginCheckpointInterval:
         type: integer
+      replicationPluginColumnstoreCpimport:
+        type: boolean
       replicationPluginColumnstoreVersions:
         type: boolean
       replicationPluginDdlTimeout:
@@ -6090,6 +6092,8 @@ definitions:
         type: array
       replicationPluginInitLanes:
         type: boolean
+      replicationPluginInitWriterMemoryMb:
+        type: integer
       replicationPluginLoadPkOrder:
         type: boolean
       replicationPluginLoadPkRebuild:
@@ -14437,6 +14441,7 @@ paths:
         - zfssnapback
         - optimize
         - ariapack
+        - cpimport
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -17579,6 +17584,8 @@ paths:
       - Database
   /api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/job-state/{taskname}/{jobstate}:
     post:
+      description: 'The encrypted body may carry "restore" (a physical reseed''s metadata)
+        and "result" (cpimport: rows, errors, exit, message, preflight).'
       parameters:
       - description: Cluster name
         in: path
@@ -17724,8 +17731,10 @@ paths:
         type: string
       responses:
         "200":
-          description: RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>,
-            then LOCK_DDL=1 when dbjobs blocks DDL around the dump client
+          description: 'RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>,
+            then LOCK_DDL=1 when dbjobs blocks DDL around the dump client; for cpimport
+            RECEIVER_PORT=<port> CPIMPORT_ARGS=<base64: the token, the database, the
+            table, then cpimport''s options, one per line>'
           schema:
             type: string
         "500":
@@ -18219,6 +18228,7 @@ paths:
         - zfssnapback
         - optimize
         - ariapack
+        - cpimport
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup
@@ -18791,6 +18801,7 @@ paths:
         - zfssnapback
         - optimize
         - ariapack
+        - cpimport
         - mariadbupgrade
         - reseedxtrabackup
         - reseedmariabackup

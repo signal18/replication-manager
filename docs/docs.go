@@ -9885,6 +9885,7 @@ const docTemplate = `{
                             "zfssnapback",
                             "optimize",
                             "ariapack",
+                            "cpimport",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -20631,6 +20632,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/job-state/{taskname}/{jobstate}": {
             "post": {
+                "description": "The encrypted body may carry \"restore\" (a physical reseed's metadata) and \"result\" (cpimport: rows, errors, exit, message, preflight).",
                 "tags": [
                     "DatabaseTasks"
                 ],
@@ -20832,7 +20834,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "RECEIVER_PORT=\u003cport\u003e, for mysqldump RECEIVER_PORT=\u003cport\u003e DUMP_ARGS=\u003cbase64\u003e, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client",
+                        "description": "RECEIVER_PORT=\u003cport\u003e, for mysqldump RECEIVER_PORT=\u003cport\u003e DUMP_ARGS=\u003cbase64\u003e, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client; for cpimport RECEIVER_PORT=\u003cport\u003e CPIMPORT_ARGS=\u003cbase64: the token, the database, the table, then cpimport's options, one per line\u003e",
                         "schema": {
                             "type": "string"
                         }
@@ -21524,6 +21526,7 @@ const docTemplate = `{
                             "zfssnapback",
                             "optimize",
                             "ariapack",
+                            "cpimport",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -22339,6 +22342,7 @@ const docTemplate = `{
                             "zfssnapback",
                             "optimize",
                             "ariapack",
+                            "cpimport",
                             "mariadbupgrade",
                             "reseedxtrabackup",
                             "reseedmariabackup",
@@ -37555,6 +37559,9 @@ const docTemplate = `{
                 "replicationPluginCheckpointInterval": {
                     "type": "integer"
                 },
+                "replicationPluginColumnstoreCpimport": {
+                    "type": "boolean"
+                },
                 "replicationPluginColumnstoreVersions": {
                     "type": "boolean"
                 },
@@ -37614,6 +37621,9 @@ const docTemplate = `{
                 },
                 "replicationPluginInitLanes": {
                     "type": "boolean"
+                },
+                "replicationPluginInitWriterMemoryMb": {
+                    "type": "integer"
                 },
                 "replicationPluginLoadPkOrder": {
                     "type": "boolean"

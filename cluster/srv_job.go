@@ -686,6 +686,9 @@ func (server *ServerMonitor) setTaskCookie(task string) error {
 	// packed Aria — dbjobs packs the pending CDC pack requests' tables on the DB host
 	case config.ConstTaskAriaPack:
 		return server.createCookie(ariaPackCookie)
+	// cpimport — dbjobs loads a CDC version's ColumnStore table (cluster_replplugin_cpimport.go)
+	case config.ConstTaskCpimport:
+		return server.createCookie(cpimportCookie)
 	default:
 		return fmt.Errorf("no cookie mapping for task %s", task)
 	}
@@ -738,6 +741,8 @@ func (server *ServerMonitor) delTaskCookie(task string) error {
 		return server.delCookie("cookie_waitzfssnapback")
 	case config.ConstTaskAriaPack:
 		return server.delCookie(ariaPackCookie)
+	case config.ConstTaskCpimport:
+		return server.delCookie(cpimportCookie)
 	case config.ConstTaskDump:
 		return server.delCookie(postgresJobCookie(task))
 	default:

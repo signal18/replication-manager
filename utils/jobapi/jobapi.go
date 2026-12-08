@@ -328,12 +328,27 @@ func (c *Client) State(task, state string) error {
 // StateWith is State with the restore metadata of a physical reseed or flashback (the
 // "restore" member of the job-state body), nil for none.
 func (c *Client) StateWith(task, state string, restore json.RawMessage) error {
-	var extra map[string]interface{}
+	return c.StateWithResult(task, state, restore, nil)
+}
+
+// StateWithResult is StateWith with the task's result (the "result" member of the job-state
+// body: a cpimport load's rows, refused rows, exit code and message), nil for none.
+func (c *Client) StateWithResult(task, state string, restore, result json.RawMessage) error {
+	extra := map[string]interface{}{}
 	if len(restore) > 0 {
 		if !json.Valid(restore) {
 			return fmt.Errorf("state %s of %s: the restore metadata is not JSON", state, task)
 		}
-		extra = map[string]interface{}{"restore": restore}
+		extra["restore"] = restore
+	}
+	if len(result) > 0 {
+		if !json.Valid(result) {
+			return fmt.Errorf("state %s of %s: the result is not JSON", state, task)
+		}
+		extra["result"] = result
+	}
+	if len(extra) == 0 {
+		extra = nil
 	}
 	code, body, err := c.postWith("/actions/job-state/"+url.PathEscape(task)+"/"+url.PathEscape(state), extra)
 	if err != nil {

@@ -5474,7 +5474,7 @@ func (repman *ReplicationManager) handlerMuxServerJobsCheckReceiver(w http.Respo
 // @Param serverName path string true "Server hostname"
 // @Param serverPort path string true "Server port"
 // @Param taskname path string true "Task name (xtrabackup, mariabackup, mysqldump, errorlog, etc.)"
-// @Success 200 {string} string "RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client"
+// @Success 200 {string} string "RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client; for cpimport RECEIVER_PORT=<port> CPIMPORT_ARGS=<base64: the token, the database, the table, then cpimport's options, one per line>"
 // @Failure 500 {string} string "No remote mysqldump backup waiting on <server>, or for xtrabackup/mariabackup, No physical backup <task> waiting for its stream on <server>"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/receive-task/{taskname} [post]
 func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWriter, r *http.Request) {
@@ -5593,6 +5593,19 @@ func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWri
 		w.WriteHeader(200)
 		w.Write([]byte("LISTEN=" + node.SSTPort + " TARGET=" + node.PostgresNextStartTarget(taskname)))
 		return
+	case config.ConstTaskCpimport:
+		// a CDC version's ColumnStore load (cluster_replplugin_cpimport.go): the receiver is the
+		// replication plugin's own, opened before it asked; the answer gives its port and the
+		// load's arguments (the token, the database, the table, cpimport's options)
+		answer, err := mycluster.CpimportReceiver(node)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModSST, config.LvlInfo, "cpimport receiver given to %s", node.Name)
+		w.WriteHeader(200)
+		w.Write([]byte(answer))
+		return
 	case config.ConstTaskReseedXB, config.ConstTaskReseedMB, config.ConstTaskFlashXB, config.ConstTaskFlashMB:
 		dest = node.GetMyBackupDirectory() + taskname
 		rcvPort, err = mycluster.SSTRunReceiverToFile(node, dest, cluster.ConstJobCreateFile, taskname)
@@ -5622,6 +5635,8 @@ func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWri
 // rides in this same HTTP callback instead.
 type physicalRestoreJobStateBody struct {
 	Restore *cluster.PhysicalRestoreMeta `json:"restore,omitempty"`
+	// Result: the task's result (cpimport: its rows, refused rows, exit code, message, preflight)
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 // physicalRestoreJobTasks are the task names AfterJobProcess also recognizes
@@ -5634,6 +5649,15 @@ var physicalRestoreJobTasks = map[string]bool{
 	"flashbackmariabackup": true,
 }
 
+// jobStateResult is the "result" member of a job-state body, nil none.
+func jobStateResult(decrypted string) json.RawMessage {
+	var body physicalRestoreJobStateBody
+	if json.Unmarshal([]byte(decrypted), &body) != nil {
+		return nil
+	}
+	return body.Result
+}
+
 // handlerMuxServerJobState receives job state updates from the dbjobs script
 // in API mode. The script calls this instead of updating the jobs SQL table.
 // @Summary Update job state from dbjobs script
@@ -5643,6 +5667,7 @@ var physicalRestoreJobTasks = map[string]bool{
 // @Param serverPort path string true "Server port"
 // @Param taskname path string true "Task name"
 // @Param jobstate path string true "Job state: processing, done, error"
+// @Description The encrypted body may carry "restore" (a physical reseed's metadata) and "result" (cpimport: rows, errors, exit, message, preflight).
 // @Router /api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/job-state/{taskname}/{jobstate} [post]
 func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -5726,6 +5751,9 @@ func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter
 		// MarkBackupPhysicalDone's doc comment for the full mechanism.
 		node.MarkBackupPhysicalDone(taskname)
 		node.JobsUpdateState(taskname, result, state, 1)
+		if taskname == string(config.ConstTaskCpimport) {
+			mycluster.CpimportReported(node, true, jobStateResult(decrypted))
+		}
 	case "error":
 		if strings.HasPrefix(taskname, "pg") && node.HasReseedingState(taskname) {
 			// a PostgreSQL reseed or restore that failed in the sidecar releases the state
@@ -5739,6 +5767,9 @@ func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter
 			node.FinishReseedJobState(taskname, "job-error")
 		}
 		node.JobsUpdateState(taskname, "error", cluster.JobStateErrorExec, 1)
+		if taskname == string(config.ConstTaskCpimport) {
+			mycluster.CpimportReported(node, false, jobStateResult(decrypted))
+		}
 	case "waiting":
 		node.JobsUpdateState(taskname, "waiting", cluster.JobStateHalted, 0)
 	default:

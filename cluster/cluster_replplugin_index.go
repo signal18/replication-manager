@@ -704,6 +704,7 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
 		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
 		cfg.RestoreBatchMB = indexPartMB(e, cfg.RestoreBatchMB)
+		cfg.ColumnstoreCpimport, cfg.CpimportBind, cfg.CpimportPorts = cluster.Conf.ReplicationPluginColumnstoreCpimport, cluster.Conf.BindAddr, cluster.Conf.SchedulerSenderPorts
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a

@@ -589,6 +589,7 @@ type Config struct {
 	ReplicationPluginLoadPkRebuild           bool                         `mapstructure:"replication-plugin-load-pk-rebuild" toml:"replication-plugin-load-pk-rebuild" json:"replicationPluginLoadPkRebuild"`
 	ReplicationPluginInitLanes               bool                         `mapstructure:"replication-plugin-init-lanes" toml:"replication-plugin-init-lanes" json:"replicationPluginInitLanes"`
 	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
+	ReplicationPluginColumnstoreCpimport     bool                         `mapstructure:"replication-plugin-columnstore-cpimport" toml:"replication-plugin-columnstore-cpimport" json:"replicationPluginColumnstoreCpimport"`
 	ReplicationPluginS3Compression           string                       `mapstructure:"replication-plugin-s3-compression" toml:"replication-plugin-s3-compression" json:"replicationPluginS3Compression"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
 	ReplicationPluginFeedEnabled             bool                         `mapstructure:"replication-plugin-feed-enabled" toml:"replication-plugin-feed-enabled" json:"replicationPluginFeedEnabled"`
@@ -1988,6 +1989,7 @@ const (
 	ConstTaskZFS                TaskName = "zfssnapback"
 	ConstTaskOptimize           TaskName = "optimize"
 	ConstTaskAriaPack           TaskName = "ariapack"       // the jobs container packs the Aria tables of the pending CDC pack requests (aria_pack, aria_chk -rq on closed files)
+	ConstTaskCpimport           TaskName = "cpimport"       // the jobs container loads a CDC version's ColumnStore table with cpimport, its rows read from the replication plugin's receiver
 	ConstTaskMariadbUpgrade     TaskName = "mariadbupgrade" // the jobs container runs mariadb-upgrade (mysql_upgrade) --upgrade-system-tables, #2022
 	ConstTaskReseedXB           TaskName = "reseedxtrabackup"
 	ConstTaskReseedMB           TaskName = "reseedmariabackup"
@@ -2058,6 +2060,8 @@ var TaskRegistry = map[TaskName]TaskDef{
 	ConstTaskMariadbUpgrade: {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
 	// aria_pack and aria_chk on the closed table files: next to the datadir, in the jobs container
 	ConstTaskAriaPack:           {Name: ConstTaskAriaPack, Capability: TaskCapRemoteOnly},
+	// cpimport of the engines bundle's ColumnStore, beside the server's ColumnStore volumes
+	ConstTaskCpimport: {Name: ConstTaskCpimport, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsCheck:          {Name: ConstTaskJobsCheck, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsUpgrade:        {Name: ConstTaskJobsUpgrade, Capability: TaskCapRemoteOnly},
 	ConstTaskPrintCurrentConfig: {Name: ConstTaskPrintCurrentConfig, Capability: TaskCapRemoteOnly},

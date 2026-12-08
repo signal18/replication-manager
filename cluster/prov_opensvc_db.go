@@ -891,6 +891,12 @@ func (server *ServerMonitor) openSVCGetJobsContainerSection(xtrabackupImage stri
 			// read-only: only the helper init container writes the bundle
 			svccontainer["volume_mounts"] += " {name}/xtrabackup:" + xtrabackupBundleMount + ":ro"
 		}
+		if server.ClusterGroup.HasColumnstore() {
+			// the cpimport task (a CDC version's ColumnStore load, replication-plugin-columnstore-cpimport)
+			// runs here: ColumnStore's storage and bulk directories, its configuration (Columnstore.xml,
+			// read-only) and the server's /dev/shm, where the BRM segments cpimport attaches to live
+			svccontainer["volume_mounts"] += " {name}/" + columnstoreVolumeDir + ":/var/lib/columnstore:rw {name}/" + columnstoreEtcVolumeDir + ":/etc/columnstore:ro {name}-shm/:/dev/shm:rw"
+		}
 		if server.ClusterGroup.Conf.MonitoringSystemResources {
 			// Bind ONLY this service's pg cgroup slice read-only into the jobs
 			// container at /svc-cgroup, so the system-units sensor reads the
@@ -1353,8 +1359,11 @@ func (cluster *Cluster) openSVCGetVolumeDataSection(xtrabackupImage string) map[
 
 // columnstoreShmSize: the /dev/shm of a ColumnStore node, which holds its BRM (extent map,
 // VSS, VBBM): Docker's 64 MB default is 87% used by a 2-node cluster and a third node's
-// load_brm fails with "No space left on device" (#2007)
-const columnstoreShmSize = "512m"
+// load_brm fails with "No space left on device" (#2007); under a CDC load 512 MB
+// was not enough either, the workernode died ("DBRM is in READ-ONLY mode", 08/12): 2 GB, a cap
+// of the tmpfs (its memory is taken as the BRM grows, never ahead). The cpimport task checks for
+// 1 GB at least (dbjobs_new.sh cpimport_preflight).
+const columnstoreShmSize = "2g"
 
 // openSVCGetColumnstoreShmSection is the /dev/shm of a ColumnStore node: a volume of the shm
 // pool, like {name}-sec, local to each node (the BRM is reloaded from the data volume at
