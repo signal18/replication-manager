@@ -31,8 +31,12 @@ beside a live index was OOM-killed three times (a test host, 07-08/12), its RAM 
 | `parallel_chunk_merges` | `SVC_CONF_ENV_MANTICORE_PARALLEL_CHUNK_MERGES` | 1 | one chunk merge at a time beside the loads |
 | `max_open_files` | | `max` | a table of many chunks holds many files (the container's limit: `prov-app-docker-nofile`) |
 
-The listeners (127.0.0.1, behind the IPv6 forward sidecar), `pid_file` and `data_dir` are the
-image's. Checked: searchd 32.1.3 starts on the rendered file and takes every setting.
+The listeners are every IPv4 address (`9312`, `9306:mysql`, `9308:http`; 08/12, before 127.0.0.1
+only, unreachable on an IPv4 network: the monitor and the CDC got "connection refused" on dev3); on
+an IPv6-only network the app's v6fwd sidecar forwards each IPv6 address to 127.0.0.1 (socat binds
+the specific IPv6 addresses, no conflict with the IPv4 sockets). Manticore has no authentication: the
+`manticore` template has no route, so its ports stay inside the cluster network, like
+Elasticsearch's and Valkey's. `pid_file` and `data_dir` are the image's. Checked: searchd 32.1.3 starts on the rendered file and takes every setting.
 
 ## The load settings given back (CDC)
 

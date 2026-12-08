@@ -320,7 +320,7 @@ func TestAppConfiguratorManticoreModuleset(t *testing.T) {
 		"docstore_cache_size = 128M",
 		"qcache_max_bytes = 134217728",
 		"parallel_chunk_merges = 1",
-		"listen = 127.0.0.1:9306:mysql",
+		"listen = 9306:mysql",
 		"data_dir = /var/lib/manticore",
 	} {
 		if !strings.Contains(script, want) {
