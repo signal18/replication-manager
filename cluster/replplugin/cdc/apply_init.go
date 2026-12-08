@@ -249,7 +249,19 @@ func (a *applier) applySchema(ctx context.Context, db *sqlx.DB, e wire.SchemaEle
 			return fmt.Errorf("index %s: the destination's tables of %s.%s: %w", idx.Name, e.Schema, e.Table, err)
 		}
 	}
+	if table != e.Table {
+		a.versionTableMade(e)
+	}
 	return a.schemaApplied(e, done)
+}
+
+// versionTableMade: the table of a version of e was made just now by this process, so none of its
+// init's keys can be in it: its parts are Fresh from the first one, no delete pass (a window of
+// concurrent first parts each deleted its keys: on DuckDB a scan of the table per DELETE, 5,000
+// rows/s, 08/12). A part that fails makes the next ones delete again (initPartFailed); a process
+// started after the version's -schema element deletes on its first part, as before.
+func (a *applier) versionTableMade(e wire.SchemaElement) {
+	a.initPartsApplied(wire.InitKey(e.Index, e.Schema, e.Table))
 }
 
 // loadEngine is the engine a table of idx is loaded in: a version's (versioned: its partitions'

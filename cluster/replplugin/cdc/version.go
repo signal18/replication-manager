@@ -31,9 +31,12 @@ import (
 // RENAME TABLE: the front <t> becomes the new version, the previous one <t>_<its uuid>, kept until
 // the next live checkpoint is applied (a rollback is the same RENAME), then dropped.
 //
-// A destination whose tables the core does not make and swap itself (a store, Manticore, a
-// staging, ColumnStore, the S3 and DuckDB plugins: SchemaCreator) builds in place, as before
-// versions; replication-plugin-reload-shadow false (no_shadow) switches versions off.
+// A destination that makes its own tables without keeping versions (SchemaCreator without
+// VersionKeeper, TableMaker without VersionTables) builds in place, as before versions; the S3
+// plugin (VersionKeeper), ClickHouse and Manticore (VersionTables), the DuckDB plugin (a plain
+// destination: its Create converts the version's table) and a staging version; ColumnStore with
+// replication-plugin-columnstore-versions; replication-plugin-reload-shadow false (no_shadow)
+// switches versions off.
 
 // NewVersionUUID is a version's identity: a random UUID as 32 hex digits, no dashes.
 func NewVersionUUID() string {

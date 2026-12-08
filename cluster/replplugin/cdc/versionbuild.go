@@ -53,7 +53,8 @@ type repointReq struct {
 // versionBuildsBeside says whether this feed builds its pending inits as a version beside the live
 // stream: a feed with a position, versions not switched off; with its reader in this process, a
 // destination whose tables the core makes and switches itself, a PostgreSQL one, a
-// VersionKeeper (S3) and a store target with VersionTables (ClickHouse) included (the DuckDB and ColumnStore destinations build in the live stream). A publisher whose reader
+// VersionKeeper (S3), a store target with VersionTables (ClickHouse, Manticore) and the DuckDB plugin
+// (a plain destination) included; a ColumnStore index only with replication-plugin-columnstore-versions. A publisher whose reader
 // is on another instance always builds beside: every reader takes versions.
 func (c *capture) versionBuildsBeside(ap *applier, jobs []*initJob) bool {
 	if len(jobs) == 0 || c.cfg.NoShadow || c.state.GTID == "" || c.root == nil {

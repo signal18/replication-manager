@@ -303,7 +303,41 @@ func TestVersioned(t *testing.T) {
 	if a.versioned(conn, wire.Index{}) {
 		t.Fatal("switched off")
 	}
+	// the DuckDB plugin is a plain Destination (its Create converts the version's table): versions,
+	// built beside the live stream
+	d := &applier{dest: plainDest{}}
+	if !d.versioned(conn, wire.Index{TargetEngine: "DuckDB"}) {
+		t.Fatal("DuckDB: versions")
+	}
+	c := &capture{root: &diskQueue{dir: t.TempDir()}}
+	c.state.GTID = "0-1-5"
+	if !c.versionBuildsBeside(d, []*initJob{{elem: wire.SchemaElement{Index: "x"}}}) {
+		t.Fatal("DuckDB builds beside the live stream")
+	}
 }
+
+// A version's table made by this process: its init's parts carry no delete pass from the first one;
+// a failed part brings it back, and a process that did not make the table deletes on its first part.
+func TestVersionTableMadeFresh(t *testing.T) {
+	a := &applier{}
+	e := wire.SchemaElement{Index: "i1", Schema: "dwh", Table: "t"}
+	key := wire.InitKey("i1", "dwh", "t")
+	if !a.initPartDeletes(key) {
+		t.Fatal("a process that did not make the version's table deletes on its first part")
+	}
+	a.versionTableMade(e)
+	if a.initPartDeletes(key) {
+		t.Fatal("a version's table made here: its first parts are Fresh")
+	}
+	a.initPartFailed(key)
+	if !a.initPartDeletes(key) {
+		t.Fatal("after a failed part the next ones delete their keys")
+	}
+}
+
+// plainDest is a destination of a plugin's own (the DuckDB plugin's shape): no table maker, no
+// schema creator, no store.
+type plainDest struct{ InnoDB }
 
 // A stop between a version's RENAME and its position: at the start the version is recorded
 // switched (its table gone, the one it replaced under its own name) and its path made the live
