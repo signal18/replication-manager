@@ -78,7 +78,7 @@ func (cluster *Cluster) startColumnstoreChild(parent *Cluster, target *ServerMon
 		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
 		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
 		StartGTID:          meta.GTID,
-		MaxPendingMB:       1024,
+		MaxPendingMB:       cluster.Conf.ReplicationPluginMaxPendingMBOf(),
 		BatchMB:            64,
 		// the seed's checkpoints at 30 s or 64 MB: bigger CSVs, fewer LOAD DATA
 		RestoreBatchTimeoutMs: 30000,

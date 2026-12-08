@@ -16,6 +16,12 @@ func TestLoadWindowBytes(t *testing.T) {
 	if loadWindowBytes() != loadWindowBytesMax {
 		t.Fatal("no spool: the parts in memory, 4 GB")
 	}
+	// a spool without spool_max_mb (a TOML that omits it): the filesystem's room, 32 GB at most
+	spoolDir, spoolMaxMB = t.TempDir(), 0
+	spoolFree = func(string) (int64, int64, error) { return 6 << 40, 6 << 40, nil }
+	if got := loadWindowBytes(); got != loadWindowSpoolDefault {
+		t.Fatalf("spool without spool_max_mb: %d MB, want 32 GB", got>>20)
+	}
 	spoolDir, spoolMaxMB = t.TempDir(), 64<<10
 	spoolFree = func(string) (int64, int64, error) { return 6 << 40, 6 << 40, nil }
 	if got := loadWindowBytes(); got != 32<<30 || got/(1<<30) < 16 {

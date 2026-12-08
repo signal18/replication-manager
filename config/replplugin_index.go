@@ -368,6 +368,18 @@ func (conf *Config) ReplicationPluginRestoreBatchMB() int {
 	return max(1, int(conf.ReplicationPluginRestoreBatchGB*1024+0.5))
 }
 
+// ReplicationPluginMaxPendingMBOf is the plugin's max_pending_mb: replication-plugin-max-pending-mb,
+// or 0 its default, max(1024, threads x 512). The queue must hold two load windows of the reader's
+// (one applied, the next one ready, aheadOfReader), a window being threads parts of a gigabyte that
+// compress to about a quarter: at the fixed 1024 a queue held four checkpoints, and the reader's
+// window three or four parts whatever its threads (08/12). Always bounded (F3).
+func (conf *Config) ReplicationPluginMaxPendingMBOf() int {
+	if conf.ReplicationPluginMaxPendingMB > 0 {
+		return conf.ReplicationPluginMaxPendingMB
+	}
+	return max(1024, conf.ReplicationPluginThreads*512)
+}
+
 // ReplicationPluginSpoolMaxMB is replication-plugin-spool-max-gb in MB, the plugin's spool_max_mb
 // (0: no streamed read by one session, the ranges as before).
 func (conf *Config) ReplicationPluginSpoolMaxMB() int {

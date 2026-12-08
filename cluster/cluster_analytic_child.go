@@ -184,7 +184,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		Rules:               rules,
 		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
 		StartGTID:           gtid,
-		MaxPendingMB:        1024,
+		MaxPendingMB:        cluster.Conf.ReplicationPluginMaxPendingMBOf(),
 		BatchMB:             64,
 		SourceChannel:       channel,
 		Destination:         plugin,
@@ -426,7 +426,19 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 	if !cluster.HasAnalyticChild() {
 		return nil
 	}
-	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads = n })
+	mb := cluster.Conf.ReplicationPluginMaxPendingMBOf() // its default follows the threads
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads, cfg.MaxPendingMB = n, mb })
+}
+
+// SetReplicationPluginMaxPendingMB sets replication-plugin-max-pending-mb (0: max(1024, threads x
+// 512)) and writes it into the plugin TOMLs of the child (max_pending_mb): each plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginMaxPendingMB(mb int) error {
+	cluster.Conf.ReplicationPluginMaxPendingMB = mb
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	v := cluster.Conf.ReplicationPluginMaxPendingMBOf()
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.MaxPendingMB = v })
 }
 
 // SwitchReplicationPluginLoadPkOrder switches replication-plugin-load-pk-order (one writer at a

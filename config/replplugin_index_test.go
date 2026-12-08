@@ -262,3 +262,19 @@ func TestReplicationPluginIndexViewsSaved(t *testing.T) {
 		t.Fatal("a view name another index of the schema holds accepted")
 	}
 }
+
+// max_pending_mb: the setting when set, else room for two load windows of the threads' parts.
+func TestReplicationPluginMaxPendingMBOf(t *testing.T) {
+	c := &Config{ReplicationPluginThreads: 16}
+	if c.ReplicationPluginMaxPendingMBOf() != 8192 {
+		t.Fatal("16 threads: 8192 MB", c.ReplicationPluginMaxPendingMBOf())
+	}
+	c.ReplicationPluginThreads = 1
+	if c.ReplicationPluginMaxPendingMBOf() != 1024 {
+		t.Fatal("never under 1024")
+	}
+	c.ReplicationPluginMaxPendingMB = 300
+	if c.ReplicationPluginMaxPendingMBOf() != 300 {
+		t.Fatal("the setting wins")
+	}
+}

@@ -552,6 +552,10 @@ func (a *applier) loadWindow(cp *readCheckpoint, rest []int64, next **readCheckp
 // spool: tests, a capture without a directory)
 const loadWindowBytesMax = 4 << 30
 
+// loadWindowSpoolDefault: the most bytes a spooled load window holds when spool_max_mb is not set
+// (half the 64 GB default of replication-plugin-spool-max-gb)
+const loadWindowSpoolDefault = 32 << 30
+
 // loadWindowBytes is the most bytes of parts a load window holds. A window is sized by its count
 // (replication-plugin-threads parts, one writer each); the bytes are a disk-safety bound only (F3).
 // The parts of a build are spooled (spool.go: mapped files, the page cache, never the heap): the
@@ -560,10 +564,16 @@ const loadWindowBytesMax = 4 << 30
 // window held to 4 GB made parts of a gigabyte a window of four, three or four LOAD sessions where 16
 // were in flight (08/12). Without a spool the parts are in memory: loadWindowBytesMax.
 func loadWindowBytes() int64 {
-	if spoolDir == "" || spoolMaxBytes() <= 0 {
+	if spoolDir == "" {
 		return loadWindowBytesMax
 	}
-	capBytes := spoolMaxBytes() / 2
+	// spool_max_mb bounds the spool of a source read by one session; without it (0: read by ranges)
+	// the reader's parts are still spooled, bounded here by the filesystem's room, at most
+	// loadWindowSpoolDefault (a TOML without spool_max_mb held the window to 4 GB, 08/12)
+	capBytes := int64(loadWindowSpoolDefault)
+	if spoolMaxBytes() > 0 {
+		capBytes = spoolMaxBytes() / 2
+	}
 	if free, size, err := spoolFree(spoolDir); err == nil {
 		room := (free - max(spoolReserveMin, size/100*spoolReservePct)) / 2
 		capBytes = min(capBytes, max(room, loadWindowBytesMax))

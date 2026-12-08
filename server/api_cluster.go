@@ -5525,6 +5525,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginRestoreBatchGB(val); err != nil {
 			return err
 		}
+	case "replication-plugin-max-pending-mb":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || (val > 0 && val < 64) || val > 1048576 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (max(1024, threads x 512)) or 64 to 1048576 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginMaxPendingMB(val); err != nil {
+			return err
+		}
 	case "replication-plugin-spool-max-gb":
 		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 		if err != nil || val < 0 || val > 100000 {

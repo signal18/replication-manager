@@ -414,11 +414,13 @@ the in-flight tuner settling at 11-13. Decided:
    blocks) and removes them once written; the reader extracts an entry of 16 MB or more into a
    spool file, mapped, removed once the checkpoint is applied. The spool is emptied at the plugin's
    start. In flight: the publisher holds its uploads' parts (`replication-plugin-threads-max`), the
-   queue holds `max_pending_mb` of compressed checkpoints, and a reader's load window is sized by its
+   queue holds `max_pending_mb` of compressed checkpoints (`replication-plugin-max-pending-mb`, 0: max(1024,
+   threads x 512): two load windows of one gigabyte parts compressed to a quarter; the fixed 1024 held four
+   checkpoints, the reader's window three or four parts, 08/12), and a reader's load window is sized by its
    count, `replication-plugin-threads` parts, one writer each (08/12; a 4 GB bound made parts of a
    gigabyte a window of four, three or four LOAD sessions where 16 were in flight). Its bytes are a
    disk-safety bound only (F3, `loadWindowBytes`): half the spool's bound (`spool_max_mb`, default
-   64 GB) and half the free space above the spool's reserve, never under 4 GB; when it limits the
+   64 GB; 32 GB when the TOML has none) and half the free space above the spool's reserve, never under 4 GB; when it limits the
    window, the status says so (`versionNote`). Without a spool (parts in memory) the bound stays 4 GB.
    Only the engines that load an init concurrently take a window (`ConcurrentInitLoader`: InnoDB,
    RocksDB); Aria, ColumnStore and S3 keep one writer per table, and the store destinations
