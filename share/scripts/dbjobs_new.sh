@@ -1281,9 +1281,10 @@ run_mariadb_upgrade() {
 readonly CS_BUNDLE_ROOT="/usr/lib/mysql/plugin-bundle/columnstore/root"
 readonly CPIMPORT_SHM_MIN_KB=1048576
 
-# json_text: $1 as a JSON string's content (quotes, backslashes and control characters dropped)
+# json_text: $1 as a JSON string's content (quotes, backslashes and control characters dropped:
+# cpimport colours its output with escape sequences)
 json_text() {
-    printf '%s' "$1" | tr -d '"\\' | tr '\n\r\t' '   ' | cut -c1-900
+    printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '"\\\000-\037\177' | cut -c1-900
 }
 
 cpimport_result() {
