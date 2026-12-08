@@ -7,6 +7,7 @@ package cdc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -749,7 +750,7 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 			if lt := w.targets[name]; lt != "" {
 				table = lt
 			}
-			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n, Fresh: w.fresh}
+			tf := wire.TableFiles{Schema: t.Schema, Table: table, KeyColumns: t.KeyColumns, Deletes: "d", Inserts: "i", DeleteRows: g.n, InsertRows: g.n, Fresh: w.fresh, BulkSorted: a.cfg.RocksdbSortedBulkLoad}
 			if w.partitioned && w.targets[name] == "" && !strings.HasPrefix(name, "#") {
 				// the partition every row goes to: a destination keeping its version's objects loads a
 				// fresh part straight into that partition's table (repl-mariadb-s3-cdc, packed Aria)
@@ -765,6 +766,18 @@ func (a *applier) writeInitPart(ctx context.Context, db *sqlx.DB, idx wire.Index
 				}
 			}
 			q, err := a.dest.Apply(ctx, c, t.Schema, table, tf, map[string][]byte{"d": keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
+			if errors.Is(err, ErrBulkSortedRefused) {
+				// loaded again unsorted on a new session: the refused one may be discarded (it
+				// was reused, its retry failed on a closed connection, 08/12)
+				closeConn(c)
+				c2, serr := a.session(ctx, db)
+				if serr != nil {
+					return serr
+				}
+				defer closeConn(c2)
+				tf.BulkSorted = false
+				q, err = a.dest.Apply(ctx, c2, t.Schema, table, tf, map[string][]byte{"d": keys, "i": g.rows}, fmt.Sprintf("replplugin-%d-%d-%s", os.Getpid(), w.m.Seq, name), nil)
+			}
 			if err != nil {
 				return fmt.Errorf("%w (%s)", err, q)
 			}

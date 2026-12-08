@@ -232,7 +232,7 @@ func TestRocksdbBulkLoad(t *testing.T) {
 	prev := regexp.QuoteMeta(dbhelper.RocksDBBulkLoadPrevious)
 	begin := func() {
 		mock.ExpectQuery(prev).WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d"}).AddRow(1, 1, 0, 0))
-		for _, q := range dbhelper.RocksDBBulkLoadSortedBeginStatements {
+		for _, q := range dbhelper.RocksDBBulkLoadBeginStatements {
 			mock.ExpectExec(regexp.QuoteMeta(q)).WillReturnResult(sqlmock.NewResult(0, 0))
 		}
 	}
