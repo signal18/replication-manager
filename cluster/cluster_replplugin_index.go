@@ -706,6 +706,10 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.RocksdbCommitRows = cluster.Conf.ReplicationPluginRocksdbCommitRows
 		cfg.RestoreBatchMB = indexPartMB(e, cfg.RestoreBatchMB)
 		cfg.ColumnstoreCpimport, cfg.CpimportBind, cfg.CpimportPorts = cluster.Conf.ReplicationPluginColumnstoreCpimport, cluster.Conf.BindAddr, cluster.Conf.SchedulerSenderPorts
+		// a main TOML written before columnstore_versions existed has none (false): a ColumnStore
+		// index copied from it reloaded in place (its live table emptied, no cpimport) although
+		// replication-plugin-columnstore-versions is on by default
+		cfg.ColumnstoreVersions = cluster.Conf.ReplicationPluginColumnstoreVersions
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a

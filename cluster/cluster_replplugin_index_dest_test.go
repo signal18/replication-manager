@@ -223,7 +223,8 @@ func TestWriteReplPluginTOMLUnchangedKeepsTime(t *testing.T) {
 
 // An index's TOML takes the settings as they are now (max_pending_mb, the writer memory), not the main TOML's copy of a former value.
 func TestAnalyticIndexTakesCurrentSettings(t *testing.T) {
-	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb", ReplicationPluginThreads: 16, ProvMem: "16384"}}
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: "innodb", ReplicationPluginThreads: 16, ProvMem: "16384", ReplicationPluginColumnstoreVersions: true}}
+	// the main TOML of a child started before columnstore_versions existed: none written (false)
 	base := wire.Config{Plugin: CanonicalReplicationPluginName("innodb"), Enabled: true, SourceCluster: "tpcc", MaxPendingMB: 1024,
 		Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306}, Target: wire.Endpoint{Host: "db1.dwh", Port: 3306}, ServerID: 7}
 	if err := writeReplPluginConfig(cl.analyticPluginPath(), base); err != nil {
@@ -241,6 +242,9 @@ func TestAnalyticIndexTakesCurrentSettings(t *testing.T) {
 	}
 	if c.MaxPendingMB != 8192 || c.InitWriterMemoryMB != 2048 {
 		t.Fatalf("max_pending_mb %d init_writer_memory_mb %d", c.MaxPendingMB, c.InitWriterMemoryMB)
+	}
+	if !c.ColumnstoreVersions {
+		t.Fatal("columnstore_versions not taken from replication-plugin-columnstore-versions: a ColumnStore reload would build in place")
 	}
 }
 
