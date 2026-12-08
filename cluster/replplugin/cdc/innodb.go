@@ -6,6 +6,7 @@ package cdc
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -157,13 +158,65 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		if q, err := applyDeletes(ctx, conn, schema, table, t, files, keys, true); err != nil {
 			return q, err
 		}
-		loaded, q, err := LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
+		var loaded bool
+		if rocksdbBulkLoad(engine, t.Fresh) {
+			loaded, q, err = loadRocksdbBulk(ctx, conn, schema, table, name, files[t.Inserts])
+		} else {
+			loaded, q, err = LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
+		}
 		if err != nil || loaded {
 			return q, err
 		}
 		t.Deletes, t.DeleteRows = "", 0 // deleted already: the rows inserted
 	}
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
+}
+
+// rocksdbBulkLoad: a version's init part (t.Fresh: its rows new to the table, no delete pass) into
+// a MyRocks table is loaded in MyRocks' bulk load mode (loadRocksdbBulk). In one transaction a 7.4M
+// row part passed rocksdb_max_row_locks (1M by default): Error 1296 (a test host, 08/12). Never for
+// another engine, nor for a live checkpoint (its transaction carries the position, its rows may
+// replace existing ones).
+func rocksdbBulkLoad(engine string, fresh bool) bool {
+	return fresh && strings.EqualFold(strings.TrimSpace(engine), "rocksdb")
+}
+
+// loadRocksdbBulk is LoadRowsLocal in MyRocks' bulk load mode (MyRocks wiki, "Data Loading",
+// https://github.com/facebook/mysql-5.6/wiki/Data-Loading): the session out of the binary log
+// (an index is a stream), no unique checks, secondary keys and unsorted rows allowed, the rows
+// written to SST files and ingested when the mode ends, where the load's error shows. One table
+// per mode, never interleaved: each part's writer opens and closes it around its one LOAD DATA
+// (the parts of a partition write one after the other, orderTurns). The table is a version's,
+// its keys new. On an error the mode is ended, the session given back and the version fails (it is
+// rebuilt); a session whose end or restore failed is discarded, never returned to the pool still
+// in the mode.
+func loadRocksdbBulk(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte) (bool, string, error) {
+	prev, run, err := dbhelper.RocksDBBulkLoadBegin(ctx, conn)
+	if err != nil {
+		discardConn(conn)
+		return false, strings.Join(run, "; "), fmt.Errorf("MyRocks bulk load of %s.%s: %w", schema, table, err)
+	}
+	loaded, q, lerr := LoadRowsLocal(ctx, conn, schema, table, name, rows)
+	// ended whatever the load did, even when its context ended: the session must leave the mode
+	end, eerr := dbhelper.RocksDBBulkLoadEnd(context.WithoutCancel(ctx), conn, prev)
+	if eerr != nil {
+		discardConn(conn)
+	}
+	if lerr != nil {
+		return loaded, q, lerr
+	}
+	if eerr != nil {
+		return false, strings.Join(end, "; "), fmt.Errorf("MyRocks bulk load of %s.%s: %w", schema, table, eerr)
+	}
+	return loaded, q, nil
+}
+
+// discardConn marks a pooled connection bad: closed when released, never handed out again (a
+// session whose state could not be given back).
+func discardConn(conn *sqlx.Conn) {
+	if conn != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }
 
 // bulkLoadMinRows: from this many rows a row engine's part is loaded with LOAD DATA LOCAL (one

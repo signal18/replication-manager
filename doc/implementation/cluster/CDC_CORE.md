@@ -1066,6 +1066,24 @@ rest is one code path:
   delete. With the event payload every value carries its checkpoint's gtid and ts: one event per
   checkpoint that touches the document.
 
+**MyRocks version loads: the bulk load mode** (08/12, `rocksdbBulkLoad`, `loadRocksdbBulk`,
+`dbhelper.RocksDBBulkLoadBegin/End`): the LOAD DATA of a version's init part (`TableFiles.Fresh`:
+its rows new to the table, no delete pass) into a RocksDB table runs in MyRocks' bulk load mode, per
+the MyRocks wiki, "Data Loading" (https://github.com/facebook/mysql-5.6/wiki/Data-Loading): on its
+session `sql_log_bin = 0`, `unique_checks = 0`, `rocksdb_bulk_load_allow_sk = 1`,
+`rocksdb_bulk_load_allow_unsorted = 1` (only changeable while the mode is off: set before it), then
+`rocksdb_bulk_load = 1`; the one LOAD DATA; `rocksdb_bulk_load = 0`, where the SST files are ingested
+and the rows become visible, so its error is the load's; then the session's previous values given
+back. In one transaction a 7.4M-row part passed `rocksdb_max_row_locks` (1M by default): Error 1296.
+The wiki's rules hold by construction: one table per mode, never interleaved (each part's writer
+opens and closes it around its one table; the parts of a partition write one after the other,
+`orderTurns`); a version's table is new, its keys fresh (no overlap); its secondary keys are allowed
+by `allow_sk`. On any error the mode is ended, the session given back and the version fails (it is
+rebuilt); a session whose end or restore failed is discarded (`driver.ErrBadConn`), never returned to
+the pool in the mode. A live checkpoint (its transaction carries the position) and every other engine
+load as before. No server variable is changed: the server-side row lock limit is the analytic tag's
+(`loose_rocksdb_max_row_locks`, see above), for whatever does not go through this path.
+
 **Elasticsearch versions beside the live index** (07/12, `elasticsearch_versions.go`): an
 Elasticsearch index without `target_name` is versioned by the core like ClickHouse and Manticore
 (`VersionTables`, through `KeyValue` when its store is a `kvVersionStore`; `VersionsTables` says so
