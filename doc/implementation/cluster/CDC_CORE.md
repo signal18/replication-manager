@@ -1151,7 +1151,7 @@ live table, not partitioned, its table made by this process); the live stream ke
 3. dbjobs (`share/scripts/dbjobs_new.sh`, `run_cpimport`): a preflight (cpimport in the image or the
    engines bundle's ColumnStore, `/etc/columnstore/Columnstore.xml`, `/dev/shm` of 1 GB or more, the
    DBRM controller 8616 and the WriteEngineServer 8630), then `exec 4<>/dev/tcp/<repman>/<port>`, the
-   token written first, and `cpimport -s '\t' -E '"' -C '"' -e 0 -r 4 -w 8 <db> <table> <&4`. It
+   token written first, and `cpimport -s '\t' -E '"' -e 0 -r 4 -w 8 <db> <table> <&4`. It
    reports `job-state/cpimport/done|error` with the body's `result` member
    (`replication-manager-cli job state --result`): rows, refused rows, exit code, message, preflight.
 4. repman writes `Input{Type:"cpimport-result"}` with `wire.CpimportResult{ID, Rows, Errors, Exit,
@@ -1180,10 +1180,21 @@ is not done, nor the version switched, before cpimport's result says every row i
 DATA into a table a session holds); one armed load per server and per table in repman (the jobs
 task's slot: a second request waits and its plugin falls back after its pickup wait).
 
-**The format** (`wire.EncodeCpimport`, the same bytes as LOAD DATA stores): LOAD DATA's escapes undone,
-NULL an empty field, the empty string, the text `\N` and a value holding a tab, a newline, a
-carriage return or a double quote enclosed in double quotes with the quote doubled (the escape
-character is the quote, so a backslash is data), DECIMAL and temporal values as their text.
+**The format** (`wire.EncodeCpimport`): what LOAD DATA stores, checked on ColumnStore 25.10 against
+LOAD DATA and InnoDB with NULL, empty strings, tabs, newlines, carriage returns, quotes, backslashes,
+the text `\N`, DECIMAL and DATETIME(6) values. LOAD DATA's escapes are undone; NULL is `\N`; a value
+holding a tab, a newline, a carriage return or a double quote, and the empty string, are enclosed in
+double quotes with a backslash and a quote inside escaped by a backslash (cpimport's default escape,
+which acts inside an enclosure only; `-C '"'` broke a newline inside an enclosure); any other value
+as it is (outside an enclosure a backslash is data). ColumnStore stores the empty string and the text
+`\N` as NULL with either loader. One difference: a NUL byte is kept by cpimport, where LOAD DATA cut
+the value at it (InnoDB keeps it).
+
+**cpimport in the jobs container.** The front end runs `/usr/bin/cpimport.bin` by its full path (the
+node is a PM): from the engines bundle, `run_cpimport` links it there in the jobs container. It runs
+as the owner of `/var/lib/columnstore` (the server's processes' user), so the extents it writes stay
+theirs. Its front end can exit 0 when the loader failed ("Error in loading job data"): dbjobs reads
+the output, and the plugin checks the rows loaded against the rows streamed anyway.
 
 **Provisioning.** The jobs container of a ColumnStore server mounts ColumnStore's storage, its
 configuration (read-only) and the server's `/dev/shm` (where the BRM lives), and that `/dev/shm` is

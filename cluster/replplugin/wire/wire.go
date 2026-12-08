@@ -902,18 +902,20 @@ const (
 
 // CpimportArgs are the options of cpimport for the rows EncodeCpimport writes (before the
 // database and the table): fields separated by a tab, enclosed by a double quote when they need
-// it, the quote doubled inside (the escape character is the quote: a backslash is data), no
-// error allowed, the read and parse threads.
+// it (the escape character the default backslash, inside an enclosure only), no error allowed, the
+// read and parse threads.
 func CpimportArgs() []string {
-	return []string{"-s", "\\t", "-E", "\"", "-C", "\"", "-e", "0",
+	return []string{"-s", "\\t", "-E", "\"", "-e", "0",
 		"-r", strconv.Itoa(CpimportReadThreads), "-w", strconv.Itoa(CpimportParseThreads)}
 }
 
 // EncodeCpimport appends rows, in LOAD DATA's text (EncodeTSV), to buf in cpimport's text
-// (CpimportArgs): NULL (\N) an empty field, which cpimport reads as NULL; a value holding a tab,
-// a newline, a carriage return or a double quote, the empty string and the text \N, enclosed in double quotes
-// with every quote doubled; any other value as it is. LOAD DATA's escapes are undone first, so
-// the bytes cpimport stores are those LOAD DATA stores. A row is ended by a newline.
+// (CpimportArgs), so ColumnStore stores what LOAD DATA stores (checked on ColumnStore 25.10, 08/12):
+// LOAD DATA's escapes undone; NULL as \N; a value holding a tab, a newline, a carriage return or a
+// double quote, and the empty string, enclosed in double quotes, a backslash and a quote inside
+// escaped by a backslash; any other value as it is (outside an enclosure a backslash is data).
+// ColumnStore stores the empty string and the text \N as NULL whatever the loader, as LOAD DATA
+// does; a NUL byte is kept (LOAD DATA cut the value there). A row is ended by a newline.
 func EncodeCpimport(buf, rows []byte) []byte {
 	var scratch []byte
 	for len(rows) > 0 {
@@ -934,7 +936,7 @@ func EncodeCpimport(buf, rows []byte) []byte {
 			}
 			switch {
 			case len(f) == 2 && f[0] == '\\' && f[1] == 'N':
-				// NULL: an empty field
+				buf = append(buf, '\\', 'N') // NULL
 			case bytes.IndexByte(f, '\\') < 0:
 				buf = appendCpimportField(buf, f)
 			default:
@@ -977,13 +979,13 @@ func appendTSVUnescaped(buf, f []byte) []byte {
 
 // appendCpimportField appends one value of EncodeCpimport.
 func appendCpimportField(buf, f []byte) []byte {
-	if len(f) > 0 && bytes.IndexAny(f, "\t\n\r\"") < 0 && !(len(f) == 2 && f[0] == '\\' && f[1] == 'N') {
+	if len(f) > 0 && bytes.IndexAny(f, "\t\n\r\"") < 0 {
 		return append(buf, f...)
 	}
 	buf = append(buf, '"')
 	for _, c := range f {
-		if c == '"' {
-			buf = append(buf, '"')
+		if c == '"' || c == '\\' {
+			buf = append(buf, '\\')
 		}
 		buf = append(buf, c)
 	}

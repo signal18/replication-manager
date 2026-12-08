@@ -101,7 +101,7 @@ func TestCpimportStream(t *testing.T) {
 	if _, err := s.finish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if b := string(<-got); b != "1\t\n2\t\"a\tb\"\n" {
+	if b := string(<-got); b != "1\t\\N\n2\t\"a\tb\"\n" {
 		t.Fatalf("streamed %q", b)
 	}
 	cpimports.close(s)

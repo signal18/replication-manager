@@ -1291,15 +1291,18 @@ cpimport_result() {
     CPIMPORT_RESULT=$(printf '{"rows":%d,"errors":%d,"exit":%d,"preflight":%s,"message":"%s"}' "${1:-0}" "${2:-0}" "${3:-1}" "$4" "$(json_text "$5")")
 }
 
-# cpimport_tools: CPIMPORT (the binary) and its environment (PATH, LD_LIBRARY_PATH) for this run
+# cpimport_tools: CPIMPORT (the binary) and its environment (PATH, LD_LIBRARY_PATH) for this run.
+# cpimport runs cpimport.bin from /usr/bin by its full path (this node is a PM): from the engines
+# bundle, it is linked there (the jobs container's own filesystem, never the image's file)
 cpimport_tools() {
     CPIMPORT="$(command -v cpimport 2>/dev/null)"
     if [[ -z "$CPIMPORT" && -x "$CS_BUNDLE_ROOT/usr/bin/cpimport" ]]; then
         CPIMPORT="$CS_BUNDLE_ROOT/usr/bin/cpimport"
         export PATH="$CS_BUNDLE_ROOT/usr/bin:$PATH"
         export LD_LIBRARY_PATH="$CS_BUNDLE_ROOT/usr/lib:$CS_BUNDLE_ROOT/usr/lib/x86_64-linux-gnu:$CS_BUNDLE_ROOT/usr/lib/aarch64-linux-gnu:$CS_BUNDLE_ROOT/usr/lib/mysql:/usr/lib/mysql/plugin-bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        [[ -e /usr/bin/cpimport.bin ]] || ln -s "$CS_BUNDLE_ROOT/usr/bin/cpimport.bin" /usr/bin/cpimport.bin 2>/dev/null
     fi
-    [[ -n "$CPIMPORT" ]]
+    [[ -n "$CPIMPORT" && -x /usr/bin/cpimport.bin ]]
 }
 
 # cpimport_port_open host port: the port answers
@@ -1310,7 +1313,7 @@ cpimport_port_open() {
 # cpimport_preflight: "" when cpimport can run here, else why
 cpimport_preflight() {
     local shm host
-    cpimport_tools || { echo "no cpimport: the image ships none and the engines bundle has no ColumnStore"; return; }
+    cpimport_tools || { echo "no cpimport (or no /usr/bin/cpimport.bin): the image ships none and the engines bundle has no ColumnStore"; return; }
     [[ -r /etc/columnstore/Columnstore.xml ]] || { echo "no /etc/columnstore/Columnstore.xml in the jobs container (the ColumnStore volumes are not mounted: restart the service from replication-manager)"; return; }
     shm=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')
     if [[ -z "$shm" || "$shm" -lt $CPIMPORT_SHM_MIN_KB ]]; then
@@ -1324,7 +1327,7 @@ cpimport_preflight() {
 }
 
 run_cpimport() {
-    local job="$1" out="$LOG_DIR/$1.process.out" why host port token db table rows errors
+    local job="$1" out="$LOG_DIR/$1.process.out" why host port token db table rows errors owner
     local -a args
     CPIMPORT_RC=1
     : >"$out"
@@ -1350,9 +1353,19 @@ run_cpimport() {
     fi
     printf '%s\n' "$token" >&4
     echo "cpimport into $db.$table from $RECEIVER_ADDRESS" >>"$out"
-    "$CPIMPORT" "${args[@]}" "$db" "$table" <&4 >>"$out" 2>&1
+    # as the owner of ColumnStore's storage (the server's processes run as it): the extents
+    # cpimport writes must stay theirs; its logs and job files in this container
+    owner=$(stat -c '%u:%g' /var/lib/columnstore 2>/dev/null)
+    owner="${owner:-$(db_owner mysql:mysql)}"
+    mkdir -p /var/log/mariadb/columnstore/cpimport && chown -R "$owner" /var/log/mariadb/columnstore
+    (cd /tmp && setpriv --reuid "${owner%%:*}" --regid "${owner##*:}" --clear-groups "$CPIMPORT" "${args[@]}" "$db" "$table") <&4 >>"$out" 2>&1
     CPIMPORT_RC=$?
     exec 4<&- 4>&-
+    # cpimport's front end may exit 0 when its loader failed ("Error in loading job data", "Return
+    # status of cpimport is -1"): an error then
+    if [[ "$CPIMPORT_RC" == 0 ]] && grep -qE 'Error in loading|Return status of cpimport is -|Rolling back' "$out"; then
+        CPIMPORT_RC=1
+    fi
     # cpimport's summary: "... N rows processed and M rows inserted." (or "Rows inserted: M"), the
     # rejected rows likewise
     rows=$(grep -oiE '[0-9]+ rows? inserted|rows? inserted[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+' | tail -1)
