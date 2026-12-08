@@ -976,6 +976,10 @@ func ParseOpenSVCSize(s string) (int64, error) {
 // instance monitors: "resizing" while a stage runs, then "idle" when the volume converged
 // or "resize failed" when a stage refused (the reason is in the volume's om logs). Returns
 // the final monitor state, or "timeout" when nothing settled within timeout.
+// volumeResizeStaleFailure: how long a "resize failed" seen before any "resizing" is taken for
+// the previous attempt's.
+var volumeResizeStaleFailure = 12 * time.Second
+
 func (collector *Collector) WaitVolumeResizeV3(namespace, volname string, timeout time.Duration) (string, error) {
 	client, err := collector.GetClientV3()
 	if err != nil {
@@ -1005,8 +1009,17 @@ func (collector *Collector) WaitVolumeResizeV3(namespace, volname string, timeou
 				}
 			}
 		}
-		if failed {
+		// a "resize failed" read before this resize was seen running, in its first seconds, is
+		// the previous attempt's: the monitor keeps it until the new orchestration moves it
+		// (a resize asked again after one refused during a DRBD resync read the old failure
+		// at once and was reported refused while it went through, dev3 08/12)
+		elapsed := time.Since(deadline.Add(-timeout))
+		if failed && (sawResizing || elapsed > volumeResizeStaleFailure) {
 			return "resize failed", nil
+		}
+		if failed {
+			time.Sleep(2 * time.Second)
+			continue
 		}
 		if resizing {
 			sawResizing = true

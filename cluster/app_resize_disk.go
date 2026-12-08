@@ -116,22 +116,26 @@ func (cluster *Cluster) openSVCResizeAppDisk(app *App, gb int) (bool, error) {
 	if !svc.IsV3() || cluster.Conf.ProvOpensvcUseCollectorAPI {
 		return false, nil
 	}
-	vols := appDiskVolumes(app)
+	ns, _, _ := strings.Cut(app.ServiceName, "/")
+	// the volumes made already: an app not provisioned yet (no service, no volume) takes its
+	// declared disk at its provision, nothing to move
+	var vols []string
+	for _, v := range appDiskVolumes(app) {
+		if _, err := svc.GetVolumeSizeV3(ns, v); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+				"App %s: volume %s/vol/%s not readable (%s): left to its provision at the declared disk", app.Name, ns, v, err)
+			continue
+		}
+		vols = append(vols, v)
+	}
 	if len(vols) == 0 {
 		return false, nil
 	}
-	ns, _, _, err := cluster.openSVCWriteObjectKeywords(app.ServiceName, "env", map[string]string{"size": strconv.Itoa(gb) + "g"})
-	if err != nil {
+	if _, _, _, err := cluster.openSVCWriteObjectKeywords(app.ServiceName, "env", map[string]string{"size": strconv.Itoa(gb) + "g"}); err != nil {
 		return false, err
 	}
 	applied, above := true, false
 	for _, v := range vols {
-		if _, err := svc.GetVolumeSizeV3(ns, v); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
-				"App %s: volume %s/vol/%s not readable (%s): left to its provision at the declared disk", app.Name, ns, v, err)
-			applied = false
-			continue
-		}
 		ok, over, err := cluster.openSVCResizeVolume(ns, v, gb, app.Name)
 		if err != nil {
 			return false, err
