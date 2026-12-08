@@ -958,32 +958,27 @@ func (cluster *Cluster) RestoreConf() {
 	cluster.Save()
 }
 
-func (cluster *Cluster) DisableSemisync() error {
+// DisableSemisync switches semi-sync off on every server (both sides), EnableSemisync on (the
+// regression tests). A server without a connection (stopped, failed, never reached) is an error
+// naming it, never a dereference of its nil connection: the API that runs a test answered with a
+// recovered panic when a previous test had left a server stopped.
+func (cluster *Cluster) DisableSemisync() error { return cluster.setSemisync(false) }
+
+func (cluster *Cluster) EnableSemisync() error { return cluster.setSemisync(true) }
+
+func (cluster *Cluster) setSemisync(on bool) error {
 	for _, s := range cluster.Servers {
-		_, err := s.Conn.Exec("set global rpl_semi_sync_master_enabled='OFF'")
-		if err != nil {
-
-			return err
+		if s == nil {
+			continue
 		}
-		_, err = s.Conn.Exec("set global rpl_semi_sync_slave_enabled='OFF'")
-		if err != nil {
-
-			return err
+		if s.Conn == nil || s.DBVersion == nil {
+			return fmt.Errorf("server %s has no connection (state %s): semi-sync not set", s.URL, s.GetState())
 		}
-	}
-	return nil
-}
-func (cluster *Cluster) EnableSemisync() error {
-	for _, s := range cluster.Servers {
-		_, err := s.Conn.Exec("set global rpl_semi_sync_master_enabled='ON'")
-		if err != nil {
-
-			return err
+		if _, err := dbhelper.SetSemiSyncMasterEnabled(s.Conn, s.DBVersion, on); err != nil {
+			return fmt.Errorf("server %s: %w", s.URL, err)
 		}
-		_, err = s.Conn.Exec("set global rpl_semi_sync_slave_enabled='ON'")
-		if err != nil {
-
-			return err
+		if _, err := dbhelper.SetSemiSyncSlaveEnabled(s.Conn, s.DBVersion, on); err != nil {
+			return fmt.Errorf("server %s: %w", s.URL, err)
 		}
 	}
 	return nil

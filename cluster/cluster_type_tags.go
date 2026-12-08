@@ -126,12 +126,10 @@ func (cluster *Cluster) applyTypeTagChange(t, tag string, add bool) {
 		*p = cluster.Configurator.TagsString(t)
 	}
 	if cluster.Configurator.TagRendersFiles(t, tag) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: its apps render it at their next reprovision", verb, t, tag)
-		for _, app := range cluster.GetAppsCopy() {
-			if app != nil && app.ConfiguratorType() == t {
-				app.SetReprovCookie()
-			}
-		}
+		// a configuration fragment follows the normal config path, as a database tag does
+		// (rendered, pushed, a restart asked): never a reprovision
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: its apps' configuration pushed, applied at their next restart", verb, t, tag)
+		go cluster.pushTypeConfiguration(t)
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "%s %s tag %s: a DDL tag, the indexes written into its apps take it at their next version (reload)", verb, t, tag)
 	}
@@ -143,6 +141,26 @@ func (cluster *Cluster) applyTypeTagChange(t, tag string, add bool) {
 		}
 	}
 	cluster.Save()
+}
+
+// pushTypeConfiguration pushes the configuration of every provisioned app of type t (its
+// configurator script among its config keys, Orchestrator().UpdateAppConfig: no restart) and asks
+// for a restart (the app's restart cookie): the start command writes the files. Run in its own
+// goroutine, off the monitor's path (F2); an app not provisioned yet only gets its config keys (its
+// provisioning writes them anyway), no restart asked.
+func (cluster *Cluster) pushTypeConfiguration(t string) {
+	for _, app := range cluster.GetAppsCopy() {
+		if app == nil || app.AppConfig == nil || app.ConfiguratorType() != t || app.AppConfig.IsMonitorOnly() {
+			continue
+		}
+		if err := cluster.Orchestrator().UpdateAppConfig(app); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: the configuration of its %s tags not pushed: %s", app.Name, t, err)
+			continue
+		}
+		if app.IsRunning() {
+			app.SetRestartCookie() // a running app takes them at its restart
+		}
+	}
 }
 
 // setTagRefusal records (desc not empty) or clears a standing refusal.

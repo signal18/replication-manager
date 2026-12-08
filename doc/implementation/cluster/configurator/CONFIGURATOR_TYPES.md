@@ -156,7 +156,11 @@ type Configurator struct {
   instructions use the new ones; ACL: the db config grant, the proxy config grant for the proxy type,
   the longest pattern winning). `Cluster.AddTypeTag/DropTypeTag/ReleaseTypeTag` (cluster_type_tags.go)
   keep the db and proxy effects (applied live, restart cookies) and, for the other types, write
-  `prov-<type>-tags` and mark the type's apps for a reprovision (their files render the tag).
+  `prov-<type>-tags`; a tag that selects a file of the type's apps pushes their configuration
+  (`Orchestrator().UpdateAppConfig`, in its own goroutine) and asks for a restart (the app's restart
+  cookie), as a database tag does: a configuration fragment never asks for a reprovision (fixed 08/12:
+  a first build marked the apps for a reprovision, which every client PostgreSQL server would have
+  asked at the upgrade).
   Claims and conflicts (`configurator/tag_claims.go`): `EnsureTag(type, tag, consumer)`, the exclusive
   groups in a registry (manticore: columnar | rowwise), a tag in force nobody claimed since the start
   is the user's; a conflict is refused (`*TagConflict`, HTTP 409) and opens WARN0382 (config domain)
@@ -171,8 +175,10 @@ type Configurator struct {
 - 2e: T13 regtests for db and proxy at each sub-step (dev3, cluster dev3): after 2b and after 2c
   switchover and failover PASS, ProxySQL stale offline row PASS; proxy read backend reconciliation
   and config cookie push basic FAIL as on the baseline of 13:58 (before this job); the failover test
-  leaves its old master stopped (db2), which the next test's DisableSemisync dereferences (a nil
-  connection): a regtest fragility, not this work (loose ends).
+  leaves its old master stopped (db2), and the next test's `DisableSemisync` dereferenced its nil
+  connection: the run-test API answered with a recovered panic. Fixed 08/12 (older than this work, on
+  its path): `setSemisync` returns an error naming a server without a connection, through
+  `dbhelper.SetSemiSync{Master,Slave}Enabled` (the master switch got its PostgreSQL early return, T23).
 - **A configuration of 4.0.1 never reaches a 3.1 app** (08/12, after an untagged php ruleset change
   was reverted on the collector before any refresh took it): the modulesets are shared with the 3.1
   instances through the back office's refresh, and 3.1 renders the unfiltered rulesets of every app
@@ -250,7 +256,7 @@ For this job:
 | Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL (done 08/12); config-level tags for Manticore/Kafka after #1495 |
 | PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
 | PostgreSQL WAL sizing | done 08/12: tagged ruleset 1217, ensured by the PostgreSQL monitor (section 7b); not yet seen live on a PostgreSQL app (dev3 test per engine) |
-| Regtest fragility | the failover regtest leaves the old master stopped; the next test's `DisableSemisync` dereferences its nil connection (panic, recovered by the API): owners to fix |
+| Failover regtest cleanup | the failover regtest leaves its old master stopped (the next tests see a failed server); the API panic it caused is fixed (section 7b) | owners of the regtest |
 | Index claims | no index relies on a tag yet (the analytic defaults are the user's); `ReleaseTypeTag` is there for the first consumer that does |
 | dev3 test per engine | open: Manticore and Elasticsearch indexes built with the DDL tags, a tag change marking reload required, php status, PostgreSQL WAL, ClickHouse monitor values |
 | A php app whose operator chose an http check | the migration gives it `app-monitor-mode php` (its type needs its monitor); a custom `app-monitor-path` / expected status is no longer checked (the routes still are). Accepted 08/12: the php monitor checks the site (`GET /`) and the pool |

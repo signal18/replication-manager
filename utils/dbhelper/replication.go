@@ -1268,8 +1268,12 @@ func SetSemiSyncSlave(db *sqlx.DB, myver *version.Version) (string, error) {
 // SetSemiSyncMasterEnabled switches only the source side of semi-sync on or off, the replica side
 // untouched (a child or staging master is itself a semi-sync replica of its parent). MariaDB and
 // MySQL / Percona before 8.0.26: rpl_semi_sync_master_enabled; MySQL / Percona 8.0.26+ (8.4, 9.x):
-// rpl_semi_sync_source_enabled.
+// rpl_semi_sync_source_enabled. PostgreSQL has no semi-sync plugin: nothing is sent and no error is
+// returned.
 func SetSemiSyncMasterEnabled(db *sqlx.DB, myver *version.Version, on bool) (string, error) {
+	if myver.IsPostgreSQL() {
+		return "", nil
+	}
 	query := "SET GLOBAL rpl_semi_sync_master_enabled=?"
 	if myver.IsMySQLOrPercona() && myver.GreaterEqual("8.0.26") {
 		query = "SET GLOBAL rpl_semi_sync_source_enabled=?"
