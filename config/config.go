@@ -582,6 +582,7 @@ type Config struct {
 	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
 	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
 	ReplicationPluginMaxPendingMB            int                          `mapstructure:"replication-plugin-max-pending-mb" toml:"replication-plugin-max-pending-mb" json:"replicationPluginMaxPendingMb"`
+	ReplicationPluginInitWriterMemoryMB      int                          `mapstructure:"replication-plugin-init-writer-memory-mb" toml:"replication-plugin-init-writer-memory-mb" json:"replicationPluginInitWriterMemoryMb"`
 	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
 	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`
 	ReplicationPluginLoadPkOrder             bool                         `mapstructure:"replication-plugin-load-pk-order" toml:"replication-plugin-load-pk-order" json:"replicationPluginLoadPkOrder"`

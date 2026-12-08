@@ -172,6 +172,16 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
 }
 
+// InitWriterMB is InitWriterCoster: a MyRocks bulk load session, sorted, takes about 3 MB (16
+// counted); unsorted, its fallback, about 130 MB (measured, 08/12). InnoDB: no bound (its buffer pool
+// is shared).
+func (InnoDB) InitWriterMB(engine string) int {
+	if strings.EqualFold(strings.TrimSpace(engine), "rocksdb") {
+		return 16
+	}
+	return 0
+}
+
 // rocksdbBulkLoad: a version's init part (t.Fresh: its rows new to the table, no delete pass) into
 // a MyRocks table is loaded in MyRocks' bulk load mode (loadRocksdbBulk). In one transaction a 7.4M
 // row part passed rocksdb_max_row_locks (1M by default): Error 1296 (a test host, 08/12). Never for
@@ -191,7 +201,19 @@ func rocksdbBulkLoad(engine string, fresh bool) bool {
 // rebuilt); a session whose end or restore failed is discarded, never returned to the pool still
 // in the mode.
 func loadRocksdbBulk(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte) (bool, string, error) {
-	prev, run, err := dbhelper.RocksDBBulkLoadBegin(ctx, conn)
+	// sorted first: a version's part comes in primary key order per partition, part after part
+	// (orderTurns); MyRocks refusing it (a key out of order, rows overlapping the table's) loads it
+	// again unsorted, its rows new keys (a key loaded twice keeps one row)
+	loaded, q, err := loadRocksdbBulkWith(ctx, conn, schema, table, name, rows, true)
+	if err != nil && dbhelper.RocksDBBulkLoadRefusedOrder(err) {
+		return loadRocksdbBulkWith(ctx, conn, schema, table, name, rows, false)
+	}
+	return loaded, q, err
+}
+
+// loadRocksdbBulkWith is one bulk load of rows, sorted or not.
+func loadRocksdbBulkWith(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte, sorted bool) (bool, string, error) {
+	prev, run, err := dbhelper.RocksDBBulkLoadBeginWith(ctx, conn, sorted)
 	if err != nil {
 		discardConn(conn)
 		return false, strings.Join(run, "; "), fmt.Errorf("MyRocks bulk load of %s.%s: %w", schema, table, err)

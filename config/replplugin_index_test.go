@@ -278,3 +278,15 @@ func TestReplicationPluginMaxPendingMBOf(t *testing.T) {
 		t.Fatal("the setting wins")
 	}
 }
+
+// init_writer_memory_mb: the setting, else an eighth of the database's memory.
+func TestReplicationPluginInitWriterMemoryMBOf(t *testing.T) {
+	c := &Config{ProvMem: "16384"}
+	if c.ReplicationPluginInitWriterMemoryMBOf() != 2048 {
+		t.Fatal(c.ReplicationPluginInitWriterMemoryMBOf())
+	}
+	c.ReplicationPluginInitWriterMemoryMB = 500
+	if c.ReplicationPluginInitWriterMemoryMBOf() != 500 {
+		t.Fatal("the setting wins")
+	}
+}

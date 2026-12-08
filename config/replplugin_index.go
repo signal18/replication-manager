@@ -368,6 +368,20 @@ func (conf *Config) ReplicationPluginRestoreBatchMB() int {
 	return max(1, int(conf.ReplicationPluginRestoreBatchGB*1024+0.5))
 }
 
+// ReplicationPluginInitWriterMemoryMBOf is the plugin's init_writer_memory_mb:
+// replication-plugin-init-writer-memory-mb, or 0 an eighth of prov-db-memory (the memory left
+// beside the engines' caches in a plan's profile); 0 when neither is known (no bound).
+func (conf *Config) ReplicationPluginInitWriterMemoryMBOf() int {
+	if conf.ReplicationPluginInitWriterMemoryMB > 0 {
+		return conf.ReplicationPluginInitWriterMemoryMB
+	}
+	mb, err := strconv.Atoi(strings.TrimSpace(conf.ProvMem))
+	if err != nil || mb <= 0 {
+		return 0
+	}
+	return mb / 8
+}
+
 // ReplicationPluginMaxPendingMBOf is the plugin's max_pending_mb: replication-plugin-max-pending-mb,
 // or 0 its default, max(1024, threads x 512). The queue must hold two load windows of the reader's
 // (one applied, the next one ready, aheadOfReader), a window being threads parts of a gigabyte that

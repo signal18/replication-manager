@@ -39,6 +39,13 @@ type Destination interface {
 	Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, t wire.TableFiles, files map[string][]byte, name string, keys func([][]interface{}) error) (string, error)
 }
 
+// InitWriterCoster is a destination that knows the memory one writer of an init takes on the
+// target for an index's engine, in MB (0: unknown, no bound): the write pool takes at most
+// InitWriterMemoryMB over it writers at once (initWriters).
+type InitWriterCoster interface {
+	InitWriterMB(engine string) int
+}
+
 // InitRowsSplitter is a destination whose writes of an init's rows are independent of each
 // other (a write by document id: Manticore): the init of a table that is not partitioned splits
 // each part's rows into one slice per thread (wire.Config.Threads, the cluster's

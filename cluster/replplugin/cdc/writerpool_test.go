@@ -82,3 +82,23 @@ func TestWindowWriterPool(t *testing.T) {
 		t.Fatalf("p1 written %d times", len(p1))
 	}
 }
+
+// The pool's writers: the threads, at most the writer memory over the engine's cost per writer.
+func TestInitWriters(t *testing.T) {
+	idx := wire.Index{Name: "i", TargetEngine: "RocksDB"}
+	a := &applier{dest: InnoDB{}, cfg: wire.Config{InitWriterMemoryMB: 64}}
+	if n := a.initWriters(idx, 16); n != 4 {
+		t.Fatalf("64 MB at 16 MB per MyRocks writer: %d, want 4", n)
+	}
+	a.cfg.InitWriterMemoryMB = 2048
+	if n := a.initWriters(idx, 16); n != 16 {
+		t.Fatalf("room for 128: the threads, got %d", n)
+	}
+	if n := a.initWriters(wire.Index{Name: "i"}, 16); n != 16 {
+		t.Fatal("InnoDB: no cost, no bound", n)
+	}
+	a.cfg.InitWriterMemoryMB = 0
+	if n := a.initWriters(idx, 16); n != 16 {
+		t.Fatal("no budget: the threads", n)
+	}
+}

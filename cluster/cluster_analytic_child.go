@@ -185,6 +185,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
 		StartGTID:           gtid,
 		MaxPendingMB:        cluster.Conf.ReplicationPluginMaxPendingMBOf(),
+		InitWriterMemoryMB:  cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
 		BatchMB:             64,
 		SourceChannel:       channel,
 		Destination:         plugin,
@@ -427,7 +428,20 @@ func (cluster *Cluster) SetReplicationPluginThreads(n int) error {
 		return nil
 	}
 	mb := cluster.Conf.ReplicationPluginMaxPendingMBOf() // its default follows the threads
-	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads, cfg.MaxPendingMB = n, mb })
+	wm := cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.Threads, cfg.MaxPendingMB, cfg.InitWriterMemoryMB = n, mb, wm })
+}
+
+// SetReplicationPluginInitWriterMemoryMB sets replication-plugin-init-writer-memory-mb (0: an eighth
+// of prov-db-memory) and writes it into the plugin TOMLs of the child (init_writer_memory_mb): each
+// plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginInitWriterMemoryMB(mb int) error {
+	cluster.Conf.ReplicationPluginInitWriterMemoryMB = mb
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	v := cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.InitWriterMemoryMB = v })
 }
 
 // SetReplicationPluginMaxPendingMB sets replication-plugin-max-pending-mb (0: max(1024, threads x
