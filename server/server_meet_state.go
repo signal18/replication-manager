@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/meethelper"
@@ -24,37 +25,62 @@ const meetAuthRequiredKey = "GWARN028"
 // meetAuthMax bounds the accounts tracked (F4): one per GitLab account that logs in to the chat.
 const meetAuthMax = 64
 
+// meetAuthRetryInterval is how long an account held by GitLab is not asked again by the logins
+// repman makes for itself (the instance account, at each API login and at the git login): only a
+// person or a GitLab admin can release it, so asking GitLab at every API login only floods the
+// support log and GitLab. A person's own login always asks again (ssoMeetUser).
+const meetAuthRetryInterval = 10 * time.Minute
+
+// meetAuthHeld is one account held by GitLab: why, and when GitLab was last asked.
+type meetAuthHeld struct {
+	msg     string // the plain message of meethelper.MeetAuthRequiredError
+	checked time.Time
+}
+
 // meetAuthState holds, per GitLab account, why its last support chat login was held by GitLab. A
 // login of that account that gets its meet token clears it; a login that fails for another
 // reason (a timeout) leaves it as it is: it proves nothing about the consent.
 type meetAuthState struct {
 	mu    sync.Mutex
-	users map[string]string // account -> the plain message of meethelper.MeetAuthRequiredError
+	users map[string]meetAuthHeld
 }
 
-// track records the result of one meet login of user.
-func (m *meetAuthState) track(user string, err error) {
+// track records the result of one meet login of user. It returns whether the result is news to
+// log: any failure other than a hold, and a hold only when it starts or its reason changes (the
+// state GWARN028 carries it while it lasts, the log line is not repeated at each login).
+func (m *meetAuthState) track(user string, err error) bool {
 	var authErr *meethelper.MeetAuthRequiredError
 	held := errors.As(err, &authErr)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err == nil {
 		delete(m.users, user)
-		return
+		return false
 	}
 	if !held {
-		return
+		return true
 	}
 	if m.users == nil {
-		m.users = make(map[string]string)
+		m.users = make(map[string]meetAuthHeld)
 	}
-	if _, ok := m.users[user]; !ok && len(m.users) >= meetAuthMax {
+	prev, ok := m.users[user]
+	if !ok && len(m.users) >= meetAuthMax {
 		for k := range m.users { // drop one: the bound is a safety net, not a policy
 			delete(m.users, k)
 			break
 		}
 	}
-	m.users[user] = authErr.Error()
+	m.users[user] = meetAuthHeld{msg: authErr.Error(), checked: time.Now()}
+	return !ok || prev.msg != authErr.Error()
+}
+
+// heldRecently tells whether GitLab held user's chat login less than meetAuthRetryInterval ago:
+// repman's own logins skip asking again until then.
+func (m *meetAuthState) heldRecently(user string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.users[user]
+	return ok && time.Since(h.checked) < meetAuthRetryInterval
 }
 
 // snapshot copies the recorded accounts and messages.
@@ -62,8 +88,8 @@ func (m *meetAuthState) snapshot() map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make(map[string]string, len(m.users))
-	for user, msg := range m.users {
-		out[user] = msg
+	for user, h := range m.users {
+		out[user] = h.msg
 	}
 	return out
 }
