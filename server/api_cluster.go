@@ -3916,6 +3916,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		if err := mycluster.SetReplicationPluginManticorePerPartition(!mycluster.Conf.ReplicationPluginManticorePerPartition); err != nil {
 			return err
 		}
+	case "replication-plugin-index-pk-only":
+		// a denormalized index's target with its primary key only (at its next build); the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginIndexPkOnly(); err != nil {
+			return err
+		}
 	case "replication-plugin-load-pk-rebuild":
 		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {

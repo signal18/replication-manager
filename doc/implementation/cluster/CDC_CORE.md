@@ -1800,7 +1800,8 @@ GUI: the Analytic Child settings. The cluster writes the list into the plugin TO
   schema, table and column), and their **primary keys** from `information_schema`;
 - the query must return the primary key columns of every table it reads, each under one name:
   together they are the denormalized table's **primary key**, and each source table's columns are
-  indexed there (what an unpack looks rows up by). A missing column, a table joined twice, two
+  indexed there (what an unpack looks rows up by), unless the index is PK-only (below: its
+  primary key alone). A missing column, a table joined twice, two
   result columns of one name are refused when the plugin starts: it stops with the reason
   (WARN0242) and restarts with its backoff until the index is fixed or removed;
 - inner joins: a primary key column is never NULL.
@@ -1888,6 +1889,51 @@ join delete on the staging and the row inserts (10000 in all), then a merge of f
 source table (copy, empty, fill, join delete) and one `INSERT … SELECT`. The DuckDB engine keeps its
 own apply (the enterprise DuckDB plugin): it does not apply by source key yet.
 
+**PK-only target (`replication-plugin-index-pk-only`, 08/12).** The secondary keys above exist only
+for the unpack's lookups by a joined table's key. On a large MyRocks index (214M rows) they tripled
+the keys each row writes at commit, and the commit is what bounds the load (serial write batches,
+about 11k rows/s per writer). With the setting on (default), the publisher resolves on the
+**source** which index rows a changed key reaches, and the target is made with its primary key
+only (`indexMeta.lookups` is empty; a doc_id index stays). Code: `cdc/pkonly.go`.
+
+- **The leading table** (the query's first, whose key starts the index's primary key) and any table
+  whose key is a prefix of it: its changed keys go as source keys (`TableFiles.SourceKeys`), deleted
+  on the target's primary key prefix (`ApplySourceKeys`, a keyed join, on the PK). For a destination
+  that takes no source keys, its rows are looked up on that prefix of the target, as before. It is
+  never resolved on the source: a deleted fact row, or one whose foreign key changed, leaves no trace
+  there of the index row it made (only the binlog's before-image knew it).
+- **A dimension** (every other table: a customer, an item): `SELECT <index key as leading-table
+  columns> FROM <leading table> WHERE (<its foreign key>) IN (<changed keys>)` on the source, the
+  leading table alone, so a deleted customer's sales are found too. Its rows go as deletes by
+  primary key (`TableFiles.Deletes`); the query restricted to the same keys gives the rows to write.
+  Both read in one read-only repeatable-read snapshot per batch (`max-keys-per-batch` dimension keys,
+  a hot dimension split across batches like any key). Order on the target: source keys, then deletes
+  by key, then the rows: applied twice, the micro checkpoint gives the same table.
+- **Correctness.** At the previous checkpoint the target held, for a customer k, the sales whose
+  `customer_id` was k then. Every sale that changed since is in this pack as a sale (its prefix
+  deleted and re-queried); every other one still holds k on the source. The set read is therefore a
+  superset of the rows to remove; a key read that was never on the target deletes nothing. A change
+  after the cut is read now and again at its own pack, as for any unpack.
+- **Refused, with the reason in the status** (`Status.PkOnlyRefused`, the index's details in the GUI:
+  **Target keys**), the index keeping its lookup keys and the previous unpack: an index key column not
+  equal, by an inner-join equality, to a column of the leading table (an outer-joined dimension, a
+  snowflake joined through another table, a partition column taken from a dimension); or no index of
+  the source's leading table starting with a dimension's foreign key columns (each change of that
+  dimension would scan the fact table: `dbhelper.TableIndexes`, any order of those columns).
+- **Every destination.** The micro checkpoint is source keys + deletes by key + rows, which every
+  apply already takes: InnoDB, RocksDB, Aria and ColumnStore (direct, `ApplyDeleteThenInsert` /
+  `ApplyDeleteThenLoad`, or staged: the deletes to the keys table, the source keys to `_skeys_`),
+  DuckDB, PostgreSQL, the key-value, Manticore and stream destinations (deletes by document key), and
+  the S3 stream, whose publisher unpacks at the cut (`unpackAtCut`: a partitioned index's deletes go
+  with its source keys, before any partition's rows).
+- **Default on**: the lookups it removes are what limits the load of a large index, every destination
+  applies its output, and an index the source cannot resolve falls back by itself, with its reason. Off,
+  every index keeps one key per joined table and the target lookups, as before.
+- **A table is never altered.** The setting decides the keys of a table when it is made (a first build,
+  or a reload's new version); a live table keeps its keys until then. The unpack follows the setting, so
+  a table made PK-only and then the setting turned off has its dimension changes looked up on
+  unindexed columns until it is reloaded: reload those indexes after turning it off.
+
 **Accumulation of a column store.** An index on ColumnStore, DuckDB or S3 never applies each
 checkpoint: with no merge interval (or the child's 0) it merges every 60 s
 (`ConsolidatedMergeIntervalDefault`), and an explicit 0 is refused at its put. Its checkpoints go
@@ -1920,7 +1966,7 @@ The whole-table feed of an index-mode child (off by design) is not listed as a l
 The unpack reads the source as it is when it runs, past the pack: a change after the pack is read
 then, and again at its own pack, which gives the same rows. The packs published before the
 index's init are skipped (the init's snapshot holds them), those after it unpack on the current
-source. The unpack still reads the source and the target at the apply: it does not travel across
+source. The unpack (but a PK-only index's) still reads the source and the target at the apply: it does not travel across
 replication-manager clusters yet (an open point of the S3 stream).
 
 **Where the design moved, and why.**
@@ -1970,6 +2016,7 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `utils/dbhelper/schema_cdc_partition.go`, `schema_cdc_init.go`: their SQL (MariaDB and MySQL; a
   PostgreSQL server never reaches it, T23).
 - `cluster/replplugin/cdc/denormalize.go`: the denormalize mode (indexes, pack, unpack).
+- `cluster/replplugin/cdc/pkonly.go`: the PK-only target (its plan and refusal, the unpack resolved on the source).
 - `cluster/replplugin/cdc/source.go`, `innodb.go`: the capture sources of other engines and the
   InnoDB destination they reuse (`CDC_SOURCES.md`).
 - `cluster/replplugin/plugins/columnstore/main.go`: the ColumnStore destination.

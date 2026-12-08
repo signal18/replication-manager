@@ -174,7 +174,7 @@ func CreateTableFromColumnsIndexedPostgresSQL(schema, table string, cols []Colum
 		"CREATE TABLE " + quoted + " (" + strings.Join(parts, ", ") + ")",
 	}
 	for _, ix := range indexes {
-		if len(ix) == 0 || isPrefix(ix, key) {
+		if len(ix) == 0 || IsKeyPrefix(ix, key) {
 			continue
 		}
 		out = append(out, "CREATE INDEX ON "+quoted+" ("+pgColumns(ix)+")")

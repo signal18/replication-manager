@@ -247,6 +247,12 @@ type Config struct {
 	// its exchange (ALTER TABLE ... FORCE, Threads at once, no deadline;
 	// replication-plugin-load-pk-rebuild, off by default: a second write of the whole version)
 	PkRebuild bool `toml:"pk_rebuild,omitempty" json:"pkRebuild,omitempty"`
+	// NoPkOnly: a denormalized index's target keeps one lookup key per joined source table, and its
+	// unpack looks the rows a changed key reaches up on the target (replication-plugin-index-pk-only
+	// false); by default the target has its primary key only and the publisher resolves those rows
+	// on the source (CDC_CORE.md "Denormalize", the PK-only target), unless the index is refused
+	// (Status.PkOnlyRefused)
+	NoPkOnly bool `toml:"no_pk_only,omitempty" json:"noPkOnly,omitempty"`
 	// ColumnstoreVersions: a ColumnStore index builds versions too (replication-plugin-columnstore-versions,
 	// on by default since its RENAME swap was tested on MariaDB 12.3.4 with ColumnStore 25.10.8: the
 	// readers saw the old or the new table, never none; a view over it follows); off, it builds in
@@ -777,6 +783,10 @@ type Status struct {
 	// ReloadRequired: per index (its name), why its build was dropped and built again from scratch
 	// (a version a stop interrupted: never resumed), until a new version of its table starts
 	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
+	// PkOnlyRefused: per index (its name), why its target keeps one lookup key per joined source
+	// table although replication-plugin-index-pk-only is on (a join the source cannot resolve, a
+	// foreign key without an index on the source)
+	PkOnlyRefused map[string]string `json:"pkOnlyRefused,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits []InitProgress `json:"inits,omitempty"`

@@ -82,6 +82,14 @@ type indexMeta struct {
 	// from its refusal (0: no refusal yet). ColumnStore refuses an IN list longer than its
 	// columnstore_max_allowed_in_values (6000 by default) with error 1178.
 	lookupCap int
+	// pkOnly: the target is made with its primary key only, and the unpack resolves on the source
+	// the rows a dimension's changed keys reach (pkonly.go); pkOnlyRefused, why it was refused
+	// (the setting on); factKey, the leading table's column for each key column; dimFK, per
+	// dimension (its position in tables), the leading table's columns that hold its key
+	pkOnly        bool
+	pkOnlyRefused string
+	factKey       []string
+	dimFK         map[int][]string
 }
 
 func (m *indexMeta) maxKeys() int {
@@ -94,8 +102,12 @@ func (m *indexMeta) maxKeys() int {
 	return defaultMaxKeysPerBatch
 }
 
-// lookups are the source tables' key columns, the denormalized table's indexes.
+// lookups are the source tables' key columns, the denormalized table's indexes: none for a
+// PK-only index (its unpack never looks a row up on the target but by its primary key prefix).
 func (m *indexMeta) lookups() [][]string {
+	if m.pkOnly {
+		return nil
+	}
 	out := make([][]string, len(m.tables))
 	for i, t := range m.tables {
 		out[i] = t.cols
@@ -148,6 +160,7 @@ func resolveIndexes(ctx context.Context, cfg wire.Config, src *sqlx.DB) ([]*inde
 		if err := m.addPartitionKey(ctx, src); err != nil {
 			return nil, nil, err
 		}
+		m.planPkOnly(ctx, src, !cfg.NoPkOnly)
 		for _, t := range m.tables {
 			tables[t.schema+"."+t.table] = true
 		}
@@ -547,26 +560,9 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 			dels = wire.EncodeTSV(dels, k)
 		}
 	}
-	type place struct{ schema, table string }
-	where := []place{{meta.idx.Schema, meta.idx.Table}}
-	if staging {
-		rows, _ := StagingNames(meta.idx.Name, meta.idx.Schema, meta.idx.Table)
-		where = append(where, place{wire.CDCSchema, rows})
-	}
 	for _, c := range conds {
-		for _, w := range where {
-			keys, q, err := meta.selectKeysCapped(c, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
-				return dbhelper.SelectKeysWhere(ctx, target, w.schema, w.table, meta.key, c)
-			})
-			if err != nil {
-				if w.schema == wire.CDCSchema && isNoSuchTable(err) {
-					continue // nothing accumulated for it yet
-				}
-				return wire.TableFiles{}, nil, fmt.Errorf("index %s: the rows touched: %w (%s)", meta.idx.Name, err, q)
-			}
-			for _, k := range keys {
-				addKey(k)
-			}
+		if err := meta.lookupTouched(ctx, target, c, staging, addKey); err != nil {
+			return wire.TableFiles{}, nil, err
 		}
 	}
 	ins, n, err := restrictedRows(ctx, src, meta, conds, func(r, k []interface{}, out []byte) []byte {
@@ -587,6 +583,32 @@ func unpackBatch(ctx context.Context, src *sqlx.DB, target *sqlx.Conn, meta *ind
 		files[t.Inserts] = ins
 	}
 	return t, files, nil
+}
+
+// lookupTouched gives addKey the keys of the denormalized rows whose cond.Columns hold one of
+// cond.Keys, on the target (and in its staging rows table when staging).
+func (meta *indexMeta) lookupTouched(ctx context.Context, target *sqlx.Conn, c dbhelper.KeyCondition, staging bool, addKey func([]interface{})) error {
+	type place struct{ schema, table string }
+	where := []place{{meta.idx.Schema, meta.idx.Table}}
+	if staging {
+		rows, _ := StagingNames(meta.idx.Name, meta.idx.Schema, meta.idx.Table)
+		where = append(where, place{wire.CDCSchema, rows})
+	}
+	for _, w := range where {
+		keys, q, err := meta.selectKeysCapped(c, func(c dbhelper.KeyCondition) ([][]interface{}, string, error) {
+			return dbhelper.SelectKeysWhere(ctx, target, w.schema, w.table, meta.key, c)
+		})
+		if err != nil {
+			if w.schema == wire.CDCSchema && isNoSuchTable(err) {
+				continue // nothing accumulated for it yet
+			}
+			return fmt.Errorf("index %s: the rows touched: %w (%s)", meta.idx.Name, err, q)
+		}
+		for _, k := range keys {
+			addKey(k)
+		}
+	}
+	return nil
 }
 
 // selectKeysCapped runs lookup on cond's keys, at most meta.lookupCap keys per call. A call the
@@ -675,6 +697,11 @@ func restrictedRows(ctx context.Context, src *sqlx.DB, meta *indexMeta, conds []
 		return nil, 0, fmt.Errorf("index %s: the snapshot of the restricted queries: %w", meta.idx.Name, err)
 	}
 	defer tx.Rollback()
+	return restrictedRowsTx(ctx, tx, meta, conds, fn)
+}
+
+// restrictedRowsTx is restrictedRows in the snapshot tx (the PK-only unpack reads its deletes in it too).
+func restrictedRowsTx(ctx context.Context, tx *sqlx.Tx, meta *indexMeta, conds []dbhelper.KeyCondition, fn func(r, k []interface{}, out []byte) []byte) ([]byte, int64, error) {
 	seen := map[string]bool{}
 	var out []byte
 	for _, c := range conds {
@@ -797,7 +824,14 @@ func (c *capture) unpackAtCut(seq int64, packs []wire.PackTable, files map[strin
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	for _, meta := range c.unpackMetas {
-		tables, f, err := unpackBySourceKey(ctx, c.initSrc, meta, m, files)
+		var tables []wire.TableFiles
+		var f map[string][]byte
+		var err error
+		if meta.pkOnly {
+			tables, f, err = unpackOnSource(ctx, c.initSrc, nil, false, meta, m, files)
+		} else {
+			tables, f, err = unpackBySourceKey(ctx, c.initSrc, meta, m, files)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -815,7 +849,7 @@ func (c *capture) unpackAtCut(seq int64, packs []wire.PackTable, files map[strin
 }
 
 // splitUnpacked splits an unpacked table's rows per destination partition (its index partitioned):
-// its source keys first, alone (deleted before any row of the checkpoint is written), then one
+// its source keys and its deletes by key first, alone (deleted before any row of the checkpoint is written), then one
 // table of rows per partition. Not partitioned: the table as it is.
 func splitUnpacked(meta *indexMeta, t wire.TableFiles, files map[string][]byte) ([]wire.TableFiles, map[string][]byte) {
 	pos := -1
@@ -832,6 +866,9 @@ func splitUnpacked(meta *indexMeta, t wire.TableFiles, files map[string][]byte) 
 	outFiles := map[string][]byte{}
 	for _, sk := range t.SourceKeys {
 		outFiles[sk.Keys] = files[sk.Keys]
+	}
+	if t.Deletes != "" {
+		outFiles[t.Deletes] = files[t.Deletes] // a PK-only index's deletes by key, with its source keys
 	}
 	pt := &partitionedTable{p: meta.part, pos: pos}
 	groups, _ := splitByPartition(rows, nil, pt, time.Time{})

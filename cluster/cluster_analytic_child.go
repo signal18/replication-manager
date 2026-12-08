@@ -206,6 +206,7 @@ func (cluster *Cluster) prepareAnalyticChild(parent *Cluster, target *ServerMoni
 		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
 		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
 		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
+		NoPkOnly:            !cluster.Conf.ReplicationPluginIndexPkOnly,
 		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
 		ColumnstoreCpimport: cluster.Conf.ReplicationPluginColumnstoreCpimport,
 		CpimportBind:        cluster.Conf.BindAddr,
@@ -508,6 +509,19 @@ func (cluster *Cluster) SwitchReplicationPluginLoadPkRebuild() error {
 	}
 	on := cluster.Conf.ReplicationPluginLoadPkRebuild
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.PkRebuild = on })
+}
+
+// SwitchReplicationPluginIndexPkOnly switches replication-plugin-index-pk-only (a denormalized
+// index's target with its primary key only, the rows a joined table's change reaches resolved on
+// the source) and writes it into the plugin TOMLs of the child (no_pk_only): each plugin restarts
+// with it. A table already made keeps its keys until its next reload (never altered live).
+func (cluster *Cluster) SwitchReplicationPluginIndexPkOnly() error {
+	cluster.Conf.ReplicationPluginIndexPkOnly = !cluster.Conf.ReplicationPluginIndexPkOnly
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	off := !cluster.Conf.ReplicationPluginIndexPkOnly
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.NoPkOnly = off })
 }
 
 // SetReplicationPluginRestoreBatchGB sets replication-plugin-restore-batch-gb (the size of one part

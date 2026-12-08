@@ -58,7 +58,7 @@ func CreateDenormalizedTable(ctx context.Context, conn *sqlx.Conn, schema, table
 	// created without a primary key (error 1173)
 	keys := "PRIMARY KEY (" + quoteColumns(key) + ")"
 	for i, cols := range indexes {
-		if len(cols) == 0 || isPrefix(cols, key) {
+		if len(cols) == 0 || IsKeyPrefix(cols, key) {
 			continue // the primary key serves it
 		}
 		keys += fmt.Sprintf(", INDEX `k%d` (%s)", i, quoteColumns(cols))
@@ -102,8 +102,8 @@ func RestrictedQuery(sql string, conds []KeyCondition) (string, []interface{}, e
 	return strings.Join(ors, " UNION "), args, nil
 }
 
-// isPrefix: cols are the first columns of key.
-func isPrefix(cols, key []string) bool {
+// IsKeyPrefix: cols are the first columns of key (the primary key serves a lookup by cols).
+func IsKeyPrefix(cols, key []string) bool {
 	if len(cols) > len(key) {
 		return false
 	}
@@ -116,8 +116,10 @@ func isPrefix(cols, key []string) bool {
 }
 
 // SelectKeysWhere lists the keyColumns of the rows of schema.table whose cond.Columns hold one
-// of cond.Keys: the denormalized rows a micro_checkpoint_pack touches.
-func SelectKeysWhere(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, cond KeyCondition) ([][]interface{}, string, error) {
+// of cond.Keys: the denormalized rows a micro_checkpoint_pack touches on the target, or, on the
+// source (conn a transaction: the unpack's snapshot), the index keys a dimension's changed keys
+// reach through the fact table (the PK-only unpack).
+func SelectKeysWhere(ctx context.Context, conn sqlx.QueryerContext, schema, table string, keyColumns []string, cond KeyCondition) ([][]interface{}, string, error) {
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return nil, "", err

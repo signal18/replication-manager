@@ -95,7 +95,7 @@ func CreateTableFromColumnsIndexedSQL(schema, table string, cols []ColumnDef, ke
 	}
 	parts = append(parts, "PRIMARY KEY ("+quoteColumns(key)+")")
 	for i, ix := range indexes {
-		if len(ix) == 0 || isPrefix(ix, key) {
+		if len(ix) == 0 || IsKeyPrefix(ix, key) {
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("INDEX `k%d` (%s)", i, quoteColumns(ix)))

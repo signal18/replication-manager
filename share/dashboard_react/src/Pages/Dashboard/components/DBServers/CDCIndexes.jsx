@@ -164,6 +164,9 @@ export const cdcIndexRows = (s) => {
     ...(s.reloadRequired
       ? [{ key: 'Reload required', value: <Text as='span' fontSize='sm' color='orange.500'>{s.reloadRequired}</Text> }]
       : []),
+    ...(s.pkOnlyRefused
+      ? [{ key: 'Target keys', value: <Text as='span' fontSize='sm' color='orange.500'>{`one lookup key per joined table kept (primary key only refused): ${s.pkOnlyRefused}`}</Text> }]
+      : []),
     ...(s.sourceReaders
       ? [
           {

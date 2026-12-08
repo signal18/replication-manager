@@ -78,6 +78,9 @@ type CDCIndexStatus struct {
 	// only when more were asked
 	SourceReaders  int    `json:"sourceReaders,omitempty"`
 	SourceReadNote string `json:"sourceReadNote,omitempty"`
+	// PkOnlyRefused: why its target keeps one lookup key per joined source table although
+	// replication-plugin-index-pk-only is on; "" none (PK-only, or the setting off)
+	PkOnlyRefused string `json:"pkOnlyRefused,omitempty"`
 	// SourceLanes: the lanes of the driving key its last init's readers read at once (0: one)
 	SourceLanes int `json:"sourceLanes,omitempty"`
 	// Build: the version of its table being built (a first build, a reload, a reseed), nil when
@@ -227,7 +230,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
 				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
-				s.Stages, s.ReloadRequired = f.Stages, f.ReloadRequired
+				s.Stages, s.ReloadRequired, s.PkOnlyRefused = f.Stages, f.ReloadRequired, f.PkOnlyRefused
 				s.SourceReaders, s.SourceReadNote, s.SourceLanes = f.SourceReaders, f.SourceReadNote, f.SourceLanes
 				s.Build = indexBuildOf(idx.Name, feed.Status, time.Now())
 			}
@@ -278,7 +281,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
 	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight, st.PushInFlight
-	s.Stages, s.ReloadRequired = st.Stages, st.ReloadRequired[name]
+	s.Stages, s.ReloadRequired, s.PkOnlyRefused = st.Stages, st.ReloadRequired[name], st.PkOnlyRefused[name]
 	s.SourceReaders, s.SourceReadNote, s.SourceLanes = st.SourceReaders, st.SourceReadNote, st.SourceLanes
 	s.State = "waiting"
 	for i := range st.Inits {

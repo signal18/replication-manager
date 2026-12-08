@@ -1378,6 +1378,11 @@ definitions:
         type: integer
       partitionsAhead:
         type: integer
+      pkOnlyRefused:
+        description: |-
+          PkOnlyRefused: why its target keeps one lookup key per joined source table although
+          replication-plugin-index-pk-only is on; "" none (PK-only, or the setting off)
+        type: string
       plugin:
         type: string
       pushInFlight:
@@ -6086,6 +6091,8 @@ definitions:
         type: string
       replicationPluginFeedTables:
         type: string
+      replicationPluginIndexPkOnly:
+        type: boolean
       replicationPluginIndexes:
         items:
           $ref: '#/definitions/config.ReplicationPluginIndex'

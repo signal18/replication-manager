@@ -587,6 +587,7 @@ type Config struct {
 	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`
 	ReplicationPluginLoadPkOrder             bool                         `mapstructure:"replication-plugin-load-pk-order" toml:"replication-plugin-load-pk-order" json:"replicationPluginLoadPkOrder"`
 	ReplicationPluginLoadPkRebuild           bool                         `mapstructure:"replication-plugin-load-pk-rebuild" toml:"replication-plugin-load-pk-rebuild" json:"replicationPluginLoadPkRebuild"`
+	ReplicationPluginIndexPkOnly             bool                         `mapstructure:"replication-plugin-index-pk-only" toml:"replication-plugin-index-pk-only" json:"replicationPluginIndexPkOnly"`
 	ReplicationPluginInitLanes               bool                         `mapstructure:"replication-plugin-init-lanes" toml:"replication-plugin-init-lanes" json:"replicationPluginInitLanes"`
 	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
 	ReplicationPluginColumnstoreCpimport     bool                         `mapstructure:"replication-plugin-columnstore-cpimport" toml:"replication-plugin-columnstore-cpimport" json:"replicationPluginColumnstoreCpimport"`

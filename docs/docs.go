@@ -31064,6 +31064,10 @@ const docTemplate = `{
                 "partitionsAhead": {
                     "type": "integer"
                 },
+                "pkOnlyRefused": {
+                    "description": "PkOnlyRefused: why its target keeps one lookup key per joined source table although\nreplication-plugin-index-pk-only is on; \"\" none (PK-only, or the setting off)",
+                    "type": "string"
+                },
                 "plugin": {
                     "type": "string"
                 },
@@ -37612,6 +37616,9 @@ const docTemplate = `{
                 },
                 "replicationPluginFeedTables": {
                     "type": "string"
+                },
+                "replicationPluginIndexPkOnly": {
+                    "type": "boolean"
                 },
                 "replicationPluginIndexes": {
                     "type": "array",

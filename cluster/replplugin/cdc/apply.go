@@ -176,6 +176,7 @@ func (a *applier) fill(st *wire.Status) {
 		st.Builds = a.builds.progress(a.versions, int64(len(waiting)))
 	}
 	st.ReloadRequired = a.reloadRequired
+	st.PkOnlyRefused = pkOnlyRefusals(a.indexes)
 	if a.inflight != nil {
 		st.InFlight = a.inflight.N()
 	}
@@ -1023,10 +1024,22 @@ func (a *applier) applyRead(ctx context.Context, db *sqlx.DB, m wire.Manifest, f
 			}
 			var tables []wire.TableFiles
 			var f map[string][]byte
-			if sk, ok := a.dest.(SourceKeyDeleter); ok && sk.DeletesBySourceKey() {
-				tables, f, err = unpackBySourceKey(ctx, a.src, meta, m, files)
-			} else if sa, ok := a.dest.(SourceKeyApplier); ok && sa.AppliesSourceKeys() {
+			sk, deleter := a.dest.(SourceKeyDeleter)
+			sa, applier := a.dest.(SourceKeyApplier)
+			if !(deleter && sk.DeletesBySourceKey()) && applier && sa.AppliesSourceKeys() {
 				meta.setBased = true
+			}
+			if meta.pkOnly {
+				// resolved on the source: deletes by primary key (prefix); a destination that takes no
+				// source keys has its leading table's keys looked up on its primary key prefix
+				var target *sqlx.Conn
+				if !appliesSourceKeys(a.dest) {
+					target = conn
+				}
+				tables, f, err = unpackOnSource(ctx, a.src, target, a.cfg.MergeIntervalMs > 0, meta, m, files)
+			} else if deleter && sk.DeletesBySourceKey() {
+				tables, f, err = unpackBySourceKey(ctx, a.src, meta, m, files)
+			} else if meta.setBased {
 				tables, f, err = unpackBySourceKey(ctx, a.src, meta, m, files)
 			} else {
 				tables, f, err = unpack(ctx, a.src, conn, meta, m, files, a.cfg.MergeIntervalMs > 0)

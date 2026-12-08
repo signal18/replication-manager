@@ -456,11 +456,35 @@ type SecondaryIndex struct {
 // in keep. MariaDB and MySQL only (information_schema.STATISTICS): a PostgreSQL table answers none
 // (an early return), the S3 destination's delta it serves being MariaDB's.
 func SecondaryIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string, keep ...string) ([]SecondaryIndex, string, error) {
-	if IsPostgresConn(conn) {
+	all, q, err := TableIndexes(ctx, conn, schema, table)
+	if err != nil {
+		return nil, q, err
+	}
+	var out []SecondaryIndex
+	for _, i := range all {
+		if i.Name != "PRIMARY" && !slices.Contains(keep, i.Name) {
+			out = append(out, i)
+		}
+	}
+	return out, q, nil
+}
+
+// IndexQueryer is a connection TableIndexes reads with: *sqlx.DB, *sqlx.Conn or *sqlx.Tx.
+type IndexQueryer interface {
+	sqlx.QueryerContext
+	Rebinder
+}
+
+// TableIndexes are every index of schema.table, PRIMARY included, each with its columns in order.
+// MariaDB and MySQL only (information_schema.STATISTICS): a PostgreSQL server answers none (an
+// early return): its callers are the S3 destination's MariaDB delta and the CDC core's MariaDB
+// source (the PK-only check of a denormalized index), which reads none as "no index".
+func TableIndexes(ctx context.Context, db IndexQueryer, schema, table string) ([]SecondaryIndex, string, error) {
+	if IsPostgresConn(db) {
 		return nil, "", nil
 	}
-	q := "SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME, SEQ_IN_INDEX"
-	rows, err := conn.QueryxContext(ctx, q, schema, table)
+	q := "SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+	rows, err := db.QueryxContext(ctx, q, schema, table)
 	if err != nil {
 		return nil, q, err
 	}
@@ -471,9 +495,6 @@ func SecondaryIndexes(ctx context.Context, conn *sqlx.Conn, schema, table string
 		var nonUnique int
 		if err := rows.Scan(&name, &col, &nonUnique); err != nil {
 			return nil, q, err
-		}
-		if slices.Contains(keep, name) {
-			continue
 		}
 		if n := len(out); n > 0 && out[n-1].Name == name {
 			out[n-1].Columns = append(out[n-1].Columns, col)

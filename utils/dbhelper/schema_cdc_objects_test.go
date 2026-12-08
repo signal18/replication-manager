@@ -113,3 +113,33 @@ func TestSecondaryIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Every index of a table, PRIMARY included (the PK-only check of a denormalized index reads its
+// source's); a PostgreSQL connection answers none (an early return, no query).
+func TestTableIndexes(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := sqlx.NewDb(db, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY")).WithArgs("shop", "sales").
+		WillReturnRows(sqlmock.NewRows([]string{"n", "c", "u"}).AddRow("PRIMARY", "id", 0).AddRow("k_cust", "customer_id", 1).AddRow("k_cust", "day", 1))
+	idx, _, err := TableIndexes(context.Background(), conn, "shop", "sales")
+	if err != nil || len(idx) != 2 || idx[0].Name != "PRIMARY" || !idx[0].Unique || strings.Join(idx[1].Columns, ",") != "customer_id,day" {
+		t.Fatal(idx, err)
+	}
+	pg, err := sqlx.NewDb(db, "postgres").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx, _, err := TableIndexes(context.Background(), pg, "shop", "sales"); err != nil || idx != nil {
+		t.Fatal(idx, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
