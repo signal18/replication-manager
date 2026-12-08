@@ -241,10 +241,13 @@ func renderAppConfiguratorFiles(module *config.Compliance, engine string, env ma
 }
 
 // appConfiguratorScript is the POSIX shell script that writes the rendered files. Each
-// file travels in a quoted here-document, so nothing in a content is expanded.
+// file travels in a quoted here-document, so nothing in a content is expanded. The files are
+// readable by all (umask 022): the start command writes them as root, the engine reads them as
+// its own user, and an image entrypoint may leave umask 0077 (Valkey's: its server could not
+// open its configuration file).
 func appConfiguratorScript(files []appConfiguratorFile) string {
 	var b strings.Builder
-	b.WriteString("set -e\n")
+	b.WriteString("set -e\numask 022\n")
 	for i, f := range files {
 		marker := fmt.Sprintf("__REPMAN_CONFIGURATOR_EOF_%d__", i)
 		fmt.Fprintf(&b, "mkdir -p '%s'\ncat > '%s' <<'%s'\n%s", path.Dir(f.Path), f.Path, marker, f.Content)
