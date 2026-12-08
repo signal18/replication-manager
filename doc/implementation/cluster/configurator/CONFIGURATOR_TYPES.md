@@ -127,6 +127,24 @@ type Configurator struct {
 4. The analytic child templates carry the analytic tags by default.
 5. dev3 test per engine. 6. User and technical docs.
 
+## 7b. Progress
+
+- 2a done (32434ca80): `Configurator.Modules`, the per-type load/reload/CRC/accept/save, the
+  `prov-<type>-tags` keys, every tag caller on the per-type functions, WARN0168 and the compliance
+  diff per type (GUI), `ConfiguratorType()` on the monitor interface and the product monitors.
+- 2b next, in this order: monitor_clickhouse and monitor_php (2d moved first: the migration needs
+  their modes), then the app path onto the modules: `App.ConfiguratorType()` from the declared
+  monitor mode (`rdbms` → db, `postgres` → postgres, the product monitors), the rendering through
+  `Configurator.Module(type)` filtered by its tags, and the deletion of `loadAppConfiguratorModule`,
+  `renderAppConfigurator` and `prov-app-configurator`. Migration on load (`newAppList` and the
+  template apply): `prov-app-configurator = postgres` → `app-monitor-mode = postgres`, `php` /
+  `clickhouse` → their monitor modes, `mariadb`/`mysql` → `rdbms`; the key is read once (a
+  load-only field cleared by the migration, never written back) and the templates of the catalogue
+  rewritten.
+- 2c: the per-type tag routes (`add-tag/{type}/{tag}`, `drop-tag/{type}/{tag}`) replacing the
+  db/proxy ones, the GUI pills per type, the claims and the conflicts (`EnsureTag`).
+- 2e: T13 regtests for db and proxy at each sub-step.
+
 ## 8. Loose ends (updated at each milestone; nothing is done while one is open without a decision)
 
 From today's work (08/12), before this job:
