@@ -160,7 +160,12 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 		}
 		var loaded bool
 		if rocksdbBulkLoad(engine, t.Fresh) {
-			loaded, q, err = loadRocksdbBulk(ctx, conn, schema, table, name, files[t.Inserts])
+			loaded, q, err = loadRocksdbBulkWith(ctx, conn, schema, table, name, files[t.Inserts], t.BulkSorted)
+			if err != nil && t.BulkSorted && dbhelper.RocksDBBulkLoadRefusedOrder(err) {
+				// MyRocks refused the order or an overlap: the caller loads it again unsorted on a
+				// new session (this one may be discarded)
+				err = fmt.Errorf("%w: %w", ErrBulkSortedRefused, err)
+			}
 		} else {
 			loaded, q, err = LoadRowsLocal(ctx, conn, schema, table, name, files[t.Inserts])
 		}
@@ -172,12 +177,14 @@ func (InnoDB) Apply(ctx context.Context, conn *sqlx.Conn, schema, table string, 
 	return ApplyDeleteThenInsert(ctx, conn, schema, table, t, files, keys)
 }
 
-// InitWriterMB is InitWriterCoster: a MyRocks bulk load session, sorted, takes about 3 MB (16
-// counted); unsorted, its fallback, about 130 MB (measured, 08/12). InnoDB: no bound (its buffer pool
+// InitWriterMB is InitWriterCoster: a MyRocks bulk load session, unsorted, takes about 130 MB (160
+// counted); sorted about 3 MB (measured, 08/12). InnoDB: no bound (its buffer pool
 // is shared).
 func (InnoDB) InitWriterMB(engine string) int {
 	if strings.EqualFold(strings.TrimSpace(engine), "rocksdb") {
-		return 16
+		// the unsorted bulk load's cost (its default and the sorted one's fallback): counted at the
+		// sorted 16 MB, 16 writers killed the server (08/12)
+		return 160
 	}
 	return 0
 }
@@ -200,16 +207,9 @@ func rocksdbBulkLoad(engine string, fresh bool) bool {
 // its keys new. On an error the mode is ended, the session given back and the version fails (it is
 // rebuilt); a session whose end or restore failed is discarded, never returned to the pool still
 // in the mode.
-func loadRocksdbBulk(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte) (bool, string, error) {
-	// sorted first: a version's part comes in primary key order per partition, part after part
-	// (orderTurns); MyRocks refusing it (a key out of order, rows overlapping the table's) loads it
-	// again unsorted, its rows new keys (a key loaded twice keeps one row)
-	loaded, q, err := loadRocksdbBulkWith(ctx, conn, schema, table, name, rows, true)
-	if err != nil && dbhelper.RocksDBBulkLoadRefusedOrder(err) {
-		return loadRocksdbBulkWith(ctx, conn, schema, table, name, rows, false)
-	}
-	return loaded, q, err
-}
+// ErrBulkSortedRefused: MyRocks refused a sorted bulk load's rows (their order, an overlap); the
+// part is applied again unsorted on a new session (writeInitPart).
+var ErrBulkSortedRefused = errors.New("sorted bulk load refused")
 
 // loadRocksdbBulkWith is one bulk load of rows, sorted or not.
 func loadRocksdbBulkWith(ctx context.Context, conn *sqlx.Conn, schema, table, name string, rows []byte, sorted bool) (bool, string, error) {

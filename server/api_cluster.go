@@ -3905,6 +3905,11 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
 			return err
 		}
+	case "replication-plugin-rocksdb-sorted-bulk-load":
+		// a version's MyRocks parts bulk loaded sorted; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginRocksdbSortedBulkLoad(); err != nil {
+			return err
+		}
 	case "replication-plugin-init-lanes":
 		// an init's source read in lanes of its driving key at once; the plugin TOMLs follow
 		if err := mycluster.SwitchReplicationPluginInitLanes(); err != nil {

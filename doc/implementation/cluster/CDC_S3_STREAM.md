@@ -440,10 +440,12 @@ the in-flight tuner settling at 11-13. Decided:
    ColumnStore) takes no turn and is sliced, every writer writing at once.
    Writer memory (08/12): the pool runs at most `replication-plugin-init-writer-memory-mb` (0: an eighth of
    prov-db-memory) over the destination's cost per writer (`InitWriterCoster`: a MyRocks bulk load session
-   16 MB) writers at once, the status saying so when it bounds them. A MyRocks version part is bulk loaded
-   sorted (`rocksdb_bulk_load_allow_unsorted=0`: about 3 MB a session and a quarter faster; unsorted took
-   about 130 MB a session, part of it kept, and 16 sessions killed a 16 GB server twice), loaded again
-   unsorted when MyRocks refuses its order or an overlap.
+   160 MB, its unsorted bulk load) writers at once, the status saying so when it bounds them. A MyRocks
+   version part is bulk loaded unsorted by default (about 130 MB a session, part of it kept: 16 sessions
+   killed a 16 GB server three times); `replication-plugin-rocksdb-sorted-bulk-load` loads it sorted
+   (about 3 MB a session, a quarter faster), loaded again unsorted on a new session when MyRocks refuses
+   its order or an overlap. Off until the parts of a partition are proven in key order (a first try on a
+   test host was refused: one partition's rows come from several lanes).
    Only the engines that load an init concurrently take a window (`ConcurrentInitLoader`: InnoDB,
    RocksDB); Aria, ColumnStore and S3 keep one writer per table, and the store destinations
    (ClickHouse, Manticore, Elasticsearch) their own writers.

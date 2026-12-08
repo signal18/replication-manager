@@ -5,6 +5,7 @@ package cdc
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -86,13 +87,13 @@ func TestWindowWriterPool(t *testing.T) {
 // The pool's writers: the threads, at most the writer memory over the engine's cost per writer.
 func TestInitWriters(t *testing.T) {
 	idx := wire.Index{Name: "i", TargetEngine: "RocksDB"}
-	a := &applier{dest: InnoDB{}, cfg: wire.Config{InitWriterMemoryMB: 64}}
-	if n := a.initWriters(idx, 16); n != 4 {
-		t.Fatalf("64 MB at 16 MB per MyRocks writer: %d, want 4", n)
+	a := &applier{dest: InnoDB{}, cfg: wire.Config{InitWriterMemoryMB: 1280}}
+	if n := a.initWriters(idx, 16); n != 8 {
+		t.Fatalf("1280 MB at 160 MB per MyRocks writer: %d, want 8", n)
 	}
-	a.cfg.InitWriterMemoryMB = 2048
+	a.cfg.InitWriterMemoryMB = 4096
 	if n := a.initWriters(idx, 16); n != 16 {
-		t.Fatalf("room for 128: the threads, got %d", n)
+		t.Fatalf("room for 25: the threads, got %d", n)
 	}
 	if n := a.initWriters(wire.Index{Name: "i"}, 16); n != 16 {
 		t.Fatal("InnoDB: no cost, no bound", n)
@@ -100,5 +101,33 @@ func TestInitWriters(t *testing.T) {
 	a.cfg.InitWriterMemoryMB = 0
 	if n := a.initWriters(idx, 16); n != 16 {
 		t.Fatal("no budget: the threads", n)
+	}
+}
+
+// sortedDest refuses a sorted bulk load, takes the same rows unsorted.
+type sortedDest struct {
+	poolDest
+	sorted, unsorted atomic.Int32
+}
+
+func (d *sortedDest) Apply(ctx context.Context, c *sqlx.Conn, s, table string, t wire.TableFiles, f map[string][]byte, name string, k func([][]interface{}) error) (string, error) {
+	if t.BulkSorted {
+		d.sorted.Add(1)
+		return "", fmt.Errorf("%w: Error 2014: Rows must be inserted in primary key order during bulk load operation", ErrBulkSortedRefused)
+	}
+	d.unsorted.Add(1)
+	return "", nil
+}
+
+// MyRocks refusing a sorted part: the part is applied again unsorted, on a new session.
+func TestSortedBulkLoadRefusedFallsBack(t *testing.T) {
+	d := &sortedDest{}
+	a := &applier{dest: d, cfg: wire.Config{RocksdbSortedBulkLoad: true}}
+	w := &initWrite{groups: map[string]*partRows{"p1": {n: 1}}, targets: map[string]string{"p1": "t_p1"}}
+	if _, err := a.writeInitPart(context.Background(), nil, wire.Index{Name: "i"}, w, 1); err != nil {
+		t.Fatal(err)
+	}
+	if d.sorted.Load() != 1 || d.unsorted.Load() != 1 {
+		t.Fatalf("sorted %d unsorted %d, want 1 then 1", d.sorted.Load(), d.unsorted.Load())
 	}
 }

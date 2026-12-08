@@ -588,6 +588,7 @@ type Config struct {
 	ReplicationPluginLoadPkOrder             bool                         `mapstructure:"replication-plugin-load-pk-order" toml:"replication-plugin-load-pk-order" json:"replicationPluginLoadPkOrder"`
 	ReplicationPluginLoadPkRebuild           bool                         `mapstructure:"replication-plugin-load-pk-rebuild" toml:"replication-plugin-load-pk-rebuild" json:"replicationPluginLoadPkRebuild"`
 	ReplicationPluginInitLanes               bool                         `mapstructure:"replication-plugin-init-lanes" toml:"replication-plugin-init-lanes" json:"replicationPluginInitLanes"`
+	ReplicationPluginRocksdbSortedBulkLoad   bool                         `mapstructure:"replication-plugin-rocksdb-sorted-bulk-load" toml:"replication-plugin-rocksdb-sorted-bulk-load" json:"replicationPluginRocksdbSortedBulkLoad"`
 	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
 	ReplicationPluginS3Compression           string                       `mapstructure:"replication-plugin-s3-compression" toml:"replication-plugin-s3-compression" json:"replicationPluginS3Compression"`
 	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
