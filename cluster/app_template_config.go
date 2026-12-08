@@ -64,6 +64,10 @@ var appTemplateOwnedFields = []appTemplateOwnedField{
 	{"prov-app-agents", "ProvAppAgents", func(c *config.AppConfig) *string { return &c.ProvAppAgents }},
 	{"prov-app-ha-topology", "ProvAppHATopology", func(c *config.AppConfig) *string { return &c.ProvAppHATopology }},
 	{"prov-app-agents-failover", "ProvAppAgentsFailover", func(c *config.AppConfig) *string { return &c.ProvAppAgentsFailover }},
+	// the engine the app's configuration files are rendered for (APP_CONFIGURATOR.md): the
+	// catalogue's, with the start command that runs its script; a reset that left it out kept an
+	// app on its image's defaults when its template had moved to the configurator
+	{"prov-app-configurator", "ProvAppConfigurator", func(c *config.AppConfig) *string { return &c.ProvAppConfigurator }},
 }
 
 // IsAppTemplateOwnedSetting: a reset from the template overwrites this setting.

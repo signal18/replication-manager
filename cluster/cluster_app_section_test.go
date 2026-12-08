@@ -503,3 +503,24 @@ func TestApplyPeerAppEntryNameAndRemoval(t *testing.T) {
 		t.Fatalf("apps %d confs %d save %v", len(c.Apps), len(c.Conf.Apps), c.IsNeedConfigSave)
 	}
 }
+
+// The configurator engine is the template's: a reset sets it from the catalogue (an app made before
+// its template named one gets it, with the start command that runs its script), or keeps the
+// operator's when it is an override.
+func TestApplyTemplateProjectsConfigurator(t *testing.T) {
+	if !IsAppTemplateOwnedSetting("prov-app-configurator") {
+		t.Fatal("prov-app-configurator is template-owned")
+	}
+	dst := &config.AppConfig{ProvAppDockerCmd: "-- --skip_binary_checksum_checks=1", Deployment: config.NewDeploymentConfig()}
+	src := &config.AppConfig{ProvAppConfigurator: "clickhouse", ProvAppDockerCmd: "bash -c 'printenv APP_CONFIGURATOR_SCRIPT | sh; exec /entrypoint.sh'", Deployment: config.NewDeploymentConfig()}
+	ApplyTemplateOwnedProjection(dst, src, "clickhouse/clickhouse", "sha256:def")
+	if dst.ProvAppConfigurator != "clickhouse" || dst.ProvAppDockerCmd != src.ProvAppDockerCmd {
+		t.Fatalf("configurator %q cmd %q", dst.ProvAppConfigurator, dst.ProvAppDockerCmd)
+	}
+	dst.ProvAppConfigurator = "mine"
+	dst.ProvAppTemplateOverrides = []string{"prov-app-configurator"}
+	ApplyTemplateOwnedProjection(dst, src, "clickhouse/clickhouse", "sha256:def")
+	if dst.ProvAppConfigurator != "mine" {
+		t.Fatalf("an override kept: %q", dst.ProvAppConfigurator)
+	}
+}
