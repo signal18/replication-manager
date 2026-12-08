@@ -255,6 +255,8 @@ func (server *ServerMonitor) rejoinMaster() error {
 					return nil
 				}
 				if err != nil {
+					// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line, which must end with the server URL, as the mark of the
+					// divergent path of the rejoin: keep its wording.
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed to autojoin incremental to master %s", server.URL)
 					sstErr := server.RejoinMasterSST()
 					if sstErr != nil {
@@ -433,6 +435,8 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	cluster := server.ClusterGroup
 	if server.HasGTIDReplication() {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads the start of this line, "Found same or lower GTID", and its
+		// end, " and new elected master was <FailoverIOGtid>", as the mark of the synchronous rejoin: keep its wording.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", server.CurrentGtid.Sprint(), crash.FailoverIOGtid.Sprint())
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower sequence %s , %s", server.BinaryLogFile, server.BinaryLogPos)
@@ -744,6 +748,10 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 		return errors.New("autorejoin-force-restore is on can't just rejoin from current pos")
 	}
 
+	// testFailoverRejoinTaggedGtidDivergence (regtest/) tells the branch a rejoin took from the general-log lines of one
+	// attempt: it reads the start line below (which must end with the server URL), the "Crash info" line and, in it, the %+v field names
+	// URL, ElectedMasterURL, UnixTimestamp, FailoverIOGtidString and ArchiveDir of Crash, and the end line of the attempt ("Rejoin of ... ended:",
+	// crash.go). It reads them from the general-log ring, which can drop lines, and not every loss is detected: keep their wording and those field names.
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoin master incremental %s", server.URL)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash info %+v", crash)
 	server.Refresh()
@@ -1236,6 +1244,8 @@ func (server *ServerMonitor) isMySQLGtidAheadOfMasterElection(crash *Crash) bool
 	// FailoverIOGtid is fetch at failover from the executed set of the new master
 	// If the server can't be found in it, or with no sequence, can state cascading master failover
 	if !gtidHasSequence(*crash.FailoverIOGtid, serverID) {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+		// gives no verdict on the attempt: keep its wording.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
 		return true
 	}
@@ -1262,6 +1272,8 @@ func (server *ServerMonitor) isReplicationAheadOfMasterElection(crash *Crash) bo
 		// FailoverIOGtid is fetch at failover from show slave status of the new master
 		// If server-id can't be found in FailoverIOGtid can state cascading master failover
 		if crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()) == 0 {
+			// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+			// gives no verdict on the attempt: keep its wording.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
 			return true
 		}
