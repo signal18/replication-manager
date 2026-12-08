@@ -1159,6 +1159,9 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 			// a status line per batch_timeout_ms during the inits too: they run before the binlog
 			// loop and its ticker, and the index list showed an index "waiting", its rows read
 			// unknown, for the hours of a large init
+			if err := c.initsInPlace(jobs); err != nil {
+				fail(c, err)
+			}
 			stop := startInitStatus(c, time.Duration(cfg.BatchTimeoutMs)*time.Millisecond)
 			err := c.runInitJobs(applyCtx, c.initSrc, jobs)
 			stop()
