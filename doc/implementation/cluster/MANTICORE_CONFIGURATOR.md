@@ -1,6 +1,6 @@
 # Manticore configurator: searchd sized from the app plan
 
-A Manticore app (template `manticore`, `prov-app-configurator = manticore`) gets its searchd
+A Manticore app (template `manticore`, `app-monitor-mode = manticore`, whose monitor declares the manticore configurator) gets its searchd
 configuration from the configurator (`cluster/app_configurator.go`), like PHP and PostgreSQL: the
 moduleset `manticore.svc.mrm.db` (collector modulesets 370 ⊃ 369, rulesets 1196 ⊃ 1195, file
 variable `manticore_searchd_conf`; the collector is the reference, T21; its source in the back

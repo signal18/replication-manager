@@ -105,6 +105,9 @@ func (configurator *Configurator) CheckComplianceUpdate(pluginDataDir string) bo
 	pending := false
 	for _, t := range configurator.sortedModuleTypes() {
 		m := configurator.Modules[t]
+		if len(m.Compliance.Rulesets) == 0 {
+			continue // a part holding tags only: its moduleset loads with its first app
+		}
 		// Always use complianceCRC (json.Marshal) for consistent comparison: a BO file is
 		// unmarshalled first, then its CRC computed from the re-marshalled output.
 		crc := uint32(0)
@@ -164,6 +167,9 @@ func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string) e
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
 	for _, t := range configurator.sortedModuleTypes() {
+		if len(configurator.Modules[t].Compliance.Rulesets) == 0 {
+			continue // a part holding tags only: its moduleset loads with its first app
+		}
 		// the BO's push first; without it the change is an embedded module upgrade
 		if !configurator.reloadModuleFromDataDir(t, pluginDataDir) {
 			if err := configurator.loadModule(t); err != nil {
@@ -198,37 +204,44 @@ func acceptedFile(t string) string { return "accepted_compliance_" + t + ".json"
 // saveAcceptedCompliance writes the in-memory module of every type to disk so it survives binary
 // upgrades. The previous accepted version is renamed to .old so operators can diff what changed.
 func (configurator *Configurator) saveAcceptedCompliance() {
+	for _, t := range configurator.sortedModuleTypes() {
+		configurator.saveAcceptedModule(t)
+	}
+}
+
+// saveAcceptedModule writes the accepted copy of type t's moduleset (saveAcceptedCompliance).
+func (configurator *Configurator) saveAcceptedModule(t string) {
 	if configurator.WorkingDir == "" {
 		return
 	}
+	m := configurator.Modules[t]
+	if m == nil || len(m.Compliance.Rulesets) == 0 {
+		return // a part holding tags only: no moduleset to accept yet
+	}
+	path := filepath.Join(configurator.WorkingDir, acceptedFile(t))
 	// Write to temp file first, then rename atomically.
 	// Only rotate current→.old after the new file is safely written.
-	writeAtomically := func(path string, module config.Compliance) {
-		data, err := json.Marshal(module)
-		if err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to marshal compliance for %s: %s", path, err)
-			}
-			return
+	data, err := json.Marshal(m.Compliance)
+	if err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to marshal compliance for %s: %s", path, err)
 		}
-		tmpPath := path + ".tmp"
-		if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to write temp compliance file %s: %s", tmpPath, err)
-			}
-			return
-		}
-		if _, err := os.Stat(path); err == nil {
-			os.Rename(path, path+".old")
-		}
-		if err := os.Rename(tmpPath, path); err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to rename %s to %s: %s", tmpPath, path, err)
-			}
-		}
+		return
 	}
-	for _, t := range configurator.sortedModuleTypes() {
-		writeAtomically(filepath.Join(configurator.WorkingDir, acceptedFile(t)), configurator.Modules[t].Compliance)
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to write temp compliance file %s: %s", tmpPath, err)
+		}
+		return
+	}
+	if _, err := os.Stat(path); err == nil {
+		os.Rename(path, path+".old")
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to rename %s to %s: %s", tmpPath, path, err)
+		}
 	}
 }
 

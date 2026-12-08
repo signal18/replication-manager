@@ -3536,7 +3536,7 @@ func (repman *ReplicationManager) handlerMuxGetAppServiceConfig(w http.ResponseW
 }
 
 // @Summary Get App Configurator
-// @Description The configurator of an app that names an engine (prov-app-configurator: php, postgres, the product engines): its engine, the moduleset's copy (pull: the back office's, embedded), the plan it is sized from (the app's, or the database plan for an engine server) and its values, the sizing tokens, and the files its start command writes, rendered now without restarting anything. An app without an engine returns an empty engine; a render that fails returns its error in the body.
+// @Description The configurator of an app: the configurator type its monitor declares (app-monitor-mode: rdbms db, postgres, php, clickhouse, the product monitors), the cluster's moduleset of that type and its copy (pull: the back office's, embedded, accepted), the tags of the type that selected a ruleset, the plan it is sized from (the app's, or the database plan for an engine server) and its values, the sizing tokens, and the files its start command writes, rendered now without restarting anything. An app whose monitor declares no type returns an empty type; a render that fails returns its error in the body.
 // @Tags Apps
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)

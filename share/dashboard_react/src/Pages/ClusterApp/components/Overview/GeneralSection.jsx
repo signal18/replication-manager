@@ -84,13 +84,13 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
   const [resetImpactForceRefresh, setResetImpactForceRefresh] = useState(false)
   const [resetImpactChanges, setResetImpactChanges] = useState([])
   const haTopologyOptions = useMemo(() => ([{ value: 'failover', name: 'Failover' }, { value: 'flex', name: 'Flex' }]), []);
-  const monitorModeOptions = useMemo(() => ([{ value: 'port', name: 'Port (TCP connect to app-port)' }, { value: 'ping', name: 'Ping (ICMP echo to the host)' }, { value: 'http', name: 'HTTP (GET, expected status)' }, { value: 'https', name: 'HTTPS (GET, expected status)' }, { value: 'https-cert', name: 'HTTPS + certificate (valid, not expiring)' }, { value: 'redis', name: 'Redis / Valkey (product monitor: INFO)' }, { value: 'memcached', name: 'Memcached (product monitor: stats)' }, { value: 'manticore', name: 'Manticore (product monitor: SphinxQL status)' }, { value: 'elasticsearch', name: 'Elasticsearch (product monitor: cluster health, indices)' }, { value: 'kafka', name: 'Kafka (product monitor: brokers, topics, end offsets)' }, { value: 'rabbitmq', name: 'RabbitMQ (product monitor: management API overview, nodes, queues)' }, { value: 'clickhouse', name: 'ClickHouse (product monitor: system tables, memory, merges, parts)' }, { value: 'php', name: 'PHP-FPM (product monitor: the site, the pool status)' }, { value: 'rdbms', name: 'Database server (its monitor: the server row, no app check)' }]), []);
+  const monitorModeOptions = useMemo(() => ([{ value: 'port', name: 'Port (TCP connect to app-port)' }, { value: 'ping', name: 'Ping (ICMP echo to the host)' }, { value: 'http', name: 'HTTP (GET, expected status)' }, { value: 'https', name: 'HTTPS (GET, expected status)' }, { value: 'https-cert', name: 'HTTPS + certificate (valid, not expiring)' }, { value: 'redis', name: 'Redis / Valkey (product monitor: INFO)' }, { value: 'memcached', name: 'Memcached (product monitor: stats)' }, { value: 'manticore', name: 'Manticore (product monitor: SphinxQL status)' }, { value: 'elasticsearch', name: 'Elasticsearch (product monitor: cluster health, indices)' }, { value: 'kafka', name: 'Kafka (product monitor: brokers, topics, end offsets)' }, { value: 'rabbitmq', name: 'RabbitMQ (product monitor: management API overview, nodes, queues)' }, { value: 'clickhouse', name: 'ClickHouse (product monitor: system tables, memory, merges, parts)' }, { value: 'php', name: 'PHP-FPM (product monitor: the site, the pool status)' }, { value: 'rdbms', name: 'MariaDB / MySQL server (its monitor: the server row, no app check)' }, { value: 'postgres', name: 'PostgreSQL server (its monitor: the server row, no app check)' }]), []);
   const templateOptions = useMemo(() => {
     const templateList = Array.isArray(dockerTemplates) ? dockerTemplates : []
     return [{ name: 'Select Template', value: '' }, ...templateList.map(item => ({ name: item, value: item }))]
   }, [dockerTemplates])
   const {
-    provAppDockerImg = '', provAppDockerCmd = '', provAppTemplate = '', provAppStartTimeout = '', provAppConfigurator = '',
+    provAppDockerImg = '', provAppDockerCmd = '', provAppTemplate = '', provAppStartTimeout = '',
     provAppAgents = '', provAppHaTopology = '',
     provAppSizingMode: appSizingMode = '', provAppCpuCores = '', provAppMemory = '', provAppDiskSize = '',
     appS3Provider = false, appStateful = false, appMonitorMode = '', appMonitorPath = '', appMonitorExpectStatus = '', appMonitorCertExpireDays = 0, appMonitorInterval = 0, appIpv6ForwardPorts = '',
@@ -157,7 +157,6 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
   const onSaveDockerImage = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'prov-app-docker-img', value: value })), [clusterName, appId, dispatch])
   const onSaveDockerCmd = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'prov-app-docker-cmd', value: value })), [clusterName, appId, dispatch])
   const onSaveStartTimeout = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'prov-app-start-timeout', value: value })), [clusterName, appId, dispatch])
-  const onSaveConfigurator = useCallback((value) => dispatch(setAppSetting({ clusterName: clusterName, appId: appId, setting: 'prov-app-configurator', value: (value || '').trim() })), [clusterName, appId, dispatch])
   const onSaveAppAsTemplate = useCallback(() => dispatch(saveAppAsTemplate({ clusterName: clusterName, appId: appId, template: appName })), [clusterName, appId, appName, dispatch])
   const onResetAppFromTemplate = useCallback((value) => {
     const templateName = typeof value === 'string' ? value : value?.value || value?.name || ''
@@ -276,18 +275,6 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
             confirmTitle="Start Timeout Change"
             confirmBody='Start and image pull timeout of the container in the orchestrator (2m, 15m). Change "prov-app-start-timeout" to: '
             onSave={onSaveStartTimeout}
-          />
-        )
-      },
-      {
-        key: 'Configurator Engine',
-        value: (
-          <TextForm
-            value={provAppConfigurator}
-            placeholder='none (php, postgres, manticore...)'
-            confirmTitle="Configurator Engine Change"
-            confirmBody='Engine whose moduleset renders the configuration files from the app plan, written by the start command at the next start (see the Configurator tab). Change "prov-app-configurator" to: '
-            onSave={onSaveConfigurator}
           />
         )
       },
@@ -674,7 +661,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
 
     return rows
   }, [
-    appName, appHost, provAppDockerImg, onSaveDockerImage, provAppDockerCmd, onSaveDockerCmd, provAppConfigurator, onSaveConfigurator,
+    appName, appHost, provAppDockerImg, onSaveDockerImage, provAppDockerCmd, onSaveDockerCmd,
     onSaveAppAsTemplate, templateOptions, provAppTemplate, onPreviewTemplate,
     onResetAppFromTemplate, onRefreshAndResetAppFromTemplate,
     agentList, onAgentsChange, provAppAgents, onHATopologyChange, provAppHaTopology, haTopologyOptions, onMonitorModeChange, appMonitorMode, monitorModeOptions,

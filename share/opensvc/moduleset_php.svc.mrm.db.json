@@ -42,8 +42,8 @@
 				{
 					"var_author": "admin Manager", 
 					"var_class": "file", 
-					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/php/8.4/fpm/pool.d/zzz-cloud18-sizing.conf\",\"fmt\":\"; sized from the app plan by replication-manager\\n[global]\\nprocess_control_timeout = 30s\\n\\n[www]\\npm = dynamic\\npm.max_children = %%ENV:SVC_CONF_ENV_PHP_FPM_MAX_CHILDREN%%\\npm.start_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_START_SERVERS%%\\npm.min_spare_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_MIN_SPARE_SERVERS%%\\npm.max_spare_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_MAX_SPARE_SERVERS%%\\npm.max_requests = 500\\n\"}", 
-					"var_updated": "2026-11-23 13:30:01", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/php/8.4/fpm/pool.d/zzz-cloud18-sizing.conf\",\"fmt\":\"; sized from the app plan by replication-manager\\n[global]\\nprocess_control_timeout = 30s\\n\\n[www]\\npm = dynamic\\npm.max_children = %%ENV:SVC_CONF_ENV_PHP_FPM_MAX_CHILDREN%%\\npm.start_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_START_SERVERS%%\\npm.min_spare_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_MIN_SPARE_SERVERS%%\\npm.max_spare_servers = %%ENV:SVC_CONF_ENV_PHP_FPM_MAX_SPARE_SERVERS%%\\npm.max_requests = 500\\n; the pool status, served on its own listener (answers while the pool is busy) to the nginx status server (replication-manager's php monitor)\\npm.status_path = /fpm-status\\npm.status_listen = 127.0.0.1:9181\\n\"}", 
+					"var_updated": "2026-12-08 15:27:55", 
 					"var_name": "php_fpm_pool_sizing", 
 					"id": 6381
 				}, 
@@ -54,6 +54,14 @@
 					"var_updated": "2026-11-23 13:30:02", 
 					"var_name": "php_ini_sizing", 
 					"id": 6382
+				}, 
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/nginx/conf.d/zz-cloud18-fpm-status.conf\",\"fmt\":\"# written by replication-manager: the PHP-FPM pool status for its php monitor, on a port of its own\\n# (not routed: the cluster network only), passed to the pool's status listener\\nserver {\\n    listen 9180;\\n    listen [::]:9180;\\n    access_log off;\\n    location = /fpm-status {\\n        include fastcgi_params;\\n        fastcgi_param SCRIPT_NAME /fpm-status;\\n        fastcgi_param SCRIPT_FILENAME /fpm-status;\\n        fastcgi_pass 127.0.0.1:9181;\\n    }\\n    location / {\\n        return 404;\\n    }\\n}\\n\"}", 
+					"var_updated": "2026-12-08 15:27:55", 
+					"var_name": "php_fpm_status_nginx", 
+					"id": 6396
 				}
 			], 
 			"ruleset_public": false, 
@@ -86,4 +94,3 @@
 		}
 	]
 }
-

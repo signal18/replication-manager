@@ -629,6 +629,27 @@ CDC_CORE.md):
 - All three under the check's context deadline (F2); `documents`, `store_bytes`, `end_offsets` go to the
   graphs through the fixed metric key list.
 
+#### 4c. monitor_clickhouse and monitor_php (coded 08/12)
+
+Two more product plugins (`cluster/monitor_app_clickhouse.go`, `cluster/monitor_app_php.go`), so the
+ClickHouse and PHP apps get their configurator type from a monitor (CONFIGURATOR_TYPES.md: each
+monitor declares `ConfiguratorType()`, here `clickhouse` and `php`):
+- **clickhouse**: the HTTP interface on the app's port (8123), basic authentication as
+  `CLICKHOUSE_USER` (default `default`) with `CLICKHOUSE_PASSWORD`: `GET /ping`, then read-only GET
+  queries (TabSeparatedWithNames, each answer read up to 1 MiB): version, uptime, the tracked memory
+  (`MemoryTracking`) against `max_server_memory_usage` (`system.server_settings`, its own query: an
+  older server answers the rest), merges and queries running, the active parts, rows, bytes and
+  tables of the user databases, the partition with the most active parts. Findings: memory at 90% of
+  the limit `APPERR016` WARN (workload); a partition at `parts_to_delay_insert` (1000) `APPERR021`
+  WARN, at `parts_to_throw_insert` (3000) ERROR (inserts refused: the merges do not keep up).
+- **php**: `GET /` on the app's port (an answer below 500 is up; 502/504 is nginx without its
+  PHP-FPM: the app's failure), then the pool status `GET /fpm-status?json` on port 9180, the server
+  the php configurator writes (APP_CONFIGURATOR.md): processes active, idle, total and the most
+  active, connections accepted and their rate, listen queue, `max children reached`, slow requests.
+  The pool at `pm.max_children` since the last check, or requests in its listen queue, is
+  `APPERR018` WARN (workload). A status not served is `APPERR024` WARN in the config domain (an app
+  whose files predate the status server), never a failure.
+
 #### 5. States (T3), alerts (T5), bounds (F4/T18)
 
 Every state is **server level** (`ServerUrl` = the app host), new keys in `config.ClusterError`:

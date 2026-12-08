@@ -112,21 +112,27 @@ func (configurator *Configurator) Module(t string) *Module {
 }
 
 // mod returns the part of type t, made empty when absent (the tag operations of a type whose
-// moduleset is not loaded yet act on an empty part, read again when it loads).
+// moduleset is not loaded yet act on an empty part, read again when it loads). A new part goes into
+// a copy of the map, swapped in: a reader ranging over the map it took is never written under.
 func (configurator *Configurator) mod(t string) *Module {
-	if configurator.Modules == nil {
-		configurator.Modules = map[string]*Module{}
+	if m := configurator.Modules[t]; m != nil {
+		return m
 	}
-	m := configurator.Modules[t]
-	if m == nil {
-		m = &Module{Type: t, Moduleset: ModulesetOf(t)}
-		configurator.Modules[t] = m
+	m := &Module{Type: t, Moduleset: ModulesetOf(t)}
+	modules := make(map[string]*Module, len(configurator.Modules)+1)
+	for k, v := range configurator.Modules {
+		modules[k] = v
 	}
+	modules[t] = m
+	configurator.Modules = modules
 	return m
 }
 
 // EnsureModule loads the configurator part of type t when the cluster has none (the first app of
 // a type): its moduleset, the pull copy preferred when it parses, its tags from the configuration.
+// The accept flow is the one of every type: in approval mode (prov-auto-update-compliance off) the
+// copy accepted on disk wins and a newer moduleset waits for its accept (WARN0168); in trust mode
+// the moduleset loaded becomes the accepted copy.
 func (configurator *Configurator) EnsureModule(t string) (*Module, error) {
 	if !IsType(t) {
 		return nil, fmt.Errorf("configurator type %q: unknown", t)
@@ -134,12 +140,27 @@ func (configurator *Configurator) EnsureModule(t string) (*Module, error) {
 	if m := configurator.Module(t); m != nil && len(m.Compliance.Rulesets) > 0 {
 		return m, nil
 	}
+	configurator.complianceMu.Lock()
+	defer configurator.complianceMu.Unlock()
+	if m := configurator.Module(t); m != nil && len(m.Compliance.Rulesets) > 0 {
+		return m, nil // loaded by a concurrent caller
+	}
 	if err := configurator.loadModule(t); err != nil {
 		return nil, err
 	}
 	m := configurator.mod(t)
 	if configurator.PluginDataDir != "" {
 		configurator.reloadModuleFromDataDir(t, configurator.PluginDataDir)
+	}
+	if configurator.ClusterConfig.ProvAutoUpdateCompliance {
+		configurator.saveAcceptedModule(t)
+	} else if configurator.WorkingDir != "" {
+		if module := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, acceptedFile(t))); module != nil {
+			m.Compliance, m.Source = *module, "accepted"
+			m.Catalogue = catalogueOf(*module)
+		} else {
+			configurator.saveAcceptedModule(t) // the first moduleset of the type is its baseline
+		}
 	}
 	m.ActiveCRC = complianceCRC(m.Compliance)
 	return m, nil

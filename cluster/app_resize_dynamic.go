@@ -27,7 +27,7 @@ import (
 //     primitive of the database resize). The cap lives on the om3 slice when
 //     prov-db-docker-run-args-limit is off, as for a database; with it on, the docker
 //     --memory/--cpus of run_args binds and only a reprovision moves it;
-//   - the configuration follows: the app configurator (prov-app-configurator) renders its
+//   - the configuration follows: the app configurator (its monitor's type) renders its
 //     files again from the new plan (appConfiguratorSizing) into APP_CONFIGURATOR_SCRIPT,
 //     pushed by the update path of the app's keys (OpenSVCPushAppVariableMaps);
 //   - the app reloads: task#reload runs the template's APP_RELOAD_COMMAND in the PID
@@ -287,14 +287,15 @@ func (cluster *Cluster) openSVCResizeApp(app *App) (bool, error) {
 // rendered again and pushed with the app's keys, then task#reload on each node once the
 // node loaded the new keys.
 func (cluster *Cluster) reloadAppConfiguration(app *App) error {
-	// any configurator, not only a database engine (isDatabaseEngineApp): a php app's
+	// any configurator type, not only a database engine (isDatabaseEngineApp): a php app's
 	// files follow its plan too
-	if strings.TrimSpace(app.AppConfig.ProvAppConfigurator) == "" && appReloadCommand(app) == "" {
+	hasConfigurator := app.ConfiguratorType() != ""
+	if !hasConfigurator && appReloadCommand(app) == "" {
 		return nil // nothing in the app follows its size
 	}
 	svc := cluster.OpenSVCConnect()
 	nodes, anyNode := appInstanceNodes(app)
-	if strings.TrimSpace(app.AppConfig.ProvAppConfigurator) != "" {
+	if hasConfigurator {
 		if err := cluster.OpenSVCPushAppVariableMaps(app); err != nil {
 			return fmt.Errorf("configuration not pushed: %w", err)
 		}

@@ -64,10 +64,9 @@ var appTemplateOwnedFields = []appTemplateOwnedField{
 	{"prov-app-agents", "ProvAppAgents", func(c *config.AppConfig) *string { return &c.ProvAppAgents }},
 	{"prov-app-ha-topology", "ProvAppHATopology", func(c *config.AppConfig) *string { return &c.ProvAppHATopology }},
 	{"prov-app-agents-failover", "ProvAppAgentsFailover", func(c *config.AppConfig) *string { return &c.ProvAppAgentsFailover }},
-	// the engine the app's configuration files are rendered for (APP_CONFIGURATOR.md): the
-	// catalogue's, with the start command that runs its script; a reset that left it out kept an
-	// app on its image's defaults when its template had moved to the configurator
-	{"prov-app-configurator", "ProvAppConfigurator", func(c *config.AppConfig) *string { return &c.ProvAppConfigurator }},
+	// the app's monitor, which declares its configurator type (CONFIGURATOR_TYPES.md): the
+	// catalogue's, with the start command that runs the configurator's script
+	{"app-monitor-mode", "AppMonitorMode", func(c *config.AppConfig) *string { return &c.AppMonitorMode }},
 }
 
 // IsAppTemplateOwnedSetting: a reset from the template overwrites this setting.
@@ -160,6 +159,10 @@ func (cluster *Cluster) BuildAppConfigFromTemplate(app *App, templateName string
 		return nil, "", err
 	}
 	cluster.EncryptDeploymentSecrets(tempConfig.Deployment) // template literals (#2248)
+	// a template written before the configurator types names its engine: its monitor mode
+	if msg := migrateAppConfigurator(tempConfig); msg != "" {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App template %s: %s", templateName, msg)
+	}
 
 	if tempConfig.Deployment != nil {
 		if resolveErrs := tempConfig.Deployment.ResolvePaths(); len(resolveErrs) > 0 {

@@ -119,10 +119,11 @@ same app at the same moment keep the last one: accepted (active/standby).
   never listed. A reset keeps an overridden setting's value and an overridden variable's value and
   type (added back when the template has none). The reset preview lists each override with the
   template's value and "override kept". `settings/actions/template-override/clear/{key}` forgets one.
-- **The configurator engine is template-owned** (`prov-app-configurator`, 08/12): a reset sets it from
-  the catalogue with the start command that runs its script, so an app made before its template named
-  an engine moves to the configurator with one `apply-template`; left out of the owned settings, a
-  reset kept such an app on its image's defaults.
+- **The monitor mode is template-owned** (`app-monitor-mode`, which declares the configurator type,
+  CONFIGURATOR_TYPES.md; it replaced `prov-app-configurator`, 08/12): a reset sets it from the
+  catalogue with the start command that runs the configurator's script, so an app made before its
+  template had a configurator moves to it with one `apply-template`; an operator's mode set on
+  purpose is an override, kept.
 - **Drift, APPERR019** (config domain, WARN, `ConfigStateMachine`): the template's current
   version differs from the app's. Checked on the template refresh (`GetAppTemplates`, every 300
   ticks) and right after a template is saved, deleted, copied locally or refreshed from its

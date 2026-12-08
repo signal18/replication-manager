@@ -15,7 +15,7 @@ change. Off by default; cluster setting `prov-app-dynamic-resource`, the app sib
 | OpenSVC v3 | `openSVCApplyPGKeywords`: `pg_mem_limit` / `pg_cpu_quota` in DEFAULT, wait settled, `pg update` | `openSVCApplyServicePGKeywords` (the same primitive, generalized to a service and its nodes): every node of a flex app |
 | After start | `ArmOpenSVCPGCap` / `ApplyOpenSVCPGCapIfPending` (om3 applies pg keywords on a pg update only) | `App.ArmOpenSVCPGCap` at provision, start and restart, `App.ApplyOpenSVCPGCapIfPending` from the refresh once the app runs, on each node |
 | Docker cap | `prov-db-docker-run-args-limit` on: `--memory/--cpus` in run_args bind | same flag: on, the app keeps its run_args cap and the resize arms the reprovision; off, the template renders the pg keywords in DEFAULT (`appCapOnSlice`) |
-| Configuration | configurator values + `SET GLOBAL` | app configurator (`prov-app-configurator`) renders `APP_CONFIGURATOR_SCRIPT` again from the new plan (`appConfiguratorSizing`), pushed by `OpenSVCPushAppVariableMaps`; waits for the `cfg` object to load on each node |
+| Configuration | configurator values + `SET GLOBAL` | app configurator (the type its monitor declares) renders `APP_CONFIGURATOR_SCRIPT` again from the new plan (`appConfiguratorSizing`), pushed by `OpenSVCPushAppVariableMaps`; waits for the `cfg` object to load on each node |
 | Apply | `SET GLOBAL` | `task#reload` on each node: the template's `APP_RELOAD_COMMAND` |
 | Order | grow: cgroup then buffer pool; shrink: buffer pool then cgroup | grow: cap then reload (no reload when the cap could not grow: reprovision); shrink: reload then cap |
 | Other backends | k8sResizer, change script, restart | no live app path yet: `ConfigResizeApp` returns false, the reprovision stays |
@@ -65,10 +65,10 @@ database configurator reads its own: the copy the back office pushes through the
 collector reaches the apps at their next render without a new binary; otherwise the export
 embedded in the binary (`share/opensvc/`, listed in `share/embed.go`) is used.
 
-A configurator is not always a database. `prov-app-configurator` first served PostgreSQL,
+A configurator is not always a database. The app configurator first served PostgreSQL,
 where the app IS a database engine server of the cluster (a monitored server, its agents in
 `prov-db-agents`, the database plan and priority, rendered from `server.GetEnv()`). Those
-decisions now go through one rule, `isDatabaseEngineApp` (postgres, mariadb, mysql): a `php`
+decisions now go through one rule, `isDatabaseEngineApp` (monitor mode rdbms or postgres): a `php`
 configurator configures an application runtime, so the app stays an app, sized and rendered
 from its own APU plan. Before this rule, adding a `php` app registered it as a database
 server and its render failed on the missing PHP tokens.

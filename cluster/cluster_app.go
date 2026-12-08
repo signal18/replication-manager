@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -1085,6 +1086,10 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 			rollbackAddedApp()
 			return err
 		}
+		// a template written before the configurator types names its engine: its monitor mode
+		if msg := migrateAppConfigurator(appcnf); msg != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App template %s: %s", template, msg)
+		}
 		if err := cluster.ApplyAppDbDefaults(appcnf); err != nil { // app-db-auto-create set by the template itself
 			rollbackAddedApp()
 			return err
@@ -1205,15 +1210,10 @@ func (cluster *Cluster) appPlanReservation(now time.Time, appcnf *config.AppConf
 // actions. PostgreSQL servers are declared host:port/database.
 func (cluster *Cluster) registerEngineAppAsServer(appcnf *config.AppConfig) {
 	if !isDatabaseEngineApp(appcnf) {
-		return // no configurator, or one of an application runtime (php): an app, not a server
-	}
-	engine := strings.TrimSpace(appcnf.ProvAppConfigurator)
-	if m := strings.ToLower(strings.TrimSpace(appcnf.AppMonitorMode)); m == "" || m == "port" {
-		// a server of the cluster: its monitor is monitor_rdbms, the app runs no check of its own
-		appcnf.AppMonitorMode = AppMonitorModeRDBMS
+		return // its monitor is not the rdbms family's (a product, php, a port check): an app, not a server
 	}
 	host := appcnf.AppHost + ":" + appcnf.AppPort
-	if engine == "postgres" {
+	if appConfiguratorTypeOf(appcnf) == configurator.TypePostgres {
 		host += "/postgres"
 	}
 	if !strings.Contains(","+cluster.Conf.Hosts+",", ","+host+",") {

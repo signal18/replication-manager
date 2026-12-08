@@ -1,0 +1,122 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package configurator
+
+import (
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/signal18/replication-manager/utils/misc"
+)
+
+// The rendering of an app type's files (CONFIGURATOR_TYPES.md section 5): the rulesets of the
+// type's moduleset that apply (the unfiltered ones, and those whose filter matches a tag in force of
+// the type), their file variables under the app path prefix, with the env of the app (its plan) or
+// of its server (a database engine server). The cluster writes them as the app's configurator script
+// (APP_CONFIGURATOR_SCRIPT), the start command of its template running it before the engine.
+
+// AppPathPrefix is the path prefix of an app's files in a moduleset: the app's own root.
+const AppPathPrefix = "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%"
+
+// AppTokenRe matches a token of a moduleset variable.
+var AppTokenRe = regexp.MustCompile(`%%ENV:[A-Z0-9_]+%%`)
+
+// AppFile is one file a type's configurator renders: its path in the container and its content.
+type AppFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// appRuleApplies tells whether a ruleset of type t's moduleset renders for an app: one of the type's
+// configuration rulesets (<moduleset>.cnf...), unfiltered or filtered by a tag in force.
+func (configurator *Configurator) appRuleApplies(t, name, filter string) bool {
+	if !strings.HasPrefix(name, ModulesetOf(t)+".cnf") {
+		return false
+	}
+	return filter == "" || configurator.IsFilterInTags(t, filter)
+}
+
+// RenderAppFiles renders the files of type t for an app with env. A token the env does not
+// resolve refuses the render: an empty value in a configuration file is worse than no file. It
+// returns the files sorted by path and the tags of the type that selected a ruleset.
+func (configurator *Configurator) RenderAppFiles(t string, env map[string]string) ([]AppFile, []string, error) {
+	m := configurator.Module(t)
+	if m == nil || len(m.Compliance.Rulesets) == 0 {
+		return nil, nil, fmt.Errorf("configurator type %s: no moduleset loaded", t)
+	}
+	type fileVar struct {
+		Path    string `json:"path"`
+		Content string `json:"fmt"`
+	}
+	files := []AppFile{}
+	missing := map[string]bool{}
+	applied := map[string]bool{}
+	for _, rule := range m.Compliance.Rulesets {
+		if !configurator.appRuleApplies(t, rule.Name, rule.Filter) {
+			continue
+		}
+		for _, variable := range rule.Variables {
+			if variable.Class != "file" {
+				continue
+			}
+			var f fileVar
+			if err := json.Unmarshal([]byte(variable.Value), &f); err != nil {
+				return nil, nil, fmt.Errorf("moduleset %s variable %s does not parse: %w", m.Moduleset, variable.Name, err)
+			}
+			if !strings.HasPrefix(f.Path, AppPathPrefix+"/") || strings.HasSuffix(f.Path, "/") {
+				continue
+			}
+			fpath := path.Clean(strings.TrimPrefix(f.Path, AppPathPrefix))
+			for _, token := range AppTokenRe.FindAllString(fpath+f.Content, -1) {
+				if _, ok := env[token]; !ok {
+					missing[token] = true
+				}
+			}
+			files = append(files, AppFile{Path: misc.ExtractKey(fpath, env), Content: misc.ExtractKey(f.Content, env)})
+			if rule.Filter != "" {
+				for _, tag := range configurator.Tags(t) {
+					if filterMatchesTag(rule.Filter, tag) {
+						applied[tag] = true
+					}
+				}
+			}
+		}
+	}
+	if len(missing) > 0 {
+		tokens := make([]string, 0, len(missing))
+		for tok := range missing {
+			tokens = append(tokens, tok)
+		}
+		sort.Strings(tokens)
+		return nil, nil, fmt.Errorf("moduleset %s uses tokens an app does not provide: %s", m.Moduleset, strings.Join(tokens, ", "))
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	tags := make([]string, 0, len(applied))
+	for tag := range applied {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	return files, tags, nil
+}
+
+// AppTokens are the tokens type t's moduleset uses (the path tokens excepted) with their value in
+// env, by name without the %%ENV: %% wrapping.
+func (configurator *Configurator) AppTokens(t string, env map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, rule := range configurator.Rulesets(t) {
+		for _, variable := range rule.Variables {
+			for _, token := range AppTokenRe.FindAllString(variable.Value, -1) {
+				if val, ok := env[token]; ok && token != "%%ENV:POD%%" && token != "%%ENV:SVC_CONF_ENV_BASE_DIR%%" {
+					out[strings.TrimSuffix(strings.TrimPrefix(token, "%%ENV:"), "%%")] = val
+				}
+			}
+		}
+	}
+	return out
+}

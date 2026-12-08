@@ -1735,12 +1735,12 @@ func (cluster *Cluster) OpenSVCCreateAppVariableMaps(agent string, app *App) err
 		}
 	}
 
-	// App configurator (app_configurator.go): the engine's moduleset files, rendered from
-	// the database plan (initialized from the app plan the first time), travel as one config
-	// key the container start command writes out. Any configurator, not only a database
-	// engine (isDatabaseEngineApp): initDBSizingFromEngineApp is a no-op for an app that is
-	// not a server, and a php app renders from its own plan.
-	if app.AppConfig.ProvAppConfigurator != "" {
+	// App configurator (app_configurator.go): the files of the configurator type the app's
+	// monitor declares, rendered from the database plan for an engine server (initialized from
+	// the app plan the first time) or from the app's own plan, travel as one config key the
+	// container start command writes out. initDBSizingFromEngineApp is a no-op for an app that
+	// is not a server.
+	if app.ConfiguratorType() != "" {
 		cluster.initDBSizingFromEngineApp(app)
 		script, err := cluster.AppConfiguratorScript(app)
 		if err != nil {

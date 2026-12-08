@@ -504,23 +504,27 @@ func TestApplyPeerAppEntryNameAndRemoval(t *testing.T) {
 	}
 }
 
-// The configurator engine is the template's: a reset sets it from the catalogue (an app made before
-// its template named one gets it, with the start command that runs its script), or keeps the
-// operator's when it is an override.
-func TestApplyTemplateProjectsConfigurator(t *testing.T) {
-	if !IsAppTemplateOwnedSetting("prov-app-configurator") {
-		t.Fatal("prov-app-configurator is template-owned")
+// The monitor mode is the template's, and with it the configurator type: a reset sets it from the
+// catalogue (an app made before its template named one gets it, with the start command that runs
+// its script), or keeps the operator's when it is an override. A template still naming its engine
+// (prov-app-configurator) is migrated to the mode when it is read.
+func TestApplyTemplateProjectsMonitorMode(t *testing.T) {
+	if !IsAppTemplateOwnedSetting("app-monitor-mode") || IsAppTemplateOwnedSetting("prov-app-configurator") {
+		t.Fatal("app-monitor-mode is template-owned, prov-app-configurator is gone")
 	}
 	dst := &config.AppConfig{ProvAppDockerCmd: "-- --skip_binary_checksum_checks=1", Deployment: config.NewDeploymentConfig()}
-	src := &config.AppConfig{ProvAppConfigurator: "clickhouse", ProvAppDockerCmd: "bash -c 'printenv APP_CONFIGURATOR_SCRIPT | sh; exec /entrypoint.sh'", Deployment: config.NewDeploymentConfig()}
-	ApplyTemplateOwnedProjection(dst, src, "clickhouse/clickhouse", "sha256:def")
-	if dst.ProvAppConfigurator != "clickhouse" || dst.ProvAppDockerCmd != src.ProvAppDockerCmd {
-		t.Fatalf("configurator %q cmd %q", dst.ProvAppConfigurator, dst.ProvAppDockerCmd)
+	src := &config.AppConfig{ProvAppConfigurator: "clickhouse", AppMonitorMode: "port", ProvAppDockerCmd: "bash -c 'printenv APP_CONFIGURATOR_SCRIPT | sh; exec /entrypoint.sh'", Deployment: config.NewDeploymentConfig()}
+	if msg := migrateAppConfigurator(src); msg == "" || src.ProvAppConfigurator != "" || src.AppMonitorMode != "clickhouse" {
+		t.Fatalf("migration %q: %q %q", msg, src.ProvAppConfigurator, src.AppMonitorMode)
 	}
-	dst.ProvAppConfigurator = "mine"
-	dst.ProvAppTemplateOverrides = []string{"prov-app-configurator"}
 	ApplyTemplateOwnedProjection(dst, src, "clickhouse/clickhouse", "sha256:def")
-	if dst.ProvAppConfigurator != "mine" {
-		t.Fatalf("an override kept: %q", dst.ProvAppConfigurator)
+	if dst.AppMonitorMode != "clickhouse" || dst.ProvAppDockerCmd != src.ProvAppDockerCmd {
+		t.Fatalf("mode %q cmd %q", dst.AppMonitorMode, dst.ProvAppDockerCmd)
+	}
+	dst.AppMonitorMode = "http"
+	dst.ProvAppTemplateOverrides = []string{"app-monitor-mode"}
+	ApplyTemplateOwnedProjection(dst, src, "clickhouse/clickhouse", "sha256:def")
+	if dst.AppMonitorMode != "http" {
+		t.Fatalf("an override kept: %q", dst.AppMonitorMode)
 	}
 }

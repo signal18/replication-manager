@@ -1,13 +1,22 @@
 # App configurator
 
-`cluster/app_configurator.go`. An app template names an engine with `prov-app-configurator`
-(`php`, `postgres`, the product engines as their modulesets come). The engine's moduleset,
-an export of the OpenSVC collector (`share/opensvc/moduleset_<engine>.svc.mrm.db.json`, or the
-back office's copy in `<share>/plugins/data` when it parses: `loadAppConfiguratorModuleFrom`),
-is rendered with tokens computed from a plan and handed to the container as one config key,
-`APP_CONFIGURATOR_SCRIPT`: a shell script writing each file at its path. The template's start
-command runs it before the engine (`printenv APP_CONFIGURATOR_SCRIPT | sh; exec ...`), so a
-resize followed by a restart re-renders the files.
+`cluster/app_configurator.go`, `cluster/configurator/app_render.go`. An app's configurator type is
+the one **its monitor declares** (`App.ConfiguratorType`, CONFIGURATOR_TYPES.md): its database
+server's (`rdbms` → `db`, `postgres` → `postgres`), else its product monitor's (`clickhouse`, `php`,
+`manticore`, `elasticsearch`, `kafka`, `memcached`, `redis` → `valkey`, `rabbitmq`); a check without
+a monitor (`port`, `ping`, `http`...) declares none. The cluster's configurator part of that type
+(`Configurator.EnsureModule(type)`: the collector's export embedded in `share/opensvc/`, or the back
+office's pull copy in `<share>/plugins/data` when it parses, with the per-type accept flow) renders
+the files (`Configurator.RenderAppFiles`: the unfiltered rulesets of `<moduleset>.cnf` and those whose
+filter matches a tag in force of the type, `prov-<type>-tags`) with tokens computed from a plan. They
+are handed to the container as one config key, `APP_CONFIGURATOR_SCRIPT`: a shell script writing each
+file at its path. The template's start command runs it before the engine (`printenv
+APP_CONFIGURATOR_SCRIPT | sh; exec ...`), so a resize followed by a restart re-renders the files.
+
+`prov-app-configurator`, the key that named the engine before the configurator types, is a load-only
+field: `migrateAppConfigurator` turns it into the monitor mode that declares that type when an app
+configuration is loaded (`newAppList`, saved without the key) or a template is read (add, reset),
+then clears it.
 
 ## Engines
 
@@ -48,18 +57,28 @@ restarting or re-provisioning anything:
 
 | field | |
 |---|---|
-| `engine` | `prov-app-configurator`, empty when the app names none |
-| `source` | `pull` (the back office's copy) or `embedded` |
+| `type` | the configurator type the app's monitor declares, empty when none |
+| `moduleset` | the collector moduleset of the type |
+| `tags` | the tags of the type (`prov-<type>-tags`) that selected a ruleset |
+| `source` | `pull` (the back office's copy), `embedded` or `accepted` (approval mode) |
 | `plan`, `memoryMb`, `cores`, `iops` | `app` or `database`, and the values the render used |
 | `tokens` | the tokens the moduleset uses (path tokens excepted) and their values |
 | `files` | `{path, content}` as the start command writes them |
-| `error` | why the render fails (unknown engine, a token the app cannot provide) |
+| `error` | why the render fails (a token the app cannot provide, no file for an app) |
 
 A token whose name says it is a secret (`config.IsSecretVariableName`: password, secret,
 access/secret key...) reads `<redacted>` in `tokens` and in the files (F10). ACL: the rule
 `/configurator` on `GrantProvAppProvision`, the grant that reads the app's service definition.
 
 GUI: the app page has a **Configurator** tab (`Pages/ClusterApp/components/Configurator`, read
-only); the engine is edited in **App Overview** as *Configurator Engine*
-(`/settings/actions/set/prov-app-configurator/<engine>`, checked against the modulesets by
-`App.SetSetting`). A new engine applies at the next start.
+only): the type, the moduleset and its copy, the tags applied, the plan, the tokens and the files.
+The type follows the monitor mode, edited in **App Overview** (`app-monitor-mode`); a new type
+applies at the next start.
+
+## PHP: the pool status of the php monitor
+
+The php moduleset (collector 366) also serves the pool status the php product monitor reads
+(`monitor_app_php.go`): `pm.status_path = /fpm-status` on its own listener `pm.status_listen =
+127.0.0.1:9181` (answers while the pool is busy), and an nginx `conf.d/zz-cloud18-fpm-status.conf`
+server on port 9180 (`phpFPMStatusPort`, not routed: the cluster network only) passing to it. An
+app whose files predate it gets the config state APPERR024 until its next start.

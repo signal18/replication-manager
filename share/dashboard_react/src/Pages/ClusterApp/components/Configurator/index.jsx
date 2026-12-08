@@ -5,10 +5,11 @@ import { useSelector } from 'react-redux'
 import { clusterService } from '../../../../services/clusterService'
 import AccordionComponent from '../../../../components/AccordionComponent'
 
-// The app's configurator (GET apps/{app}/configurator): its engine (prov-app-configurator, set in
-// App Overview), the moduleset's copy, the plan it is sized from and the values used, the tokens,
-// and the files its start command writes, rendered now, read-only.
-function Configurator({ clusterName, appId, engine }) {
+// The app's configurator (GET apps/{app}/configurator): the configurator type its monitor declares
+// (app-monitor-mode, in App Overview), the cluster's moduleset of that type and its copy, the tags of
+// the type that selected a ruleset, the plan it is sized from and the values used, the tokens, and
+// the files its start command writes, rendered now, read-only.
+function Configurator({ clusterName, appId, monitorMode }) {
   const baseURL = useSelector((state) => state.auth.baseURL)
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
@@ -26,10 +27,10 @@ function Configurator({ clusterName, appId, engine }) {
       .finally(() => setLoading(false))
   }, [clusterName, appId, baseURL])
 
-  // reloaded when the engine changes in App Overview (the app's config is polled)
+  // reloaded when the monitor mode changes in App Overview (the app's config is polled)
   useEffect(() => {
     load()
-  }, [load, engine])
+  }, [load, monitorMode])
 
   if (loading && !view) {
     return <Spinner />
@@ -45,11 +46,11 @@ function Configurator({ clusterName, appId, engine }) {
   if (!view) {
     return null
   }
-  if (!view.engine) {
+  if (!view.type) {
     return (
       <Alert status='info'>
         <AlertIcon />
-        This app names no configurator engine (prov-app-configurator, in App Overview): its configuration files come from its image and template only.
+        The monitor of this app (app-monitor-mode, in App Overview) declares no configurator type: its configuration files come from its image and template only.
       </Alert>
     )
   }
@@ -57,10 +58,14 @@ function Configurator({ clusterName, appId, engine }) {
   return (
     <VStack align='stretch' spacing={4} width='100%'>
       <HStack spacing={3} wrap='wrap'>
-        <Text fontWeight='bold'>Engine</Text>
-        <Badge colorScheme='blue'>{view.engine}</Badge>
+        <Text fontWeight='bold'>Type</Text>
+        <Badge colorScheme='blue'>{view.type}</Badge>
         <Text fontWeight='bold'>Moduleset</Text>
-        <Badge colorScheme={view.source === 'pull' ? 'green' : 'gray'}>{view.source === 'pull' ? 'pull copy (back office)' : view.source || 'none'}</Badge>
+        <Badge colorScheme={view.source === 'pull' ? 'green' : 'gray'}>
+          {view.moduleset} {view.source === 'pull' ? 'pull copy (back office)' : view.source || 'none'}
+        </Badge>
+        <Text fontWeight='bold'>Tags</Text>
+        {(view.tags || []).length === 0 ? <Text>none applied</Text> : (view.tags || []).map((tag) => <Badge key={tag} colorScheme='purple'>{tag}</Badge>)}
         <Text fontWeight='bold'>Sized from</Text>
         <Badge>{view.plan === 'database' ? 'the database plan' : 'the app plan'}</Badge>
         <Text>
@@ -114,7 +119,7 @@ function Configurator({ clusterName, appId, engine }) {
 Configurator.propTypes = {
   clusterName: PropTypes.string.isRequired,
   appId: PropTypes.string.isRequired,
-  engine: PropTypes.string
+  monitorMode: PropTypes.string
 }
 
 export default Configurator

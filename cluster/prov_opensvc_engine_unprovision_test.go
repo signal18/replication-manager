@@ -14,7 +14,7 @@ func TestEngineAppOfServerResolvesTheMember(t *testing.T) {
 	if cl.engineAppOfServer(db) != nil {
 		t.Fatal("a plain database server has no engine app")
 	}
-	appcnf := &config.AppConfig{AppHost: "pg1", ProvAppConfigurator: "postgres", Deployment: &config.Deployment{}}
+	appcnf := &config.AppConfig{AppHost: "pg1", AppMonitorMode: "postgres", Deployment: &config.Deployment{}}
 	cl.Apps = []*App{{Name: "pg1", AppConfig: appcnf}}
 	pg := &ServerMonitor{Name: "pg1", Host: "pg1", ClusterGroup: cl}
 	if app := cl.engineAppOfServer(pg); app == nil || app.Name != "pg1" {

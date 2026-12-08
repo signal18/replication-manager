@@ -268,13 +268,6 @@ func (app *App) SetSetting(key, value string) error {
 			}
 		}
 		app.AppConfig.ProvAppStartTimeout = value
-	case "prov-app-configurator":
-		if value != "" {
-			if _, err := loadAppConfiguratorModule(app.ClusterGroup.appConfiguratorPluginDataDir(), value); err != nil {
-				return err
-			}
-		}
-		app.AppConfig.ProvAppConfigurator = value
 	case "prov-app-agents":
 		// The shape (prov-app-cpu-cores/memory/disk) is PER INSTANCE and never depends on
 		// the agent count; the instances follow the topology (flex = agents, failover = 1).
@@ -410,12 +403,13 @@ func (app *App) SetSetting(key, value string) error {
 		// product monitor plugin (redis, memcached..., monitor_app.go).
 		mode := strings.ToLower(strings.TrimSpace(value))
 		_, product := appProductMonitorByName(mode)
-		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && mode != AppMonitorModeRDBMS && !product {
-			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert, rdbms or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
+		rdbms := mode == AppMonitorModeRDBMS || mode == AppMonitorModePostgres
+		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && !rdbms && !product {
+			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert, rdbms, postgres or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
 		}
-		if mode == AppMonitorModeRDBMS && app.ClusterGroup != nil && app.ClusterGroup.engineServerOfApp(app) == nil {
-			// rdbms: the app's monitor is its database server; an app that is not one has none
-			return fmt.Errorf("app-monitor-mode rdbms: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", app.Name)
+		if rdbms && app.ClusterGroup != nil && !app.ClusterGroup.appIsMonitoredServer(app) {
+			// rdbms, postgres: the app's monitor is its database server; an app that is not one has none
+			return fmt.Errorf("app-monitor-mode %s: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", mode, app.Name)
 		}
 		app.AppConfig.AppMonitorMode = mode
 	case "app-ipv6-forward-ports":

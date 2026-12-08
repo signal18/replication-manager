@@ -368,8 +368,8 @@ var _ Monitor = (*App)(nil)
 func (app *App) Kind() string { return MonitorKindApp }
 
 // ConfiguratorType: the configurator type the app's monitor declares: the database server it runs
-// (an engine app: db or postgres), else its product monitor's (app-monitor-mode, whatever the
-// product monitoring switch), "" none.
+// (an engine app: db or postgres), else its monitor mode's (appConfiguratorTypeOf: rdbms, postgres,
+// a product monitor, whatever the product monitoring switch), "" none.
 func (app *App) ConfiguratorType() string {
 	if app == nil || app.AppConfig == nil {
 		return ""
@@ -379,10 +379,7 @@ func (app *App) ConfiguratorType() string {
 			return s.ConfiguratorType()
 		}
 	}
-	if m, ok := appProductMonitorByName(app.AppConfig.AppMonitorMode); ok {
-		return m.ConfiguratorType()
-	}
-	return ""
+	return appConfiguratorTypeOf(app.AppConfig)
 }
 
 // Check is the per-tick check of an app: its Refresh (the product check inside, when it has one).

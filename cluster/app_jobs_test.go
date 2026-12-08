@@ -9,7 +9,7 @@ import (
 
 func jobsTestApp(engine string, volumes ...*config.Volume) (*Cluster, *App) {
 	c := &Cluster{Name: "pgtest", Conf: &config.Config{ProvType: "docker"}}
-	a := &App{Name: "pg1", ClusterGroup: c, AppConfig: &config.AppConfig{ProvAppConfigurator: engine, Deployment: config.NewDeploymentConfig()}}
+	a := &App{Name: "pg1", ClusterGroup: c, AppConfig: &config.AppConfig{AppMonitorMode: engine, Deployment: config.NewDeploymentConfig()}}
 	a.AppConfig.Deployment.Storages.Volumes = volumes
 	return c, a
 }

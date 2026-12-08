@@ -45,7 +45,7 @@ func TestApplyAppRandomPassword(t *testing.T) {
 }
 
 func TestAppEngineSuperuser(t *testing.T) {
-	a := &App{Name: "pg1", AppConfig: &config.AppConfig{ProvAppConfigurator: "postgres", Deployment: config.NewDeploymentConfig()}}
+	a := &App{Name: "pg1", AppConfig: &config.AppConfig{AppMonitorMode: "postgres", Deployment: config.NewDeploymentConfig()}}
 	if appEngineSuperuser(a) != "postgres" {
 		t.Fatalf("default superuser: %s", appEngineSuperuser(a))
 	}
@@ -64,7 +64,7 @@ func TestAppEngineSuperuser(t *testing.T) {
 func TestAdoptEngineAppCredentialRefusals(t *testing.T) {
 	c := &Cluster{Name: "c", Conf: &config.Config{}}
 	c.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"db-servers-credential": {Value: "root:mariadb"}})
-	a := &App{Name: "pg1", Host: "pg1.c.svc.x", Port: "5432", AppConfig: &config.AppConfig{ProvAppConfigurator: "postgres", Deployment: config.NewDeploymentConfig()}}
+	a := &App{Name: "pg1", Host: "pg1.c.svc.x", Port: "5432", AppConfig: &config.AppConfig{AppMonitorMode: "postgres", Deployment: config.NewDeploymentConfig()}}
 	if c.adoptEngineAppCredential(a) {
 		t.Fatal("no generated password, nothing to adopt")
 	}

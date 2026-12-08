@@ -132,15 +132,23 @@ type Configurator struct {
 - 2a done (32434ca80): `Configurator.Modules`, the per-type load/reload/CRC/accept/save, the
   `prov-<type>-tags` keys, every tag caller on the per-type functions, WARN0168 and the compliance
   diff per type (GUI), `ConfiguratorType()` on the monitor interface and the product monitors.
-- 2b next, in this order: monitor_clickhouse and monitor_php (2d moved first: the migration needs
-  their modes), then the app path onto the modules: `App.ConfiguratorType()` from the declared
-  monitor mode (`rdbms` → db, `postgres` → postgres, the product monitors), the rendering through
-  `Configurator.Module(type)` filtered by its tags, and the deletion of `loadAppConfiguratorModule`,
-  `renderAppConfigurator` and `prov-app-configurator`. Migration on load (`newAppList` and the
-  template apply): `prov-app-configurator = postgres` → `app-monitor-mode = postgres`, `php` /
-  `clickhouse` → their monitor modes, `mariadb`/`mysql` → `rdbms`; the key is read once (a
-  load-only field cleared by the migration, never written back) and the templates of the catalogue
-  rewritten.
+- 2b done (08/12): monitor_clickhouse and monitor_php (MONITOR_PLUGIN.md 4c; the php moduleset
+  serves the pool status the php monitor reads, collector 366, APP_CONFIGURATOR.md); the app path on
+  the type modules: `App.ConfiguratorType()` from its server or its monitor mode
+  (`appConfiguratorTypeOf`: `rdbms` db, `postgres` postgres, a product monitor's),
+  `Configurator.EnsureModule(type)` with the per-type accepted copy (approval mode) and a
+  copy-on-write insertion in `Modules`, `Configurator.RenderAppFiles(type, env)` filtered by the
+  type's tags; deleted: `loadAppConfiguratorModule`, `loadAppConfiguratorModuleFrom`,
+  `renderAppConfigurator`, `renderAppConfiguratorFiles`, `appConfiguratorPluginDataDir`, the
+  `prov-app-configurator` setting, its GUI field and its template ownership (`app-monitor-mode` is
+  template-owned instead). `isDatabaseEngineApp` = monitor mode `rdbms` or `postgres`; the
+  registration no longer sets the mode. Migration (`migrateAppConfigurator`): on load (`newAppList`,
+  saved without the key) and on every template read (add, reset); `prov-app-configurator` is a
+  load-only field (`toml:",omitempty"`, `json:"-"`). The Configurator tab and endpoint show the type,
+  the moduleset and the tags applied. Templates: the 4.0.1 catalogue is the `release/4.0.1` branch of
+  the templates repository (app-monitor-mode, no prov-app-configurator, clickhouse), the default
+  `prov-app-template-repo-branch` of 4.0.1 (`config.DefaultAppTemplateRepoBranch`); `main` stays the
+  3.1 catalogue (3.1 has no product modulesets).
 - 2c: the per-type tag routes (`add-tag/{type}/{tag}`, `drop-tag/{type}/{tag}`) replacing the
   db/proxy ones, the GUI pills per type, the claims and the conflicts (`EnsureTag`).
 - 2e: T13 regtests for db and proxy at each sub-step.
@@ -152,7 +160,7 @@ From today's work (08/12), before this job:
 | Item | State | Decision needed / next |
 |---|---|---|
 | Configurator view (API + tab) | API proved on dev3; the tab never opened in a browser | a browser check at the plumbing milestone |
-| Product modulesets 368-380 | on the collector and embedded; their source files in the back office not committed yet; the back office's export pushes only the mariadb db/proxy and php modulesets | commit them in the back office; extend its export per type (the accept flow per type needs the pull copies) |
+| Product modulesets 368-380 | closed 08/12: sources and refresh export in the back office (`compliance/modulesets/`, `generate-compliance-refresh.sh`); new tag files of step 3 go to `compliance/tags/` | - |
 | Analytic tag | coded and on the collector; an existing analytic child does not carry it until an index is put (given at child creation and index put) | add it to the existing test child at its next deploy |
 | App disk live grow | coded, tested on dev3; not deployed on the test host; its cluster needs `prov-app-dynamic-resource` on and the Manticore app's `prov-app-disk-size` raised | at the next test host deploy |
 | Secret redaction | config-files API and the variables JSON; other surfaces not audited | audit the other endpoints that serve config or variables |
@@ -168,8 +176,9 @@ For this job:
 
 | Item | State |
 |---|---|
-| ClickHouse and PHP have no product monitor | decided 08/12: monitor_clickhouse (HTTP ping, system tables: version, memory, merges, parts) and monitor_php (php-fpm status/ping) written in this job; `prov-app-configurator` deleted |
+| ClickHouse and PHP have no product monitor | done 08/12 (2b): monitor_clickhouse, monitor_php; `prov-app-configurator` migrated and deleted |
 | Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL first; config-level tags for Manticore/Kafka after #1495 |
 | PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
 | PostgreSQL WAL sizing | to do on the collector (postgres moduleset, T21) as **base sizing** (decided: a 1 GB max_wal_size is wrong for any sized server; measured on an analytic PostgreSQL: 76 checkpoints in 36 min, the load from 161k to about 50k rows/s): max_wal_size 5% of prov-db-disk-size within [4 GB, 64 GB] (bounded, F3), min_wal_size 2 GB, checkpoint_timeout 15 min, checkpoint_completion_target 0.9, wal_compression lz4; a token for max_wal_size computed from the disk |
+| A php app whose operator chose an http check | the migration gives it `app-monitor-mode php` (its type needs its monitor); a custom `app-monitor-path` / expected status is no longer checked (the routes still are). Accepted 08/12: the php monitor checks the site (`GET /`) and the pool |
 | Accept flow per type | the accept of WARN0168 accepts every pending type at once (as db+proxy did); a per-type accept is open |

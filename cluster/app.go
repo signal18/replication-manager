@@ -150,11 +150,18 @@ func (cluster *Cluster) newAppList() error {
 	pending := make([]pendingApp, 0, len(confApps))
 	news3providers := make([]string, 0)
 
+	migrated := false
 	for k, appcnf := range confApps {
 		if appcnf.AppHost == "" {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
 				"Skipping app config at index %d: AppHost is empty (file may be incomplete)", k)
 			continue
+		}
+		// an app written before the configurator types named its engine (prov-app-configurator):
+		// its monitor mode now, saved without the key (CONFIGURATOR_TYPES.md section 6)
+		if msg := migrateAppConfigurator(appcnf); msg != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App %s: %s", appcnf.AppHost, msg)
+			migrated = true
 		}
 		app := NewApp(k, cluster, appcnf.AppHost+":"+appcnf.AppPort)
 		hostport := app.GetHost() + ":" + app.GetPort()
@@ -185,6 +192,9 @@ func (cluster *Cluster) newAppList() error {
 	cluster.Unlock()
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "Loaded %d apps", len(cluster.Apps))
+	if migrated {
+		cluster.Save()
+	}
 
 	cluster.LoadAllAppTemplateMD5Provisioned()
 

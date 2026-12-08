@@ -5970,7 +5970,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/configurator": {
             "get": {
-                "description": "The configurator of an app that names an engine (prov-app-configurator: php, postgres, the product engines): its engine, the moduleset's copy (pull: the back office's, embedded), the plan it is sized from (the app's, or the database plan for an engine server) and its values, the sizing tokens, and the files its start command writes, rendered now without restarting anything. An app without an engine returns an empty engine; a render that fails returns its error in the body.",
+                "description": "The configurator of an app: the configurator type its monitor declares (app-monitor-mode: rdbms db, postgres, php, clickhouse, the product monitors), the cluster's moduleset of that type and its copy (pull: the back office's, embedded, accepted), the tags of the type that selected a ruleset, the plan it is sized from (the app's, or the database plan for an engine server) and its values, the sizing tokens, and the files its start command writes, rendered now without restarting anything. An app whose monitor declares no type returns an empty type; a render that fails returns its error in the body.",
                 "produces": [
                     "application/json"
                 ],
@@ -30278,25 +30278,11 @@ const docTemplate = `{
                 }
             }
         },
-        "cluster.AppConfiguratorFile": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string"
-                },
-                "path": {
-                    "type": "string"
-                }
-            }
-        },
         "cluster.AppConfiguratorView": {
             "type": "object",
             "properties": {
                 "cores": {
                     "type": "integer"
-                },
-                "engine": {
-                    "type": "string"
                 },
                 "error": {
                     "type": "string"
@@ -30304,7 +30290,7 @@ const docTemplate = `{
                 "files": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/cluster.AppConfiguratorFile"
+                        "$ref": "#/definitions/configurator.AppFile"
                     }
                 },
                 "iops": {
@@ -30313,17 +30299,29 @@ const docTemplate = `{
                 "memoryMb": {
                     "type": "integer"
                 },
+                "moduleset": {
+                    "type": "string"
+                },
                 "plan": {
                     "type": "string"
                 },
                 "source": {
                     "type": "string"
                 },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "tokens": {
                     "type": "object",
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "type": {
+                    "type": "string"
                 }
             }
         },
@@ -33438,10 +33436,6 @@ const docTemplate = `{
                 "provAppAgentsFailover": {
                     "type": "string"
                 },
-                "provAppConfigurator": {
-                    "description": "engine whose moduleset (share/opensvc/moduleset_\u003cengine\u003e.svc.mrm.db.json) is rendered from the app plan and handed to the container (postgres); empty = none",
-                    "type": "string"
-                },
                 "provAppCpuCores": {
                     "type": "string"
                 },
@@ -34398,6 +34392,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "volumedir": {
+                    "type": "string"
+                }
+            }
+        },
+        "configurator.AppFile": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string"
+                },
+                "path": {
                     "type": "string"
                 }
             }

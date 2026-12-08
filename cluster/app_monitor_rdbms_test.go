@@ -26,7 +26,7 @@ func newRDBMSTestCluster(mode string) (*Cluster, *App, *ServerMonitor) {
 		Mutex:                &sync.Mutex{},
 		ErrState:             make(map[string]state.State),
 		AppErrConsecutiveMap: make(map[string]int),
-		AppConfig:            &config.AppConfig{AppHost: "db1", AppPort: "1", ProvAppConfigurator: "postgres", AppMonitorMode: mode, Deployment: &config.Deployment{}},
+		AppConfig:            &config.AppConfig{AppHost: "db1", AppPort: "1", AppMonitorMode: mode, Deployment: &config.Deployment{}},
 		ClusterGroup:         cl,
 		State:                stateMaster,
 		PrevState:            stateMaster,
@@ -37,7 +37,7 @@ func newRDBMSTestCluster(mode string) (*Cluster, *App, *ServerMonitor) {
 }
 
 func TestEngineAppMonitoredOnceByItsServer(t *testing.T) {
-	for _, mode := range []string{AppMonitorModeRDBMS, ""} {
+	for _, mode := range []string{AppMonitorModeRDBMS, AppMonitorModePostgres} {
 		cl, app, srv := newRDBMSTestCluster(mode)
 		if cl.appMonitorServer(app) != srv {
 			t.Fatalf("mode %q: the engine app's monitor is not its server", mode)
@@ -78,7 +78,7 @@ func TestAppCheckedItselfWithoutRDBMS(t *testing.T) {
 	}
 	// an app that is not a server of the cluster has no server to delegate to
 	cl2, app2, _ := newRDBMSTestCluster(AppMonitorModeRDBMS)
-	app2.AppConfig.ProvAppConfigurator = ""
+	cl2.Servers = nil
 	if cl2.appMonitorServer(app2) != nil {
 		t.Fatal("an app without an engine server has no rdbms monitor")
 	}
@@ -87,20 +87,20 @@ func TestAppCheckedItselfWithoutRDBMS(t *testing.T) {
 	}
 }
 
-func TestEngineAppRegisteredGetsRDBMS(t *testing.T) {
-	cl := &Cluster{Name: "c", Conf: &config.Config{}}
-	cnf := &config.AppConfig{AppHost: "db1", AppPort: "5432", ProvAppConfigurator: "postgres"}
-	func() {
-		defer func() { recover() }() // AddSeededServer needs a running cluster; the mode is set before
-		cl.registerEngineAppAsServer(cnf)
-	}()
-	if cnf.AppMonitorMode != AppMonitorModeRDBMS {
-		t.Fatalf("a PostgreSQL engine app registered as a server gets app-monitor-mode rdbms, got %q", cnf.AppMonitorMode)
+// An engine app is one its monitor mode makes a server of the cluster (rdbms, postgres): the mode
+// is its declaration (the template's, or the migration of prov-app-configurator), never set by the
+// registration; a php or product app is an app.
+func TestEngineAppDeclaredByItsMonitorMode(t *testing.T) {
+	for mode, want := range map[string]bool{AppMonitorModeRDBMS: true, AppMonitorModePostgres: true, "php": false, "redis": false, "port": false, "": false} {
+		if got := isDatabaseEngineApp(&config.AppConfig{AppMonitorMode: mode}); got != want {
+			t.Fatalf("isDatabaseEngineApp(mode %q) = %v", mode, got)
+		}
 	}
-	php := &config.AppConfig{AppHost: "web", AppPort: "80", ProvAppConfigurator: "php"}
+	cl := &Cluster{Name: "c", Conf: &config.Config{}}
+	php := &config.AppConfig{AppHost: "web", AppPort: "80", AppMonitorMode: "php"}
 	cl.registerEngineAppAsServer(php)
-	if php.AppMonitorMode != "" {
-		t.Fatalf("a php app is not a server: mode %q", php.AppMonitorMode)
+	if php.AppMonitorMode != "php" || cl.Conf.Hosts != "" {
+		t.Fatalf("a php app is not a server: mode %q hosts %q", php.AppMonitorMode, cl.Conf.Hosts)
 	}
 }
 

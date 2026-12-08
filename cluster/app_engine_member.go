@@ -132,19 +132,15 @@ func (cluster *Cluster) SizeEngineAppsFromDBPlan() {
 
 // AppMonitorModeRDBMS: the app-monitor-mode of an app whose monitor is a database server of the
 // cluster (monitor_rdbms): the app runs no check of its own, its state is its server's
-// (DEPLOY_VS_MONITOR_MODEL.md, step 1). A PostgreSQL engine app gets it at registration, and an
-// engine app with no mode set is taken as rdbms.
+// (DEPLOY_VS_MONITOR_MODEL.md, step 1). A MariaDB or MySQL engine app declares it (configurator
+// type db); a PostgreSQL engine app declares AppMonitorModePostgres, the same family.
 const AppMonitorModeRDBMS = "rdbms"
 
 // appMonitorServer is the ServerMonitor an app delegates its check to: its engine server when
-// its app-monitor-mode is rdbms, or unset on an engine app; nil for any other app (it checks
-// itself, or through its product plugin).
+// its app-monitor-mode is rdbms or postgres (isDatabaseEngineApp); nil for any other app (it
+// checks itself, or through its product plugin).
 func (cluster *Cluster) appMonitorServer(app *App) *ServerMonitor {
 	if app == nil || app.AppConfig == nil {
-		return nil
-	}
-	mode := strings.ToLower(strings.TrimSpace(app.AppConfig.AppMonitorMode))
-	if mode != AppMonitorModeRDBMS && mode != "" {
 		return nil
 	}
 	return cluster.engineServerOfApp(app)

@@ -72,16 +72,16 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
     )
   }, [clusterName, appConfig, user])
 
-  const appEngine = appConfig?.provAppConfigurator || ''
+  const appMonitorMode = appConfig?.appMonitorMode || ''
   const configuratorComponent = useMemo(() => {
     return (
       <Configurator
         clusterName={clusterName}
         appId={appId}
-        engine={appEngine}
+        monitorMode={appMonitorMode}
       />
     )
-  }, [clusterName, appId, appEngine])
+  }, [clusterName, appId, appMonitorMode])
 
   useEffect(() => {
     setCurrentTab(tab)

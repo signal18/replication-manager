@@ -1354,7 +1354,7 @@ type AppConfig struct {
 	ProvAppHATopology     string `mapstructure:"prov-app-ha-topology" toml:"prov-app-ha-topology" json:"provAppHaTopology"`
 	ProvAppAgentsFailover string `mapstructure:"prov-app-agents-failover" toml:"prov-app-agents-failover" json:"provAppAgentsFailover"`
 	ProvAppSizingMode     string `mapstructure:"prov-app-sizing-mode" toml:"prov-app-sizing-mode" json:"provAppSizingMode"`
-	ProvAppConfigurator   string `mapstructure:"prov-app-configurator" toml:"prov-app-configurator" json:"provAppConfigurator" groups:"apps"`         // engine whose moduleset (share/opensvc/moduleset_<engine>.svc.mrm.db.json) is rendered from the app plan and handed to the container (postgres); empty = none
+	ProvAppConfigurator   string `mapstructure:"prov-app-configurator" toml:"prov-app-configurator,omitempty" json:"-"`                               // load-only: the engine named before the configurator types, migrated to app-monitor-mode on load and cleared (cluster.migrateAppConfigurator), never written back
 	AppRandomPassword     string `secret:"true" mapstructure:"app-random-password" toml:"app-random-password" json:"appRandomPassword" groups:"apps"` // generated when the template references {{app.randompassword}}, stored encrypted
 	AppAPIToken           string `secret:"true" mapstructure:"app-api-token" toml:"app-api-token" json:"appApiToken"`                                 // minted when the template references {{app.api.token}} (#2158), stored encrypted
 	AppAPITokenID         string `mapstructure:"app-api-token-id" toml:"app-api-token-id" json:"appApiTokenId"`                                       // the token's id in the API token store, to renew and revoke it
@@ -5030,6 +5030,11 @@ func (conf *Config) LoadAppTemplateListWithRefresh(forceRefresh bool) ([]string,
 	return result, syncErr
 }
 
+// DefaultAppTemplateRepoBranch is the branch of the app templates repository a cluster reads when
+// it names none: release/4.0.1 holds the templates of the 4.0.1 configurator types (the app's
+// monitor mode declares its configurator, no prov-app-configurator), main those of 3.1.
+const DefaultAppTemplateRepoBranch = "release/4.0.1"
+
 // ErrAppTemplateRepoNotConfigured means the cluster simply has no
 // prov-app-template-repo set — a valid state (local/shared templates only),
 // not a sync failure.
@@ -5041,7 +5046,7 @@ func (conf *Config) ResolveAppTemplateRepoCacheDir() (string, error) {
 	}
 	branch := strings.TrimSpace(conf.ProvAppTemplateRepoBranch)
 	if branch == "" {
-		branch = "main"
+		branch = DefaultAppTemplateRepoBranch
 	}
 	sum := md5.Sum([]byte(strings.TrimSpace(conf.ProvAppTemplateRepo) + "::" + branch))
 	key := fmt.Sprintf("%x", sum)
@@ -5089,7 +5094,7 @@ func (conf *Config) SyncAppTemplateRepoCache(forceRefresh bool) (string, error) 
 
 	branch := strings.TrimSpace(conf.ProvAppTemplateRepoBranch)
 	if branch == "" {
-		branch = "main"
+		branch = DefaultAppTemplateRepoBranch
 	}
 
 	timeout := conf.ProvAppTemplateRepoTimeout
