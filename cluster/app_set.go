@@ -496,7 +496,11 @@ func (app *App) SetSetting(key, value string) error {
 			app.SetReprovCookie()
 		}
 	case "prov-app-disk-size":
+		old := app.AppConfig.ProvAppDisk
 		app.AppConfig.ProvAppDisk = value
+		if value != old && app.onAppDiskResize(old, value) {
+			break // its volumes moved live (prov-app-dynamic-resource, app_resize_disk.go)
+		}
 		if app.effectiveSizingMode() == config.AppSizingModeManual {
 			app.SetReprovCookie()
 		}

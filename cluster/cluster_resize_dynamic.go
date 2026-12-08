@@ -53,6 +53,10 @@ type ResourceResizer interface {
 	// app_resize_dynamic.go). False with no error: no live path on this backend, the
 	// caller keeps the reprovision.
 	ConfigResizeApp(app *App, grow bool) (bool, error)
+	// ResizeAppDisk moves the volumes of an app that follow its disk (prov-app-disk-size) to gb
+	// live, the app twin of ResizeDisk (app_resize_disk.go). False with no error: no live path
+	// on this backend, the caller keeps the reprovision.
+	ResizeAppDisk(app *App, gb int) (bool, error)
 }
 
 // scriptResizer is the client-overridable backend (F7): used in every
@@ -85,6 +89,10 @@ func (r scriptResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	return false, nil
 }
 
+// ResizeAppDisk: no live disk move through the change script (it resizes a server); the app
+// keeps its reprovision.
+func (r scriptResizer) ResizeAppDisk(app *App, gb int) (bool, error) { return false, nil }
+
 func (r scriptResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
 	r.cluster.LogModulePrintf(r.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 		"no live disk resize through the change script, scheduling reprovision on %s", server.URL)
@@ -112,6 +120,10 @@ func (r openSVCResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) 
 	return r.cluster.openSVCResizeDisk(server, gb)
 }
 
+func (r openSVCResizer) ResizeAppDisk(app *App, gb int) (bool, error) {
+	return r.cluster.openSVCResizeAppDisk(app, gb)
+}
+
 // restartResizer has no live resize path: it schedules a restart so the new size
 // applies on the next boot (K8s in-place not wired yet, or an orchestrator with
 // no live-resize primitive). Returns applied=false so the DB memory is not raised
@@ -135,6 +147,8 @@ func (r restartResizer) ConfigResize(server *ServerMonitor, grow bool) (bool, er
 func (r restartResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	return false, nil
 }
+
+func (r restartResizer) ResizeAppDisk(app *App, gb int) (bool, error) { return false, nil }
 
 func (r restartResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
 	r.cluster.LogModulePrintf(r.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
@@ -294,55 +308,72 @@ func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, 
 	if err != nil {
 		return false, err
 	}
-	id, err := svc.ResizeVolumeV3(ns, svcname, size)
+	applied, above, err := cluster.openSVCResizeVolume(ns, svcname, gb, server.URL)
 	if err != nil {
-		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize
-		// only grows": that is not a refusal of the move but the orchestrator not
-		// shrinking yet -- the declaration moved (env.size), the volume did not: tracked
-		// as WARN0221 until the om3 release that lowers a quota down to the used data.
-		if strings.Contains(err.Error(), "resize only grows") {
-			volBytes, verr := svc.GetVolumeSizeV3(ns, svcname)
-			if verr != nil {
-				volBytes = -1
-			}
-			server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: volBytes, Since: time.Now()}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, svcname, humanBytes(volBytes), gb, server.URL)
-			return false, nil
-		}
 		return false, err
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC volume resize queued on %s: %s/vol/%s -> %s (orchestration %s)", server.URL, ns, svcname, size, id)
-	// The action is a queued orchestration: read its outcome from the instance monitors
-	// so a refusal is tracked (WARN0226), not assumed applied.
-	outcome, err := svc.WaitVolumeResizeV3(ns, svcname, openSVCVolumeResizeTimeout)
+	if above != 0 {
+		// rc40 grows only: the declaration moved (env.size), the volume did not -- tracked as
+		// WARN0221 until the om3 release that lowers a quota down to the used data
+		server.DiskResizeRefused = nil
+		server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: above, Since: time.Now()}
+		return false, nil
+	}
+	if applied {
+		server.DiskQuotaAbove = nil
+	}
+	return applied, nil
+}
+
+// openSVCResizeVolume moves the om3 volume object <ns>/vol/<volname> to gb (its resize action,
+// a queued orchestration followed through the instance monitors): a database server's volume
+// (openSVCResizeDisk) or an app's (openSVCResizeAppDisk). above is the volume's size in bytes
+// when it stays above the size asked (rc40 grows only: a shrink answered "resize only grows",
+// or idle with the volume untouched; -1 when its size could not be read), 0 otherwise. A
+// refusal ("resize failed") or a resize that does not settle is an error. who names the owner
+// in the logs.
+func (cluster *Cluster) openSVCResizeVolume(ns, volname string, gb int, who string) (applied bool, above int64, err error) {
+	svc := cluster.OpenSVCConnect()
+	size := strconv.Itoa(gb) + "g"
+	id, err := svc.ResizeVolumeV3(ns, volname, size)
 	if err != nil {
-		return false, fmt.Errorf("resize queued (%s) but its outcome could not be read: %w", id, err)
+		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize
+		// only grows": not a refusal of the move but the orchestrator not shrinking yet
+		if strings.Contains(err.Error(), "resize only grows") {
+			volBytes, verr := svc.GetVolumeSizeV3(ns, volname)
+			if verr != nil || volBytes == 0 {
+				volBytes = -1
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), gb, who)
+			return false, volBytes, nil
+		}
+		return false, 0, err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC volume resize queued on %s: %s/vol/%s -> %s (orchestration %s)", who, ns, volname, size, id)
+	// The action is a queued orchestration: read its outcome from the instance monitors
+	// so a refusal is tracked (WARN0226 for a server), not assumed applied.
+	outcome, err := svc.WaitVolumeResizeV3(ns, volname, openSVCVolumeResizeTimeout)
+	if err != nil {
+		return false, 0, fmt.Errorf("resize queued (%s) but its outcome could not be read: %w", id, err)
 	}
 	switch outcome {
 	case "idle":
 		// Read the size back: rc40's action grows only ("asking for less is nothing to
-		// do"), so a shrink comes back "idle" with the volume untouched. That is a tracked
-		// state (WARN0221), cleared once a later resize brings the volume to the
-		// declared disk -- the om3 release that lowers a quota down to the used data.
-		if volBytes, verr := svc.GetVolumeSizeV3(ns, svcname); verr == nil {
-			if volBytes > int64(gb)*1024*1024*1024 {
-				server.DiskResizeRefused = nil
-				server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: volBytes, Since: time.Now()}
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, svcname, humanBytes(volBytes), gb, server.URL)
-				return false, nil
-			}
-			server.DiskQuotaAbove = nil
+		// do"), so a shrink comes back "idle" with the volume untouched.
+		if volBytes, verr := svc.GetVolumeSizeV3(ns, volname); verr == nil && volBytes > int64(gb)*1024*1024*1024 {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), gb, who)
+			return false, volBytes, nil
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"OpenSVC volume resize done on %s: %s/vol/%s is %s", server.URL, ns, svcname, size)
-		return true, nil
+			"OpenSVC volume resize done on %s: %s/vol/%s is %s", who, ns, volname, size)
+		return true, 0, nil
 	case "resize failed":
-		return false, fmt.Errorf("the orchestrator's instance resize of %s/vol/%s to %s failed (see: om %s/vol/%s logs)", ns, svcname, size, ns, svcname)
+		return false, 0, fmt.Errorf("the orchestrator's instance resize of %s/vol/%s to %s failed (see: om %s/vol/%s logs)", ns, volname, size, ns, volname)
 	default:
-		return false, fmt.Errorf("the resize of %s/vol/%s to %s did not settle within %s (orchestration %s)", ns, svcname, size, openSVCVolumeResizeTimeout, id)
+		return false, 0, fmt.Errorf("the resize of %s/vol/%s to %s did not settle within %s (orchestration %s)", ns, volname, size, openSVCVolumeResizeTimeout, id)
 	}
 }
 

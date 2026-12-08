@@ -206,6 +206,9 @@ func (r k8sResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	return false, nil
 }
 
+// ResizeAppDisk: no live PVC expansion yet; the app keeps its reprovision.
+func (r k8sResizer) ResizeAppDisk(app *App, gb int) (bool, error) { return false, nil }
+
 // ResizeDisk: PVC expansion is a later step (grow-only, storage-class dependent); until
 // then a disk change on Kubernetes schedules a reprovision.
 func (r k8sResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
