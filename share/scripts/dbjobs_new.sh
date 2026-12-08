@@ -1353,8 +1353,10 @@ run_cpimport() {
     "$CPIMPORT" "${args[@]}" "$db" "$table" <&4 >>"$out" 2>&1
     CPIMPORT_RC=$?
     exec 4<&- 4>&-
-    rows=$(grep -oiE 'rows? (inserted|loaded)[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)
-    errors=$(grep -oiE 'rows? (rejected|with errors?|in error)[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)
+    # cpimport's summary: "... N rows processed and M rows inserted." (or "Rows inserted: M"), the
+    # rejected rows likewise
+    rows=$(grep -oiE '[0-9]+ rows? inserted|rows? inserted[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+' | tail -1)
+    errors=$(grep -oiE '[0-9]+ rows? (rejected|with errors?)|rows? (rejected|with errors?)[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+' | tail -1)
     cpimport_result "${rows:-0}" "${errors:-0}" "$CPIMPORT_RC" false "$(tail -c 900 "$out")"
 }
 

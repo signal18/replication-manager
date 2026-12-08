@@ -1120,6 +1120,77 @@ one transaction and is not split. The checkpoints after the init keep one apply 
 parallel workers for them, and several Kafka producers or RabbitMQ channels per checkpoint, are the next
 step (each worker its own transaction and position, the checkpoint's position the lowest of them).
 
+### The cpimport loader (ColumnStore versions, 08/12)
+
+**Why.** A ColumnStore index loads through LOAD DATA, which MariaDB pipes row by row from one
+`mariadbd` thread into a cpimport child: 168k to 248k rows/s, one core. cpimport fed directly reads
+1.92M rows/s from stdin, 2.38M with `-r 4 -w 8` (more threads add nothing): about ten times faster.
+Two loaders on one ColumnStore table do not work: the second LOAD DATA or cpimport waits for the
+table lock about 10 s, then fails with ERROR 1030 and its rows are lost. ColumnStore needs a
+`/dev/shm` of about 2 GB, otherwise its workernode dies ("DBRM is in READ-ONLY mode").
+
+**Setting.** `replication-plugin-columnstore-cpimport`, off by default (cluster setting, its switch in
+the analytic child settings), written into the index TOMLs as `columnstore_cpimport` with
+`cpimport_bind` (repman's `http-bind-address`) and `cpimport_ports`
+(`scheduler-db-servers-sender-ports`, the range the database nodes reach repman on; empty: a port the
+system chooses). Only a **version's init** of a ColumnStore index uses it (a version built beside the
+live table, not partitioned, its table made by this process); the live stream keeps LOAD DATA.
+
+**The flow** (no file: the request and the result go over the plugin's wire):
+
+1. Plugin (`cluster/replplugin/cdc/cpimport.go`): at the first part with rows, it opens a TCP
+   receiver for the version's table (the first free port of `cpimport_ports`) and adds a
+   `wire.CpimportRequest{ID, Schema, Table, Addr, Token}` to every status line until answered. The
+   parts of the init are streamed **in order**, in the order the apply reaches them, into the one
+   connection that sent the token first, re-encoded for cpimport (`wire.EncodeCpimport`).
+2. repman (`cluster/cluster_replplugin_cpimport.go`): a new request ID arms the jobs task `cpimport`
+   on the child's server, the remote backup's path: the cookie dbjobs finds through
+   `needs/cpimport`, then `receive-task/cpimport` answers `RECEIVER_PORT=<port>
+   CPIMPORT_ARGS=<base64>` (the token, the database, the table, then `wire.CpimportArgs()`). The
+   port is kept out of the sender ports while armed. A request the plugin drops is withdrawn.
+3. dbjobs (`share/scripts/dbjobs_new.sh`, `run_cpimport`): a preflight (cpimport in the image or the
+   engines bundle's ColumnStore, `/etc/columnstore/Columnstore.xml`, `/dev/shm` of 1 GB or more, the
+   DBRM controller 8616 and the WriteEngineServer 8630), then `exec 4<>/dev/tcp/<repman>/<port>`, the
+   token written first, and `cpimport -s '\t' -E '"' -C '"' -e 0 -r 4 -w 8 <db> <table> <&4`. It
+   reports `job-state/cpimport/done|error` with the body's `result` member
+   (`replication-manager-cli job state --result`): rows, refused rows, exit code, message, preflight.
+4. repman writes `Input{Type:"cpimport-result"}` with `wire.CpimportResult{ID, Rows, Errors, Exit,
+   Message, Fallback}` on the plugin's stdin (the frame channel of the restores and the stream keys).
+5. The plugin ends the init only when cpimport loaded every row it streamed and refused none; then
+   `finishInit` as for LOAD DATA (the rows checked against the source's count, the version's catch-up
+   and switch).
+
+**Failures.**
+
+- The load never started (no connection within 3 min, or a fallback answer: the preflight failed,
+  no API jobs mode, the setting off, the target not a running server): nothing was streamed, the
+  part and the rest of the init go through LOAD DATA. A failed preflight raises **WARN0383** on the
+  server (configuration domain) until a load succeeds there.
+- A load that broke after its first row (the stream, cpimport's exit code, a refused row, a count
+  that differs): the version is dropped and built again from scratch (`rebuildVersion`, the path of
+  a version a stop interrupted: its abandon mark tells the publisher), with LOAD DATA for that table
+  in this process.
+- A version dropped (aborted, abandoned) closes its load: the stream breaks, cpimport rolls back.
+
+**Position.** A version's build is never resumed after a restart (it is dropped and built again), so
+its recorded position over parts streamed but not yet confirmed is never used to skip rows; the init
+is not done, nor the version switched, before cpimport's result says every row is loaded.
+
+**Never two loaders on one table.** One session per table in the plugin (a second is refused, no LOAD
+DATA into a table a session holds); one armed load per server and per table in repman (the jobs
+task's slot: a second request waits and its plugin falls back after its pickup wait).
+
+**The format** (`wire.EncodeCpimport`, the same bytes as LOAD DATA stores): LOAD DATA's escapes undone,
+NULL an empty field, the empty string, the text `\N` and a value holding a tab, a newline, a
+carriage return or a double quote enclosed in double quotes with the quote doubled (the escape
+character is the quote, so a backslash is data), DECIMAL and temporal values as their text.
+
+**Provisioning.** The jobs container of a ColumnStore server mounts ColumnStore's storage, its
+configuration (read-only) and the server's `/dev/shm` (where the BRM lives), and that `/dev/shm` is
+capped at 2 GB (it was 512 MB). Both come with the service definition, re-rendered at a restart from
+repman: no reprovision. cpimport comes from the image (signal18/mariadb-columnstore) or the engines
+bundle, mounted read-only in the jobs container.
+
 ### Elasticsearch destination (coded 04/12)
 
 `repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)
@@ -1891,6 +1962,9 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `cluster/replplugin/cdc/source.go`, `innodb.go`: the capture sources of other engines and the
   InnoDB destination they reuse (`CDC_SOURCES.md`).
 - `cluster/replplugin/plugins/columnstore/main.go`: the ColumnStore destination.
+- `cluster/replplugin/cdc/cpimport.go`, `cluster/cluster_replplugin_cpimport.go`: the cpimport loader
+  of ColumnStore versions (the plugin's receiver, repman's task), `run_cpimport` in
+  `share/scripts/dbjobs_new.sh`.
 - `cluster/replplugin/plugins/innodb/main.go`: the InnoDB destination.
 - `config/replplugin_index.go`, `cluster/cluster_replplugin_index.go`,
   `server/api_replplugin_index.go`: the index list, its save, its API.
