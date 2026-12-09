@@ -222,8 +222,10 @@ func (cluster *Cluster) reloadReplicationPluginIndex(name, by string) error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: %s.%s gone from the child, the reload rebuilds the index from scratch (no version beside it)", name, cluster.Name, e.SlaveSchema, strings.Join(gone, ", "))
 		}
 		// an index its store lost is loaded again in place: built beside, its live apply kept
-		// failing on the store's missing index and the new version never caught up (09/12)
-		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && cluster.Conf.ReplicationPluginReloadShadow && len(gone) == 0 && by != LinkByStoreLost {
+		// failing on the store's missing index and the new version never caught up (09/12); so is
+		// an index whose source lost its position (NeedsInit: error 1236), its capture unable to
+		// read from there for a version beside either
+		if st, err := wire.ReadState(wire.StatePath(path)); err == nil && st.GTID != "" && !st.NeedsInit && cluster.Conf.ReplicationPluginReloadShadow && len(gone) == 0 && by != LinkByStoreLost {
 			// versions (CDC_S3_STREAM.md): the process keeps its position and builds the index
 			// again as a new version beside the live one, switched in once caught up; the live
 			// version keeps serving and receiving the stream meanwhile

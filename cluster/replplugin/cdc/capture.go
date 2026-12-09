@@ -29,6 +29,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1216,7 +1217,24 @@ func runBinlog(c *capture, ap *applier, cfg wire.Config, state wire.State, sig <
 			if err == nil {
 				err = fmt.Errorf("the source stream ended")
 			}
+			if sourceLostPosition(err) {
+				// the source no longer has the feed's GTID: retrying never ends; the feed stops
+				// until a new initial load (ERR00140, an index reload in place)
+				stopSource(c, fmt.Errorf("%w: the source no longer holds GTID %s: %v", ErrNeedsInit, c.state.GTID, err))
+			}
 			fail(c, err)
 		}
 	}
+}
+
+// sourceLostPosition: the source refused to send its binary log from the feed's GTID (error 1236:
+// not in its binary logs, purged, or a former master's GTID its state lost at a reset): no retry
+// can succeed, the feed needs a new initial load. Seen on a test child (09/12): indexes at a
+// former master's GTID stayed failing on 1236 after a switchover, retried forever.
+func sourceLostPosition(err error) bool {
+	var me *mysql.MyError
+	if errors.As(err, &me) && me.Code == 1236 {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "ERROR 1236")
 }

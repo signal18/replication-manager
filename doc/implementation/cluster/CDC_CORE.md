@@ -967,6 +967,12 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   most once per 10 minutes per index; its link's WARN0352 says "by its store lost the index"):
   never left failed. That reload is always in place (its table emptied and filled again), never a
   version built beside: the live apply would keep failing on the store's missing index.
+- **A source that lost the feed's position (09/12)**: a binlog source that refuses the feed's GTID
+  with error 1236 (purged, or a former master's GTID its state lost at a reset) is never retried:
+  the capture records it in its State (`NeedsInit`, `sourceLostPosition`), repman keeps the feed
+  stopped with ERR00140, and the index's reload (API or GUI) is then in place (a version beside
+  would read from the same lost position). Seen on a test child: indexes at a former master's GTID
+  retried 1236 for ever after a switchover.
 - **Memcached evicts the schema key: written again (09/12)**: Memcached pins no key, so under
   memory pressure it evicts the schema key like any document; the apply then stopped for good
   ("no schema in the store", a test child after a switchover, 09/12). A store that evicts

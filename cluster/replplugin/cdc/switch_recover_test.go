@@ -6,11 +6,14 @@ package cdc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
@@ -115,5 +118,18 @@ func TestReplaceGapByVersion(t *testing.T) {
 	va := &applier{tr: q, cfg: a.cfg, versionUUID: nu}
 	if covered, _ := va.replaceGapByVersion(context.Background(), nil, &done, applied, 2); covered {
 		t.Fatal("a version's path covered")
+	}
+}
+
+// A source that refuses the feed's GTID (1236) lost its position: a new initial load, never a retry.
+func TestSourceLostPosition(t *testing.T) {
+	if !sourceLostPosition(&mysql.MyError{Code: 1236, Message: "not in the master's binlog"}) {
+		t.Fatal("MyError 1236")
+	}
+	if !sourceLostPosition(fmt.Errorf("canal: %w", errors.New("ERROR 1236 (HY000): Error: connecting slave requested to start from GTID 1-1-5"))) {
+		t.Fatal("wrapped text 1236")
+	}
+	if sourceLostPosition(errors.New("connection refused")) || sourceLostPosition(nil) {
+		t.Fatal("other errors are retried")
 	}
 }
