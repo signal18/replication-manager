@@ -1119,7 +1119,11 @@ func (cluster *Cluster) OpenSVCPushAppVariableMaps(app *App) error {
 	} else {
 		agentName = agent.Node_name
 	}
-	return cluster.OpenSVCCreateAppVariableMaps(agentName, app)
+	if err := cluster.OpenSVCCreateAppVariableMaps(agentName, app); err != nil {
+		return err
+	}
+	app.configPushPending.Store(false) // the maps carry the plan in force
+	return nil
 }
 
 // OpenSVCUpdateAppConfig is update-opensvc-config: it pushes the app's config/secret maps,

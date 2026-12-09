@@ -574,6 +574,16 @@ func (m *appActionMember) Act(a DeployAction) error {
 	if err := orch.RefreshAppServiceDefinition(m.app); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlWarn, "Action %s: app %s starts on its current definition, the refresh failed: %s", a, m.app.Name, err)
 	}
+	// a plan change not pushed yet (configPushPending): the config and secret maps first, the
+	// configurator's script among them, so the instance starts on the plan its definition now caps
+	if m.app.configPushPending.Load() {
+		if err := orch.UpdateAppConfig(m.app); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+			m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlWarn, "Action %s: app %s starts on its former configuration, the push of its plan change failed: %s", a, m.app.Name, err)
+		} else if err == nil {
+			m.app.configPushPending.Store(false)
+			m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlInfo, "Action %s: app %s: its plan change pushed (config and secret maps) before its start", a, m.app.Name)
+		}
+	}
 	return nil
 }
 
