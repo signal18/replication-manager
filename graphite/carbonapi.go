@@ -665,7 +665,6 @@ func RunCarbonApi(conf *config.Config) {
 	var cacheType string = "mem"
 	var mc string = ""
 	var memsize int = 200
-	var cpus int = 0
 	var tz string = ""
 
 	interval := 60 * time.Second
@@ -746,10 +745,7 @@ func RunCarbonApi(conf *config.Config) {
 		LogApi.Infof("using fixed timezone %s, offset %d ", defaultTimeZone.String(), offs)
 	}
 
-	if cpus != 0 {
-		LogApi.Println("using GOMAXPROCS", cpus)
-		runtime.GOMAXPROCS(cpus)
-	}
+	// the embedded carbonapi never sets the process-wide GOMAXPROCS: replication-manager owns it
 
 	if envhost := os.Getenv("GRAPHITEHOST") + ":" + os.Getenv("GRAPHITEPORT"); envhost != ":" || graphiteHost != "" {
 
