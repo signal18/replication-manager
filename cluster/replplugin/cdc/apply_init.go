@@ -662,8 +662,12 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 	if err == nil && pt != nil {
 		var q string
 		top, ok := int64(0), false
+		low, lowOK := int64(0), false
 		for _, tf := range m.Tables {
 			tt, tok := pt.p.startOf(tf.Partition)
+			if tok && (!lowOK || tt < low) {
+				low, lowOK = tt, true
+			}
 			if !tok {
 				// a file the publisher did not split: its rows read for their latest value (a part
 				// it split names its partition: a gigabyte decoded row by row took 27 s, 04/12)
@@ -673,8 +677,20 @@ func (a *applier) prepareInitPart(ctx context.Context, db *sqlx.DB, idx wire.Ind
 				top, ok = tt, true
 			}
 		}
-		if q, err = pt.ensure(ctx, conn, time.Now().UTC(), top, ok); err != nil {
-			err = fmt.Errorf("%w (%s)", err, q)
+		if kept, on := pt.p.keptFrom(time.Now().UTC()); on && lowOK && low < kept {
+			low = kept // the rows past the purge horizon are never written (initGroups)
+		}
+		// the partitions below the first one the part's rows go to: an init whose earliest value
+		// was not read before its rows (the table made from the current period)
+		if lowOK {
+			if q, err = pt.ensureBelow(ctx, conn, low); err != nil {
+				err = fmt.Errorf("%w (%s)", err, q)
+			}
+		}
+		if err == nil {
+			if q, err = pt.ensure(ctx, conn, time.Now().UTC(), top, ok); err != nil {
+				err = fmt.Errorf("%w (%s)", err, q)
+			}
 		}
 	}
 	closeConn(conn)

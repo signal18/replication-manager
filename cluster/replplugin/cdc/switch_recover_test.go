@@ -185,3 +185,22 @@ func TestLazyInitSplit(t *testing.T) {
 		t.Fatalf("from %q", from)
 	}
 }
+
+// No earliest value at all (its reader makes the lower partitions): each row goes to its own
+// period, the NULL rows held from part to part and sent with the init-end to the lowest period.
+func TestUnboundedInitSplit(t *testing.T) {
+	e := wire.SchemaElement{Index: "i", Schema: "s", Table: "t", PartitionColumn: "d", PartitionPeriod: "day",
+		Columns: []wire.Column{{Name: "id"}, {Name: "d", Nullable: true}}}
+	s, _ := newLazyInitSplit(e)
+	s.unbounded = true
+	if got := s.ofRaw([][]byte{[]byte("1"), []byte("2024-03-05")}); got != "p20240305" {
+		t.Fatal(got)
+	}
+	if got := s.ofRaw([][]byte{[]byte("2"), nil}); got != initNullPart {
+		t.Fatalf("a NULL is held: %q", got)
+	}
+	s.ofRaw([][]byte{[]byte("3"), []byte("2023-01-02")})
+	if got := s.lowest(); got != "p20230102" {
+		t.Fatal(got)
+	}
+}

@@ -1251,6 +1251,10 @@ type initJob struct {
 	// sortNote why when one is set (WARN0385)
 	sort     *sortKey
 	sortNote string
+	// rowsMakePartitions: its reader makes the partitions below the destination's first one as the
+	// rows routed to them come (ensureBelow): the partition column's earliest value is never read
+	// (capture.rowsMakePartitions)
+	rowsMakePartitions bool
 }
 
 // progress is the job's line of the status (wire.InitProgress).
@@ -1480,6 +1484,10 @@ type initSplit struct {
 	seen     int64
 	seenFrom string
 	seenAny  bool
+	// unbounded: no earliest value is ever read (initJob.rowsMakePartitions): each row goes to its
+	// own period, the reader making the lower partitions; a NULL is held (initNullPart) until the
+	// init-end, then goes to the lowest period routed (lowest), the destination's first partition
+	unbounded bool
 	// from: the earliest value resolve settled on (the -schema element's PartitionFrom), set
 	// before ready is closed
 	from string
@@ -1531,9 +1539,37 @@ func (s *initSplit) resolve(from string) string {
 	return from
 }
 
+// initNullPart is the key, in an init's parts, of the rows whose partition value is NULL while the
+// destination's first partition is not known (initSplit.unbounded): held from part to part, and
+// sent with the init-end to the lowest period routed.
+const initNullPart = "\x00null"
+
+// lowest is the partition of the lowest period an unbounded split routed a row to, the current
+// period's when none (the one the reader makes the destination from).
+func (s *initSplit) lowest() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seenAny {
+		return s.p.name(s.seen)
+	}
+	return s.p.name(s.p.start(s.p.firstValue("", time.Now().UTC())))
+}
+
 // route is the partition of a row whose partition value is v (nil a NULL).
 func (s *initSplit) route(v interface{}) string {
 	o, ok := s.p.value(v)
+	if s.unbounded {
+		if !ok {
+			return initNullPart
+		}
+		st := s.p.start(o)
+		s.mu.Lock()
+		if !s.seenAny || st < s.seen {
+			s.seen, s.seenAny = st, true
+		}
+		s.mu.Unlock()
+		return s.p.name(st)
+	}
 	if !ok && s.ready != nil {
 		<-s.ready // a NULL goes to the first period: known once the earliest value is
 	}
@@ -1610,7 +1646,17 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	es, lazy := j.src.(*selectSource)
 	lazy = lazy && elem.PartitionColumn != "" && es.partColumn != ""
 	var fromErr error
-	if lazy {
+	if lazy && j.rowsMakePartitions {
+		// no earliest value at all: the reader makes the lower partitions from the rows' own
+		// periods as they come (the init reads every row; a MIN beside them was a second full scan
+		// of the source, competing with the readers: 110 s against 98 s on dev3, 09/12)
+		lazy = false
+		if split, err2 = newLazyInitSplit(elem); err2 != nil {
+			return "", err2
+		}
+		split.unbounded = true
+		elem.PartitionFrom = ""
+	} else if lazy {
 		if split, err2 = newLazyInitSplit(elem); err2 != nil {
 			return "", err2
 		}
@@ -1676,6 +1722,10 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		if last {
 			m.Init.Rows = j.rows.Load() // the init-end: the rows read, checked by the reader
 		}
+		// the NULL rows of an unbounded split: held until the init-end, then sent to its lowest
+		// period (initNullPart)
+		held := parts[initNullPart]
+		delete(parts, initNullPart)
 		for _, name := range slices.Sorted(maps.Keys(parts)) {
 			suffix := ""
 			if name != "" {
@@ -1687,7 +1737,16 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 				Inserts: fmt.Sprintf("init-%d%s.inserts.tsv", n, suffix)})
 		}
 		c := cutPart{m: m, parts: parts}
+		if held != nil && last {
+			f := fmt.Sprintf("init-%d.null.inserts.tsv", n)
+			m.Tables = append(m.Tables, wire.TableFiles{Schema: elem.Schema, Table: elem.Table, KeyColumns: elem.DeleteKey, KeyPositions: j.keyPos, InsertRows: held.n, Partition: split.lowest(), Inserts: f})
+			c.m, c.parts[initNullPart], c.fileKey = m, held, map[string]string{f: initNullPart}
+			held = nil
+		}
 		parts, total = map[string]*initPart{}, initPart{}
+		if held != nil {
+			parts[initNullPart] = held
+		}
 		return c
 	}
 	send := func(c cutPart) error {
@@ -1703,7 +1762,11 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		var held []*spoolFile
 		var err error
 		for _, t := range c.m.Tables {
-			pp := c.parts[t.Partition]
+			key := t.Partition
+			if k, ok := c.fileKey[t.Inserts]; ok {
+				key = k
+			}
+			pp := c.parts[key]
 			files[t.Inserts] = pp.rows
 			if pp.sf != nil {
 				held = append(held, pp.sf)
@@ -2005,6 +2068,7 @@ func (c *capture) runInitJobs(ctx context.Context, src *sqlx.DB, jobs []*initJob
 			return nil
 		}
 		stopCollect := collectEvery(&c.mu, func() *pusher { return c.push })
+		j.rowsMakePartitions = c.rowsMakePartitions()
 		gtid, err := runInit(ctx, j, before, func(m wire.Manifest, files map[string][]byte) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -2073,4 +2137,13 @@ func (c *capture) describe(d string) {
 	c.mu.Lock()
 	c.st.Description = d
 	c.mu.Unlock()
+}
+
+// rowsMakePartitions: this capture's reader makes the partitions below its destination's first one
+// as the rows routed to them come (partitionedTable.ensureBelow), so its inits never read the
+// partition column's earliest value: a reader in this process (a publisher of a stream read
+// elsewhere cannot tell its readers' destination) whose destination is not a VersionKeeper (S3:
+// its partitions live in objects of its own, a Spider front).
+func (c *capture) rowsMakePartitions() bool {
+	return c.ap != nil && c.ap.keeper() == nil
 }

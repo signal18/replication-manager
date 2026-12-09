@@ -71,6 +71,9 @@ func spoolRoom() error {
 type cutPart struct {
 	m     wire.Manifest
 	parts map[string]*initPart
+	// fileKey: the part's key in parts of a file whose partition is not that key (the NULL rows
+	// held until the init-end, initNullPart), by its Inserts file
+	fileKey map[string]string
 }
 
 // release removes the spooled files of a part never sent.

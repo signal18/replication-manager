@@ -101,6 +101,63 @@ func AddRangePartitions(ctx context.Context, conn *sqlx.Conn, schema, table stri
 	return query, err
 }
 
+// SplitFirstRangePartition gives schema.table, partitioned by RANGE, the partitions lower lying
+// below its first partition first (whose range holds every lower value until then), first keeping
+// its own bound: an init's rows routed below the period the destination was made from (its earliest
+// value no longer read before the load, 09/12). MariaDB and MySQL: ALTER TABLE ... REORGANIZE
+// PARTITION first INTO (lower..., first): the rows of first, if any, go to their partition.
+// PostgreSQL (its first partition FROM MINVALUE): in one transaction first is detached and renamed,
+// lower made from MINVALUE, first made again from the last of them, its rows put back through the
+// parent, the old one dropped. It returns the statements run.
+func SplitFirstRangePartition(ctx context.Context, conn *sqlx.Conn, schema, table string, unixTimestamp bool, first RangePartition, lower []RangePartition) (string, error) {
+	if len(lower) == 0 {
+		return "", fmt.Errorf("no partition to split %s off", first.Name)
+	}
+	if !partitionName.MatchString(first.Name) {
+		return "", fmt.Errorf("partition %q: invalid name", first.Name)
+	}
+	if IsPostgresConn(conn) {
+		parent, err := pgTable(schema, table)
+		if err != nil {
+			return "", err
+		}
+		child, err := pgTable(schema, table+"_"+first.Name)
+		if err != nil {
+			return "", err
+		}
+		old := table + "_" + first.Name + "__split"
+		oldQuoted, err := pgTable(schema, old)
+		if err != nil {
+			return "", err
+		}
+		queries := []string{"ALTER TABLE " + parent + " DETACH PARTITION " + child, "ALTER TABLE " + child + " RENAME TO " + QuotePostgresIdentifier(old)}
+		bound := "MINVALUE"
+		for _, p := range append(append([]RangePartition(nil), lower...), first) {
+			q, err := pgPartitionSQL(schema, table, bound, unixTimestamp, p)
+			if err != nil {
+				return "", err
+			}
+			queries = append(queries, q)
+			if bound, err = pgPartitionBound(unixTimestamp, p.LessThan); err != nil {
+				return "", err
+			}
+		}
+		queries = append(queries, "INSERT INTO "+parent+" SELECT * FROM "+oldQuoted, "DROP TABLE "+oldQuoted)
+		return runPostgresTx(ctx, conn, queries)
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	list, err := rangePartitionsSQL(unixTimestamp, append(append([]RangePartition(nil), lower...), first))
+	if err != nil {
+		return "", err
+	}
+	query := "ALTER TABLE " + quoted + " REORGANIZE PARTITION " + QuoteMySQLIdentifier(first.Name) + " INTO (" + list + ")"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
 // GetPartitionNames lists the partitions of schema.table in their order; none for a table
 // that is not partitioned.
 func GetPartitionNames(ctx context.Context, conn *sqlx.Conn, schema, table string) ([]string, string, error) {

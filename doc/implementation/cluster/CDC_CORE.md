@@ -453,16 +453,21 @@ Any other period, or a period that does not go with the column's type, is refuse
 - The destination is `PARTITION BY RANGE COLUMNS(col)` on a DATE, DATETIME or integer, `RANGE
   (UNIX_TIMESTAMP(col))` on a TIMESTAMP (RANGE COLUMNS does not take one), from the period of the
   earliest value of the init to the horizon. The first partition takes every lower value and NULL.
-- **The earliest value is read beside the rows (09/12)**: `SELECT MIN(col)` of a column without an
-  index on the source reads the whole table (a full scan of 21.8M rows, 2.1 GB, on dev3: EXPLAIN
-  type ALL), and it ran in the init's `open`, before the first row. Never adding an index on the
-  client's source (F1), the init now reads it on a session of its own while the rows flow
-  (`selectSource.earliest`): until it is known each row goes to its own period and the lowest one
-  is kept (`initSplit`, lazy); the first period is the lower of the source's earliest value and the
-  rows routed (`initSplit.resolve`), and the -schema element (its `PartitionFrom`) is published
-  once it is known, before the first part. The session reads the data as it is now, not the
-  init's snapshot: a row below it (deleted since) goes to the first partition, whose range holds
-  every lower value.
+- **No earliest value, the rows make the partitions (09/12)**: `SELECT MIN(col)` of a column without
+  an index on the source reads the whole table (21.8M rows, 2.1 GB on dev3: EXPLAIN type ALL), and
+  it ran in the init's `open`, before the first row; read beside the rows it competed with the
+  readers (dev3 sales_ch 110 s against 98 s). An init reads every row, so the lowest period is
+  known for free: its -schema element is published at once with no `PartitionFrom` (the reader
+  makes the table from the current period), each row goes to its own period (`initSplit.unbounded`),
+  and the reader makes the partitions below its first one as the parts routed to them come
+  (`partitionedTable.ensureBelow`, `dbhelper.SplitFirstRangePartition`: MariaDB one `REORGANIZE
+  PARTITION` of the first partition, PostgreSQL the first one detached and made again from
+  MINVALUE), before they are written and swapped in. The rows whose partition value is NULL are held
+  from part to part and sent with the init-end to the lowest period routed (the first partition).
+  A destination whose partitions live in objects of its own (a VersionKeeper: S3) and a publisher
+  whose reader is elsewhere keep the earliest value, read beside the rows (`selectSource.earliest`).
+  The live stream is unchanged. ClickHouse partitions by its expression, Manticore makes a table per
+  partition as rows come, DuckDB takes no partition: none of them read it.
 - **The purge** (`partition_purge_after_days`, 0 = off, the default; a time period only, refused on
   an id range): the apply drops every partition whose whole range ended more than that many days ago
   (`ALTER TABLE ... DROP PARTITION`, `dbhelper.DropPartitions`), never the partition being written,

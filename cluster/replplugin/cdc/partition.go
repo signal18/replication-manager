@@ -472,6 +472,37 @@ func (pt *partitionedTable) ensure(ctx context.Context, conn *sqlx.Conn, now tim
 }
 
 // reload reads the destination's partitions again: its first and last.
+// ensureBelow gives the table the partitions from the period of low up to its first one, split off
+// that first partition (dbhelper.SplitFirstRangePartition), when low lies below it: an init whose
+// publisher no longer reads the partition column's earliest value before the rows makes the table
+// from the current period, and its rows' own periods make the lower partitions as they come
+// (prepareInitPart). Its listener is told them. Nothing when low is not below the first.
+func (pt *partitionedTable) ensureBelow(ctx context.Context, conn *sqlx.Conn, low int64) (string, error) {
+	low = pt.p.start(low)
+	if low >= pt.first {
+		return "", nil
+	}
+	var lower []dbhelper.RangePartition
+	for s := low; s < pt.first; s = pt.p.next(s) {
+		if len(lower) >= maxPartitions {
+			return "", fmt.Errorf("%s.%s: a value of %s down to %s needs more than %d new partitions, choose a longer partition_period", pt.schema, pt.table, pt.p.column, pt.p.label(low), maxPartitions)
+		}
+		lower = append(lower, dbhelper.RangePartition{Name: pt.p.name(s), LessThan: pt.p.literal(pt.p.next(s))})
+	}
+	first := dbhelper.RangePartition{Name: pt.p.name(pt.first), LessThan: pt.p.literal(pt.p.next(pt.first))}
+	q, err := dbhelper.SplitFirstRangePartition(ctx, conn, pt.schema, pt.table, pt.unixTimestamp, first, lower)
+	if err != nil {
+		return q, err
+	}
+	pt.first = low
+	if pt.listener != nil {
+		if err := pt.listener.PartitionsAdded(ctx, conn, pt.schema, pt.table, pt.unixTimestamp, lower); err != nil {
+			return q, err
+		}
+	}
+	return q, nil
+}
+
 func (pt *partitionedTable) reload(ctx context.Context, conn *sqlx.Conn) error {
 	fresh, err := openPartitioned(ctx, conn, pt.p, pt.schema, pt.table, pt.pos)
 	if err != nil {

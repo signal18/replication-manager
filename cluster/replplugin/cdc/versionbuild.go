@@ -370,6 +370,7 @@ func (c *capture) runVersionBuild(ctx context.Context, jobs []*initJob) error {
 			j.estimate, _, _ = dbhelper.EstimateTableRows(ctx, c.initSrc, j.estSchema, j.estTable) // 0 unknown
 		}
 		c.describe(fmt.Sprintf("version %s of %s.%s: init (%s) beside the live stream", uuid, j.elem.Schema, j.elem.Table, j.elem.Source))
+		j.rowsMakePartitions = c.rowsMakePartitions()
 		gtid, err := runInit(ctx, j, func(string) error { return nil }, func(m wire.Manifest, files map[string][]byte) error {
 			seq++
 			m.Seq = seq

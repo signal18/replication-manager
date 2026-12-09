@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -94,6 +95,52 @@ func TestDropTableEngines(t *testing.T) {
 		t.Fatal(q, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The partitions below a RANGE table's first one, split off it: MariaDB one REORGANIZE, the first
+// keeping its bound; PostgreSQL detached, made again from MINVALUE, its rows put back (T23).
+func TestSplitFirstRangePartition(t *testing.T) {
+	first := RangePartition{Name: "p20261209", LessThan: "2026-12-10"}
+	lower := []RangePartition{{Name: "p20261207", LessThan: "2026-12-08"}, {Name: "p20261208", LessThan: "2026-12-09"}}
+	db, mock := freshMock(t)
+	c, err := sqlx.NewDb(db.DB, "mysql").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("ALTER TABLE `dwh`.`sales` REORGANIZE PARTITION `p20261209` INTO (PARTITION `p20261207` VALUES LESS THAN ('2026-12-08'), PARTITION `p20261208` VALUES LESS THAN ('2026-12-09'), PARTITION `p20261209` VALUES LESS THAN ('2026-12-10'))")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := SplitFirstRangePartition(context.Background(), c, "dwh", "sales", false, first, lower); err != nil {
+		t.Fatal(q, err)
+	}
+	if _, err := SplitFirstRangePartition(context.Background(), c, "dwh", "sales", false, first, nil); err == nil {
+		t.Fatal("nothing to split off")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	pdb, pmock := freshMock(t)
+	pc, err := sqlx.NewDb(pdb.DB, "postgres").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmock.ExpectExec("BEGIN").WillReturnResult(sqlmock.NewResult(0, 0))
+	for _, q := range []string{
+		`ALTER TABLE "dwh"."sales" DETACH PARTITION "dwh"."sales_p20261209"`,
+		`ALTER TABLE "dwh"."sales_p20261209" RENAME TO "sales_p20261209__split"`,
+		`CREATE TABLE "dwh"."sales_p20261207" PARTITION OF "dwh"."sales" FOR VALUES FROM (MINVALUE) TO ('2026-12-08')`,
+		`CREATE TABLE "dwh"."sales_p20261208" PARTITION OF "dwh"."sales" FOR VALUES FROM ('2026-12-08') TO ('2026-12-09')`,
+		`CREATE TABLE "dwh"."sales_p20261209" PARTITION OF "dwh"."sales" FOR VALUES FROM ('2026-12-09') TO ('2026-12-10')`,
+		`INSERT INTO "dwh"."sales" SELECT * FROM "dwh"."sales_p20261209__split"`,
+		`DROP TABLE "dwh"."sales_p20261209__split"`,
+		"COMMIT",
+	} {
+		pmock.ExpectExec(regexp.QuoteMeta(q)).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	if q, err := SplitFirstRangePartition(context.Background(), pc, "dwh", "sales", false, first, lower); err != nil {
+		t.Fatal(q, err)
+	}
+	if err := pmock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
 }
