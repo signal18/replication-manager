@@ -340,8 +340,19 @@ the binary log and sets the GTID state the backup carries, through
   asking for exactly the backup's GTID (a CDC feed, a replica at that
   position) got error 1236 under `gtid_strict_mode`, the GTID being in no
   binary log of the new master (a test child, 09/12).
+- MariaDB, the whole state (09/12): mariabackup records the last GTID of each
+  domain only, so the restored state lost the pairs of a domain's former
+  masters, and a reader at one of them (a CDC index whose source was idle since
+  that master) got error 1236 once the restored server was promoted. When a
+  physical backup starts, repman records the source's `gtid_binlog_state`
+  (`dbhelper.GetGTIDBinlogState`) in the backup's metadata (`gtidBinlogState`);
+  the restore finds the backup by its GTID (`recordedGTIDBinlogState`) and seeds
+  `gtid_binlog_state` with that state merged with the backup's GTID
+  (`dbhelper.MergeGTIDBinlogState`: every pair kept, the backup's GTID last in
+  its domain). A backup without it (taken before) gives the backup's GTID alone.
 - MySQL/Percona with GTID: `RESET MASTER` (`RESET BINARY LOGS AND GTIDS` from
-  8.4), then `GTID_PURGED`.
+  8.4), then `GTID_PURGED`: the backup's `gtid_executed` is already complete
+  (every server's transactions), nothing more is recorded.
 - PostgreSQL: none (a documented error, `ErrReplicaPositionPostgreSQL`): a
   base backup carries its own WAL position.
 

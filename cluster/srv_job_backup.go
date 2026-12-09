@@ -232,13 +232,41 @@ func (server *ServerMonitor) applyPhysicalRestoreGTID(meta *PhysicalRestoreMeta)
 	if logs, err := server.ResetMaster(); err != nil {
 		return fmt.Errorf("reset binlog before GTID apply: %s (%s)", err, logs)
 	}
-	qs, err := dbhelper.SetRestoredGTIDState(server.Conn, server.DBVersion, meta.GTID)
+	// the source's whole binlog state recorded with the backup (every former master of a domain),
+	// the backup's GTID alone for a backup taken before it was recorded
+	recorded := server.ClusterGroup.recordedGTIDBinlogState(meta.GTID)
+	qs, err := dbhelper.SetRestoredGTIDState(server.Conn, server.DBVersion, meta.GTID, recorded)
 	if err != nil {
 		return fmt.Errorf("apply the backup's GTID %s: %s (%s)", meta.GTID, err, strings.Join(qs, "; "))
 	}
+	from := "the backup's GTID alone (no binlog state recorded with it)"
+	if recorded != "" {
+		from = "the source's binlog state recorded with the backup"
+	}
 	server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Physical restore of %s: GTID state set to the backup's %s (%s)", server.URL, meta.GTID, strings.Join(qs, "; "))
+		"Physical restore of %s: GTID state set to the backup's %s, from %s (%s)", server.URL, meta.GTID, from, strings.Join(qs, "; "))
 	return nil
+}
+
+// recordedGTIDBinlogState is the source's GTID binary log state recorded with the physical backup
+// whose GTID is gtid (the one a restore just reported), the latest such backup of the cluster; ""
+// when none recorded it (a backup taken before, or another cluster's): the restore then takes the
+// backup's GTID alone.
+func (cluster *Cluster) recordedGTIDBinlogState(gtid string) string {
+	if gtid == "" || cluster.BackupMetaMap == nil {
+		return ""
+	}
+	var best *backupmgr.BackupMetadata
+	cluster.BackupMetaMap.Callback(func(_ int64, m *backupmgr.BackupMetadata) bool {
+		if m != nil && m.BackupMethod == backupmgr.BackupMethodPhysical && m.GTIDBinlogState != "" && strings.TrimSpace(m.BinLogGtid) == strings.TrimSpace(gtid) && (best == nil || m.Id > best.Id) {
+			best = m
+		}
+		return true
+	})
+	if best == nil {
+		return ""
+	}
+	return best.GTIDBinlogState
 }
 
 // applyPhysicalRestorePositional re-points the managed replication channel at
@@ -563,6 +591,15 @@ func (server *ServerMonitor) JobBackupPhysicalWithOptions(opts BackupRunOptions)
 		ResticEnabled:  resticEnabled,
 	}
 	server.ensureBackupSessionID(server.LastBackupMeta.Physical, backupmgr.BackupMethodPhysical, now)
+	// the source's whole GTID binary log state, given back to a server restored from this backup
+	// (applyPhysicalRestoreGTID): the backup tool records the last GTID of each domain only
+	if server.Conn != nil {
+		if st, q, err := dbhelper.GetGTIDBinlogState(server.Conn, server.DBVersion); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Physical backup of %s: its GTID binlog state not recorded (%s): %s; a restore takes the backup's GTID alone", server.URL, q, err)
+		} else {
+			server.LastBackupMeta.Physical.GTIDBinlogState = st
+		}
+	}
 
 	cluster.BackupMetaMap.Set(server.LastBackupMeta.Physical.Id, server.LastBackupMeta.Physical)
 

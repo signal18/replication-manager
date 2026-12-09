@@ -20,15 +20,58 @@ func TestSetRestoredGTIDState(t *testing.T) {
 	db, mock := freshMock(t)
 	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL gtid_binlog_state = '0-1-1004338'")).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL gtid_slave_pos = ?")).WithArgs("0-1-1004338").WillReturnResult(sqlmock.NewResult(0, 0))
-	if qs, err := SetRestoredGTIDState(db, maria, "0-1-1004338"); err != nil || len(qs) != 2 {
+	if qs, err := SetRestoredGTIDState(db, maria, "0-1-1004338", ""); err != nil || len(qs) != 2 {
 		t.Fatalf("%v %v", qs, err)
 	}
 	mock.ExpectExec(regexp.QuoteMeta("SET @@GLOBAL.GTID_PURGED = 'a5ce0000-0000-4000-8000-00000000b005:1-2'")).WillReturnResult(sqlmock.NewResult(0, 0))
-	if _, err := SetRestoredGTIDState(db, mysql, "a5ce0000-0000-4000-8000-00000000b005:1-2"); err != nil {
+	if _, err := SetRestoredGTIDState(db, mysql, "a5ce0000-0000-4000-8000-00000000b005:1-2", "ignored"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetRestoredGTIDState(db, pg, "x"); !errors.Is(err, ErrReplicaPositionPostgreSQL) {
+	if _, err := SetRestoredGTIDState(db, pg, "x", ""); !errors.Is(err, ErrReplicaPositionPostgreSQL) {
 		t.Fatal(err)
+	}
+	// the source's state recorded with the backup: a former master of the domain kept, the backup's
+	// GTID last in its domain
+	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL gtid_binlog_state = '1-11-64590,1-22-64604'")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL gtid_slave_pos = ?")).WithArgs("1-22-64604").WillReturnResult(sqlmock.NewResult(0, 0))
+	if _, err := SetRestoredGTIDState(db, maria, "1-22-64604", "1-11-64590,1-22-64600"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The state recorded at a backup's start merged with the backup's own GTID (later): every pair of
+// domain and server_id kept, the backup's GTID replacing its pair and last in its domain.
+func TestMergeGTIDBinlogState(t *testing.T) {
+	for _, c := range []struct{ recorded, last, want string }{
+		{"", "0-1-10", "0-1-10"},
+		{"0-1-5", "0-1-10", "0-1-10"},
+		{"1-11-64590,1-22-64600", "1-22-64604", "1-11-64590,1-22-64604"},
+		{"0-7-3,1-11-64590,1-22-64600", "0-7-9,1-22-64604", "1-11-64590,0-7-9,1-22-64604"},
+		{" 0-1-5 , 2-3-4 ", "0-1-6", "2-3-4,0-1-6"},
+	} {
+		if got := MergeGTIDBinlogState(c.recorded, c.last); got != c.want {
+			t.Errorf("Merge(%q, %q) = %q, want %q", c.recorded, c.last, got, c.want)
+		}
+	}
+}
+
+// The source's whole binlog state: MariaDB reads it, MySQL and PostgreSQL send nothing (T23).
+func TestGetGTIDBinlogState(t *testing.T) {
+	maria, _ := version.NewVersionFromString("MariaDB", "11.8.9-MariaDB")
+	mysql, _ := version.NewVersionFromString("MySQL", "8.4.11")
+	pg, _ := version.NewVersionFromString("PostgreSQL", "PostgreSQL 17.11")
+	db, mock := freshMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@GLOBAL.gtid_binlog_state")).WillReturnRows(sqlmock.NewRows([]string{"s"}).AddRow("1-11-64590,1-22-64604"))
+	if s, _, err := GetGTIDBinlogState(db, maria); err != nil || s != "1-11-64590,1-22-64604" {
+		t.Fatalf("%q %v", s, err)
+	}
+	for _, v := range []*version.Version{mysql, pg} {
+		if s, q, err := GetGTIDBinlogState(db, v); s != "" || q != "" || err != nil {
+			t.Fatalf("%q %q %v", s, q, err)
+		}
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
