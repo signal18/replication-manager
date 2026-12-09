@@ -18,10 +18,14 @@ package cluster
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -107,10 +111,21 @@ func (server *ServerMonitor) analyzeLostEvents(crash *Crash, archive string) {
 
 // decodeLostEvents renders the archived delta for human review next to the
 // archive: <archive>.sql (what happened, decoded pseudo-SQL) and, when the
-// delta is reversible, <archive>.flashback.sql (the exact undo mysqlbinlog
-// --flashback would execute). Both are served by the lost-events API viewer.
+// delta is reversible and the utility is not established to lack --flashback, <archive>.flashback.sql
+// (the exact undo mysqlbinlog --flashback would execute). Both are served by the
+// lost-events API viewer.
 func (server *ServerMonitor) decodeLostEvents(crash *Crash, archive string) {
 	cluster := server.ClusterGroup
+	// The archive was just written, possibly over the capture of an earlier rejoin of this crash, whose reverse
+	// preview a re-armed record still carries: it is not the reverse preview of this archive, so the reference is
+	// cleared and removal of the file is attempted, whether the reverse decode is then skipped, fails or is not
+	// attempted. The temporary files that earlier decodes of this archive left behind go with it.
+	fb := archive + ".flashback.sql"
+	crash.DeltaFlashbackDecoded = ""
+	if err := os.Remove(fb); err != nil && !os.IsNotExist(err) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not remove %s, the reverse preview of the capture this archive replaced: %s", fb, err)
+	}
+	server.removeFlashbackPreviewTemps(fb)
 	if _, err := os.Stat(cluster.GetMysqlBinlogPath()); os.IsNotExist(err) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqlbinlog does not exist %s: cannot decode lost events", cluster.GetMysqlBinlogPath())
 		return
@@ -121,14 +136,123 @@ func (server *ServerMonitor) decodeLostEvents(crash *Crash, archive string) {
 	} else {
 		crash.DeltaDecoded = out
 	}
-	if crash.DeltaFlashable {
-		fb := archive + ".flashback.sql"
-		if err := runBinlogDecode(cluster.GetMysqlBinlogPath(), []string{"--flashback", "-v", "--base64-output=decode-rows", archive}, fb); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not render flashback of lost events %s: %s", archive, err)
-		} else {
-			crash.DeltaFlashbackDecoded = fb
+	if !crash.DeltaFlashable {
+		return
+	}
+	// the one utility of the probe and the decode
+	binPath := cluster.GetMysqlBinlogPath()
+	if binlogLacksFlashback(binPath, binlogHelpTimeout) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Lost events %s: no flashback preview rendered, %s does not offer the --flashback option", archive, binPath)
+		return
+	}
+	if err := publishFlashbackPreview(binPath, archive, fb); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not render flashback of lost events %s: %s", archive, err)
+	} else {
+		crash.DeltaFlashbackDecoded = fb
+	}
+}
+
+// errFlashbackPreviewEmpty: an exit status 0 and no output is not a reverse preview.
+var errFlashbackPreviewEmpty = errors.New("the utility exited 0 and wrote nothing")
+
+// publishFlashbackPreview renders the reverse preview into a unique temporary file next to outPath (runBinlogDecode,
+// as it is) and publishes it as outPath only when the utility exited 0 and wrote something: a failed or empty
+// decode is not published as a completed preview, and the temporary file is removed on the normal error paths
+// (not guaranteed under every filesystem failure or process interruption: removeFlashbackPreviewTemps removes what
+// is left at the next decode of the same archive). The temporary name ends in neither .sql nor .flashback.sql, so
+// backfillDeltaFromArchiveDir does not take it for a preview.
+func publishFlashbackPreview(binPath, archive, outPath string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(outPath), filepath.Base(outPath)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	tmp.Close()
+	err = runBinlogDecode(binPath, []string{"--flashback", "-v", "--base64-output=decode-rows", archive}, name)
+	if err == nil {
+		var st os.FileInfo
+		if st, err = os.Stat(name); err == nil && st.Size() == 0 {
+			err = errFlashbackPreviewEmpty
 		}
 	}
+	if err == nil {
+		err = os.Rename(name, outPath)
+	}
+	if err != nil {
+		os.Remove(name)
+	}
+	return err
+}
+
+// removeFlashbackPreviewTemps removes the temporary files that earlier decodes of this archive left next to outPath:
+// publishFlashbackPreview names them <outPath>.tmp-<digits> (os.CreateTemp) and leaves one only when the process
+// ends during the decode or its own removal fails. Without it the files of the interrupted attempts pile up next to
+// an archive that is decoded again. Only regular files of exactly that name are removed: not another archive's
+// temporary files, the previews, the archive, crash.json, a directory or a symlink. The caller is decodeLostEvents,
+// reached only from rejoinMaster, whose per-server guard (rejoinInProgress) runs the decodes of one server one after
+// the other in this process and runs the decode synchronously, so no decode of this archive is in flight here.
+// That guard does not coordinate several repman processes that share the directory. A failure is logged and never
+// fails the capture.
+func (server *ServerMonitor) removeFlashbackPreviewTemps(outPath string) {
+	cluster := server.ClusterGroup
+	dir, prefix := filepath.Dir(outPath), filepath.Base(outPath)+".tmp-"
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not list %s for the unpublished reverse previews of earlier decodes of %s: %s", dir, filepath.Base(outPath), err)
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || rest == "" || strings.Trim(rest, "0123456789") != "" || !e.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not remove %s, the unpublished reverse preview of an earlier decode of this archive: %s", path, err)
+		}
+	}
+}
+
+const (
+	// binlogHelpTimeout bounds the "<utility> --help" probe: a hung utility must not hold the rejoin (the pattern of
+	// myLoaderVersionTimeout), binlogHelpWaitDelay the wait for its output pipe, counted from the context being done
+	// or the command's exit, whichever comes first (exec.Cmd.WaitDelay; myLoaderVersionWaitDelay), binlogHelpMax the
+	// most of its output that is retained (the longest listing known is 21 KB).
+	binlogHelpTimeout   = 5 * time.Second
+	binlogHelpWaitDelay = 2 * time.Second
+	binlogHelpMax       = 128 << 10
+)
+
+// binlogOptionLine matches the line a --help lists an option on: at the start of the line (after at most four
+// blanks), alone or after its short form. The words of a description, the variables table (no dashes) and another
+// option of the same start (--flashback-x) are not matches.
+func binlogOptionLine(option string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^ {0,4}(?:-[A-Za-z?],[ \t]+)?--` + option + `(?:[ \t=\[\r]|$)`)
+}
+
+var (
+	binlogHelpFlashback = binlogOptionLine("flashback")
+	binlogHelpHelp      = binlogOptionLine("help")
+	binlogHelpVersion   = binlogOptionLine("version")
+)
+
+// binlogLacksFlashback reports whether "<path> --help" shows that the utility has no --flashback option: the
+// command succeeded in time (exit status 0) and printed a recognizable option listing, within binlogHelpMax of
+// retained output, with its --help and --version option lines and no --flashback option line. That recognizes a
+// listing; it does not prove that the listing is complete. Every other result (a timeout, a failure, an empty,
+// unrecognised or oversized answer) preserves the existing reverse-decode attempt. The utility's own answer is
+// read: its flavor, name and version do not tell (the embedded mysqlbinlog says "Ver 3.3" and offers --flashback).
+func binlogLacksFlashback(path string, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	help := capBuffer{max: binlogHelpMax}
+	cmd := exec.CommandContext(ctx, path, "--help")
+	cmd.WaitDelay = binlogHelpWaitDelay
+	cmd.Stdout = &help
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	text := help.String()
+	return len(text) < binlogHelpMax && binlogHelpHelp.MatchString(text) && binlogHelpVersion.MatchString(text) && !binlogHelpFlashback.MatchString(text)
 }
 
 func runBinlogDecode(binPath string, args []string, outPath string) error {

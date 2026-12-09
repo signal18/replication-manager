@@ -256,6 +256,10 @@ func (crash *Crash) backfillDeltaFromArchiveDir() {
 		full := crash.ArchiveDir + "/" + name
 		switch {
 		case strings.HasSuffix(name, ".flashback.sql"):
+			// a zero-length file is not a reverse preview
+			if info, err := e.Info(); err != nil || info.Size() == 0 {
+				continue
+			}
 			if crash.DeltaFlashbackDecoded == "" {
 				crash.DeltaFlashbackDecoded = full
 			}

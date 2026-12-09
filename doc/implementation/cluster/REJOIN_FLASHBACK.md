@@ -126,6 +126,56 @@ The change stops, repoints and resets no replication channel. `RESET MASTER` res
 own binary log, not a link; `gtid_slave_pos` is the position as before. The managed channel is
 repointed by the same code as before, after the positioning.
 
+## The reverse preview of the lost events (#2501)
+
+`decodeLostEvents` (`cluster/srv_lostevents.go`) renders, next to the archived lost events, `<archive>.flashback.sql`
+(`--flashback -v`) for the viewer. It does not execute it; the replay above is a separate command.
+
+**When it is asked for.** Only when the analysis found the delta reversible (`DeltaFlashable`) and the utility is not
+established to lack the option. The utility is `GetMysqlBinlogPath`'s, resolved once for the probe and the decode. A lack
+of `--flashback` is read from its own `<utility> --help` (`binlogLacksFlashback`), never from the cluster's flavor, the
+file's name or the cached client version: the embedded fallback prints `Ver 3.3` and offers the option, and a host's
+`mysqlbinlog` may be `mariadb-binlog`. The probe is bounded like the myloader version probe: a 5 s deadline, at most
+2 s more for its output pipe (`WaitDelay`, counted from the context being done or the command's exit, whichever comes
+first), and at most 128 KiB of its output retained. It reports a lack only when the command succeeded (exit status 0)
+and printed a recognizable option listing, within the retained-output bound, with its `--help` and `--version` option
+lines and no `--flashback` option line (at the start of the line, alone or after its short form: a description, the
+variables table or `--flashback-x` do not count). This recognizes a listing; it does not prove that the listing is
+complete. Every other result (timeout, not runnable, another exit status, empty, unrecognised or oversized output)
+preserves the existing reverse-decode attempt. A utility found to lack the option is treated as a delta that is not
+reversible, for this preview only: one INFO line, no reverse decode. `DeltaFlashable`, `Diverged()` and the recovery
+path do not read it.
+
+**Publication.** The reverse decode writes to a unique temporary file `<archive>.flashback.sql.tmp-<random>` next to the
+preview (mode 0600; its name ends in neither `.sql` nor `.flashback.sql`, so the archive backfill cannot take it for a
+preview) and renames it to the preview only when the utility exited 0 and wrote something. A failed decode, one that
+exited 0 with no output, or a failed rename is not published as a completed preview (none in the record), and the
+temporary file is removed on these normal error paths. A process that ends during a decode (a kill, or a stop or
+restart that lands inside it) or a removal that fails can leave its `.tmp-*` file next to the archive; it is never
+linked as a preview. The next decode of the same archive removes those leftovers (see below), so, when that removal
+succeeds, their number next to an archive does not grow with the interrupted attempts; until then a leftover stays, and it
+goes with its crash directory when that is purged. The error logged is the utility's exit status or "wrote nothing".
+
+**The archive was just written.** `saveBinlog` calls `decodeLostEvents` only for an archive it has just written, possibly
+over the capture of an earlier rejoin of the same crash, whose reverse preview a re-armed record still carries. That
+preview is not the reverse preview of this archive, so `decodeLostEvents` first clears `DeltaFlashbackDecoded` and
+attempts to remove the file, whether the reverse decode is then skipped (not reversible, utility without the option,
+utility missing), fails, or succeeds and replaces it. A failed removal is logged and does not fail the capture; the file
+may then stay on disk. The same step removes the temporary files that earlier decodes of this archive left
+(`removeFlashbackPreviewTemps`): regular files named `<archive>.flashback.sql.tmp-<digits>` in the archive's directory,
+found by listing it and matching the name literally, whatever the new decode then does. Another archive's temporary
+files (the server id is in the name), the previews, the archive, `crash.json`, directories and symlinks are not
+touched. It runs inside `rejoinMaster`'s per-server guard (`rejoinInProgress`), which runs the decodes of one server one
+after the other in a process, so none is in flight at that point; the guard does not coordinate several repman
+processes that share a working directory. A listing or removal that fails is logged and does not fail the capture or
+change any recovery decision. With no new
+capture `saveBinlog` decodes nothing and the previews stay. Nothing recovery-related reads `DeltaFlashbackDecoded`: the
+viewer, the API, the MCP tool and the archive backfill do.
+
+**Backfill.** `backfillDeltaFromArchiveDir` does not link a zero-length `.flashback.sql`.
+
+The forward preview (`<archive>.sql`, `DeltaDecoded`) is produced as before.
+
 ## Tests
 
 `cluster/srv_rejoin_flashback_test.go`: the replay arguments carry `sql_log_bin=0` and log
@@ -135,5 +185,20 @@ replay's transaction count; the cap's default; the order binlog position read, d
 positions; a refused `gtid_binlog_state` after the reset still records WARN0364 and never
 positions; a missing or incomplete save stops the rejoin with ERR00141 and no statement past the
 reads, another guard keeps the binlog and goes on; the archive before the drop, short or refused,
-stops the rejoin (`TestFlashbackDropPlanStopsWhenNotSaved`, `TestSaveLostEventsBeforeDrop`). Regtests:
+stops the rejoin (`TestFlashbackDropPlanStopsWhenNotSaved`, `TestSaveLostEventsBeforeDrop`).
+`cluster/srv_lostevents_flashback_preview_test.go` (utilities are shell scripts, no database): the option line against
+look-alikes; a skip only for a recognizable listing without it, the existing attempt preserved otherwise (not runnable,
+exit 1, no output, a listing without `--version`, a listing past the bound with the option in the part the bound drops);
+a hanging probe and a child holding the pipe; no reverse decode and no probe for a delta that is not reversible; a
+utility without the option never invoked with `--flashback` while the forward preview is published; the attempt
+preserved when no lack is established; a failed or empty reverse decode not published (no file, path or temporary file
+left on the tested paths); the reverse preview of a replaced archive removed whether the
+decode is skipped, fails, or the utility is missing, replaced when it succeeds, a failed removal logged; `saveBinlog` with
+no new capture keeps the previews, with a new capture and no reverse decode leaves none in the record, on disk or in
+`crash.json`; the temporary file's name while a decode runs; the temporary files of earlier decodes of the archive removed
+whether the next decode succeeds, is skipped, is not attempted, cannot run or fails, and before it starts, with another
+archive's temporary files, near-miss names, a directory, a symlink and its target, the previews, the raw archive and
+`crash.json` untouched, and a listing or removal that fails logged without failing the capture (not run as root).
+`cluster/crash_delta_test.go`: a zero-length reverse
+preview is not linked, the forward preview and a non-empty reverse preview are. Regtests:
 `testFailoverAssyncAutoRejoinFlashback`, `testFailoverSemisyncAutoRejoinFlashback`.
