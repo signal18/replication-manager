@@ -261,7 +261,7 @@ function DBServerGrid({
                     isOpen={isReplicationStatusOpen}
                     onToggle={onReplicationStatusToggle}
                     heading={'CDC indexes'}
-                    body={<CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} gridColor={gridColor} />}
+                    body={<CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} gridColor={gridColor} user={user} />}
                   />
                 )}
                 {/* its object's replication blocks, its information, variables and leader status */}

@@ -6,6 +6,7 @@ import {
   FormLabel,
   Input,
   Select,
+  SimpleGrid,
   Modal,
   ModalBody,
   ModalCloseButton,
@@ -59,7 +60,7 @@ const viewsOK = (t) => {
   }
 }
 
-function IndexFormModal({ isOpen, closeModal, index, onSave }) {
+export function IndexFormModal({ isOpen, closeModal, index, onSave }) {
   const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off', viewsText: index.views && index.views.length ? JSON.stringify(index.views, null, 2) : '' } : null
   const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', sortKey: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
@@ -176,7 +177,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <FormHelperText>Run on the source. Inner joins; every table written with its schema, and the primary key columns of every table it reads returned, each under one name: they form the primary key of the denormalized table.</FormHelperText>
               </FormControl>
             )}
-            <Flex gap='3'>
+            <SimpleGrid columns={{ base: 1, md: 2 }} spacing='3' alignItems='start'>
               <FormControl>
                 <FormLabel>Partition column</FormLabel>
                 <Input value={form.partitionColumn} onChange={set('partitionColumn')} placeholder='created_at' />
@@ -206,8 +207,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <Input value={form.partitionPurgeAfterDays} isDisabled={idRange || ['clickhouse', 'manticore'].includes(engineOf(form))} onChange={set('partitionPurgeAfterDays')} placeholder='0' />
                 <FormHelperText>0: never. Drops the partitions whose whole period ended that many days ago; older rows are no longer written. Time periods only.</FormHelperText>
               </FormControl>
-            </Flex>
-            <Flex gap='3'>
+            </SimpleGrid>
+            <SimpleGrid columns={{ base: 1, md: 2 }} spacing='3' alignItems='start'>
               <FormControl>
                 <FormLabel>Target engine</FormLabel>
                 <Input value={form.targetEngine} onChange={set('targetEngine')} placeholder='InnoDB' />
@@ -318,7 +319,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                   <FormHelperText>Each row carries replication_manager_doc_id, its primary key as one 64-bit number (one integer key as is, else the first 64 bits of the MD5 of the key: CONV(LEFT(MD5(CONCAT_WS('|', key...)),16),16,10)), the same in every engine, to match rows across engines and with Manticore. Collisions are detected (WARN0376). Changing it fills the index again.</FormHelperText>
                 </FormControl>
               )}
-            </Flex>
+            </SimpleGrid>
             {!tableMode && (
               <FormControl isInvalid={!viewsOK(form.viewsText)}>
                 <FormLabel>Parallel views (JSON)</FormLabel>
@@ -364,6 +365,62 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
   )
 }
 
+// EditIndexModal opens the index form (IndexFormModal) on the index named indexName, read from the
+// index list, saved through the same put as the settings' Edit (the dashboard's row menu and index
+// card); an error of the read or the save is said in the form's place.
+export function EditIndexModal({ clusterName, indexName, closeModal }) {
+  const [index, setIndex] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let alive = true
+    clusterService
+      .getReplicationPluginIndexList(clusterName)
+      .then(({ data }) => {
+        if (!alive) return
+        const found = (data?.indexes || []).find((i) => i.name === indexName)
+        if (data?.pinned) setError('The indexes are set by a config file (replication-plugin-index): edit them there.')
+        else if (found) setIndex(found)
+        else setError(`No index ${indexName} in this cluster.`)
+      })
+      .catch((e) => alive && setError(String(e?.response?.data || e?.message || 'Request failed')))
+    return () => {
+      alive = false
+    }
+  }, [clusterName, indexName])
+  const save = async (idx) => {
+    try {
+      await clusterService.putReplicationPluginIndex(clusterName, idx)
+      closeModal()
+    } catch (e) {
+      setError(String(e?.response?.data || e?.message || 'Request failed'))
+      setIndex(null)
+    }
+  }
+  if (error) {
+    return (
+      <Modal isOpen onClose={closeModal}>
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader>Index {indexName}</ModalHeader>
+          <ModalCloseButton />
+          <ModalBody>
+            <Text color='red.500'>{error}</Text>
+          </ModalBody>
+        </ModalContent>
+      </Modal>
+    )
+  }
+  return index ? <IndexFormModal isOpen closeModal={closeModal} index={index} onSave={save} /> : null
+}
+
+// stateBadge: an index's state as its status gives it (applying: its init done; init: loading)
+const indexBadge = (s, ready) => {
+  if (!s) return ready ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>
+  const color = { applying: 'green', init: 'blue', waiting: 'orange', failing: 'red', stopped: 'red' }[s.state] || 'gray'
+  const label = s.state === 'applying' ? 'ready' : s.state === 'init' && s.init?.estimate > 0 ? `init ${Math.min(100, Math.round((s.init.rows * 100) / s.init.estimate))}%` : s.state
+  return <Badge colorScheme={color}>{label}</Badge>
+}
+
 function AnalyticChildIndexes({ clusterName, readOnly }) {
   const [list, setList] = useState({ indexes: [], ready: [], pinned: false })
   const [error, setError] = useState('')
@@ -380,8 +437,12 @@ function AnalyticChildIndexes({ clusterName, readOnly }) {
     }
   }, [clusterName])
 
+  // read again every 10 s: the states move (an init ends, a reload starts); read once, the list kept
+  // what the page saw at its opening (every index "init pending" after a restart)
   useEffect(() => {
     load()
+    const t = setInterval(load, 10000)
+    return () => clearInterval(t)
   }, [load])
 
   const call = async (fn) => {
@@ -418,7 +479,7 @@ function AnalyticChildIndexes({ clusterName, readOnly }) {
           </Text>
           {idx.sortKey && <Badge title='each version part sorted by these columns'>{`sorted by ${idx.sortKey}`}</Badge>}
           {idx.docId && <Badge>doc id</Badge>}
-          {(list.ready || []).includes(idx.name) ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>}
+          {indexBadge((list.status || []).find((s) => s.name === idx.name), (list.ready || []).includes(idx.name))}
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setEditing(idx)}>Edit</RMButton>
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setRemoveName(idx.name)}>Remove</RMButton>
         </Flex>

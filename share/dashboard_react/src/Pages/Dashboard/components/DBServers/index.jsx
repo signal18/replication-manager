@@ -313,7 +313,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         {row.cdcInfo && <CDCInfo info={row.cdcInfo} remote={row.remote} />}
         {row.monitor && <MonitorPanel monitor={row.monitor} />}
         {filters && <Filters row={server} master={master} conf={conf} />}
-        {indexes && <CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} />}
+        {indexes && <CDCIndexes clusterName={clusterName} onOpenSettings={onOpenAnalyticSettings} user={user} />}
       </>
     )
   }

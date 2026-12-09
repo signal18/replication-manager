@@ -8,6 +8,7 @@ import { startSlave, stopSlave } from '../../../../redux/clusterSlice'
 import { switchSetting } from '../../../../redux/settingsSlice'
 import { clusterService } from '../../../../services/clusterService'
 import { listOf } from './utils'
+import { EditIndexModal } from '../../../Settings/AnalyticChildIndexes'
 
 // The menu of a row that is not a server or an app (MONITOR_PLUGIN.md, the row of a monitored
 // object): its entries are the row's `actions`, as the back end lists them, each one existing
@@ -17,6 +18,7 @@ import { listOf } from './utils'
 //   - link-stop, link-start, link-skip-event, link-reset-positions: ONE link of the server it runs
 //     into (replication-link-actions), by its name;
 //   - index-reload: ONE index reloaded from its source (its table emptied and filled again);
+//   - Edit Index (an index's row): its definition in the settings' form (EditIndexModal);
 //   - cdc-start, cdc-stop, cdc-reset-stream, open-instance: a CDC link to another instance, on its
 //     replication-manager, as the user's own Cloud18 identity (api_cdc_link.go);
 //   - publish-switch: this cluster's S3 publish no one reads yet;
@@ -25,6 +27,7 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
   const dispatch = useDispatch()
   const [confirm, setConfirm] = useState(null)
   const [status, setStatus] = useState(null)
+  const [editing, setEditing] = useState(false)
   const g = user?.grants || {}
   const e = row.external || {}
   const link = row.link || ''
@@ -68,6 +71,10 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
       return { name: x.name, isDisabled: g[x.grant] == false, disabledReason: `needs the ${x.grant} grant`, onClick: () => setConfirm(x) }
     })
     .filter(Boolean)
+  // an index's row: its definition edited from here, the form of the settings (same grant)
+  if (index) {
+    options.push({ name: 'Edit Index', isDisabled: g['cluster-settings'] == false, disabledReason: 'needs the cluster-settings grant', onClick: () => setEditing(true) })
+  }
   if (options.length === 0) return null
 
   return (
@@ -84,6 +91,7 @@ function RowActionMenu({ row, clusterName, user, publishEnabled = false, from = 
           }}
         />
       )}
+      {editing && <EditIndexModal clusterName={clusterName} indexName={index} closeModal={() => setEditing(false)} />}
       {status && (
         <CommonModal
           isOpen={!!status}

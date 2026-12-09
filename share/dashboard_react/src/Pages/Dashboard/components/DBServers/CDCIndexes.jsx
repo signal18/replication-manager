@@ -3,6 +3,7 @@ import { Badge, Box, Button, Code, Collapse, Progress, Text, VStack } from '@cha
 import TableType2 from '../../../../components/TableType2'
 import { clusterService } from '../../../../services/clusterService'
 import parentStyles from '../../styles.module.scss'
+import { EditIndexModal } from '../../../Settings/AnalyticChildIndexes'
 
 // The indexes of an analytic child (CDC_CORE.md "Modes"), on its master's card and in its expanded row:
 // each one's name, where it writes (schema.table, engine, plugin), its state (its init's rows read
@@ -203,8 +204,10 @@ export const cdcIndexRows = (s) => {
   ]
 }
 
-function CDCIndexes({ clusterName, onOpenSettings, gridColor = '' }) {
+function CDCIndexes({ clusterName, onOpenSettings, gridColor = '', user }) {
   const [status, setStatus] = useState(null)
+  const [editing, setEditing] = useState('')
+  const canEdit = user?.grants?.['cluster-settings'] != false
   useEffect(() => {
     let alive = true
     const read = async () => {
@@ -234,6 +237,11 @@ function CDCIndexes({ clusterName, onOpenSettings, gridColor = '' }) {
         <Box key={s.name} minW={0}>
           <Text fontWeight='bold' fontSize='sm'>
             Index {s.name}
+            {user && (
+              <Button size='xs' variant='link' ml={3} isDisabled={!canEdit} onClick={() => setEditing(s.name)}>
+                Edit index
+              </Button>
+            )}
           </Text>
           <TableType2
             dataArray={cdcIndexRows(s)}
@@ -244,6 +252,7 @@ function CDCIndexes({ clusterName, onOpenSettings, gridColor = '' }) {
           />
         </Box>
       ))}
+      {editing && <EditIndexModal clusterName={clusterName} indexName={editing} closeModal={() => setEditing('')} />}
     </VStack>
   )
 }
