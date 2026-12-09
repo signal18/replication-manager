@@ -668,10 +668,16 @@ fetch_and_extract_config() {
 create_dummy_config_file() {
     local base_dir="$1"
     local dummy_config_file="$base_dir/dummy.cnf"
+    # single-file mode (#1495): conf.d holds the merge without the options this check found
+    # unknown; check.d holds it unfiltered, so the check finds them again whatever the mode
+    local conf_dir="$base_dir/etc/mysql/conf.d"
+    if [[ -d "$base_dir/etc/mysql/check.d" ]]; then
+        conf_dir="$base_dir/etc/mysql/check.d"
+    fi
 
     cat > "$dummy_config_file" <<EOF
 [mysqld]
-!includedir $base_dir/etc/mysql/conf.d
+!includedir $conf_dir
 !includedir $base_dir/etc/mysql/custom.d
 EOF
 

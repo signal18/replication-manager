@@ -126,6 +126,16 @@ type Configurator struct {
     `ServerMonitor.unknownConfigVariables`) are left out, each listed in a comment at the top of the
     file and logged; a server never checked yet gets every option. In fragment mode nothing changes
     (`loose_` keeps such options harmless). custom.d (preserved, delta, agreed) still overrides.
+    **The check reads the unfiltered merge** (`check.d/replication-manager.cnf`, beside conf.d,
+    never included by my.cnf): dbjobs' `create_dummy_config_file` includes `check.d` instead of
+    `conf.d` when it is there. Reading the filtered file, the check never saw again the options it had
+    marked, the marks live in the monitor's memory, so after a repman restart the next render put them
+    back, the next check marked them, the next render dropped them: the file flipped at every restart.
+    Now the check gives the same marks in both modes. A dbjobs before it reads conf.d (today's
+    behaviour); a repman before it writes no check.d and the new dbjobs reads conf.d. Tests:
+    `TestGeneratedDBConfigSingleFile` (the check file is the same whatever was found before),
+    `share/scripts/tests/single_file_check/docker_check.sh` (MariaDB marks the option in both modes;
+    MySQL 8.0 marks no `loose_` option in either: its `--help --verbose` does not report one).
     A test pins that the single file gives the server exactly the options of the fragments
     (`TestGeneratedDBConfigSingleFile`, the real moduleset).
   - API: `prov-db-config-single-file` through the settings switch; the app configurator view

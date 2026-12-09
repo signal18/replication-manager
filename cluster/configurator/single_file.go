@@ -25,6 +25,15 @@ import (
 // SingleFileConfName is the one file of a database's conf.d in single-file mode.
 const SingleFileConfName = "replication-manager.cnf"
 
+// CheckDirName is the directory, beside conf.d, of the unfiltered merge in single-file mode: the
+// config check (dbjobs create_dummy_config_file, mariadbd --help --verbose) reads it instead of
+// conf.d. Reading the filtered file, the check never saw the options it had marked unknown again;
+// the marks live in the monitor's memory, so after a repman restart the next render put them back,
+// the next check marked them, the next render dropped them: the file flipped at every restart. The
+// check reads the same options in both modes. my.cnf never includes it; a dbjobs before it reads
+// conf.d, as before.
+const CheckDirName = "check.d"
+
 // SingleFile tells whether type t deploys one configuration file: always for a product without
 // includes, by choice for the database.
 func (configurator *Configurator) SingleFile(t string) bool {
@@ -252,6 +261,15 @@ func consolidateConfD(confd string, drop map[string]bool) ([]string, error) {
 			return nil, fmt.Errorf("conf.d entry %s: %w", name, err)
 		}
 		merged = mergeConfigText(merged, string(data), cnfRules)
+	}
+	// the unfiltered merge, for the config check only (CheckDirName)
+	checkDir := filepath.Join(filepath.Dir(confd), CheckDirName)
+	if err := os.MkdirAll(checkDir, 0755); err != nil {
+		return nil, err
+	}
+	check := "# replication-manager: the configurator's tags merged, unfiltered, for the config check only (#1495); never included by my.cnf\n" + merged
+	if err := os.WriteFile(filepath.Join(checkDir, SingleFileConfName), []byte(check), 0644); err != nil {
+		return nil, err
 	}
 	merged, dropped := dropKeys(merged, cnfRules, drop)
 	var b strings.Builder

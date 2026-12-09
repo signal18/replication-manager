@@ -151,9 +151,31 @@ func TestGeneratedDBConfigSingleFile(t *testing.T) {
 			break
 		}
 	}
-	text := read(gen(true, map[string]bool{some: true}))[0]
+	dropped := gen(true, map[string]bool{some: true})
+	text := read(dropped)[0]
 	if _, ok := effectiveOptions([]string{text})["[mysqld] "+some]; ok || !strings.Contains(text, "# left out, unknown to this server") {
 		t.Fatalf("%s kept:\n%s", some, text)
+	}
+	// the config check reads check.d: the unfiltered merge, the same whatever the check found
+	// before (a check reading the filtered file lost its own marks: the file flipped at every
+	// repman restart), and it gives the options of the fragments
+	checkOf := func(confd string) string {
+		b, err := os.ReadFile(filepath.Join(confd, "..", CheckDirName, SingleFileConfName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	withMarks, without := checkOf(dropped), checkOf(confd)
+	if withMarks != without {
+		t.Fatal("the check file depends on the unknown options found before")
+	}
+	c := effectiveOptions([]string{without})
+	if len(c) != len(a) || strings.Join(c["[mysqld] "+some], ",") != strings.Join(a["[mysqld] "+some], ",") {
+		t.Fatalf("check file: %d options, fragments %d; %s %v", len(c), len(a), some, c["[mysqld] "+some])
+	}
+	if _, err := os.Stat(filepath.Join(gen(false, nil), "..", CheckDirName)); !os.IsNotExist(err) {
+		t.Fatalf("fragment mode has a check.d: %v", err)
 	}
 }
 
