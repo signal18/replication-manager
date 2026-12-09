@@ -34,13 +34,14 @@ type Configurator struct {
 	Logger                *logrus.Logger `json:"-"`
 	// Modules: the configurator part of each app type the cluster has (module.go): db and proxy
 	// from the start, the others created by the first app of their type
-	Modules         map[string]*Module `json:"modules"`
-	WorkingDir      string             `json:"-"` // working dir is the place to generate the all cluster config
-	DocHelp         *DocHelp           `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
-	DBDistributions *DBDistributions   `json:"-"` // install/upgrade distribution info per tag
-	PluginDataDir   string             `json:"-"` // path to plugins/data/ for reloads
-	ariaFloorLogged atomic.Int64       // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
-	complianceMu    sync.Mutex         // protects the modulesets and their CRCs during compliance check/accept
+	Modules           map[string]*Module `json:"modules"`
+	WorkingDir        string             `json:"-"` // working dir is the place to generate the all cluster config
+	DocHelp           *DocHelp           `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
+	DBDistributions   *DBDistributions   `json:"-"` // install/upgrade distribution info per tag
+	PluginDataDir     string             `json:"-"` // path to plugins/data/ for reloads
+	ariaFloorLogged   atomic.Int64       // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
+	engineFloorLogged sync.Map           // engine -> the last index engine floor logged (indexEngineFloor), int64
+	complianceMu      sync.Mutex         // protects the modulesets and their CRCs during compliance check/accept
 }
 
 func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger) error {

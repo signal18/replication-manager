@@ -81,14 +81,29 @@ kept. When the floor applies, replication-manager logs it once per value (the sh
 `tmp_table_size`, the memory). The floor is outside the shares: on a 16 GB server with an Aria
 share of 1% it adds about 2 GB to the plan; the free margin (fscache) is what pays for it.
 
+## The index engine floors (09/12)
+
+An engine that can hold a CDC index on the server (ColumnStore with the `mcs` tag, DuckDB with
+`duckdb`, MyRocks with `myrocks`) never gets less memory than its queries and its index apply need,
+whatever the shares: a MyRocks profile (1% for every other engine) gave a 16 GB server's ColumnStore
+128 MB for each of its memories and every ColumnStore query failed with MCS-2001, the apply of its
+index included; 1 GB each was still too little. Floors: ColumnStore 2 GB block cache and 2 GB join
+and aggregation memory, DuckDB 1 GB, MyRocks block cache 512 MB (`indexEngineFloor` in
+`configurator_engine_mem.go`). Each is capped at 25% of `prov-db-memory` (each ColumnStore part
+included), rounded down to a power of two.
+A share above the floor is kept; a share of 0 on a loaded engine gets the floor (its sized lines are
+then on). An absolute ColumnStore size (`prov-db-columnstore-*-mb`) and a preserved variable are the
+operator's and are kept. The floors are outside the shares, as the Aria floor, and replication-manager
+logs each one once per value when it applies.
+
 ## The placeholders (cluster/srv_cnf.go)
 
 | Placeholder | Value |
 |---|---|
-| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%` | line switch: a line break when ColumnStore has a share or a size in MB, empty otherwise |
+| `%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%` | line switch: a line break when the server loads ColumnStore (`mcs` tag: a share, a size in MB or its floor), empty otherwise |
 | `%%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%` | block cache, MB (`GetConfigColumnstoreCacheSize`) |
 | `%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%` | joins and aggregations, MB (`GetConfigColumnstoreUMMemory`) |
-| `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%` | line switch for DuckDB |
+| `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%` | line switch for DuckDB: a line break with the `duckdb` tag (a share or its floor) |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%` | DuckDB memory, MB (`GetConfigDuckDBMemoryLimit`) |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%` | DuckDB threads (`GetConfigDuckDBMaxThreads`) |
 | `%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%` | line switch of the DuckDB temp cap: a line break with the `duckdb` tag (`GetConfigDuckDBDisk`) |

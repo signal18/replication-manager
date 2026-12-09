@@ -22,20 +22,22 @@ func TestAnalyticEngineMemory(t *testing.T) {
 		innodb, csCache, csUM, dk string
 		innodbPct, csPct, dkPct   int
 	}{
-		// the default split at 16 GB, all engines: InnoDB 15%, ColumnStore 20%, DuckDB 10%
-		{"16G all engines", "16G", defaultSharedPct, []string{"innodb", "mcs", "duckdb", "s3"}, "2432", "1024", "2048", "1536", 15, 20, 10},
+		// the default split at 16 GB, all engines: InnoDB 15%, ColumnStore 20% (its block cache at its 2 GB floor), DuckDB 10%
+		{"16G all engines", "16G", defaultSharedPct, []string{"innodb", "mcs", "duckdb", "s3"}, "2432", "2048", "2048", "1536", 15, 20, 10},
 		// no analytic engine: InnoDB keeps its 45%, nothing for the others
 		{"16G InnoDB only", "16G", defaultSharedPct, []string{"innodb", "s3"}, "7296", "0", "0", "0", 45, 0, 0},
 		// DuckDB alone: InnoDB 35%
 		{"16G DuckDB only", "16G", defaultSharedPct, []string{"duckdb"}, "5632", "0", "0", "1536", 35, 0, 10},
 		// ColumnStore alone: InnoDB 25%
-		{"16G ColumnStore only", "16G", defaultSharedPct, []string{"mcs"}, "4096", "1024", "2048", "0", 25, 20, 0},
+		{"16G ColumnStore only", "16G", defaultSharedPct, []string{"mcs"}, "4096", "2048", "2048", "0", 25, 20, 0},
 		// shares that do not fit in InnoDB's: scaled down together, InnoDB kept at 10% at least
-		{"over-configured", "16G", "innodb:45,columnstore:40,duckdb:20,fscache:20", []string{"mcs", "duckdb"}, "1792", "1152", "2432", "1792", 11, 23, 11},
-		// a setting written before the analytic shares: nothing for them, InnoDB unchanged
-		{"older setting", "16G", "threads:10,innodb:45,fscache:20", []string{"mcs", "duckdb"}, "7296", "0", "0", "0", 45, 0, 0},
-		// a small node: each loaded engine at least the engine floor
-		{"2G all engines", "2G", defaultSharedPct, []string{"mcs", "duckdb"}, "256", "128", "256", "128", 15, 20, 10},
+		{"over-configured", "16G", "innodb:45,columnstore:40,duckdb:20,fscache:20", []string{"mcs", "duckdb"}, "1792", "2048", "2432", "1792", 11, 23, 11},
+		// a setting written before the analytic shares: no share for them, InnoDB unchanged, each
+		// loaded engine at its index engine floor
+		{"older setting", "16G", "threads:10,innodb:45,fscache:20", []string{"mcs", "duckdb"}, "7296", "2048", "2048", "1024", 45, 0, 0},
+		// a small node: each loaded engine at least the engine floor, the index engine floors capped
+		// at a quarter of the memory (ColumnStore's parts each)
+		{"2G all engines", "2G", defaultSharedPct, []string{"mcs", "duckdb"}, "256", "512", "512", "512", 15, 20, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Configurator{}
@@ -88,7 +90,7 @@ func TestDuckDBMaxThreads(t *testing.T) {
 	}
 }
 
-// The sized lines are uncommented only for an engine with a share on the server.
+// The sized lines are uncommented only for an engine loaded on the server.
 func TestAnalyticEngineLineSwitch(t *testing.T) {
 	c := &Configurator{}
 	c.ClusterConfig.ProvMem = "16G"
@@ -101,9 +103,9 @@ func TestAnalyticEngineLineSwitch(t *testing.T) {
 	if c.GetConfigColumnstoreMemory() != "" || c.GetConfigDuckDBMemory() != "\n" {
 		t.Errorf("duckdb only: columnstore %q duckdb %q", c.GetConfigColumnstoreMemory(), c.GetConfigDuckDBMemory())
 	}
-	// a share of 0 keeps the engine's own sizing
+	// a share of 0: the engine's index floor, its lines on
 	c.ClusterConfig.ProvMemSharedPct = "innodb:45,duckdb:0"
-	if c.GetConfigDuckDBMemory() != "" {
+	if c.GetConfigDuckDBMemory() != "\n" || c.GetConfigDuckDBMemoryLimit() != "1024" {
 		t.Errorf("duckdb share 0: %q", c.GetConfigDuckDBMemory())
 	}
 }
@@ -200,11 +202,12 @@ func TestColumnstoreMemoryMB(t *testing.T) {
 		cache, um, line string
 		explicit        bool
 	}{
-		{"share only", defaultSharedPct, []string{"mcs"}, 0, 0, "1024", "2048", "\n", false},
+		{"share only", defaultSharedPct, []string{"mcs"}, 0, 0, "2048", "2048", "\n", false},
 		{"both set", defaultSharedPct, []string{"mcs"}, 10240, 4096, "10240", "4096", "\n", true},
 		{"block cache set", defaultSharedPct, []string{"mcs"}, 10240, 0, "10240", "2048", "\n", true},
 		{"both set, no share", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 10240, 4096, "10240", "4096", "\n", true},
-		{"join memory set, no share", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 0, 4096, "0", "4096", "\n", true},
+		{"join memory set, no share", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 0, 4096, "2048", "4096", "\n", true},
+		{"block cache set under the floor", "threads:10,innodb:45,fscache:20", []string{"mcs"}, 512, 0, "512", "2048", "\n", true},
 		{"no mcs tag", defaultSharedPct, []string{"innodb"}, 10240, 4096, "0", "0", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,5 +256,46 @@ func TestColumnstoreDiskSettings(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, columnstoreThreadsName))
 	if err != nil || !strings.Contains(string(b), "HashJoin AllowDiskBasedJoin Y\n") || strings.Contains(string(b), "NumThreads") {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+// An engine that can hold an index gets its floor whatever the profile: the bench's MyRocks profile
+// of a 16 GB server (1% for each other engine) gave ColumnStore 128 MB for each of its memories and
+// every ColumnStore query failed (MCS-2001), its index apply included (a test child 09/12); its floor
+// is 2 GB for each.
+func TestIndexEngineFloors(t *testing.T) {
+	const rocksProfile = "threads:10,myisam:0,tokudb:0,archive:0,querycache:0,tidesdb:1,pfs:4,fscache:1,innodb:74,aria:25,rocksdb:1,s3:1,columnstore:1,duckdb:1"
+	for _, tc := range []struct {
+		name, mem, shares            string
+		tags                         []string
+		csCache, csUM, duckdb, rocks string
+	}{
+		{"16G MyRocks profile", "16G", rocksProfile, []string{"mcs", "duckdb", "myrocks"}, "2048", "2048", "1024", "512"},
+		// shares above the floors are kept
+		{"16G default shares", "16G", defaultSharedPct, []string{"mcs", "duckdb", "myrocks"}, "2048", "2048", "1536", "512"},
+		{"64G default shares", "64G", defaultSharedPct, []string{"mcs", "duckdb", "myrocks"}, "4352", "8704", "6528", "512"},
+		// a small server: the floors capped at a quarter of the memory, each ColumnStore part included
+		{"4G MyRocks profile", "4G", rocksProfile, []string{"mcs", "duckdb", "myrocks"}, "1024", "1024", "1024", "512"},
+		// not loaded: no floor (RocksDB keeps its share)
+		{"16G no index engine", "16G", rocksProfile, []string{"innodb"}, "0", "0", "0", "128"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Configurator{}
+			c.ClusterConfig.ProvMem = tc.mem
+			c.ClusterConfig.ProvMemSharedPct = tc.shares
+			c.SetTags(TypeDB, tc.tags)
+			if got := c.GetConfigColumnstoreCacheSize(); got != tc.csCache {
+				t.Errorf("columnstore cache %s, want %s", got, tc.csCache)
+			}
+			if got := c.GetConfigColumnstoreUMMemory(); got != tc.csUM {
+				t.Errorf("columnstore UM %s, want %s", got, tc.csUM)
+			}
+			if got := c.GetConfigDuckDBMemoryLimit(); got != tc.duckdb {
+				t.Errorf("duckdb %s, want %s", got, tc.duckdb)
+			}
+			if got := c.GetConfigRocksDBCacheSize(); got != tc.rocks {
+				t.Errorf("rocksdb %s, want %s", got, tc.rocks)
+			}
+		})
 	}
 }

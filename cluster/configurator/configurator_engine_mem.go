@@ -91,11 +91,47 @@ func ariaFloorMB(usableMB, tmpMB int64) int64 {
 	if floor < ariaFloorMinMB {
 		floor = ariaFloorMinMB
 	}
-	if ceil := largestPow2LE(usableMB * ariaFloorMaxPct / 100); floor > ceil {
-		floor = ceil
+	return floorWithinMB(usableMB, floor, ariaFloorMaxPct)
+}
+
+// floorWithinMB bounds an engine floor of floorMB on a server of usableMB: never more than maxPct
+// of the memory (rounded down to a power of two as the engine buffers), never below minEngineMemMB.
+func floorWithinMB(usableMB, floorMB, maxPct int64) int64 {
+	if ceil := largestPow2LE(usableMB * maxPct / 100); floorMB > ceil {
+		floorMB = ceil
 	}
-	if floor < minEngineMemMB {
-		floor = minEngineMemMB
+	if floorMB < minEngineMemMB {
+		floorMB = minEngineMemMB
+	}
+	return floorMB
+}
+
+// An engine that can hold a CDC index on the server (ColumnStore, DuckDB, MyRocks: its db tag
+// loads it) never gets less memory than its queries and its index apply need, whatever the shares
+// (a profile written for another engine included): a ColumnStore with the 128 MB of a 1% share
+// failed every query, the apply of its index included, with MCS-2001 (a test child 09/12), and 1 GB
+// each is still too little for it. The floors are outside the shares, as the Aria floor: the free
+// margin pays for them. Each is capped at indexEngineFloorMaxPct of the memory (ColumnStore: each of
+// its two parts). An absolute size (prov-db-columnstore-*-mb) or a preserved variable is the
+// operator's and is kept.
+const (
+	columnstoreFloorMB     = 2048 // block cache, and join and aggregation memory, each
+	duckdbFloorMB          = 1024
+	rocksdbFloorMB         = 512
+	indexEngineFloorMaxPct = 25
+)
+
+// indexEngineFloor raises shareMB, an engine's memory from its share, to floorMB bounded by
+// floorWithinMB at maxPct; the replacement is logged once per engine and value.
+func (configurator *Configurator) indexEngineFloor(engine string, usableMB, shareMB, floorMB, maxPct int64) int64 {
+	floor := floorWithinMB(usableMB, floorMB, maxPct)
+	if shareMB >= floor {
+		return shareMB
+	}
+	if configurator.Logger != nil {
+		if last, ok := configurator.engineFloorLogged.Swap(engine, floor); !ok || last.(int64) != floor {
+			configurator.Logger.Infof("%s memory %d MB instead of %d MB (its share of prov-db-memory-shared-pct): the floor of an engine that can hold an index, %d MB within %d%% of %d MB", engine, floor, shareMB, floorMB, maxPct, usableMB)
+		}
 	}
 	return floor
 }
@@ -148,6 +184,10 @@ func (configurator *Configurator) ColumnstoreMemoryMB() (cacheMB, umMB int64, ex
 	if mb := configurator.sharedMemMB("columnstore"); mb > 0 {
 		cacheMB, umMB = roundDownMB(mb/3), roundDownMB(mb*2/3)
 	}
+	if usable, err := configurator.getUsableMemoryMB(); err == nil {
+		cacheMB = configurator.indexEngineFloor("ColumnStore block cache", usable, cacheMB, columnstoreFloorMB, indexEngineFloorMaxPct)
+		umMB = configurator.indexEngineFloor("ColumnStore join and aggregation", usable, umMB, columnstoreFloorMB, indexEngineFloorMaxPct)
+	}
 	if mb := configurator.ClusterConfig.ProvDbColumnstoreBlockCacheMb; mb > 0 {
 		cacheMB, explicit = int64(mb), true
 	}
@@ -171,11 +211,24 @@ func (configurator *Configurator) GetConfigColumnstoreUMMemory() string {
 	return strconv.FormatInt(mb, 10)
 }
 
+// duckdbMemoryMB is DuckDB's memory limit in MB on a server that loads it (duckdb tag): its share,
+// at least its index engine floor; 0 without the tag.
+func (configurator *Configurator) duckdbMemoryMB() int64 {
+	if !configurator.HaveTag(TypeDB, "duckdb") {
+		return 0
+	}
+	usable, err := configurator.getUsableMemoryMB()
+	if err != nil {
+		return 0
+	}
+	return configurator.indexEngineFloor("DuckDB", usable, configurator.sharedMemMB("duckdb"), duckdbFloorMB, indexEngineFloorMaxPct)
+}
+
 // GetConfigDuckDBMemoryLimit is DuckDB's memory limit in MB (duckdb_memory_limit of the
 // MariaDB DuckDB engine): its buffer manager and its query memory, beyond which DuckDB
-// spills to its temp directory. 0 when DuckDB is not loaded (duckdb tag) or has no share.
+// spills to its temp directory. 0 when DuckDB is not loaded (duckdb tag), see duckdbMemoryMB.
 func (configurator *Configurator) GetConfigDuckDBMemoryLimit() string {
-	return strconv.FormatInt(configurator.sharedMemMB("duckdb"), 10)
+	return strconv.FormatInt(configurator.duckdbMemoryMB(), 10)
 }
 
 // GetConfigDuckDBMaxThreads is DuckDB's thread count (duckdb_max_threads): prov-db-cpu-cores,
@@ -216,7 +269,8 @@ func (configurator *Configurator) GetConfigDuckDBMaxTempDirectorySize() string {
 // does not know the placeholder (it renders it empty), the line stays commented and the engine
 // keeps its own sizing.
 
-// GetConfigColumnstoreMemory is the line switch of the ColumnStore memory lines.
+// GetConfigColumnstoreMemory is the line switch of the ColumnStore memory lines: on whenever the
+// server loads ColumnStore, its floor applying without a share.
 func (configurator *Configurator) GetConfigColumnstoreMemory() string {
 	cache, um, _ := configurator.ColumnstoreMemoryMB()
 	return configLineSwitch(cache > 0 || um > 0)
@@ -224,7 +278,7 @@ func (configurator *Configurator) GetConfigColumnstoreMemory() string {
 
 // GetConfigDuckDBMemory is the line switch of the DuckDB memory and thread lines.
 func (configurator *Configurator) GetConfigDuckDBMemory() string {
-	return configLineSwitch(configurator.sharedMemMB("duckdb") > 0)
+	return configLineSwitch(configurator.duckdbMemoryMB() > 0)
 }
 
 // GetConfigDuckDBDisk is the line switch of the DuckDB temp directory cap: on whenever the server

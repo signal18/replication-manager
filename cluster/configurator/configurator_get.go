@@ -239,7 +239,12 @@ func (configurator *Configurator) GetConfigRocksDBCacheSize() string {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
 	sharedmempcts, _ := configurator.memoryPctShared()
-	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["rocksdb"])), 10)
+	mb := engineMemMB(usable, int64(sharedmempcts["rocksdb"]))
+	if configurator.HaveTag(TypeDB, "myrocks") {
+		// a MyRocks that can hold an index never under its floor (configurator_engine_mem.go)
+		mb = configurator.indexEngineFloor("MyRocks block cache", usable, mb, rocksdbFloorMB, indexEngineFloorMaxPct)
+	}
+	return strconv.FormatInt(mb, 10)
 }
 
 // TidesDB (enginetidesdb ruleset, #2001). The block cache is the "tidesdb" share of
