@@ -7,8 +7,8 @@ package dbhelper
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -569,6 +569,28 @@ func SharedFrontViewStatementsPostgres(schema, table string, tables []string) ([
 	}, nil
 }
 
+// pgViewTables are the tables of schema the view schema.table reads (its rewrite rule's
+// dependencies), sorted.
+func pgViewTables(ctx context.Context, conn RebindExecConn, schema, table string) ([]string, string, error) {
+	query := "SELECT DISTINCT t.relname::text FROM pg_class v JOIN pg_namespace vn ON vn.oid = v.relnamespace " +
+		"JOIN pg_rewrite r ON r.ev_class = v.oid JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass " +
+		"JOIN pg_class t ON t.oid = d.refobjid AND t.oid <> v.oid JOIN pg_namespace tn ON tn.oid = t.relnamespace " +
+		"WHERE vn.nspname = $1 AND v.relname = $2 AND tn.nspname = $1 AND t.relkind IN ('r', 'p') ORDER BY 1"
+	out, err := pgStrings(ctx, conn, query, schema, table)
+	return out, query, err
+}
+
+// sameNames: a and b hold the same names, whatever their order.
+func sameNames(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
+}
+
 // SyncSharedFrontViewPostgres makes the shared front view schema.table over tables when it does not
 // read them already (its comment); a table of that name that is not a view is never dropped (an
 // index that filled it alone): an error saying so. It returns whether it made it, and the
@@ -587,7 +609,17 @@ func SyncSharedFrontViewPostgres(ctx context.Context, conn RebindExecConn, schem
 	case kind != "v":
 		return false, query, fmt.Errorf("%s.%s exists and is not a shared front (a table an index filled alone before the slices): it is never dropped, rename or drop it and the front is made", schema, table)
 	case comment == sharedFrontViewComment(tables):
-		return false, query, nil
+		// the comment names the tables it was made over; PostgreSQL binds a view to its tables
+		// themselves, not to their names: a slice's version switch renames its table, and the view
+		// read the version switched out (whose drop it then blocked, a test child 09/12). Made again
+		// when the tables it reads are not those of the names
+		reads, q, err := pgViewTables(ctx, conn, schema, table)
+		if err != nil {
+			return false, q, err
+		}
+		if sameNames(reads, tables) {
+			return false, query, nil
+		}
 	}
 	stmts, err := SharedFrontViewStatementsPostgres(schema, table, tables)
 	if err != nil {

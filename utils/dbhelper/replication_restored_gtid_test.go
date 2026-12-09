@@ -144,3 +144,33 @@ func TestSplitFirstRangePartition(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A PostgreSQL shared front view whose comment names its slices but reads a version switched out
+// (a view binds to its tables, not to their names) is made again; one reading them is kept.
+func TestSyncSharedFrontViewPostgresAfterSwitch(t *testing.T) {
+	db, mock := freshMock(t)
+	c, err := sqlx.NewDb(db.DB, "postgres").Connx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := []string{"orders2_s1", "orders2_s2"}
+	comment := sharedFrontViewComment(tables)
+	mock.ExpectQuery("SELECT c.relkind").WillReturnRows(sqlmock.NewRows([]string{"k", "c"}).AddRow("v", comment))
+	mock.ExpectQuery("SELECT DISTINCT t.relname").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("orders2_s1_c7b8c3bdcb2e4a0297aa675178f36761").AddRow("orders2_s2"))
+	mock.ExpectExec("BEGIN").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(`DROP VIEW IF EXISTS "cdcver_pg"."orders2"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(`CREATE VIEW "cdcver_pg"."orders2" AS SELECT * FROM "cdcver_pg"."orders2_s1" UNION ALL SELECT * FROM "cdcver_pg"."orders2_s2"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("COMMENT ON VIEW").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("COMMIT").WillReturnResult(sqlmock.NewResult(0, 0))
+	if made, q, err := SyncSharedFrontViewPostgres(context.Background(), c, "cdcver_pg", "orders2", tables); err != nil || !made {
+		t.Fatal(made, q, err)
+	}
+	mock.ExpectQuery("SELECT c.relkind").WillReturnRows(sqlmock.NewRows([]string{"k", "c"}).AddRow("v", comment))
+	mock.ExpectQuery("SELECT DISTINCT t.relname").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow("orders2_s1").AddRow("orders2_s2"))
+	if made, q, err := SyncSharedFrontViewPostgres(context.Background(), c, "cdcver_pg", "orders2", tables); err != nil || made {
+		t.Fatal(made, q, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
