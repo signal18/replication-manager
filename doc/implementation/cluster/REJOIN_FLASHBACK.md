@@ -150,16 +150,25 @@ path do not read it.
 preview (mode 0600; its name ends in neither `.sql` nor `.flashback.sql`, so the archive backfill cannot take it for a
 preview) and renames it to the preview only when the utility exited 0 and wrote something. A failed decode, one that
 exited 0 with no output, or a failed rename is not published as a completed preview (none in the record), and the
-temporary file is removed on these normal error paths; cleanup is not guaranteed under every filesystem failure or
-process interruption, and a process killed mid-decode can leave its `.tmp-*` file, which is never linked. The error
-logged is the utility's exit status or "wrote nothing".
+temporary file is removed on these normal error paths. A process that ends during a decode (a kill, or a stop or
+restart that lands inside it) or a removal that fails can leave its `.tmp-*` file next to the archive; it is never
+linked as a preview. The next decode of the same archive removes those leftovers (see below), so, when that removal
+succeeds, their number next to an archive does not grow with the interrupted attempts; until then a leftover stays, and it
+goes with its crash directory when that is purged. The error logged is the utility's exit status or "wrote nothing".
 
 **The archive was just written.** `saveBinlog` calls `decodeLostEvents` only for an archive it has just written, possibly
 over the capture of an earlier rejoin of the same crash, whose reverse preview a re-armed record still carries. That
 preview is not the reverse preview of this archive, so `decodeLostEvents` first clears `DeltaFlashbackDecoded` and
 attempts to remove the file, whether the reverse decode is then skipped (not reversible, utility without the option,
 utility missing), fails, or succeeds and replaces it. A failed removal is logged and does not fail the capture; the file
-may then stay on disk. With no new
+may then stay on disk. The same step removes the temporary files that earlier decodes of this archive left
+(`removeFlashbackPreviewTemps`): regular files named `<archive>.flashback.sql.tmp-<digits>` in the archive's directory,
+found by listing it and matching the name literally, whatever the new decode then does. Another archive's temporary
+files (the server id is in the name), the previews, the archive, `crash.json`, directories and symlinks are not
+touched. It runs inside `rejoinMaster`'s per-server guard (`rejoinInProgress`), which runs the decodes of one server one
+after the other in a process, so none is in flight at that point; the guard does not coordinate several repman
+processes that share a working directory. A listing or removal that fails is logged and does not fail the capture or
+change any recovery decision. With no new
 capture `saveBinlog` decodes nothing and the previews stay. Nothing recovery-related reads `DeltaFlashbackDecoded`: the
 viewer, the API, the MCP tool and the archive backfill do.
 
@@ -186,6 +195,10 @@ preserved when no lack is established; a failed or empty reverse decode not publ
 left on the tested paths); the reverse preview of a replaced archive removed whether the
 decode is skipped, fails, or the utility is missing, replaced when it succeeds, a failed removal logged; `saveBinlog` with
 no new capture keeps the previews, with a new capture and no reverse decode leaves none in the record, on disk or in
-`crash.json`; the temporary file's name while a decode runs. `cluster/crash_delta_test.go`: a zero-length reverse
+`crash.json`; the temporary file's name while a decode runs; the temporary files of earlier decodes of the archive removed
+whether the next decode succeeds, is skipped, is not attempted, cannot run or fails, and before it starts, with another
+archive's temporary files, near-miss names, a directory, a symlink and its target, the previews, the raw archive and
+`crash.json` untouched, and a listing or removal that fails logged without failing the capture (not run as root).
+`cluster/crash_delta_test.go`: a zero-length reverse
 preview is not linked, the forward preview and a non-empty reverse preview are. Regtests:
 `testFailoverAssyncAutoRejoinFlashback`, `testFailoverSemisyncAutoRejoinFlashback`.

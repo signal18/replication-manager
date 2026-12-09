@@ -119,12 +119,13 @@ func (server *ServerMonitor) decodeLostEvents(crash *Crash, archive string) {
 	// The archive was just written, possibly over the capture of an earlier rejoin of this crash, whose reverse
 	// preview a re-armed record still carries: it is not the reverse preview of this archive, so the reference is
 	// cleared and removal of the file is attempted, whether the reverse decode is then skipped, fails or is not
-	// attempted.
+	// attempted. The temporary files that earlier decodes of this archive left behind go with it.
 	fb := archive + ".flashback.sql"
 	crash.DeltaFlashbackDecoded = ""
 	if err := os.Remove(fb); err != nil && !os.IsNotExist(err) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not remove %s, the reverse preview of the capture this archive replaced: %s", fb, err)
 	}
+	server.removeFlashbackPreviewTemps(fb)
 	if _, err := os.Stat(cluster.GetMysqlBinlogPath()); os.IsNotExist(err) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqlbinlog does not exist %s: cannot decode lost events", cluster.GetMysqlBinlogPath())
 		return
@@ -157,8 +158,9 @@ var errFlashbackPreviewEmpty = errors.New("the utility exited 0 and wrote nothin
 // publishFlashbackPreview renders the reverse preview into a unique temporary file next to outPath (runBinlogDecode,
 // as it is) and publishes it as outPath only when the utility exited 0 and wrote something: a failed or empty
 // decode is not published as a completed preview, and the temporary file is removed on the normal error paths
-// (not guaranteed under every filesystem failure or process interruption). The temporary name ends in neither
-// .sql nor .flashback.sql, so backfillDeltaFromArchiveDir does not take it for a preview.
+// (not guaranteed under every filesystem failure or process interruption: removeFlashbackPreviewTemps removes what
+// is left at the next decode of the same archive). The temporary name ends in neither .sql nor .flashback.sql, so
+// backfillDeltaFromArchiveDir does not take it for a preview.
 func publishFlashbackPreview(binPath, archive, outPath string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(outPath), filepath.Base(outPath)+".tmp-*")
 	if err != nil {
@@ -180,6 +182,34 @@ func publishFlashbackPreview(binPath, archive, outPath string) error {
 		os.Remove(name)
 	}
 	return err
+}
+
+// removeFlashbackPreviewTemps removes the temporary files that earlier decodes of this archive left next to outPath:
+// publishFlashbackPreview names them <outPath>.tmp-<digits> (os.CreateTemp) and leaves one only when the process
+// ends during the decode or its own removal fails. Without it the files of the interrupted attempts pile up next to
+// an archive that is decoded again. Only regular files of exactly that name are removed: not another archive's
+// temporary files, the previews, the archive, crash.json, a directory or a symlink. The caller is decodeLostEvents,
+// reached only from rejoinMaster, whose per-server guard (rejoinInProgress) runs the decodes of one server one after
+// the other in this process and runs the decode synchronously, so no decode of this archive is in flight here.
+// That guard does not coordinate several repman processes that share the directory. A failure is logged and never
+// fails the capture.
+func (server *ServerMonitor) removeFlashbackPreviewTemps(outPath string) {
+	cluster := server.ClusterGroup
+	dir, prefix := filepath.Dir(outPath), filepath.Base(outPath)+".tmp-"
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not list %s for the unpublished reverse previews of earlier decodes of %s: %s", dir, filepath.Base(outPath), err)
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || rest == "" || strings.Trim(rest, "0123456789") != "" || !e.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Could not remove %s, the unpublished reverse preview of an earlier decode of this archive: %s", path, err)
+		}
+	}
 }
 
 const (

@@ -6,6 +6,8 @@ package cluster
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -503,4 +505,183 @@ func TestPublishFlashbackPreviewTemporaryFile(t *testing.T) {
 	if m, _ := filepath.Glob(filepath.Join(dir, "b.flashback.sql.tmp-*")); len(m) != 0 {
 		t.Errorf("temporary files left: %v", m)
 	}
+}
+
+// The temporary files that interrupted decodes of this archive left next to it are removed when the archive is decoded
+// again, whatever that decode then does; no other file is touched.
+func TestDecodeLostEventsRemovesTheTemporaryFilesOfEarlierDecodes(t *testing.T) {
+	// the name a real decode gives its temporary file, seen from inside the utility
+	realTemp := func(t *testing.T, base string) string {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, base), []byte("raw"), 0o640)
+		tool := fakeBinlogTool(t, "", 0, `ls "$(dirname "$ARCHIVE")" > "$(dirname "$0")/during"; `+decodeOK)
+		if err := publishFlashbackPreview(tool, filepath.Join(dir, base), filepath.Join(dir, base+".flashback.sql")); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range strings.Fields(readText(t, filepath.Join(filepath.Dir(tool), "during"))) {
+			if strings.HasPrefix(n, base+".flashback.sql.tmp-") {
+				return n
+			}
+		}
+		t.Fatal("no temporary file seen while the utility ran")
+		return ""
+	}
+	// the archive's directory: its own leftovers (own), and what must stay (keep, a directory and a symlink named like them)
+	setup := func(t *testing.T, tool string) (f *previewFixture, own []string, keep map[string]string) {
+		f = newPreviewFixture(t, tool)
+		dir, base := filepath.Dir(f.archive), filepath.Base(f.archive)
+		own = []string{base + ".flashback.sql.tmp-1", base + ".flashback.sql.tmp-4294967295", realTemp(t, base)}
+		for _, n := range own {
+			os.WriteFile(filepath.Join(dir, n), []byte("PARTIAL"), 0o600)
+		}
+		keep = map[string]string{
+			"enc-server2-bin.000001.flashback.sql.tmp-7": "the temporary file of another archive",
+			base + ".flashback.sql.tmp-":                 "no digits",
+			base + ".flashback.sql.tmp-x7":               "not the name of a temporary file",
+			base + ".flashback.sql.tmp-7.bak":            "a copy",
+			base + ".sql.tmp-7":                          "not of the reverse preview",
+			"crash.json":                                 "{}",
+			"notes.txt":                                  "unrelated",
+		}
+		for n, c := range keep {
+			os.WriteFile(filepath.Join(dir, n), []byte(c), 0o600)
+		}
+		os.MkdirAll(filepath.Join(dir, base+".flashback.sql.tmp-8"), 0o755)
+		os.WriteFile(filepath.Join(dir, base+".flashback.sql.tmp-8", "inner"), []byte("inner"), 0o600)
+		target := filepath.Join(t.TempDir(), "target")
+		os.WriteFile(target, []byte("TARGET"), 0o600)
+		if err := os.Symlink(target, filepath.Join(dir, base+".flashback.sql.tmp-9")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	listing := func(dir string) string {
+		var names []string
+		es, _ := os.ReadDir(dir)
+		for _, e := range es {
+			names = append(names, e.Name())
+		}
+		return strings.Join(names, "\n")
+	}
+	checkUntouched := func(t *testing.T, f *previewFixture, keep map[string]string) {
+		t.Helper()
+		dir, base := filepath.Dir(f.archive), filepath.Base(f.archive)
+		for n, c := range keep {
+			if got := readText(t, filepath.Join(dir, n)); got != c {
+				t.Errorf("%s was touched: %q", n, got)
+			}
+		}
+		link := filepath.Join(dir, base+".flashback.sql.tmp-9")
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 || readText(t, link) != "TARGET" {
+			t.Errorf("the symlink or its target was touched: %v", err)
+		}
+		if readText(t, filepath.Join(dir, base+".flashback.sql.tmp-8", "inner")) != "inner" {
+			t.Error("the directory was touched")
+		}
+		if readText(t, f.archive) != "the capture of the first rejoin" || readText(t, filepath.Join(dir, "crash.json")) != "{}" {
+			t.Error("the raw archive or crash.json was touched")
+		}
+	}
+	offers := func(decode string) func(*testing.T) string {
+		return func(t *testing.T) string { return fakeBinlogTool(t, helpOffersFlashback, 0, decode) }
+	}
+	for _, c := range []struct {
+		name               string
+		tool               func(*testing.T) string
+		reversible         bool
+		forward, published bool
+	}{
+		{"the reverse decode succeeds", offers(decodeOK), true, true, true},
+		{"the utility lacks --flashback", func(t *testing.T) string { return fakeBinlogTool(t, helpLacksFlashback, 0, decodeOK) }, true, true, false},
+		{"the delta is not reversible", offers(decodeOK), false, true, false},
+		{"the utility does not exist", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }, true, false, false},
+		{"the reverse decode fails", offers(decodeReverseFail), true, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, own, keep := setup(t, c.tool(t))
+			f.crash.DeltaFlashable = c.reversible
+			f.server.decodeLostEvents(f.crash, f.archive)
+			dir, base := filepath.Dir(f.archive), filepath.Base(f.archive)
+			want := []string{base, base + ".flashback.sql.tmp-8", base + ".flashback.sql.tmp-9"}
+			for n := range keep {
+				want = append(want, n)
+			}
+			if c.forward {
+				want = append(want, base+".sql")
+			}
+			if c.published {
+				want = append(want, base+".flashback.sql")
+			}
+			sort.Strings(want)
+			if got := listing(dir); got != strings.Join(want, "\n") {
+				t.Errorf("the directory holds\n%s\nwant (none of %v, no new temporary file)\n%s", got, own, strings.Join(want, "\n"))
+			}
+			checkUntouched(t, f, keep)
+			if c.published != (f.crash.DeltaFlashbackDecoded == f.archive+".flashback.sql") ||
+				c.published && !strings.HasPrefix(readText(t, f.archive+".flashback.sql"), "-- reverse ") {
+				t.Errorf("the reverse preview: record %q, want published %t", f.crash.DeltaFlashbackDecoded, c.published)
+			}
+		})
+	}
+	t.Run("the leftovers are gone before the next decode starts", func(t *testing.T) {
+		f, own, keep := setup(t, "")
+		f.server.ClusterGroup.Conf.BackupMysqlbinlogPath = fakeBinlogTool(t, helpOffersFlashback, 0, `ls "$(dirname "$ARCHIVE")" > "$(dirname "$0")/during"; `+decodeOK)
+		f.server.decodeLostEvents(f.crash, f.archive)
+		base := filepath.Base(f.archive)
+		known := map[string]bool{base + ".flashback.sql.tmp-8": true, base + ".flashback.sql.tmp-9": true}
+		for n := range keep {
+			known[n] = true
+		}
+		for _, n := range own {
+			known[n] = true
+		}
+		running := 0
+		for _, n := range strings.Fields(readText(t, filepath.Join(filepath.Dir(f.server.ClusterGroup.Conf.BackupMysqlbinlogPath), "during"))) {
+			switch {
+			case slices.Contains(own, n):
+				t.Errorf("%s was still there while the reverse decode ran", n)
+			case strings.HasPrefix(n, base+".flashback.sql.tmp-") && !known[n]:
+				running++
+			}
+		}
+		if running != 1 {
+			t.Errorf("%d temporary files of the running decode seen, want 1", running)
+		}
+	})
+	t.Run("a cleanup that fails is logged and does not fail the capture", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		for _, c := range []struct {
+			name      string
+			mode      os.FileMode
+			logged    string
+			published bool
+		}{
+			{"the directory cannot be listed", 0o300, "Could not list", true},
+			{"a leftover cannot be removed", 0o500, "Could not remove", false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				f, own, keep := setup(t, fakeBinlogTool(t, helpOffersFlashback, 0, decodeOK))
+				dir := filepath.Dir(f.archive)
+				t.Cleanup(func() { os.Chmod(dir, 0o755) })
+				os.Chmod(dir, c.mode)
+				f.server.decodeLostEvents(f.crash, f.archive)
+				os.Chmod(dir, 0o755)
+				if e := strings.Join(f.lines("ERROR"), "\n"); !strings.Contains(e, c.logged) {
+					t.Errorf("no %q ERROR: %s", c.logged, e)
+				}
+				if absent(filepath.Join(dir, own[0])) {
+					t.Error("the leftover was removed: the fixture does not fail the cleanup")
+				}
+				checkUntouched(t, f, keep)
+				if c.published != (f.crash.DeltaFlashbackDecoded != "") || !f.crash.DeltaAnalyzed || !f.crash.DeltaFlashable || f.crash.DeltaTransactions != 5 {
+					t.Errorf("record: reverse %q (published %t), verdict %+v", f.crash.DeltaFlashbackDecoded, c.published, f.crash)
+				}
+				if c.published && (!strings.HasPrefix(readText(t, f.archive+".sql"), "-- forward ") || !strings.HasPrefix(readText(t, f.archive+".flashback.sql"), "-- reverse ")) {
+					t.Error("both previews are published as before")
+				}
+			})
+		}
+	})
 }
