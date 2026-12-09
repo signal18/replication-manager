@@ -422,36 +422,17 @@ func (cluster *Cluster) replFeedS3Config(index string) (wire.Config, replStreamK
 	if err != nil {
 		return refuse("replication-plugin-feed-schema-map: " + err.Error())
 	}
-	return wire.Config{
-		SchemaMap:           schemaMap,
-		Plugin:              replStreamPlugin,
-		Enabled:             true,
-		Role:                wire.RoleApply,
-		Transport:           wire.TransportS3,
-		S3:                  st,
-		Target:              cluster.replPluginTargetEndpoint(tm),
-		BatchTimeoutMs:      cluster.replPluginCheckpointMs(),
-		MergeIntervalMs:     cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		MergeIntervalMaxMs:  cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
-		Threads:             cluster.Conf.ReplicationPluginThreads,
-		ThreadsMax:          cluster.Conf.ReplicationPluginThreadsMax,
-		RebuildThreads:      cluster.Conf.ReplicationPluginRebuildThreads,
-		DDLTimeoutMs:        cluster.Conf.ReplicationPluginDdlTimeout * 1000,
-		SwitchTimeoutMs:     cluster.Conf.ReplicationPluginSwitchTimeout * 1000,
-		PackThreads:         cluster.Conf.ReplicationPluginPackThreads,
-		RestoreBatchMB:      cluster.Conf.ReplicationPluginRestoreBatchMB(),
-		SpoolMaxMB:          cluster.Conf.ReplicationPluginSpoolMaxMB(),
-		NoShadow:            !cluster.Conf.ReplicationPluginReloadShadow,
-		NoPkOrder:           !cluster.Conf.ReplicationPluginLoadPkOrder,
-		NoLanes:             !cluster.Conf.ReplicationPluginInitLanes,
-		PkRebuild:           cluster.Conf.ReplicationPluginLoadPkRebuild,
-		NoPkOnly:            !cluster.Conf.ReplicationPluginIndexPkOnly,
-		ColumnstoreVersions: cluster.Conf.ReplicationPluginColumnstoreVersions,
-		ColumnstoreCpimport: cluster.Conf.ReplicationPluginColumnstoreCpimport,
-		CpimportBind:        cluster.Conf.BindAddr,
-		CpimportPorts:       cluster.Conf.SchedulerSenderPorts,
-		S3Compression:       cluster.Conf.ReplicationPluginS3Compression,
-	}, keys, true
+	cfg := wire.Config{
+		SchemaMap: schemaMap,
+		Plugin:    replStreamPlugin,
+		Enabled:   true,
+		Role:      wire.RoleApply,
+		Transport: wire.TransportS3,
+		S3:        st,
+		Target:    cluster.replPluginTargetEndpoint(tm),
+	}
+	cluster.applyReplPluginSettings(&cfg)
+	return cfg, keys, true
 }
 
 // syncReplicationPublish keeps publish.toml on the settings, every tick, as syncReplicationFeed

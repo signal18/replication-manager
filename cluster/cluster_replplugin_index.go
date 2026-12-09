@@ -11,6 +11,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -660,6 +661,45 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	return dir
 }
 
+// applyReplPluginSettings sets on cfg every field of a replication plugin's TOML that follows a
+// replication-plugin-* setting (or the instance's bind address and sender ports): one place, so
+// the child's main TOML, each index's TOML and the S3 feed's are rendered from the configuration
+// in force. Before, an index TOML was a copy of the main TOML with a hand-picked list of settings
+// re-applied: a field missing from that list kept the main TOML's value, or its absence when the
+// main TOML was older than the field (max_pending_mb, the writer memory, columnstore_versions on
+// 08/12: a ColumnStore index reloaded in place, its live table emptied). The per-index values
+// (merge interval, part size) are set after it by their caller. TestReplPluginSettingsAllRendered
+// fails when a wire.Config field is neither rendered here nor declared not to be a setting.
+func (cluster *Cluster) applyReplPluginSettings(cfg *wire.Config) {
+	c := cluster.Conf
+	cfg.BatchTimeoutMs = cluster.replPluginCheckpointMs()
+	cfg.MaxPendingMB = c.ReplicationPluginMaxPendingMBOf()
+	cfg.InitWriterMemoryMB = c.ReplicationPluginInitWriterMemoryMBOf()
+	cfg.RocksdbCommitRows = c.ReplicationPluginRocksdbCommitRows
+	cfg.MergeIntervalMs = c.ReplicationPluginMergeInterval * 1000
+	cfg.MergeIntervalMaxMs = c.ReplicationPluginMergeIntervalMax * 1000
+	cfg.Threads = c.ReplicationPluginThreads
+	cfg.ThreadsMax = c.ReplicationPluginThreadsMax
+	cfg.RebuildThreads = c.ReplicationPluginRebuildThreads
+	cfg.DDLTimeoutMs = c.ReplicationPluginDdlTimeout * 1000
+	cfg.SwitchTimeoutMs = c.ReplicationPluginSwitchTimeout * 1000
+	cfg.PackThreads = c.ReplicationPluginPackThreads
+	cfg.RestoreBatchMB = c.ReplicationPluginRestoreBatchMB()
+	cfg.SpoolMaxMB = c.ReplicationPluginSpoolMaxMB()
+	cfg.NoShadow = !c.ReplicationPluginReloadShadow
+	cfg.NoPkOrder = !c.ReplicationPluginLoadPkOrder
+	cfg.NoLanes = !c.ReplicationPluginInitLanes
+	cfg.PkRebuild = c.ReplicationPluginLoadPkRebuild
+	cfg.NoPkOnly = !c.ReplicationPluginIndexPkOnly
+	cfg.ColumnstoreVersions = c.ReplicationPluginColumnstoreVersions
+	cfg.ColumnstoreCpimport = c.ReplicationPluginColumnstoreCpimport
+	cfg.CpimportBind = c.BindAddr
+	cfg.CpimportPorts = c.SchedulerSenderPorts
+	cfg.S3Compression = c.ReplicationPluginS3Compression
+	cfg.ManticoreSingleTable = !c.ReplicationPluginManticorePerPartition
+	cfg.ManticoreRTMemLimitMB = c.ReplicationPluginManticoreRtMemLimit
+}
+
 // writeReplPluginIndexes gives each index of the analytic child a process of its own (decided
 // 01/12, CDC_CORE.md "One process per index"): index-<name>.toml, made from the child's own TOML
 // (the same source, target and settings), with that index only, its own binlog reader (server id),
@@ -678,10 +718,16 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 	if _, err := toml.DecodeFile(mainPath, &base); err != nil {
 		return nil // no plugin yet: the seed writes it
 	}
+	// the main TOML follows the settings in force too (written again only when it changed)
+	read := base
+	cluster.applyReplPluginSettings(&base)
+	main := base
 	if base.Indexes != nil || (len(base.Rules) == 0 && base.Enabled) {
-		main := base
+		// index mode: the main TOML carries no index, and runs only for its table rules
 		main.Indexes = nil
 		main.Enabled = len(base.Rules) > 0
+	}
+	if !reflect.DeepEqual(read, main) {
 		if err := writeReplPluginConfig(mainPath, main); err != nil {
 			return err
 		}
@@ -696,20 +742,11 @@ func (cluster *Cluster) writeReplPluginIndexes() error {
 		cfg.ServerID = columnstorePluginServerID(cluster.Name + "/" + replPluginIndexDestPrefix + e.Name)
 		cfg.Rules, cfg.StartGTID, cfg.SourceChannel = nil, "", ""
 		cfg.Indexes = []wire.Index{cluster.replPluginIndexOf(base.SourceCluster, e)}
+		// every setting from the configuration in force (applyReplPluginSettings), then the index's own
+		cluster.applyReplPluginSettings(&cfg)
 		cfg.MergeIntervalMs = cluster.indexMergeInterval(e) * 1000
 		cfg.MergeIntervalMaxMs = cluster.indexMergeIntervalMax(e) * 1000
-		// the settings that follow the configuration now, not the main TOML's copy of a former one
-		// (a new index got max_pending_mb 1024 and no writer memory bound until the threads were set
-		// again, 08/12)
-		cfg.MaxPendingMB = cluster.Conf.ReplicationPluginMaxPendingMBOf()
-		cfg.InitWriterMemoryMB = cluster.Conf.ReplicationPluginInitWriterMemoryMBOf()
-		cfg.RocksdbCommitRows = cluster.Conf.ReplicationPluginRocksdbCommitRows
 		cfg.RestoreBatchMB = indexPartMB(e, cfg.RestoreBatchMB)
-		cfg.ColumnstoreCpimport, cfg.CpimportBind, cfg.CpimportPorts = cluster.Conf.ReplicationPluginColumnstoreCpimport, cluster.Conf.BindAddr, cluster.Conf.SchedulerSenderPorts
-		// a main TOML written before columnstore_versions existed has none (false): a ColumnStore
-		// index copied from it reloaded in place (its live table emptied, no cpimport) although
-		// replication-plugin-columnstore-versions is on by default
-		cfg.ColumnstoreVersions = cluster.Conf.ReplicationPluginColumnstoreVersions
 		cfg.Enabled = true
 		// a link stopped on purpose (its row's stop action: enabled = false, its index kept) stays
 		// stopped when the indexes are written again (another index added, a restart): T27, a

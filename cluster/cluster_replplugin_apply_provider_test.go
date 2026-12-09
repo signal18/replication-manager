@@ -25,7 +25,11 @@ import (
 // as they are: not rewritten (their time unchanged, so the supervisor restarts nothing), the old
 // names read as aliases.
 func TestDuckDBIndexOfAnOlderChildKeepsItsTOML(t *testing.T) {
-	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC}}
+	// the settings in force are the ones that older TOML was rendered with (the TOMLs render every
+	// setting from the configuration, applyReplPluginSettings): only the names are under test
+	cl := &Cluster{Name: "dwh", Conf: &config.Config{WorkingDir: t.TempDir(), ReplicationPluginDestination: ReplicationPluginMariaDBMariaDBCDC,
+		ReplicationPluginThreads: 2, ReplicationPluginReloadShadow: true, ReplicationPluginLoadPkOrder: true, ReplicationPluginInitLanes: true,
+		ReplicationPluginIndexPkOnly: true, ReplicationPluginManticorePerPartition: true}}
 	base := wire.Config{Plugin: ReplicationPluginMariaDBMariaDBCDC, Destination: ReplicationPluginMariaDBMariaDBCDC, Enabled: true, Mode: "csv",
 		SourceCluster: "tpcc", Source: wire.Endpoint{Host: "db1.tpcc", Port: 3306, User: "root"}, Target: wire.Endpoint{Host: "db1.dwh", Port: 3306, User: "root"},
 		BatchTimeoutMs: 10000, MaxPendingMB: 1024, BatchMB: 64, Threads: 2, ServerID: 7}
