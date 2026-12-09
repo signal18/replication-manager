@@ -43,7 +43,7 @@ func TestGeneratedDBConfigSatisfiesKubernetesGuard(t *testing.T) {
 			}
 			c.SetTags(TypeDB, tc.tags)
 			datadir := t.TempDir()
-			if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", map[string]string{}, "test", true); err != nil {
+			if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", map[string]string{}, "test", true, nil); err != nil {
 				t.Fatal(err)
 			}
 

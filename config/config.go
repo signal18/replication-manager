@@ -731,6 +731,7 @@ type Config struct {
 	ProvDBConfig                         bool   `mapstructure:"prov-db-config" toml:"prov-db-config" json:"provDbConfig"`
 	ProvDBForceWriteConfig               bool   `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
 	ProvDBConfigPreserve                 bool   `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
+	ProvDBConfigSingleFile               bool   `mapstructure:"prov-db-config-single-file" toml:"prov-db-config-single-file" json:"provDbConfigSingleFile"` // #1495: conf.d holds one replication-manager.cnf, the tags merged, the server's unknown options left out; off: one fragment per tag
 	ProvDBConfigPreserveVars             string `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
 	ProvDBHttpProxy                      string `mapstructure:"prov-db-http-proxy" toml:"prov-db-http-proxy" json:"provDbHttpProxy"`    // HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none
 	ProvDBNoProxy                        string `mapstructure:"prov-db-no-proxy" toml:"prov-db-no-proxy" json:"provDbNoProxy"`          // names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names

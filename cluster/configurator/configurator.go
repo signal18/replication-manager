@@ -816,7 +816,9 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 	return nil
 }
 
-func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool) error {
+// unknown: the options the server's own config check found unknown (normalized names), left out of
+// the one file of the single-file mode (#1495); ignored in fragment mode, where loose_ keeps them.
+func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, unknown map[string]bool) error {
 
 	type File struct {
 		Path    string `json:"path"`
@@ -902,6 +904,18 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 					}
 				}
 			}
+		}
+	}
+
+	// single-file mode (#1495): conf.d holds one replication-manager.cnf, the tags' settings merged
+	// in the order the server read the fragments, the server's unknown options left out
+	if configurator.SingleFile(TypeDB) {
+		dropped, err := consolidateConfD(Datadir+"/init/etc/mysql/conf.d", unknown)
+		if err != nil {
+			return fmt.Errorf("single-file configuration: %w", err)
+		}
+		for _, d := range dropped {
+			configurator.Logger.Infof("Single-file configuration of %s: %s left out, unknown to the server", Datadir, d)
 		}
 	}
 

@@ -100,6 +100,52 @@ type Configurator struct {
   per tag ruleset. **Single file** otherwise (Manticore, Kafka, elasticsearch.yml, Memcached
   command line): the #1495 deployment option. Manticore keeps the first value of a duplicated key:
   its merge replaces, never appends.
+- **Single-file rendering (#1495, built 09/12, `configurator/single_file.go`).** `Configurator.SingleFile(t)`:
+  always for a type whose registry entry has `Fragments: false` (manticore, kafka, memcached), by
+  choice for `db` (`prov-db-config-single-file`, off by default); the other types keep their
+  fragments. One merge for every format (`mergeConfigText`): sections (`[name]`) and blocks
+  (`name {` ... `}`) matched by name; in a section, a key of the later file replaces every line of
+  that key in place (so a key the base repeats, Manticore's `listen`, stays as it is unless a tag
+  sets it), a new key is appended to its section, a new section at the end; comments ride with the
+  key that follows them.
+  - **Apps** (`RenderAppFiles`): the unfiltered rulesets first, then the tags' in ruleset name order;
+    a tag's file of the same path as an earlier one is merged into it. Before, the configurator
+    script wrote both, the tag's over the base: a no-include type could not have a config tag. A
+    tagged ruleset of such a type writes the main file's path with only its section. First one: the
+    Manticore tag `slowlog` (collector ruleset 1219, filterset `manticore.log.slowlog`), a `searchd`
+    block with `query_log`, `query_log_min_msec = 1000`, `query_log_format = sphinxql`.
+  - **Database** (`GenerateDatabaseConfig`, `consolidateConfD`): the fragments are written in
+    `replication-manager.d` and linked into `conf.d` as before, then every `conf.d` entry is read in
+    name order (the order of `!includedir`), merged with the option-file rules (`loose_x`, `loose-x`
+    and `x` are one option, `config.NormalizeConfigVarName`; `*_add`, `plugin_load`, `replicate_*`,
+    `binlog_do_db`, `binlog_ignore_db` and `!include*` add up, an identical line once) into
+    `conf.d/replication-manager.cnf`, the entries removed. The fragments stay in
+    `replication-manager.d`: the tags' sources, which the dynamic config reads. **Version-aware
+    filter**: the options the server's own config check found unknown (dbjobs `--help --verbose`,
+    `PreservedSource = unknown-variable`, and the running server not reporting them:
+    `ServerMonitor.unknownConfigVariables`) are left out, each listed in a comment at the top of the
+    file and logged; a server never checked yet gets every option. In fragment mode nothing changes
+    (`loose_` keeps such options harmless). custom.d (preserved, delta, agreed) still overrides.
+    A test pins that the single file gives the server exactly the options of the fragments
+    (`TestGeneratedDBConfigSingleFile`, the real moduleset).
+  - API: `prov-db-config-single-file` through the settings switch; the app configurator view
+    carries `singleFile`. GUI: **Config In One File** (Configs > Databases > System Resources), the
+    app's Configurator tab says *one file, tags merged* or *fragments*.
+
+### Includes and tags per product (checked 09/12)
+
+| Type | Product reads includes | What the configurator renders | Tags that change a file |
+|---|---|---|---|
+| db (MariaDB, MySQL) | yes, `!includedir` | fragments in `replication-manager.d` linked into `conf.d`, or one `replication-manager.cnf` (choice) | yes, every db tag (the whole catalogue) |
+| postgres | yes, `include_dir = 'replication-manager.d'` (the template's postgresql.conf) | `01_memory.conf`, `02_vacuum.conf`, `03_wal.conf` | `walsizing` (its monitor's); taken at the next start (a dev app started before the tag still runs 1 GB) |
+| clickhouse | yes, `config.d`, `users.d` | `zz-cloud18-sizing.xml` in each | none in its catalogue |
+| elasticsearch | `jvm.options.d` yes; `elasticsearch.yml` no | the heap file in `jvm.options.d` only | none: its tags are DDL (index tables of a new version) |
+| manticore | no | `manticore.conf` whole, tags merged into it | `slowlog` (#1495); its other tags are DDL |
+| kafka | no (server.properties, environment) | an environment file | none in its catalogue |
+| valkey | yes, `include` | `/tmp/cloud18-valkey.conf`, included last | none in its catalogue |
+| memcached | no (command line) | an environment file | none in its catalogue |
+| rabbitmq | yes, `conf.d` | `conf.d/90-cloud18-sizing.conf` | none in its catalogue |
+| php | yes, `pool.d`, `conf.d` | one file in each, plus the status pool and the nginx status server | `status` (its monitor's) |
 - **DDL tags**: the CDC destination reads its target type's tags (`wire.Config.TargetTags`, filled
   where the index resolves its target app) and applies them to the tables/indexes of a **new
   version** only. A DDL tag change on a running index marks it "reload required" (the existing
@@ -259,7 +305,7 @@ For this job:
 | Item | State |
 |---|---|
 | ClickHouse and PHP have no product monitor | done 08/12 (2b): monitor_clickhouse, monitor_php; `prov-app-configurator` migrated and deleted |
-| Single-file rendering for engines without fragments depends on #1495 | decided: the Manticore/ES tags of step 3 are DDL (done 08/12); config-level tags for Manticore/Kafka after #1495 |
+| Single-file rendering for engines without fragments depends on #1495 | done 09/12 (section 5): no-include types merge their tags into their one file (Manticore `slowlog` the first), the database can choose one `replication-manager.cnf` with the server's unknown options left out |
 | PostgreSQL | decided: the configurator type comes from the monitor instance (MariaDB/MySQL monitor → `db`, PostgreSQL monitor → `postgres`), every monitor implementing the same interface |
 | PostgreSQL WAL sizing | done 08/12: tagged ruleset 1217, ensured by the PostgreSQL monitor (section 7b); not yet seen live on a PostgreSQL app (dev3 test per engine) |
 | Failover regtest cleanup | the failover regtest leaves its old master stopped (the next tests see a failed server); the API panic it caused is fixed (section 7b) | owners of the regtest |

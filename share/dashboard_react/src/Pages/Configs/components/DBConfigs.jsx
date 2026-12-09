@@ -289,6 +289,7 @@ function DBConfigs({ selectedCluster, user, part }) {
   const hEnableConfigurator = `**Enable Configurator**\n\nWhen enabled, replication-manager generates each database's configuration from the cluster's config fragments and deploys it to the servers.\n\nWhen disabled, no configuration is deployed to the databases; the tracking (preserved variables, override files, compliance) stays visible.\n\nConfig: \`prov-db-config\``
 
   const hS3Provider = `**S3 Engine Provider**\n\nThe S3 provider of the cluster (Settings, S3 providers) that backs the MariaDB S3 storage engine (the \`s3\` engine fragment): replication-manager writes its endpoint, region, bucket and keys in \`engine_s3.cnf\` on each database node.\n\nThe provider needs a bucket. A provider reached with the Cloud18 SSO cannot be used (its keys are short-lived); an app provider gives no keys.\n\nThe S3 variables are read at start only: a change marks the databases as needing a restart, nothing restarts on its own.\n\n**none** (default): no backend, the connection lines stay commented.\n\nConfig: \`prov-db-s3-provider\``
+  const hSingleFile = `**Config In One File**\n\nOff (default): each configurator tag is a fragment in \`replication-manager.d\`, linked into \`conf.d\`, which the server reads in name order.\n\nOn: the tags' settings are merged into one \`conf.d/replication-manager.cnf\`, in the same order (a later tag's value replaces an earlier one; plugins to load and replication filters add up), and the options the server's own config check found unknown are left out, said in a comment at the top of the file. The fragments stay in \`replication-manager.d\` (the tags' sources). The preserved, delta and agreed files of \`custom.d\` still override it.\n\nTaken at the next configuration push and restart of each server.\n\nConfig: \`prov-db-config-single-file\` (#1495)`
   const s3EngineProvider = s3Providers.find((p) => p.name === selectedCluster?.config?.provDbS3Provider)
 
   const dataObject = [
@@ -303,6 +304,21 @@ function DBConfigs({ selectedCluster, user, part }) {
           confirmTitle={'Confirm switch settings for prov-db-config? When disabled, no config is deployed to databases but tracking remains visible.'}
           onChange={() =>
             dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-config' }))
+          }
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-config-single-file',
+      key: 'Config In One File',
+      help: h(hSingleFile, 'Config In One File'),
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbConfigSingleFile}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-config-single-file? The servers take it at their next configuration push and restart.'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-config-single-file' }))
           }
         />
       )

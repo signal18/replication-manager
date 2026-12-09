@@ -292,17 +292,20 @@ func (cluster *Cluster) AppConfiguratorScript(app *App) (string, error) {
 // from (the app's, or the database plan for an engine server) and its values, the tokens, the files
 // the start command writes, and the error that stops the render, if any.
 type AppConfiguratorView struct {
-	Type      string                 `json:"type"`
-	Moduleset string                 `json:"moduleset,omitempty"`
-	Source    string                 `json:"source,omitempty"`
-	Tags      []string               `json:"tags"`
-	Plan      string                 `json:"plan,omitempty"`
-	MemoryMB  int                    `json:"memoryMb"`
-	Cores     int                    `json:"cores"`
-	Iops      int                    `json:"iops"`
-	Tokens    map[string]string      `json:"tokens,omitempty"`
-	Files     []configurator.AppFile `json:"files"`
-	Error     string                 `json:"error,omitempty"`
+	Type      string `json:"type"`
+	Moduleset string `json:"moduleset,omitempty"`
+	Source    string `json:"source,omitempty"`
+	// SingleFile: the type deploys one configuration file, its tags merged into it (a product
+	// without includes, #1495); false: one fragment file per tag
+	SingleFile bool                   `json:"singleFile"`
+	Tags       []string               `json:"tags"`
+	Plan       string                 `json:"plan,omitempty"`
+	MemoryMB   int                    `json:"memoryMb"`
+	Cores      int                    `json:"cores"`
+	Iops       int                    `json:"iops"`
+	Tokens     map[string]string      `json:"tokens,omitempty"`
+	Files      []configurator.AppFile `json:"files"`
+	Error      string                 `json:"error,omitempty"`
 }
 
 // AppConfiguratorView renders the configuration of an app, as the API shows it: the script's
@@ -337,6 +340,7 @@ func (cluster *Cluster) appConfiguratorRender(app *App, redact bool) AppConfigur
 		return v
 	}
 	v.Moduleset, v.Source = module.Moduleset, module.Source
+	v.SingleFile = cluster.Configurator.SingleFile(v.Type)
 	mem, _ := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.GetAppMemory(app.AppConfig), true)
 	v.MemoryMB = int(mem)
 	v.Cores, _ = strconv.Atoi(strings.TrimSpace(cluster.GetAppCores(app.AppConfig)))

@@ -30351,6 +30351,10 @@ const docTemplate = `{
                 "plan": {
                     "type": "string"
                 },
+                "singleFile": {
+                    "description": "SingleFile: the type deploys one configuration file, its tags merged into it (a product\nwithout includes, #1495); false: one fragment file per tag",
+                    "type": "boolean"
+                },
                 "source": {
                     "type": "string"
                 },
@@ -36887,6 +36891,10 @@ const docTemplate = `{
                 },
                 "provDbConfigPreserveVars": {
                     "type": "string"
+                },
+                "provDbConfigSingleFile": {
+                    "description": "#1495: conf.d holds one replication-manager.cnf, the tags merged, the server's unknown options left out; off: one fragment per tag",
+                    "type": "boolean"
                 },
                 "provDbCpuCores": {
                     "type": "string"

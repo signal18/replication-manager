@@ -64,6 +64,10 @@ function Configurator({ clusterName, appId, monitorMode }) {
         <Badge colorScheme={view.source === 'pull' ? 'green' : 'gray'}>
           {view.moduleset} {view.source === 'pull' ? 'pull copy (back office)' : view.source || 'none'}
         </Badge>
+        <Text fontWeight='bold'>Files</Text>
+        <Badge title={view.singleFile ? 'the product reads no include: each tag is merged into its configuration file' : 'one file per tag'}>
+          {view.singleFile ? 'one file, tags merged' : 'fragments'}
+        </Badge>
         <Text fontWeight='bold'>Tags</Text>
         {(view.tags || []).length === 0 ? <Text>none applied</Text> : (view.tags || []).map((tag) => <Badge key={tag} colorScheme='purple'>{tag}</Badge>)}
         <Text fontWeight='bold'>Sized from</Text>

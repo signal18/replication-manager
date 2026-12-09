@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 )
 
@@ -55,12 +56,24 @@ func (configurator *Configurator) RenderAppFiles(t string, env map[string]string
 		Content string `json:"fmt"`
 	}
 	files := []AppFile{}
+	at := map[string]int{} // a path's place in files
 	missing := map[string]bool{}
 	applied := map[string]bool{}
+	// the unfiltered rulesets first, then the tags' in name order: a tag's settings merged over the
+	// base file of the same path (single-file rendering, #1495), never written over it
+	rules := make([]config.ComplianceRuleset, 0, len(m.Compliance.Rulesets))
 	for _, rule := range m.Compliance.Rulesets {
-		if !configurator.appRuleApplies(t, rule.Name, rule.Filter) {
-			continue
+		if configurator.appRuleApplies(t, rule.Name, rule.Filter) {
+			rules = append(rules, rule)
 		}
+	}
+	sort.SliceStable(rules, func(i, j int) bool {
+		if (rules[i].Filter == "") != (rules[j].Filter == "") {
+			return rules[i].Filter == ""
+		}
+		return rules[i].Filter != "" && rules[i].Name < rules[j].Name
+	})
+	for _, rule := range rules {
 		for _, variable := range rule.Variables {
 			if variable.Class != "file" {
 				continue
@@ -78,7 +91,13 @@ func (configurator *Configurator) RenderAppFiles(t string, env map[string]string
 					missing[token] = true
 				}
 			}
-			files = append(files, AppFile{Path: misc.ExtractKey(fpath, env), Content: misc.ExtractKey(f.Content, env)})
+			file := AppFile{Path: misc.ExtractKey(fpath, env), Content: misc.ExtractKey(f.Content, env)}
+			if i, ok := at[file.Path]; ok {
+				files[i].Content = mergeConfigText(files[i].Content, file.Content, genericRules)
+			} else {
+				at[file.Path] = len(files)
+				files = append(files, file)
+			}
 			if rule.Filter != "" {
 				for _, tag := range configurator.Tags(t) {
 					if filterMatchesTag(rule.Filter, tag) {

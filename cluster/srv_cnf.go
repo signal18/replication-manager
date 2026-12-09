@@ -408,7 +408,7 @@ func (server *ServerMonitor) getDatabaseConfig(preserve bool) error {
 		cluster.Configurator.AddTag(configurator.TypeDB, "spider")
 	}
 
-	err := cluster.Configurator.GenerateDatabaseConfig(server.Datadir, cluster.Conf.WorkingDir+"/"+cluster.Name, server.GetDatabaseBasedir(), server.GetEnv(), cluster.RepMgrVersion, preserve)
+	err := cluster.Configurator.GenerateDatabaseConfig(server.Datadir, cluster.Conf.WorkingDir+"/"+cluster.Name, server.GetDatabaseBasedir(), server.GetEnv(), cluster.RepMgrVersion, preserve, server.unknownConfigVariables())
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Database Config generation "+server.Datadir+"/config.tar.gz error: %s", err)
 		return err
@@ -1416,4 +1416,18 @@ func (server *ServerMonitor) ClearVariablePreservation(variableName string) erro
 		return err
 	}
 	return server.WriteDeltaVariables()
+}
+
+// unknownConfigVariables are the options this server's config check (dbjobs, mariadbd --help
+// --verbose) found unknown and the running server does not report either (normalized names): the
+// single-file configuration leaves them out (#1495). Nil before a first check.
+func (server *ServerMonitor) unknownConfigVariables() map[string]bool {
+	out := map[string]bool{}
+	server.VariablesMap.Callback(func(key string, v *config.VariableState) bool {
+		if v != nil && v.PreservedSource == "unknown-variable" && v.Runtime == nil {
+			out[config.NormalizeConfigVarName(strings.ToLower(key))] = true
+		}
+		return true
+	})
+	return out
 }
