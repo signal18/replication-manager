@@ -401,13 +401,14 @@ the in-flight tuner settling at 11-13. Decided:
    **A switch the reader ran but did not record is adopted, never dropped (09/12).** On a test
    child a ClickHouse index's switch ran (its EXCHANGE on the target, the switched mark in the
    version's path, the publisher moved to that path), but the restarted reader still had the
-   version as building: the position read back from the destination (`Committed`) was taken whole,
-   and a version's applier commits its own path's position into the same store, with the versions
-   as they were before the switch. The reader dropped the version as "interrupted", wrote the
-   abandon mark into the path the publisher now wrote the live stream to, and every checkpoint
-   after was refused: the link stopped, the version "built again from scratch" at each restart.
-   Two changes: the position read back from the destination gives the sequence, the GTID and the
-   missing inits only, never the versions; and at the start, before the interrupted versions are
+   version as building: the position read back from the destination (`Committed`, ClickHouse keeps
+   the whole applied state) was the old stream's, with a larger sequence (a binary of 07/12 did not
+   commit the switch's own position yet), and was taken whole. The reader dropped the version as
+   "interrupted", wrote the abandon mark into the path the publisher now wrote the live stream to,
+   and every checkpoint after was refused: the link stopped, the version "built again from
+   scratch" at each restart. Two changes: a position read back from the destination is taken only
+   when it is of the stream the reader reads (`pos.Stream == done.Stream`: a sequence of another
+   path is another numbering); and at the start, before the interrupted versions are
    dropped, `adoptRecordedSwitch` compares the publisher's current mark (`current.json`) and the
    version's switched mark with the applied file: a switch the target ran is the truth, the version
    becomes the current one, the reader reads its path from the switch's position (the checkpoints

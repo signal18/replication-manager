@@ -597,21 +597,14 @@ func (a *applier) runOnce(ctx context.Context) {
 			a.setErr(fmt.Errorf("the position in the destination: %w", err))
 			return
 		}
-		if pos.Seq > done.Seq && a.positionOfStream(done, pos) {
-			// committed with the messages, applied.json not written yet (a kill in between): its
-			// position only. The whole Applied a store committed can be older in everything else
-			// (a version's applier commits its own path's position into the same store: its
-			// versions as they were then); taken whole, a switch done since was forgotten and the
-			// switched version dropped as interrupted (a test host, 07/12)
-			done.Seq, done.GTID = pos.Seq, pos.GTID
-			for k, g := range pos.Inits {
-				if _, ok := done.Inits[k]; !ok {
-					if done.Inits == nil {
-						done.Inits = map[string]string{}
-					}
-					done.Inits[k] = g
-				}
-			}
+		if pos.Seq > done.Seq && pos.Stream == done.Stream && a.positionOfStream(done, pos) {
+			// committed with the messages, applied.json not written yet (a kill in between). Only
+			// a position of the stream this reader reads: a sequence of another path is another
+			// numbering. A store kept the old stream's position past a version's switch (a binary
+			// before the switch committed its own, 07/12): taken whole, the switch was forgotten,
+			// the switched version dropped as interrupted and its path marked abandoned while its
+			// publisher wrote the live stream there (adoptRecordedSwitch repairs that state)
+			done = pos
 			if err := writeApplied(appliedPath, done); err != nil {
 				a.setErr(err)
 				return
