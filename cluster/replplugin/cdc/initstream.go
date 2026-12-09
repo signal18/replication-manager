@@ -166,6 +166,9 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 	var q string
 	from := ""
 	if s.partColumn != "" {
+		// the partition column's earliest value: a full read of the source table when the column
+		// has no index (minutes on dev3, 09/12): the status says the init waits for the source
+		s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
 		if s.minOf != nil {
 			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.minOf.schema, s.minOf.orgTable, s.minOf.orgName)
 		} else if s.query != "" {
@@ -233,7 +236,7 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 // whose driving table has no key is read in one statement, as before.
 func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}) error) error {
 	if s.drive == nil || len(s.drive.pk) == 0 || len(s.drive.cols) != len(s.drive.pk) || s.step <= 0 {
-		s.queryWait.Store(time.Now().UnixNano())
+		s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
 		defer s.queryWait.Store(0)
 		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
 		if err != nil {
@@ -823,7 +826,7 @@ func (s *selectSource) eachStreamed(parent context.Context, enc rowEncoder, sink
 		defer func() { stages.add(stageSourceRead, time.Since(start)-waited) }()
 		// until its first row the status says the init waits for the source (a query the source
 		// sorts or joins whole sends nothing for minutes)
-		s.queryWait.Store(time.Now().UnixNano())
+		s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
 		defer s.queryWait.Store(0)
 		rows, err := s.conn.QueryContext(ctx, query)
 		if err != nil {
