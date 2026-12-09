@@ -1278,6 +1278,14 @@ Empty (the default): nothing changes. Written into the index TOML as `sort_key` 
 It is not part of the index's id (`indexID`): changing it builds nothing, the next reload (or build)
 takes it.
 
+**Measured** (dev child, ColumnStore 11.8 from the engines bundle, LOAD DATA, 9,982,900 rows of sales
+joined to 100,000 items, `i_name` a 20-character string; two indexes of the same query, one with
+`sort-key = "i_id"`): the `i_name` dictionary 138.8 MB in primary-key order; sorted, 26.0 MB with
+parts of 0.1 GB (10 parts), 15.5 MB with one part of 1 GB sorted in 2 runs (256 MB of sort
+memory, WARN0385 raised), 14.2 MB sorted whole (512 MB). All the columns: 492.8 MB against 296.8 MB.
+`SELECT i_name, COUNT(*), SUM(amount) ... GROUP BY i_name`: 1.60 to 1.88 s against 0.37 to 0.51 s.
+Count and checksum (`SUM(CRC32(CONCAT_WS(...)))` of every column) equal to the source's for both.
+
 **Where it sorts: in the plugin, per part, never on the source.** `runInit`'s `send` sorts each part
 (each destination partition of it) before it is mapped and handed to its upload
 (`sortKey.sortCut`, `cluster/replplugin/cdc/sortkey.go`): both the parallel readers and the one
