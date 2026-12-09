@@ -965,7 +965,8 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   (`Status.StoreLost`, by index name, until its process ends), repman raises **WARN0387** (workload
   domain, on the target server) and reloads the index out of the tick (`reloadLostStoreIndex`, at
   most once per 10 minutes per index; its link's WARN0352 says "by its store lost the index"):
-  never left failed.
+  never left failed. That reload is always in place (its table emptied and filled again), never a
+  version built beside: the live apply would keep failing on the store's missing index.
 - **Memcached evicts the schema key: written again (09/12)**: Memcached pins no key, so under
   memory pressure it evicts the schema key like any document; the apply then stopped for good
   ("no schema in the store", a test child after a switchover, 09/12). A store that evicts
