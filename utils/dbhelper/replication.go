@@ -1441,7 +1441,7 @@ func ResetMaster(db *sqlx.DB, Channel string, myver *version.Version) (string, e
 }
 
 func SetGTIDBinlogState(db *sqlx.DB, binlogstate string) (string, error) {
-	stmt := "SET GLOBAL gtid_binlog_state = '" + binlogstate + "'"
+	stmt := "SET GLOBAL gtid_binlog_state = '" + strings.ReplaceAll(binlogstate, "'", "''") + "'"
 	_, err := db.Exec(stmt)
 
 	return stmt, err

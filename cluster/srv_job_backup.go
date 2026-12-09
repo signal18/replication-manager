@@ -221,23 +221,23 @@ func (server *ServerMonitor) applyPhysicalRestoreGTID(meta *PhysicalRestoreMeta)
 	if meta == nil || meta.GTID == "" {
 		return nil
 	}
-	gtidValue := strings.ReplaceAll(meta.GTID, "'", "''")
-	switch {
-	case server.IsMariaDB():
-		if logs, err := server.ResetMaster(); err != nil {
-			return fmt.Errorf("reset binlog before GTID apply: %s (%s)", err, logs)
-		}
-		if err := server.ExecQueryNoBinLog("SET GLOBAL gtid_slave_pos='"+gtidValue+"'", time.Second); err != nil {
-			return fmt.Errorf("apply gtid_slave_pos: %s", err)
-		}
-	case server.HasMySQLGTID() && server.DBVersion != nil && server.DBVersion.IsMySQLOrPercona():
-		if logs, err := server.ResetMaster(); err != nil {
-			return fmt.Errorf("reset binlog before GTID apply: %s (%s)", err, logs)
-		}
-		if err := server.ExecQueryNoBinLog("SET @@GLOBAL.GTID_PURGED='"+gtidValue+"'", time.Second); err != nil {
-			return fmt.Errorf("apply GTID_PURGED: %s", err)
-		}
+	// the backup's GTID as the server's whole GTID state, its binlog's included (dbhelper
+	// SetRestoredGTIDState): MariaDB gtid_binlog_state then gtid_slave_pos, MySQL GTID_PURGED
+	if !server.IsMariaDB() && !(server.HasMySQLGTID() && server.DBVersion != nil && server.DBVersion.IsMySQLOrPercona()) {
+		return nil
 	}
+	if server.Conn == nil {
+		return fmt.Errorf("apply the backup's GTID: no database connection pool")
+	}
+	if logs, err := server.ResetMaster(); err != nil {
+		return fmt.Errorf("reset binlog before GTID apply: %s (%s)", err, logs)
+	}
+	qs, err := dbhelper.SetRestoredGTIDState(server.Conn, server.DBVersion, meta.GTID)
+	if err != nil {
+		return fmt.Errorf("apply the backup's GTID %s: %s (%s)", meta.GTID, err, strings.Join(qs, "; "))
+	}
+	server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
+		"Physical restore of %s: GTID state set to the backup's %s (%s)", server.URL, meta.GTID, strings.Join(qs, "; "))
 	return nil
 }
 

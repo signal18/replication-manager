@@ -329,6 +329,25 @@ fails the reseed or the flashback and replication is not started. The flashback
 returns it (its callers in `srv_rejoin.go` read the returned error, not only
 the job state), as it now returns a failed myloader load.
 
+A physical restore (mariabackup, xtrabackup: `applyPhysicalRestoreGTID`) resets
+the binary log and sets the GTID state the backup carries, through
+`dbhelper.SetRestoredGTIDState`:
+
+- MariaDB: `RESET MASTER`, then `SET GLOBAL gtid_binlog_state` and `SET GLOBAL
+  gtid_slave_pos` to the backup's GTID. With `gtid_slave_pos` alone (before
+  09/12), the restored server's first binary log began with an empty
+  `Gtid_list` and the next transaction: promoted by a switchover, a reader
+  asking for exactly the backup's GTID (a CDC feed, a replica at that
+  position) got error 1236 under `gtid_strict_mode`, the GTID being in no
+  binary log of the new master (a test child, 09/12).
+- MySQL/Percona with GTID: `RESET MASTER` (`RESET BINARY LOGS AND GTIDS` from
+  8.4), then `GTID_PURGED`.
+- PostgreSQL: none (a documented error, `ErrReplicaPositionPostgreSQL`): a
+  base backup carries its own WAL position.
+
+The statements run are logged with the restore (F11). The replication channel
+is not touched (T27).
+
 ## Dump client compatibility
 
 Rules between the dump client and the server, next to the existing tool rules

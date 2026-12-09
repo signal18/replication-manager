@@ -64,6 +64,30 @@ func SetReplicaPosition(db *sqlx.DB, myver *version.Version, gtid string) (strin
 	return SetGTIDSlavePos(db, gtid)
 }
 
+// SetRestoredGTIDState gives a server just restored from a physical backup, and reset (RESET MASTER:
+// its binary log empty), the backup's GTID as its whole GTID state, so a reader positioned at that
+// GTID finds it where it starts. MariaDB: gtid_binlog_state (the state its first binlog's Gtid_list
+// carries: without it the first binlog started with an empty list, and once the server was promoted
+// a reader at the backup's GTID got error 1236 in strict mode, RapidSpace dm-parent 09/12), then
+// gtid_slave_pos, the link's resume position. MySQL and Percona: GTID_PURGED, one variable for both
+// (SetGtidPurged). PostgreSQL: ErrReplicaPositionPostgreSQL, nothing sent (a restored PostgreSQL
+// carries its WAL position in the backup itself). It returns the statements sent.
+func SetRestoredGTIDState(db *sqlx.DB, myver *version.Version, gtid string) ([]string, error) {
+	switch {
+	case myver.IsPostgreSQL():
+		return nil, ErrReplicaPositionPostgreSQL
+	case myver.IsMySQLOrPercona():
+		q, err := SetGtidPurged(db, myver, gtid)
+		return []string{q}, err
+	}
+	q1, err := SetGTIDBinlogState(db, gtid)
+	if err != nil {
+		return []string{q1}, err
+	}
+	q2, err := SetGTIDSlavePos(db, gtid)
+	return []string{q1, q2}, err
+}
+
 // ResetAllNeedsStop tells whether RESET SLAVE ALL of a channel needs the channel stopped first:
 // MySQL and Percona refuse it while a thread runs; MariaDB stops the channel itself. PostgreSQL:
 // false, its removal (DROP SUBSCRIPTION) is not a binlog channel's. No statement.
