@@ -680,6 +680,7 @@ type Cluster struct {
 	columnstoreFeed      atomic.Pointer[replFeed]             `json:"-"` // the seed's restore feeding replplugin-columnstore (#2015)
 	replPluginsMu        sync.Mutex                           `json:"-"`
 	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
+	replPluginLostReload map[string]time.Time                 `json:"-"` // the last reload of each index its store lost (reloadLostStoreIndex), under replPluginsMu
 	// sharedFrontAt, sharedFrontWhy: the last check of the shared fronts (cluster_replplugin_front.go)
 	// and why each front it could not make was not made (WARN0379), by schema.table
 	sharedFrontAt  time.Time         `json:"-"`
@@ -1661,7 +1662,7 @@ func (cluster *Cluster) tickBody() {
 		// the host step of the rolling upgrade without effect: no host backend, servers without a VM
 		cluster.CheckRollingUpgradeHost()
 		// Replication plugins: supervised on the active monitor only (#2015). Before CheckLogPlugins:
-		// the workload states they raise (WARN0353, WARN0375, WARN0378, WARN0385, WARN0386) are in the
+		// the workload states they raise (WARN0353, WARN0375, WARN0378, WARN0385, WARN0386, WARN0387) are in the
 		// workload machine when CheckLogPlugins copies it into WorkloadStates for the API; run after
 		// it, they were cleared at the end of the tick without ever being shown
 		cluster.CheckReplicationPlugins()

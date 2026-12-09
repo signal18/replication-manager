@@ -435,7 +435,11 @@ func TestKeyValueEvictedSchemaRewritten(t *testing.T) {
 	}
 	k := open()
 	var notes []string
-	k.SetStoreNote(func(table, why string) { notes = append(notes, table+": "+why) })
+	k.SetStoreNote(func(table, why string, lost bool) {
+		if !lost {
+			notes = append(notes, table+": "+why)
+		}
+	})
 	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales",
 		Columns: []wire.Column{{Name: "ol_o_id", Type: "int(11)"}, {Name: "ol_number", Type: "int(11)"}, {Name: "i_id", Type: "int(11)"}, {Name: "i_name", Type: "varchar(24)"}, {Name: "amount", Type: "decimal(6,2)"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}},
 		Key:     []string{"ol_o_id", "ol_number"}, DeleteKey: []string{"ol_o_id", "ol_number"},
@@ -454,17 +458,44 @@ func TestKeyValueEvictedSchemaRewritten(t *testing.T) {
 	// a restart: nothing in memory, the key evicted again, the copy on disk gives it
 	delete(st.kv, kvSchemaKey("sales"))
 	k2 := open()
-	k2.SetStoreNote(func(table, why string) { notes = append(notes, table+": "+why) })
+	k2.SetStoreNote(func(table, why string, lost bool) {
+		if !lost {
+			notes = append(notes, table+": "+why)
+		}
+	})
 	if _, err := k2.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(2, 1, 10, "pen", "5.00"))}, "", nil); err != nil {
 		t.Fatalf("apply after a restart with the schema key evicted: %v", err)
 	}
 	if _, ok := st.kv[kvDocKey(2, 1)]; !ok || len(notes) != 2 {
 		t.Fatalf("document not written after the rewrite: %v", notes)
 	}
-	// a store that does not evict (Valkey) keeps the error: its key missing is a store flushed
+	// a store that does not evict (Valkey) keeps the error, its key missing is a store flushed: the
+	// index is noted lost (replication-manager reloads it, WARN0387)
 	vk, vst, _ := kvTestIndex(t)
+	var lost []string
+	vk.SetStoreNote(func(table, why string, l bool) {
+		if l {
+			lost = append(lost, table)
+		}
+	})
 	delete(vst.kv, kvSchemaKey("sales"))
-	if _, err := vk.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(3, 1, 10, "pen", "1"))}, "", nil); err == nil {
-		t.Fatal("a Valkey without its schema key applied")
+	if _, err := vk.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(3, 1, 10, "pen", "1"))}, "", nil); err == nil || len(lost) != 1 {
+		t.Fatalf("a Valkey without its schema key: %v, lost %v", err, lost)
+	}
+	// a Memcached reader with no copy (an index made before the copy existed) after a restart: lost
+	k3 := newKeyValue("memcached", func(wire.Config, string) (kvStore, error) { return st, nil })
+	k3.evicts = true
+	k3.SetSchemaCopy(filepath.Join(t.TempDir(), "none.storeschema.json"))
+	if err := k3.OpenStore(wire.Config{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	k3.SetStoreNote(func(table, why string, l bool) {
+		if l {
+			lost = append(lost, table)
+		}
+	})
+	delete(st.kv, kvSchemaKey("sales"))
+	if _, err := k3.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(4, 1, 10, "pen", "1"))}, "", nil); err == nil || len(lost) != 2 {
+		t.Fatalf("a Memcached with no copy of its evicted schema key: %v, lost %v", err, lost)
 	}
 }

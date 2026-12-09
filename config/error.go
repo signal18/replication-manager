@@ -109,6 +109,7 @@ var ClusterError = map[string]string{
 	"WARN0381":  "Cluster preserved variable %s=%s on %s: %s",
 	"WARN0382":  "Configurator tag refused: %s -- the holder drops it, or the consumer asks for the same one",
 	"WARN0386":  "Replication plugin %s of %s: its store repaired itself for %s: %s -- give the store more memory (an evicted document is a cache miss of your application)",
+	"WARN0387":  "Replication plugin %s of %s: the store of index %s lost it: %s -- replication-manager loads the index again from its source; a store that keeps losing it needs persistence or more memory",
 	"WARN0385":  "Replication plugin %s of %s: index %s is not sorted whole by its sort-key in this build: %s -- raise replication-plugin-sort-key-memory-mb, lower replication-plugin-restore-batch-gb, or fix the index's sort-key; the next reload takes it",
 	"WARN0384":  "Volume grow or creation refused by the orchestrator: %s -- the volume keeps its size, or a volume the definition gained is not made (never reprovisioned: it is data or memory in use); the next push of the service definition (update-opensvc-template, update-opensvc-config) asks again",
 	"WARN0383":  "Server %s: cpimport cannot run in its jobs container (%s): a ColumnStore index's versions are loaded with LOAD DATA, about ten times slower -- give the ColumnStore server /dev/shm of 1 GB or more and its jobs container the ColumnStore volumes and the engines bundle (a configuration push and a restart of the service), or turn off replication-plugin-columnstore-cpimport",

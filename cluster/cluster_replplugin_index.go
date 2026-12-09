@@ -197,6 +197,12 @@ func (cluster *Cluster) purgeReplPluginIndex(path, name, schema, table string) e
 // again from its source. The link is kept (T27); the master's WARN0352 says the index is reloading
 // until its link runs again.
 func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
+	return cluster.reloadReplicationPluginIndex(name, LinkByOperator)
+}
+
+// reloadReplicationPluginIndex is ReloadReplicationPluginIndex for the reason by (the WARN0352 of
+// the link): the operator, or the index's store that lost it (reloadLostStoreIndex).
+func (cluster *Cluster) reloadReplicationPluginIndex(name, by string) error {
 	if cluster.ReplicationPluginIndexesPinned() {
 		return ErrReplPluginIndexesPinned
 	}
@@ -226,18 +232,18 @@ func (cluster *Cluster) ReloadReplicationPluginIndex(name string) error {
 				return fmt.Errorf("index %s: the reload request: %w", name, err)
 			}
 			if m := cluster.GetMaster(); m != nil {
-				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpRebuild, LinkByOperator)
+				m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpRebuild, by)
 			}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, a new version of %s.%s is built beside the live one and switched in once caught up", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested (%s), a new version of %s.%s is built beside the live one and switched in once caught up", name, cluster.Name, by, e.SlaveSchema, e.SlaveTable)
 			return nil
 		}
 		if err := cluster.purgeReplPluginIndexFiles(path, name, e.SlaveSchema, e.SlaveTable, true); err != nil {
 			return err
 		}
 		if m := cluster.GetMaster(); m != nil {
-			m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, LinkByOperator)
+			m.recordLinkChange(cdcLinkPrefix+replPluginIndexDestPrefix+name, linkOpReload, by)
 		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested by the operator, its next init empties %s.%s and fills it again", name, cluster.Name, e.SlaveSchema, e.SlaveTable)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Index %s of %s: reload requested (%s), its next init empties %s.%s and fills it again", name, cluster.Name, by, e.SlaveSchema, e.SlaveTable)
 		return nil
 	}
 	return fmt.Errorf("no index %s", name)

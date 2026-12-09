@@ -854,6 +854,10 @@ type Status struct {
 	// last StoreNoteHold (Memcached: its schema key evicted, written again from the reader's copy)
 	// (WARN0386)
 	StoreNotes map[string]string `json:"storeNotes,omitempty"`
+	// StoreLost: per index (its name), why its store lost it and the reader cannot repair it (a
+	// store flushed or restarted empty, a Memcached schema key evicted with no copy of it):
+	// replication-manager reloads the index (WARN0387)
+	StoreLost map[string]string `json:"storeLost,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits []InitProgress `json:"inits,omitempty"`

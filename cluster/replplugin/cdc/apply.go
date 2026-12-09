@@ -115,8 +115,10 @@ type applier struct {
 	versionNote     string
 	versionWaiting  string
 	versionAppliers map[string]*applier
-	// storeNotes: the repairs the store destination made of itself (StoreNoter), by table
+	// storeNotes: the repairs the store destination made of itself (StoreNoter), by table;
+	// storeLost: the indexes whose store lost them (StoreNoter, lost), by index name
 	storeNotes map[string]storeNote
+	storeLost  map[string]string
 	// builds: the progress of the versions being built, shared with the versions' appliers
 	// (buildprogress.go)
 	builds *buildTrack
@@ -197,6 +199,9 @@ func (a *applier) fill(st *wire.Status) {
 		st.MergeIntervalMaxMs = wire.MergeIntervalMaxMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs)
 	}
 	st.StoreNotes = a.storeNotesNow(time.Now())
+	if len(a.storeLost) > 0 {
+		st.StoreLost = maps.Clone(a.storeLost)
+	}
 }
 
 // hookDest gives the destination the core's functions it reports through: the document id
@@ -216,10 +221,25 @@ type storeNote struct {
 	at  time.Time
 }
 
-// noteStore records the store's repair of table (one per table: bounded by the index's tables).
-func (a *applier) noteStore(table, why string) {
+// noteStore records the store's repair of table (one per table: bounded by the index's tables), or
+// its loss of the index of table (lost: by the index's name, until the process ends: the reload
+// replication-manager runs on it restarts the process).
+func (a *applier) noteStore(table, why string, lost bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if lost {
+		name := table
+		for _, idx := range a.cfg.Indexes {
+			if strings.EqualFold(idx.Table, table) {
+				name = idx.Name
+			}
+		}
+		if a.storeLost == nil {
+			a.storeLost = map[string]string{}
+		}
+		a.storeLost[name] = why
+		return
+	}
 	if a.storeNotes == nil {
 		a.storeNotes = map[string]storeNote{}
 	}

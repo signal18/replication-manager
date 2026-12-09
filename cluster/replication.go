@@ -596,6 +596,7 @@ const (
 	LinkByReseed             = "reseed"
 	LinkByBackupVerification = "backup verification"
 	LinkByOperator           = "operator request"
+	LinkByStoreLost          = "its store lost the index"
 	LinkByBootstrap          = "replication bootstrap"
 	LinkByServiceStop        = "database service stop"
 	LinkBySQLErrorRestart    = "replication-restart-on-sqlerror-match"

@@ -652,6 +652,31 @@ func (cluster *Cluster) replPluginTargetURL(cfg wire.Config) string {
 	return ""
 }
 
+// replPluginLostReloadEvery is the least time between two reloads of one index its store lost:
+// a store that keeps losing it (restarted in a loop) is not reloaded at every tick.
+const replPluginLostReloadEvery = 10 * time.Minute
+
+// reloadLostStoreIndex reloads index (reloadReplicationPluginIndex, the reason LinkByStoreLost on
+// its link) out of the monitor tick (F2: the reload holds the index's process), at most once per
+// replPluginLostReloadEvery.
+func (cluster *Cluster) reloadLostStoreIndex(index string) {
+	cluster.replPluginsMu.Lock()
+	if cluster.replPluginLostReload == nil {
+		cluster.replPluginLostReload = map[string]time.Time{}
+	}
+	if last, ok := cluster.replPluginLostReload[index]; ok && time.Since(last) < replPluginLostReloadEvery {
+		cluster.replPluginsMu.Unlock()
+		return
+	}
+	cluster.replPluginLostReload[index] = time.Now()
+	cluster.replPluginsMu.Unlock()
+	go func() {
+		if err := cluster.reloadReplicationPluginIndex(index, LinkByStoreLost); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Index %s of %s: its store lost it, the reload failed: %s", index, cluster.Name, err)
+		}
+	}()
+}
+
 // checkReplPluginStates raises the states of the plugins.
 func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs map[string]error) {
 	sort.Slice(runners, func(i, j int) bool { return runners[i].path < runners[j].path })
@@ -691,6 +716,13 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 		if len(st.DocIDCollisions) > 0 {
 			// two keys of an index under one document id: a state, never silent (CDC_CORE.md)
 			cluster.SetState("WARN0376", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0376"], name, cluster.Name, strings.Join(st.DocIDCollisions, "; ")), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
+		// an index its store lost and its reader cannot repair (a store flushed or restarted empty,
+		// a Memcached schema key evicted with no copy of it): loaded again by repman, a state while
+		// the store says so (workload domain, on the target server); never left failed
+		for _, index := range slices.Sorted(maps.Keys(st.StoreLost)) {
+			cluster.WorkloadStateMachine.AddState("WARN0387@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0387", ErrDesc: fmt.Sprintf(clusterError["WARN0387"], name, cluster.Name, index, st.StoreLost[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			cluster.reloadLostStoreIndex(index)
 		}
 		if st.LastDDL != "" {
 			// the destination keeps the old structure: a state, not a log line (F7)

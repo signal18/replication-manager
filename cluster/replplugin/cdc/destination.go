@@ -120,10 +120,11 @@ type SchemaCopier interface {
 }
 
 // StoreNoter is a store destination that tells the core when it repaired its store itself (an
-// evicted schema key written again): the core keeps the note per table for the status
-// (StoreNotes, WARN0386) for wire.StoreNoteHold.
+// evicted schema key written again: the note per table in the status for wire.StoreNoteHold,
+// StoreNotes, WARN0386), or when its store lost the index and it cannot repair it (lost: the index
+// in the status, StoreLost, which replication-manager reloads, WARN0387).
 type StoreNoter interface {
-	SetStoreNote(func(table, why string))
+	SetStoreNote(func(table, why string, lost bool))
 }
 
 // StoreTransactor is a store target that applies a checkpoint and its position in one transaction

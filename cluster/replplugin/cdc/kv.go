@@ -71,11 +71,11 @@ type KeyValue struct {
 	fresh map[string]bool
 	// evicts: the store drops keys under memory pressure, the schema key too (Memcached: no key
 	// is pinned); schemaCopy: the reader's copy of the schema keys it wrote (SetSchemaCopy), the
-	// key written again from it when the store evicted it; evicted: the note of that rewrite
-	// (StoreNoter), nil none
+	// key written again from it when the store evicted it; evicted: the note of that rewrite, or of
+	// a store that lost the index (lost: the index is to be loaded again) (StoreNoter), nil none
 	evicts     bool
 	schemaCopy string
-	evicted    func(table, why string)
+	evicted    func(table, why string, lost bool)
 }
 
 func (k *KeyValue) isFresh(table string) bool {
@@ -598,7 +598,9 @@ func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) 
 	b, ok := got[kvSchemaKey(table)]
 	if !ok {
 		if b, ok = k.rewriteEvictedSchema(ctx, table, nil); !ok {
-			return nil, fmt.Errorf("%s: no schema in the store (evicted, or flushed): re-initialize the index", kvSchemaKey(table))
+			err := fmt.Errorf("%s: no schema in the store (evicted, or flushed) and no copy of it: the index is loaded again", kvSchemaKey(table))
+			k.noteLost(table, err.Error())
+			return nil, err
 		}
 	}
 	s = &kvSchema{}
@@ -638,7 +640,9 @@ func (k *KeyValue) storeStillHolds(ctx context.Context, table string) error {
 		k.mu.Lock()
 		delete(k.schemas, strings.ToLower(table))
 		k.mu.Unlock()
-		return fmt.Errorf("%s: the %s store lost the index (its schema key is gone: the store restarted empty, was flushed or evicted it); the documents applied before are gone: reload the index", kvSchemaKey(table), k.name)
+		err := fmt.Errorf("%s: the %s store lost the index (its schema key is gone: the store restarted empty, was flushed or evicted it); the documents applied before are gone: the index is loaded again", kvSchemaKey(table), k.name)
+		k.noteLost(table, err.Error())
+		return err
 	}
 	return nil
 }
@@ -646,8 +650,17 @@ func (k *KeyValue) storeStillHolds(ctx context.Context, table string) error {
 // SetSchemaCopy is SchemaCopier: the file the reader keeps its copy of the schema keys in.
 func (k *KeyValue) SetSchemaCopy(path string) { k.schemaCopy = path }
 
-// SetStoreNote is StoreNoter: the function the rewrite of an evicted schema key is noted with.
-func (k *KeyValue) SetStoreNote(f func(table, why string)) { k.evicted = f }
+// SetStoreNote is StoreNoter: the function the rewrite of an evicted schema key, or the loss of
+// the index, is noted with.
+func (k *KeyValue) SetStoreNote(f func(table, why string, lost bool)) { k.evicted = f }
+
+// noteLost: the store lost the index of table and this reader cannot repair it (a store that does
+// not evict, or no copy of the schema key): its index is to be loaded again (StoreNoter, lost).
+func (k *KeyValue) noteLost(table, why string) {
+	if k.evicted != nil {
+		k.evicted(table, why, true)
+	}
+}
 
 // readSchemaCopy is the reader's copy of the schema keys, by table (lower case); none: empty.
 func (k *KeyValue) readSchemaCopy() (map[string]json.RawMessage, error) {
@@ -710,7 +723,7 @@ func (k *KeyValue) rewriteEvictedSchema(ctx context.Context, table string, kept 
 		return nil, false
 	}
 	if k.evicted != nil {
-		k.evicted(table, fmt.Sprintf("the %s store evicted %s (memory full), written again from the reader's copy at %s; its documents evicted are cache misses", k.name, kvSchemaKey(table), time.Now().UTC().Format(time.RFC3339)))
+		k.evicted(table, fmt.Sprintf("the %s store evicted %s (memory full), written again from the reader's copy at %s; its documents evicted are cache misses", k.name, kvSchemaKey(table), time.Now().UTC().Format(time.RFC3339)), false)
 	}
 	return b, true
 }

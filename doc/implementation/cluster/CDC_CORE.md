@@ -961,7 +961,11 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   made, `storeStillHolds`): gone, the apply stops with an error that says the store lost the index
   (the plugin's apply error, WARN0243), and the index is reloaded
   (`replication-plugin-index-actions/reload`). An index whose source is idle is told at its next
-  change. Next step: the reload started by repman itself on that error.
+  change. Since 09/12 repman starts that reload itself: the plugin reports the index in its status
+  (`Status.StoreLost`, by index name, until its process ends), repman raises **WARN0387** (workload
+  domain, on the target server) and reloads the index out of the tick (`reloadLostStoreIndex`, at
+  most once per 10 minutes per index; its link's WARN0352 says "by its store lost the index"):
+  never left failed.
 - **Memcached evicts the schema key: written again (09/12)**: Memcached pins no key, so under
   memory pressure it evicts the schema key like any document; the apply then stopped for good
   ("no schema in the store", a test child after a switchover, 09/12). A store that evicts
@@ -973,7 +977,8 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   status carries it per table for an hour (`Status.StoreNotes`, `wire.StoreNoteHold`, renewed at
   each rewrite) and repman raises **WARN0386** (workload domain, on the target server): the store is
   short of memory. Valkey keeps the error above: a key missing there is a store flushed or restarted
-  empty, the index is reloaded. Test: `TestKeyValueEvictedSchemaRewritten`.
+  empty, the index is reloaded (WARN0387); so is a Memcached index whose reader has no copy (made
+  before the copy existed). Test: `TestKeyValueEvictedSchemaRewritten`.
 - **Valkey**: `SET key value [EX ttl]`, `UNLINK`, `SADD`/`SREM`/`SSCAN` (+ `EXPIRE ttl` on a set), `MGET`,
   pipelined by batches of 1000; `AUTH` with the app's `VALKEY_PASSWORD` (also `REDIS_PASSWORD`,
   `REQUIREPASS`), given in the plugin's environment by replication-manager
