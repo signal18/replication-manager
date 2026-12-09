@@ -210,7 +210,11 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
     ))
   }
 
-  // Table columns
+  // Table columns: built once per grant. The cells read their row (info.row) and the handlers set
+  // the rows through updaters, so a new row list needs no new columns. A column set rebuilt is new
+  // cell components to the table: every TextForm mounted again, its edit lost; depending on the
+  // user object, which each poll of the cluster replaces, rebuilt it at every refresh.
+  const canEdit = !!user?.grants?.['cluster-settings']
   const columns = useMemo(() => [
     columnHelper.accessor('variableName', {
       header: 'Variable Name',
@@ -224,7 +228,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
       size: 150,
       cell: (info) => (
         <TextForm
-          isDisabled={!user?.grants['cluster-settings']}
+          isDisabled={!canEdit}
           value={info.getValue() || ''}
           confirmTitle="Update variable value?"
           maxLength={1024}
@@ -237,7 +241,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
       size: 200,
       cell: (info) => (
         <TextForm
-          isDisabled={!user?.grants['cluster-settings']}
+          isDisabled={!canEdit}
           value={info.getValue() || ''}
           confirmTitle="Update exclusions?"
           placeholder="server1,server2,..."
@@ -252,7 +256,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
       size: 80,
       cell: (info) => (
         <RMIconButton
-          isDisabled={!user?.grants['cluster-settings']}
+          isDisabled={!canEdit}
           tooltip="Remove variable"
           icon={TbTrash}
           colorScheme="red"
@@ -264,7 +268,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
         />
       )
     })
-  ], [parsedData, user])
+  ], [canEdit])
 
   if (isLoading) {
     return (
@@ -335,7 +339,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
               size="sm"
               leftIcon={<TbPlus />}
               colorScheme="green"
-              isDisabled={!user?.grants['cluster-settings']}
+              isDisabled={!canEdit}
               onClick={() => setIsAddingNew(!isAddingNew)}
             >
               {isAddingNew ? 'Cancel' : 'Add Variable'}
@@ -345,7 +349,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
             size="sm"
             leftIcon={<TbDeviceFloppy />}
             colorScheme="purple"
-            isDisabled={!user?.grants['cluster-settings']}
+            isDisabled={!canEdit}
             onClick={handleSave}
           >
             Save
@@ -439,7 +443,7 @@ function PreservedVariablesEditor({ clusterName, user, className }) {
             fontFamily="monospace"
             fontSize="sm"
             minH="400px"
-            isDisabled={!user?.grants['cluster-settings']}
+            isDisabled={!canEdit}
           />
           <Box fontSize="xs" color="var(--text-color)" p={3} borderWidth={1} borderColor="var(--tertiary-color)" borderRadius="md" bg="var(--secondary-gray-color)">
             <Text fontWeight="bold" mb={1}>💡 Syntax:</Text>

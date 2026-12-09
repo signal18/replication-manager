@@ -34,6 +34,15 @@ Plain TanStack column defs (`createColumnHelper`). Conventions:
   whose `cell` renders the page's existing menu or button from `info.row.original`: no
   sorting, no filter, never in the search.
 - Give an `id` to an accessor column whose header is not a plain string.
+- Build the columns once (`useMemo`) on values that stay the same across polls: a grant as a
+  boolean, a cluster name. `flexRender` renders a `cell` function as a component, so a column set
+  rebuilt is a new component type for every cell: React mounts every cell again. The cluster
+  pages replace the `user` object at each poll (`setUser(apiUser)`). The preserved variables
+  editor depended on it, so its TextForms were mounted again at every refresh, and each one took
+  the focus at mount, which scrolled the page to the last one: "every refresh scrolls to the end
+  of the panel". Cells read their row from `info.row`, handlers update through `setState(prev =>
+  ...)`, so the data is never a dependency of the columns. `TextForm` no longer focuses its input
+  at mount, only when its tree picker closes (`preventScroll`).
 
 ## Pages on it
 

@@ -5,6 +5,7 @@ import styles from './styles.module.scss'
 import RMIconButton from '../RMIconButton'
 import ConfirmModal from '../Modals/ConfirmModal'
 import TreeView from '../Modals/TreeView/TreeView'
+import { treeFocusAction } from '../../utility/textFormFocus'
 
 function TextForm({ onSave, id, type, label, value, loading, maxLength = 120, className, direction, confirmTitle,
   confirmBody = "Are you sure you want to change the value to: ",
@@ -69,11 +70,17 @@ function TextForm({ onSave, id, type, label, value, loading, maxLength = 120, cl
     inputRef.current.focus()
   }
 
+  // the input takes the focus back when the tree modal closes, never at mount: a focus at mount
+  // scrolled the page to the last TextForm mounted, and a table whose cells are re-created by a
+  // poll (its columns rebuilt, its TextForms mounted again) jumped to its end at every refresh
+  const treeWasOpen = useRef(false)
   useEffect(() => {
-    if (isTreeModalOpen) {
-      inputRef.current.blur()
-    } else {
-      inputRef.current.focus()
+    const action = treeFocusAction(treeWasOpen.current, isTreeModalOpen)
+    treeWasOpen.current = isTreeModalOpen
+    if (action === 'blur') {
+      inputRef.current?.blur()
+    } else if (action === 'focus') {
+      inputRef.current?.focus({ preventScroll: true })
     }
   }, [isTreeModalOpen])
 
