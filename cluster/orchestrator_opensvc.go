@@ -244,6 +244,10 @@ func (o *openSVCOrchestrator) UpdateAppConfig(app *App) error {
 	return o.cluster.OpenSVCUpdateAppConfig(app)
 }
 
+func (o *openSVCOrchestrator) AppConfigCurrent(app *App) (bool, error) {
+	return o.cluster.OpenSVCAppConfigCurrent(app)
+}
+
 func (o *openSVCOrchestrator) RefreshAppServiceDefinition(app *App) error {
 	return o.cluster.OpenSVCUpdateAppTemplate(app)
 }

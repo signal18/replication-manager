@@ -489,9 +489,6 @@ func (app *App) SetSetting(key, value string) error {
 		}
 		old := app.AppConfig.ProvAppCpuCores
 		app.AppConfig.ProvAppCpuCores = value
-		if value != old {
-			app.configPushPending.Store(true) // the configurator's sizing follows the cores
-		}
 		if value != old && app.onAppResize(appPlanGrows("", "", old, value)) {
 			break // applied live (prov-app-dynamic-resource)
 		}
@@ -503,7 +500,6 @@ func (app *App) SetSetting(key, value string) error {
 		app.AppConfig.ProvAppMem = value
 		if value != old {
 			app.refreshIndexTargets()
-			app.configPushPending.Store(true) // the configurator's sizing follows the memory
 		}
 		if value != old && app.onAppResize(appPlanGrows(old, value, "", "")) {
 			break // applied live (prov-app-dynamic-resource)

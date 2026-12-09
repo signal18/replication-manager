@@ -34,7 +34,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       18,
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   35, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped
+	"cluster/orchestrator_opensvc.go":   36, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent
 	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
 	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
 	"cluster/orchestrator_slapos.go":    8,
@@ -56,7 +56,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_onpremise_prx.go":      12,
 	"cluster/prov_onpremise_proxysql.go": 4,
 	"cluster/prov_opensvc.go":            7,
-	"cluster/prov_opensvc_app.go":        45,
+	"cluster/prov_opensvc_app.go":        47, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent)
 	"cluster/prov_opensvc_db.go":         49,
 	"cluster/prov_opensvc_haproxy.go":    1,
 	"cluster/prov_opensvc_prx.go":        46,

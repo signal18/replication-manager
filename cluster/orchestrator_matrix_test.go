@@ -80,6 +80,7 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"StopAppService":              openSVCOnly(),
 	"RestartAppService":           openSVCOnly(),
 	"UpdateAppConfig":             openSVCOnly(),
+	"AppConfigCurrent":            openSVCOnly(),
 	"RefreshAppServiceDefinition": openSVCOnly(),
 	"ProvisionAppRoutes":          openSVCOnly(),
 	"WithdrawAppRoutes":           openSVCOnly(),

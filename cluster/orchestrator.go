@@ -163,6 +163,9 @@ type AppOrchestrator interface {
 	RestartAppService(app *App, node string, rid string) error
 	// UpdateAppConfig pushes the variable maps and secrets without a restart.
 	UpdateAppConfig(app *App) error
+	// AppConfigCurrent tells whether the variable maps the orchestrator holds for the app are the
+	// ones repman renders now (appMapsDigest), read from the orchestrator, never from repman's memory.
+	AppConfigCurrent(app *App) (bool, error)
 	// RefreshAppServiceDefinition re-renders and pushes the whole definition without a restart.
 	RefreshAppServiceDefinition(app *App) error
 	ProvisionAppRoutes(app *App) error

@@ -343,6 +343,9 @@ func (u *unsupportedOrchestrator) RestartAppService(*App, string, string) error 
 func (u *unsupportedOrchestrator) UpdateAppConfig(*App) error {
 	return notSupported("UpdateAppConfig", u.orch)
 }
+func (u *unsupportedOrchestrator) AppConfigCurrent(*App) (bool, error) {
+	return false, notSupported("AppConfigCurrent", u.orch)
+}
 func (u *unsupportedOrchestrator) RefreshAppServiceDefinition(*App) error {
 	return notSupported("RefreshAppServiceDefinition", u.orch)
 }

@@ -7,14 +7,18 @@
 package cluster
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
 )
 
-// pushRecordingOrchestrator records the app pushes of a restart action.
+// pushRecordingOrchestrator holds, as an orchestrator does, the digest of the maps last pushed
+// (its marker key), and records the pushes of a restart action.
 type pushRecordingOrchestrator struct {
 	unsupportedOrchestrator
+	c                 *Cluster
+	held              string
 	refreshed, pushed int
 }
 
@@ -25,47 +29,67 @@ func (o *pushRecordingOrchestrator) RefreshAppServiceDefinition(*App) error {
 	o.refreshed++
 	return nil
 }
-func (o *pushRecordingOrchestrator) UpdateAppConfig(*App) error { o.pushed++; return nil }
+func (o *pushRecordingOrchestrator) UpdateAppConfig(app *App) error {
+	o.pushed++
+	o.held = o.c.appMapsDigest(app)
+	return nil
+}
+func (o *pushRecordingOrchestrator) AppConfigCurrent(app *App) (bool, error) {
+	return o.held == o.c.appMapsDigest(app), nil
+}
 
-// A plan change of an app (memory, cores) marks its configuration to push; the next restart
-// pushes the config and secret maps (the configurator's script) after the definition, once: an
-// Elasticsearch app resized to 64 GB and restarted kept its 8 GB heap (09/12).
+// The restart action pushes an app's variable maps (the configurator's script) when the ones the
+// orchestrator holds differ from what repman renders now, read from the orchestrator: after a plan
+// change (memory, cores), once; and also after a repman restart between the change and the restart
+// (a fresh App object, nothing remembered). An Elasticsearch app resized to 64 GB and restarted kept
+// its 8 GB heap (09/12).
 func TestAppRestartPushesPlanChange(t *testing.T) {
 	orch := &pushRecordingOrchestrator{}
 	orch.unsupportedOrchestrator.orch = orch
 	cl, app := stopTestApp(t, orch)
+	orch.c = cl
 	cl.Conf.WorkingDir = t.TempDir()
 	app.AppConfig.ProvAppMem, app.AppConfig.ProvAppCpuCores = "16384", "16"
+	orch.held = cl.appMapsDigest(app) // the maps pushed at its provisioning
 	m := &appActionMember{c: cl, app: app}
-
-	if err := m.Act(DeployAction{Kind: ActionRestart}); err != nil {
-		t.Fatal(err)
+	restart := func() {
+		t.Helper()
+		if err := m.Act(DeployAction{Kind: ActionRestart}); err != nil {
+			t.Fatal(err)
+		}
 	}
+
+	restart()
 	if orch.refreshed != 1 || orch.pushed != 0 {
-		t.Fatalf("a restart without a plan change: refreshed %d pushed %d", orch.refreshed, orch.pushed)
+		t.Fatalf("a restart without a change: refreshed %d pushed %d", orch.refreshed, orch.pushed)
 	}
 	if err := app.SetSetting("prov-app-memory", "65536"); err != nil {
 		t.Fatal(err)
 	}
-	if !app.configPushPending.Load() {
-		t.Fatal("a memory change does not mark the configuration to push")
+	restart()
+	if orch.pushed != 1 {
+		t.Fatalf("the restart after a memory change: pushed %d", orch.pushed)
 	}
-	if err := m.Act(DeployAction{Kind: ActionRestart}); err != nil {
-		t.Fatal(err)
-	}
-	if orch.pushed != 1 || app.configPushPending.Load() {
-		t.Fatalf("the restart after a memory change: pushed %d, still pending %v", orch.pushed, app.configPushPending.Load())
-	}
-	if err := m.Act(DeployAction{Kind: ActionRestart}); err != nil {
-		t.Fatal(err)
-	}
+	restart()
 	if orch.pushed != 1 {
 		t.Fatalf("pushed again without a change: %d", orch.pushed)
 	}
 	if err := app.SetSetting("prov-app-cpu-cores", "8"); err != nil {
 		t.Fatal(err)
 	}
-	if !app.configPushPending.Load() {
-		t.Fatal("a cores change does not mark the configuration to push")
+	restart()
+	if orch.pushed != 2 {
+		t.Fatalf("the restart after a cores change: pushed %d", orch.pushed)
+	}
+
+	// repman restarted between the change and the restart: a fresh App, the same configuration
+	if err := app.SetSetting("prov-app-memory", "32768"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := &App{Id: app.Id, Name: app.Name, ClusterGroup: cl, AppConfig: app.AppConfig, Mutex: &sync.Mutex{}}
+	m = &appActionMember{c: cl, app: fresh}
+	restart()
+	if orch.pushed != 3 {
+		t.Fatalf("a change made before a repman restart: pushed %d", orch.pushed)
 	}
 }

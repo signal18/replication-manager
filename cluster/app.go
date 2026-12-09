@@ -116,11 +116,6 @@ type App struct {
 	// liveResizePending coalesces the plan changes that arrive meanwhile into one more.
 	liveResizeMutex   sync.Mutex
 	liveResizePending atomic.Bool
-	// configPushPending: a plan change (memory, cores) the app's pushed configuration does not carry
-	// yet (its configurator script: heap, caches). Set by SetSetting, cleared by a push of the config
-	// and secret maps (OpenSVCPushAppVariableMaps); the restart action pushes them first while it is set.
-	// A restart refreshed the definition only: an Elasticsearch app at 64 GB kept its 8 GB heap (09/12).
-	configPushPending atomic.Bool
 	pgCapInFlight     atomic.Bool  // ApplyOpenSVCPGCapIfPending runs one at a time
 	pgCapAttempts     atomic.Int32 // failed pg updates after start, bounded (appPGCapMaxAttempts)
 	// liveResizeArmedReprov: the reprovision cookie was armed by a failed live resize and by

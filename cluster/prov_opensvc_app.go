@@ -8,6 +8,8 @@ package cluster
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1122,8 +1124,74 @@ func (cluster *Cluster) OpenSVCPushAppVariableMaps(app *App) error {
 	if err := cluster.OpenSVCCreateAppVariableMaps(agentName, app); err != nil {
 		return err
 	}
-	app.configPushPending.Store(false) // the maps carry the plan in force
+	return cluster.openSVCMarkAppMaps(app)
+}
+
+// appMapsMarkerPrefix names the key of an app's config object that records which rendering of its
+// variable maps it holds: <prefix><appMapsDigest>. The state lives in the orchestrator, so a
+// repman killed between a plan change and a restart, or a change made while it was down, is still
+// seen (F5: what the orchestrator holds, not what repman remembers).
+const appMapsMarkerPrefix = "repman-maps-"
+
+// appMapsDigest is a digest of what repman renders into the app's variable maps now: its plan
+// (memory, cores), its configurator's script (heap, caches) and its deployment variables as stored.
+func (cluster *Cluster) appMapsDigest(app *App) string {
+	h := sha256.New()
+	if app.AppConfig != nil {
+		fmt.Fprintf(h, "mem=%s\ncores=%s\n", cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig))
+		if app.AppConfig.Deployment != nil {
+			vars := make([]string, 0, len(app.AppConfig.Deployment.Variables))
+			for _, v := range app.AppConfig.Deployment.Variables {
+				vars = append(vars, v.Type+"|"+v.Name+"|"+v.Value)
+			}
+			sort.Strings(vars)
+			fmt.Fprintf(h, "%s\n", strings.Join(vars, "\n"))
+		}
+	}
+	if app.ConfiguratorType() != "" {
+		script, err := cluster.AppConfiguratorScript(app)
+		fmt.Fprintf(h, "script=%s err=%v\n", script, err)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// openSVCMarkAppMaps records in the app's config object the rendering its maps were just pushed
+// from, and drops the markers of former ones.
+func (cluster *Cluster) openSVCMarkAppMaps(app *App) error {
+	svc := cluster.OpenSVCConnect()
+	marker := appMapsMarkerPrefix + cluster.appMapsDigest(app)
+	if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, marker, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("maps pushed, their marker not written: %w", err)
+	}
+	keys, err := svc.ListConfigKeys(cluster.Name, app.Name)
+	if err != nil {
+		return nil // the new marker is there; an old one left is harmless (it names another rendering)
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(k, appMapsMarkerPrefix) && k != marker {
+			_ = svc.DeleteConfigKeyValue(cluster.Name, app.Name, k)
+		}
+	}
 	return nil
+}
+
+// OpenSVCAppConfigCurrent: the app's config object holds the marker of what repman renders now.
+func (cluster *Cluster) OpenSVCAppConfigCurrent(app *App) (bool, error) {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return false, ErrOrchestratorNotSupported
+	}
+	svc := cluster.OpenSVCConnect()
+	keys, err := svc.ListConfigKeys(cluster.Name, app.Name)
+	if err != nil {
+		return false, err
+	}
+	marker := appMapsMarkerPrefix + cluster.appMapsDigest(app)
+	for _, k := range keys {
+		if k == marker {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // OpenSVCUpdateAppConfig is update-opensvc-config: it pushes the app's config/secret maps,
