@@ -177,6 +177,17 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		cluster.writeTargetSpace()       // the datadir's free space for the plugins' version builds (cluster_replplugin_pack.go)
 		cluster.keepSpiderFrontGlobals() // the Spider fronts' globals, set again after a restart (cluster_replplugin_pack.go)
 		cluster.syncParallelViews()      // the indexes' generated parallel views (cluster_replplugin_views.go)
+		// once per start: the child's main TOML and its indexes' TOMLs rendered from the settings
+		// in force (applyReplPluginSettings), so a field a new release adds, or a setting changed
+		// while repman was down, reaches the plugins without waiting for an index put or a tag
+		// change; a TOML that does not change is left as it is (its plugin keeps running)
+		if !cluster.replPluginTomlsRendered.Load() {
+			if err := cluster.writeReplPluginIndexes(); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Analytic child %s: its plugin TOMLs not rendered from the settings: %s", cluster.Name, err)
+			} else {
+				cluster.replPluginTomlsRendered.Store(true)
+			}
+		}
 	}
 	cfgs, mods, errs := cluster.readReplPluginConfigs()
 	if active {
