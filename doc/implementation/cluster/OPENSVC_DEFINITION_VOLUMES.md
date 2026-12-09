@@ -26,7 +26,17 @@ definition. For each `volume#N` that declares a size of its own (a literal: `{na
 - smaller: grown through the om3 resize action (`POST .../vol/<name>/action/resize`,
   `openSVCResizeVolumeTo`, which is the database disk path's `openSVCResizeVolume` for any size),
   followed through the instance monitors (`WaitVolumeResizeV3`);
-- not found: nothing to do. The first start or provision makes it at the declared size.
+- not found: a volume the definition gained. A start does not make a volume object: om3 makes
+  one only at a provision with the leader flag. A server given ColumnStore by a tag (its
+  definition gains `{name}-shm`, its `/dev/shm`) stayed down after its restart with
+  "volume ... does not exist" (a dev child, 09/12). So when the service's instance on the
+  server's node is provisioned (`true`, or `mixed`: all but what the definition just gained), the
+  push provisions that resource there with the leader flag (`ProvisionInstanceResourceV3`:
+  `om <svc> instance provision --rid volume#N --leader`), which makes the volume object from its
+  pool at the declared size. It then waits, up to 2 minutes, until the object exists, before the
+  restart that takes the definition. A service not provisioned yet is left to its own provision.
+  A refused or unfinished provision is WARN0384 ("not made: ..."), never a reprovision of the
+  service.
 
 A volume whose size is `{env.size}` (the data volume, an app volume with no size of its own)
 follows the disk. It keeps its own path (`prov-db-disk-size`, `prov-app-disk-size`), gated by
@@ -68,7 +78,9 @@ unchanged. Kubernetes and the other orchestrators do not push an om3 definition.
 ## Tests
 
 - Unit (`prov_opensvc_volume_push_test.go`): the volumes a definition sizes, including the shm
-  volume a ColumnStore server renders; how a volume object's size and kind are read; the move
+  volume a ColumnStore server renders, with their resource ids; a missing volume made only on a
+  provisioned instance (`TestInstanceProvisionedOn`), asked once and waited for, bounded
+  (`TestMakeVolumeObject`); how a volume object's size and kind are read; the move
   of the older tmpfs layout; WARN0384 opened, cleared, and dropped when its server is gone.
 - Dev cluster: a server whose shm-pool volume is smaller than its definition, then
   `update-opensvc-template` and a restart through repman's API; `df` in the container shows the

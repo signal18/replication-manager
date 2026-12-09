@@ -581,6 +581,9 @@ type InstanceStateV3 struct {
 	Node         string
 	Avail        string
 	MonitorState string
+	// Provisioned: true, false, mixed (some resources only: a volume added to a provisioned
+	// service's definition), undef or n/a
+	Provisioned string
 }
 
 // GetInstanceStatesV3 reads the instances of namespace/kind/name from the daemon: what the
@@ -608,6 +611,7 @@ func (collector *Collector) GetInstanceStatesV3(svc string) ([]InstanceStateV3, 
 		st := InstanceStateV3{Node: it.Meta.Node}
 		if it.Data.Status != nil {
 			st.Avail = it.Data.Status.Avail.String()
+			st.Provisioned = it.Data.Status.Provisioned.String()
 		}
 		if it.Data.Monitor != nil {
 			st.MonitorState = it.Data.Monitor.State.String()
@@ -909,6 +913,22 @@ func (collector *Collector) StartInstanceV3(node, svc string) error {
 	}
 
 	_, err := collector.handleInstanceActionV3(node, svcparts[0], svcparts[1], svcparts[2], "start", nil)
+	return err
+}
+
+// ProvisionInstanceResourceV3 provisions one resource (rid, "volume#03") of the instance of svc
+// on node: `om <svc> instance provision --rid <rid>`, with --leader when leader is set, which also
+// provisions what is made once for the whole cluster (a volume object, created from its pool at
+// the size the definition declares; without it om3 answers "volume ... does not exist"). The
+// action is queued: the caller checks what it made.
+func (collector *Collector) ProvisionInstanceResourceV3(node, svc, rid string, leader bool) error {
+	svcparts := strings.SplitN(svc, "/", 3)
+	if len(svcparts) != 3 {
+		return fmt.Errorf("invalid service format: %s, expected namespace/kind/name", svc)
+	}
+	r := apiv3.InQueryRid(rid)
+	l := apiv3.InQueryLeader(leader)
+	_, err := collector.handleInstanceActionV3(node, svcparts[0], svcparts[1], svcparts[2], "provision", &InstanceActionParams{Rid: &r, Leader: &l})
 	return err
 }
 

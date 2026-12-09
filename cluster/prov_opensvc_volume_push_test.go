@@ -6,10 +6,13 @@ package cluster
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 	"gopkg.in/ini.v1"
 )
@@ -53,9 +56,10 @@ image = mariadb:11.8
 	if len(vols) != len(want) {
 		t.Fatalf("%+v", vols)
 	}
+	rids := map[string]string{"db1-sec": "volume#02", "db1-shm": "volume#03", "web-logs": "volume#04"}
 	for _, v := range vols {
-		if want[v.Name] != v.Bytes {
-			t.Fatalf("%s: %d, want %d", v.Name, v.Bytes, want[v.Name])
+		if want[v.Name] != v.Bytes || rids[v.Name] != v.Rid {
+			t.Fatalf("%s: %d %s, want %d %s", v.Name, v.Bytes, v.Rid, want[v.Name], rids[v.Name])
 		}
 	}
 }
@@ -150,5 +154,32 @@ func TestVolumeResizeRefusalState(t *testing.T) {
 	cl.checkVolumeResizeRefusals()
 	if cl.ConfigStateMachine.CurState.Search(ErrVolumeResizeRefused) || len(cl.volumeResizeRefusals.m) != 0 {
 		t.Fatal("a refusal of a server gone is dropped")
+	}
+}
+
+// A volume the pushed definition gained is made only on a node where the service is provisioned,
+// whole or but for what it just gained (mixed); never before the service's own provision.
+func TestInstanceProvisionedOn(t *testing.T) {
+	states := []opensvc.InstanceStateV3{{Node: "n1", Provisioned: "mixed"}, {Node: "n2", Provisioned: "false"}, {Node: "n3", Provisioned: "true"}}
+	for node, want := range map[string]bool{"n1": true, "n2": false, "n3": true, "n4": false} {
+		if instanceProvisionedOn(states, node) != want {
+			t.Fatalf("%s: %v", node, !want)
+		}
+	}
+}
+
+// The volume object is asked for once, then read until it exists; a refused provision and an
+// object that never comes are errors (the refusal state), never a wait for ever.
+func TestMakeVolumeObject(t *testing.T) {
+	asked, reads := 0, 0
+	err := makeVolumeObject(func() error { asked++; return nil }, func() (bool, error) { reads++; return reads >= 3, nil }, time.Second, time.Millisecond)
+	if err != nil || asked != 1 || reads != 3 {
+		t.Fatalf("%v asked %d reads %d", err, asked, reads)
+	}
+	if err := makeVolumeObject(func() error { return errors.New("403") }, func() (bool, error) { t.Fatal("read after a refusal"); return false, nil }, time.Second, time.Millisecond); err == nil || !strings.Contains(err.Error(), "provision refused") {
+		t.Fatal(err)
+	}
+	if err := makeVolumeObject(func() error { return nil }, func() (bool, error) { return false, nil }, 20*time.Millisecond, 5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "not there after") {
+		t.Fatal(err)
 	}
 }

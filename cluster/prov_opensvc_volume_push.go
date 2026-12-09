@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
@@ -50,6 +51,7 @@ const ErrVolumeResizeRefused = "WARN0384"
 
 // definitionVolume is a volume#N of a rendered service definition with a size of its own.
 type definitionVolume struct {
+	Rid   string // the service's resource ("volume#03")
 	Name  string // the volume object's name, {name}/{namespace} resolved
 	Size  string // as declared ("2g")
 	Bytes int64  // the same, in bytes, as om3 reads it
@@ -79,7 +81,7 @@ func definitionVolumes(definition []byte, ns, svcname string) ([]definitionVolum
 		if err != nil || b <= 0 {
 			continue
 		}
-		out = append(out, definitionVolume{Name: name, Size: size, Bytes: b})
+		out = append(out, definitionVolume{Rid: sec.Name(), Name: name, Size: size, Bytes: b})
 	}
 	return out, nil
 }
@@ -210,7 +212,7 @@ func (cluster *Cluster) checkVolumeResizeRefusals() {
 // connection. owner names the server (its
 // URL, server true) or the app (its name; ownerID its id). Never fails the push: a refusal is a
 // tracked state, an unreadable volume a log line.
-func (cluster *Cluster) openSVCGrowDefinitionVolumes(svc opensvc.Collector, serviceName string, definition []byte, owner, ownerID string, server bool) {
+func (cluster *Cluster) openSVCGrowDefinitionVolumes(svc opensvc.Collector, serviceName, node string, definition []byte, owner, ownerID string, server bool) {
 	parts := strings.SplitN(serviceName, "/", 3)
 	if len(parts) != 3 {
 		return
@@ -223,18 +225,19 @@ func (cluster *Cluster) openSVCGrowDefinitionVolumes(svc opensvc.Collector, serv
 		return
 	}
 	for _, v := range vols {
-		cluster.openSVCGrowDefinitionVolume(svc, ns, v, owner, ownerID, server)
+		cluster.openSVCGrowDefinitionVolume(svc, serviceName, node, ns, v, owner, ownerID, server)
 	}
 }
 
-func (cluster *Cluster) openSVCGrowDefinitionVolume(svc opensvc.Collector, ns string, v definitionVolume, owner, ownerID string, server bool) {
+func (cluster *Cluster) openSVCGrowDefinitionVolume(svc opensvc.Collector, serviceName, node, ns string, v definitionVolume, owner, ownerID string, server bool) {
 	path := ns + "/vol/" + v.Name
 	raw, err := svc.GetObjectConfigFileV3(ns, "vol", v.Name)
 	if err != nil {
 		var se *opensvc.StatusError
 		if errors.As(err, &se) && se.StatusCode == http.StatusNotFound {
-			// not made yet: its first start or provision makes it at the declared size
-			cluster.setVolumeResizeRefusal(path, nil)
+			// not made yet: a volume the definition gained (a server given ColumnStore by a tag
+			// gets {name}-shm) is made now; a service not provisioned yet makes it at its provision
+			cluster.openSVCMakeDefinitionVolume(svc, serviceName, node, ns, v, owner, ownerID, server)
 			return
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
@@ -292,4 +295,96 @@ func (cluster *Cluster) openSVCGrowDefinitionVolume(svc opensvc.Collector, ns st
 		return
 	}
 	cluster.setVolumeResizeRefusal(path, nil)
+}
+
+// definitionVolumeWait: how long the push waits for a volume object it asked for to exist, and
+// the pause between two reads
+var (
+	definitionVolumeWait  = 2 * time.Minute
+	definitionVolumePause = 2 * time.Second
+)
+
+// openSVCMakeDefinitionVolume makes the volume object of v, which the pushed definition of
+// serviceName declares and which does not exist. A start does not make it: om3 makes a volume
+// object only at a provision with the leader flag, so a server given ColumnStore by a tag (its
+// definition gains {name}-shm, its /dev/shm) stayed down with "volume ... does not exist" after
+// its restart (a dev child, 09/12). So, when the service's instance on node is provisioned (all of
+// it, or all but what the definition just gained: mixed), its resource v.Rid is provisioned there
+// with the leader flag (`om <svc> instance provision --rid volume#N --leader`), which makes the
+// volume object from its pool at the declared size, and the push waits for the object to exist,
+// before the restart that takes the definition. A service not provisioned yet is left to its
+// provision. A failure is the volume refusal state (WARN0384), never a reprovision of the service.
+func (cluster *Cluster) openSVCMakeDefinitionVolume(svc opensvc.Collector, serviceName, node, ns string, v definitionVolume, owner, ownerID string, server bool) {
+	path := ns + "/vol/" + v.Name
+	if node == "" || v.Rid == "" {
+		cluster.setVolumeResizeRefusal(path, nil)
+		return
+	}
+	states, err := svc.GetInstanceStatesV3(serviceName)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Volume %s of %s not made (%s): the instances of %s: %s", path, owner, v.Rid, serviceName, err)
+		return
+	}
+	if !instanceProvisionedOn(states, node) {
+		// its provision makes every volume of the definition
+		cluster.setVolumeResizeRefusal(path, nil)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Volume %s of %s does not exist, its definition declares it (%s, %s): provisioning %s on %s", path, owner, v.Rid, v.Size, v.Rid, node)
+	err = makeVolumeObject(func() error { return svc.ProvisionInstanceResourceV3(node, serviceName, v.Rid, true) },
+		func() (bool, error) {
+			_, err := svc.GetObjectConfigFileV3(ns, "vol", v.Name)
+			var se *opensvc.StatusError
+			if errors.As(err, &se) && se.StatusCode == http.StatusNotFound {
+				return false, nil
+			}
+			return err == nil, err
+		}, definitionVolumeWait, definitionVolumePause)
+	if err != nil {
+		cluster.setVolumeResizeRefusal(path, &volumeResizeRefusal{Owner: owner, OwnerID: ownerID, Server: server, Size: v.Size, Reason: "not made: " + err.Error()})
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
+			"Volume %s of %s (%s) not made: %s", path, owner, v.Rid, err)
+		return
+	}
+	cluster.setVolumeResizeRefusal(path, nil)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Volume %s of %s made at %s", path, owner, v.Size)
+}
+
+// instanceProvisionedOn: the instance on node exists and is provisioned, whole or in part (a
+// resource the definition just gained: mixed).
+func instanceProvisionedOn(states []opensvc.InstanceStateV3, node string) bool {
+	for _, st := range states {
+		if st.Node == node {
+			return st.Provisioned == "true" || st.Provisioned == "mixed"
+		}
+	}
+	return false
+}
+
+// makeVolumeObject asks for the volume object (provision) and waits until exists says it is
+// there, at most wait, reading every pause. The provision is queued by the daemon: only the
+// object's presence says it was made (F5).
+func makeVolumeObject(provision func() error, exists func() (bool, error), wait, pause time.Duration) error {
+	if err := provision(); err != nil {
+		return fmt.Errorf("provision refused: %w", err)
+	}
+	deadline := time.Now().Add(wait)
+	var last error
+	for {
+		ok, err := exists()
+		if ok {
+			return nil
+		}
+		last = err
+		if time.Now().After(deadline) {
+			if last != nil {
+				return fmt.Errorf("not there after %s: %w", wait, last)
+			}
+			return fmt.Errorf("not there after %s", wait)
+		}
+		time.Sleep(pause)
+	}
 }

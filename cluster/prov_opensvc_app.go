@@ -405,7 +405,7 @@ func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
 		return err
 	}
 	// its volume objects follow the sizes it declares (prov_opensvc_volume_push.go)
-	cluster.openSVCGrowDefinitionVolumes(svc, app.ServiceName, res, app.Name, app.GetId(), false)
+	cluster.openSVCGrowDefinitionVolumes(svc, app.ServiceName, app.Agent, res, app.Name, app.GetId(), false)
 	return nil
 }
 

@@ -243,7 +243,7 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 		return err
 	}
 	// its volume objects follow the sizes it declares (a ColumnStore /dev/shm made at 512m)
-	cluster.openSVCGrowDefinitionVolumes(svc, s.ServiceName, res, s.URL, s.URL, true)
+	cluster.openSVCGrowDefinitionVolumes(svc, s.ServiceName, s.Agent, res, s.URL, s.URL, true)
 	return nil
 }
 
