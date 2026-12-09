@@ -250,3 +250,22 @@ func TestMergeConfigTextEnvExport(t *testing.T) {
 		t.Fatal("exclusive groups of valkey and kafka")
 	}
 }
+
+// What a tag of an app type writes, for Configs > Apps: the files of the rulesets it selects under their
+// path; nothing for a DDL tag (Manticore columnar: the CDC destination's tables only).
+func TestTypeTagContent(t *testing.T) {
+	var c Configurator
+	if _, err := c.EnsureModule(TypeValkey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.EnsureModule(TypeManticore); err != nil {
+		t.Fatal(err)
+	}
+	got := c.TypeTagContent(TypeValkey, "cache")
+	if !strings.HasPrefix(got, "# /tmp/cloud18-valkey.conf\n") || !strings.Contains(got, "appendonly no") {
+		t.Fatalf("valkey cache:\n%s", got)
+	}
+	if c.TypeTagContent(TypeManticore, "columnar") != "" || c.TypeTagContent(TypeValkey, "nosuchtag") != "" {
+		t.Fatal("a DDL tag or an unknown tag writes no file")
+	}
+}

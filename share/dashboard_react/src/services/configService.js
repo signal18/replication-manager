@@ -68,8 +68,10 @@ function savePreservedVarsCnf(clusterName, content, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/save-preserved-variables-cnf`, { content })
 }
 
-function getTagContent(clusterName, tagName, baseURL) {
-  return getApi(baseURL).get(`clusters/${clusterName}/configurator/tags/${tagName}/content`)
+// type: an app configurator type (its tag's files), none for a database tag
+function getTagContent(clusterName, tagName, baseURL, type) {
+  const q = type ? `?type=${encodeURIComponent(type)}` : ''
+  return getApi(baseURL).get(`clusters/${clusterName}/configurator/tags/${tagName}/content${q}`)
 }
 
 function getComplianceDiff(clusterName, baseURL) {

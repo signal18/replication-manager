@@ -13983,6 +13983,50 @@ paths:
       summary: Retrieve client certificates for a specific cluster
       tags:
       - ClusterCertificates
+  /api/clusters/{clusterName}/configurator/tags/{tagName}/content:
+    get:
+      description: 'What a configurator tag writes. Without type (or type db): the
+        database tag''s cnf content and the documentation links of its variables.
+        With type (an app configurator type: clickhouse, valkey, manticore...): each
+        file the tag''s rulesets write in that type''s moduleset, under a "# <path>"
+        line, its tokens unrendered; 404 for a tag that writes no file (a DDL tag
+        of a CDC destination).'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Tag Name
+        in: path
+        name: tagName
+        required: true
+        type: string
+      - description: Configurator type (db when empty)
+        in: query
+        name: type
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: tag, content, doc_help
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Cluster Not Found or no content for the tag
+          schema:
+            type: string
+      summary: Get the content of a configurator tag
+      tags:
+      - ClusterTags
   /api/clusters/{clusterName}/diffvariables:
     get:
       description: This endpoint retrieves the variable differences for the specified

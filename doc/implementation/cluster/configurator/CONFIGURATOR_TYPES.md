@@ -142,19 +142,26 @@ type Configurator struct {
     carries `singleFile`. GUI: **Config In One File** (Configs > Databases > System Resources), the
     app's Configurator tab says *one file, tags merged* or *fragments*.
 
-### Includes and tags per product (checked 09/12)
+### Includes and tags per product (checked 09/12; app tag catalogues 09/12)
+
+Every app type has a tag catalogue (Stéphane, 09/12: every monitor's moduleset gets one). A tag is a
+contextual ruleset `<moduleset>.cnf.<tag>` on its filterset `<product>.<family>.<tag>`, sourced in the
+back office as `compliance/tags/<filterset>.json` (with a `moduleset` key: `compliance_modulesets.py`
+puts it in that moduleset; `compliance_tags.py` keeps the db tags), applied to the collector and
+exported (T21). Exclusive groups: `configurator/tag_claims.go`. User doc: Provisioning > Apps,
+"Configuration tags of each type".
 
 | Type | Product reads includes | What the configurator renders | Tags that change a file |
 |---|---|---|---|
 | db (MariaDB, MySQL) | yes, `!includedir` | fragments in `replication-manager.d` linked into `conf.d`, or one `replication-manager.cnf` (choice) | yes, every db tag (the whole catalogue) |
 | postgres | yes, `include_dir = 'replication-manager.d'` (the template's postgresql.conf) | `01_memory.conf`, `02_vacuum.conf`, `03_wal.conf` | `walsizing` (its monitor's); taken at the next start (a dev app started before the tag still runs 1 GB) |
-| clickhouse | yes, `config.d`, `users.d` | `zz-cloud18-sizing.xml` in each | none in its catalogue |
+| clickhouse | yes, `config.d`, `users.d` | `zz-cloud18-sizing.xml` in each, one file per tag | `slowlog`, `zstd`, `analytic` (`zz-cloud18-<tag>.xml`), `lowmemory` (`zzz-` files, read after the sizing) |
 | elasticsearch | `jvm.options.d` yes; `elasticsearch.yml` no | the heap file in `jvm.options.d` only | none: its tags are DDL (index tables of a new version) |
 | manticore | no | `manticore.conf` whole, tags merged into it | `slowlog` (#1495); its other tags are DDL |
-| kafka | no (server.properties, environment) | an environment file | none in its catalogue |
-| valkey | yes, `include` | `/tmp/cloud18-valkey.conf`, included last | none in its catalogue |
-| memcached | no (command line) | an environment file | none in its catalogue |
-| rabbitmq | yes, `conf.d` | `conf.d/90-cloud18-sizing.conf` | none in its catalogue |
+| kafka | no (server.properties, environment) | an environment file, tags merged into it (`export KAFKA_*`) | `zstd`, `retentionshort` / `retentionlong` (exclusive) |
+| valkey | yes, `include` | `/tmp/cloud18-valkey.conf`, tags merged into it; `appendonly yes` set in it, no longer on the template's command line (a file cannot override that) | `cache` / `persistent` (exclusive), `slowlog` |
+| memcached | no (command line) | an environment file, tags merged into it; the template's `-c` and `-I` read it | `largeitems`, `manyconnections` |
+| rabbitmq | yes, `conf.d` | `conf.d/90-cloud18-sizing.conf`, `91-`/`92-` per tag | `quorum`, `diskguard` |
 | php | yes, `pool.d`, `conf.d` | one file in each, plus the status pool and the nginx status server | `status` (its monitor's) |
 - **DDL tags**: the CDC destination reads its target type's tags (`wire.Config.TargetTags`, filled
   where the index resolves its target app) and applies them to the tables/indexes of a **new

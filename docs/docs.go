@@ -9152,6 +9152,63 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/configurator/tags/{tagName}/content": {
+            "get": {
+                "description": "What a configurator tag writes. Without type (or type db): the database tag's cnf content and the documentation links of its variables. With type (an app configurator type: clickhouse, valkey, manticore...): each file the tag's rulesets write in that type's moduleset, under a \"# \u003cpath\u003e\" line, its tokens unrendered; 404 for a tag that writes no file (a DDL tag of a CDC destination).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTags"
+                ],
+                "summary": "Get the content of a configurator tag",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Tag Name",
+                        "name": "tagName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Configurator type (db when empty)",
+                        "name": "type",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "tag, content, doc_help",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster Not Found or no content for the tag",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/diffvariables": {
             "get": {
                 "description": "This endpoint retrieves the variable differences for the specified cluster.",

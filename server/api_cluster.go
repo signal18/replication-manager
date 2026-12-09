@@ -7343,6 +7343,18 @@ func (repman *ReplicationManager) handleTypeTag(w http.ResponseWriter, r *http.R
 //	  "content": "[mysqld]\nrpl_semi_sync_master_enabled=ON\n...",
 //	  "doc_help": { "variables": [...], "unknown_variables": [...] }  // only on paid plans
 //	}
+//
+// @Summary Get the content of a configurator tag
+// @Description What a configurator tag writes. Without type (or type db): the database tag's cnf content and the documentation links of its variables. With type (an app configurator type: clickhouse, valkey, manticore...): each file the tag's rulesets write in that type's moduleset, under a "# <path>" line, its tokens unrendered; 404 for a tag that writes no file (a DDL tag of a CDC destination).
+// @Tags ClusterTags
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param tagName path string true "Tag Name"
+// @Param type query string false "Configurator type (db when empty)"
+// @Success 200 {object} map[string]interface{} "tag, content, doc_help"
+// @Failure 404 {string} string "Cluster Not Found or no content for the tag"
+// @Router /api/clusters/{clusterName}/configurator/tags/{tagName}/content [get]
 func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
@@ -7353,6 +7365,22 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 	}
 
 	tagName := vars["tagName"]
+
+	// an app configurator type: the files its tag writes in that type's moduleset
+	if t := strings.TrimSpace(r.URL.Query().Get("type")); t != "" && t != configurator.TypeDB {
+		if !configurator.IsType(t) {
+			http.Error(w, fmt.Sprintf(`{"error":"unknown configurator type %q"}`, t), http.StatusBadRequest)
+			return
+		}
+		content := mycluster.Configurator.TypeTagContent(t, tagName)
+		if content == "" {
+			http.Error(w, fmt.Sprintf(`{"error":"tag %q of %s writes no file (a DDL tag sets the tables of a CDC destination)"}`, tagName, t), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"tag": tagName, "type": t, "content": content})
+		return
+	}
 
 	// Extract the tag's cnf content from the compliance module.
 	// GetTagMyCnf matches by filter (fset_name) or by variable name (var_name)

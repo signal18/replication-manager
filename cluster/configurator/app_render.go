@@ -156,3 +156,30 @@ func (configurator *Configurator) TagRendersFiles(t, tag string) bool {
 	}
 	return false
 }
+
+// TypeTagContent is what a tag of app type t writes: each file of the rulesets of the type's moduleset
+// the tag selects, under a "# <path>" line, unrendered (its tokens as the moduleset writes them), ""
+// for a tag that writes no file (a DDL tag: the CDC destination's tables). Configs > Apps shows it.
+func (configurator *Configurator) TypeTagContent(t, tag string) string {
+	type fileVar struct {
+		Path    string `json:"path"`
+		Content string `json:"fmt"`
+	}
+	var b strings.Builder
+	for _, rule := range configurator.Rulesets(t) {
+		if rule.Filter == "" || !filterMatchesTag(rule.Filter, tag) || !strings.HasPrefix(rule.Name, ModulesetOf(t)+".cnf") {
+			continue
+		}
+		for _, v := range rule.Variables {
+			var f fileVar
+			if v.Class != "file" || json.Unmarshal([]byte(v.Value), &f) != nil {
+				continue
+			}
+			b.WriteString("# " + strings.TrimPrefix(f.Path, AppPathPrefix) + "\n" + f.Content)
+			if !strings.HasSuffix(f.Content, "\n") {
+				b.WriteString("\n")
+			}
+		}
+	}
+	return b.String()
+}
