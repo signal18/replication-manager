@@ -12,6 +12,7 @@ package cluster
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,31 @@ func TestBackfillDeltaFromArchiveDir_NoClobber(t *testing.T) {
 	crash.backfillDeltaFromArchiveDir()
 	if crash.DeltaDecoded != "/already/set.sql" {
 		t.Fatalf("backfill overwrote an existing DeltaDecoded: %q", crash.DeltaDecoded)
+	}
+}
+
+// A zero-length reverse preview is not linked; the forward preview and a valid reverse preview are, as before.
+func TestBackfillDeltaFromArchiveDir_EmptyReversePreview(t *testing.T) {
+	for name, c := range map[string]struct {
+		fwd, rev         string
+		wantFwd, wantRev bool
+	}{
+		"empty reverse, whole forward":      {"DELTA SQL", "", true, false},
+		"whole pair":                        {"DELTA SQL", "UNDO SQL", true, true},
+		"empty forward is linked as before": {"", "UNDO SQL", true, true},
+	} {
+		dir := t.TempDir()
+		binlog := "curepipe-server123-log-bin.000014"
+		os.WriteFile(dir+"/"+binlog+".sql", []byte(c.fwd), 0644)
+		os.WriteFile(dir+"/"+binlog+".flashback.sql", []byte(c.rev), 0644)
+		os.WriteFile(dir+"/"+binlog+".flashback.sql.tmp-123", []byte("PARTIAL"), 0600)
+		crash := &Crash{ArchiveDir: dir}
+		crash.backfillDeltaFromArchiveDir()
+		if (crash.DeltaDecoded != "") != c.wantFwd || (crash.DeltaFlashbackDecoded != "") != c.wantRev {
+			t.Errorf("%s: forward %q reverse %q", name, crash.DeltaDecoded, crash.DeltaFlashbackDecoded)
+		}
+		if strings.Contains(crash.DeltaFlashbackDecoded, ".tmp-") {
+			t.Errorf("%s: a temporary file was linked: %q", name, crash.DeltaFlashbackDecoded)
+		}
 	}
 }
