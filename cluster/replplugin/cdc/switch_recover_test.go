@@ -5,9 +5,11 @@
 package cdc
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
@@ -65,5 +67,53 @@ func TestAdoptRecordedSwitch(t *testing.T) {
 	vs := done2.Versions["dwh.sales_ch"]
 	if vs.Building != nil || vs.Current.UUID != nu || !strings.EqualFold(vs.Current.Table, "sales_ch") {
 		t.Fatalf("%+v %+v", vs.Current, vs.Building)
+	}
+}
+
+// A gap in the live stream (a checkpoint gone) is covered by a version loaded beside: recorded per
+// index (done.Gaps, WARN0388) when every index of the reader has a version building; not covered
+// when one has none (the error stays, a reload starts one). The status says waiting, then
+// replaced by reload for wire.StreamGapHold.
+func TestReplaceGapByVersion(t *testing.T) {
+	dir := t.TempDir()
+	q := &diskQueue{dir: dir, maxPending: 1 << 30}
+	if _, err := publishTo(q, wire.Manifest{Seq: 3, GTID: "0-1-12"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	idx := wire.Index{Name: "sales_ch", SQL: "SELECT 1", Schema: "dwh", Table: "sales_ch"}
+	a := &applier{tr: q, cfg: wire.Config{Indexes: []wire.Index{idx}}}
+	applied := filepath.Join(dir, "applied.json")
+	done := wire.Applied{Seq: 1, GTID: "0-1-10", Versions: map[string]*wire.IndexVersions{"dwh.sales_ch": {Schema: "dwh", Table: "sales_ch", Current: &wire.IndexVersion{UUID: uuidA, Index: indexID(idx)}}}}
+	if covered, err := a.replaceGapByVersion(context.Background(), nil, &done, applied, 2); err != nil || covered {
+		t.Fatalf("no version building: covered %v %v", covered, err)
+	}
+	const nu = "a0ceb21512b84be1af995013795854b9"
+	done.Versions["dwh.sales_ch"].Building = &wire.IndexVersion{UUID: nu, Index: indexID(idx), Sub: true, Table: "sales_ch_" + nu}
+	if covered, err := a.replaceGapByVersion(context.Background(), nil, &done, applied, 2); err != nil || !covered {
+		t.Fatalf("a version building beside: covered %v %v", covered, err)
+	}
+	if g := done.Gaps["sales_ch"]; g.Seq != 2 || g.UUID != nu || g.Replaced != "" {
+		t.Fatalf("gap %+v", g)
+	}
+	if back, _ := readApplied(applied); back.Gaps["sales_ch"].UUID != nu {
+		t.Fatal("gap not recorded in the applied file")
+	}
+	now := time.Now()
+	if n := streamGapNotes(done.Gaps, now); !strings.Contains(n["sales_ch"], "checkpoint 2") || !strings.Contains(n["sales_ch"], "replaced by reload") {
+		t.Fatal(n)
+	}
+	g := done.Gaps["sales_ch"]
+	g.Replaced, g.GTID = now.UTC().Format(time.RFC3339), "0-1-40"
+	done.Gaps["sales_ch"] = g
+	if n := streamGapNotes(done.Gaps, now); !strings.Contains(n["sales_ch"], "started from its GTID 0-1-40") {
+		t.Fatal(n)
+	}
+	if n := streamGapNotes(done.Gaps, now.Add(wire.StreamGapHold+time.Minute)); len(n) != 0 {
+		t.Fatal("kept past its hold", n)
+	}
+	// a version's own path is never covered this way
+	va := &applier{tr: q, cfg: a.cfg, versionUUID: nu}
+	if covered, _ := va.replaceGapByVersion(context.Background(), nil, &done, applied, 2); covered {
+		t.Fatal("a version's path covered")
 	}
 }

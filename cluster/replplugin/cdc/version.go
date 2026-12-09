@@ -740,7 +740,10 @@ func (a *applier) applyVersionElement(ctx context.Context, db *sqlx.DB, e wire.V
 			}
 		}
 		delete(done.ReloadRequired, indexName(e.Index)) // built again: the reload it required is under way
-		a.recordDDL(done, e.Index)                      // made with the target's DDL tags now
+		if g, ok := done.Gaps[indexName(e.Index)]; ok && g.Replaced != "" {
+			delete(done.Gaps, indexName(e.Index)) // a gap replaced before: a new version, a new story
+		}
+		a.recordDDL(done, e.Index) // made with the target's DDL tags now
 		if strings.HasPrefix(done.Paused[e.Index], reloadRequiredPause) {
 			delete(done.Paused, e.Index)
 		}
@@ -951,6 +954,15 @@ func (a *applier) moveStream(ctx context.Context, db *sqlx.DB, done *wire.Applie
 		})
 		if idx, ok := a.indexByID(c.Index); ok && !idx.TableMode() && !slices.Contains(done.Indexes, c.Index) {
 			done.Indexes = append(done.Indexes, c.Index)
+		}
+	}
+	// a gap of the live stream this version replaces: replaced by reload, the reader starts from
+	// the version's position (its GTID), the gap's checkpoint never applied (WARN0388)
+	for name, g := range done.Gaps {
+		if strings.EqualFold(g.UUID, uuid) && g.Replaced == "" {
+			g.Replaced, g.GTID = time.Now().UTC().Format(time.RFC3339), gtid
+			done.Gaps[name] = g
+			a.setVersionNote(fmt.Sprintf("index %s: checkpoint %d of its stream was gone, replaced by reload: version %s switched in, the reader starts from its GTID %s", name, g.Seq, uuid, gtid))
 		}
 	}
 	done.Stream, done.Seq, done.GTID = uuid, seq, gtid
@@ -1557,4 +1569,93 @@ func (a *applier) commitPosition(ctx context.Context, db *sqlx.DB, done wire.App
 	}
 	defer closeConn(conn)
 	return p.SavePosition(ctx, conn, a.plugin(), done)
+}
+
+// replaceGapByVersion: the live stream misses checkpoint missing (MissingCheckpointError: the
+// reader never jumps a gap). A version of the index loaded beside the live one replaces the whole
+// stream at its switch, which is what a reload is for (Stéphane, 09/12): the checkpoints after the
+// gap are read for their version elements only (a start opens the build, as when applied), and
+// when every index of this reader has a version building beside, the gap is recorded (done.Gaps,
+// WARN0388) and covered: the live version waits, the versions apply, and the switch moves the
+// reader to the version's path from its GTID (moveStream). A reader with a table copy, or an index
+// with no version announced after the gap, keeps the error (a reload of the index starts one).
+// Seen on a test child (09/12): a ClickHouse index's stream lost a checkpoint in a loop of its
+// switch; its reload built a version the reader never saw, being stopped before its announce.
+func (a *applier) replaceGapByVersion(ctx context.Context, db *sqlx.DB, done *wire.Applied, appliedPath string, missing int64) (bool, error) {
+	if a.versionUUID != "" || len(a.copies) > 0 {
+		return false, nil // a version's own path, or a table copy: no version replaces it
+	}
+	if a.gapScanned == nil {
+		a.gapScanned = map[int64]bool{}
+	}
+	for _, seq := range a.tr.Pending(done.Seq) {
+		if seq <= missing || a.gapScanned[seq] {
+			continue
+		}
+		m, files, err := a.readCached(seq)
+		if err != nil {
+			return false, fmt.Errorf("checkpoint %d after the gap at %d: %w", seq, missing, err)
+		}
+		releaseSpool(files)
+		a.gapScanned[seq] = true
+		if m.Version != nil {
+			if err := a.applyVersionElement(ctx, db, *m.Version, done); err != nil {
+				return false, fmt.Errorf("checkpoint %d after the gap at %d: %w", seq, missing, err)
+			}
+		}
+	}
+	gaps := map[string]wire.StreamGap{}
+	for _, idx := range a.cfg.Indexes {
+		if idx.TableMode() {
+			return false, nil
+		}
+		id, uuid := indexID(idx), ""
+		for _, vs := range done.Versions {
+			if b := vs.Building; b != nil && b.Sub && b.Index == id {
+				uuid = b.UUID
+			}
+		}
+		if uuid == "" {
+			return false, nil
+		}
+		gaps[idx.Name] = wire.StreamGap{Seq: missing, UUID: uuid}
+	}
+	if len(gaps) == 0 {
+		return false, nil
+	}
+	changed := false
+	for name, g := range gaps {
+		if cur, ok := done.Gaps[name]; !ok || cur != g {
+			if done.Gaps == nil {
+				done.Gaps = map[string]wire.StreamGap{}
+			}
+			done.Gaps[name] = g
+			changed = true
+		}
+	}
+	if changed {
+		return true, writeApplied(appliedPath, *done)
+	}
+	return true, nil
+}
+
+// streamGapNotes are the gaps of the status (Status.StreamGaps): waiting for their version, or
+// replaced by reload within wire.StreamGapHold.
+func streamGapNotes(gaps map[string]wire.StreamGap, now time.Time) map[string]string {
+	var out map[string]string
+	for name, g := range gaps {
+		var note string
+		if g.Replaced == "" {
+			note = fmt.Sprintf("checkpoint %d of its stream is gone: version %s, loaded beside, replaces the stream at its switch (replaced by reload)", g.Seq, g.UUID)
+		} else if at, err := time.Parse(time.RFC3339, g.Replaced); err == nil && now.Sub(at) <= wire.StreamGapHold {
+			note = fmt.Sprintf("checkpoint %d of its stream was gone: replaced by reload, version %s switched in at %s, the reader started from its GTID %s", g.Seq, g.UUID, g.Replaced, g.GTID)
+		} else {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[name] = note
+	}
+	return out
 }

@@ -415,6 +415,19 @@ the in-flight tuner settling at 11-13. Decided:
    after it applied again: row images), the reload-required note of its index is cleared and an
    abandon mark an earlier run wrote there is removed (`SubStreamer.RemoveMark`). Test:
    `TestAdoptRecordedSwitch`.
+   **A gap in the live stream is replaced by a version loaded beside (Stéphane, 09/12).** The
+   reader never jumps a missing checkpoint (`MissingCheckpointError`), but a version of the index
+   built beside replaces the whole stream at its switch, which is what a reload is for. On a gap,
+   the checkpoints after it are read for their version elements only (`replaceGapByVersion`: a
+   start opens the build as when applied); when every index of the reader has a version building
+   beside, the gap is recorded per index (`Applied.Gaps`: the missing checkpoint, the version) and
+   no longer an error: the live version waits, the version applies its path, and its switch
+   (`moveStream`) moves the reader to the version's path from the version's GTID, the gap marked
+   replaced by reload. The status carries it (`Status.StreamGaps`: waiting, then replaced for
+   `wire.StreamGapHold`, an hour) and repman raises **WARN0388** on the target server, naming the
+   index, the missing checkpoint and "replaced by reload". A table copy, or an index with no version
+   announced after the gap, keeps the error: a reload of the index starts one. Test:
+   `TestReplaceGapByVersion`.
 3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
    from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
    encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;

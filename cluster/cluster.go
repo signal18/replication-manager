@@ -1662,7 +1662,7 @@ func (cluster *Cluster) tickBody() {
 		// the host step of the rolling upgrade without effect: no host backend, servers without a VM
 		cluster.CheckRollingUpgradeHost()
 		// Replication plugins: supervised on the active monitor only (#2015). Before CheckLogPlugins:
-		// the workload states they raise (WARN0353, WARN0375, WARN0378, WARN0385, WARN0386, WARN0387) are in the
+		// the workload states they raise (WARN0353, WARN0375, WARN0378, WARN0385, WARN0386, WARN0387, WARN0388) are in the
 		// workload machine when CheckLogPlugins copies it into WorkloadStates for the API; run after
 		// it, they were cleared at the end of the tick without ever being shown
 		cluster.CheckReplicationPlugins()

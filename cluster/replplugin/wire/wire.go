@@ -858,6 +858,10 @@ type Status struct {
 	// store flushed or restarted empty, a Memcached schema key evicted with no copy of it):
 	// replication-manager reloads the index (WARN0387)
 	StoreLost map[string]string `json:"storeLost,omitempty"`
+	// StreamGaps: per index (its name), a checkpoint of its live stream that is gone and the
+	// version built beside that replaces the stream: waiting for it, or replaced by reload in the
+	// last StreamGapHold (WARN0388)
+	StreamGaps map[string]string `json:"streamGaps,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits []InitProgress `json:"inits,omitempty"`
@@ -1304,6 +1308,9 @@ type Applied struct {
 	// scratch (a version a stop of the reader interrupted: never resumed); cleared when a new
 	// version of its table starts. A tracked state, shown in the index status.
 	ReloadRequired map[string]string `json:"reloadRequired,omitempty"`
+	// Gaps: per index (its name), a checkpoint of the live stream that is gone (a gap the reader
+	// never jumps) and the version loaded beside it that replaces the stream (StreamGap)
+	Gaps map[string]StreamGap `json:"gaps,omitempty"`
 	// DDL: per index (its name), the DDL its destination made its table with (DDLTagged's
 	// signature of the target tags): a different signature now marks the index reload required.
 	// No entry: made before the tags, with the destination's defaults
@@ -1520,6 +1527,20 @@ func RebuildRequestPath(configPath string) string {
 func SchemaCopyPath(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".storeschema.json"
 }
+
+// StreamGap is a checkpoint of a reader's live stream that is gone (Seq) and the version built
+// beside it (UUID) that replaces the stream at its switch: Replaced, when (RFC 3339) the switch ran
+// ("" waiting), GTID the version's position the reader started from.
+type StreamGap struct {
+	Seq      int64  `json:"seq"`
+	UUID     string `json:"uuid"`
+	Replaced string `json:"replaced,omitempty"`
+	GTID     string `json:"gtid,omitempty"`
+}
+
+// StreamGapHold is how long a gap replaced by reload stays in the status (StreamGaps) after the
+// switch.
+const StreamGapHold = time.Hour
 
 // StoreNoteHold is how long a store's repair of itself stays in the status (StoreNotes): a store
 // short of memory evicts again, the note then renewed.

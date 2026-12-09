@@ -724,6 +724,11 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			cluster.WorkloadStateMachine.AddState("WARN0387@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0387", ErrDesc: fmt.Sprintf(clusterError["WARN0387"], name, cluster.Name, index, st.StoreLost[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			cluster.reloadLostStoreIndex(index)
 		}
+		// a gap of an index's live stream (a checkpoint gone) replaced by the version its reload
+		// loads beside: waiting for the switch, then replaced by reload (an hour), on the target
+		for _, index := range slices.Sorted(maps.Keys(st.StreamGaps)) {
+			cluster.WorkloadStateMachine.AddState("WARN0388@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0388", ErrDesc: fmt.Sprintf(clusterError["WARN0388"], name, cluster.Name, index, st.StreamGaps[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
 		if st.LastDDL != "" {
 			// the destination keeps the old structure: a state, not a log line (F7)
 			cluster.SetState("WARN0341", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0341"], name, cluster.Name, st.LastDDL, r.cfg.Target.Host), ErrFrom: "REPL"})

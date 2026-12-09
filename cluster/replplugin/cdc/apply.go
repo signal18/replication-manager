@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -119,6 +120,10 @@ type applier struct {
 	// storeLost: the indexes whose store lost them (StoreNoter, lost), by index name
 	storeNotes map[string]storeNote
 	storeLost  map[string]string
+	// gaps: the gaps of the live stream and the versions replacing them (done.Gaps), for the
+	// status; gapScanned: the checkpoints after a gap read for their version elements
+	gaps       map[string]wire.StreamGap
+	gapScanned map[int64]bool
 	// builds: the progress of the versions being built, shared with the versions' appliers
 	// (buildprogress.go)
 	builds *buildTrack
@@ -199,6 +204,7 @@ func (a *applier) fill(st *wire.Status) {
 		st.MergeIntervalMaxMs = wire.MergeIntervalMaxMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs)
 	}
 	st.StoreNotes = a.storeNotesNow(time.Now())
+	st.StreamGaps = streamGapNotes(a.gaps, time.Now())
 	if len(a.storeLost) > 0 {
 		st.StoreLost = maps.Clone(a.storeLost)
 	}
@@ -300,9 +306,9 @@ func (a *applier) published(seq, firstSourceTime int64) {
 
 // showVersions puts done's versions and reload-required states into the status.
 func (a *applier) showVersions(done wire.Applied) {
-	versions, reload := versionsList(done.Versions), maps.Clone(done.ReloadRequired)
+	versions, reload, gaps := versionsList(done.Versions), maps.Clone(done.ReloadRequired), maps.Clone(done.Gaps)
 	a.mu.Lock()
-	a.versions, a.reloadRequired = versions, reload
+	a.versions, a.reloadRequired, a.gaps = versions, reload, gaps
 	a.mu.Unlock()
 }
 
@@ -741,6 +747,16 @@ func (a *applier) runOnce(ctx context.Context) {
 		}
 		if stop {
 			return
+		}
+		var gap *MissingCheckpointError
+		if errors.As(failed, &gap) {
+			// a gap in the live stream: never jumped, but a version loaded beside replaces the
+			// stream at its switch (replaceGapByVersion); until then the live version waits
+			if covered, err := a.replaceGapByVersion(ctx, db, &done, appliedPath, gap.Seq); err != nil {
+				failed = err
+			} else if covered {
+				failed = nil
+			}
 		}
 		if failed == nil {
 			// the versions built beside the live stream: a turn each, then switched in once
