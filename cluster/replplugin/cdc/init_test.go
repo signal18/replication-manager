@@ -399,9 +399,13 @@ func TestSelectSourceRanges(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "ts"}).AddRow("3", "2026-02-01"))
 	mock.ExpectExec("ROLLBACK").WillReturnResult(sqlmock.NewResult(0, 0))
 	s := &selectSource{db: sqlx.NewDb(db, "mysql"), schema: "logs", table: "access", cols: []string{"id", "ts"}, key: []string{"id"}, step: 2, partColumn: "ts"}
+	// the earliest value is read beside the rows (earliest), never by open before them
 	gtid, from, err := s.open(context.Background())
-	if err != nil || gtid != "0-1-77" || from != "2026-01-05 00:00:00" {
+	if err != nil || gtid != "0-1-77" || from != "" {
 		t.Fatal(gtid, from, err)
+	}
+	if from, err = s.earliest(context.Background()); err != nil || from != "2026-01-05 00:00:00" {
+		t.Fatal(from, err)
 	}
 	var rows []string
 	if err := s.each(context.Background(), func(r []interface{}) error {
@@ -1048,7 +1052,10 @@ func TestPartitionOrigin(t *testing.T) {
 	mock.ExpectExec("START TRANSACTION WITH CONSISTENT SNAPSHOT").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT MIN(`ol_w_id`) FROM `s`.`order_line1`")).WillReturnRows(sqlmock.NewRows([]string{"m"}).AddRow("1"))
 	s := &selectSource{db: sqlx.NewDb(db, "mysql"), query: "SELECT big join", partColumn: "ol_w_id", minOf: &field{schema: "s", orgTable: "order_line1", orgName: "ol_w_id"}}
-	if _, from, err := s.open(context.Background()); err != nil || from != "1" {
+	if _, from, err := s.open(context.Background()); err != nil || from != "" {
+		t.Fatalf("open reads no earliest value: %q %v", from, err)
+	}
+	if from, err := s.earliest(context.Background()); err != nil || from != "1" {
 		t.Fatalf("%q %v", from, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

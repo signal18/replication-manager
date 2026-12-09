@@ -453,6 +453,16 @@ Any other period, or a period that does not go with the column's type, is refuse
 - The destination is `PARTITION BY RANGE COLUMNS(col)` on a DATE, DATETIME or integer, `RANGE
   (UNIX_TIMESTAMP(col))` on a TIMESTAMP (RANGE COLUMNS does not take one), from the period of the
   earliest value of the init to the horizon. The first partition takes every lower value and NULL.
+- **The earliest value is read beside the rows (09/12)**: `SELECT MIN(col)` of a column without an
+  index on the source reads the whole table (a full scan of 21.8M rows, 2.1 GB, on dev3: EXPLAIN
+  type ALL), and it ran in the init's `open`, before the first row. Never adding an index on the
+  client's source (F1), the init now reads it on a session of its own while the rows flow
+  (`selectSource.earliest`): until it is known each row goes to its own period and the lowest one
+  is kept (`initSplit`, lazy); the first period is the lower of the source's earliest value and the
+  rows routed (`initSplit.resolve`), and the -schema element (its `PartitionFrom`) is published
+  once it is known, before the first part. The session reads the data as it is now, not the
+  init's snapshot: a row below it (deleted since) goes to the first partition, whose range holds
+  every lower value.
 - **The purge** (`partition_purge_after_days`, 0 = off, the default; a time period only, refused on
   an id range): the apply drops every partition whose whole range ended more than that many days ago
   (`ALTER TABLE ... DROP PARTITION`, `dbhelper.DropPartitions`), never the partition being written,

@@ -163,24 +163,36 @@ func (s *selectSource) open(ctx context.Context) (string, string, error) {
 			return "", "", fmt.Errorf("%w (%s)", err, strings.Join(q, "; "))
 		}
 	}
-	var q string
-	from := ""
-	if s.partColumn != "" {
-		// the partition column's earliest value: a full read of the source table when the column
-		// has no index (minutes on dev3, 09/12): the status says the init waits for the source
-		s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
-		if s.minOf != nil {
-			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.minOf.schema, s.minOf.orgTable, s.minOf.orgName)
-		} else if s.query != "" {
-			from, q, err = dbhelper.SelectMinOfQuery(ctx, s.conn, s.query, s.partColumn)
-		} else {
-			from, q, err = dbhelper.SelectMinOfTable(ctx, s.conn, s.schema, s.table, s.partColumn)
-		}
-		if err != nil {
-			return "", "", fmt.Errorf("%w (%s)", err, q)
-		}
+	// the partition column's earliest value is read beside the rows (earliest, runInit): never
+	// before them
+	return gtid, "", nil
+}
+
+// earliest is the partition column's earliest value at the source, "" none, read on a session of
+// its own while the rows flow: SELECT MIN of a column without an index on the source reads the
+// whole table (82 s for 21.8M rows on dev3, 09/12), and it ran before the first row. The source's
+// schema is never changed for it (F1). Its session reads the data as it is now, not the init's
+// snapshot: the split takes the smaller of it and the rows already routed (initSplit.resolve), and
+// a row below it goes to the first partition, whose range holds every lower value.
+func (s *selectSource) earliest(ctx context.Context) (string, error) {
+	conn, err := s.db.Connx(ctx)
+	if err != nil {
+		return "", err
 	}
-	return gtid, from, nil
+	defer conn.Close()
+	var from, q string
+	switch {
+	case s.minOf != nil:
+		from, q, err = dbhelper.SelectMinOfTable(ctx, conn, s.minOf.schema, s.minOf.orgTable, s.minOf.orgName)
+	case s.query != "":
+		from, q, err = dbhelper.SelectMinOfQuery(ctx, conn, s.query, s.partColumn)
+	default:
+		from, q, err = dbhelper.SelectMinOfTable(ctx, conn, s.schema, s.table, s.partColumn)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w (%s)", err, q)
+	}
+	return from, nil
 }
 
 // each reads the snapshot range by range, each range read whole into memory (bounded by the
@@ -1456,9 +1468,21 @@ func (p *initPart) full(bytes int) bool {
 // a row and the destination's first period (the one the reader makes it from: firstValue), the
 // same routing as the reader's (partitioning.route). nil: the destination is not partitioned.
 type initSplit struct {
-	p     *partitioning
-	pos   int
-	first int64
+	p   *partitioning
+	pos int
+	// first: the destination's first period, known once the earliest value is (resolve; ready
+	// closed); until then each row goes to its own period and the lowest one routed is kept (seen,
+	// seenFrom: the row's value), so the first period never passes a row routed before it
+	mu       sync.Mutex
+	known    bool
+	first    int64
+	ready    chan struct{}
+	seen     int64
+	seenFrom string
+	seenAny  bool
+	// from: the earliest value resolve settled on (the -schema element's PartitionFrom), set
+	// before ready is closed
+	from string
 }
 
 // newInitSplit is the split of the init of e (from: the earliest value it holds), nil when its
@@ -1475,7 +1499,60 @@ func newInitSplit(e wire.SchemaElement, from string) (*initSplit, error) {
 	if pos < 0 {
 		return nil, fmt.Errorf("init of %s.%s: no column %s to partition by", e.Schema, e.Table, e.PartitionColumn)
 	}
-	return &initSplit{p: p, pos: pos, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
+	return &initSplit{p: p, pos: pos, known: true, first: p.start(p.firstValue(from, time.Now().UTC()))}, nil
+}
+
+// newLazyInitSplit is the split of the init of e whose earliest value is read beside its rows
+// (selectSource.earliest): resolve gives it.
+func newLazyInitSplit(e wire.SchemaElement) (*initSplit, error) {
+	s, err := newInitSplit(e, "")
+	if s == nil || err != nil {
+		return s, err
+	}
+	s.known, s.first, s.ready = false, 0, make(chan struct{})
+	return s, nil
+}
+
+// resolve sets the destination's first period from the source's earliest value from ("" none):
+// its period, or the lowest period a row already went to when lower. It returns the earliest value
+// the -schema element carries (PartitionFrom).
+func (s *initSplit) resolve(from string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known {
+		return from
+	}
+	first := s.p.start(s.p.firstValue(from, time.Now().UTC()))
+	if s.seenAny && s.seen < first {
+		first, from = s.seen, s.seenFrom
+	}
+	s.first, s.known, s.from = first, true, from
+	close(s.ready)
+	return from
+}
+
+// route is the partition of a row whose partition value is v (nil a NULL).
+func (s *initSplit) route(v interface{}) string {
+	o, ok := s.p.value(v)
+	if !ok && s.ready != nil {
+		<-s.ready // a NULL goes to the first period: known once the earliest value is
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known {
+		return s.p.route(v, s.first)
+	}
+	st := s.p.start(o)
+	if !s.seenAny || st < s.seen {
+		s.seen, s.seenAny = st, true
+		switch x := v.(type) {
+		case []byte:
+			s.seenFrom = string(x)
+		case string:
+			s.seenFrom = x
+		}
+	}
+	return s.p.name(st)
 }
 
 // ofRaw is of for a row of raw values (nil a NULL).
@@ -1487,7 +1564,7 @@ func (s *initSplit) ofRaw(vals [][]byte) string {
 	if s.pos < len(vals) && vals[s.pos] != nil {
 		v = vals[s.pos]
 	}
-	return s.p.route(v, s.first)
+	return s.route(v)
 }
 
 // of is the partition of a row (its values, nil a NULL), "" when not partitioned.
@@ -1499,7 +1576,7 @@ func (s *initSplit) of(r []interface{}) string {
 	if s.pos < len(r) && r[s.pos] != nil {
 		v = r[s.pos]
 	}
-	return s.p.route(v, s.first)
+	return s.route(v)
 }
 
 // runInit publishes an init through the transport: its -schema element (the GTID and the
@@ -1523,14 +1600,61 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 	if elem.Version == "" {
 		elem.Version = NewVersionUUID()
 	}
-	if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
-		return "", err
-	}
 	// a partitioned destination: the rows split per destination partition here, one file each,
-	// the reader writing each into its partition's table (CDC_S3_STREAM.md, decided 1)
-	split, err := newInitSplit(elem, from)
-	if err != nil {
-		return "", err
+	// the reader writing each into its partition's table (CDC_S3_STREAM.md, decided 1). A select
+	// reads the partition column's earliest value beside its rows (earliest): the rows flow at once,
+	// split by their own period, and the -schema element (its PartitionFrom: the reader's first
+	// partition) is published once that value is known, before the first part (publishSchema)
+	var split *initSplit
+	var err2 error
+	es, lazy := j.src.(*selectSource)
+	lazy = lazy && elem.PartitionColumn != "" && es.partColumn != ""
+	var fromErr error
+	if lazy {
+		if split, err2 = newLazyInitSplit(elem); err2 != nil {
+			return "", err2
+		}
+		ectx, ecancel := context.WithCancel(ctx)
+		defer ecancel()
+		go func() {
+			v, err := es.earliest(ectx)
+			if err != nil {
+				fromErr = fmt.Errorf("init of %s.%s: the earliest value of %s: %w", elem.Schema, elem.Table, elem.PartitionColumn, err)
+			}
+			split.resolve(v) // also on an error: a NULL row waiting for it goes on
+		}()
+	} else if split, err2 = newInitSplit(elem, from); err2 != nil {
+		return "", err2
+	}
+	var schemaMu sync.Mutex
+	schemaDone := false
+	publishSchema := func() error {
+		schemaMu.Lock()
+		defer schemaMu.Unlock()
+		if schemaDone {
+			return nil
+		}
+		if lazy {
+			select {
+			case <-split.ready:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if fromErr != nil {
+				return fromErr
+			}
+			elem.PartitionFrom = split.from // set before ready was closed
+		}
+		if err := publish(wire.Manifest{Schema: &elem}, nil); err != nil {
+			return err
+		}
+		schemaDone = true
+		return nil
+	}
+	if !lazy {
+		if err := publishSchema(); err != nil {
+			return "", err
+		}
 	}
 	parts := map[string]*initPart{}
 	var total initPart // the part's rows and bytes, every partition counted
@@ -1594,6 +1718,10 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 			return err
 		}
 		defer timeStage(stageHandOff)()
+		if err := publishSchema(); err != nil { // the -schema element before the first part
+			releaseSpool(files)
+			return err
+		}
 		if err := publish(c.m, files); err != nil {
 			releaseSpool(files) // not handed to an upload
 			return err

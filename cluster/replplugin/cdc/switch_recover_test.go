@@ -151,3 +151,37 @@ func TestInitWaitingForSourceQuery(t *testing.T) {
 		t.Fatalf("rows read: %q", w)
 	}
 }
+
+// The earliest partition value read beside the rows: until it is known each row goes to its own
+// period, the lowest kept; the first period is the lower of the source's earliest value and the
+// rows routed; then a row below it goes to the first partition, and a NULL waits for it.
+func TestLazyInitSplit(t *testing.T) {
+	e := wire.SchemaElement{Index: "i", Schema: "s", Table: "t", PartitionColumn: "d", PartitionPeriod: "day",
+		Columns: []wire.Column{{Name: "id"}, {Name: "d"}}}
+	s, err := newLazyInitSplit(e)
+	if err != nil || s == nil {
+		t.Fatal(err)
+	}
+	if got := s.ofRaw([][]byte{[]byte("1"), []byte("2024-03-05 10:00:00")}); got != "p20240305" {
+		t.Fatal(got)
+	}
+	if got := s.ofRaw([][]byte{[]byte("2"), []byte("2024-03-02")}); got != "p20240302" {
+		t.Fatal(got)
+	}
+	// the source's earliest value, read on a session of its own, is later than a row routed
+	if from := s.resolve("2024-03-04"); from != "2024-03-02" || s.from != "2024-03-02" {
+		t.Fatalf("from %q", from)
+	}
+	if got := s.ofRaw([][]byte{[]byte("3"), []byte("2024-03-01")}); got != "p20240302" {
+		t.Fatalf("a row below the first period: %s", got)
+	}
+	if got := s.ofRaw([][]byte{[]byte("4"), nil}); got != "p20240302" {
+		t.Fatalf("a NULL: %s", got)
+	}
+	// the source's earliest value lower than every row routed
+	s2, _ := newLazyInitSplit(e)
+	s2.ofRaw([][]byte{[]byte("1"), []byte("2024-03-05")})
+	if from := s2.resolve("2023-12-31 23:00:00"); from != "2023-12-31 23:00:00" || s2.first != s2.p.start(s2.p.firstValue(from, time.Now().UTC())) {
+		t.Fatalf("from %q", from)
+	}
+}
