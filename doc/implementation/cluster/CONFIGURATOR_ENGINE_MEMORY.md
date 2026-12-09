@@ -149,8 +149,10 @@ config push and restart, like the share. The API is the generic cluster setting
 (`/api/clusters/{name}/settings/actions/set/<setting>/<MB>`), the GUI the orchestrator database
 settings beside "ColumnStore Threads From Cores".
 
-**Disk aggregation and join (`prov-db-columnstore-disk-aggregation`, `prov-db-columnstore-disk-join`,
-on by default).** ColumnStore's own is off for both (`RowAggregation/AllowDiskBasedAggregation`,
+**Disk aggregation and join (`prov-db-columnstore-disk-aggregation` off by default since 2026-12-10,
+`prov-db-columnstore-disk-join` on by default).** Disk aggregation is off because a large `GROUP BY`
+that spills to disk returned wrong totals with no error (the analytic bench, 214M rows, 21M groups,
+ColumnStore 25.10): a refused query is better than a false total. Joins on disk are unaffected. ColumnStore's own is off for both (`RowAggregation/AllowDiskBasedAggregation`,
 `HashJoin/AllowDiskBasedJoin` N): an aggregation or a join beyond `TotalUmMemory` waits for memory
 or fails (MCS-2001). Measured on a 16 GB test child (07/12), block cache 9 GB and join memory 4 GB:
 the customer cube (21M groups) sat at 0% CPU for 30 min with PrimProc at 14.3 GB, and after the

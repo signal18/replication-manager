@@ -360,7 +360,8 @@ const columnstoreTempDir = "/var/lib/columnstore/tmp"
 // ColumnStore's own is off for both (AllowDiskBasedAggregation, AllowDiskBasedJoin N): a GROUP BY
 // of 21M customers in a 4 GB join memory sat at 0% CPU for 30 min with PrimProc holding 14.3 GB
 // of a 16 GB container, and after it was killed PrimProc kept 14.6 GB and every query failed with
-// MCS-2001 until a restart (a test child 07/12).
+// MCS-2001 until a restart (a test child 07/12). Disk aggregation is off by default: a spilled
+// GROUP BY of 21M groups returned wrong totals with no error (bench 12/2026).
 func (configurator *Configurator) ColumnstoreDiskSettings() []string {
 	agg, join := configurator.ClusterConfig.ProvDbColumnstoreDiskAggregation, configurator.ClusterConfig.ProvDbColumnstoreDiskJoin
 	if !agg && !join {
