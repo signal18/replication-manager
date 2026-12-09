@@ -1,6 +1,7 @@
 package dbhelper
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"testing"
@@ -72,6 +73,25 @@ func TestGetGTIDBinlogState(t *testing.T) {
 		if s, q, err := GetGTIDBinlogState(db, v); s != "" || q != "" || err != nil {
 			t.Fatalf("%q %q %v", s, q, err)
 		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DropTable on a PostgreSQL target quotes its way (a CDC work table dropped at an index's reload),
+// MariaDB with backticks (T23).
+func TestDropTableEngines(t *testing.T) {
+	maria, _ := version.NewVersionFromString("MariaDB", "11.8.9-MariaDB")
+	pg, _ := version.NewVersionFromString("PostgreSQL", "PostgreSQL 17.11")
+	db, mock := freshMock(t)
+	mock.ExpectExec(regexp.QuoteMeta(`DROP TABLE IF EXISTS "replication_manager_schema"."cdc_w"`)).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := DropTable(context.Background(), db, pg, "replication_manager_schema", "cdc_w"); err != nil {
+		t.Fatal(q, err)
+	}
+	mock.ExpectExec(regexp.QuoteMeta("DROP TABLE IF EXISTS `replication_manager_schema`.`cdc_w`")).WillReturnResult(sqlmock.NewResult(0, 0))
+	if q, err := DropTable(context.Background(), db, maria, "replication_manager_schema", "cdc_w"); err != nil {
+		t.Fatal(q, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

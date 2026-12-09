@@ -205,9 +205,20 @@ func SwapTables(ctx context.Context, conn *sqlx.Conn, myver *version.Version, sc
 	return query, err
 }
 
-// DropTable drops schema.table if it exists, on a pool or a pinned connection (MariaDB and MySQL
-// quoting).
+// DropTable drops schema.table if it exists, on a pool or a pinned connection: MariaDB and MySQL
+// quoting; PostgreSQL (myver, or a connection that binds $1) its own quoting, DROP TABLE IF EXISTS
+// being the same statement there (a CDC destination's work tables, dropped at an index's reload,
+// failed with a backtick syntax error on a PostgreSQL child, 09/12).
 func DropTable(ctx context.Context, db ContextExecer, myver *version.Version, schema, table string) (string, error) {
+	if r, ok := db.(Rebinder); (myver != nil && myver.IsPostgreSQL()) || (ok && IsPostgresConn(r)) {
+		quoted, err := pgTable(schema, table)
+		if err != nil {
+			return "", err
+		}
+		query := "DROP TABLE IF EXISTS " + quoted
+		_, err = db.ExecContext(ctx, query)
+		return query, err
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err

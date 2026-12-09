@@ -378,8 +378,9 @@ func (cluster *Cluster) purgeReplPluginIndexFiles(path, name, schema, table stri
 		work = append(work, wire.CDCWorkTables(name, schema, b)...)
 	}
 	for _, t := range work {
-		q := "DROP TABLE IF EXISTS " + dbhelper.QuoteMySQLIdentifier(wire.CDCSchema) + "." + dbhelper.QuoteMySQLIdentifier(t)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
+		// through dbhelper (T1, T23): a PostgreSQL child's work tables are dropped its way
+		q, err := dbhelper.DropTable(ctx, conn, m.DBVersion, wire.CDCSchema, t)
+		if err != nil {
 			cluster.LogSQL(q, err, m.URL, "ReplPluginIndex", config.LvlErr, "Index %s of %s removed: %s", name, cluster.Name, err)
 			return err
 		}
