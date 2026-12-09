@@ -56,6 +56,10 @@ func settingKey(line string) string {
 	if t == "" || t[0] == '#' || t[0] == ';' || t == "}" || t == "{" || (t[0] == '[' && strings.HasSuffix(t, "]")) || strings.HasSuffix(t, "{") {
 		return ""
 	}
+	// a shell environment file: "export KAFKA_X=..." is the key KAFKA_X
+	if rest, ok := strings.CutPrefix(t, "export "); ok {
+		t = strings.TrimSpace(rest)
+	}
 	if i := strings.IndexAny(t, "=: \t"); i > 0 {
 		t = t[:i]
 	}

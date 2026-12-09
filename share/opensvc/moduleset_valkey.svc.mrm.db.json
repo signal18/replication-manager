@@ -33,7 +33,65 @@
 			]
 		}
 	], 
-	"filtersets": [], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 458, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "slowlog", 
+						"f_table": "v_tags", 
+						"id": 401
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "valkey.log.slowlog"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 459, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "cache", 
+						"f_table": "v_tags", 
+						"id": 410
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "valkey.persistence.cache"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 460, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "persistent", 
+						"f_table": "v_tags", 
+						"id": 411
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "valkey.persistence.persistent"
+		}
+	], 
 	"rulesets": [
 		{
 			"fset_name": null, 
@@ -42,8 +100,8 @@
 				{
 					"var_author": "admin Manager", 
 					"var_class": "file", 
-					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# sized from the app plan by replication-manager, the server's configuration file\\nmaxmemory %%ENV:SVC_CONF_ENV_VALKEY_MAXMEMORY%%mb\\nmaxmemory-policy allkeys-lru\\nio-threads %%ENV:SVC_CONF_ENV_VALKEY_IO_THREADS%%\\n\"}", 
-					"var_updated": "2026-12-08 09:10:24", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# sized from the app plan by replication-manager, the server's configuration file\\nmaxmemory %%ENV:SVC_CONF_ENV_VALKEY_MAXMEMORY%%mb\\nmaxmemory-policy allkeys-lru\\nio-threads %%ENV:SVC_CONF_ENV_VALKEY_IO_THREADS%%\\n# the append-only file on the volume (the start command no longer passes --appendonly yes, so the tags cache and persistent can set it)\\nappendonly yes\\n\"}", 
+					"var_updated": "2026-12-09 16:30:23", 
 					"var_name": "valkey_sizing_conf", 
 					"id": 6394
 				}
@@ -66,12 +124,87 @@
 			"ruleset_public": false, 
 			"ruleset_type": "explicit", 
 			"rulesets": [
-				"valkey.svc.mrm.db.cnf.generic"
+				"valkey.svc.mrm.db.cnf.generic", 
+				"valkey.svc.mrm.db.cnf.slowlog", 
+				"valkey.svc.mrm.db.cnf.cache", 
+				"valkey.svc.mrm.db.cnf.persistent"
 			], 
 			"publications": [
 				"replication-manager"
 			], 
 			"id": 1204, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "valkey.log.slowlog", 
+			"ruleset_name": "valkey.svc.mrm.db.cnf.slowlog", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# tag slowlog (valkey.log.slowlog): SLOWLOG GET lists the commands of 1 ms or more (1024 kept), LATENCY LATEST the events of 100 ms or more\\nslowlog-log-slower-than 1000\\nslowlog-max-len 1024\\nlatency-monitor-threshold 100\\n\"}", 
+					"var_updated": "2026-12-09 16:30:27", 
+					"var_name": "valkey_slowlog_conf", 
+					"id": 6414
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1231, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "valkey.persistence.cache", 
+			"ruleset_name": "valkey.svc.mrm.db.cnf.cache", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# tag cache (valkey.persistence.cache): a cache, nothing written to disk, the least recently used keys evicted at maxmemory\\nappendonly no\\nsave \\\"\\\"\\nmaxmemory-policy allkeys-lru\\n\"}", 
+					"var_updated": "2026-12-09 16:30:32", 
+					"var_name": "valkey_cache_conf", 
+					"id": 6415
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1232, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "valkey.persistence.persistent", 
+			"ruleset_name": "valkey.svc.mrm.db.cnf.persistent", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf\",\"fmt\":\"# tag persistent (valkey.persistence.persistent): a store, the append-only file synced every second, no key evicted\\n# (a write past maxmemory is refused instead)\\nappendonly yes\\nappendfsync everysec\\nmaxmemory-policy noeviction\\n\"}", 
+					"var_updated": "2026-12-09 16:30:36", 
+					"var_name": "valkey_persistent_conf", 
+					"id": 6416
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1233, 
 			"responsibles": [
 				"replication-manager"
 			]

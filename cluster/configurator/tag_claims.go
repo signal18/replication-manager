@@ -24,6 +24,10 @@ const ClaimUser = "user"
 // 4): a table stored by columns or by rows, never both.
 var exclusiveGroups = map[string][][]string{
 	TypeManticore: {{"columnar", "rowwise"}},
+	// a cache that drops its data and evicts, or a store that keeps every key
+	TypeValkey: {{"cache", "persistent"}},
+	// one retention of the topics' log
+	TypeKafka: {{"retentionshort", "retentionlong"}},
 }
 
 // ExclusiveGroup is the group of type t a tag belongs to, nil when it belongs to none.

@@ -230,3 +230,23 @@ func TestRenderAppFilesMergesSamePath(t *testing.T) {
 		t.Fatal("db single-file by choice")
 	}
 }
+
+// An environment file: "export X=..." lines are keyed on X, so a tag's export replaces the base's
+// and leaves the others (the Kafka start command sources it).
+func TestMergeConfigTextEnvExport(t *testing.T) {
+	base := "# sized\nexport KAFKA_HEAP_OPTS=\"-Xms1g\"\nexport KAFKA_NUM_IO_THREADS=8\n"
+	add := "# tag retentionshort\nexport KAFKA_LOG_RETENTION_HOURS=24\nexport KAFKA_NUM_IO_THREADS=4\n"
+	got := mergeConfigText(base, add, genericRules)
+	want := "# sized\nexport KAFKA_HEAP_OPTS=\"-Xms1g\"\nexport KAFKA_NUM_IO_THREADS=4\n# tag retentionshort\nexport KAFKA_LOG_RETENTION_HOURS=24\n"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	// a Valkey file: "save" lines of a tag replace the base's, other keys kept
+	v := mergeConfigText("maxmemory 100mb\nsave 3600 1\nsave 300 100\nappendonly yes\n", "appendonly no\nsave \"\"\n", genericRules)
+	if v != "maxmemory 100mb\nsave \"\"\nappendonly no\n" {
+		t.Fatalf("valkey merge:\n%s", v)
+	}
+	if g := ExclusiveGroup(TypeValkey, "cache"); len(g) != 2 || ExclusiveGroup(TypeKafka, "retentionlong") == nil {
+		t.Fatal("exclusive groups of valkey and kafka")
+	}
+}

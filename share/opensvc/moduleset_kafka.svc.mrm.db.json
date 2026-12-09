@@ -33,7 +33,65 @@
 			]
 		}
 	], 
-	"filtersets": [], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 451, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "retentionlong", 
+						"f_table": "v_tags", 
+						"id": 404
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "kafka.retention.retentionlong"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 452, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "retentionshort", 
+						"f_table": "v_tags", 
+						"id": 405
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "kafka.retention.retentionshort"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 453, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "zstd", 
+						"f_table": "v_tags", 
+						"id": 403
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "kafka.storage.zstd"
+		}
+	], 
 	"rulesets": [
 		{
 			"fset_name": null, 
@@ -66,12 +124,87 @@
 			"ruleset_public": false, 
 			"ruleset_type": "explicit", 
 			"rulesets": [
-				"kafka.svc.mrm.db.cnf.generic"
+				"kafka.svc.mrm.db.cnf.generic", 
+				"kafka.svc.mrm.db.cnf.retentionlong", 
+				"kafka.svc.mrm.db.cnf.retentionshort", 
+				"kafka.svc.mrm.db.cnf.zstd"
 			], 
 			"publications": [
 				"replication-manager"
 			], 
 			"id": 1200, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "kafka.retention.retentionlong", 
+			"ruleset_name": "kafka.svc.mrm.db.cnf.retentionlong", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/opt/kafka/config/cloud18-sizing.env\",\"fmt\":\"# tag retentionlong (kafka.retention.retentionlong): the topics' log kept thirty days (log.retention.hours)\\nexport KAFKA_LOG_RETENTION_HOURS=720\\n\"}", 
+					"var_updated": "2026-12-09 16:29:30", 
+					"var_name": "kafka_retentionlong_env", 
+					"id": 6407
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1224, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "kafka.retention.retentionshort", 
+			"ruleset_name": "kafka.svc.mrm.db.cnf.retentionshort", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/opt/kafka/config/cloud18-sizing.env\",\"fmt\":\"# tag retentionshort (kafka.retention.retentionshort): the topics' log kept one day (log.retention.hours)\\nexport KAFKA_LOG_RETENTION_HOURS=24\\n\"}", 
+					"var_updated": "2026-12-09 16:29:34", 
+					"var_name": "kafka_retentionshort_env", 
+					"id": 6408
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1225, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "kafka.storage.zstd", 
+			"ruleset_name": "kafka.svc.mrm.db.cnf.zstd", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/opt/kafka/config/cloud18-sizing.env\",\"fmt\":\"# tag zstd (kafka.storage.zstd): the broker stores the topics' log compressed with ZSTD (compression.type)\\nexport KAFKA_COMPRESSION_TYPE=zstd\\n\"}", 
+					"var_updated": "2026-12-09 16:29:39", 
+					"var_name": "kafka_zstd_env", 
+					"id": 6409
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1226, 
 			"responsibles": [
 				"replication-manager"
 			]

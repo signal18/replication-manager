@@ -33,7 +33,84 @@
 			]
 		}
 	], 
-	"filtersets": [], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 447, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "slowlog", 
+						"f_table": "v_tags", 
+						"id": 401
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "clickhouse.log.slowlog"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 448, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "lowmemory", 
+						"f_table": "v_tags", 
+						"id": 402
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "clickhouse.memory.lowmemory"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 449, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "analytic", 
+						"f_table": "v_tags", 
+						"id": 389
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "clickhouse.optimizer.analytic"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 450, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "zstd", 
+						"f_table": "v_tags", 
+						"id": 403
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "clickhouse.storage.zstd"
+		}
+	], 
 	"rulesets": [
 		{
 			"fset_name": null, 
@@ -74,12 +151,120 @@
 			"ruleset_public": false, 
 			"ruleset_type": "explicit", 
 			"rulesets": [
-				"clickhouse.svc.mrm.db.cnf.generic"
+				"clickhouse.svc.mrm.db.cnf.generic", 
+				"clickhouse.svc.mrm.db.cnf.slowlog", 
+				"clickhouse.svc.mrm.db.cnf.lowmemory", 
+				"clickhouse.svc.mrm.db.cnf.analytic", 
+				"clickhouse.svc.mrm.db.cnf.zstd"
 			], 
 			"publications": [
 				"replication-manager"
 			], 
 			"id": 1194, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "clickhouse.log.slowlog", 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf.slowlog", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zz-cloud18-slowlog.xml\",\"fmt\":\"<!-- tag slowlog (clickhouse.log.slowlog): system.query_log keeps the queries of 1 s or more only -->\\n<clickhouse>\\n    <profiles>\\n        <default>\\n            <log_queries>1</log_queries>\\n            <log_queries_min_query_duration_ms>1000</log_queries_min_query_duration_ms>\\n        </default>\\n    </profiles>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-09 16:29:02", 
+					"var_name": "clickhouse_slowlog_profile", 
+					"id": 6402
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1220, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "clickhouse.memory.lowmemory", 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf.lowmemory", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/config.d/zzz-cloud18-lowmemory.xml\",\"fmt\":\"<!-- tag lowmemory (clickhouse.memory.lowmemory): small merges, read after the sizing file (zzz) -->\\n<clickhouse>\\n    <merge_tree>\\n        <merge_max_block_size>1024</merge_max_block_size>\\n        <max_bytes_to_merge_at_max_space_in_pool>1073741824</max_bytes_to_merge_at_max_space_in_pool>\\n    </merge_tree>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-09 16:29:06", 
+					"var_name": "clickhouse_lowmemory_config", 
+					"id": 6403
+				}, 
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zzz-cloud18-lowmemory.xml\",\"fmt\":\"<!-- tag lowmemory (clickhouse.memory.lowmemory): two threads and small blocks per query, read after the sizing file (zzz) -->\\n<clickhouse>\\n    <profiles>\\n        <default>\\n            <max_threads>2</max_threads>\\n            <max_block_size>8192</max_block_size>\\n        </default>\\n    </profiles>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-09 16:29:07", 
+					"var_name": "clickhouse_lowmemory_profile", 
+					"id": 6404
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1221, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "clickhouse.optimizer.analytic", 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf.analytic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zz-cloud18-analytic.xml\",\"fmt\":\"<!-- tag analytic (clickhouse.optimizer.analytic): a join switches to a disk-backed algorithm when its hash table outgrows memory,\\n     a GROUP BY on the sorting key reads in order, and one insert may write many partitions (a CDC load of many days) -->\\n<clickhouse>\\n    <profiles>\\n        <default>\\n            <join_algorithm>auto</join_algorithm>\\n            <optimize_aggregation_in_order>1</optimize_aggregation_in_order>\\n            <max_partitions_per_insert_block>10000</max_partitions_per_insert_block>\\n        </default>\\n    </profiles>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-09 16:29:12", 
+					"var_name": "clickhouse_analytic_profile", 
+					"id": 6405
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1222, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "clickhouse.storage.zstd", 
+			"ruleset_name": "clickhouse.svc.mrm.db.cnf.zstd", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/config.d/zz-cloud18-zstd.xml\",\"fmt\":\"<!-- tag zstd (clickhouse.storage.zstd): new and merged parts compressed with ZSTD level 3 (default LZ4): smaller on disk, more CPU -->\\n<clickhouse>\\n    <compression>\\n        <case>\\n            <method>zstd</method>\\n            <level>3</level>\\n        </case>\\n    </compression>\\n</clickhouse>\\n\"}", 
+					"var_updated": "2026-12-09 16:29:16", 
+					"var_name": "clickhouse_zstd_config", 
+					"id": 6406
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1223, 
 			"responsibles": [
 				"replication-manager"
 			]

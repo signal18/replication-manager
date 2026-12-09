@@ -33,7 +33,46 @@
 			]
 		}
 	], 
-	"filtersets": [], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 454, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "largeitems", 
+						"f_table": "v_tags", 
+						"id": 406
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "memcached.memory.largeitems"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 455, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "manyconnections", 
+						"f_table": "v_tags", 
+						"id": 407
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "memcached.network.manyconnections"
+		}
+	], 
 	"rulesets": [
 		{
 			"fset_name": null, 
@@ -66,12 +105,62 @@
 			"ruleset_public": false, 
 			"ruleset_type": "explicit", 
 			"rulesets": [
-				"memcached.svc.mrm.db.cnf.generic"
+				"memcached.svc.mrm.db.cnf.generic", 
+				"memcached.svc.mrm.db.cnf.largeitems", 
+				"memcached.svc.mrm.db.cnf.manyconnections"
 			], 
 			"publications": [
 				"replication-manager"
 			], 
 			"id": 1202, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "memcached.memory.largeitems", 
+			"ruleset_name": "memcached.svc.mrm.db.cnf.largeitems", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env\",\"fmt\":\"# tag largeitems (memcached.memory.largeitems): items up to 16 MB (memcached -I 16m, default 1m)\\nMEMCACHED_ITEM_MAX=16m\\n\"}", 
+					"var_updated": "2026-12-09 16:29:52", 
+					"var_name": "memcached_largeitems_env", 
+					"id": 6410
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1227, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "memcached.network.manyconnections", 
+			"ruleset_name": "memcached.svc.mrm.db.cnf.manyconnections", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env\",\"fmt\":\"# tag manyconnections (memcached.network.manyconnections): 16384 simultaneous connections (memcached -c)\\nMEMCACHED_CONNECTIONS=16384\\n\"}", 
+					"var_updated": "2026-12-09 16:29:57", 
+					"var_name": "memcached_manyconnections_env", 
+					"id": 6411
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1228, 
 			"responsibles": [
 				"replication-manager"
 			]
