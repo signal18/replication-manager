@@ -401,6 +401,27 @@ func TestParentLinkStoppedState(t *testing.T) {
 	if nm.ParentLinkStopped != "" {
 		t.Error("parentLinkStopped stays set once the link runs again")
 	}
+	// T27: the CDC link stopped because repman moves it to the parent's new master (a switchover):
+	// the move's state (WARN0352: the link, old and new source, why), never WARN0368's advice to
+	// start it; an error on the moved link brings WARN0368 back
+	dm.recordLinkChange("cdc:innodb", linkOpChangeSource+" from db1.parent:3306 to db2.parent:3306", LinkBySwitchover+" of parent")
+	dwh.StateMachine.ClearState()
+	dwh.refreshExternalReplicas()
+	if open(dwh, dm) {
+		t.Error("WARN0368 opened for a link repman is moving at a switchover")
+	}
+	dwh.Conf.MonitoringTicker = 2
+	dm.checkLinkChanges()
+	if !dwh.StateMachine.CurState.Search("WARN0352@" + dm.URL) {
+		t.Error("no state names the link moved by the switchover")
+	}
+	feed.LastSQLError = sql.NullString{String: "Error 1236", Valid: true}
+	dm.Replications = ReplicationList{&replicationBase{manifest: defaultCDCManifest("innodb"), row: feed, name: "cdc:innodb"}}
+	dwh.StateMachine.ClearState()
+	dwh.refreshExternalReplicas()
+	if !open(dwh, dm) {
+		t.Error("an error on the moved link opens no WARN0368")
+	}
 }
 
 // A native link's default channel is the empty name, everywhere: in MariaDB, 'default' would

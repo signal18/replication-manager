@@ -850,6 +850,10 @@ type Status struct {
 	// whole by its sort key (a part over the sort's memory sorted in runs, a column not in its
 	// rows), until its next build starts (WARN0385)
 	SortKeyNotes map[string]string `json:"sortKeyNotes,omitempty"`
+	// StoreNotes: per destination table, a repair the store destination made of itself in the
+	// last StoreNoteHold (Memcached: its schema key evicted, written again from the reader's copy)
+	// (WARN0386)
+	StoreNotes map[string]string `json:"storeNotes,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits []InitProgress `json:"inits,omitempty"`
@@ -1506,6 +1510,16 @@ func ReadAppliedFile(path string) (Applied, error) {
 func RebuildRequestPath(configPath string) string {
 	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".rebuild"
 }
+
+// SchemaCopyPath is the reader's copy of the schema keys its store destination wrote (Memcached:
+// one written again from it when the store evicted it), beside the plugin's TOML.
+func SchemaCopyPath(configPath string) string {
+	return strings.TrimSuffix(configPath, filepath.Ext(configPath)) + ".storeschema.json"
+}
+
+// StoreNoteHold is how long a store's repair of itself stays in the status (StoreNotes): a store
+// short of memory evicts again, the note then renewed.
+const StoreNoteHold = time.Hour
 
 // AppliedPath is the file replication-manager records the applied checkpoints in.
 func AppliedPath(configPath string) string {

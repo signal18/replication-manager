@@ -33,7 +33,7 @@ import (
 // documents it held, which then stay until their TTL (so a TTL is the advice on Memcached), and
 // the key cannot be listed, so the init does not clear the keys of a former init.
 func NewMemcached() *KeyValue {
-	return newKeyValue("memcached", func(cfg wire.Config, _ string) (kvStore, error) {
+	k := newKeyValue("memcached", func(cfg wire.Config, _ string) (kvStore, error) {
 		members := cfg.TargetMembers
 		if len(members) == 0 {
 			members = []wire.Endpoint{cfg.Target}
@@ -57,6 +57,8 @@ func NewMemcached() *KeyValue {
 		}
 		return s, nil
 	})
+	k.evicts = true // no key is pinned: the schema key is evicted like any other
+	return k
 }
 
 // ketamaRing is the consistent hashing of libmemcached's ketama: each member owns vnodes points

@@ -186,6 +186,13 @@ plugin), found the way `GetChildClusters` / `isSourceOf` find a child
     cluster, channel, IO and SQL threads, last error (credential users redacted). Set every
     tick, it closes on the first tick the link runs again. The master's own state, its
     cluster's proxies, rejoin and election are unchanged.
+- A link repman moves (09/12, T27): when the parent's master changes (a switchover, a failover),
+  `followReplPluginSource` rewrites the CDC feed's TOML to the new master and records the move on
+  the feed's target server (`recordLinkChange`: "repointed from <old> to <new>" by "switchover of
+  <parent>" or "failover of <parent>", `replSourceMoveReason`), which is WARN0352 until the link runs
+  again. While that move is recorded and the link has no error, its stop is the move: no WARN0368
+  (whose advice, start the link or rejoin, was wrong for it); an error on the moved link brings
+  WARN0368 back (`linkMoving`). Test: `TestParentLinkStoppedState`.
 - The GUI: the signal turns red and blinks while one of those two holds (`isLinkStopped`), its
   title and the server's card give the text.
 - Test: `TestParentLinkStoppedState`.

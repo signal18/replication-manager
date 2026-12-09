@@ -1233,6 +1233,78 @@ func (a *applier) recoverSwitches(ctx context.Context, db *sqlx.DB, done *wire.A
 	return changed, nil
 }
 
+// adoptRecordedSwitch: the publisher's live stream (its StreamCurrentMark) is the path of a version
+// this reader switched in (the version's switched mark, written by moveStream once the switch ran on
+// the target), and done does not record that switch (a stop between the switch and applied.json, or
+// a position read back from the destination that predates it). Seen on a test host (07/12): the
+// ClickHouse EXCHANGE ran, the mark was written, the restarted reader still had the version as
+// building, dropped it as "interrupted" and marked it abandoned, while its publisher wrote into the
+// version's path; every checkpoint after was refused and the version "built again from scratch"
+// forever. The switch is the target's truth: the reader takes the version as current (a building
+// one promoted, or the current entry of its index moved to it), reads its path from the switch's
+// position (the checkpoints after it applied again: row images), clears the index's reload-required
+// note and removes an abandon mark its earlier run wrote there. It returns whether it changed done.
+func (a *applier) adoptRecordedSwitch(done *wire.Applied, appliedPath string) (bool, error) {
+	if a.root == nil {
+		a.root = a.tr
+	}
+	ss, ok := a.root.(SubStreamer)
+	if !ok {
+		return false, nil
+	}
+	var cur wire.StreamCurrent
+	if found, err := ss.Mark(wire.StreamCurrentMark, &cur); err != nil || !found || cur.UUID == "" || cur.UUID == done.Stream {
+		return false, err
+	}
+	sub, err := versionSub(a.root, cur.UUID)
+	if err != nil {
+		return false, err
+	}
+	vss, ok := sub.(SubStreamer)
+	if !ok {
+		return false, nil
+	}
+	var sw versionSwitched
+	if found, err := vss.Mark(VersionSwitchedMark, &sw); err != nil || !found || sw.UUID != cur.UUID {
+		return false, err
+	}
+	adopted := 0
+	for _, k := range slices.Sorted(maps.Keys(done.Versions)) {
+		vs := done.Versions[k]
+		switch {
+		case vs.Building != nil && vs.Building.UUID == cur.UUID:
+			v := vs.Building
+			if a.keeper() != nil && v.Base == "" {
+				v.Base = v.Table // its objects keep its name: only its front is renamed
+			}
+			v.Table, v.GTID = vs.Table, sw.GTID
+			vs.Current, vs.Building = v, nil
+		case vs.Current != nil && vs.Current.UUID != cur.UUID && vs.Building == nil:
+			if _, mine := a.indexByID(vs.Current.Index); !mine {
+				continue
+			}
+			c := *vs.Current
+			c.UUID, c.GTID = cur.UUID, sw.GTID
+			vs.Current = &c
+		default:
+			continue
+		}
+		adopted++
+		if vs.Current != nil {
+			delete(done.ReloadRequired, indexName(vs.Current.Index))
+		}
+	}
+	if adopted == 0 {
+		return false, nil
+	}
+	if err := vss.RemoveMark(VersionAbandonedMark); err != nil {
+		return false, err
+	}
+	a.setVersionNote(fmt.Sprintf("version %s switched in before a stop (its switched mark at checkpoint %d), not recorded: adopted, its path read from the switch", cur.UUID, sw.Seq))
+	done.Stream, done.Seq, done.GTID = cur.UUID, sw.Seq, sw.GTID
+	return true, writeApplied(appliedPath, *done)
+}
+
 // adoptStream points the live stream at the path of the version this reader reads (done.Stream);
 // a reader with no position yet takes the publisher's current version (StreamCurrentMark at the
 // stream's root), a stream without that mark is read at its root (published before versions).

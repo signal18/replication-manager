@@ -360,6 +360,12 @@ func (cluster *Cluster) checkParentLinks(sv *ServerMonitor) {
 		if ss.LastIOError.String != "" {
 			lastErr = ss.LastIOError.String
 		}
+		// a link repman is moving to its parent's new master (a switchover, a failover: T27) is
+		// stopped by that move, which its own state says (WARN0352: the link, its old and new
+		// source, why); WARN0368 and its advice to start the link come back only with an error
+		if lastErr == "" && sv.linkMoving(l.rep.Name()) {
+			continue
+		}
 		if lastErr == "" {
 			lastErr = "none"
 		}

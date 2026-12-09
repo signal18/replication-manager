@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -729,6 +731,11 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			sort.Strings(sortKeyIndexes)
 			for _, index := range sortKeyIndexes {
 				cluster.WorkloadStateMachine.AddState("WARN0385@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0385", ErrDesc: fmt.Sprintf(clusterError["WARN0385"], name, cluster.Name, index, st.SortKeyNotes[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
+			// a store destination that repaired itself (Memcached: its schema key evicted, written
+			// again from the reader's copy): the store is short of memory, on the target server
+			for _, table := range slices.Sorted(maps.Keys(st.StoreNotes)) {
+				cluster.WorkloadStateMachine.AddState("WARN0386@"+name+"@"+table, state.State{ErrType: "WARNING", ErrKey: "WARN0386", ErrDesc: fmt.Sprintf(clusterError["WARN0386"], name, cluster.Name, table, st.StoreNotes[table]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			}
 			if st.MergeBehind {
 				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,

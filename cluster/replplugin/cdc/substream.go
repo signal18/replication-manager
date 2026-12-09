@@ -33,6 +33,8 @@ type SubStreamer interface {
 	// it was never written
 	PutMark(name string, v any) error
 	Mark(name string, v any) (bool, error)
+	// RemoveMark deletes the mark name (none: nothing to do)
+	RemoveMark(name string) error
 }
 
 // VersionSubStream is the name of the path of version uuid under its stream's root: the UUID.
@@ -102,6 +104,16 @@ func (w *diskQueue) PutMark(name string, v any) error {
 	return os.Rename(path+".tmp", path)
 }
 
+func (w *diskQueue) RemoveMark(name string) error {
+	if err := subName(name); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(w.dir, name)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (w *diskQueue) Mark(name string, v any) (bool, error) {
 	if err := subName(name); err != nil {
 		return false, err
@@ -166,6 +178,18 @@ func (q *S3Queue) PutMark(name string, v any) error {
 	ctx, cancel := q.ctx()
 	defer cancel()
 	if _, err := q.client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(name)), Body: bytes.NewReader(b), ContentLength: aws.Int64(int64(len(b)))}); err != nil {
+		return fmt.Errorf("S3 transport: %s: %w", name, err)
+	}
+	return nil
+}
+
+func (q *S3Queue) RemoveMark(name string) error {
+	if err := subName(name); err != nil {
+		return err
+	}
+	ctx, cancel := q.ctx()
+	defer cancel()
+	if _, err := q.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(q.bucket), Key: aws.String(q.key(name))}); err != nil && !isNotFound(err) {
 		return fmt.Errorf("S3 transport: %s: %w", name, err)
 	}
 	return nil

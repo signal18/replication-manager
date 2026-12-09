@@ -398,6 +398,22 @@ the in-flight tuner settling at 11-13. Decided:
    version's parts are plain inserts: no delete pass, no IGNORE. Within a running process, the parts
    applied again after a failed one delete their keys first (taken from the rows), as before. An
    in-place build (the off-switch) keeps today's behaviour.
+   **A switch the reader ran but did not record is adopted, never dropped (09/12).** On a test
+   child a ClickHouse index's switch ran (its EXCHANGE on the target, the switched mark in the
+   version's path, the publisher moved to that path), but the restarted reader still had the
+   version as building: the position read back from the destination (`Committed`) was taken whole,
+   and a version's applier commits its own path's position into the same store, with the versions
+   as they were before the switch. The reader dropped the version as "interrupted", wrote the
+   abandon mark into the path the publisher now wrote the live stream to, and every checkpoint
+   after was refused: the link stopped, the version "built again from scratch" at each restart.
+   Two changes: the position read back from the destination gives the sequence, the GTID and the
+   missing inits only, never the versions; and at the start, before the interrupted versions are
+   dropped, `adoptRecordedSwitch` compares the publisher's current mark (`current.json`) and the
+   version's switched mark with the applied file: a switch the target ran is the truth, the version
+   becomes the current one, the reader reads its path from the switch's position (the checkpoints
+   after it applied again: row images), the reload-required note of its index is cleared and an
+   abandon mark an earlier run wrote there is removed (`SubStreamer.RemoveMark`). Test:
+   `TestAdoptRecordedSwitch`.
 3. **A part of a build is cut by bytes, at a gigabyte (Stéphane, 04/12).** Rows differ in width
    from one index to another (14 narrow columns, a JSON document), so a part is cut when its rows'
    encoded bytes reach `restore_batch_mb` (the plugin key the seed's restore already had, T2/T19;

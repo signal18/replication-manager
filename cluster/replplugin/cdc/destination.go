@@ -112,6 +112,20 @@ type CheckpointTeller interface {
 	SetCheckpoint(checkpointInfo)
 }
 
+// SchemaCopier is a store destination that keeps a copy of the schema keys it writes in a file of
+// the reader (beside its TOML: wire.SchemaCopyPath), to write one again when its store evicted it
+// (Memcached).
+type SchemaCopier interface {
+	SetSchemaCopy(path string)
+}
+
+// StoreNoter is a store destination that tells the core when it repaired its store itself (an
+// evicted schema key written again): the core keeps the note per table for the status
+// (StoreNotes, WARN0386) for wire.StoreNoteHold.
+type StoreNoter interface {
+	SetStoreNote(func(table, why string))
+}
+
 // StoreTransactor is a store target that applies a checkpoint and its position in one transaction
 // of its own (Kafka: a producer transaction, its messages and the position record committed
 // together, read committed by consumers): the core begins it before the checkpoint, commits it

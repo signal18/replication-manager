@@ -962,6 +962,18 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   (the plugin's apply error, WARN0243), and the index is reloaded
   (`replication-plugin-index-actions/reload`). An index whose source is idle is told at its next
   change. Next step: the reload started by repman itself on that error.
+- **Memcached evicts the schema key: written again (09/12)**: Memcached pins no key, so under
+  memory pressure it evicts the schema key like any document; the apply then stopped for good
+  ("no schema in the store", a test child after a switchover, 09/12). A store that evicts
+  (`KeyValue.evicts`, Memcached only) keeps a copy of each schema key it writes in a file of the
+  reader (`<plugin>.storeschema.json` beside its TOML, `wire.SchemaCopyPath`; one entry per table of
+  the index: bounded), and when the key is gone it writes it again, with no expiry, from the schema
+  in memory or that copy (`rewriteEvictedSchema`), and the apply goes on: the documents of a cache
+  that were evicted are misses, never wrong values. The rewrite is a tracked state: the plugin's
+  status carries it per table for an hour (`Status.StoreNotes`, `wire.StoreNoteHold`, renewed at
+  each rewrite) and repman raises **WARN0386** (workload domain, on the target server): the store is
+  short of memory. Valkey keeps the error above: a key missing there is a store flushed or restarted
+  empty, the index is reloaded. Test: `TestKeyValueEvictedSchemaRewritten`.
 - **Valkey**: `SET key value [EX ttl]`, `UNLINK`, `SADD`/`SREM`/`SSCAN` (+ `EXPIRE ttl` on a set), `MGET`,
   pipelined by batches of 1000; `AUTH` with the app's `VALKEY_PASSWORD` (also `REDIS_PASSWORD`,
   `REQUIREPASS`), given in the plugin's environment by replication-manager

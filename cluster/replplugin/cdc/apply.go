@@ -115,6 +115,8 @@ type applier struct {
 	versionNote     string
 	versionWaiting  string
 	versionAppliers map[string]*applier
+	// storeNotes: the repairs the store destination made of itself (StoreNoter), by table
+	storeNotes map[string]storeNote
 	// builds: the progress of the versions being built, shared with the versions' appliers
 	// (buildprogress.go)
 	builds *buildTrack
@@ -194,6 +196,51 @@ func (a *applier) fill(st *wire.Status) {
 		st.MergeAvgMs, st.MergePeriodMs, st.MergeBehind = a.last.AvgMs, period.Milliseconds(), behind
 		st.MergeIntervalMaxMs = wire.MergeIntervalMaxMs(a.cfg.MergeIntervalMs, a.cfg.MergeIntervalMaxMs)
 	}
+	st.StoreNotes = a.storeNotesNow(time.Now())
+}
+
+// hookDest gives the destination the core's functions it reports through: the document id
+// collisions it finds (CollisionReporter), the repairs it makes of its store (StoreNoter).
+func (a *applier) hookDest() {
+	if r, ok := a.dest.(CollisionReporter); ok {
+		r.SetCollisionReport(a.addDocIDCollisions)
+	}
+	if n, ok := a.dest.(StoreNoter); ok {
+		n.SetStoreNote(a.noteStore)
+	}
+}
+
+// storeNote is a repair a store destination made of itself (StoreNoter), when.
+type storeNote struct {
+	why string
+	at  time.Time
+}
+
+// noteStore records the store's repair of table (one per table: bounded by the index's tables).
+func (a *applier) noteStore(table, why string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeNotes == nil {
+		a.storeNotes = map[string]storeNote{}
+	}
+	a.storeNotes[strings.ToLower(table)] = storeNote{why: why, at: time.Now()}
+}
+
+// storeNotesNow are the store's repairs of the last wire.StoreNoteHold, by table; older ones are
+// forgotten. Called under a.mu (fill).
+func (a *applier) storeNotesNow(now time.Time) map[string]string {
+	var out map[string]string
+	for t, n := range a.storeNotes {
+		if now.Sub(n.at) > wire.StoreNoteHold {
+			delete(a.storeNotes, t)
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[t] = n.why
+	}
+	return out
 }
 
 // lagSeconds is the link's delay, as a native replica's Seconds_Behind_Master, for every
@@ -291,6 +338,9 @@ func (a *applier) targetPool() (*sqlx.DB, error) {
 // (OpenStore) and a nil pool: the core then runs none of its SQL on the target.
 func (a *applier) openTarget() (*sqlx.DB, error) {
 	if st, ok := a.dest.(StoreTarget); ok {
+		if sc, ok := a.dest.(SchemaCopier); ok && a.path != "" {
+			sc.SetSchemaCopy(wire.SchemaCopyPath(a.path))
+		}
 		if a.cfg.MergeIntervalMs > 0 {
 			return nil, fmt.Errorf("a merge interval on the %s destination: it has no staging (its target is not SQL), set the merge interval to 0", a.dest.Name())
 		}
@@ -548,8 +598,20 @@ func (a *applier) runOnce(ctx context.Context) {
 			return
 		}
 		if pos.Seq > done.Seq && a.positionOfStream(done, pos) {
-			// committed with the messages, applied.json not written yet (a kill in between)
-			done = pos
+			// committed with the messages, applied.json not written yet (a kill in between): its
+			// position only. The whole Applied a store committed can be older in everything else
+			// (a version's applier commits its own path's position into the same store: its
+			// versions as they were then); taken whole, a switch done since was forgotten and the
+			// switched version dropped as interrupted (a test host, 07/12)
+			done.Seq, done.GTID = pos.Seq, pos.GTID
+			for k, g := range pos.Inits {
+				if _, ok := done.Inits[k]; !ok {
+					if done.Inits == nil {
+						done.Inits = map[string]string{}
+					}
+					done.Inits[k] = g
+				}
+			}
 			if err := writeApplied(appliedPath, done); err != nil {
 				a.setErr(err)
 				return
@@ -574,6 +636,11 @@ func (a *applier) runOnce(ctx context.Context) {
 				return
 			}
 		}
+	}
+	// a switch the target ran and done does not record: the version is the live one
+	if _, err := a.adoptRecordedSwitch(&done, appliedPath); err != nil {
+		a.setErr(err)
+		return
 	}
 	// the live stream: the path of the version this reader reads (a new reader: the publisher's
 	// current one)

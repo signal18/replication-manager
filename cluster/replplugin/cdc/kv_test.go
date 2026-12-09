@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -301,8 +302,8 @@ func TestKetamaRing(t *testing.T) {
 	}
 }
 
-// TestKeyValueStoreRestartDetected: a store that comes back empty (a Memcached restart) is told
-// at the next apply, never a silent divergence.
+// TestKeyValueStoreRestartDetected: a store that comes back empty (a Valkey without persistence
+// restarted) is told at the next apply, never a silent divergence.
 func TestKeyValueStoreRestartDetected(t *testing.T) {
 	k, st, _ := kvTestIndex(t)
 	ctx := context.Background()
@@ -412,5 +413,58 @@ func TestKeyValueParallelApply(t *testing.T) {
 		if four[key] != v {
 			t.Fatalf("%s: %q with one worker, %q with four", key, v, four[key])
 		}
+	}
+}
+
+// TestKeyValueEvictedSchemaRewritten: Memcached evicts the schema key under memory pressure (no key
+// is pinned): the apply writes it again from the reader's copy and goes on, the rewrite noted
+// (WARN0386), in the same process (the schema kept in memory) and after a restart (the copy on
+// disk); the RapidSpace Memcached link stayed failed on "no schema in the store" (09/12).
+func TestKeyValueEvictedSchemaRewritten(t *testing.T) {
+	ctx := context.Background()
+	st := newMemStore()
+	copyPath := filepath.Join(t.TempDir(), "idx.storeschema.json")
+	open := func() *KeyValue {
+		k := newKeyValue("memcached", func(wire.Config, string) (kvStore, error) { return st, nil })
+		k.evicts = true
+		k.SetSchemaCopy(copyPath)
+		if err := k.OpenStore(wire.Config{}, ""); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	k := open()
+	var notes []string
+	k.SetStoreNote(func(table, why string) { notes = append(notes, table+": "+why) })
+	e := wire.SchemaElement{Mode: wire.IndexModeIndex, Table: "sales",
+		Columns: []wire.Column{{Name: "ol_o_id", Type: "int(11)"}, {Name: "ol_number", Type: "int(11)"}, {Name: "i_id", Type: "int(11)"}, {Name: "i_name", Type: "varchar(24)"}, {Name: "amount", Type: "decimal(6,2)"}, {Name: wire.DocIDColumn, Type: "bigint unsigned"}},
+		Key:     []string{"ol_o_id", "ol_number"}, DeleteKey: []string{"ol_o_id", "ol_number"},
+		SourceKeys: []wire.SourceKeyColumns{{Table: "tpcc.order_line", Columns: []string{"ol_o_id", "ol_number"}}, {Table: "tpcc.item", Columns: []string{"i_id"}}}}
+	if err := k.MakeTable(ctx, nil, e); err != nil {
+		t.Fatal(err)
+	}
+	tf := wire.TableFiles{Inserts: "i", KeyColumns: []string{"ol_o_id", "ol_number"}}
+	delete(st.kv, kvSchemaKey("sales")) // evicted
+	if _, err := k.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(1, 1, 10, "pen", "2.50"))}, "", nil); err != nil {
+		t.Fatalf("apply after the schema key was evicted: %v", err)
+	}
+	if _, ok := st.kv[kvSchemaKey("sales")]; !ok || len(notes) != 1 {
+		t.Fatalf("schema key not written again, or not noted: %v", notes)
+	}
+	// a restart: nothing in memory, the key evicted again, the copy on disk gives it
+	delete(st.kv, kvSchemaKey("sales"))
+	k2 := open()
+	k2.SetStoreNote(func(table, why string) { notes = append(notes, table+": "+why) })
+	if _, err := k2.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(2, 1, 10, "pen", "5.00"))}, "", nil); err != nil {
+		t.Fatalf("apply after a restart with the schema key evicted: %v", err)
+	}
+	if _, ok := st.kv[kvDocKey(2, 1)]; !ok || len(notes) != 2 {
+		t.Fatalf("document not written after the rewrite: %v", notes)
+	}
+	// a store that does not evict (Valkey) keeps the error: its key missing is a store flushed
+	vk, vst, _ := kvTestIndex(t)
+	delete(vst.kv, kvSchemaKey("sales"))
+	if _, err := vk.Apply(ctx, nil, "", "sales", tf, map[string][]byte{"i": []byte(kvRow(3, 1, 10, "pen", "1"))}, "", nil); err == nil {
+		t.Fatal("a Valkey without its schema key applied")
 	}
 }

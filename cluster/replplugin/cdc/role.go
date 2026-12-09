@@ -79,9 +79,7 @@ func runApplyOnly(cfg wire.Config, dest Destination, configPath, statePath strin
 		fail(c, err)
 	}
 	ap := &applier{dest: dest, cfg: cfg, path: configPath, tr: q}
-	if r, ok := dest.(CollisionReporter); ok {
-		r.SetCollisionReport(ap.addDocIDCollisions)
-	}
+	ap.hookDest()
 	var err error
 	if ap.copies, err = copyDests(cfg); err != nil {
 		fail(c, err)

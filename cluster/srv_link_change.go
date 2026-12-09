@@ -60,6 +60,19 @@ func (server *ServerMonitor) clearLinkChange(channel string) {
 	server.linkChanges = kept
 }
 
+// linkMoving: the channel has a recorded repoint (linkOpChangeSource) not over yet, the link is
+// being moved to another source by repman.
+func (server *ServerMonitor) linkMoving(channel string) bool {
+	server.linkChangesMu.Lock()
+	defer server.linkChangesMu.Unlock()
+	for _, c := range server.linkChanges {
+		if c.channel == channel && strings.HasPrefix(c.op, linkOpChangeSource) {
+			return true
+		}
+	}
+	return false
+}
+
 // linkChangeList is the recorded changes, a copy.
 func (server *ServerMonitor) linkChangeList() []linkChange {
 	server.linkChangesMu.Lock()

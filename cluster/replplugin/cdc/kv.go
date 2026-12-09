@@ -10,11 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -67,6 +69,13 @@ type KeyValue struct {
 	// fresh: the tables this process made (MakeTable) for an init into a kvIniter and not finished
 	// yet: their rows are written without the id lookup, InitFinished checks the count
 	fresh map[string]bool
+	// evicts: the store drops keys under memory pressure, the schema key too (Memcached: no key
+	// is pinned); schemaCopy: the reader's copy of the schema keys it wrote (SetSchemaCopy), the
+	// key written again from it when the store evicted it; evicted: the note of that rewrite
+	// (StoreNoter), nil none
+	evicts     bool
+	schemaCopy string
+	evicted    func(table, why string)
 }
 
 func (k *KeyValue) isFresh(table string) bool {
@@ -552,6 +561,9 @@ func (k *KeyValue) MakeTable(ctx context.Context, _ *sqlx.Conn, e wire.SchemaEle
 	if err := k.store.Set(ctx, map[string][]byte{kvSchemaKey(e.Table): b}, 0); err != nil {
 		return fmt.Errorf("the schema of %s: %w", e.Table, err)
 	}
+	if err := k.keepSchemaCopy(e.Table, b); err != nil {
+		return err
+	}
 	if in, ok := k.store.(kvIniter); ok {
 		// made for an init: its rows go without the id lookup until InitFinished
 		if err := in.InitStart(ctx, e.Table); err != nil {
@@ -585,7 +597,9 @@ func (k *KeyValue) schema(ctx context.Context, table string) (*kvSchema, error) 
 	}
 	b, ok := got[kvSchemaKey(table)]
 	if !ok {
-		return nil, fmt.Errorf("%s: no schema in the store (evicted, or flushed): re-initialize the index", kvSchemaKey(table))
+		if b, ok = k.rewriteEvictedSchema(ctx, table, nil); !ok {
+			return nil, fmt.Errorf("%s: no schema in the store (evicted, or flushed): re-initialize the index", kvSchemaKey(table))
+		}
 	}
 	s = &kvSchema{}
 	if err := json.Unmarshal(b, s); err != nil {
@@ -616,11 +630,89 @@ func (k *KeyValue) storeStillHolds(ctx context.Context, table string) error {
 	}
 	if _, ok := got[kvSchemaKey(table)]; !ok {
 		k.mu.Lock()
+		kept := k.schemas[strings.ToLower(table)]
+		k.mu.Unlock()
+		if _, ok := k.rewriteEvictedSchema(ctx, table, kept); ok {
+			return nil
+		}
+		k.mu.Lock()
 		delete(k.schemas, strings.ToLower(table))
 		k.mu.Unlock()
 		return fmt.Errorf("%s: the %s store lost the index (its schema key is gone: the store restarted empty, was flushed or evicted it); the documents applied before are gone: reload the index", kvSchemaKey(table), k.name)
 	}
 	return nil
+}
+
+// SetSchemaCopy is SchemaCopier: the file the reader keeps its copy of the schema keys in.
+func (k *KeyValue) SetSchemaCopy(path string) { k.schemaCopy = path }
+
+// SetStoreNote is StoreNoter: the function the rewrite of an evicted schema key is noted with.
+func (k *KeyValue) SetStoreNote(f func(table, why string)) { k.evicted = f }
+
+// readSchemaCopy is the reader's copy of the schema keys, by table (lower case); none: empty.
+func (k *KeyValue) readSchemaCopy() (map[string]json.RawMessage, error) {
+	m := map[string]json.RawMessage{}
+	if k.schemaCopy == "" {
+		return m, nil
+	}
+	b, err := os.ReadFile(k.schemaCopy)
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m, json.Unmarshal(b, &m)
+}
+
+// keepSchemaCopy records the schema key of table in the reader's copy (one entry per table of the
+// index: bounded), for a store that evicts it (evicts); nothing for another store.
+func (k *KeyValue) keepSchemaCopy(table string, b []byte) error {
+	if !k.evicts || k.schemaCopy == "" {
+		return nil
+	}
+	m, err := k.readSchemaCopy()
+	if err != nil {
+		m = map[string]json.RawMessage{} // a copy that does not parse is written again whole
+	}
+	m[strings.ToLower(table)] = b
+	out, _ := json.Marshal(m)
+	if err := os.WriteFile(k.schemaCopy+".tmp", out, 0640); err != nil {
+		return fmt.Errorf("the copy of the schema of %s: %w", table, err)
+	}
+	if err := os.Rename(k.schemaCopy+".tmp", k.schemaCopy); err != nil {
+		return fmt.Errorf("the copy of the schema of %s: %w", table, err)
+	}
+	return nil
+}
+
+// rewriteEvictedSchema: a store that evicts keys (Memcached) dropped the schema key of table under
+// memory pressure; its documents are a cache (an evicted one is a miss, never a wrong value), so
+// the key is written again, with no expiry, from what this reader knows of it: kept (the schema in
+// memory) or its copy on disk (keepSchemaCopy). The rewrite is noted (StoreNoter: a tracked state
+// on the cluster, the store short of memory). It returns the key's value, false when the store does
+// not evict (Valkey: a missing key is a store flushed or restarted empty, the index reloaded) or
+// the reader has no copy (a schema written before the copy existed: the index re-initialized).
+func (k *KeyValue) rewriteEvictedSchema(ctx context.Context, table string, kept *kvSchema) ([]byte, bool) {
+	if !k.evicts {
+		return nil, false
+	}
+	var b []byte
+	if kept != nil {
+		b, _ = json.Marshal(kept)
+	} else if m, err := k.readSchemaCopy(); err == nil {
+		b = m[strings.ToLower(table)]
+	}
+	if len(b) == 0 {
+		return nil, false
+	}
+	if err := k.store.Set(ctx, map[string][]byte{kvSchemaKey(table): b}, 0); err != nil {
+		return nil, false
+	}
+	if k.evicted != nil {
+		k.evicted(table, fmt.Sprintf("the %s store evicted %s (memory full), written again from the reader's copy at %s; its documents evicted are cache misses", k.name, kvSchemaKey(table), time.Now().UTC().Format(time.RFC3339)))
+	}
+	return b, true
 }
 
 // sameEncoding: the values in the store were written in format and payload; a change of either
