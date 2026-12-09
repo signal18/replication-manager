@@ -967,6 +967,12 @@ destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/va
   most once per 10 minutes per index; its link's WARN0352 says "by its store lost the index"):
   never left failed. That reload is always in place (its table emptied and filled again), never a
   version built beside: the live apply would keep failing on the store's missing index.
+- **An init waiting for its source query (09/12)**: a query the source sorts or joins whole sends
+  no row for minutes (two dev3 indexes showed 0 rows and "init 0%" for 6 minutes and looked stuck).
+  From the moment the init's query is sent until its first row (`selectSource.queryWait`), its
+  progress says "waiting for the source query, N s" (`InitProgress.Waiting`): the index's badge
+  (settings) and card (dashboard) show it instead of 0 rows, and the link's row says "initial load of
+  <index>: waiting for the source query, N s".
 - **A source that lost the feed's position (09/12)**: a binlog source that refuses the feed's GTID
   with error 1236 (purged, or a former master's GTID its state lost at a reset) is never retried:
   the capture records it in its State (`NeedsInit`, `sourceLostPosition`), repman keeps the feed

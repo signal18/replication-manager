@@ -30853,6 +30853,10 @@ const docTemplate = `{
                 "fileCount": {
                     "type": "integer"
                 },
+                "gtidBinlogState": {
+                    "description": "GTIDBinlogState: the source's whole GTID binary log state when a physical backup started\n(MariaDB: every pair of domain and server_id, dbhelper.GetGTIDBinlogState), given back with\nBinLogGtid to a server restored from it; \"\" on MySQL (its GTID set is complete), PostgreSQL,\nand backups taken before it was recorded",
+                    "type": "string"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -40748,6 +40752,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "table": {
+                    "type": "string"
+                },
+                "waiting": {
+                    "description": "Waiting: what the init waits for before its first row (\"waiting for the source query, N s\":\na query the source sorts or joins whole before it sends a row), \"\" when rows flow; the\nindex's badge and card show it instead of 0 rows (dev3, 09/12: two inits looked stuck)",
                     "type": "string"
                 }
             }

@@ -417,7 +417,16 @@ export function EditIndexModal({ clusterName, indexName, closeModal }) {
 const indexBadge = (s, ready) => {
   if (!s) return ready ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>
   const color = { applying: 'green', init: 'blue', waiting: 'orange', failing: 'red', stopped: 'red' }[s.state] || 'gray'
-  const label = s.state === 'applying' ? 'ready' : s.state === 'init' && s.init?.estimate > 0 ? `init ${Math.min(100, Math.round((s.init.rows * 100) / s.init.estimate))}%` : s.state
+  // its init's progress (initProgress): waiting for the source query's first row, or the rows read
+  const init = s.initProgress
+  if (s.state === 'init' && init?.waiting) {
+    return (
+      <Badge colorScheme='orange' title={init.waiting}>
+        {init.waiting}
+      </Badge>
+    )
+  }
+  const label = s.state === 'applying' ? 'ready' : s.state === 'init' && init?.estimate > 0 ? `init ${Math.min(100, Math.round((init.rows * 100) / init.estimate))}%` : s.state
   return <Badge colorScheme={color}>{label}</Badge>
 }
 

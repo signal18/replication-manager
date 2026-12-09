@@ -1129,6 +1129,13 @@ definitions:
         type: boolean
       fileCount:
         type: integer
+      gtidBinlogState:
+        description: |-
+          GTIDBinlogState: the source's whole GTID binary log state when a physical backup started
+          (MariaDB: every pair of domain and server_id, dbhelper.GetGTIDBinlogState), given back with
+          BinLogGtid to a server restored from it; "" on MySQL (its GTID set is complete), PostgreSQL,
+          and backups taken before it was recorded
+        type: string
       id:
         type: integer
       integrityAlgo:
@@ -8301,6 +8308,12 @@ definitions:
       startedAt:
         type: string
       table:
+        type: string
+      waiting:
+        description: |-
+          Waiting: what the init waits for before its first row ("waiting for the source query, N s":
+          a query the source sorts or joins whole before it sends a row), "" when rows flow; the
+          index's badge and card show it instead of 0 rows (dev3, 09/12: two inits looked stuck)
         type: string
     type: object
   wire.Snapshot:

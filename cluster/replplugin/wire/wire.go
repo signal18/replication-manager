@@ -1417,6 +1417,10 @@ type InitProgress struct {
 	Estimate  int64  `json:"estimate"`
 	StartedAt string `json:"startedAt,omitempty"`
 	DoneAt    string `json:"doneAt,omitempty"`
+	// Waiting: what the init waits for before its first row ("waiting for the source query, N s":
+	// a query the source sorts or joins whole before it sends a row), "" when rows flow; the
+	// index's badge and card show it instead of 0 rows (dev3, 09/12: two inits looked stuck)
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // The phases of a version's build (BuildProgress.Phase), as its reader sees it.

@@ -94,6 +94,19 @@ type selectSource struct {
 	// readers: the sessions reading the ranges at once, each on a snapshot opened at the same
 	// point of the binary log (openReaders); none: conn reads them one after the other
 	readers []*sqlx.Conn
+	// queryWait: when a query read in one statement was sent and its first row has not come yet
+	// (unix nanoseconds), 0 otherwise: the status says the init waits for the source (queryWaiting)
+	queryWait atomic.Int64
+}
+
+// queryWaiting is what the init waits for before its first row: "waiting for the source query,
+// N s" while a query read in one statement has not sent its first row, "" otherwise.
+func (s *selectSource) queryWaiting(now time.Time) string {
+	since := s.queryWait.Load()
+	if since == 0 {
+		return ""
+	}
+	return fmt.Sprintf("waiting for the source query, %d s", int64(now.Sub(time.Unix(0, since)).Seconds()))
 }
 
 // sourceReaders is how many sessions an init reads its source with (replication-plugin-threads,
@@ -219,12 +232,21 @@ func (s *selectSource) each(ctx context.Context, fn func([]interface{}) error) e
 // whose driving table has no key is read in one statement, as before.
 func (s *selectSource) eachIndexRange(ctx context.Context, fn func([]interface{}) error) error {
 	if s.drive == nil || len(s.drive.pk) == 0 || len(s.drive.cols) != len(s.drive.pk) || s.step <= 0 {
+		s.queryWait.Store(time.Now().UnixNano())
+		defer s.queryWait.Store(0)
 		rows, err := s.conn.QueryContext(ctx, "SELECT * FROM ("+s.query+") AS d")
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		_, err = scanEach(rows, nil, fn)
+		first := true
+		_, err = scanEach(rows, nil, func(r []interface{}) error {
+			if first {
+				first = false
+				s.queryWait.Store(0) // its first row: the source answers
+			}
+			return fn(r)
+		})
 		return err
 	}
 	// the ranges' bounds and the ranges on conn, one after the other, read ahead of the encoding
@@ -792,6 +814,10 @@ func (s *selectSource) eachStreamed(parent context.Context, enc rowEncoder, sink
 		start := time.Now()
 		var waited time.Duration // the time the scan waited for the encoding, not the source's
 		defer func() { stages.add(stageSourceRead, time.Since(start)-waited) }()
+		// until its first row the status says the init waits for the source (a query the source
+		// sorts or joins whole sends nothing for minutes)
+		s.queryWait.Store(time.Now().UnixNano())
+		defer s.queryWait.Store(0)
 		rows, err := s.conn.QueryContext(ctx, query)
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, query)
@@ -822,6 +848,7 @@ func (s *selectSource) eachStreamed(parent context.Context, enc rowEncoder, sink
 			}
 		}
 		for rows.Next() {
+			s.queryWait.Store(0) // a row: the source answers
 			if err := rows.Scan(ptrs...); err != nil {
 				return fmt.Errorf("%w (%s)", err, query)
 			}
@@ -1206,7 +1233,11 @@ type initJob struct {
 
 // progress is the job's line of the status (wire.InitProgress).
 func (j *initJob) progress() wire.InitProgress {
-	return wire.InitProgress{Index: j.name, Table: j.elem.Schema + "." + j.elem.Table, Rows: j.rows.Load(), Estimate: j.estimate, StartedAt: j.startedAt, DoneAt: j.doneAt}
+	p := wire.InitProgress{Index: j.name, Table: j.elem.Schema + "." + j.elem.Table, Rows: j.rows.Load(), Estimate: j.estimate, StartedAt: j.startedAt, DoneAt: j.doneAt}
+	if s, ok := j.src.(*selectSource); ok && p.DoneAt == "" {
+		p.Waiting = s.queryWaiting(time.Now())
+	}
+	return p
 }
 
 func positions(cols, names []string) ([]int, error) {

@@ -672,6 +672,12 @@ func cdcRow(name string, f *cdcFeed) dbhelper.SlaveStatus {
 		ss.LastIOError = cdcNull(st.Error)
 		ss.LastSQLError = cdcNull(st.ApplyError)
 		ss.SlaveSQLRunningState = cdcNull(st.Description)
+		for _, in := range st.Inits {
+			if in.Waiting != "" {
+				// an init whose source query has not sent its first row: the row says so, not 0%
+				ss.SlaveSQLRunningState = cdcNull("initial load of " + in.Index + ": " + in.Waiting)
+			}
+		}
 	}
 	if len(f.cfg.Indexes) > 0 && ss.LastIOError.String == "" && ss.LastSQLError.String == "" {
 		// an index feed waits on its child's master (its position and work tables): the row's

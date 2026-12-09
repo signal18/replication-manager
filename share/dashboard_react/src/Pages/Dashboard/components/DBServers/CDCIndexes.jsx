@@ -20,6 +20,15 @@ const stateBadge = (s) => {
 
 function InitProgress({ init }) {
   if (!init) return null
+  if (init.waiting && !init.doneAt) {
+    // the source query has not sent its first row yet (a sort or a join done whole first)
+    return (
+      <Text fontSize='sm' color='orange.500'>
+        {init.waiting}
+        {init.startedAt ? `, since ${init.startedAt}` : ''}
+      </Text>
+    )
+  }
   const pct = init.estimate > 0 ? Math.min(100, Math.round((init.rows * 100) / init.estimate)) : null
   return (
     <Box minW={0}>
