@@ -94,8 +94,9 @@ type selectSource struct {
 	// readers: the sessions reading the ranges at once, each on a snapshot opened at the same
 	// point of the binary log (openReaders); none: conn reads them one after the other
 	readers []*sqlx.Conn
-	// queryWait: when a query read in one statement was sent and its first row has not come yet
-	// (unix nanoseconds), 0 otherwise: the status says the init waits for the source (queryWaiting)
+	// queryWait: when the init's first query was sent (one statement, or the first range of its
+	// readers), 0 once a row came: while no row is read the status says the init waits for the
+	// source (queryWaiting)
 	queryWait atomic.Int64
 }
 
@@ -532,6 +533,9 @@ func (s *selectSource) readRange(ctx context.Context, c *sqlx.Conn, r keyRange) 
 	if err != nil {
 		return nil, err
 	}
+	// the init's first query sent: until a row is read it waits for the source (queryWaiting,
+	// shown while no row is read)
+	s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
 	rows, err := c.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w (%s)", err, query)
@@ -704,6 +708,9 @@ func (s *selectSource) readRangeEncoded(ctx context.Context, c *sqlx.Conn, r key
 	if err != nil {
 		return nil, err
 	}
+	// the init's first query sent: until a row is read it waits for the source (queryWaiting,
+	// shown while no row is read)
+	s.queryWait.CompareAndSwap(0, time.Now().UnixNano())
 	rows, err := c.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w (%s)", err, query)
@@ -1234,7 +1241,7 @@ type initJob struct {
 // progress is the job's line of the status (wire.InitProgress).
 func (j *initJob) progress() wire.InitProgress {
 	p := wire.InitProgress{Index: j.name, Table: j.elem.Schema + "." + j.elem.Table, Rows: j.rows.Load(), Estimate: j.estimate, StartedAt: j.startedAt, DoneAt: j.doneAt}
-	if s, ok := j.src.(*selectSource); ok && p.DoneAt == "" {
+	if s, ok := j.src.(*selectSource); ok && p.DoneAt == "" && p.Rows == 0 {
 		p.Waiting = s.queryWaiting(time.Now())
 	}
 	return p

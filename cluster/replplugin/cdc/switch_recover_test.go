@@ -133,3 +133,21 @@ func TestSourceLostPosition(t *testing.T) {
 		t.Fatal("other errors are retried")
 	}
 }
+
+// An init whose first query has not sent a row says it waits for the source, with the seconds;
+// once a row is read, or with no query in flight, it says nothing.
+func TestInitWaitingForSourceQuery(t *testing.T) {
+	ss := &selectSource{}
+	j := &initJob{name: "sales_ch", src: ss, elem: wire.SchemaElement{Schema: "s", Table: "t"}}
+	if w := j.progress().Waiting; w != "" {
+		t.Fatalf("no query sent: %q", w)
+	}
+	ss.queryWait.Store(time.Now().Add(-75 * time.Second).UnixNano())
+	if w := j.progress().Waiting; w != "waiting for the source query, 75 s" {
+		t.Fatalf("%q", w)
+	}
+	j.rows.Add(1)
+	if w := j.progress().Waiting; w != "" {
+		t.Fatalf("rows read: %q", w)
+	}
+}
