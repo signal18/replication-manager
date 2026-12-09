@@ -21,6 +21,7 @@ const (
 	stageInFlightWait = "in-flight wait"    // a reader waiting for room among the ranges read and not handed over yet
 	stageHandOver     = "hand-over"         // a reader waiting for the in-order sink to take its range
 	stageEncode       = "encode"            // rows to TSV, split per destination partition
+	stageSort         = "sort key"          // a part's rows sorted by its index's sort key (sortkey.go)
 	stageHandOff      = "hand-off"          // a part handed to an upload: the wait for a free one
 	stageRoomWait     = "room wait"         // the transport's wait for room (the reader's in flight)
 	stageCompress     = "compress+write"    // a checkpoint compressed and written (per upload)
@@ -37,7 +38,7 @@ const (
 	stageDocIDCheck   = "doc id check"      // the count of rows and distinct document ids of a table
 )
 
-var stageOrder = []string{stageBoundCut, stageInFlightWait, stageSourceRead, stageHandOver, stageEncode, stageHandOff, stageRoomWait, stageCompress,
+var stageOrder = []string{stageBoundCut, stageInFlightWait, stageSourceRead, stageHandOver, stageEncode, stageSort, stageHandOff, stageRoomWait, stageCompress,
 	stageRead, stagePrepare, stageWrite, stageWindow, stageApplyOne, stageInitEnd, stagePkOrder, stageExchange, stageAnalyze, stageDocIDCheck, stageIdle}
 
 type stageAcc struct {

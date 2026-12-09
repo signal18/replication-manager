@@ -1414,6 +1414,22 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
+      sortKey:
+        description: |-
+          SortKey: the columns of the index's rows (separated by commas, at most 8) each part of a
+          version (a build, a reload) is sorted by before it is loaded, as a ClickHouse ORDER BY: a
+          column store's dictionary and its extents' min and max then hold each value together
+          (CDC_CORE.md "The sort key of a version"); sorted by replication-manager's plugin, never by an
+          ORDER BY on the source. A column store only (columnstore, duckdb, s3, aria-packed); empty (the
+          default), the rows go in the source's primary-key order. The live stream is not sorted; a
+          change takes effect at the index's next reload.
+        type: string
+      sortKeyNote:
+        description: |-
+          SortKeyNote: why the parts of its current build are not all sorted whole by its sort-key (a
+          part over replication-plugin-sort-key-memory-mb sorted in runs, a column not in its rows),
+          WARN0385; "" none
+        type: string
       sourceCluster:
         description: |-
           the source: its cluster, the server read, the GTID captured and applied, the database
@@ -3530,6 +3546,16 @@ definitions:
           cdc_source = slice, and the clients read <slave-table>, the shared front over every slice;
           0 (the default): the index alone fills its table. Index mode only.
         type: integer
+      sortKey:
+        description: |-
+          SortKey: the columns of the index's rows (separated by commas, at most 8) each part of a
+          version (a build, a reload) is sorted by before it is loaded, as a ClickHouse ORDER BY: a
+          column store's dictionary and its extents' min and max then hold each value together
+          (CDC_CORE.md "The sort key of a version"); sorted by replication-manager's plugin, never by an
+          ORDER BY on the source. A column store only (columnstore, duckdb, s3, aria-packed); empty (the
+          default), the rows go in the source's primary-key order. The live stream is not sorted; a
+          change takes effect at the index's next reload.
+        type: string
       sql:
         type: string
       tables:
@@ -6139,8 +6165,12 @@ definitions:
         type: boolean
       replicationPluginRestoreBatchGb:
         type: number
+      replicationPluginRocksdbCommitRows:
+        type: integer
       replicationPluginS3Compression:
         type: string
+      replicationPluginSortKeyMemoryMb:
+        type: integer
       replicationPluginSource:
         type: string
       replicationPluginSpoolMaxGb:

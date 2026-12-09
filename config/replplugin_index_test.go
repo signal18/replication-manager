@@ -165,6 +165,39 @@ func TestReplicationPluginIndexTomlKeepsGenerationAndMerge(t *testing.T) {
 	}
 }
 
+// sort-key: column names on a column store, kept in the saved TOML; refused on a row store, an
+// app, with a shadow engine, or malformed.
+func TestReplicationPluginIndexSortKey(t *testing.T) {
+	base := ReplicationPluginIndex{Name: "sales", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "sales", TargetEngine: "columnstore", SortKey: "i_id"}
+	for _, ok := range []ReplicationPluginIndex{base, {Name: "s", SQL: "SELECT 1", SlaveSchema: "dwh", SlaveTable: "s", TargetEngine: "DuckDB", SortKey: "w_id, i_id"}} {
+		if err := ValidateReplicationPluginIndex(ok); err != nil {
+			t.Fatalf("%+v: %v", ok, err)
+		}
+	}
+	bad := func(f func(*ReplicationPluginIndex), why string) {
+		i := base
+		f(&i)
+		if err := ValidateReplicationPluginIndex(i); err == nil || !strings.Contains(err.Error(), why) {
+			t.Fatalf("%+v: %v, want %q", i, err, why)
+		}
+	}
+	bad(func(i *ReplicationPluginIndex) { i.TargetEngine = "InnoDB" }, "primary-key order")
+	bad(func(i *ReplicationPluginIndex) { i.TargetEngine = "" }, "give the index's target-engine")
+	bad(func(i *ReplicationPluginIndex) { i.TargetEngine = "clickhouse"; i.TargetApp = "ch1" }, "ORDER BY")
+	bad(func(i *ReplicationPluginIndex) { i.ShadowReloadEngine = "InnoDB" }, "shadow-reload-engine")
+	bad(func(i *ReplicationPluginIndex) { i.SortKey = "i_id, i_id" }, "twice")
+	bad(func(i *ReplicationPluginIndex) { i.SortKey = "i_id DESC; drop" }, "column names")
+	bad(func(i *ReplicationPluginIndex) { i.SortKey = "a,b,c,d,e,f,g,h,i" }, "at most 8")
+	conf := &Config{}
+	if err := conf.PutReplicationPluginIndex(base); err != nil {
+		t.Fatal(err)
+	}
+	out, err := conf.ReplicationPluginIndexesToml("saved-c1")
+	if err != nil || !strings.Contains(out, `sort-key = "i_id"`) {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 // Without slices, one index per destination table: an index-mode or a table-mode index into a table
 // another one fills is refused (several indexes into one table each take a slice).
 func TestOneIndexPerDestinationTable(t *testing.T) {

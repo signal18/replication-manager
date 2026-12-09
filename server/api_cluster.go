@@ -5539,6 +5539,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationPluginInitWriterMemoryMB(val); err != nil {
 			return err
 		}
+	case "replication-plugin-sort-key-memory-mb":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || val > 65536 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (256) to 65536 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginSortKeyMemoryMB(val); err != nil {
+			return err
+		}
 	case "replication-plugin-rocksdb-commit-rows":
 		val, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || val < 0 || val > 10000000 {

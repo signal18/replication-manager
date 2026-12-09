@@ -583,6 +583,7 @@ type Config struct {
 	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
 	ReplicationPluginMaxPendingMB            int                          `mapstructure:"replication-plugin-max-pending-mb" toml:"replication-plugin-max-pending-mb" json:"replicationPluginMaxPendingMb"`
 	ReplicationPluginInitWriterMemoryMB      int                          `mapstructure:"replication-plugin-init-writer-memory-mb" toml:"replication-plugin-init-writer-memory-mb" json:"replicationPluginInitWriterMemoryMb"`
+	ReplicationPluginSortKeyMemoryMB         int                          `mapstructure:"replication-plugin-sort-key-memory-mb" toml:"replication-plugin-sort-key-memory-mb" json:"replicationPluginSortKeyMemoryMb"`
 	ReplicationPluginRocksdbCommitRows       int                          `mapstructure:"replication-plugin-rocksdb-commit-rows" toml:"replication-plugin-rocksdb-commit-rows" json:"replicationPluginRocksdbCommitRows"`
 	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
 	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`

@@ -186,6 +186,10 @@ type Config struct {
 	// in MB here); past it, or past the reserve of its filesystem, the build fails with the reason.
 	// 0: no streamed read, one session reads by ranges and pauses between them
 	SpoolMaxMB int `toml:"spool_max_mb,omitzero" json:"spoolMaxMb,omitempty"`
+	// SortKeyMemoryMB: the memory, in MB, the sort of one init part by its index's sort key may
+	// take (repman's replication-plugin-sort-key-memory-mb): a part with more rows than it holds is
+	// sorted in runs, each sorted alone (the status says so); 0: SortKeyMemoryMBDefault
+	SortKeyMemoryMB int `toml:"sort_key_memory_mb,omitzero" json:"sortKeyMemoryMb,omitempty"`
 	// SourceChannel: the target's native replication channel from the same source, which
 	// ignores the tables this plugin carries (replicate_ignore_table), "" when none
 	SourceChannel string `toml:"source_channel" json:"sourceChannel"`
@@ -395,6 +399,48 @@ func RefuseStoreEngine(engine string) string {
 	return fmt.Sprintf("target-engine %s: the key-value shape and the changelog need a keyed, transactional engine (InnoDB, Aria, RocksDB, TidesDB, PostgreSQL)", engine)
 }
 
+// SortKeyMemoryMBDefault: the memory, in MB, the sort of one init part may take when
+// sort_key_memory_mb is not set (about 8M rows at once, a 1 GB part of rows of 130 bytes)
+const SortKeyMemoryMBDefault = 256
+
+// SortKeyMax: the most columns a sort key names
+const SortKeyMax = 8
+
+// SortKeyColumns are the columns of a sort_key value (separated by commas or spaces), nil for "".
+func SortKeyColumns(v string) []string {
+	return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
+// SortKeyRefusal says why an index on engine cannot take a sort key (CDC_CORE.md "The sort key of
+// a version"), "" when it can. The column stores take it: ColumnStore (a string of 9 characters or
+// more goes into a dictionary that deduplicates a value only when it comes back close by, and each
+// extent's min and max eliminate it from a scan), DuckDB (each row group's dictionary, run-length
+// encoding and min and max), S3 and packed Aria (their compressed blocks). Refused: an engine
+// clustered on its primary key (InnoDB, RocksDB, TidesDB, PostgreSQL's index), whose load in another
+// order costs random inserts for no gain; Aria (a heap without compression: nothing to gain);
+// ClickHouse, which sorts every insert by its table's own ORDER BY; an app (Elasticsearch, Kafka,
+// Valkey, Memcached, Manticore, RabbitMQ), which takes documents, not a table's parts. An empty
+// engine is the destination's default, a row store: refused, give the target engine.
+func SortKeyRefusal(engine string) string {
+	switch e := strings.ToLower(strings.TrimSpace(engine)); e {
+	case "columnstore", "duckdb", "s3", EngineAriaPacked:
+		return ""
+	case "":
+		return "sort-key: give the index's target-engine (columnstore, duckdb, s3, aria-packed): the default engine is a row store"
+	case "innodb", "rocksdb", "myrocks", "tidesdb", "postgresql":
+		return fmt.Sprintf("sort-key on %s: its rows are stored in primary-key order, loaded in another order they cost random inserts for no gain (a column store takes it: columnstore, duckdb, s3, aria-packed)", engine)
+	case "aria":
+		return "sort-key on aria: a heap without compression gains nothing from a sorted load (a column store takes it: columnstore, duckdb, s3, aria-packed)"
+	case DestinationKindClickHouse:
+		return "sort-key on clickhouse: ClickHouse sorts every insert by its table's own ORDER BY (the index's primary key)"
+	default:
+		if DestinationKindOf(e) != DestinationKindSQL {
+			return fmt.Sprintf("sort-key on %s: an app takes documents, not a table's sorted parts", engine)
+		}
+		return fmt.Sprintf("sort-key on %s: a column store only (columnstore, duckdb, s3, aria-packed)", engine)
+	}
+}
+
 // ResolveTargetPayload is the payload a destination of kind writes for a target_payload value
 // ("" row), or an error listing the ones it takes.
 func ResolveTargetPayload(kind, v string) (string, error) {
@@ -547,6 +593,11 @@ type Index struct {
 	// engine before the switch (shadow-reload-engine); empty, the target engine
 	ShadowReloadEngine string `toml:"shadow_reload_engine,omitempty" json:"shadowReloadEngine,omitempty"`
 	Engine             string `toml:"engine" json:"-"`
+	// SortKey: the columns (of the index's rows, separated by commas) each part of a version's
+	// init is sorted by before it is written (sort-key, CDC_CORE.md "The sort key of a version");
+	// "" the rows go in the order the source gives them (its primary key's). A column store only
+	// (SortKeyRefusal); the live stream is not sorted.
+	SortKey string `toml:"sort_key,omitempty" json:"sortKey,omitempty"`
 	// DocID: the index mode's rows carry a document id (DocIDColumn), a 64-bit number computed
 	// from the row's primary key, the same in every destination (CDC_CORE.md, "The document id of
 	// an index"); nil: off, as an index stored before it existed. Set, it is part of the index's
@@ -795,6 +846,10 @@ type Status struct {
 	// table although replication-plugin-index-pk-only is on (a join the source cannot resolve, a
 	// foreign key without an index on the source)
 	PkOnlyRefused map[string]string `json:"pkOnlyRefused,omitempty"`
+	// SortKeyNotes: per index (its name), why the parts of its current build are not all sorted
+	// whole by its sort key (a part over the sort's memory sorted in runs, a column not in its
+	// rows), until its next build starts (WARN0385)
+	SortKeyNotes map[string]string `json:"sortKeyNotes,omitempty"`
 	// Inits: the inits of this run, each destination table's rows read from the source so far
 	// against the source's estimate (its driving table's statistics, approximate), done or not
 	Inits []InitProgress `json:"inits,omitempty"`

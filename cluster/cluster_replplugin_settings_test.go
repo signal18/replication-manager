@@ -36,7 +36,7 @@ func allSetConf(dir string) *config.Config {
 		ReplicationPluginRocksdbCommitRows: 1000, ReplicationPluginMergeInterval: 30, ReplicationPluginMergeIntervalMax: 300,
 		ReplicationPluginThreads: 16, ReplicationPluginThreadsMax: 32, ReplicationPluginRebuildThreads: 4,
 		ReplicationPluginDdlTimeout: 9, ReplicationPluginSwitchTimeout: 11, ReplicationPluginPackThreads: 3,
-		ReplicationPluginRestoreBatchGB: 2, ReplicationPluginSpoolMaxGB: 5, ReplicationPluginReloadShadow: false,
+		ReplicationPluginRestoreBatchGB: 2, ReplicationPluginSpoolMaxGB: 5, ReplicationPluginSortKeyMemoryMB: 128, ReplicationPluginReloadShadow: false,
 		ReplicationPluginLoadPkOrder: false, ReplicationPluginInitLanes: false, ReplicationPluginLoadPkRebuild: true,
 		ReplicationPluginIndexPkOnly: false, ReplicationPluginColumnstoreVersions: true, ReplicationPluginColumnstoreCpimport: true,
 		BindAddr: "0.0.0.0", SchedulerSenderPorts: "4444-4450", ReplicationPluginS3Compression: "zstd",

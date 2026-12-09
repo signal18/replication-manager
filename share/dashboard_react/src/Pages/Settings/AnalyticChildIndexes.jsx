@@ -32,6 +32,10 @@ const IDENT = /^[^`./]{1,64}$/
 const ID_STEPS = ['1M', '2M', '5M', '10M', '20M', '50M']
 const TABLE = /^[^`./\s]{1,64}\.[^`./\s]{1,64}$/
 // the target engines written into an app of the cluster (target-app), not into the child's database
+// the engines a sort key helps (wire.SortKeyRefusal): the column stores
+const SORT_ENGINES = ['columnstore', 'duckdb', 's3', 'aria-packed']
+// a sort key: 1 to 8 column names separated by commas or spaces
+const SORT_KEY = /^[A-Za-z0-9_$]{1,64}(\s*[, ]\s*[A-Za-z0-9_$]{1,64}){0,7}$/
 const APP_ENGINES = ['manticore', 'valkey', 'redis', 'memcached', 'elasticsearch', 'kafka', 'rabbitmq', 'clickhouse']
 // the CDC core's capability table (wire.DestinationFormats): the formats of each kind of destination,
 // its default first; the payloads it takes
@@ -57,7 +61,7 @@ const viewsOK = (t) => {
 
 function IndexFormModal({ isOpen, closeModal, index, onSave }) {
   const initial = index ? { ...index, tables: (index.tables || []).join(', '), mergeInterval: index.mergeInterval ?? '', mergeIntervalMax: index.mergeIntervalMax ?? '', docId: index.docId ? 'on' : 'off', viewsText: index.views && index.views.length ? JSON.stringify(index.views, null, 2) : '' } : null
-  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
+  const [form, setForm] = useState(initial || { name: '', mode: 'index', tables: '', init: '', slaveSchema: '', slaveTable: '', sql: '', maxKeysPerBatch: 0, rangeStep: 0, partitionColumn: '', partitionPeriod: '', partitionsAhead: 0, partitionPurgeAfterDays: 0, targetEngine: '', shadowReloadEngine: '', sortKey: '', mergeInterval: '', mergeIntervalMax: '', docId: 'on' })
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const tableMode = form.mode === 'table'
@@ -77,6 +81,7 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
     (String(form.mergeInterval ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeInterval)) && parseInt(form.mergeInterval, 10) <= 86400)) &&
     (String(form.mergeIntervalMax ?? '') === '' || (/^[0-9]+$/.test(String(form.mergeIntervalMax)) && parseInt(form.mergeIntervalMax, 10) <= 86400)) &&
     !(idRange && purge > 0) &&
+    (!String(form.sortKey || '').trim() || (SORT_ENGINES.includes(engineOf(form)) && SORT_KEY.test(String(form.sortKey).trim()))) &&
     viewsOK(form.viewsText)
   const save = async () => {
     setSaving(true)
@@ -101,6 +106,8 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
       // the parallel views (JSON list of {name, group, measures, where}); empty: none
       views: tableMode || !String(form.viewsText || '').trim() ? undefined : JSON.parse(form.viewsText),
       viewsText: undefined,
+      // the columns each version part is sorted by (a column store only); empty: the source's order
+      sortKey: SORT_ENGINES.includes(engineOf(form)) && String(form.sortKey || '').trim() ? String(form.sortKey).trim() : undefined,
       targetApp: APP_ENGINES.includes(engineOf(form)) ? form.targetApp : undefined,
       // a key-value destination: the life of each key (empty or 0: no expiry); Memcached over several apps: the ring
       targetTtl: ['valkey', 'redis', 'memcached'].includes(engineOf(form)) && String(form.targetTtl ?? '') !== '' ? int(form.targetTtl) : undefined,
@@ -216,6 +223,13 @@ function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 <Input value={form.shadowReloadEngine || ''} onChange={set('shadowReloadEngine')} placeholder='the target engine' />
                 <FormHelperText>Empty: a new version (a build, a reload) is loaded in the target engine. Set (InnoDB): loaded in it, then each table moved to the target engine before the switch.</FormHelperText>
               </FormControl>
+              {SORT_ENGINES.includes(engineOf(form)) && (
+                <FormControl>
+                  <FormLabel>Sort key</FormLabel>
+                  <Input value={form.sortKey || ''} onChange={set('sortKey')} placeholder='i_id' />
+                  <FormHelperText>Columns of the index's rows, separated by commas (at most 8): each part of a new version (a build, a reload) is sorted by them in replication-manager before it is loaded, never by an ORDER BY on the source. The column store then keeps each value together: a string dictionary and the extents' min and max far smaller (an item id: the items' names grouped). Empty: the source's primary-key order. Taken at the next reload; the live changes are not sorted. Not with a reload engine.</FormHelperText>
+                </FormControl>
+              )}
               {APP_ENGINES.includes(engineOf(form)) && (
                 <FormControl>
                   <FormLabel>Target app</FormLabel>
@@ -402,6 +416,7 @@ function AnalyticChildIndexes({ clusterName, readOnly }) {
             {idx.mode === 'table' ? `${(idx.tables || []).join(', ')} → ${idx.slaveSchema}${idx.slaveTable ? '.' + idx.slaveTable : ''}` : `${idx.slaveSchema}.${idx.slaveTable}`}
             {idx.partitionColumn ? ` (by ${idx.partitionPeriod} of ${idx.partitionColumn}${idx.partitionPurgeAfterDays ? `, purged after ${idx.partitionPurgeAfterDays} days` : ''})` : ''}
           </Text>
+          {idx.sortKey && <Badge title='each version part sorted by these columns'>{`sorted by ${idx.sortKey}`}</Badge>}
           {idx.docId && <Badge>doc id</Badge>}
           {(list.ready || []).includes(idx.name) ? <Badge colorScheme='green'>ready</Badge> : <Badge colorScheme='orange'>init pending</Badge>}
           <RMButton size='sm' variant='outline' isDisabled={!canManage} onClick={() => setEditing(idx)}>Edit</RMButton>

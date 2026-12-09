@@ -1198,6 +1198,10 @@ type initJob struct {
 	partBytes int
 	// version: the UUID of the version this init builds, drawn at its start when empty
 	version string
+	// sort: the index's sort key, each part sorted by it before its upload (sortkey.go); nil none,
+	// sortNote why when one is set (WARN0385)
+	sort     *sortKey
+	sortNote string
 }
 
 // progress is the job's line of the status (wire.InitProgress).
@@ -1230,6 +1234,7 @@ func copyInitJob(src *sqlx.DB, tc *tableCopy) (*initJob, error) {
 	}
 	j := &initJob{key: tc.initKey(), elem: tc.schemaElement("", "", ""), keyPos: keyPos, name: tc.idx.Name, estSchema: tc.srcSchema, estTable: tc.srcTable}
 	j.partBytes = initPartBytes()
+	j.sort, j.sortNote = newSortKey(tc.idx, j.elem)
 	partPos := -1
 	if tc.part != nil {
 		p, _ := positions(cols, []string{tc.part.column})
@@ -1284,6 +1289,7 @@ func indexInitJob(ctx context.Context, src *sqlx.DB, meta *indexMeta) (*initJob,
 	}
 	j := &initJob{key: wire.InitKey(indexID(meta.idx), meta.idx.Schema, meta.idx.Table), elem: elem, keyPos: keyPos, src: ss, name: meta.idx.Name, doc: meta.doc}
 	j.partBytes = initPartBytes()
+	j.sort, j.sortNote = newSortKey(meta.idx, elem)
 	if len(meta.tables) > 0 {
 		// the query's first table drives it (its FROM): its statistics estimate the rows
 		j.estSchema, j.estTable = meta.tables[0].schema, meta.tables[0].table
@@ -1461,6 +1467,8 @@ func (s *initSplit) of(r []interface{}) string {
 // backup older than the feed's position is refused). It returns the init's GTID.
 func runInit(ctx context.Context, j *initJob, before func(gtid string) error, publish func(wire.Manifest, map[string][]byte) error) (string, error) {
 	defer j.src.close()
+	// the sort key's note of this table: set again by this build (WARN0385 until it is gone)
+	setSortKeyNote(j.name, j.elem.Schema+"."+j.elem.Table, j.sortNote)
 	gtid, from, err := j.src.open(ctx)
 	if err != nil {
 		return "", fmt.Errorf("init of %s.%s: %w", j.elem.Schema, j.elem.Table, err)
@@ -1518,6 +1526,14 @@ func runInit(ctx context.Context, j *initJob, before func(gtid string) error, pu
 		return c
 	}
 	send := func(c cutPart) error {
+		if err := j.sort.sortCut(c); err != nil {
+			for _, pp := range c.parts {
+				if pp.sf != nil {
+					pp.sf.release()
+				}
+			}
+			return fmt.Errorf("init of %s.%s: %w", elem.Schema, elem.Table, err)
+		}
 		files := map[string][]byte{}
 		var held []*spoolFile
 		var err error

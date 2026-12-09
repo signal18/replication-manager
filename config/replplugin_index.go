@@ -54,6 +54,14 @@ type ReplicationPluginIndex struct {
 	// before each of its tables is moved to target-engine, before its switch (InnoDB: a fast
 	// concurrent load for a target engine that loads slowly); empty, the target engine itself
 	ShadowReloadEngine string `mapstructure:"shadow-reload-engine" toml:"shadow-reload-engine" json:"shadowReloadEngine,omitempty"`
+	// SortKey: the columns of the index's rows (separated by commas, at most 8) each part of a
+	// version (a build, a reload) is sorted by before it is loaded, as a ClickHouse ORDER BY: a
+	// column store's dictionary and its extents' min and max then hold each value together
+	// (CDC_CORE.md "The sort key of a version"); sorted by replication-manager's plugin, never by an
+	// ORDER BY on the source. A column store only (columnstore, duckdb, s3, aria-packed); empty (the
+	// default), the rows go in the source's primary-key order. The live stream is not sorted; a
+	// change takes effect at the index's next reload.
+	SortKey string `mapstructure:"sort-key" toml:"sort-key" json:"sortKey,omitempty"`
 	// Destination: the destination plugin this index goes through, as replication-plugin-destination
 	// names one (innodb, duckdb, s3, or the binary's name); empty, the child's own. Each destination
 	// is a process of its own with its own position, so one child holds InnoDB, S3 and DuckDB
@@ -350,6 +358,9 @@ func ValidateReplicationPluginIndex(idx ReplicationPluginIndex) error {
 	if strings.ContainsAny(idx.ShadowReloadEngine, "`./ ;") || len(idx.ShadowReloadEngine) > 64 {
 		return fmt.Errorf("index %s: shadow-reload-engine %q: an engine name", idx.Name, idx.ShadowReloadEngine)
 	}
+	if err := validateIndexSortKey(idx); err != nil {
+		return err
+	}
 	if idx.MaxKeysPerBatch < 0 {
 		return fmt.Errorf("index %s: max-keys-per-batch is 0 (the default) or more", idx.Name)
 	}
@@ -575,6 +586,43 @@ func (conf *Config) DeleteReplicationPluginIndex(name string) bool {
 	return found
 }
 
+// sortKeyColumn: a column name of a sort key
+var sortKeyColumn = regexp.MustCompile(`^[A-Za-z0-9_$]{1,64}$`)
+
+// validateIndexSortKey checks sort-key: column names, at most wire.SortKeyMax, none twice, on an
+// engine that takes it (wire.SortKeyRefusal), and no shadow engine in between (the shadow table
+// moved to the target engine by an ALTER is copied in its primary key's order: the sort lost).
+func validateIndexSortKey(idx ReplicationPluginIndex) error {
+	cols := wire.SortKeyColumns(idx.SortKey)
+	if len(cols) == 0 {
+		return nil
+	}
+	if len(cols) > wire.SortKeyMax {
+		return fmt.Errorf("index %s: sort-key: at most %d columns", idx.Name, wire.SortKeyMax)
+	}
+	seen := map[string]bool{}
+	for _, c := range cols {
+		if !sortKeyColumn.MatchString(c) {
+			return fmt.Errorf("index %s: sort-key %q: column names of the index's rows, separated by commas", idx.Name, idx.SortKey)
+		}
+		if seen[strings.ToLower(c)] {
+			return fmt.Errorf("index %s: sort-key: column %s twice", idx.Name, c)
+		}
+		seen[strings.ToLower(c)] = true
+	}
+	engine := idx.TargetEngine
+	if strings.TrimSpace(engine) == "" {
+		engine = idx.Destination // a DuckDB or S3 destination's own engine
+	}
+	if why := wire.SortKeyRefusal(engine); why != "" {
+		return fmt.Errorf("index %s: %s", idx.Name, why)
+	}
+	if se := strings.TrimSpace(idx.ShadowReloadEngine); se != "" && !strings.EqualFold(se, strings.TrimSpace(idx.TargetEngine)) {
+		return fmt.Errorf("index %s: sort-key with shadow-reload-engine %s: the version moved to %s by an ALTER is copied in its primary key's order, the sort lost; leave one of them empty", idx.Name, se, idx.TargetEngine)
+	}
+	return nil
+}
+
 // maxPartitionWidth: the widest fixed-width range partition-period takes as a number (wider: 1M...)
 const maxPartitionWidth = 999999
 
@@ -586,7 +634,7 @@ func (conf *Config) ReplicationPluginIndexesToml(section string) (string, error)
 	var b strings.Builder
 	for _, e := range conf.ReplicationPluginIndexes {
 		part := map[string]interface{}{"name": e.Name, "slave-schema": e.SlaveSchema}
-		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "shadow-reload-engine": e.ShadowReloadEngine, "destination": e.Destination} {
+		for k, v := range map[string]string{"sql": e.SQL, "slave-table": e.SlaveTable, "mode": e.Mode, "init": e.Init, "partition-column": e.PartitionColumn, "partition-period": e.PartitionPeriod, "target-engine": e.TargetEngine, "shadow-reload-engine": e.ShadowReloadEngine, "sort-key": e.SortKey, "destination": e.Destination} {
 			if v != "" {
 				part[k] = v
 			}

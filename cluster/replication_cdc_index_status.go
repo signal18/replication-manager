@@ -81,6 +81,10 @@ type CDCIndexStatus struct {
 	// PkOnlyRefused: why its target keeps one lookup key per joined source table although
 	// replication-plugin-index-pk-only is on; "" none (PK-only, or the setting off)
 	PkOnlyRefused string `json:"pkOnlyRefused,omitempty"`
+	// SortKeyNote: why the parts of its current build are not all sorted whole by its sort-key (a
+	// part over replication-plugin-sort-key-memory-mb sorted in runs, a column not in its rows),
+	// WARN0385; "" none
+	SortKeyNote string `json:"sortKeyNote,omitempty"`
 	// SourceLanes: the lanes of the driving key its last init's readers read at once (0: one)
 	SourceLanes int `json:"sourceLanes,omitempty"`
 	// Build: the version of its table being built (a first build, a reload, a reseed), nil when
@@ -230,7 +234,7 @@ func (cluster *Cluster) ReplicationPluginIndexStatus() []CDCIndexStatus {
 				s.LastMerge, s.NextMerge, s.WaitingMB = f.LastMerge, f.NextMerge, f.WaitingMB
 				s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = f.MergePeriodMs, f.LastMergeTookMs, f.MergeAvgMs, f.MergeBehind
 				s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = f.Versions, f.VersionNote, f.VersionWaiting, f.InFlight, f.PushInFlight
-				s.Stages, s.ReloadRequired, s.PkOnlyRefused = f.Stages, f.ReloadRequired, f.PkOnlyRefused
+				s.Stages, s.ReloadRequired, s.PkOnlyRefused, s.SortKeyNote = f.Stages, f.ReloadRequired, f.PkOnlyRefused, f.SortKeyNote
 				s.SourceReaders, s.SourceReadNote, s.SourceLanes = f.SourceReaders, f.SourceReadNote, f.SourceLanes
 				s.Build = indexBuildOf(idx.Name, feed.Status, time.Now())
 			}
@@ -281,7 +285,7 @@ func indexStateOf(name string, st *wire.Status) CDCIndexStatus {
 	s.LastMerge, s.NextMerge, s.WaitingMB = st.MergedAt, st.NextMergeAt, st.PendingMB
 	s.MergePeriodMs, s.LastMergeTookMs, s.MergeAvgMs, s.MergeBehind = st.MergePeriodMs, st.MergeTookMs, st.MergeAvgMs, st.MergeBehind
 	s.Versions, s.VersionNote, s.VersionWaiting, s.InFlight, s.PushInFlight = st.Versions, st.VersionNote, st.VersionWaiting, st.InFlight, st.PushInFlight
-	s.Stages, s.ReloadRequired, s.PkOnlyRefused = st.Stages, st.ReloadRequired[name], st.PkOnlyRefused[name]
+	s.Stages, s.ReloadRequired, s.PkOnlyRefused, s.SortKeyNote = st.Stages, st.ReloadRequired[name], st.PkOnlyRefused[name], st.SortKeyNotes[name]
 	s.SourceReaders, s.SourceReadNote, s.SourceLanes = st.SourceReaders, st.SourceReadNote, st.SourceLanes
 	s.State = "waiting"
 	for i := range st.Inits {

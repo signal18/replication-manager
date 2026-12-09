@@ -720,6 +720,16 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 			if st.VersionWaiting != "" {
 				cluster.WorkloadStateMachine.AddState("WARN0378@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0378", ErrDesc: fmt.Sprintf(clusterError["WARN0378"], name, cluster.Name, st.VersionWaiting), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 			}
+			// a version's parts not sorted whole by the index's sort key (its column store's
+			// dictionary and extents less compact): the workload domain, on the target server
+			sortKeyIndexes := make([]string, 0, len(st.SortKeyNotes))
+			for index := range st.SortKeyNotes {
+				sortKeyIndexes = append(sortKeyIndexes, index)
+			}
+			sort.Strings(sortKeyIndexes)
+			for _, index := range sortKeyIndexes {
+				cluster.WorkloadStateMachine.AddState("WARN0385@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0385", ErrDesc: fmt.Sprintf(clusterError["WARN0385"], name, cluster.Name, index, st.SortKeyNotes[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
 			if st.MergeBehind {
 				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
 					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})

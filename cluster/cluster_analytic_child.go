@@ -425,6 +425,16 @@ func (cluster *Cluster) SetReplicationPluginInitWriterMemoryMB(mb int) error {
 	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.InitWriterMemoryMB = v })
 }
 
+// SetReplicationPluginSortKeyMemoryMB sets replication-plugin-sort-key-memory-mb (0: 256) and writes
+// it into the plugin TOMLs of the child (sort_key_memory_mb): each plugin restarts with it.
+func (cluster *Cluster) SetReplicationPluginSortKeyMemoryMB(mb int) error {
+	cluster.Conf.ReplicationPluginSortKeyMemoryMB = mb
+	if !cluster.HasAnalyticChild() {
+		return nil
+	}
+	return rewriteReplPluginConfigs(cluster.analyticPluginPaths(), func(cfg *wire.Config) { cfg.SortKeyMemoryMB = mb })
+}
+
 // SetReplicationPluginRocksdbCommitRows sets replication-plugin-rocksdb-commit-rows (0: one
 // transaction per part) and writes it into the plugin TOMLs of the child (rocksdb_commit_rows): each
 // plugin restarts with it.

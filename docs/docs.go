@@ -31096,6 +31096,14 @@ const docTemplate = `{
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
                 },
+                "sortKey": {
+                    "description": "SortKey: the columns of the index's rows (separated by commas, at most 8) each part of a\nversion (a build, a reload) is sorted by before it is loaded, as a ClickHouse ORDER BY: a\ncolumn store's dictionary and its extents' min and max then hold each value together\n(CDC_CORE.md \"The sort key of a version\"); sorted by replication-manager's plugin, never by an\nORDER BY on the source. A column store only (columnstore, duckdb, s3, aria-packed); empty (the\ndefault), the rows go in the source's primary-key order. The live stream is not sorted; a\nchange takes effect at the index's next reload.",
+                    "type": "string"
+                },
+                "sortKeyNote": {
+                    "description": "SortKeyNote: why the parts of its current build are not all sorted whole by its sort-key (a\npart over replication-plugin-sort-key-memory-mb sorted in runs, a column not in its rows),\nWARN0385; \"\" none",
+                    "type": "string"
+                },
                 "sourceCluster": {
                     "description": "the source: its cluster, the server read, the GTID captured and applied, the database\nuser the plugin reads the binlog and runs the SELECT with (its name only, never a\nsecret) and which repman user that is",
                     "type": "string"
@@ -33930,6 +33938,10 @@ const docTemplate = `{
                 "slice": {
                     "description": "Slice: the index's slice of a destination table several indexes fill (CDC_S3_STREAM.md,\n\"Several streams into one destination table\"): 1 to 65535, unique among the indexes of that\ntable, given once and kept. The index then fills \u003cslave-table\u003e_s\u003cslice\u003e, its rows carrying\ncdc_source = slice, and the clients read \u003cslave-table\u003e, the shared front over every slice;\n0 (the default): the index alone fills its table. Index mode only.",
                     "type": "integer"
+                },
+                "sortKey": {
+                    "description": "SortKey: the columns of the index's rows (separated by commas, at most 8) each part of a\nversion (a build, a reload) is sorted by before it is loaded, as a ClickHouse ORDER BY: a\ncolumn store's dictionary and its extents' min and max then hold each value together\n(CDC_CORE.md \"The sort key of a version\"); sorted by replication-manager's plugin, never by an\nORDER BY on the source. A column store only (columnstore, duckdb, s3, aria-packed); empty (the\ndefault), the rows go in the source's primary-key order. The live stream is not sorted; a\nchange takes effect at the index's next reload.",
+                    "type": "string"
                 },
                 "sql": {
                     "type": "string"
@@ -37684,8 +37696,14 @@ const docTemplate = `{
                 "replicationPluginRestoreBatchGb": {
                     "type": "number"
                 },
+                "replicationPluginRocksdbCommitRows": {
+                    "type": "integer"
+                },
                 "replicationPluginS3Compression": {
                     "type": "string"
+                },
+                "replicationPluginSortKeyMemoryMb": {
+                    "type": "integer"
                 },
                 "replicationPluginSource": {
                     "type": "string"

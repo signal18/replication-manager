@@ -594,6 +594,7 @@ func (c *capture) statusLocked(state, errText string) {
 	if n, ok := sourceReadNote.Load().(string); ok {
 		c.st.SourceReadNote = n
 	}
+	c.st.SortKeyNotes = sortKeyNotesCopy()
 	// kept in the State: the size of the last checkpoint and of every one published, across restarts
 	c.st.LastCheckpointBytes, c.st.PublishedBytes = c.state.LastCheckpointBytes, c.state.PublishedBytes
 	if p := publishedSeq.Load(); p > 0 {
@@ -781,6 +782,8 @@ func MainSource(dest Destination, src Source) {
 	initPartMB = cfg.RestoreBatchMB
 	// the spool of an init read by one session (spool_max_mb, 0: read by ranges)
 	spoolMaxMB = cfg.SpoolMaxMB
+	// the memory the sort of one part by its index's sort key may take (sort_key_memory_mb)
+	sortKeyMemoryMB = cfg.SortKeyMemoryMB
 	// the sessions an init reads its source with (replication-plugin-threads)
 	sourceReaders = min(threadsOf(cfg.Threads), maxSourceReaders)
 	noLanes.Store(cfg.NoLanes)

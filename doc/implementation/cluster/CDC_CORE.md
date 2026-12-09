@@ -1260,6 +1260,70 @@ capped at 2 GB (it was 512 MB). Both come with the service definition, re-render
 repman: no reprovision. cpimport comes from the image (signal18/mariadb-columnstore) or the engines
 bundle, mounted read-only in the jobs container.
 
+### The sort key of a version (09/12)
+
+**Why.** The source is read in its primary key's order (the publisher's ranges of the driving key),
+so a version's rows reach the target in that order. ColumnStore writes a string of 9 characters or
+more into a dictionary and deduplicates a value only when it comes back close by: an item's name
+(100,000 distinct, scattered over the sales in primary-key order) wrote about one dictionary entry
+per row, 4.86 GB on a 214M-row index, and the items' GROUP BY took 117 s. On 10M rows: 194 MB of
+dictionary and 3.76 s in primary-key order, 18 MB and 0.51 s sorted by `i_id` (cpimport and LOAD DATA
+alike, utf8mb4 and latin1). `replication-plugin-load-pk-order` decides the writers' turns per
+partition, not the rows' order.
+
+**Setting.** Per index, `sort-key` (`[[<cluster>.replication-plugin-index]]`, `sortKey` in the index
+API `replication-plugin-index-actions/put`, **Sort key** in the index form of the analytic child
+settings, shown on the index line): the columns of the index's rows, separated by commas, at most 8.
+Empty (the default): nothing changes. Written into the index TOML as `sort_key` (`wire.Index.SortKey`).
+It is not part of the index's id (`indexID`): changing it builds nothing, the next reload (or build)
+takes it.
+
+**Where it sorts: in the plugin, per part, never on the source.** `runInit`'s `send` sorts each part
+(each destination partition of it) before it is mapped and handed to its upload
+(`sortKey.sortCut`, `cluster/replplugin/cdc/sortkey.go`): both the parallel readers and the one
+streamed SELECT go through it. No ORDER BY is sent to the source: a sort of a non-indexed column on
+the client's production server is the load F1 and F2 forbid. Within a part (1 GB by default, about
+7M sales rows) each item comes back about 50 times, so the dictionary shrinks by about that factor;
+a reload is then a set of sorted runs of one part each. The live stream (micro checkpoints) is not
+sorted.
+
+**Order.** An integer column (`TINYINT` to `BIGINT`, unsigned too) by value; any other column by its
+encoded bytes (equal values together, a date or a datetime in time order, a string in byte order);
+NULL first; ties keep their source order (a stable sort). Each entry holds the line's place and the
+first key (parsed when an integer); the next keys are read from the lines on a tie.
+
+**Bounded (F3, F4, T18).** One entry of 32 bytes per row, at most
+`replication-plugin-sort-key-memory-mb` (default 256, about 8M rows; `sort_key_memory_mb` in the
+plugin TOML; GUI **Sort Key Memory (MB)**) at once, and one part sorted at a time in the process
+(`sortMu`). A part with more rows is sorted in runs of what the memory holds, each sorted alone,
+never held whole: its values are grouped within each run. The sorted rows of a spooled part are
+written into a new spool file (disk) and the old one released: a spooled part is never copied into
+memory (the mapped pages are the page cache's). A part in memory (no spool directory: tests) is
+copied once.
+
+**State.** A part sorted in runs, a column the index's rows do not have, a refused engine or a shadow
+engine leave the parts unsorted or partly sorted, with the reason in `Status.SortKeyNotes` (per
+index, per destination table, set again when that table's init starts) and **WARN0385** on the
+target server (workload domain) until the next build of the index sorts it whole. The index status
+shows it (`sortKeyNote`, the "Sort key" line of the index in the dashboard).
+
+**Engines** (`wire.SortKeyRefusal`, checked by repman at the put and again by the plugin):
+
+| Engine | Sort key | Why |
+|---|---|---|
+| ColumnStore | taken | its string dictionary deduplicates close values; each extent's min and max eliminate it from a scan |
+| DuckDB | taken | each row group's dictionary and run-length encoding, and its min and max (zone map) |
+| S3, packed Aria | taken | their blocks compress better with equal values together |
+| InnoDB, RocksDB, TidesDB, PostgreSQL | refused | stored in primary-key order: rows loaded in another order cost random inserts for no gain |
+| Aria | refused | a heap without compression gains nothing |
+| ClickHouse | refused | it sorts every insert by its table's own ORDER BY (the index's primary key) |
+| apps (Elasticsearch, Kafka, Valkey, Memcached, Manticore, RabbitMQ) | refused | documents, not a table's parts |
+
+An empty target engine is refused unless the index's destination is a column store's (`duckdb`,
+`s3`): the child's default engine is a row store. With a `shadow-reload-engine` other than the target
+engine it is refused: the version moved to its target engine by an ALTER is copied in its primary
+key's order, the sort lost.
+
 ### Elasticsearch destination (coded 04/12)
 
 `repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)
@@ -2102,6 +2166,8 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `cluster/replplugin/cdc/cpimport.go`, `cluster/cluster_replplugin_cpimport.go`: the cpimport loader
   of ColumnStore versions (the plugin's receiver, repman's task), `run_cpimport` in
   `share/scripts/dbjobs_new.sh`.
+- `cluster/replplugin/cdc/sortkey.go`: the sort key of a version (each init part sorted, bounded,
+  WARN0385); `wire.SortKeyRefusal` the engines that take it.
 - `cluster/replplugin/plugins/innodb/main.go`: the InnoDB destination.
 - `config/replplugin_index.go`, `cluster/cluster_replplugin_index.go`,
   `server/api_replplugin_index.go`: the index list, its save, its API.

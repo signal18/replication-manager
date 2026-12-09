@@ -167,6 +167,9 @@ export const cdcIndexRows = (s) => {
     ...(s.pkOnlyRefused
       ? [{ key: 'Target keys', value: <Text as='span' fontSize='sm' color='orange.500'>{`one lookup key per joined table kept (primary key only refused): ${s.pkOnlyRefused}`}</Text> }]
       : []),
+    ...(s.sortKeyNote
+      ? [{ key: 'Sort key', value: <Text as='span' fontSize='sm' color='orange.500'>{`${s.sortKeyNote} (WARN0385)`}</Text> }]
+      : []),
     ...(s.sourceReaders
       ? [
           {
