@@ -622,6 +622,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	// DB Credentials
 	flags.StringVar(&conf.User, "db-servers-credential", "root:mariadb", "Database login, specified in the [user]:[password] format")
 	flags.StringVar(&conf.Hosts, "db-servers-hosts", "", "Database hosts list to monitor, IP and port (optional), specified in the host:[port] format and separated by commas")
+	flags.StringVar(&conf.HostsAdded, "db-servers-hosts-added", "", "Database servers added through the API or the GUI to a cluster whose db-servers-hosts is set in the system configuration: monitored on top of that list (written by replication-manager)")
 	flags.BoolVar(&conf.DBServersTLSUseGeneratedCertificate, "db-servers-tls-use-generated-cert", false, "Use the auto generated certificates to connect to database backend")
 	flags.BoolVar(&conf.DBServersTLSCompleteGeneratedCertificate, "db-servers-tls-complete-generated-cert", true, "Complete the cluster's generated TLS set when a file is missing (WARN0318): the missing files only, signed by the cluster's CA, never overwriting one")
 	flags.StringVar(&conf.HostsTLSCA, "db-servers-tls-ca-cert", "", "Database TLS authority certificate")

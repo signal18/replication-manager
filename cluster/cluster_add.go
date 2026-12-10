@@ -25,8 +25,6 @@ import (
 )
 
 func (cluster *Cluster) AddSeededServer(srv string) error {
-	fmt.Printf("ADD SEEDED SERVER\n")
-
 	if strings.Contains(cluster.Conf.Hosts, srv) {
 		return errors.New("Server already exists")
 	}
@@ -36,6 +34,9 @@ func (cluster *Cluster) AddSeededServer(srv string) error {
 		}
 	}
 
+	if err := cluster.canAddDatabaseServer(); err != nil {
+		return err
+	}
 	hosts := strings.Split(cluster.Conf.Hosts, ",")
 
 	//Remove empty slices
@@ -53,6 +54,7 @@ func (cluster *Cluster) AddSeededServer(srv string) error {
 
 	cluster.StateMachine.SetFailoverState()
 	cluster.SetDbServerHosts(newHosts)
+	cluster.recordServerAdded(srv, newHosts)
 	cluster.newServerList()
 	wg := new(sync.WaitGroup)
 	wg.Add(1)

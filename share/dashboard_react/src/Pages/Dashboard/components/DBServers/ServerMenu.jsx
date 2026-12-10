@@ -40,6 +40,7 @@ import {
   unprovisionDatabase
 } from '../../../../redux/clusterSlice'
 import { useState, useCallback, useMemo } from 'react'
+import { useClusterSettingLock } from '../../../../components/SettingLock'
 import { useHref } from 'react-router-dom'
 import { generateConfig } from '../../../../redux/configSlice'
 import { OpenSVCTerminalRID } from '../../../Terminal/ridUtils'
@@ -101,6 +102,21 @@ function ServerMenu({
   showTerminal = false
 }) {
   const dispatch = useDispatch()
+  // a server of the server list set in the system config (db-servers-hosts in /etc, the command
+  // line or the environment): the API refuses its removal, it would come back at the next start
+  const hostsLock = useClusterSettingLock('db-servers-hosts')
+  const inSystemServerList = useMemo(() => {
+    if (!hostsLock || !row?.host) return false
+    const port = String(row.port || '3306')
+    return String(hostsLock.value || '')
+      .split(',')
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .some((h) => {
+        const [hh, hp] = h.split(':')
+        return hh.toLowerCase() === String(row.host).toLowerCase() && (hp || '3306').split('/')[0] === port
+      })
+  }, [hostsLock, row?.host, row?.port])
 
   // State for basic ConfirmModal (used for all non-reseed operations)
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
@@ -505,7 +521,10 @@ function ServerMenu({
               },
               {
                 name: 'Remove Monitor',
-                isDisabled: !user?.grants['cluster-drop-monitor'],
+                isDisabled: !user?.grants['cluster-drop-monitor'] || inSystemServerList,
+                disabledReason: inSystemServerList
+                  ? 'This server is in the server list (db-servers-hosts) set in the system configuration: remove it there'
+                  : undefined,
                 onClick: () => {
                   openConfirmModal()
                   setConfirmTitle(`Confirm removing monitor for ${serverName}?`)
