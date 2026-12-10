@@ -1,0 +1,72 @@
+name: CI
+
+# Build and unit tests of every push to develop and the release branches, and of every pull request
+# into them (doc/implementation/CI_RELEASE_PIPELINE.md). The packages, images, binaries and SBOM stay
+# with their own workflows (a tag or a published release); this one says whether a head builds and
+# passes its Go tests and the dashboard builds, before a review or a merge calls it ready (law T28).
+
+on:
+  push:
+    branches:
+      - develop
+      - 'release/**'
+  pull_request:
+    branches:
+      - develop
+      - 'release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build the server, the client and the arbitrator
+        run: |
+          go build -tags server -o /tmp/replication-manager .
+          go build -tags clients -o /tmp/replication-manager-cli .
+          go build -tags arbitrator -o /tmp/replication-manager-arb .
+
+      - name: Go tests
+        # graphite/{carbon,expr,logging,persister,receiver} are the in-tree copy of go-carbon and
+        # carbonapi: their upstream tests have failed since the copy routed its logs through logrus
+        # (2021) and kept upstream's ewma expectation; listed in CI_RELEASE_PIPELINE.md, run by hand.
+        run: |
+          go test -count=1 -timeout 45m $(go list ./... | grep -vE '/graphite/(carbon|expr|logging|persister|receiver)$')
+
+      - name: CDC core module tests
+        working-directory: cluster/replplugin/cdc
+        run: go test -count=1 ./...
+
+  dashboard:
+    name: Dashboard build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: share/dashboard_react
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: share/dashboard_react/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
