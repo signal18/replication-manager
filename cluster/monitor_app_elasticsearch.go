@@ -31,6 +31,19 @@ type elasticsearchProductMonitor struct{}
 func (elasticsearchProductMonitor) Product() string          { return "elasticsearch" }
 func (elasticsearchProductMonitor) ConfiguratorType() string { return configurator.TypeElasticsearch }
 
+// Graphs: what the Graphs page draws of a elasticsearch app (monitor_graphs.go).
+func (elasticsearchProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "documents", Label: "Documents", Chart: "Documents", Unit: "documents"},
+		{Key: "store_bytes", Label: "Store", Chart: "Store size", Unit: GraphUnitBytes},
+		{Key: "active_shards", Label: "Active", Chart: "Shards", Unit: "shards"},
+		{Key: "unassigned_shards", Label: "Unassigned", Chart: "Shards", Unit: "shards"},
+		{Key: "indices", Label: "Indices", Chart: "Indices", Unit: "indices"},
+		{Key: "nodes", Label: "Nodes", Chart: "Nodes", Unit: "nodes"},
+		{Key: "data_nodes", Label: "Data nodes", Chart: "Nodes", Unit: "nodes"},
+	}
+}
+
 // The bounds of one check (F4): the indices whose values are kept, the bytes read of one answer.
 const (
 	maxElasticsearchIndices = 16

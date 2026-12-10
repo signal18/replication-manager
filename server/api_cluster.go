@@ -1737,6 +1737,11 @@ func (repman *ReplicationManager) handlerMuxProxies(w http.ResponseWriter, r *ht
 			http.Error(w, "Encoding error", http.StatusInternalServerError)
 			return
 		}
+		for _, p := range prxs {
+			if p != nil {
+				p.Graphs = p.GraphsOf() // what the Graphs page draws of it
+			}
+		}
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
 		err = e.Encode(prxs)

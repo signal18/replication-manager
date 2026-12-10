@@ -34,6 +34,21 @@ type rabbitmqProductMonitor struct{}
 func (rabbitmqProductMonitor) Product() string          { return "rabbitmq" }
 func (rabbitmqProductMonitor) ConfiguratorType() string { return configurator.TypeRabbitMQ }
 
+// Graphs: what the Graphs page draws of a rabbitmq app (monitor_graphs.go).
+func (rabbitmqProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "publish_per_sec", Label: "Published", Chart: "Message rates", Unit: "messages/s"},
+		{Key: "deliver_per_sec", Label: "Delivered", Chart: "Message rates", Unit: "messages/s"},
+		{Key: "messages_ready", Label: "Ready", Chart: "Messages queued", Unit: "messages"},
+		{Key: "messages_unacknowledged", Label: "Unacknowledged", Chart: "Messages queued", Unit: "messages"},
+		{Key: "connections", Label: "Connections", Chart: "Connections and consumers", Unit: "count"},
+		{Key: "consumers", Label: "Consumers", Chart: "Connections and consumers", Unit: "count"},
+		{Key: "mem_used", Label: "Used", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "mem_limit", Label: "Limit", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "disk_free", Label: "Disk free", Chart: "Disk free", Unit: GraphUnitBytes},
+	}
+}
+
 // The bounds of one check (F4): the queues kept, the bytes read of one answer, the queues asked.
 const (
 	maxRabbitMQQueues      = 32

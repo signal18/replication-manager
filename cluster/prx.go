@@ -70,7 +70,9 @@ type Proxy struct {
 	IsStaging       bool                 `json:"isStaging"`
 	TemplateMD5Prov string               `json:"templateMD5Prov"`
 	TemplateMD5     string               `json:"templateMD5"`
-	Lock            sync.Mutex
+	// Graphs: what the Graphs page draws of the proxy (monitor_graphs.go), set by the API only
+	Graphs *MonitorGraphs `json:"graphs,omitempty"`
+	Lock   sync.Mutex
 }
 
 type DatabaseProxy interface {
@@ -643,7 +645,7 @@ func (proxy *Proxy) FetchStats() {
 		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
 		server := "rw-" + replacer.Replace(wbackend.PrxName)
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
+		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteIn, time.Now().Unix()))
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
 	}
@@ -651,7 +653,7 @@ func (proxy *Proxy) FetchStats() {
 		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
 		server := "ro-" + replacer.Replace(wbackend.PrxName)
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
+		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteIn, time.Now().Unix()))
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
 		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
 	}

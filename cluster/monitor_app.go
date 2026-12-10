@@ -17,7 +17,6 @@ import (
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/graphite"
 	"github.com/signal18/replication-manager/utils/releases"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -158,6 +157,9 @@ type AppProductMonitor interface {
 	// valkey), "" none
 	ConfiguratorType() string
 	Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
+	// Graphs: the keys of its status drawn on the Graphs page, with unit and counter or level
+	// (monitor_graphs.go), a fixed list (F4)
+	Graphs() []MonitorGraph
 }
 
 // AppProductMonitorTags is a product monitor that relies on tags of its configurator type: the
@@ -318,7 +320,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 			app.setProductStatus(&withSupport)
 		}
 	}
-	app.sendProductMetrics(st)
+	app.sendProductMetrics(m, prev, st)
 	return nil
 }
 
@@ -413,29 +415,15 @@ func (app *App) countProductFinding(key string, at time.Time, seen bool) int {
 	return app.findingChecks[key]
 }
 
-// appProductMetricKeys: the values sent to the graphs, when present (a fixed list, F4).
-var appProductMetricKeys = []string{"used_memory", "maxmemory", "memory_pct", "evicted_keys", "hit_ratio", "connected_clients", "ops_per_sec", "curr_items", "replication_offset_lag", "documents", "store_bytes", "end_offsets"}
-
-// sendProductMetrics queues the app's gauges on the cluster's bounded metrics queue (T18).
-func (app *App) sendProductMetrics(st *AppProductStatus) {
+// sendProductMetrics queues the values the app's product monitor graphs (Graphs) on the cluster's
+// bounded metrics queue (T18), as app.<cluster>.<app>.<key>: the declared keys only, a fixed count
+// per app (F4), carbon only (never the config git, T17); a counter as its rate since prev.
+func (app *App) sendProductMetrics(m AppProductMonitor, prev, st *AppProductStatus) {
 	cluster := app.ClusterGroup
-	if cluster == nil || cluster.Conf == nil || !cluster.Conf.GraphiteMetrics || cluster.ClusterGraphite == nil {
+	if cluster == nil || cluster.Conf == nil || !cluster.CanSendGraphiteMetrics() || cluster.ClusterGraphite == nil || st == nil {
 		return
 	}
-	name := strings.NewReplacer(".", "-", ":", "-", " ", "_", "/", "_").Replace(app.Name)
-	now := st.CheckedAt.Unix()
-	var metrics []graphite.Metric
-	for _, k := range appProductMetricKeys {
-		v, ok := st.Values[k]
-		if !ok || v == "" {
-			continue
-		}
-		if _, err := strconv.ParseFloat(v, 64); err != nil {
-			continue
-		}
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("app.%s.%s", name, k), v, now))
-	}
-	if len(metrics) > 0 {
+	if metrics := productGraphMetrics(appGraphitePath(cluster.Name, app.Name), productGraphs(m), prev, st); len(metrics) > 0 {
 		cluster.AddMetrics(metrics)
 	}
 }

@@ -595,6 +595,53 @@ app's no-route probe, so the app keeps a single state.
   drives, degraded reasons. Not ready or a quorum lost: APPERR021 ERROR; a drive missing: WARNING.
   No moduleset (configurator type none).
 
+#### Graphs of a monitor (coded 10/12)
+
+The cluster's Monitoring > Graphs page draws any monitored object from what its monitor
+**declares**, with no page code per product (T2, T7) (`monitor_graphs.go`):
+
+- `MonitorGraph{Key, Label, Chart, Unit, Counter, Aggregate}`: one value drawn. `Key` is a key of
+  `StatusValues()` and the last segment of its carbon series; the values with the same `Chart` are
+  drawn together (one unit, all counters or all levels: a test holds every plugin to it). `Unit` is
+  `bytes`, `percent`, `seconds`, `bool` (true/false sent as 1/0) or a plain word. `Counter`: a total
+  that only grows (queries served, keys evicted), drawn as its rate per second; else a level
+  (memory, documents, a lag). `Aggregate` (sum or max): how several series of ONE object fold (a
+  proxy reports per backend).
+- `AppProductMonitor.Graphs()`: every product monitor declares its list (ClickHouse memory, running
+  queries and merges, parts, rows, size, replication queue; Elasticsearch documents, store, shards,
+  indices, nodes; Manticore queries/s, connections/s, documents, index size on disk and in memory;
+  Memcached and Valkey memory, commands/s, hits and misses/s, hit ratio, items or keys, evictions,
+  clients, replica lag; RustFS ready and quorums, drives missing or unavailable; Kafka, RabbitMQ and
+  PHP likewise). At most `maxMonitorGraphs` (24) per monitor.
+- `MonitorGraphs{Path, Metrics, Rates}`: what the page reads for one object. An app's is in its API
+  view (`AppAPIView.Graphs`, from `App.GraphsOf()`, absent without a product monitor); a proxy's is
+  set by the proxies handler (`Proxy.GraphsOf()`, the four `proxyGraphs`: bytes to and from the
+  backends, backend connections summed, worst backend latency).
+- **Series.** An app's values go to carbon as `app.<cluster>.<app>.<key>` (the cluster raw, the app
+  through `GraphiteComputeToken`, as `apu.<cluster>.<app>`; before 10/12 they were
+  `app.<app>.<key>` with one fixed key list for every product, no cluster segment). Only the
+  declared keys are sent, never a per-table or per-index key: a fixed series count per app (F4), on
+  the cluster's bounded metrics queue (T18), carbon only, never the config git (T17). An app is
+  checked once a minute on carbon's 10 s grid, and carbon's `perSecond` needs two consecutive points:
+  so repman sends a counter as its **rate** between two checks (`Rates: true`; nothing the first
+  time, after a failed check or a restart). A proxy is sampled at every tick and keeps its raw totals
+  (`proxy.<type><id>.<rw|ro>-<backend>.<key>`, `Rates: false`): the page takes their `perSecond`.
+  (Its `bytes_received` series carried the bytes sent until 10/12.)
+- **The page** (`Pages/Graphs`, `components/MonitorGraphs`): a *Monitor type* selector lists the
+  types present: Databases (the page as before), Proxies when the cluster has proxies, and one entry
+  per app product whose apps declare graphs; a *Show* selector, All or one member. A counter is
+  summed over the members drawn; a level is one line per member, never summed nor maxed into one.
+  Levels are drawn through `keepLastValue(..., 30)` (a sample stands until the next check, 5
+  minutes at most). One database server alone scopes `mysql.<host>` and `dbu.<cluster>.<host>` to
+  it and hides the cluster's own units (Compute, backups, archive, gateway), which belong to no
+  server.
+- **Aggregation of the database graphs (audited 10/12).** A count or a rate is summed over the
+  servers, a level is the maximum (or per server). Fixed: the replication delay was
+  `sumSeries` (two replicas 10 s behind read 20 s), now `maxSeries`; PostgreSQL live and dead tuples
+  were summed (a standby holds the same rows), now the maximum; the InnoDB mutex and latch waits are
+  cumulative counters drawn raw (a mutex one as the max of the totals), now the sum of their rates
+  per second; the redo log file size, a setting, is the maximum instead of the average.
+
 #### Future work: a Redis cluster, a cluster of memcache, and their CDC destinations
 
 Design items, not coded.
@@ -692,8 +739,8 @@ CDC_CORE.md):
   (`app_chk.go`): the routes give the app's state, the plugin its values and findings, on the app's
   interval; a failed product check is `APPERR013` WARN (debounced like the routes), never Failed.
   Before, a product plugin ran only for an app without a route.
-- All three under the check's context deadline (F2); `documents`, `store_bytes`, `end_offsets` go to the
-  graphs through the fixed metric key list.
+- All three under the check's context deadline (F2); their graphed values are the keys each declares
+  (`Graphs()`, see "Graphs of a monitor").
 
 #### 4c. monitor_clickhouse and monitor_php (coded 08/12)
 
@@ -732,7 +779,8 @@ Every state is **server level** (`ServerUrl` = the app host), new keys in `confi
 
 Alerts come from the state machines' transitions (T5), debounced as the app's checks are. Stats are
 a fixed key list per product, replaced each check, never appended (F4); the graphs get the same
-fixed gauges through the existing bounded metrics queue (T18), nothing new to bound.
+fixed gauges through the existing bounded metrics queue (T18), nothing new to bound (the declared
+keys, see "Graphs of a monitor").
 
 #### 6. GUI, API (T6)
 
@@ -768,8 +816,9 @@ Per app: `app-monitor-mode = port` brings back the plain TCP probe. Per cluster:
   `MEMCACHED_PASSWORD` from `appSecretValues` at each check; every error and finding text goes
   through `maskSecret` (F10).
 - Bounds: one INFO reply at most 1 MiB, 512 memcached stat lines, 32 links; the check runs under the
-  cluster timeout in the app's own goroutine of the apps batch (F2). Graph values: a fixed list
-  (`appProductMetricKeys`) on the cluster's bounded metrics queue (T18), as `app.<name>.<key>`.
+  cluster timeout in the app's own goroutine of the apps batch (F2). Graph values: the keys the
+  product declares (`Graphs()`) on the cluster's bounded metrics queue (T18), as
+  `app.<cluster>.<app>.<key>` (see "Graphs of a monitor").
 - Off switches: `app-monitor-mode` per app (GUI: app Overview, "Monitor mode"), and
   `monitor-app-product` per cluster (default true; GUI: Settings, Monitoring, "App Product
   Monitors"; `switch` and `set` API cases in api_cluster.go).

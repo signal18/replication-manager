@@ -36,6 +36,18 @@ type kafkaProductMonitor struct{}
 func (kafkaProductMonitor) Product() string          { return "kafka" }
 func (kafkaProductMonitor) ConfiguratorType() string { return configurator.TypeKafka }
 
+// Graphs: what the Graphs page draws of a kafka app (monitor_graphs.go).
+func (kafkaProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "end_offsets", Label: "Messages", Chart: "Messages produced", Unit: "messages", Counter: true},
+		{Key: "brokers", Label: "Brokers", Chart: "Brokers", Unit: "brokers"},
+		{Key: "topics", Label: "Topics", Chart: "Topics and partitions", Unit: "count"},
+		{Key: "partitions", Label: "Partitions", Chart: "Topics and partitions", Unit: "count"},
+		{Key: "offline_partitions", Label: "Offline", Chart: "Partitions at risk", Unit: "partitions"},
+		{Key: "under_replicated_partitions", Label: "Under-replicated", Chart: "Partitions at risk", Unit: "partitions"},
+	}
+}
+
 // maxKafkaTopics bounds the topics whose end offsets one check reads and keeps (F4).
 const maxKafkaTopics = 32
 

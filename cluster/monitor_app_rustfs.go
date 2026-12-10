@@ -30,6 +30,17 @@ func (rustfsProductMonitor) Product() string { return "rustfs" }
 // ConfiguratorType: none, the object store has no moduleset.
 func (rustfsProductMonitor) ConfiguratorType() string { return "" }
 
+// Graphs: what the Graphs page draws of a rustfs app (monitor_graphs.go).
+func (rustfsProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "ready", Label: "Ready", Chart: "Ready and quorum (1 = yes)", Unit: GraphUnitBool},
+		{Key: "read_quorum", Label: "Read quorum", Chart: "Ready and quorum (1 = yes)", Unit: GraphUnitBool},
+		{Key: "write_quorum", Label: "Write quorum", Chart: "Ready and quorum (1 = yes)", Unit: GraphUnitBool},
+		{Key: "missing_drives", Label: "Missing", Chart: "Drives", Unit: "drives"},
+		{Key: "unavailable_drives", Label: "Unavailable", Chart: "Drives", Unit: "drives"},
+	}
+}
+
 // The bounds of one check (F4): the bytes read of the answer, the reasons and drives kept.
 const (
 	maxRustfsBody  = 1 << 16

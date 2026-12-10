@@ -39,6 +39,18 @@ type phpProductMonitor struct{}
 func (phpProductMonitor) Product() string          { return "php" }
 func (phpProductMonitor) ConfiguratorType() string { return configurator.TypePHP }
 
+// Graphs: what the Graphs page draws of a php app (monitor_graphs.go).
+func (phpProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "accepted_conn", Label: "Requests", Chart: "Requests", Unit: "requests", Counter: true},
+		{Key: "slow_requests", Label: "Slow requests", Chart: "Slow requests", Unit: "requests", Counter: true},
+		{Key: "active_processes", Label: "Active", Chart: "Processes", Unit: "processes"},
+		{Key: "idle_processes", Label: "Idle", Chart: "Processes", Unit: "processes"},
+		{Key: "listen_queue", Label: "Listen queue", Chart: "Listen queue", Unit: "requests"},
+		{Key: "max_children_reached", Label: "Pool full", Chart: "Pool full (max children reached)", Unit: "times", Counter: true},
+	}
+}
+
 // ConfiguratorTags: the php tag status renders the pool status this monitor reads (collector ruleset
 // php.svc.mrm.db.cnf.monitorstatus, filterset php.monitor.status).
 func (phpProductMonitor) ConfiguratorTags() []string { return []string{phpStatusTag} }

@@ -28,6 +28,24 @@ type redisProductMonitor struct{}
 func (redisProductMonitor) Product() string          { return "redis" }
 func (redisProductMonitor) ConfiguratorType() string { return configurator.TypeValkey }
 
+// Graphs: what the Graphs page draws of a redis app (monitor_graphs.go).
+func (redisProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "used_memory", Label: "Used", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "maxmemory", Label: "Limit", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "ops_per_sec", Label: "Commands", Chart: "Commands", Unit: "commands/s"},
+		{Key: "keyspace_hits", Label: "Hits", Chart: "Key lookups", Unit: "lookups", Counter: true},
+		{Key: "keyspace_misses", Label: "Misses", Chart: "Key lookups", Unit: "lookups", Counter: true},
+		{Key: "hit_ratio", Label: "Hit ratio", Chart: "Hit ratio", Unit: GraphUnitPercent},
+		{Key: "keys", Label: "Keys", Chart: "Keys", Unit: "keys"},
+		{Key: "evicted_keys", Label: "Evicted", Chart: "Evicted and expired", Unit: "keys", Counter: true},
+		{Key: "expired_keys", Label: "Expired", Chart: "Evicted and expired", Unit: "keys", Counter: true},
+		{Key: "connected_clients", Label: "Connected", Chart: "Clients", Unit: "clients"},
+		{Key: "blocked_clients", Label: "Blocked", Chart: "Clients", Unit: "clients"},
+		{Key: "replication_offset_lag", Label: "Replica lag", Chart: "Replication lag", Unit: GraphUnitBytes},
+	}
+}
+
 // maxRedisReply bounds one reply read (INFO is a few KiB).
 const maxRedisReply = 1 << 20
 

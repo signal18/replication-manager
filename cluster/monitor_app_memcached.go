@@ -26,6 +26,21 @@ type memcachedProductMonitor struct{}
 func (memcachedProductMonitor) Product() string          { return "memcached" }
 func (memcachedProductMonitor) ConfiguratorType() string { return configurator.TypeMemcached }
 
+// Graphs: what the Graphs page draws of a memcached app (monitor_graphs.go).
+func (memcachedProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "used_memory", Label: "Used", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "maxmemory", Label: "Limit", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "ops_per_sec", Label: "Commands", Chart: "Commands", Unit: "commands/s"},
+		{Key: "get_hits", Label: "Hits", Chart: "Gets", Unit: "gets", Counter: true},
+		{Key: "get_misses", Label: "Misses", Chart: "Gets", Unit: "gets", Counter: true},
+		{Key: "hit_ratio", Label: "Hit ratio", Chart: "Hit ratio", Unit: GraphUnitPercent},
+		{Key: "curr_items", Label: "Items", Chart: "Items", Unit: "items"},
+		{Key: "evicted_keys", Label: "Evicted", Chart: "Evictions", Unit: "items", Counter: true},
+		{Key: "connected_clients", Label: "Connections", Chart: "Connections", Unit: "connections"},
+	}
+}
+
 // maxMemcachedStatLines bounds the lines read from one "stats" reply.
 const maxMemcachedStatLines = 512
 

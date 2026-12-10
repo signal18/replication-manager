@@ -28,6 +28,17 @@ type manticoreProductMonitor struct{}
 func (manticoreProductMonitor) Product() string          { return "manticore" }
 func (manticoreProductMonitor) ConfiguratorType() string { return configurator.TypeManticore }
 
+// Graphs: what the Graphs page draws of a manticore app (monitor_graphs.go).
+func (manticoreProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "queries", Label: "Queries", Chart: "Queries", Unit: "queries", Counter: true},
+		{Key: "connections", Label: "Connections", Chart: "Connections", Unit: "connections", Counter: true},
+		{Key: "documents", Label: "Documents", Chart: "Documents", Unit: "documents"},
+		{Key: "disk_bytes", Label: "On disk", Chart: "Index size", Unit: GraphUnitBytes},
+		{Key: "ram_bytes", Label: "In memory", Chart: "Index size", Unit: GraphUnitBytes},
+	}
+}
+
 // maxManticoreTables bounds the tables one check reads the status of (F4).
 const maxManticoreTables = 16
 

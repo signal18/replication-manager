@@ -152,6 +152,9 @@ type AppAPIView struct {
 	IsHashingTemplate     bool                 `json:"isHashingTemplate"`
 	Kind                  string               `json:"kind"`              // monitor_app
 	Monitor               *AppProductStatus    `json:"monitor,omitempty"` // its product monitor plugin's last check (monitor_app.go)
+	// Graphs: what the Graphs page draws of the app, its product monitor's declared values and
+	// their carbon path (monitor_graphs.go); absent without a product monitor
+	Graphs *MonitorGraphs `json:"graphs,omitempty"`
 	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019)
 	TemplateDrift string `json:"templateDrift,omitempty"`
 	// CanReload: its template has a reload command (APP_RELOAD_COMMAND): its menu's Reload
@@ -179,6 +182,7 @@ type AppStateView struct {
 // its response -- baked in here instead of patched into the JSON bytes
 // after the fact.
 func (app *App) GetAppAPIView() *AppAPIView {
+	graphs := app.GraphsOf() // its monitor's declaration, read outside the lock as the checks read it
 	app.Lock()
 	defer app.Unlock()
 
@@ -212,6 +216,7 @@ func (app *App) GetAppAPIView() *AppAPIView {
 		Monitor:               app.MonitorStatus, // replaced whole, never mutated once published
 		TemplateDrift:         app.TemplateDrift,
 		CanReload:             appReloadCommand(app) != "",
+		Graphs:                graphs,
 	}
 	view.States = make([]AppStateView, 0, len(app.ErrState))
 	for key, st := range app.ErrState {

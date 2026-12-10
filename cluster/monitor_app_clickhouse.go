@@ -38,6 +38,21 @@ type clickhouseProductMonitor struct{}
 func (clickhouseProductMonitor) Product() string          { return "clickhouse" }
 func (clickhouseProductMonitor) ConfiguratorType() string { return configurator.TypeClickHouse }
 
+// Graphs: what the Graphs page draws of a clickhouse app (monitor_graphs.go).
+func (clickhouseProductMonitor) Graphs() []MonitorGraph {
+	return []MonitorGraph{
+		{Key: "used_memory", Label: "Tracked memory", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "maxmemory", Label: "Server limit", Chart: "Memory", Unit: GraphUnitBytes},
+		{Key: "queries", Label: "Queries running", Chart: "Queries and merges", Unit: "running"},
+		{Key: "merges", Label: "Merges running", Chart: "Queries and merges", Unit: "running"},
+		{Key: "parts", Label: "Active parts", Chart: "Parts", Unit: "parts"},
+		{Key: "max_parts", Label: "Most parts in one partition", Chart: "Parts", Unit: "parts"},
+		{Key: "rows", Label: "Rows", Chart: "Rows", Unit: "rows"},
+		{Key: "store_bytes", Label: "On disk", Chart: "Data size", Unit: GraphUnitBytes},
+		{Key: "replication_queue", Label: "Replication queue", Chart: "Replication queue", Unit: "tasks"},
+	}
+}
+
 // The bounds of one check (F4) and the MergeTree thresholds read against (the server's defaults).
 const (
 	maxClickHouseBody       = 1 << 20
