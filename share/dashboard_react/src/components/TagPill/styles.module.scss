@@ -1,25 +1,8 @@
-@keyframes blink {
-  0% {
-    opacity: 1;
-  }
-  // the low point stays readable: a badge caught mid-blink (a screenshot) still shows its word
-  50% {
-    opacity: 0.5;
-  }
-  100% {
-    opacity: 1;
-  }
-}
+@include blink-keyframes;
 
 span.tag {
   color: var(--white-color) !important;
   &.blinking {
-    animation: blink 1s infinite;
-  }
-  // no blinking for a viewer who asked for less motion
-  @media (prefers-reduced-motion: reduce) {
-    &.blinking {
-      animation: none;
-    }
+    @include blink;
   }
 }
