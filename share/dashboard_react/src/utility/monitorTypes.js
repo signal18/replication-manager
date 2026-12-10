@@ -2,7 +2,8 @@
 // and of the Configs page's Apps tabs: Databases, Proxies when the cluster has some, then one type
 // per app product (its product monitor's word, else its configurator type), each with its members.
 //   { value: 'databases' | 'proxies' | 'app:<product>', name, kind: 'databases' | 'proxies' | 'app',
-//     configuratorType (an app type's moduleset key, '' none), members: [{ name, value, graphs }] }
+//     configuratorType (an app type's moduleset key, '' none), members: [{ name, value, graphs, app }] }
+//   (app: an app member's API object)
 
 // the names of the product monitors (the API gives the plugin's word: redis, rustfs...); a product
 // not listed shows its word capitalised
@@ -45,7 +46,7 @@ export function monitorTypes({ servers, proxies, apps }) {
     if (!product) return // an app probed by its port, no configurator: no type of its own
     const t = (byProduct[product] = byProduct[product] || { configuratorType: '', members: [] })
     t.configuratorType = t.configuratorType || a.configuratorType || ''
-    t.members.push({ name: a.name, value: a.name, graphs: a.graphs })
+    t.members.push({ name: a.name, value: a.name, graphs: a.graphs, app: a })
   })
   Object.keys(byProduct)
     .sort((a, b) => productName(a).localeCompare(productName(b)))

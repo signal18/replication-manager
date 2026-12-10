@@ -1,8 +1,7 @@
-import { Box, Flex, Slider, SliderFilledTrack, SliderThumb, SliderTrack, Text, Tooltip } from '@chakra-ui/react'
+import { Box, Flex, Text } from '@chakra-ui/react'
 import TextForm from '../../../../components/TextForm';
 import styles from './styles.module.scss';
-import { useDispatch, useSelector } from 'react-redux';
-import { getUnitRatios } from '../../../../utility/unitRatios';
+import { useDispatch } from 'react-redux';
 import TableType2 from '../../../../components/TableType2';
 import { previewAppTemplateContent, previewResetAppTemplateImpact, resetAppFromTemplate, saveAppAsTemplate, setAppSetting } from '../../../../redux/settingsSlice';
 import Checkboxes from '../../../../components/Checkboxes/Checkboxes';
@@ -15,63 +14,10 @@ import VariableInputArea from '../../../../components/VariableTree/VariableInput
 import PropTypes from 'prop-types';
 import CopyTextModal from '../../../../components/Modals/CopyTextModal';
 import ConfirmModal from '../../../../components/Modals/ConfirmModal';
-import { convertSize } from '../../../../utility/common';
-import Gauge from '../../../../components/Gauge';
 import RMSwitch from '../../../../components/RMSwitch';
 import { setGlobalSetting } from '../../../../redux/globalClustersSlice';
 import { adminMode } from '../../../../services/adminMode';
-
-function AppUnitSlider({ value, min, max, step, isDisabled, formatFn, onChange }) {
-  const [draft, setDraft] = useState(null)
-  const [showTooltip, setShowTooltip] = useState(false)
-  const current = draft !== null ? draft : value
-  const safeMin = min > 0 ? min : 1
-  const safeMax = max > safeMin ? max : safeMin + 256
-
-  return (
-    <Box w='100%'>
-      <Flex justify='space-between' mb={1}>
-        <Text fontSize='sm' fontWeight='bold' color='var(--text-color)'>App Unit</Text>
-        <Text fontSize='sm' fontWeight='semibold' color='var(--text-color)'>{formatFn(current)}</Text>
-      </Flex>
-      <Slider
-        min={safeMin}
-        max={safeMax}
-        step={step > 0 ? step : 1}
-        value={Math.max(current, safeMin)}
-        isDisabled={isDisabled}
-        onChange={(v) => setDraft(v)}
-        onMouseEnter={() => setShowTooltip(true)}
-        onMouseLeave={() => setShowTooltip(false)}
-        onChangeEnd={(v) => {
-          setDraft(null)
-          if (v !== value && onChange) onChange(v)
-        }}
-      >
-        <SliderTrack h='8px' borderRadius='full' bg='gray.200'>
-          <SliderFilledTrack bg='teal.400' />
-        </SliderTrack>
-        <Tooltip label={formatFn(current)} placement='top' isOpen={showTooltip || draft !== null} hasArrow>
-          <SliderThumb boxSize={5} bg='teal.500' />
-        </Tooltip>
-      </Slider>
-      <Flex justify='space-between' mt={1}>
-        <Text fontSize='9px' color='gray.500'>{safeMin} App Unit</Text>
-        <Text fontSize='9px' color='gray.500'>{safeMax} App Unit</Text>
-      </Flex>
-    </Box>
-  )
-}
-
-AppUnitSlider.propTypes = {
-  value: PropTypes.number,
-  min: PropTypes.number,
-  max: PropTypes.number,
-  step: PropTypes.number,
-  isDisabled: PropTypes.bool,
-  formatFn: PropTypes.func,
-  onChange: PropTypes.func,
-}
+import AppResources from '../../../../components/AppResources';
 
 const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfig, dockerTemplates, substitution, user }) => {
 
@@ -92,60 +38,9 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
   const {
     provAppDockerImg = '', provAppDockerCmd = '', provAppTemplate = '', provAppStartTimeout = '',
     provAppAgents = '', provAppHaTopology = '',
-    provAppSizingMode: appSizingMode = '', provAppCpuCores = '', provAppMemory = '', provAppDiskSize = '',
     appS3Provider = false, appStateful = false, appMonitorMode = '', appMonitorPath = '', appMonitorExpectStatus = '', appMonitorCertExpireDays = 0, appMonitorInterval = 0, appIpv6ForwardPorts = '',
     appDbAutoCreate = false, appDbOwned = false, appDbSchema = '', appDbUser = ''
   } = appConfig;
-
-  // Effective mode resolution mirrors backend logic:
-  // 1) app override when cluster allows it
-  // 2) cluster mode when set
-  // 3) existing app-stamped mode when cluster mode is unset
-  // 4) legacy when neither is set
-  const clusterSizingMode = config?.provAppSizingMode || ''
-  const provAppSizingMode = appSizingMode || clusterSizingMode
-  const isUnitMode = provAppSizingMode === 'unit'
-  const isManualMode = provAppSizingMode === 'manual'
-  // Effective mode is empty: neither cluster nor app has set a sizing policy.
-  const isLegacyMode = !isUnitMode && !isManualMode
-  // Cluster policy says "unit" but this app itself is not explicitly unit-managed yet.
-  // Preserve raw stored values on read; the first unit-based write normalizes them.
-  const isLegacyAppInUnitCluster = isUnitMode && appSizingMode !== 'unit'
-
-  // 1 unit = the manager's ratio of the app's PROFILE (resource-manager-ratio-apu, or
-  // -dbu when the app is stateful), never a number typed here.
-  const clusterData = useSelector((state) => state.cluster?.clusterData)
-  const ratios = getUnitRatios(clusterData)
-  const unitRatio = appStateful ? ratios.database : ratios.compute
-  const unitName = appStateful ? 'DBU' : 'APU'
-  const baseCore = unitRatio.coresPerUnit || 1
-  const baseMem = unitRatio.memMBPerUnit || 1
-  const baseDisk = unitRatio.diskGBPerUnit || 1
-
-  // Derive unit from raw stored resources (used for legacy apps that haven't been normalised yet).
-  const derivedUnitFromResources = useMemo(() => {
-    const cores = parseInt(provAppCpuCores) || 0
-    const memMB = parseFloat(convertSize(provAppMemory, 'M', 'M')) || 0
-    const diskGB = parseFloat(convertSize(provAppDiskSize, 'G', 'G')) || 0
-    if (!cores && !memMB && !diskGB) return 1
-    return Math.max(1, Math.ceil(Math.max(
-      cores ? cores / baseCore : 0,
-      memMB ? memMB / baseMem : 0,
-      diskGB ? diskGB / baseDisk : 0
-    )))
-  }, [provAppCpuCores, provAppMemory, provAppDiskSize, baseCore, baseMem, baseDisk])
-
-  // The unit count is DERIVED from the declared shape, never stored (tracked in graphite
-  // as apu.<cluster>.<app>.plan_apu / plan_dbu). The slider is a sizing helper: it writes
-  // the three prov-app-* values at the ratio through the prov-app-units setting.
-  const maxAppUnit = 256
-  const sliderDisplayValue = derivedUnitFromResources || 1
-
-  const formatAppUnit = useCallback((unit) => {
-    const mem = unit * baseMem
-    const memLabel = mem >= 1024 ? `${mem / 1024}GB` : `${mem}MB`
-    return `${unit} ${unitName} — ${unit * baseCore} cores, ${memLabel} mem, ${unit * baseDisk}GB disk per instance`
-  }, [unitName, baseCore, baseMem, baseDisk])
 
   const agentList = useMemo(() => {
     const raw = config?.provAppAgents || config?.provDbAgents
@@ -242,8 +137,6 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
     dispatch(setGlobalSetting({ setting: 'prov-app-docker-trusted', value: next.join(',') }))
   }, [appDockerTrusted, trustedIds, appId, dispatch])
 
-  const [appUnitConfirmState, setAppUnitConfirmState] = useState({ isOpen: false, title: '', handler: null })
-  const closeAppUnitConfirm = useCallback(() => setAppUnitConfirmState({ isOpen: false, title: '', handler: null }), [])
 
   const dataObject = useMemo(() => {
     const rows = [
@@ -543,120 +436,7 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
 
     rows.push({
       key: 'Resources',
-      value: (
-        <Flex direction='column' gap={4} w='100%'>
-          {isUnitMode && isLegacyAppInUnitCluster && (
-            <Text fontSize='xs' color='orange.500'>
-              Legacy resource values preserved. The next unit edit snaps this app onto whole {unitName} (derived: {derivedUnitFromResources} {unitName}).
-            </Text>
-          )}
-          <AppUnitSlider
-            isDisabled={user?.grants['app-config'] == false}
-            value={sliderDisplayValue}
-            min={1}
-            max={maxAppUnit}
-            step={1}
-            formatFn={formatAppUnit}
-            onChange={(unit) => {
-              const needsModeSwitch = provAppSizingMode !== 'unit'
-              setAppUnitConfirmState({
-                isOpen: true,
-                title: needsModeSwitch
-                  ? `Switch to unit sizing: ${formatAppUnit(unit)} (reprovision needed)`
-                  : `Confirm ${formatAppUnit(unit)} (reprovision needed)`,
-                handler: () => {
-                  const saveUnits = () => dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-units', value: unit }))
-                  if (needsModeSwitch) {
-                    dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-sizing-mode', value: 'unit' })).unwrap().then(saveUnits)
-                  } else {
-                    saveUnits()
-                  }
-                }
-              })
-            }}
-          />
-          <Flex className={styles.resources} flexWrap='wrap'>
-            <Gauge
-              isDisabled={user?.grants['app-config'] == false}
-              minValue={256}
-              maxValue={262144}
-              value={parseFloat(convertSize(provAppMemory, 'M', 'M')) || 0}
-              text={'Memory'}
-              width={150}
-              height={105}
-              hideMinMax={false}
-              showStep={true}
-              step={256}
-              appendTextToValue='MB'
-              handleStepChange={(value) => {
-                const needsModeSwitch = provAppSizingMode !== 'manual'
-                const memLabel = value >= 1024 ? `${value / 1024}GB` : `${value}MB`
-                setAppUnitConfirmState({
-                  isOpen: true,
-                  title: needsModeSwitch ? `Switch to Manual — set memory to ${memLabel}` : `Confirm memory change to ${memLabel}`,
-                  handler: () => {
-                    const save = () => dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-memory', value: String(value) }))
-                    if (needsModeSwitch) {
-                      dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-sizing-mode', value: 'manual' })).unwrap().then(save)
-                    } else { save() }
-                  }
-                })
-              }}
-            />
-            <Gauge
-              isDisabled={user?.grants['app-config'] == false}
-              minValue={1}
-              maxValue={10000}
-              value={parseFloat(convertSize(provAppDiskSize, 'G', 'G')) || 0}
-              text={'Disk size'}
-              width={150}
-              height={105}
-              hideMinMax={false}
-              showStep={true}
-              step={10}
-              appendTextToValue='GB'
-              handleStepChange={(value) => {
-                const needsModeSwitch = provAppSizingMode !== 'manual'
-                setAppUnitConfirmState({
-                  isOpen: true,
-                  title: needsModeSwitch ? `Switch to Manual — set disk to ${value}GB` : `Confirm disk size change to ${value}GB`,
-                  handler: () => {
-                    const save = () => dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-disk-size', value: String(value) }))
-                    if (needsModeSwitch) {
-                      dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-sizing-mode', value: 'manual' })).unwrap().then(save)
-                    } else { save() }
-                  }
-                })
-              }}
-            />
-            <Gauge
-              isDisabled={user?.grants['app-config'] == false}
-              minValue={1}
-              maxValue={256}
-              value={parseInt(provAppCpuCores) || 0}
-              text={'Cores'}
-              width={150}
-              height={105}
-              hideMinMax={false}
-              showStep={true}
-              step={1}
-              handleStepChange={(value) => {
-                const needsModeSwitch = provAppSizingMode !== 'manual'
-                setAppUnitConfirmState({
-                  isOpen: true,
-                  title: needsModeSwitch ? `Switch to Manual — set cores to ${value}` : `Confirm CPU cores change to ${value}`,
-                  handler: () => {
-                    const save = () => dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-cpu-cores', value: String(value) }))
-                    if (needsModeSwitch) {
-                      dispatch(setAppSetting({ clusterName, appId, setting: 'prov-app-sizing-mode', value: 'manual' })).unwrap().then(save)
-                    } else { save() }
-                  }
-                })
-              }}
-            />
-          </Flex>
-        </Flex>
-      )
+      value: <AppResources clusterName={clusterName} appId={appId} appConfig={appConfig} config={config} user={user} />
     })
 
     return rows
@@ -668,12 +448,8 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
     appMonitorPath, appMonitorExpectStatus, onSaveMonitorPath, onSaveMonitorExpectStatus, appMonitorCertExpireDays, onSaveMonitorCertExpireDays, appMonitorInterval, onSaveMonitorInterval, appIpv6ForwardPorts, onSaveIPv6ForwardPorts,
     appS3Provider, onS3ProviderChange, appStateful, onStatefulChange,
     isInstanceAdmin, appDockerTrusted, onDockerTrustedChange,
-    isUnitMode, isManualMode, isLegacyMode,
-    appSizingMode, clusterSizingMode, provAppSizingMode,
-    isLegacyAppInUnitCluster, derivedUnitFromResources,
     substitution, user,
-    sliderDisplayValue, maxAppUnit, formatAppUnit, unitName, clusterName, appId, dispatch,
-    provAppCpuCores, provAppMemory, provAppDiskSize,
+    clusterName, appId, dispatch, appConfig, config,
   ])
 
   return (
@@ -685,15 +461,6 @@ const GeneralSection = ({ clusterName, appId, appName, appHost, config, appConfi
         title={templatePreviewTitle}
         text={templatePreviewContent}
         showPrettyJsonCheckbox={false}
-      />
-      <ConfirmModal
-        isOpen={appUnitConfirmState.isOpen}
-        closeModal={closeAppUnitConfirm}
-        title={appUnitConfirmState.title}
-        onConfirmClick={() => {
-          appUnitConfirmState.handler?.()
-          closeAppUnitConfirm()
-        }}
       />
       <ConfirmModal
         isOpen={isResetImpactModalOpen}

@@ -8,6 +8,8 @@ import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import TagContentModal from '../../../components/Modals/TagContentModal'
 import { configService } from '../../../services/configService'
 import TabItems from '../../../components/TabItems'
+import AppResources from '../../../components/AppResources'
+import AppUnits from '../../ClusterApp/components/Overview/AppUnits'
 import { monitorTypes, productName } from '../../../utility/monitorTypes'
 import styles from '../styles.module.scss'
 
@@ -179,12 +181,36 @@ function ModulesetLine({ selectedCluster, user, type }) {
   )
 }
 
+// AppTypeResources: the apps of one type, each with its plan (AppUnits: its template's sizing and
+// its own overrides) and its sizing editor (AppResources, the app page's own), per app: sizing
+// lives in the templates and the apps, never in a per-type setting.
+function AppTypeResources({ selectedCluster, user, members }) {
+  return (
+    <VStack align='stretch' spacing={4} width='100%' className={styles.configContainer}>
+      {members.map(({ name, app }) => (
+        <AccordionComponent
+          key={name}
+          className={styles.accordion}
+          headerClassName={styles.accordionHeader}
+          allowToggle={false}
+          heading={name}
+          body={
+            <VStack align='stretch' spacing={2}>
+              <AppUnits config={selectedCluster?.config} appConfig={app?.config} />
+              <AppResources clusterName={selectedCluster?.name} appId={app?.id} appConfig={app?.config} config={selectedCluster?.config} user={user} />
+            </VStack>
+          }
+        />
+      ))}
+    </VStack>
+  )
+}
+
 // AppTypeConfigs: Configs > Apps, the same shape as Databases and Proxies: one tab per app monitor
-// type of the cluster (utility/monitorTypes, the Graphs page's list), then that type's own tabs.
-// Today a type has its Fragments (its moduleset line and ConfigFragments) when its monitor declares
-// a configurator type; the back end has no per-type sizing setting (an app's resources are its own,
-// on its page), so no Resources tab. A configurator module of the cluster no app type names (an app
-// probed by its port) gets a tab of its own.
+// type of the cluster (utility/monitorTypes, the Graphs page's list), then that type's own tabs:
+// Resources (each app's plan and sizing, AppTypeResources) and Fragments (its moduleset line and
+// ConfigFragments) when its monitor declares a configurator type. A configurator module of the
+// cluster no app type names (an app probed by its port) gets a tab of its own, Fragments only.
 export function AppTypeConfigs({ selectedCluster, user }) {
   const modules = selectedCluster?.configurator?.modules || {}
   const apps = useSelector((state) => (state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterApps : null))
@@ -213,28 +239,34 @@ export function AppTypeConfigs({ selectedCluster, user }) {
         setTypeTab(i)
         setSubTab(0)
       }}
-      tabContents={types.map((t) =>
-        t.configuratorType && modules[t.configuratorType] ? (
+      tabContents={types.map((t) => {
+        const tabs = []
+        const contents = []
+        if (t.members.length > 0) {
+          tabs.push('Resources')
+          contents.push(<AppTypeResources key='resources' selectedCluster={selectedCluster} user={user} members={t.members} />)
+        }
+        if (t.configuratorType && modules[t.configuratorType]) {
+          tabs.push('Fragments')
+          contents.push(
+            <VStack key='fragments' align='stretch' spacing={0} width='100%'>
+              <ModulesetLine selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
+              <ConfigFragments selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
+            </VStack>
+          )
+        }
+        return (
           <TabItems
             key={t.value}
             className={styles.fullWidthTabs}
             variant='line'
-            options={['Fragments']}
-            tabIndex={subTab}
+            options={tabs}
+            tabIndex={Math.min(subTab, tabs.length - 1)}
             onChange={setSubTab}
-            tabContents={[
-              <VStack key='fragments' align='stretch' spacing={0} width='100%'>
-                <ModulesetLine selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
-                <ConfigFragments selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
-              </VStack>
-            ]}
+            tabContents={contents}
           />
-        ) : (
-          <Text key={t.value} p={4}>
-            {t.name} has no configuration in repman: its monitor declares no configurator type (moduleset).
-          </Text>
         )
-      )}
+      })}
     />
   )
 }
