@@ -36,7 +36,7 @@ func TestResolveDatabaseImage(t *testing.T) {
 		return &releases.Catalog{Table: releases.Table{LTS: map[string][]string{"mariadb": {"11.8"}}},
 			Tags: map[string][]releases.Tag{"mariadb": {{Name: "13.0.2"}, {Name: "11.8.9"}, {Name: "11.8.8"}}}, Source: "test"}, nil
 	}
-	defer func() { loadImageCatalog = nil }()
+	defer func() { loadImageCatalog = defaultLoadImageCatalog }()
 	cl := &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:latest", ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
 	if err := cl.ResolveDatabaseImage(false); err != nil || cl.Conf.ProvDbImgResolved != "mariadb:latest=mariadb:13.0.2" {
 		t.Fatalf("first resolution: err=%v record=%q", err, cl.Conf.ProvDbImgResolved)
@@ -73,7 +73,7 @@ func TestPlanRollingUpgradeFromEmbeddedList(t *testing.T) {
 		return &releases.Catalog{Table: releases.Table{LTS: map[string][]string{"mariadb": {"11.4", "11.8", "12.3"}}},
 			Tags: map[string][]releases.Tag{"mariadb": {{Name: "12.3.2"}, {Name: "12.0.2"}, {Name: "11.8.8"}, {Name: "11.5.2"}, {Name: "11.4.9"}, {Name: "11.4.8"}}}, Source: "test"}, nil
 	}
-	defer func() { loadImageCatalog = nil }()
+	defer func() { loadImageCatalog = defaultLoadImageCatalog }()
 	cl := &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:11.4", ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
 	for target, want := range map[string][2]string{"patch": {"mariadb:11.4.9", "mariadb:11.4"}, "next-minor": {"mariadb:11.5.2", "mariadb:11.5"}, "next-lts": {"mariadb:11.8.8", "mariadb:11.8"}, "next-major": {"mariadb:12.0.2", "mariadb:12.0"}, "last-lts": {"mariadb:12.3.2", "mariadb:12.3"}} {
 		p, err := cl.PlanRollingUpgrade(target, "")
@@ -147,7 +147,7 @@ func TestResolveDatabaseImageRunningCluster(t *testing.T) {
 		return &releases.Catalog{Table: releases.Table{LTS: map[string][]string{"mariadb": {"11.8"}}},
 			Tags: map[string][]releases.Tag{"mariadb": {{Name: "13.0.2"}, {Name: "11.8.9"}, {Name: "11.8.8"}}}, Source: "test"}, nil
 	}
-	defer func() { loadImageCatalog = nil }()
+	defer func() { loadImageCatalog = defaultLoadImageCatalog }()
 	running := func(maj, min, rel int) *Cluster {
 		v, _ := version.NewVersion("MariaDB", maj, min, rel)
 		cl := &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:latest", ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
@@ -178,7 +178,7 @@ func TestResolveDatabaseImageProvisionedCases(t *testing.T) {
 		return &releases.Catalog{Table: releases.Table{LTS: map[string][]string{"mariadb": {"11.8"}}},
 			Tags: map[string][]releases.Tag{"mariadb": {{Name: "13.0.2"}, {Name: "11.8.9"}, {Name: "11.8.8"}}}, Source: "test"}, nil
 	}
-	defer func() { loadImageCatalog = nil }()
+	defer func() { loadImageCatalog = defaultLoadImageCatalog }()
 	newCluster := func() *Cluster {
 		return &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:latest", ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
 	}

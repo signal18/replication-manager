@@ -18,6 +18,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/graphite"
+	"github.com/signal18/replication-manager/utils/releases"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -42,6 +43,7 @@ const (
 	ErrAppProductHealth      = "APPERR021" // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
 	ErrAppCheckSlow          = "APPERR022" // the check timed out or outlived its tick while the product answered within appProductGraceChecks: busy, not down (a warning)
 	ErrAppProductStatus      = "APPERR024" // the product answers but does not serve the status its monitor reads (a PHP-FPM pool status): a configuration to render
+	ErrAppRouteNotPublished  = "APPERR025" // a route named in the instance's Cloud18 DNS zone on an instance without a gateway domain: its record cannot be created
 )
 
 // appProductGraceChecks: a check that fails within this many check intervals of the product's last
@@ -65,7 +67,7 @@ func appProductStateDomain(key string) string {
 	switch key {
 	case ErrAppProductMemory, ErrAppProductConnections:
 		return AppProductDomainWorkload
-	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppProductStatus:
+	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppProductStatus, ErrAppRouteNotPublished:
 		return AppProductDomainConfig
 	}
 	return AppProductDomainHA
@@ -141,6 +143,8 @@ type AppProductStatus struct {
 	// loading its dataset, a ClickHouse read only), else derived from the findings (appStatusWord)
 	Status      string    `json:"status,omitempty"`
 	StatusLevel string    `json:"statusLevel,omitempty"`
+	// Support: the release support of the version read (monitor_support.go), nil when unknown
+	Support *releases.Support `json:"support,omitempty"`
 	CheckedAt   time.Time `json:"checkedAt"`
 	// LastOK: the last check that read the product, carried over by a failed one
 	LastOK time.Time `json:"lastOk,omitempty"`
@@ -306,6 +310,14 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	}
 	appStatusWord(st)
 	app.setProductStatus(st)
+	if app.ClusterGroup != nil {
+		// after the publish: the support reads the version just read (GetVersion)
+		if s := app.ClusterGroup.monitorSupport(app); s != nil {
+			withSupport := *st
+			withSupport.Support = s
+			app.setProductStatus(&withSupport)
+		}
+	}
 	app.sendProductMetrics(st)
 	return nil
 }
@@ -342,8 +354,11 @@ func (app *App) GetProductStatus() *AppProductStatus {
 }
 
 // recordProductFindings turns the findings of the last product status into the app's states,
-// each key reset when its finding is gone (or the product is not checked any more). It returns
-// whether one of them belongs to the HA view (the app then warns).
+// each key reset when its finding is gone (or the product is not checked any more). Flap-free
+// (T5): a finding becomes a state once appErrorDebounceThreshold consecutive product checks
+// reported it (a check is counted once, by its time: this runs at every refresh, a check at its
+// own interval), and its state goes at the first check without it. It returns whether one of the
+// states recorded belongs to the HA view (the app then warns).
 func (app *App) recordProductFindings(st *AppProductStatus) bool {
 	open := map[string]AppProductFinding{}
 	if st != nil && st.Error == "" {
@@ -351,11 +366,19 @@ func (app *App) recordProductFindings(st *AppProductStatus) bool {
 			open[f.Key] = f
 		}
 	}
+	threshold := appErrFailureThreshold
+	if app.ClusterGroup != nil && app.ClusterGroup.Conf != nil {
+		threshold = appErrorDebounceThreshold(app.ClusterGroup.Conf)
+	}
 	ha := false
 	for _, key := range appProductFindingKeys {
 		f, ok := open[key]
 		if !ok {
+			app.countProductFinding(key, time.Time{}, false)
 			app.ResetAppError(key)
+			continue
+		}
+		if app.countProductFinding(key, st.CheckedAt, true) < threshold {
 			continue
 		}
 		errType := "WARN"
@@ -368,6 +391,26 @@ func (app *App) recordProductFindings(st *AppProductStatus) bool {
 		}
 	}
 	return ha
+}
+
+// countProductFinding counts the consecutive product checks that reported a finding key, each
+// check once (its CheckedAt), and returns the count; seen false resets it.
+func (app *App) countProductFinding(key string, at time.Time, seen bool) int {
+	app.Lock()
+	defer app.Unlock()
+	if app.findingChecks == nil {
+		app.findingChecks, app.findingSeenAt = map[string]int{}, map[string]time.Time{}
+	}
+	if !seen {
+		delete(app.findingChecks, key)
+		delete(app.findingSeenAt, key)
+		return 0
+	}
+	if !app.findingSeenAt[key].Equal(at) {
+		app.findingSeenAt[key] = at
+		app.findingChecks[key]++
+	}
+	return app.findingChecks[key]
 }
 
 // appProductMetricKeys: the values sent to the graphs, when present (a fixed list, F4).
@@ -582,6 +625,19 @@ func (app *App) StatusSummary() (string, string) {
 		return "", ""
 	}
 	return st.Status, st.StatusLevel
+}
+
+// DisplayVersion: the product's version as it writes it, its first word (ClickHouse 26.8.57.3,
+// Manticore 32.1.3 without its build and modules), "" when unknown.
+func (app *App) DisplayVersion() string {
+	st := app.GetProductStatus()
+	if st == nil {
+		return ""
+	}
+	if f := strings.Fields(st.Version); len(f) > 0 {
+		return f[0]
+	}
+	return ""
 }
 
 // GetVersion: the product's version, nil when unknown.

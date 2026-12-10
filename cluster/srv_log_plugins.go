@@ -813,6 +813,8 @@ func (cluster *Cluster) CheckLogPlugins() {
 		}
 		server.RunLogPlugins(cluster.pluginSpikeCache, &newScore)
 	}
+	// the apps run releases too: their LTS line counts as a server's (monitor_support.go)
+	cluster.applyAppsLTSScore(&newScore)
 	// Compute final score from all servers' aggregated checks, then publish atomically.
 	newScore.Compute()
 	cluster.SecurityScore = newScore

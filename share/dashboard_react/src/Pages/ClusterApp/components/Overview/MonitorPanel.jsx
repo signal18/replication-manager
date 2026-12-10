@@ -3,6 +3,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import { statusBadge } from '../../../Dashboard/components/DBServers/RowCells'
 import PropTypes from 'prop-types'
+import { supportText } from '../../../../utility/releaseSupport'
 import { useMemo } from 'react'
 import TableType2 from '../../../../components/TableType2'
 import styles from './styles.module.scss'
@@ -32,6 +33,7 @@ function MonitorPanel({ monitor }) {
       { key: 'Product', value: `${monitor.flavor || monitor.product}${monitor.version ? ' ' + monitor.version : ''}` },
       { key: 'Status', value: monitor.status ? statusBadge(monitor.status, monitor.statusLevel) : '-' },
       { key: 'Role', value: monitor.role || '-' },
+      { key: 'Release', value: supportText(monitor.support) || 'no release information for this product' },
       { key: 'Last check', value: monitor.checkedAt ? new Date(monitor.checkedAt).toLocaleString() : '-' }
     ]
   }, [monitor])

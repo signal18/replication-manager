@@ -406,9 +406,17 @@ func TestAppReloadSandboxTask(t *testing.T) {
 	if r := s["task#reload"]; r["type"] != "host" || r["shared"] != "true" {
 		t.Fatalf("failover reload task: %v", r)
 	}
+	// the refusal is tested on a host only: inside a container (a build in the repman container,
+	// with its /.dockerenv) the command rightly runs, there is nothing to refuse
+	_, errDocker := os.Stat("/.dockerenv")
+	_, errPodman := os.Stat("/run/.containerenv")
+	inContainer := errDocker == nil || errPodman == nil
 	for _, cmd := range []string{appReloadSandboxCommand("runsc-hostnet"), appReloadSandboxCommand("kata")} {
 		if strings.Contains(cmd, " ;") || strings.Contains(cmd, " #") || strings.Contains(cmd, "{") {
 			t.Fatalf("%q: an INI comment marker or an OpenSVC reference", cmd)
+		}
+		if inContainer {
+			continue
 		}
 		marker := t.TempDir() + "/ran"
 		// OpenSVC runs a command with a ';' through /bin/sh -c: the same here

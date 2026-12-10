@@ -228,8 +228,23 @@ func TestProbeProductStatesAndDomains(t *testing.T) {
 	if app.Role() != MonitorRolePrimary || app.GetVersion() == nil || app.StatusValues()["connected_clients"] != "3" || app.Kind() != MonitorKindApp {
 		t.Fatalf("monitor answers: %s %v %v", app.Role(), app.GetVersion(), app.StatusValues())
 	}
-	if ha := app.recordProductFindings(app.GetProductStatus()); ha {
-		t.Fatalf("APPERR017 is a config finding, not HA")
+	// flap guard (T5): a finding is a state after appErrFailureThreshold consecutive checks, a
+	// refresh between two checks counting nothing
+	for i := 0; i < appErrFailureThreshold; i++ {
+		if i > 0 {
+			time.Sleep(2 * time.Millisecond)
+			if _, err := app.probeNoRoute(time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for j := 0; j < 2; j++ {
+			if ha := app.recordProductFindings(app.GetProductStatus()); ha {
+				t.Fatalf("APPERR017 is a config finding, not HA")
+			}
+		}
+		if _, ok := app.ErrState[ErrAppProductNoMaxMemory]; ok != (i == appErrFailureThreshold-1) {
+			t.Fatalf("check %d: APPERR017 recorded %v (state after %d checks only)", i+1, ok, appErrFailureThreshold)
+		}
 	}
 	if _, ok := app.ErrState[ErrAppProductNoMaxMemory]; !ok {
 		t.Fatalf("APPERR017 not recorded: %v", app.ErrState)

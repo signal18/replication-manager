@@ -67,7 +67,7 @@ func TestPlanRollingUpgradeGate(t *testing.T) {
 		return &releases.Catalog{Table: releases.Table{LTS: map[string][]string{"mariadb": {"11.8", "12.3"}}},
 			Tags: map[string][]releases.Tag{"mariadb": {{Name: "12.3.3"}, {Name: "11.8.9"}}}, Source: "test"}, nil
 	}
-	defer func() { loadImageCatalog = nil }()
+	defer func() { loadImageCatalog = defaultLoadImageCatalog }()
 	cl, m := readinessCluster(t)
 	cl.Conf.ProvDbUpgradeMajorReprov = true
 	m.DBVersion = &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8, Release: 9}

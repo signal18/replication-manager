@@ -550,10 +550,27 @@ app's no-route probe, so the app keeps a single state.
   monitor at each check (ClickHouse `version()`, Elasticsearch `GET /`, Manticore its status,
   Memcached `stats`, Valkey `INFO server`, RustFS `/health/ready`). The inventory reads every row
   through the interface (`inventoryMonitorFields`): ENGINE and VERSION of an app are its product's,
-  as a server's are its flavor and version. The release catalogue (`utils/releases`, the image tag
-  lists `share/repo/repos.json` the back office refreshes and the LTS table) has no entry for these
-  products yet: the LTS score and the rolling-upgrade targets stay database-only until the back
-  office harvests their tag lists and their LTS lines are written in the table.
+  as a server's are its flavor and version; the version shown is the product's own first word
+  (`DisplayVersion`: ClickHouse 26.8.57.3, the parsed version keeping three numbers for comparisons).
+- **Release support** (`monitor_support.go`, `utils/releases/support.go`): the same release table
+  (`lts-versions.json`: `lts`, `lines`, now `endOfSupport` per line or major and `sources`, the
+  vendor page each product's data was read from) and image list (`repos.json`, the back office's
+  Docker Hub harvest, which now takes `clickhouse/clickhouse-server`, `elasticsearch`,
+  `valkey/valkey`, `memcached`, `manticoresearch/manticore`, `rustfs/rustfs`: `ProductRepos`) as the
+  databases' LTS score and rolling upgrades. `Catalog.SupportOf(flavor, version)` gives the line, LTS
+  or not, the end of support, the newest release of the line and the next LTS release; a four-number
+  tag (ClickHouse) is a release, its fourth number the build. The inventory has it per row
+  (`support`), an app's product status too (its Monitor panel), and `applyAppsLTSScore` adds every
+  app whose vendor publishes LTS lines to the cluster's `HasLastLTS` (AND with the servers). The
+  image catalog is read at most every 10 minutes (`supportCatalog`). Data (2026-12-10): ClickHouse
+  LTS 26.3 and 26.8; Valkey long-term 7.2, 8.1, 9.2 with their security end dates; Elasticsearch no
+  LTS line, end of support 7.17 and 8.x; Memcached, Manticore, RustFS no policy.
+- **Flap guard (T5).** A finding becomes a state after `app-error-debounce-threshold` consecutive
+  product checks (each check counted once by its time: the findings are re-applied at every refresh,
+  a check runs at its own interval), and closes at the first check without it.
+- **A route that cannot be published** (`APPERR025`, config): a route named in the instance's Cloud18
+  DNS zone while no gateway domain is set never gets its record (`BashScriptProvDNS` refuses): its
+  external check is not run, the state says why, the local check stands for the route.
 - **Status: key/values, one word derived.** `StatusValues()` is the product's status as key/values
   (Valkey INFO fields, Memcached stats, Elasticsearch health and indices, ClickHouse metrics and
   parts, Manticore status, RustFS health), a fixed list of keys per product, per-table keys capped

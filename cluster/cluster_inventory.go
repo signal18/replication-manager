@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/releases"
 )
 
 // The kinds of an inventory row (InventoryItem.Kind).
@@ -59,6 +60,9 @@ type InventoryItem struct {
 	AgentMemoryGB float64  `json:"agentMemoryGb,omitempty"`
 	ServiceName   string   `json:"serviceName"`
 	Tags          []string `json:"tags"`
+	// Support: the release support of its version (LTS, end of support, newest of its line, next
+	// LTS) from the release table and the image list, nil when they say nothing of its flavor
+	Support *releases.Support `json:"support,omitempty"`
 }
 
 // inventoryTags splits a comma-separated tag setting, empty entries dropped.
@@ -203,7 +207,15 @@ func (cluster *Cluster) inventoryMonitorFields(it *InventoryItem, m Monitor) {
 		it.Engine = v.Flavor
 		it.Version = v.ToString()
 	}
+	// the version as the product writes it, when the monitor keeps it (ClickHouse 26.8.57.3: the
+	// parsed version keeps three numbers, for the comparisons)
+	if d, ok := m.(interface{ DisplayVersion() string }); ok {
+		if s := d.DisplayVersion(); s != "" {
+			it.Version = s
+		}
+	}
 	it.Status, it.StatusLevel = m.StatusSummary()
+	it.Support = cluster.monitorSupport(m)
 	if cluster.Conf != nil {
 		if p, _ := cluster.Conf.TypeTags(m.ConfiguratorType()); p != nil {
 			it.Tags = inventoryTags(*p)

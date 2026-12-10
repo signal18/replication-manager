@@ -107,6 +107,10 @@ type App struct {
 	// MonitorStatus: the last check of the app's product monitor plugin (monitor_app.go), nil
 	// without one. Replaced whole at each check, never mutated once published.
 	MonitorStatus *AppProductStatus `json:"monitor,omitempty"`
+	// findingChecks, findingSeenAt: the flap guard of the product findings (recordProductFindings):
+	// per finding key, how many consecutive product checks reported it, and the check last counted
+	findingChecks map[string]int
+	findingSeenAt map[string]time.Time
 
 	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
 	// "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).

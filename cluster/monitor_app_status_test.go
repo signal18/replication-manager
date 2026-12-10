@@ -90,7 +90,32 @@ func TestInventoryMonitorFields(t *testing.T) {
 	app.MonitorStatus = &AppProductStatus{Flavor: "valkey", Version: "8.1.12", Status: "OK", StatusLevel: MonitorStatusOK}
 	var it InventoryItem
 	cluster.inventoryMonitorFields(&it, app)
-	if it.Engine != "valkey" || it.Version == "" || it.Status != "OK" || len(it.Tags) != 2 || it.Tags[0] != "lru" {
+	if it.Engine != "valkey" || it.Version != "8.1.12" || it.Status != "OK" || len(it.Tags) != 2 || it.Tags[0] != "lru" {
 		t.Fatalf("app row: %+v", it)
+	}
+	app.MonitorStatus = &AppProductStatus{Flavor: "clickhouse", Version: "26.8.57.3"}
+	cluster.inventoryMonitorFields(&it, app)
+	if it.Version != "26.8.57.3" {
+		t.Fatalf("clickhouse version shown %q", it.Version)
+	}
+}
+
+// TestRouteNotPublishable: a route in the instance's Cloud18 zone without a gateway domain can
+// never get its DNS record (APPERR025); with a gateway, or outside the zone, it is checked as usual.
+func TestRouteNotPublishable(t *testing.T) {
+	cl := &Cluster{Name: "dm-dwh", Conf: &config.Config{Cloud18Domain: "signal18", Cloud18SubDomain: "rs", Cloud18SubDomainZone: "fr-1"}}
+	managed := config.Route{CName: "s3.dm-dwh.rs-fr-1.signal18.cloud18.io"}
+	if !cl.routeNotPublishable(managed) {
+		t.Fatal("a managed name without a gateway domain must be unpublishable")
+	}
+	if cl.routeNotPublishable(config.Route{CName: "shop.example.com"}) {
+		t.Fatal("an operator-managed name is checked as usual")
+	}
+	cl.Conf.Cloud18GatewayDomainName = "igw-s18-rs1.cloud18.io"
+	if cl.routeNotPublishable(managed) {
+		t.Fatal("with a gateway domain the record is created")
+	}
+	if appProductStateDomain(ErrAppRouteNotPublished) != AppProductDomainConfig || config.ClusterError[ErrAppRouteNotPublished] == "" {
+		t.Fatal("APPERR025: config domain, described")
 	}
 }

@@ -13,10 +13,13 @@ import (
 	"github.com/signal18/replication-manager/utils/releases"
 )
 
-// loadImageCatalog builds the image list catalog of a cluster, a variable for tests.
-var loadImageCatalog = func(cluster *Cluster) (*releases.Catalog, error) {
+// defaultLoadImageCatalog builds the image list catalog of a cluster; loadImageCatalog is it, a
+// variable for tests (a test restores the default, never nil: other code reads the catalog too).
+func defaultLoadImageCatalog(cluster *Cluster) (*releases.Catalog, error) {
 	return cluster.Conf.ImageCatalog()
 }
+
+var loadImageCatalog = defaultLoadImageCatalog
 
 // ImageCatalog is the configurator's image list for this instance.
 func (cluster *Cluster) ImageCatalog() (*releases.Catalog, error) {

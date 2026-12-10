@@ -5,6 +5,7 @@ import { Checkbox, CheckboxGroup, Flex, Select, Text, Tooltip } from '@chakra-ui
 import { createColumnHelper } from '@tanstack/react-table'
 import { globalClustersService } from '../../services/globalClustersService'
 import ServerStatus from '../../components/ServerStatus'
+import { supportColor, supportText } from '../../utility/releaseSupport'
 import TagPill from '../../components/TagPill'
 import DataGrid, { numericSort } from '../../components/DataGrid'
 import { isAutoReloadPaused } from '../../utility/autoReloadPause'
@@ -245,6 +246,19 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
           info.getValue() ? (
             <Tooltip label={info.getValue()} openDelay={300}>
               <Text className={styles.ellipsis}>{info.getValue()}</Text>
+            </Tooltip>
+          ) : null
+      }),
+      // the release support of its version (LTS, end of support, newest of its line, next LTS)
+      columnHelper.accessor((row) => supportText(row.support), {
+        id: 'support',
+        header: 'Support',
+        cell: (info) =>
+          info.getValue() ? (
+            <Tooltip label={info.getValue()} openDelay={300}>
+              <Text className={styles.ellipsis} color={`${supportColor(info.row.original.support)}.500`}>
+                {info.getValue()}
+              </Text>
             </Tooltip>
           ) : null
       }),

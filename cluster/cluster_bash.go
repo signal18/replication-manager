@@ -426,3 +426,15 @@ func (cluster *Cluster) BackupPostScript(server *ServerMonitor, backtype backupm
 	}
 	return nil
 }
+
+// routeNotPublishable: a route whose name is in this instance's Cloud18 DNS zone (repman creates
+// its record) while no gateway domain is set: BashScriptProvDNS refuses, the record is never
+// created, the name never resolves. A name outside the zone is operator-managed DNS (its own load
+// balancer): checked as usual.
+func (cluster *Cluster) routeNotPublishable(route config.Route) bool {
+	if cluster == nil || cluster.Conf == nil || cluster.Conf.PrimaryGatewayDomain() != "" {
+		return false
+	}
+	_, managed := cluster.ManagedHostCNAME(normalizeRouteCNAME(route.CName))
+	return managed
+}

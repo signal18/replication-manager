@@ -29,6 +29,11 @@ type Table struct {
 	Comment string              `json:"comment,omitempty"`
 	LTS     map[string][]string `json:"lts"`
 	Lines   map[string][]string `json:"lines"`
+	// EndOfSupport: per flavor, the vendor's end-of-support date (YYYY-MM-DD) of a line
+	// ("8.1") or of a whole major ("8"), the line's entry first
+	EndOfSupport map[string]map[string]string `json:"endOfSupport,omitempty"`
+	// Sources: per flavor, the vendor page the lines, LTS and dates were read from
+	Sources map[string]string `json:"sources,omitempty"`
 }
 
 // Load returns the table: the copy in dataDir (lts-versions.json) when present and
@@ -62,6 +67,22 @@ func Load(dataDir string) (Table, string, error) {
 			for f, v := range b.Lines {
 				if len(t.Lines[f]) == 0 {
 					t.Lines[f] = v
+				}
+			}
+			if t.EndOfSupport == nil {
+				t.EndOfSupport = map[string]map[string]string{}
+			}
+			for f, v := range b.EndOfSupport {
+				if len(t.EndOfSupport[f]) == 0 {
+					t.EndOfSupport[f] = v
+				}
+			}
+			if t.Sources == nil {
+				t.Sources = map[string]string{}
+			}
+			for f, v := range b.Sources {
+				if t.Sources[f] == "" {
+					t.Sources[f] = v
 				}
 			}
 		}

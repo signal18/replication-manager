@@ -75,7 +75,7 @@ func buildLocalCheckKey(appHost string, route config.Route) string {
 func (app *App) GetMonitoringStatus() string {
 	cluster := app.ClusterGroup
 	routes := app.GetAppConfig().Deployment.Routes
-	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck, ErrAppCheckSlow, ErrAppTemplateDrift, ErrAppConfigFileConflict}
+	appErrKeys := []string{ErrAppConnectFailed, ErrAppUnexpectedStatus, ErrAppTCPConnectFailed, ErrAppUnsupportedProto, ErrAppGatewayConflict, ErrAppDbProvision, ErrAppPingFailed, ErrAppCertificate, ErrAppLiveResize, ErrAppServiceDefinition, ErrAppProductCheck, ErrAppCheckSlow, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppRouteNotPublished}
 	errStates := make(map[string]state.State)
 
 	// Live resize (prov-app-dynamic-resource): a failed one stays visible until one goes through.
@@ -250,6 +250,18 @@ func (app *App) GetMonitoringStatus() string {
 		routeNorm.Normalize()
 		routeLabel := " on route " + routeNorm.Label()
 		lKey := buildLocalCheckKey(appHost, route)
+
+		// a route named in this instance's Cloud18 DNS zone while no gateway domain is set: its
+		// DNS record is never created (BashScriptProvDNS refuses), its name never resolves. Its
+		// external check would only say "no such host" forever: the cause is said instead
+		// (APPERR025, config), the local check standing for the route
+		if res := localCache[lKey]; res != nil && res.err == nil && cluster.routeNotPublishable(route) {
+			errStates[ErrAppRouteNotPublished] = state.State{ErrType: "WARN", ErrKey: ErrAppRouteNotPublished, ErrFrom: "APP",
+				ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppRouteNotPublished], app.GetId(), routeNorm.Label()), ServerUrl: app.Host}
+			app.ResetAppErrConsecutiveCnt(routeKey)
+			routeStatuses = append(routeStatuses, routeStatus)
+			continue
+		}
 
 		switch route.Protocol {
 		case "https", "http":
