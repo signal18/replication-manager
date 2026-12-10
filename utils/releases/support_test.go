@@ -15,6 +15,7 @@ func TestSupportOf(t *testing.T) {
 		"clickhouse/clickhouse-server": {{Name: "26.8.57.3"}, {Name: "26.8.60.1"}, {Name: "26.9.2.5"}, {Name: "26.8"}},
 		"valkey/valkey":                {{Name: "8.0.4"}, {Name: "8.1.12"}, {Name: "8.1.13"}},
 		"elasticsearch":                {{Name: "8.17.4"}, {Name: "8.19.7"}},
+		"postgres":                     {{Name: "17.12"}, {Name: "17.9"}, {Name: "17.12-alpine"}, {Name: "18.7"}},
 	}}
 	ch := cat.SupportOf("clickhouse", "26.8.57.3")
 	if !ch.Known || !ch.LTS || ch.Line != "26.8" || ch.LatestOfLine != "26.8.60.1" || ch.Source == "" {
@@ -27,6 +28,10 @@ func TestSupportOf(t *testing.T) {
 	es := cat.SupportOf("elasticsearch", "8.17.4")
 	if es.LTS || es.HasLTS || es.EndOfSupport != "2027-07-15" || es.LatestOfLine != "8.17.4" {
 		t.Fatalf("elasticsearch 8.17: %+v", es)
+	}
+	pg := cat.SupportOf("PostgreSQL", "17.12.0")
+	if !pg.Known || pg.HasLTS || pg.Line != "17" || pg.EndOfSupport != "2029-11-08" || pg.LatestOfLine != "17.12" {
+		t.Fatalf("postgresql 17: %+v", pg)
 	}
 	mc := cat.SupportOf("memcached", "1.6.45")
 	if !mc.Known || mc.HasLTS || mc.LTS {

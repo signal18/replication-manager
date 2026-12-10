@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-10",
-  "comment": "MariaDB LTS: 10.6 (EOL Jul 2026), 10.11 (EOL Feb 2028), 11.4 (EOL May 2029), 11.8 (EOL Jun 2028), 12.3 (LTS); MySQL/Percona LTS: 8.0 (EOL Apr 2026), 8.4 (EOL Apr 2029); lines = every release line published as a docker tag per flavor, used by the rolling-upgrade targets next-minor / next-lts / next-major; apps (2026-12-10, read from each vendor's page in sources): ClickHouse LTS = the .3 and .8 lines, supported a year (26.3, 26.8 in its supported-versions table); Elasticsearch publishes no LTS line, only end-of-support dates per major (8.x 2027-07-15, 7.17 2026-01-15; 9.x none yet); Valkey long-term = the latest minor of each major (extended security support, 5 years), endOfSupport = its security support end; Memcached, Manticore, RustFS publish no LTS or end-of-life policy (latest release only)",
+  "comment": "MariaDB LTS: 10.6 (EOL Jul 2026), 10.11 (EOL Feb 2028), 11.4 (EOL May 2029), 11.8 (EOL Jun 2028), 12.3 (LTS); MySQL/Percona LTS: 8.0 (EOL Apr 2026), 8.4 (EOL Apr 2029); lines = every release line published as a docker tag per flavor, used by the rolling-upgrade targets next-minor / next-lts / next-major; apps (2026-12-10, read from each vendor's page in sources): ClickHouse LTS = the .3 and .8 lines, supported a year (26.3, 26.8 in its supported-versions table); Elasticsearch publishes no LTS line, only end-of-support dates per major (8.x 2027-07-15, 7.17 2026-01-15; 9.x none yet); Valkey long-term = the latest minor of each major (extended security support, 5 years), endOfSupport = its security support end; Memcached, Manticore, RustFS publish no LTS or end-of-life policy (latest release only); PostgreSQL: one line per major, supported five years, endOfSupport = the final release date of each major",
   "lts": {
     "mariadb": [
       "10.6",
@@ -100,6 +100,16 @@
       "9.0": "2028-10-21",
       "9.1": "2031-05-19",
       "9.2": "2031-11-19"
+    },
+    "postgres": {
+      "19": "2031-11-19",
+      "18": "2030-11-14",
+      "17": "2029-11-08",
+      "16": "2028-11-09",
+      "15": "2027-11-11",
+      "14": "2026-11-12",
+      "13": "2025-11-13",
+      "12": "2024-11-21"
     }
   },
   "sources": {
@@ -108,6 +118,7 @@
     "valkey": "https://valkey.io/topics/releases/",
     "memcached": "https://github.com/memcached/memcached/wiki/ReleaseNotes (no LTS or support policy published)",
     "manticore": "https://manual.manticoresearch.com/Changelog (no LTS or support policy published)",
-    "rustfs": "https://github.com/rustfs/rustfs/blob/main/SECURITY.md (only the latest release is supported)"
+    "rustfs": "https://github.com/rustfs/rustfs/blob/main/SECURITY.md (only the latest release is supported)",
+    "postgres": "https://www.postgresql.org/support/versioning/ (each major's final release; no LTS line)"
   }
 }

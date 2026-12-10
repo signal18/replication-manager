@@ -65,6 +65,10 @@ func (c *Catalog) SupportOf(flavor, version string) Support {
 		return s
 	}
 	s.Line = line.String()
+	majorLine := f == "postgres" // PostgreSQL: a major is the line (17.12 is the 12th release of 17)
+	if majorLine {
+		s.Line = strconv.Itoa(line.Major)
+	}
 	t := c.Table
 	s.HasLTS = len(t.LTS[f]) > 0
 	s.Known = s.HasLTS || len(t.Lines[f]) > 0 || len(t.EndOfSupport[f]) > 0 || t.Sources[f] != ""
@@ -78,7 +82,9 @@ func (c *Catalog) SupportOf(flavor, version string) Support {
 		}
 	}
 	repo := RepoOfFlavor(f)
-	if r, err := c.GetLastMinor(repo, line); err == nil {
+	if majorLine {
+		s.LatestOfLine = c.newestOfMajor(repo, line.Major)
+	} else if r, err := c.GetLastMinor(repo, line); err == nil {
 		s.LatestOfLine = r
 	}
 	if s.HasLTS && !s.LTS {
@@ -94,4 +100,20 @@ func (c *Catalog) SupportOf(flavor, version string) Support {
 		}
 	}
 	return s
+}
+
+// newestOfMajor: the newest "major.minor" tag of a repository whose releases are two numbers
+// (PostgreSQL 17.12), "" when the list has none.
+func (c *Catalog) newestOfMajor(repo string, major int) string {
+	best, bestMinor := "", -1
+	prefix := strconv.Itoa(major) + "."
+	for _, t := range c.Tags[repo] {
+		if !strings.HasPrefix(t.Name, prefix) {
+			continue
+		}
+		if m, err := strconv.Atoi(strings.TrimPrefix(t.Name, prefix)); err == nil && m > bestMinor {
+			best, bestMinor = t.Name, m
+		}
+	}
+	return best
 }
