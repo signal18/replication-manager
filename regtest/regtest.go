@@ -284,8 +284,11 @@ var arbitrationRequired = []TestTarget{{ConfigVariableMustHave: map[string]strin
 // runs when the cluster matches at least one of them. anyCluster marks a test not classified yet,
 // which runs on every cluster.
 var testTargets = map[string][]TestTarget{
-	"testSwitchoverNoDivergenceOnOldMaster":                        anyCluster,
-	"testSwitchoverAllSlavesDelayMultimasterNoRplChecksNoSemiSync": anyCluster,
+	"testSwitchoverNoDivergenceOnOldMaster": anyCluster,
+	// turns multi-master on and switches over: on a master-slave cluster it leaves the two
+	// masters replicating from each other (a ring every later switchover takes for a virtual
+	// master, dev3 2026-12-10): a declared multi-master pair only
+	"testSwitchoverAllSlavesDelayMultimasterNoRplChecksNoSemiSync": {{TopologyTarget: []string{config.TopoMultiMaster}, NumberNodesTarget: 2}},
 	"testSwitchoverLongTransactionNoRplCheckNoSemiSync":            anyCluster,
 	"testSwitchoverLongTransactionWaitNoRplCheckNoSemiSync":        anyCluster,
 	"testSwitchoverLongQueryNoRplCheckNoSemiSync":                  anyCluster,
