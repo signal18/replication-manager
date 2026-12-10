@@ -3,6 +3,7 @@ import { Box } from '@chakra-ui/react';
 import * as d3 from 'd3';
 import { useTheme } from '../../ThemeProvider';
 import { dbuAxes, getUnitRatios } from '../../utility/unitRatios';
+import { renderRaw, unnamed } from '../../utility/graphite';
 
 // ChartGroupedDBU renders the per-server DBU picture as REQUESTED (see design):
 //   - 4 grouped bars per time bucket, one per resource axis (CPU / Mem / IO / Disk);
@@ -75,20 +76,11 @@ function ChartGroupedDBU({
       const step = context.step() / 1000;
       const size = context.size();
       const from = now - size * step;
-      const url = `/graphite/render?format=raw&target=${encodeURIComponent(`alias(${metricPath},'')`)}&from=${from}&until=${now}`;
-      const resp = await fetch(url, { signal: abortControllerRef.current.signal });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const text = await resp.text();
-      const parts = text.split('|');
-      if (parts.length !== 2) return { path: metricPath, data: [] };
-      const info = parts[0].split(',');
-      if (info.length !== 4) return { path: metricPath, data: [] };
-      const start = parseInt(info[1]) * 1000;
-      const stepMs = parseInt(info[3]) * 1000;
-      const data = parts[1].split(',').map((v, i) => ({
-        t: start + i * stepMs,
-        v: v === 'None' ? NaN : parseFloat(v),
-      }));
+      const series = await renderRaw(unnamed(metricPath), { from, until: now, signal: abortControllerRef.current.signal });
+      // one series expected (an aggregate): none or several draw nothing
+      if (series.length !== 1) return { path: metricPath, data: [] };
+      const s = series[0];
+      const data = s.values.map((v, i) => ({ t: (s.start + i * s.step) * 1000, v: v === null ? NaN : v }));
       return { path: metricPath, data };
     } catch (err) {
       if (err.name !== 'AbortError') console.error(`ChartGroupedDBU fetch ${metricPath}`, err);

@@ -3,6 +3,7 @@ import { Box, Text } from '@chakra-ui/react';
 import * as d3 from 'd3';
 import styles from '../../styles/_chartbarstack.module.scss';
 import { useTheme } from '../../ThemeProvider';
+import { renderRaw, unnamed } from '../../utility/graphite';
 
 function ChartLatchTracing({
   context,
@@ -62,27 +63,10 @@ function ChartLatchTracing({
       const size = context.size();
       const from = now - (size * step);
       const until = now;
-      const url = `/graphite/render?format=raw&target=${encodeURIComponent(`alias(${metricPath},'')`)}&from=${from}&until=${until}`;
+      const [s] = await renderRaw(unnamed(metricPath), { from, until, signal: abortControllerRef.current.signal });
 
-      const response = await fetch(url, {
-        signal: abortControllerRef.current.signal
-      });
-
-      if (!response.ok) throw new Error(`HTTP error ${response.status}`);
-
-      const text = await response.text();
-      const [meta, values] = text.split('|');
-      const [_, start, end, stepSize] = meta.split(',');
-
-      // Process values with proper handling of None values
-      const processedValues = values?.split(',').map((v, i) => {
-        const timestamp = (parseInt(start) + i * parseInt(stepSize)) * 1000;
-        const value = v === 'None' ? 0 : parseFloat(v) || 0;
-        return {
-          date: new Date(timestamp),
-          value: value
-        };
-      });
+      // a gap (None) drawn as 0
+      const processedValues = s ? s.values.map((v, i) => ({ date: new Date((s.start + i * s.step) * 1000), value: v || 0 })) : [];
 
       return {
         path: metricPath,
