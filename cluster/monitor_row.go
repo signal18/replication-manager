@@ -93,10 +93,11 @@ type MonitorRow struct {
 	RoleSuffix string `json:"roleSuffix,omitempty"`
 	State      string `json:"state"`
 	OwnRole    string `json:"ownRole,omitempty"`
-	// Status, StatusLevel: its monitor's own status in one word and its level (StatusSummary), the
-	// badge of a running product-monitored app instead of its role; "" for a server or a link
-	Status      string `json:"status,omitempty"`
-	StatusLevel string `json:"statusLevel,omitempty"`
+	// Status, StatusLevel: its monitor's own status in one word and its level (StatusSummary),
+	// internal: the GUI shows repman's one vocabulary (the row's role and state, the WARN/ERR states
+	// with their message), never a product's word (GREEN, READY, LOADING...)
+	Status      string `json:"-"`
+	StatusLevel string `json:"-"`
 	// ParentId: the row it hangs from (a link's target, a child master's or CDC link's source master)
 	ParentId string `json:"parentId,omitempty"`
 	Source   string `json:"source,omitempty"`

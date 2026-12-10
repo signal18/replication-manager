@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { Checkbox, CheckboxGroup, Flex, Select, Text, Tooltip } from '@chakra-ui/react'
 import { createColumnHelper } from '@tanstack/react-table'
 import { globalClustersService } from '../../services/globalClustersService'
-import ServerStatus, { productLevelColor, productStatusTitle } from '../../components/ServerStatus'
+import ServerStatus from '../../components/ServerStatus'
 import { supportColor, supportText } from '../../utility/releaseSupport'
 import TagPill from '../../components/TagPill'
 import DataGrid, { numericSort } from '../../components/DataGrid'
@@ -201,13 +201,13 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
       columnHelper.accessor('state', {
         header: 'State',
         cell: (info) => (
-          <Flex gap={1} justify='center' wrap='nowrap' title={productStatusTitle(info.row.original.status, info.row.original.statusLevel) || undefined}>
-            {/* an app's product status adds no pill: when it is not good, its state badge turns
-                orange or red and its tooltip says the product's word */}
+          <Flex gap={1} justify='center' wrap='nowrap'>
+            {/* an app's state (APPRUNNING, APPWARNING, FAILED) as a database's: a product's own
+                status word never shows */}
             {info.row.original.source === 'local' ? (
-              <ServerStatus state={info.getValue()} level={info.row.original.statusLevel} />
+              <ServerStatus state={info.getValue()} />
             ) : info.getValue() ? (
-              <TagPill text={info.getValue()} colorScheme={productLevelColor(info.row.original.statusLevel) || info.row.original.stateColor} />
+              <TagPill text={info.getValue()} colorScheme={info.row.original.stateColor} />
             ) : null}
             {info.row.original.isMaintenance && <TagPill text='MAINTENANCE' colorScheme='orange' />}
           </Flex>

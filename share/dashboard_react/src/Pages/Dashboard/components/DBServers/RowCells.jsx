@@ -2,7 +2,7 @@ import { Badge } from '@chakra-ui/react'
 import ChildMark from './ChildMark'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
-import ServerStatus, { stateWordOf, productStatusTitle } from '../../../../components/ServerStatus'
+import ServerStatus, { stateWordOf } from '../../../../components/ServerStatus'
 import { getColorFromServerStatus } from '../../../../utility/common'
 
 // The cells a row of the servers table shows in the table and in its card, from the row alone
@@ -16,23 +16,12 @@ export const rowBadge = (row) =>
   row.loading ? (
     loadingBadge(row.loading)
   ) : (
-    // a product-monitored app keeps its role badge (MASTER: it is the master of its data); its
-    // product's status shows only when it is not good, as the badge's colour and its tooltip
-    <span title={productStatusTitle(row.status, row.statusLevel, row.monitor) || (row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title)}>
-      <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} level={row.statusLevel} />
+    // a product-monitored app shows its role (MASTER: the master of its data) and its state as a
+    // database does; its product's health is its app state and its WARN/ERR states, never a word
+    <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
+      <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
     </span>
   )
-
-// statusBadge: a product's own status in one word (GREEN, LOADING, READONLY, OK...) coloured by its
-// level, for the app's Monitor panel only (the rows and cards keep their role badge)
-export const statusColor = (level) => (level === 'error' ? 'red' : level === 'warn' ? 'orange' : 'green')
-export const statusBadge = (word, level) => (
-  <span title={`its product's own status: ${word}`}>
-    <Badge colorScheme={statusColor(level)} variant='solid' fontSize='0.65rem' whiteSpace='normal' lineHeight='1.2' textAlign='center'>
-      {word}
-    </Badge>
-  </span>
-)
 
 // loadingBadge: an index link whose index is reloading (a version built beside the live one) or
 // loading (its init in place), at a glance in the status cell: RELOADING 42%, its phase in the title

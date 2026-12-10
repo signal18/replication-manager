@@ -581,8 +581,11 @@ app's no-route probe, so the app keeps a single state.
   OK/WARNING/ERROR from its findings; a failed check is DOWN. The level is the gravest finding's.
   A bad status is a finding, so a state of the app (APPERR0xx, debounced, its domain by
   `appProductStateDomain`, HA ones making the app warn): it alerts as a database state does. The
-  word is the badge of a running app's row (instead of a fixed MASTER), its card, and the
-  inventory STATE column.
+  word and its level are internal (not in the JSON of the row, the inventory or the app's status):
+  the GUI speaks one vocabulary for every monitor (decided 10/12, "we are here to unify"): the row
+  shows the role (MASTER) and state like a database's, the inventory the app state (APPRUNNING,
+  APPWARNING, FAILED), the WARN/ERR states their message, where the product's own term may appear;
+  the product's word stays only in the raw key/values (`status`).
 - **Tags.** The inventory TAGS of every row are the tags its configurator type selected
   (`Conf.TypeTags(m.ConfiguratorType())`): prov-db-tags for a MariaDB server, prov-postgres-tags for
   a PostgreSQL one, prov-valkey-tags for a Valkey app, none for a type without tags. (A PostgreSQL

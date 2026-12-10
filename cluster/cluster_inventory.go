@@ -43,8 +43,9 @@ type InventoryItem struct {
 	PrevState     string  `json:"prevState"`
 	// Status, StatusLevel: the monitor's own status in one word and its level (Monitor
 	// StatusSummary: a product-monitored app's GREEN, LOADING, READONLY...), "" for a server or a link
-	Status      string `json:"status,omitempty"`
-	StatusLevel string `json:"statusLevel,omitempty"`
+	// internal, as MonitorRow's: the inventory shows the row's state, never a product's word
+	Status      string `json:"-"`
+	StatusLevel string `json:"-"`
 	IsMaintenance bool    `json:"isMaintenance"`
 	CpuCores      float64 `json:"cpuCores"`
 	MemoryGB      float64 `json:"memoryGb"`

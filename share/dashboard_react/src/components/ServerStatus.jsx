@@ -51,25 +51,9 @@ export function statusColor(state) {
 // badgeWord: the word a badge shows for a state (SLAVE_ERROR for SlaveErr)
 export const badgeWord = (state) => (state ? getStatus(state).stateValue : '')
 
-// productLevelColor: the colour a product-monitored app's badge takes when its product's own status
-// is not good (MonitorRow statusLevel warn or error), null when it is good: the status never adds a
-// pill of its own, it colours the role or state badge the row already shows
-export const productLevelColor = (level) => (level === 'error' ? 'red' : level === 'warn' ? 'orange' : null)
-
-// productStatusTitle: the tooltip of that badge: the product's word and why (its findings, or the
-// failed check's error), "" when the status is good
-export const productStatusTitle = (status, level, monitor) => {
-  if (!productLevelColor(level)) return ''
-  const why = (monitor?.findings || []).map((f) => f.text).filter(Boolean).join('; ') || monitor?.error || ''
-  return why ? `${status}: ${why}` : status || ''
-}
-
 // suffix: a row's role suffix (VMaster, Idx, Cdc), in the form of -VMaster
-// level: a product-monitored app's status level (warn, error): the badge turns orange or red
-function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false, level = '' }) {
-  const base = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
-  const stateValue = base.stateValue
-  const colorScheme = productLevelColor(level) || base.colorScheme
+function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
+  const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }
   const isVirtual = `${isVirtualMaster ? '-VMaster' : ''}${suffix ? `-${suffix}` : ''}`
 
   // the state and its suffix each kept whole, in one piece of text: a long badge breaks only before

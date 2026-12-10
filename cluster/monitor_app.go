@@ -140,8 +140,10 @@ type AppProductStatus struct {
 	// Status, StatusLevel: the product's own status in one word and its level (StatusSummary),
 	// set by the plugin when its product has a word of its own (an Elasticsearch health, a Valkey
 	// loading its dataset, a ClickHouse read only), else derived from the findings (appStatusWord)
-	Status      string    `json:"status,omitempty"`
-	StatusLevel string    `json:"statusLevel,omitempty"`
+	// Internal: the GUI shows the app's state and its states (APPERR0xx with their message, where
+	// the product's own term may appear); the word stays in Values["status"] (the raw key/values)
+	Status      string    `json:"-"`
+	StatusLevel string    `json:"-"`
 	// Support: the release support of the version read (monitor_support.go), nil when unknown
 	Support *releases.Support `json:"support,omitempty"`
 	CheckedAt   time.Time `json:"checkedAt"`
