@@ -3,6 +3,7 @@ import { Badge, Box, Button, HStack, Text, Tooltip, VStack } from '@chakra-ui/re
 import { useDispatch, useSelector } from 'react-redux'
 import { addTypeTag, dropTypeTag } from '../../../redux/configSlice'
 import AddRemovePill from '../../../components/AddRemovePill'
+import AccordionComponent from '../../../components/AccordionComponent'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import TagContentModal from '../../../components/Modals/TagContentModal'
 import { configService } from '../../../services/configService'
@@ -68,7 +69,6 @@ function ConfigFragments({ selectedCluster, user, type }) {
     <Box key={`${side}-${c}`} className={styles.fragmentCategory}>
       <Box as='h5' className={styles.fragmentCategoryTitle}>
         {c}
-        <span className={styles.fragmentSide}> — {side}</span>
       </Box>
       <HStack className={styles.tags}>
         {names.length === 0 ? (
@@ -110,13 +110,19 @@ function ConfigFragments({ selectedCluster, user, type }) {
   return (
     <Box className={styles.configTagContainer}>
     <Box className={styles.fragmentColumns}>
-      <Box as='h4' className={styles.fragmentColumnTitle}>Available</Box>
-      <Box as='h4' className={styles.fragmentColumnTitle}>Used</Box>
-      {categories.map((c) => (
-        <React.Fragment key={c}>
-          {box(c, 'available', availableIn(c))}
-          {box(c, 'used', usedIn(c))}
-        </React.Fragment>
+      {['available', 'used'].map((side) => (
+        <AccordionComponent
+          key={side}
+          className={styles.accordion}
+          headerClassName={styles.accordionHeader}
+          allowToggle={false}
+          heading={side === 'available' ? 'Available' : 'Used'}
+          body={
+            <VStack className={styles.fragmentCategories}>
+              {categories.map((c) => box(c, side, side === 'available' ? availableIn(c) : usedIn(c)))}
+            </VStack>
+          }
+        />
       ))}
     </Box>
       {confirm && (

@@ -103,31 +103,18 @@
     padding: rem(4) rem(8);
     font-weight: bold;
     font-size: 0.9rem;
+    text-transform: uppercase;
   }
-  // the fragments of one configurator type (ConfigFragments): Available and Used side by side, one
-  // row per category so a category's two boxes line up; on a phone one column, each box saying its
-  // side in its title (the column titles hidden)
+  // the fragments of one configurator type (ConfigFragments): two framed panels, Available and Used,
+  // the accordion panel of the page (its dark-blue header), side by side; one column on a phone
   .fragmentColumns {
     width: 100%;
     display: grid;
     grid-template-columns: 1fr;
     gap: rem(8);
-    padding: rem(4);
-    .fragmentColumnTitle {
-      display: none;
-      font-weight: bold;
-    }
-    .fragmentSide {
-      font-weight: normal;
-    }
+    align-items: start;
     @include breakpoint('md') {
       grid-template-columns: 1fr 1fr;
-      .fragmentColumnTitle {
-        display: block;
-      }
-      .fragmentSide {
-        display: none;
-      }
     }
   }
 }
