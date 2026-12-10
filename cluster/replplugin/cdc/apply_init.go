@@ -1051,6 +1051,10 @@ func (a *applier) initRowsTotal(key string) (int64, bool) {
 	n, ok := a.initRows[key]
 	delete(a.initRows, key)
 	delete(a.initSkipped, key)
+	// the init is over: its replay state goes with it (one entry per init table otherwise kept
+	// for the life of the process)
+	delete(a.initClean, key)
+	delete(a.initLaunched, key)
 	return n, ok
 }
 

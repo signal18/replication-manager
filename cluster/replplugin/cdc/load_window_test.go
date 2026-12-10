@@ -28,6 +28,8 @@ type windowDest struct {
 	rows                map[int64]int64
 	deletes             map[int64]int
 	writes              map[int64]int
+	rewriteNoDelete     map[int64]bool          // a part written again without deleting its keys first: rows loaded twice
+	delay               map[int64]time.Duration // a part's write takes this long instead of 30 ms
 	failOnce            map[int64]bool
 	concurrent          bool
 }
@@ -48,13 +50,20 @@ func (d *windowDest) Apply(_ context.Context, _ *sqlx.Conn, _, _ string, t wire.
 	d.maxRunning = max(d.maxRunning, d.running)
 	fail := d.failOnce[seq]
 	delete(d.failOnce, seq)
+	wait := 30 * time.Millisecond
+	if w, ok := d.delay[seq]; ok {
+		wait = w
+	}
 	d.mu.Unlock()
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(wait)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.running--
 	if fail {
 		return "", errors.New("write refused")
+	}
+	if d.writes[seq] > 0 && t.Deletes == "" {
+		d.rewriteNoDelete[seq] = true
 	}
 	d.writes[seq]++
 	if t.Deletes != "" {
@@ -104,7 +113,7 @@ func windowStream(t *testing.T, q Transport, idx wire.Index, from int64, parts, 
 
 func newWindowApplier(t *testing.T, threads int) (*applier, *windowDest, wire.Index) {
 	idx := wire.Index{Name: "logs", Mode: wire.IndexModeTable, Schema: "s", Table: "t"}
-	d := &windowDest{rows: map[int64]int64{}, deletes: map[int64]int{}, writes: map[int64]int{}, failOnce: map[int64]bool{}, concurrent: true}
+	d := &windowDest{rows: map[int64]int64{}, deletes: map[int64]int{}, writes: map[int64]int{}, rewriteNoDelete: map[int64]bool{}, delay: map[int64]time.Duration{}, failOnce: map[int64]bool{}, concurrent: true}
 	dir := t.TempDir()
 	a := &applier{dest: d, cfg: wire.Config{Threads: threads, Indexes: []wire.Index{idx}}, path: filepath.Join(dir, "p.toml"), tr: &diskQueue{dir: filepath.Join(dir, "q"), maxPending: mbBytes(0)}}
 	return a, d, idx
@@ -192,14 +201,31 @@ func TestLoadWindowFailure(t *testing.T) {
 	// the parts after the failing 4 may have been written in the first round (launched beside it,
 	// or queued and written after it failed): written once or twice, never twice without a delete
 	// (rows loaded twice); 4 and the parts the next round applies again delete their keys first
-	dup := false
-	for seq := range d.writes {
-		if d.writes[seq] > d.deletes[seq]+1 || (d.writes[seq] > 1 && d.deletes[seq] < d.writes[seq]-1) {
-			dup = true
-		}
+	if d.deletes[4] != 1 || len(d.rewriteNoDelete) > 0 {
+		t.Fatalf("the parts applied again delete their keys first: deletes %v, writes %v, written again without a delete %v", d.deletes, d.writes, d.rewriteNoDelete)
 	}
-	if d.deletes[4] != 1 || dup {
-		t.Fatalf("the parts applied again delete their keys first, the next window does not: deletes %v, writes %v", d.deletes, d.writes)
+}
+
+// The order the CI once hit, made certain: part 4 fails at once while 2 and 3 are still writing,
+// and the parts after 4 go on. 2 and 3 committing after the failure must not mark the init clean:
+// the next round writes 4 and the parts after it again, each after deleting its keys.
+func TestLoadWindowFailureBeforeEarlierPartsEnd(t *testing.T) {
+	a, d, idx := newWindowApplier(t, 4)
+	last := windowStream(t, a.tr, idx, 1, 8, 10, 0, 0)
+	d.failOnce[4] = true
+	d.delay[2], d.delay[3], d.delay[4] = 200*time.Millisecond, 200*time.Millisecond, 0
+	var done wire.Applied
+	if err, _ := a.applyPending(context.Background(), nil, &done, wire.AppliedPath(a.path), nil, false); err == nil || done.Seq != 3 {
+		t.Fatalf("err %v, applied to %d, want 3", err, done.Seq)
+	}
+	if err, _ := a.applyPending(context.Background(), nil, &done, wire.AppliedPath(a.path), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if done.Seq != last {
+		t.Fatalf("applied to %d, want %d", done.Seq, last)
+	}
+	if len(d.rewriteNoDelete) > 0 || d.deletes[4] != 1 {
+		t.Fatalf("rows loaded twice: written again without a delete %v (deletes %v, writes %v)", d.rewriteNoDelete, d.deletes, d.writes)
 	}
 }
 

@@ -97,6 +97,10 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 		a.initLaunchedAt(key, c.seq)
 		w, err := a.prepareInitPart(ctx, db, idx, c.m, c.files, withDeletes, building(done, c.m.Init.Schema, c.m.Init.Table))
 		if err != nil {
+			// as a part failed in its write: the parts after it delete their keys first, whatever
+			// prepareInitPart may have done
+			partFailed = true
+			a.initPartFailed(key)
 			p.err, p.done = err, true
 			return err
 		}
