@@ -138,7 +138,7 @@ func TestAppProductMetricsSent(t *testing.T) {
 	if g == nil || g.Path != "app.dm-dwh.valkey-1" || len(g.Metrics) != len(m.Graphs()) || !g.Rates {
 		t.Fatalf("graphs %+v", g)
 	}
-	if v := app.GetAppAPIView(); v.Graphs == nil || v.Graphs.Path != g.Path {
+	if v := app.GetAppAPIView(); v.Graphs == nil || v.Graphs.Path != g.Path || v.ConfiguratorType != "valkey" {
 		t.Fatalf("API view graphs %+v", v.Graphs)
 	}
 	cl.Conf.GraphiteMetrics = false

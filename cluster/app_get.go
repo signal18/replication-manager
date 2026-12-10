@@ -155,6 +155,9 @@ type AppAPIView struct {
 	// Graphs: what the Graphs page draws of the app, its product monitor's declared values and
 	// their carbon path (monitor_graphs.go); absent without a product monitor
 	Graphs *MonitorGraphs `json:"graphs,omitempty"`
+	// ConfiguratorType: the configurator type (moduleset) the app's monitor declares, the key of its
+	// fragments in the cluster's configurator modules (Configs > Apps); "" none
+	ConfiguratorType string `json:"configuratorType,omitempty"`
 	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019)
 	TemplateDrift string `json:"templateDrift,omitempty"`
 	// CanReload: its template has a reload command (APP_RELOAD_COMMAND): its menu's Reload
@@ -183,6 +186,7 @@ type AppStateView struct {
 // after the fact.
 func (app *App) GetAppAPIView() *AppAPIView {
 	graphs := app.GraphsOf() // its monitor's declaration, read outside the lock as the checks read it
+	ctype := app.ConfiguratorType()
 	app.Lock()
 	defer app.Unlock()
 
@@ -217,6 +221,7 @@ func (app *App) GetAppAPIView() *AppAPIView {
 		TemplateDrift:         app.TemplateDrift,
 		CanReload:             appReloadCommand(app) != "",
 		Graphs:                graphs,
+		ConfiguratorType:      ctype,
 	}
 	view.States = make([]AppStateView, 0, len(app.ErrState))
 	for key, st := range app.ErrState {

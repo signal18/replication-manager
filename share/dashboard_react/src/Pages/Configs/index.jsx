@@ -9,7 +9,7 @@ import OrchestratorImages from './components/OrchestratorImages'
 import OrchestratorDisks from './components/OrchestratorDisks'
 import OrchestratorDbVM from './components/OrchestratorDbVM'
 import Certificates from './components/Certificates'
-import { AppFragments } from './components/ConfigFragments'
+import { AppTypeConfigs } from './components/ConfigFragments'
 import QueryRules from '../QueryRules'
 import { useDispatch, useSelector } from 'react-redux'
 import { getClusterCertificates } from '../../redux/clusterSlice'
@@ -78,9 +78,7 @@ function Configs({ selectedCluster, user }) {
                 ...(showQueryRules ? [<QueryRules key='queryrules' selectedCluster={selectedCluster} />] : [])
             ]}
           />,
-          <VStack key='apps' className={styles.configContainer}>
-            <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Fragments'} body={<AppFragments selectedCluster={selectedCluster} user={user} />} />
-          </VStack>,
+          <AppTypeConfigs key='apps' selectedCluster={selectedCluster} user={user} />,
           <VStack key='certificates' className={styles.configContainer}>
             <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Certificates'} body={<Certificates selectedCluster={selectedCluster} user={user} />} />
           </VStack>

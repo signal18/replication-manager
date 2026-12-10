@@ -7,6 +7,8 @@ import AccordionComponent from '../../../components/AccordionComponent'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import TagContentModal from '../../../components/Modals/TagContentModal'
 import { configService } from '../../../services/configService'
+import TabItems from '../../../components/TabItems'
+import { monitorTypes, productName } from '../../../utility/monitorTypes'
 import styles from '../styles.module.scss'
 
 // The config fragments (configurator tags) of one configurator type, the same for the databases, the
@@ -146,51 +148,94 @@ function ConfigFragments({ selectedCluster, user, type }) {
   )
 }
 
-// AppFragments: the fragments of every app configurator type of the cluster (any type but db and
-// proxy, their own tabs; CONFIGURATOR_TYPES.md): per type its moduleset, where it came from and the
-// accept of a new one, then its ConfigFragments
-export function AppFragments({ selectedCluster, user }) {
-  const modules = selectedCluster?.configurator?.modules || {}
-  const types = useMemo(() => Object.keys(modules).filter((t) => t !== 'db' && t !== 'proxy').sort(), [modules])
+// ModulesetLine: a configurator type's moduleset, where it came from and the accept of a new one
+function ModulesetLine({ selectedCluster, user, type }) {
+  const m = selectedCluster?.configurator?.modules?.[type] || {}
   const canAccept = !!user?.grants?.['db-config-accept-compliance']
   const baseURL = useSelector((state) => state?.auth?.baseURL || '')
-  const [accepting, setAccepting] = useState('')
-  const accept = async (type) => {
-    setAccepting(type)
+  const [accepting, setAccepting] = useState(false)
+  const accept = async () => {
+    setAccepting(true)
     try {
       await configService.acceptCompliance(selectedCluster?.name, baseURL, type)
     } catch {
       // the alert (WARN0168) stays: the accept is asked again
     }
-    setAccepting('')
-  }
-  if (types.length === 0) {
-    return <Text>No app of this cluster declares a configurator type yet (its monitor mode gives it: php, clickhouse, manticore...).</Text>
+    setAccepting(false)
   }
   return (
-    <VStack align='stretch' spacing={4} width='100%' className={styles.configTagContainer}>
-      {types.map((type) => {
-        const m = modules[type] || {}
-        return (
-          <Box key={type} className={styles.fragmentCategory}>
-            <HStack className={styles.fragmentCategoryTitle} spacing={3} wrap='wrap'>
-              <Text fontWeight='bold'>{type}</Text>
-              <Badge>{m.moduleset}</Badge>
-              <Badge colorScheme={m.source === 'pull' ? 'green' : 'gray'}>{m.source || 'not loaded'}</Badge>
-              {m.pendingCRC ? (
-                <>
-                  <Badge colorScheme='orange'>new moduleset waiting for its accept</Badge>
-                  <Button size='xs' colorScheme='orange' isDisabled={!canAccept} isLoading={accepting === type} onClick={() => accept(type)}>
-                    Accept
-                  </Button>
-                </>
-              ) : null}
-            </HStack>
-            <ConfigFragments selectedCluster={selectedCluster} user={user} type={type} />
-          </Box>
+    <HStack spacing={3} wrap='wrap' px={4} pt={2}>
+      <Badge>{m.moduleset}</Badge>
+      <Badge colorScheme={m.source === 'pull' ? 'green' : 'gray'}>{m.source || 'not loaded'}</Badge>
+      {m.pendingCRC ? (
+        <>
+          <Badge colorScheme='orange'>new moduleset waiting for its accept</Badge>
+          <Button size='xs' colorScheme='orange' isDisabled={!canAccept} isLoading={accepting} onClick={accept}>
+            Accept
+          </Button>
+        </>
+      ) : null}
+    </HStack>
+  )
+}
+
+// AppTypeConfigs: Configs > Apps, the same shape as Databases and Proxies: one tab per app monitor
+// type of the cluster (utility/monitorTypes, the Graphs page's list), then that type's own tabs.
+// Today a type has its Fragments (its moduleset line and ConfigFragments) when its monitor declares
+// a configurator type; the back end has no per-type sizing setting (an app's resources are its own,
+// on its page), so no Resources tab. A configurator module of the cluster no app type names (an app
+// probed by its port) gets a tab of its own.
+export function AppTypeConfigs({ selectedCluster, user }) {
+  const modules = selectedCluster?.configurator?.modules || {}
+  const apps = useSelector((state) => (state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterApps : null))
+  const [typeTab, setTypeTab] = useState(0)
+  const [subTab, setSubTab] = useState(0)
+  const types = useMemo(() => {
+    const out = monitorTypes({ apps }).filter((t) => t.kind === 'app')
+    const named = new Set(out.map((t) => t.configuratorType).filter(Boolean))
+    Object.keys(modules)
+      .filter((k) => k !== 'db' && k !== 'proxy' && !named.has(k))
+      .sort()
+      .forEach((k) => out.push({ value: `module:${k}`, name: productName(k), kind: 'app', configuratorType: k, members: [] }))
+    return out
+  }, [apps, modules])
+  if (types.length === 0) {
+    return <Text p={4}>No app in this cluster.</Text>
+  }
+  const index = Math.min(typeTab, types.length - 1)
+  return (
+    <TabItems
+      className={styles.fullWidthTabs}
+      variant='line'
+      options={types.map((t) => t.name)}
+      tabIndex={index}
+      onChange={(i) => {
+        setTypeTab(i)
+        setSubTab(0)
+      }}
+      tabContents={types.map((t) =>
+        t.configuratorType && modules[t.configuratorType] ? (
+          <TabItems
+            key={t.value}
+            className={styles.fullWidthTabs}
+            variant='line'
+            options={['Fragments']}
+            tabIndex={subTab}
+            onChange={setSubTab}
+            tabContents={[
+              <VStack key='fragments' align='stretch' spacing={0} width='100%'>
+                <ModulesetLine selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
+                <ConfigFragments selectedCluster={selectedCluster} user={user} type={t.configuratorType} />
+              </VStack>
+            ]}
+          />
+        ) : (
+          <Text key={t.value} p={4}>
+            {t.name} has no configuration in repman: its monitor declares no configurator type (moduleset).
+          </Text>
         )
-      })}
-    </VStack>
+      )}
+    />
   )
 }
 

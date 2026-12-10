@@ -12,6 +12,7 @@ import ChartGroupedDBU from '../../components/ChartGroupedDBU';
 import ChartBarStack from '../../components/ChartBarStack'
 import ChartTimeSeriesLine from '../../components/ChartTimeSeriesLine';
 import MonitorGraphs from '../../components/MonitorGraphs'
+import { monitorTypes } from '../../utility/monitorTypes'
 import RMIconButton from '../../components/RMIconButton'
 import AccordionComponent from '../../components/AccordionComponent'
 import { HiCog } from 'react-icons/hi'
@@ -29,20 +30,6 @@ function GraphSection({ heading, children }) {
   )
 }
 
-// The names of the product monitors in the type selector (the API gives the plugin's word:
-// redis, rustfs...); a product not listed shows its word capitalised.
-const productNames = {
-  clickhouse: 'ClickHouse',
-  elasticsearch: 'Elasticsearch',
-  manticore: 'Manticore',
-  memcached: 'Memcached',
-  redis: 'Valkey',
-  rustfs: 'RustFS',
-  kafka: 'Kafka',
-  rabbitmq: 'RabbitMQ',
-  php: 'PHP'
-}
-const productName = (p) => productNames[p] || (p ? p.charAt(0).toUpperCase() + p.slice(1) : 'Apps')
 
 function Graphs({ selectedCluster, onOpenSettings }) {
   const qpsRef = useRef()
@@ -110,25 +97,16 @@ function Graphs({ selectedCluster, onOpenSettings }) {
   const clusterProxies = useSelector((state) =>
     state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterProxies : null)
 
-  // The monitor types present in the cluster, each with its members. Apps and proxies are listed
-  // only when their monitor declares graphs (the API's `graphs`, cluster/monitor_graphs.go): an
-  // app probed by its port alone has nothing to draw.
-  const typeMembers = { databases: (clusterServers || []).filter((s) => s?.graphiteHost).map((s) => ({ name: s.name || s.host, value: s.graphiteHost })) }
-  const typeOptions = [{ name: 'Databases', value: 'databases' }]
-  const proxiesDrawn = (clusterProxies || []).filter((p) => p?.graphs?.metrics?.length)
-  if (proxiesDrawn.length > 0) {
-    typeOptions.push({ name: 'Proxies', value: 'proxies' })
-    typeMembers.proxies = proxiesDrawn.map((p) => ({ name: p.name || p.id, value: p.id, graphs: p.graphs }))
-  }
-  const appsByProduct = {}
-  ;(clusterApps || []).forEach((a) => {
-    if (!a?.graphs?.metrics?.length) return
-    const product = a.monitor?.product || a.config?.appMonitorMode || ''
-    ;(appsByProduct[product] = appsByProduct[product] || []).push({ name: a.name, value: a.name, graphs: a.graphs })
-  })
-  Object.keys(appsByProduct).sort((a, b) => productName(a).localeCompare(productName(b))).forEach((product) => {
-    typeOptions.push({ name: productName(product), value: `app:${product}` })
-    typeMembers[`app:${product}`] = appsByProduct[product].sort((a, b) => a.name.localeCompare(b.name))
+  // The monitor types present in the cluster (utility/monitorTypes, the list of Configs > Apps
+  // too). A proxy or an app is drawn only when its monitor declares graphs (the API's `graphs`,
+  // cluster/monitor_graphs.go): an app probed by its port alone has nothing to draw.
+  const typeMembers = {}
+  const typeOptions = []
+  monitorTypes({ servers: clusterServers, proxies: clusterProxies, apps: clusterApps }).forEach((t) => {
+    const drawn = t.kind === 'databases' ? t.members : t.members.filter((m) => m.graphs?.metrics?.length)
+    if (t.kind !== 'databases' && drawn.length === 0) return
+    typeOptions.push({ name: t.name, value: t.value })
+    typeMembers[t.value] = drawn
   })
   // a type gone (another cluster selected, the app deleted): back to the databases
   const graphType = typeMembers[selectedType] ? selectedType : 'databases'
