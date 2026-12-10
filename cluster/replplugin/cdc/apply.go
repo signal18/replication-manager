@@ -52,6 +52,9 @@ type applier struct {
 	// window) whole, no part failed since: their next parts go without a key delete
 	// (initPartDeletes)
 	initClean map[string]bool
+	// initLaunched: the furthest part of each init (InitKey) this process handed to its writers:
+	// after a failed part, the parts up to it may be written already and delete their keys first
+	initLaunched map[string]int64
 	// initRows: the rows of each init (InitKey) applied since this process made its table
 	// (initRowsFrom), told to an InitFinisher at the init's end and checked against the source's
 	// (finishInit); initSkipped, the rows left out (older than the purge horizon)

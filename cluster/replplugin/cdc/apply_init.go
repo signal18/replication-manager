@@ -1073,6 +1073,23 @@ func (a *applier) initPartsApplied(key string) {
 	a.initClean[key] = true
 }
 
+// initLaunchedTo is the furthest part of the init table key this process handed to its writers.
+func (a *applier) initLaunchedTo(key string) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.initLaunched[key]
+}
+
+// initLaunchedAt records a part of the init table key handed to the writers.
+func (a *applier) initLaunchedAt(key string, seq int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initLaunched == nil {
+		a.initLaunched = map[string]int64{}
+	}
+	a.initLaunched[key] = max(a.initLaunched[key], seq)
+}
+
 // initPartFailed: a part of the init table key failed, perhaps half written; the parts applied
 // again delete their keys first.
 func (a *applier) initPartFailed(key string) {

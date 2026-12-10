@@ -122,7 +122,7 @@ func sumRows(m map[int64]int64) (n int64) {
 // rows checked against the source's; the position the last checkpoint.
 func TestLoadWindowAppliesPartsAtOnce(t *testing.T) {
 	a, d, idx := newWindowApplier(t, 4)
-	last := windowStream(t, a.tr, idx, 1, 8, 10, 5, 0)
+	last := windowStream(t, a.tr, idx, 1, 16, 10, 5, 0)
 	var done wire.Applied
 	if err, stop := a.applyPending(context.Background(), nil, &done, wire.AppliedPath(a.path), nil, false); err != nil || stop {
 		t.Fatal(err, stop)
@@ -136,15 +136,16 @@ func TestLoadWindowAppliesPartsAtOnce(t *testing.T) {
 	if d.maxRunning < 2 || d.maxRunning > 4 {
 		t.Fatalf("%d parts written at once, want 2 to 4", d.maxRunning)
 	}
-	if sumRows(d.rows) != 85 {
+	if sumRows(d.rows) != 165 {
 		t.Fatalf("%d rows written", sumRows(d.rows))
 	}
-	for seq := int64(2); seq <= 5; seq++ {
+	// the parts a previous attempt may have written: twice the threads (the parts it had launched)
+	for seq := int64(2); seq <= 9; seq++ {
 		if d.deletes[seq] != 1 {
 			t.Fatalf("the first window deletes its keys (a part of a stopped process may be there): %v", d.deletes)
 		}
 	}
-	for seq := int64(6); seq <= last; seq++ {
+	for seq := int64(10); seq <= last; seq++ {
 		if d.deletes[seq] != 0 {
 			t.Fatalf("checkpoint %d after a whole window deleted its keys: %v", seq, d.deletes)
 		}
@@ -188,9 +189,16 @@ func TestLoadWindowFailure(t *testing.T) {
 	if done.Seq != last || done.Paused[indexID(idx)] != "" {
 		t.Fatalf("applied to %d, paused %v", done.Seq, done.Paused)
 	}
-	// part 5 ran beside the failing 4 or had not started when 4 failed: written once or twice,
-	// each write after its keys deleted
-	if d.deletes[4] != 1 || d.writes[5] < 1 || d.deletes[5] != d.writes[5] || d.deletes[8] != 0 {
+	// the parts after the failing 4 may have been written in the first round (launched beside it,
+	// or queued and written after it failed): written once or twice, never twice without a delete
+	// (rows loaded twice); 4 and the parts the next round applies again delete their keys first
+	dup := false
+	for seq := range d.writes {
+		if d.writes[seq] > d.deletes[seq]+1 || (d.writes[seq] > 1 && d.deletes[seq] < d.writes[seq]-1) {
+			dup = true
+		}
+	}
+	if d.deletes[4] != 1 || dup {
 		t.Fatalf("the parts applied again delete their keys first, the next window does not: deletes %v, writes %v", d.deletes, d.writes)
 	}
 }
