@@ -540,6 +540,26 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          className={`${styles.graph} ${styles.multiMetricGraph}`}
          title="Consumed APU — proxies + apps (Compute; plan = service-plan APU)"
        />
+        {/* Failover apps (stateful, app-stateful) — measured on the DBU track by their sensor
+            (apu.<cluster>.<app>.dbu, the same cgroup maxima projected with the database ratio), billed
+            on their own line of the statement (stateful_dbu) and shown on the Resources page as
+            "stateful apps": without this chart a cluster of stateful apps read 0 here (its Compute
+            APU chart excludes them) while both other views counted them. Plan line = their DBU
+            reservation (statefulUnits.plan). */}
+        {Number(selectedCluster?.statefulUnits?.plan) > 0 && (
+          <ChartGroupedDBU
+           context={context}
+           axes={[{ key: 'dbu', label: 'Failover apps', ratio: 1, light: '#8b5cf6', dark: '#a78bfa' }]}
+           unit='DBU'
+           dbuPaths={{ dbu: scope('sumSeries(apu.*.dbu)') }}
+           servicePaths={{}}
+           pivotPath=''
+           planDbu={Number(selectedCluster?.statefulUnits?.plan) || 0}
+           height={300}
+           className={`${styles.graph} ${styles.multiMetricGraph}`}
+           title="Consumed DBU — failover apps (stateful; plan = their DBU reservation)"
+         />
+        )}
         {/* Backup (BKU) — per-cluster LOCAL backup storage: the last backup of each server on
             the cluster's pool + the restic archive when its repository is a local path.
             bku.<cluster>.local is already in BKU (20 GB); local_bytes gives the real→unit
