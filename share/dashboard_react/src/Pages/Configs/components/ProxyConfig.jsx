@@ -6,6 +6,7 @@ import Gauge from '../../../components/Gauge'
 import RMSwitch from '../../../components/RMSwitch'
 import { Box, Flex, HStack, Text, VStack } from '@chakra-ui/react'
 import AddRemovePill from '../../../components/AddRemovePill'
+import ConfigFragments from './ConfigFragments'
 import { addProxyTag, dropProxyTag } from '../../../redux/configSlice'
 import { useDispatch, useSelector } from 'react-redux'
 import { setSetting, switchSetting, changePlanUnits } from '../../../redux/settingsSlice'
@@ -264,7 +265,18 @@ function ProxyConfig({ selectedCluster, user, part }) {
   ]
   return (
     <VStack>
-      {part === 'available' || part === 'used' ? (
+      {part === 'fragments' ? (
+        <Box className={styles.configTagContainer}>
+          <ConfigFragments
+            clusterName={selectedCluster?.name}
+            type='proxy'
+            module={selectedCluster?.configurator?.modules?.proxy}
+            canEdit={user?.grants?.['proxy-config-flag'] !== false}
+            onAdd={(tag) => dispatch(addProxyTag({ clusterName: selectedCluster?.name, tag }))}
+            onRemove={(tag) => dispatch(dropProxyTag({ clusterName: selectedCluster?.name, tag }))}
+          />
+        </Box>
+      ) : part === 'available' || part === 'used' ? (
         <Box className={styles.fragmentPanel}>{part === 'available' ? availableFragments : usedFragments}</Box>
       ) : (
         <TableType2 dataArray={partRows(dataObject, part)} className={styles.table} />

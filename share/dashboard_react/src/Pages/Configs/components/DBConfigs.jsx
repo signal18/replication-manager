@@ -11,6 +11,7 @@ import AccordionComponent from '../../../components/AccordionComponent'
 import AddRemovePill from '../../../components/AddRemovePill'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import TagContentModal from '../../../components/Modals/TagContentModal'
+import ConfigFragments from './ConfigFragments'
 import ComplianceDiffModal from '../../../components/Modals/ComplianceDiffModal'
 import CommonModal from '../../../components/Modals/CommonModal'
 import { addDBTag, dropDBTag, generateAllConfig } from '../../../redux/configSlice'
@@ -94,9 +95,10 @@ function DBUSlider({ value, isDisabled, onChange, nbNodes = 1 }) {
 }
 
 // part (#2268), the Databases tab's sub-tabs: 'resources' = System Resources (the settings);
-// 'available' / 'used' = the config fragments to add / in use; 'pinning' = Config Pinning (the
+// 'fragments' = the config fragments, available and used side by side (ConfigFragments);
+// 'available' / 'used' = the old split, unused by the Configs page; 'pinning' = Config Pinning (the
 // override files, the preserved variables); 'dynamic' = Dynamic Config. No part shows them all.
-const FRAGMENT_PARTS = ['available', 'used', 'pinning']
+const FRAGMENT_PARTS = ['fragments', 'available', 'used', 'pinning']
 function DBConfigs({ selectedCluster, user, part }) {
   const showResources = !part || part === 'resources'
   const showFragments = !part || FRAGMENT_PARTS.includes(part)
@@ -798,7 +800,16 @@ function DBConfigs({ selectedCluster, user, part }) {
       )}
       {showFragments && user?.grants['db-config-flag'] && (
         <Box className={styles.configTagContainer}>
-          {part === 'used' ? (
+          {part === 'fragments' ? (
+              <ConfigFragments
+                clusterName={selectedCluster?.name}
+                type='db'
+                module={selectedCluster?.configurator?.modules?.db}
+                canEdit={!!user?.grants?.['db-config-flag']}
+                onAdd={(tag) => dispatch(addDBTag({ clusterName: selectedCluster?.name, tag }))}
+                onRemove={(tag) => dispatch(dropDBTag({ clusterName: selectedCluster?.name, tag }))}
+              />
+          ) : part === 'used' ? (
               <HStack key='used' className={`${styles.tags} ${styles.usedFragments}`}>
                   {usingDBServerTags
                     .filter((tag) => tag?.name)

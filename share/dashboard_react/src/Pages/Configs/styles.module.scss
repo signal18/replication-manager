@@ -151,6 +151,32 @@
     font-weight: bold;
     font-size: 0.9rem;
   }
+  // the fragments of one configurator type (ConfigFragments): Available and Used side by side, one
+  // row per category so a category's two boxes line up; on a phone one column, each box saying its
+  // side in its title (the column titles hidden)
+  .fragmentColumns {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: rem(8);
+    padding: rem(4);
+    .fragmentColumnTitle {
+      display: none;
+      font-weight: bold;
+    }
+    .fragmentSide {
+      font-weight: normal;
+    }
+    @include breakpoint('md') {
+      grid-template-columns: 1fr 1fr;
+      .fragmentColumnTitle {
+        display: block;
+      }
+      .fragmentSide {
+        display: none;
+      }
+    }
+  }
 }
 .guage {
   height: rem(140);
