@@ -69,6 +69,7 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 	var parts []*streamPart // in sequence order, from the first not committed
 	var held int64
 	var failed error
+	partFailed := false // a part of this stream failed: the parts after it stay to delete first
 	var next *readCheckpoint
 	started := time.Now()
 	var total int64
@@ -85,12 +86,21 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 		p := &streamPart{cp: c}
 		parts = append(parts, p)
 		held += filesBytes(c.files)
-		// the parts that a previous attempt may have written (the first threads of the stream, its
-		// window then) delete their keys first, until a part of this process is applied whole; the
-		// parts after them are new rows (the load window's rule, kept)
-		withDeletes := deleteFirst && c.seq < first.seq+int64(threads)
+		// the parts that a previous attempt may have written delete their keys first, until a part
+		// of this process is applied whole; the parts after them are new rows. After a failed part
+		// of this process: every part it had handed to its writers (the queued ones went on
+		// writing after the failure; written again without a delete, their rows were loaded
+		// twice). After a process start: the first maxParts of the stream, what a stopped process
+		// had launched at most past its position while the parts ended in order (a slow part
+		// with many ended after it can reach further: not known after a restart)
+		withDeletes := deleteFirst && (c.seq < first.seq+int64(maxParts) || c.seq <= a.initLaunchedTo(key))
+		a.initLaunchedAt(key, c.seq)
 		w, err := a.prepareInitPart(ctx, db, idx, c.m, c.files, withDeletes, building(done, c.m.Init.Schema, c.m.Init.Table))
 		if err != nil {
+			// as a part failed in its write: the parts after it delete their keys first, whatever
+			// prepareInitPart may have done
+			partFailed = true
+			a.initPartFailed(key)
 			p.err, p.done = err, true
 			return err
 		}
@@ -139,7 +149,11 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 			held -= filesBytes(p.cp.files)
 			releaseSpool(p.cp.files)
 		}
-		a.initPartsApplied(key)
+		if !partFailed {
+			// parts that ended whole after a failed one must not mark the init clean: the next
+			// round applies the failed part and those after it again, keys deleted first
+			a.initPartsApplied(key)
+		}
 		if err := a.save(appliedPath, *done); err != nil {
 			return err
 		}
@@ -198,6 +212,7 @@ func (a *applier) applyInitStream(ctx context.Context, db *sqlx.DB, first *readC
 		case p := <-ended:
 			p.done = true
 			if p.err != nil && failed == nil {
+				partFailed = true
 				a.initPartFailed(key)
 				failed = fmt.Errorf("checkpoint %d: %w", p.cp.seq, p.err)
 			}

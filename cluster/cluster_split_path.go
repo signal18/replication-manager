@@ -30,6 +30,6 @@ func (cluster *Cluster) SplitPathAtCreation() bool {
 	cluster.Configurator.DropTag(configurator.TypeDB, "nosplitpath")
 	cluster.Conf.ProvTags = strings.Join(cluster.Configurator.Tags(configurator.TypeDB), ",")
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Cluster %s created on OpenSVC with the ZFS storage template: db tag nosplitpath dropped (inherited from the default tags), the database gets the split path layout (binlogs, InnoDB, redo and tmpdir on datasets of their own under .system)", cluster.Name)
+		"Cluster %s created on %s with the ZFS storage template: db tag nosplitpath dropped (inherited from the default tags), the database gets the split path layout (binlogs, InnoDB, redo and tmpdir on datasets of their own under .system)", cluster.Name, cluster.Orchestrator().Type())
 	return true
 }

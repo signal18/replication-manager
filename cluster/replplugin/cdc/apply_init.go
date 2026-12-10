@@ -1051,6 +1051,10 @@ func (a *applier) initRowsTotal(key string) (int64, bool) {
 	n, ok := a.initRows[key]
 	delete(a.initRows, key)
 	delete(a.initSkipped, key)
+	// the init is over: its replay state goes with it (one entry per init table otherwise kept
+	// for the life of the process)
+	delete(a.initClean, key)
+	delete(a.initLaunched, key)
 	return n, ok
 }
 
@@ -1071,6 +1075,23 @@ func (a *applier) initPartsApplied(key string) {
 		a.initClean = map[string]bool{}
 	}
 	a.initClean[key] = true
+}
+
+// initLaunchedTo is the furthest part of the init table key this process handed to its writers.
+func (a *applier) initLaunchedTo(key string) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.initLaunched[key]
+}
+
+// initLaunchedAt records a part of the init table key handed to the writers.
+func (a *applier) initLaunchedAt(key string, seq int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initLaunched == nil {
+		a.initLaunched = map[string]int64{}
+	}
+	a.initLaunched[key] = max(a.initLaunched[key], seq)
 }
 
 // initPartFailed: a part of the init table key failed, perhaps half written; the parts applied

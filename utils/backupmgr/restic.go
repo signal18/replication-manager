@@ -5659,9 +5659,15 @@ func (repo *ResticManager) UnlockRepo() error {
 	}
 
 	// restic exits non-zero when it cannot unlock (err above). Its text varies by release: 0.14 says
-	// "successfully removed N locks", 0.16 and later print nothing when no lock was there.
-	output := string(stdout) + "\n" + string(stderr)
-	if strings.Contains(output, "Fatal") {
+	// "successfully removed N locks", 0.16 and later print nothing when no lock was there. A
+	// fatal error is restic's own line ("Fatal: ..."), never a path or host that holds the word.
+	fatal := false
+	for _, line := range strings.FieldsFunc(string(stderr), func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if strings.HasPrefix(strings.TrimSpace(line), "Fatal:") {
+			fatal = true
+		}
+	}
+	if fatal {
 		return fmt.Errorf("failed to unlock repo: %s. stderr: %s", stdout, stderr)
 	}
 
