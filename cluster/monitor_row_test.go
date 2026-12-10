@@ -57,14 +57,14 @@ func TestReplicationRowOfAnIndexLink(t *testing.T) {
 		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}}}
 	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
 	row := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), []string{"sales_duck"})
-	if row.Name != "db1.parent (mariadb-cdc/DuckDB)" || row.Engine != "DuckDB" {
-		t.Errorf("name %q engine %q, want \"db1.parent (mariadb-cdc/DuckDB)\"", row.Name, row.Engine)
+	if row.Name != "db1.parent (mariadb-cdc/DuckDB, sales_duck)" || row.Engine != "DuckDB" {
+		t.Errorf("name %q engine %q, want \"db1.parent (mariadb-cdc/DuckDB, sales_duck)\"", row.Name, row.Engine)
 	}
 	if !strings.HasPrefix(row.Title, "sales_duck") {
 		t.Errorf("title %q: the index goes in the title", row.Title)
 	}
 	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "columnstore"}}
-	if mcs := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), nil); mcs.Name != "db1.parent (mariadb-cdc/ColumnStore)" {
+	if mcs := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), nil); mcs.Name != "db1.parent (mariadb-cdc/ColumnStore, sales_duck)" {
 		t.Errorf("name %q, want the engine in its own spelling", mcs.Name)
 	}
 	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}
@@ -277,5 +277,25 @@ func TestOperatorStoppedCDCLinkIsNotAnError(t *testing.T) {
 	}
 	if got := linkStoppedByOperator(dbhelper.SlaveStatus{SlaveSQLRunningState: sql.NullString{String: "not started", Valid: true}}); got != "" {
 		t.Errorf("a link not started is not stopped by its operator: %q", got)
+	}
+}
+
+// A CDC index link into an app (ClickHouse, Elasticsearch, Manticore, Memcached, Valkey) offers what
+// one into a server does: stop, start, the index reload, its status; its name says its index.
+func TestReplicationRowIntoAnApp(t *testing.T) {
+	c := &Cluster{Name: "dwh", Conf: &config.Config{FailMaxDelay: 30, RplChecks: true}}
+	app := MonitorRow{Id: "ap1", Kind: MonitorKindApp, ObjectId: "ap1", Cluster: "dwh", Product: "clickhouse"}
+	row := c.replicationRow(app, cdcIndexLink("cdc:index-sales_ch", "Yes", "Yes"), nil)
+	has := map[string]bool{}
+	for _, a := range row.Actions {
+		has[a] = true
+	}
+	for _, a := range []string{RowActionLinkStop, RowActionLinkStart, RowActionIndexReload, RowActionStatus} {
+		if !has[a] {
+			t.Errorf("action %s missing on a link into an app: %v", a, row.Actions)
+		}
+	}
+	if !strings.HasSuffix(row.Name, ", sales_ch)") {
+		t.Errorf("name %q: the index goes in the row's name", row.Name)
 	}
 }

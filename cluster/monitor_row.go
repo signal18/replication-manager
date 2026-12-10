@@ -503,7 +503,13 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	if from != "" {
 		title = label + " from " + from + " (" + kind + ")"
 	}
-	row := MonitorRow{Id: target.Id + ":" + name, Name: host + " (" + kind + ")", Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
+	// an index link names its index too: two indexes of one plugin read from the same host
+	// (sales_ap_b4 and sales_s3_b4, both s3-cdc) were two identical rows
+	rowName := host + " (" + kind + ")"
+	if isIndexLink(name) {
+		rowName = host + " (" + kind + ", " + label + ")"
+	}
+	row := MonitorRow{Id: target.Id + ":" + name, Name: rowName, Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
 		ParentId: target.Id, Source: source, Link: name, Product: target.Product, Flavor: target.Flavor, FailCount: "0/0",
 		PositionKind: target.PositionKind, Siblings: siblings, Actions: []string{}}
 	st := cluster.replicationLinkState(ss)
@@ -548,7 +554,10 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	} else if ss.LastSQLError.String != "" {
 		row.Details.Error = ss.LastSQLError.String
 	}
-	if target.Kind == MonitorKindRDBMS {
+	// a CDC link into an app (ClickHouse, Elasticsearch, Manticore, Memcached, Valkey) is stopped,
+	// started and its index reloaded as one into a server: the link actions find its feed through
+	// the cluster (appFeedLink), the reload is the index's
+	if target.Kind == MonitorKindRDBMS || (target.Kind == MonitorKindApp && KindOf(r) == ReplicationKindCDC) {
 		has := map[string]bool{}
 		for _, a := range m.Actions {
 			has[a] = true

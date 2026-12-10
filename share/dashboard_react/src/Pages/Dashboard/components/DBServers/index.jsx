@@ -1,6 +1,6 @@
 import { Fragment, useState, useMemo, useCallback } from 'react'
 import { useSelector } from 'react-redux'
-import { HiViewGrid } from 'react-icons/hi'
+import { HiViewGrid, HiX } from 'react-icons/hi'
 import { DataTable } from '../../../../components/DataTable'
 import { createColumnHelper } from '@tanstack/react-table'
 import DBServerGrid from '../DBServers/DBServerGrid'
@@ -19,7 +19,7 @@ import { listOf, linksOf, fallbackRows } from './utils'
 import RMIconButton from '../../../../components/RMIconButton'
 import { Link } from 'react-router-dom'
 import CopyToClipboard from '../../../../components/CopyToClipboard'
-import { Box, Tooltip } from '@chakra-ui/react'
+import { Box, Button, Flex, Tooltip } from '@chakra-ui/react'
 import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
@@ -301,7 +301,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // the details of a row, from what it carries: a link's, a CDC link's info, an app's monitor; a
   // server's filters and, on an analytic child's master, its indexes
-  const renderDetails = (row) => {
+  const renderDetails = (row, close) => {
     const server = serverOf(row)
     const master = clusterServers.find((s) => s?.id === clusterMasterId)
     const filters = !!server && filterRows(server, master, conf).length > 0
@@ -309,6 +309,13 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     if (!row.details && !row.cdcInfo && !row.monitor && !filters && !indexes) return null
     return (
       <>
+        {close && (
+          <Flex justify='flex-end'>
+            <Button size='xs' variant='ghost' leftIcon={<HiX />} onClick={close} aria-label='Close the details'>
+              Close
+            </Button>
+          </Flex>
+        )}
         {row.details && <LinkDetails details={row.details} />}
         {row.cdcInfo && <CDCInfo info={row.cdcInfo} remote={row.remote} />}
         {row.monitor && <MonitorPanel monitor={row.monitor} />}

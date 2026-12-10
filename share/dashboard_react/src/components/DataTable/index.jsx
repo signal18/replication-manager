@@ -43,8 +43,8 @@ export const DataTable = React.memo(function DataTable({
   enableExpandingNoSubRows = false,
   accordionMode = false,
   onExpandedChange: handleExpandedChange, // Function to handle expanded state changes
-  // renderDetails(row.original): the details of a row shown under it when expanded (a click on the
-  // row); a row it returns nothing for does not expand
+  // renderDetails(row.original, close): the details of a row shown under it when expanded (a click on
+  // the row, again to close them; close() closes them too); a row it returns nothing for does not expand
   renderDetails,
   // rowColor(row.original): the background of a row ('red', 'orange' or ''), for a table whose rows
   // do not carry a server's state word in row.state (the servers table's rows)
@@ -72,37 +72,19 @@ export const DataTable = React.memo(function DataTable({
     getRowCanExpand: (row) => (renderDetails ? !!renderDetails(row.original) : false) || (enableExpandingNoSubRows ? true : row.subRows?.length > 0),
     onGroupingChange: setGrouping,
     onSortingChange: lockSorting ? undefined : setSorting,
-    onExpandedChange: (newExpanded) => {
-      if (typeof newExpanded !== 'function') {
-        return
+    // the table's updater is applied to the PREVIOUS expanded state: called without it, a row's
+    // toggle saw no row open, so a click never closed its details and opening one closed the others
+    onExpandedChange: (updater) => {
+      const next = (prev) => {
+        const n = typeof updater === 'function' ? updater(prev) : updater
+        if (!accordionMode || n === true) return n
+        const keys = Object.keys(n || {})
+        const added = keys.filter((k) => !(prev && prev[k]))
+        // accordion: the row just opened alone, or none when the open one was closed
+        return added.length > 0 ? { [added[added.length - 1]]: true } : keys.length > 0 ? { [keys[keys.length - 1]]: true } : {}
       }
-
-      newExpanded = newExpanded()
-
-      if (setExpanded) {
-        setExpanded((prevExpanded) => {
-          const keys = Object.keys(newExpanded)
-          const prevKeys = Object.keys(prevExpanded)
-          if (accordionMode) {
-            console.log('Accordion mode enabled, setting last key as expanded')
-            return keys.length > 0 ? { [keys[keys.length - 1]]: true } : prevKeys.length > 0 ? prevExpanded : {}
-          } else {
-            return newExpanded
-          }
-        })
-      }
-
-      if (handleExpandedChange) {
-        handleExpandedChange((prevExpanded) => {
-          const keys = Object.keys(newExpanded)
-          const prevKeys = Object.keys(prevExpanded)
-          if (accordionMode) {
-            return keys.length > 0 ? { [keys[keys.length - 1]]: true } : prevKeys.length > 0 ? prevExpanded : {}
-          } else {
-            return newExpanded
-          }
-        })
-      }
+      setExpanded((prev) => next(prev))
+      if (handleExpandedChange) handleExpandedChange((prev) => next(prev))
     },
     enableSortingRemoval: false,
     getSortedRowModel: getSortedRowModel(),
@@ -167,7 +149,7 @@ export const DataTable = React.memo(function DataTable({
               if (row.getIsGrouped()) {
                 return (<GroupHeaderRow key={row.id} row={row} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />)
               } else {
-                const details = renderDetails && row.getIsExpanded() ? renderDetails(row.original) : null
+                const details = renderDetails && row.getIsExpanded() ? renderDetails(row.original, () => row.toggleExpanded(false)) : null
                 return (
                   <Fragment key={index}>
                     <DataRow row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} rowColorOf={rowColor} />

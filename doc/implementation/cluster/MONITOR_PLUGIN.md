@@ -221,6 +221,13 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   refills its table, WARN0352 while it reloads), and an app's `POST .../apps/{app}/actions/reload`
   (app-config: its template's APP_RELOAD_COMMAND through the orchestrator's `ReloadAppService`,
   OpenSVC's task#reload, the step a live resize ends with; disabled in the menu without one).
+  A CDC index link into an app (ClickHouse, Elasticsearch, Manticore, Memcached, Valkey) offers the
+  same Stop Link, Start Link and Reload Index as one into a server (10/12: its menu had only Show
+  Status and Edit Index; the link actions find its feed through the cluster, `appFeedLink`). An
+  index link's row name ends with its index, `host (plugin, index)`: two indexes of one plugin read
+  from one host were two identical rows. A row's details open and close on a click of its logo or
+  name, and a Close button above them closes them too (the table applied its expand updater to no
+  previous state: a click never closed them, and opening one closed the others).
 - **A link stopped by its operator (03/12):** a CDC link whose stop action switched it off
   (`enabled = false`) reports `Slave_SQL_Running_State` "stopped by operator at <time>" (the TOML's
   last write) and no error; its row is a stopped replica, as a native channel stopped by hand:
