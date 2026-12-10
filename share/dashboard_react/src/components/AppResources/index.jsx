@@ -118,7 +118,7 @@ function AppResources({ clusterName, appId, appConfig, config, user }) {
     const memMB = parseFloat(convertSize(provAppMemory, 'M', 'M')) || 0
     const mem = memMB >= 1024 ? `${+(memMB / 1024).toFixed(1)}GB` : `${memMB}MB`
     const disk = parseFloat(convertSize(provAppDiskSize, 'G', 'G')) || 0
-    return `${parseInt(provAppCpuCores) || 0} cores, ${mem} mem, ${disk}GB disk per instance`
+    return `${parseInt(provAppCpuCores) || 0} cores, ${mem} mem, ${disk}GB disk`
   }, [provAppCpuCores, provAppMemory, provAppDiskSize])
   const formatAppUnit = useCallback((unit) => {
     const mem = unit * baseMem
@@ -129,7 +129,7 @@ function AppResources({ clusterName, appId, appConfig, config, user }) {
   const sliderLabel = useCallback(
     (unit) =>
       unit === sliderDisplayValue
-        ? `${unit} ${unitName} planned — declared ${declaredLabel}`
+        ? `${unit} ${unitName} per instance — declared ${declaredLabel}`
         : `set ${formatAppUnit(unit)}`,
     [sliderDisplayValue, unitName, declaredLabel, formatAppUnit]
   )
