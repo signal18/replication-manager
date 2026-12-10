@@ -106,17 +106,19 @@ function ServerMenu({
   // line or the environment): the API refuses its removal, it would come back at the next start
   const hostsLock = useClusterSettingLock('db-servers-hosts')
   const inSystemServerList = useMemo(() => {
-    if (!hostsLock || !row?.host) return false
-    const port = String(row.port || '3306')
+    // the entry the server was made from (hostCnf: a short name where its host is the FQDN)
+    const entry = String(row?.hostCnf || '')
+    if (!hostsLock || !entry) return false
+    const [eh, ep] = entry.split(':')
     return String(hostsLock.value || '')
       .split(',')
       .map((h) => h.trim())
       .filter(Boolean)
       .some((h) => {
         const [hh, hp] = h.split(':')
-        return hh.toLowerCase() === String(row.host).toLowerCase() && (hp || '3306').split('/')[0] === port
+        return hh.toLowerCase() === eh.toLowerCase() && (hp || '3306').split('/')[0] === (ep || '3306').split('/')[0]
       })
-  }, [hostsLock, row?.host, row?.port])
+  }, [hostsLock, row?.hostCnf])
 
   // State for basic ConfirmModal (used for all non-reseed operations)
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)

@@ -41,9 +41,11 @@ func (cluster *Cluster) immutableHosts() []string {
 	return splitHosts(fmt.Sprintf("%v", v))
 }
 
-// InImmutableServerList tells whether host:port is a server of the system config list.
-func (cluster *Cluster) InImmutableServerList(host, port string) bool {
-	return hostInList(cluster.immutableHosts(), host+":"+port)
+// inImmutableServerList tells whether a monitored server was made from an entry of the system
+// config list (its HostCnf: the entry as written there, a short name where the server's host is
+// its FQDN).
+func (cluster *Cluster) inImmutableServerList(s *ServerMonitor) bool {
+	return s != nil && hostInList(cluster.immutableHosts(), s.HostCnf)
 }
 
 // hostsWithAdded is db-servers-hosts with the servers added on top of a system config list, each
