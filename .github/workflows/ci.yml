@@ -41,6 +41,10 @@ jobs:
           go build -tags clients -o /tmp/replication-manager-cli .
           go build -tags arbitrator -o /tmp/replication-manager-arb .
 
+      - name: Tools the tests call
+        # utils/backupmgr drives the restic binary, as on a monitor host
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq restic
+
       - name: Go tests
         # graphite/{carbon,expr,logging,persister,receiver} are the in-tree copy of go-carbon and
         # carbonapi: their upstream tests have failed since the copy routed its logs through logrus
