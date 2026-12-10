@@ -299,3 +299,26 @@ func TestReplicationRowIntoAnApp(t *testing.T) {
 		t.Errorf("name %q: the index goes in the row's name", row.Name)
 	}
 }
+
+// An index link row (re)loading carries a badge: a version built beside (its phase and percent,
+// the wait for the source query while no row is read), or an init in place (rows read against the
+// estimate); none once loaded.
+func TestIndexLoading(t *testing.T) {
+	if l := indexLoading("applying", nil, nil); l != nil {
+		t.Fatalf("a loaded index: %+v", l)
+	}
+	b := &IndexBuild{Phase: "loading", Percent: 42}
+	if l := indexLoading("applying", b, nil); l == nil || l.Kind != "reload" || l.Percent != 42 {
+		t.Fatalf("%+v", l)
+	}
+	w := &wire.InitProgress{Waiting: "waiting for the source query, 7 s"}
+	if l := indexLoading("applying", &IndexBuild{Phase: "loading", Percent: 0}, w); l.Phase != "waiting for the source" || l.Note != w.Waiting {
+		t.Fatalf("%+v", l)
+	}
+	if l := indexLoading("init", nil, &wire.InitProgress{Rows: 25, Estimate: 100}); l == nil || l.Kind != "load" || l.Percent != 25 {
+		t.Fatalf("%+v", l)
+	}
+	if l := indexLoading("init", nil, &wire.InitProgress{Rows: 25, Estimate: 100, DoneAt: "x"}); l != nil {
+		t.Fatalf("an init done: %+v", l)
+	}
+}

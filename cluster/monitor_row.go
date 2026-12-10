@@ -7,7 +7,9 @@ package cluster
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 )
@@ -123,7 +125,10 @@ type MonitorRow struct {
 	SemiSyncSlave  bool     `json:"semiSyncSlave"`
 	Actions        []string `json:"actions"`
 	// the details of the expanded row and the card: a link's, a CDC link's, an app's product monitor
-	Details *RowLinkDetails   `json:"details,omitempty"`
+	Details *RowLinkDetails `json:"details,omitempty"`
+	// Loading: an index link whose index is being loaded (its first init in place) or reloaded (a
+	// version built beside the live one), the badge its row shows instead of its role; nil none
+	Loading *RowLoading       `json:"loading,omitempty"`
 	CDCInfo *CDCInfo          `json:"cdcInfo,omitempty"`
 	Remote  *CDCRemote        `json:"remote,omitempty"`
 	Monitor *AppProductStatus `json:"monitor,omitempty"`
@@ -148,6 +153,44 @@ type RowLinkDetails struct {
 	// domain); its delay in seconds is the row's
 	LagTransactions int64  `json:"lagTransactions"`
 	Error           string `json:"error,omitempty"`
+	// Build, Init: an index link's version being built beside the live one (its phase, rows,
+	// partitions, rate, its UUID) and its init's read (rows read, the source's estimate, the wait for
+	// the source query), as the index card of the analytic child's settings shows them; nil none
+	Build *IndexBuild        `json:"build,omitempty"`
+	Init  *wire.InitProgress `json:"initProgress,omitempty"`
+}
+
+// RowLoading is the badge of an index link row while its index loads: Kind "reload" (a version
+// built beside the live one) or "load" (an init in place, the index not serving yet), Percent of
+// its phase (-1 unknown), Phase the build's (reading, loading, finishing, catching-up, waiting) or
+// "waiting for the source" while its source query has sent no row, Note what it waits for.
+type RowLoading struct {
+	Kind    string `json:"kind"`
+	Phase   string `json:"phase"`
+	Percent int    `json:"percent"`
+	Note    string `json:"note,omitempty"`
+}
+
+// indexLoading is the loading of an index link row from its index's build and init, nil when the
+// index is neither being built beside nor loaded in place.
+func indexLoading(state string, b *IndexBuild, in *wire.InitProgress) *RowLoading {
+	switch {
+	case b != nil:
+		l := &RowLoading{Kind: "reload", Phase: b.Phase, Percent: b.Percent, Note: b.Waiting}
+		if in != nil && in.Waiting != "" && b.RowsRead == 0 {
+			l.Phase, l.Note = "waiting for the source", in.Waiting
+		}
+		return l
+	case state == "init" && in != nil && in.DoneAt == "":
+		l := &RowLoading{Kind: "load", Phase: "loading", Percent: -1, Note: in.Waiting}
+		if in.Waiting != "" {
+			l.Phase = "waiting for the source"
+		} else if in.Estimate > 0 {
+			l.Percent = int(min(100, in.Rows*100/in.Estimate))
+		}
+		return l
+	}
+	return nil
 }
 
 // rowRoleState splits a server state word into the row's role and state; rowStateWord joins them
@@ -553,6 +596,21 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 		row.Details.Error = ss.LastIOError.String
 	} else if ss.LastSQLError.String != "" {
 		row.Details.Error = ss.LastSQLError.String
+	}
+	// an index (re)loading: its progress in the details and the row's badge, from its feed's status
+	// as the index card shows it (indexStateOf, indexBuildOf), read at each poll of the table
+	if isIndexLink(name) {
+		if c, ok := r.(CDCReplication); ok {
+			if feed, err := c.Feed(); err == nil && feed.Running && feed.Status != nil {
+				idx := strings.TrimPrefix(name, cdcLinkPrefix+replPluginIndexDestPrefix)
+				f := indexStateOf(idx, feed.Status)
+				row.Details.Build = indexBuildOf(idx, feed.Status, time.Now())
+				if f.Init != nil && f.Init.DoneAt == "" {
+					row.Details.Init = f.Init
+				}
+				row.Loading = indexLoading(f.State, row.Details.Build, row.Details.Init)
+			}
+		}
 	}
 	// a CDC link into an app (ClickHouse, Elasticsearch, Manticore, Memcached, Valkey) is stopped,
 	// started and its index reloaded as one into a server: the link actions find its feed through

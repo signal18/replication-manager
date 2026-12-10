@@ -228,6 +228,13 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
   from one host were two identical rows. A row's details open and close on a click of its logo or
   name, and a Close button above them closes them too (the table applied its expand updater to no
   previous state: a click never closed them, and opening one closed the others).
+  While an index loads or reloads, its link row shows it: the status cell is a RELOADING n% badge
+  (a version built beside the live one) or LOADING n% (an init in place) instead of the role, its
+  phase and what it waits for in the title (`MonitorRow.loading`, `indexLoading`); its details and
+  card start with the progress the index card of the analytic child's settings shows (`details.build`,
+  `details.initProgress`: the phase, "waiting for the source query, N s", rows loaded of total or
+  partitions done of total, rate and time left, elapsed, the version built beside), refreshed by
+  the table's polling. No new column.
 - **A link stopped by its operator (03/12):** a CDC link whose stop action switched it off
   (`enabled = false`) reports `Slave_SQL_Running_State` "stopped by operator at <time>" (the TOML's
   last write) and no error; its row is a stopped replica, as a native channel stopped by hand:

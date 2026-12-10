@@ -1,3 +1,4 @@
+import { Badge } from '@chakra-ui/react'
 import ChildMark from './ChildMark'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
@@ -11,11 +12,29 @@ import { getColorFromServerStatus } from '../../../../utility/common'
 // says what carries it (mariadb-cdc/InnoDB): its badge is the plain SLAVE, SLAVE_LATE, SLAVE_ERROR
 export const rowSuffix = (row) => (row?.kind === 'replication' ? '' : row?.roleSuffix || '')
 
-export const rowBadge = (row) => (
-  <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
-    <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
-  </span>
-)
+export const rowBadge = (row) =>
+  row.loading ? (
+    loadingBadge(row.loading)
+  ) : (
+    <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
+      <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
+    </span>
+  )
+
+// loadingBadge: an index link whose index is reloading (a version built beside the live one) or
+// loading (its init in place), at a glance in the status cell: RELOADING 42%, its phase in the title
+export const loadingBadge = (l) => {
+  const word = l.kind === 'reload' ? 'RELOADING' : 'LOADING'
+  const pct = l.percent >= 0 ? ` ${l.percent}%` : ''
+  return (
+    <span title={`${word.toLowerCase()}: ${l.phase}${l.note ? ` (${l.note})` : ''}`}>
+      <Badge colorScheme='blue' variant='solid' fontSize='0.65rem'>
+        {word}
+        {pct}
+      </Badge>
+    </span>
+  )
+}
 
 // the logo, then the slot of the signal: the signal of a link between two clusters, else the └→ of
 // a row hanging from another; the cell keeps its width on every row
