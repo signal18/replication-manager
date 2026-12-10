@@ -2,8 +2,9 @@
   0% {
     opacity: 1;
   }
+  // the low point stays readable, as the status badges' (TagPill)
   50% {
-    opacity: 0;
+    opacity: 0.5;
   }
   100% {
     opacity: 1;
@@ -55,6 +56,10 @@
 
 .blinking {
   animation: blink 1s infinite;
+  // no blinking for a viewer who asked for less motion
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 }
 
 // the count bubble outside a header pill (CountPill): in the flow instead of on the pill's
