@@ -1,6 +1,7 @@
-import React, { useState } from 'react'
-import { Box, HStack, Text, Tooltip } from '@chakra-ui/react'
-import { useSelector } from 'react-redux'
+import React, { useMemo, useState } from 'react'
+import { Badge, Box, Button, HStack, Text, Tooltip, VStack } from '@chakra-ui/react'
+import { useDispatch, useSelector } from 'react-redux'
+import { addTypeTag, dropTypeTag } from '../../../redux/configSlice'
 import AddRemovePill from '../../../components/AddRemovePill'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import TagContentModal from '../../../components/Modals/TagContentModal'
@@ -15,16 +16,26 @@ import styles from '../styles.module.scss'
 // the eye shows the files a fragment writes. A fragment claimed by a consumer (an analytic index, a
 // monitor) cannot be dropped and says who claims it.
 //
-//   type: the configurator type (db, proxy, clickhouse...), for the content of a fragment
-//   module: selectedCluster.configurator.modules[type] ({ catalogue: [{name, category}], tags, claims })
+//   type: the configurator type (db, proxy, clickhouse...): its module is the one catalogue read
+//   (selectedCluster.configurator.modules[type]: { catalogue: [{name, category}], tags, claims }), its
+//   add and drop the one route of every type (add-tag / drop-tag/{type}/{tag}, addTypeTag / dropTypeTag)
 
 // the databases' long-standing order first, any other category after, alphabetically
 const CATEGORY_ORDER = ['replication', 'log', 'engine', 'optimizer', 'disk', 'network', 'security', 'charset', 'memory', 'system']
 const NOT_IN_CATALOGUE = 'not in the catalogue'
 const rank = (c) => (c === NOT_IN_CATALOGUE ? 1000 : CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : 100)
 
-function ConfigFragments({ clusterName, type, module, canEdit, onAdd, onRemove }) {
+// the grant that edits a type's fragments: the proxies' own, the databases' for every other type
+const editGrant = (type) => (type === 'proxy' ? 'proxy-config-flag' : 'db-config-flag')
+
+function ConfigFragments({ selectedCluster, user, type }) {
+  const dispatch = useDispatch()
   const baseURL = useSelector((state) => state?.auth?.baseURL || '')
+  const clusterName = selectedCluster?.name
+  const module = selectedCluster?.configurator?.modules?.[type]
+  const canEdit = !!user?.grants?.[editGrant(type)]
+  const onAdd = (tag) => dispatch(addTypeTag({ clusterName, type, tag }))
+  const onRemove = (tag) => dispatch(dropTypeTag({ clusterName, type, tag }))
   const [confirm, setConfirm] = useState(null)
   const [content, setContent] = useState({ open: false, tagName: '', data: null })
   const catalogue = module?.catalogue || []
@@ -97,6 +108,7 @@ function ConfigFragments({ clusterName, type, module, canEdit, onAdd, onRemove }
     </Box>
   )
   return (
+    <Box className={styles.configTagContainer}>
     <Box className={styles.fragmentColumns}>
       <Box as='h4' className={styles.fragmentColumnTitle}>Available</Box>
       <Box as='h4' className={styles.fragmentColumnTitle}>Used</Box>
@@ -106,6 +118,7 @@ function ConfigFragments({ clusterName, type, module, canEdit, onAdd, onRemove }
           {box(c, 'used', usedIn(c))}
         </React.Fragment>
       ))}
+    </Box>
       {confirm && (
         <ConfirmModal
           isOpen={true}
@@ -124,6 +137,54 @@ function ConfigFragments({ clusterName, type, module, canEdit, onAdd, onRemove }
         data={content.data}
       />
     </Box>
+  )
+}
+
+// AppFragments: the fragments of every app configurator type of the cluster (any type but db and
+// proxy, their own tabs; CONFIGURATOR_TYPES.md): per type its moduleset, where it came from and the
+// accept of a new one, then its ConfigFragments
+export function AppFragments({ selectedCluster, user }) {
+  const modules = selectedCluster?.configurator?.modules || {}
+  const types = useMemo(() => Object.keys(modules).filter((t) => t !== 'db' && t !== 'proxy').sort(), [modules])
+  const canAccept = !!user?.grants?.['db-config-accept-compliance']
+  const baseURL = useSelector((state) => state?.auth?.baseURL || '')
+  const [accepting, setAccepting] = useState('')
+  const accept = async (type) => {
+    setAccepting(type)
+    try {
+      await configService.acceptCompliance(selectedCluster?.name, baseURL, type)
+    } catch {
+      // the alert (WARN0168) stays: the accept is asked again
+    }
+    setAccepting('')
+  }
+  if (types.length === 0) {
+    return <Text>No app of this cluster declares a configurator type yet (its monitor mode gives it: php, clickhouse, manticore...).</Text>
+  }
+  return (
+    <VStack align='stretch' spacing={4} width='100%' className={styles.configTagContainer}>
+      {types.map((type) => {
+        const m = modules[type] || {}
+        return (
+          <Box key={type} className={styles.fragmentCategory}>
+            <HStack className={styles.fragmentCategoryTitle} spacing={3} wrap='wrap'>
+              <Text fontWeight='bold'>{type}</Text>
+              <Badge>{m.moduleset}</Badge>
+              <Badge colorScheme={m.source === 'pull' ? 'green' : 'gray'}>{m.source || 'not loaded'}</Badge>
+              {m.pendingCRC ? (
+                <>
+                  <Badge colorScheme='orange'>new moduleset waiting for its accept</Badge>
+                  <Button size='xs' colorScheme='orange' isDisabled={!canAccept} isLoading={accepting === type} onClick={() => accept(type)}>
+                    Accept
+                  </Button>
+                </>
+              ) : null}
+            </HStack>
+            <ConfigFragments selectedCluster={selectedCluster} user={user} type={type} />
+          </Box>
+        )
+      })}
+    </VStack>
   )
 }
 

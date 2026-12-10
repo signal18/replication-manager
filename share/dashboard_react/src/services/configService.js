@@ -4,10 +4,6 @@ export const configService = {
   cloud18S3Engine,
   addTypeTag,
   dropTypeTag,
-  addDBTag,
-  dropDBTag,
-  addProxyTag,
-  dropProxyTag,
   generateConfig,
   generateAllConfigs,
   preserveConfigPath,
@@ -30,22 +26,6 @@ function addTypeTag(clusterName, type, tag, baseURL) {
 
 function dropTypeTag(clusterName, type, tag, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/drop-tag/${type}/${tag}`)
-}
-
-function addDBTag(clusterName, tag, baseURL) {
-  return addTypeTag(clusterName, 'db', tag, baseURL)
-}
-
-function dropDBTag(clusterName, tag, baseURL) {
-  return dropTypeTag(clusterName, 'db', tag, baseURL)
-}
-
-function addProxyTag(clusterName, tag, baseURL) {
-  return addTypeTag(clusterName, 'proxy', tag, baseURL)
-}
-
-function dropProxyTag(clusterName, tag, baseURL) {
-  return dropTypeTag(clusterName, 'proxy', tag, baseURL)
 }
 
 function generateConfig(clusterName, host, port, baseURL) {
