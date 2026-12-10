@@ -543,20 +543,20 @@ func (cluster *Cluster) replicationRow(target MonitorRow, r Replication, sibling
 	// parentheses what carries it (linkKind: the plugin, "replication" for a native channel); the
 	// link itself (its index, its channel) is in its title and its details
 	engine := cluster.linkEngine(target, r, name)
-	kind := linkKind(r, engine)
 	host := linkSourceHost(r, ss)
 	if host == "" {
 		host = label
 	}
-	title := label + " (" + kind + ")"
-	if from != "" {
-		title = label + " from " + from + " (" + kind + ")"
+	// its name: <source host>/<link> (an index link's index, a channel's name; the host alone for
+	// the default native channel): what carries it (its plugin, its engine) is the row's logo and its
+	// details' Plugin line, never repeated in the name (Stéphane, 10/12); its title the same, with
+	// the source's port
+	rowName, title := host, label
+	if label != "default" {
+		rowName = host + "/" + label
 	}
-	// an index link names its index too: two indexes of one plugin read from the same host
-	// (sales_ap_b4 and sales_s3_b4, both s3-cdc) were two identical rows
-	rowName := host + " (" + kind + ")"
-	if isIndexLink(name) {
-		rowName = host + " (" + kind + ", " + label + ")"
+	if from != "" {
+		title = from + "/" + label
 	}
 	row := MonitorRow{Id: target.Id + ":" + name, Name: rowName, Title: title, Engine: engine, Kind: MonitorKindReplication, ObjectId: target.ObjectId, Cluster: target.Cluster,
 		ParentId: target.Id, Source: source, Link: name, Product: target.Product, Flavor: target.Flavor, FailCount: "0/0",
@@ -652,28 +652,6 @@ func linkSourceHost(r Replication, ss dbhelper.SlaveStatus) string {
 		return e.Host
 	}
 	return ss.MasterHost.String
-}
-
-// linkKind is what carries a link, as its row's name says it: "replication" for a native channel,
-// else its plugin's short name (repl-mariadb- dropped: mariadb-cdc, s3-cdc, memcached-cdc,
-// postgresql-cdc...), followed by the engine it writes into when the plugin's name does not say it
-// (mariadb-cdc/InnoDB, mariadb-cdc/ColumnStore). A feed from another engine (a capture source,
-// repl-<engine>-mariadb-cdc: CDC_SOURCES.md) is "<engine>-feed": postgresql-feed.
-func linkKind(r Replication, engine string) string {
-	if KindOf(r) == ReplicationKindNative {
-		return "replication"
-	}
-	if src := feedSourceEngine(r.Plugin().Name); src != "" {
-		return src + "-feed"
-	}
-	short := strings.TrimPrefix(r.Plugin().Name, "repl-mariadb-")
-	if short == "" {
-		return engine
-	}
-	if short == "mariadb-cdc" && engine != "" {
-		return short + "/" + engine
-	}
-	return short
 }
 
 // feedSourceEngine is the source engine of a capture-source plugin (repl-<engine>-<target>-cdc

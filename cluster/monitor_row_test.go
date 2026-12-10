@@ -57,15 +57,15 @@ func TestReplicationRowOfAnIndexLink(t *testing.T) {
 		ReplicationPluginIndexes: []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}}}
 	master := MonitorRow{Id: "db1", Kind: MonitorKindRDBMS, ObjectId: "db1", Cluster: "dwh", Product: "mariadb", Flavor: "mariadb"}
 	row := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), []string{"sales_duck"})
-	if row.Name != "db1.parent (mariadb-cdc/DuckDB, sales_duck)" || row.Engine != "DuckDB" {
-		t.Errorf("name %q engine %q, want \"db1.parent (mariadb-cdc/DuckDB, sales_duck)\"", row.Name, row.Engine)
+	if row.Name != "db1.parent/sales_duck" || row.Engine != "DuckDB" {
+		t.Errorf("name %q engine %q, want \"db1.parent/sales_duck\"", row.Name, row.Engine)
 	}
-	if !strings.HasPrefix(row.Title, "sales_duck") {
+	if !strings.HasSuffix(row.Title, "/sales_duck") {
 		t.Errorf("title %q: the index goes in the title", row.Title)
 	}
 	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "columnstore"}}
-	if mcs := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), nil); mcs.Name != "db1.parent (mariadb-cdc/ColumnStore, sales_duck)" {
-		t.Errorf("name %q, want the engine in its own spelling", mcs.Name)
+	if mcs := c.replicationRow(master, cdcIndexLink("cdc:index-sales_duck", "Yes", "Yes"), nil); mcs.Engine != "ColumnStore" || mcs.Name != "db1.parent/sales_duck" {
+		t.Errorf("name %q engine %q, want the engine in its own spelling, out of the name", mcs.Name, mcs.Engine)
 	}
 	c.Conf.ReplicationPluginIndexes = []config.ReplicationPluginIndex{{Name: "sales_duck", TargetEngine: "DuckDB"}}
 	if row.Kind != MonitorKindReplication || row.ParentId != "db1" || row.ObjectId != "db1" || row.Link != "cdc:index-sales_duck" {
@@ -206,8 +206,8 @@ func TestReplicationRowOfAPostgreSQLFeed(t *testing.T) {
 	row.SecondsBehindMaster = sql.NullInt64{Int64: 4, Valid: true}
 	link := &cdcReplication{replicationBase: replicationBase{manifest: defaultCDCManifest(ReplicationPluginPostgreSQLMariaDBCDC), name: "cdc:feed", row: row}}
 	r := c.replicationRow(master, link, nil)
-	if r.Name != "pg1.src.svc.cloud18 (postgresql-feed)" {
-		t.Errorf("name %q, want \"pg1.src.svc.cloud18 (postgresql-feed)\"", r.Name)
+	if !strings.HasPrefix(r.Name, "pg1.src.svc.cloud18/") || strings.Contains(r.Name, "(") {
+		t.Errorf("name %q, want \"pg1.src.svc.cloud18/<link>\"", r.Name)
 	}
 	if r.Role != stateSlave || r.RoleSuffix != "" || r.State != RowStateRunning || r.ParentId != "db1" {
 		t.Errorf("badge %s-%s %s under %q, want a plain Slave under db1", r.Role, r.RoleSuffix, r.State, r.ParentId)
@@ -295,7 +295,7 @@ func TestReplicationRowIntoAnApp(t *testing.T) {
 			t.Errorf("action %s missing on a link into an app: %v", a, row.Actions)
 		}
 	}
-	if !strings.HasSuffix(row.Name, ", sales_ch)") {
+	if !strings.HasSuffix(row.Name, "/sales_ch") {
 		t.Errorf("name %q: the index goes in the row's name", row.Name)
 	}
 }

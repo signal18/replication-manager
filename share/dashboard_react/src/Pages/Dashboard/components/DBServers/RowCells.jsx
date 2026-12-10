@@ -70,25 +70,7 @@ const cardColors = { SlaveErr: 'orange', SlaveLate: 'orange', Suspect: 'orange',
 export const rowCardColor = (row) => cardColors[stateWordOf(row?.role, row?.state)] || ''
 
 
-// rowName: a link row's name, "<source host> (<plugin>)": the host it reads from without its port,
-// then what carries it, its plugin's short name (repl-mariadb- dropped) followed by the engine it
-// writes into when that name does not say it (mariadb-cdc/InnoDB), "replication" for a native
-// channel; the link (its index) stays in the title and the details. The back end names it so
-// (monitor_row.go linkKind); an older back end's name ("<index> (<engine>)", "<index> from
-// <host>:<port>") is read into the same form from the row's details. Any other row: its name.
-const engineOfProduct = { mariadb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', postgresql: 'PostgreSQL', memcached: 'Memcached', valkey: 'Valkey', redis: 'Redis', manticore: 'Manticore', mysql: 'MySQL', clickhouse: 'ClickHouse' }
-const engineNames = { innodb: 'InnoDB', columnstore: 'ColumnStore', duckdb: 'DuckDB', s3: 'S3', aria: 'Aria', 'aria-packed': 'Aria packed', myisam: 'MyISAM', rocksdb: 'RocksDB' }
-const pluginOfProduct = { mariadb: 'mariadb-cdc', columnstore: 'mariadb-cdc', duckdb: 'mariadb-cdc', s3: 's3-cdc', postgresql: 'postgresql-cdc', memcached: 'memcached-cdc', valkey: 'valkey-cdc', redis: 'valkey-cdc', manticore: 'manticore-cdc', elasticsearch: 'elasticsearch-cdc', kafka: 'kafka-cdc', rabbitmq: 'rabbitmq-cdc', clickhouse: 'clickhouse-cdc' }
-export const rowName = (row) => {
-  if (row?.kind !== 'replication') return row?.name || ''
-  const name = String(row.name || '')
-  const d = row.details || {}
-  const from = String(d.from || (name.includes(' from ') ? name.split(' from ')[1] : ''))
-  const host = from.replace(/\s*\(.*\)$/, '').replace(/:\d+$/, '')
-  if (!host || name.startsWith(`${host} (`)) return name
-  const native = row.link !== undefined && !String(row.link).startsWith('cdc:')
-  const product = row.flavor || row.product
-  const short = native ? 'replication' : String(d.plugin || '').replace(/^repl-mariadb-/, '') || pluginOfProduct[product] || 'replication'
-  const engine = engineNames[String(row.engine || '').toLowerCase()] || row.engine || engineOfProduct[product] || ''
-  return `${host} (${short === 'mariadb-cdc' && engine ? `${short}/${engine}` : short})`
-}
+// rowName: a row's name as the back end gives it (MonitorRow.name): a link row's is
+// "<source host>/<link>" (sales_mcs_b4, a channel's name), what carries it being the row's logo and
+// its details' Plugin line (monitor_row.go replicationRow); any other row's its object's.
+export const rowName = (row) => row?.name || ''
