@@ -38,6 +38,8 @@ const positionText = (row) => (row.positionKind === 'gtid' ? (row.position || ''
 // domains (multi-source) fills it and wraps between its domain-server-seq triplets, at the commas,
 // never inside one, never cut, never widening another column
 const positionCell = (row) => {
+  // an app has no replication position of its own (its links' rows carry theirs)
+  if (row.kind === 'monitor_app') return null
   const parts = row.positionKind === 'gtid' ? (row.position || '').split(',').map((p) => p.trim()).filter(Boolean) : []
   return (
     <CopyToClipboard text={positionText(row)} textType='GTID'>
@@ -237,7 +239,9 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         maxWidth: '56px',
         id: 'delay'
       }),
-      columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.preferred} isInvalid={row.ignored} variant='thumb' />, {
+      // preferred / ignored for the election: a database server's; an app is never a candidate, its
+      // cell stays empty (as the columns to its right)
+      columnHelper.accessor((row) => (row.kind === 'monitor_app' ? null : <CheckOrCrossIcon isValid={row.preferred} isInvalid={row.ignored} variant='thumb' />), {
         cell: (info) => info.getValue(),
         header: 'Prf Ign',
         maxWidth: '40px',
