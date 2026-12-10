@@ -269,7 +269,11 @@ func (cluster *Cluster) PrepareBench() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "sysbench prepare: %s", strings.ReplaceAll(string(out), cluster.GetDbPass(), "XXXX"))
 	}
 	if cluster.benchmarkType == "table" {
-		result, err := dbhelper.WriteConcurrent2(cluster.GetMaster().DSN, 10)
+		master := cluster.GetMaster()
+		if master == nil {
+			return errors.New("no master to run the table bench on")
+		}
+		result, err := dbhelper.WriteConcurrent2(master.DSN, 10)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s %s", err.Error(), result)
 		} else {
@@ -490,8 +494,16 @@ func (cluster *Cluster) WriteSybenchTPCM() error {
 	return nil
 }
 
-func (cluster *Cluster) RunBench() error {
-
+// RunBench runs the configured bench. Tests start it in a goroutine of their own: a panic there
+// is beyond any recover of the test runner and stopped replication-manager (dev3 2026-12-10, a
+// failover test on a Galera cluster, no master), so it is recovered here and returned.
+func (cluster *Cluster) RunBench() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("bench stopped by a panic: %v", r)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s", err)
+		}
+	}()
 	if cluster.benchmarkType == "sysbench" {
 		_, _, _, err := cluster.RunSysBench("oltp", strconv.Itoa(cluster.Conf.SysbenchThreads), "1000000", strconv.Itoa(cluster.Conf.SysbenchTime), "complex")
 		return err
