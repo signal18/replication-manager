@@ -128,8 +128,18 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
     const row = info.row.original
     if (serverOf(row) || row.kind === 'monitor_rdbms') return <Link to={`/clusters/${clusterName}/${row.objectId}`}>{content}</Link>
     if (appOf(row)) return <Link to={`/clusters/${clusterName}/apps/${row.objectId}`}>{content}</Link>
+    // the table's row toggles its details on a click too: the click stops here, or it toggled twice
+    // (opened and closed at once)
+    const toggle = info.row.getToggleExpandedHandler()
     return (
-      <span role='button' style={{ cursor: 'pointer' }} title={`${row.title}: show its details`} onClick={info.row.getToggleExpandedHandler()}>
+      <span
+        role='button'
+        style={{ cursor: 'pointer' }}
+        title={`${row.title}: show its details`}
+        onClick={(e) => {
+          e.stopPropagation()
+          toggle()
+        }}>
         {content}
       </span>
     )
