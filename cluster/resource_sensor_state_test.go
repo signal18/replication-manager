@@ -43,3 +43,17 @@ func TestAppSensorSilent(t *testing.T) {
 		t.Fatal("no sensor (monitoring-system-resources off): no state")
 	}
 }
+
+// TestConsumedDBUAsGraphed: the Resources page reads the graph's sum: two servers not measured
+// yet are 2 DBU (the restart minimum each), a measured one its reading.
+func TestConsumedDBUAsGraphed(t *testing.T) {
+	cl := &Cluster{Name: "p", Conf: &config.Config{}}
+	cl.Servers = []*ServerMonitor{{State: stateMaster, ClusterGroup: cl}, {State: stateSlave, ClusterGroup: cl}}
+	if a := cl.ConsumedDBUAsGraphed(); a.Dbu != 2 || a.Servers != 2 {
+		t.Fatalf("unmeasured: %+v", a)
+	}
+	cl.Servers[0].DBUConsumed = &DBUReading{Dbu: 3.5, DbuCpu: 3.5, DbuMem: 2, DbuIo: 1, DbuDisk: 1}
+	if a := cl.ConsumedDBUAsGraphed(); a.Dbu != 4.5 {
+		t.Fatalf("one measured: %+v", a)
+	}
+}

@@ -745,3 +745,23 @@ func (server *ServerMonitor) CanScalePlan(up bool) []string {
 	}
 	return server.canScaleSustained(false, server.ResourceConsumedUnderPlanAxes, cluster.Conf.ScaleDownPlanSpeed, cluster.GetPlanDBUPerNode())
 }
+
+// ConsumedDBUAsGraphed is the cluster's consumed DBU as its Monitoring graph draws it: the sum
+// of its servers' ConsumedDBUForEmit (each axis floored at the 1-DBU restart minimum, a server
+// not measured yet at that minimum). The Resources page reads this same sum, so the two never
+// disagree (a cluster read "real 0" there and 2 DBU on its graph while its sensors were silent).
+func (cluster *Cluster) ConsumedDBUAsGraphed() (agg DBUAggregate) {
+	for _, s := range cluster.Servers {
+		if s == nil {
+			continue
+		}
+		dbu, cpu, mem, io, disk := s.ConsumedDBUForEmit()
+		agg.Dbu += dbu
+		agg.DbuCpu += cpu
+		agg.DbuMem += mem
+		agg.DbuIo += io
+		agg.DbuDisk += disk
+		agg.Servers++
+	}
+	return agg
+}
