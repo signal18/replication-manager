@@ -112,11 +112,28 @@ function AppResources({ clusterName, appId, appConfig, config, user }) {
   const maxAppUnit = 256
   const sliderDisplayValue = derivedUnitFromResources || 1
 
+  // the slider's label: at rest the app's plan and its declared shape (its template and overrides,
+  // the numbers of the plan table), while dragged the shape the chosen units would set
+  const declaredLabel = useMemo(() => {
+    const memMB = parseFloat(convertSize(provAppMemory, 'M', 'M')) || 0
+    const mem = memMB >= 1024 ? `${+(memMB / 1024).toFixed(1)}GB` : `${memMB}MB`
+    const disk = parseFloat(convertSize(provAppDiskSize, 'G', 'G')) || 0
+    return `${parseInt(provAppCpuCores) || 0} cores, ${mem} mem, ${disk}GB disk per instance`
+  }, [provAppCpuCores, provAppMemory, provAppDiskSize])
   const formatAppUnit = useCallback((unit) => {
     const mem = unit * baseMem
     const memLabel = mem >= 1024 ? `${mem / 1024}GB` : `${mem}MB`
     return `${unit} ${unitName} — ${unit * baseCore} cores, ${memLabel} mem, ${unit * baseDisk}GB disk per instance`
   }, [unitName, baseCore, baseMem, baseDisk])
+
+  const sliderLabel = useCallback(
+    (unit) =>
+      unit === sliderDisplayValue
+        ? `${unit} ${unitName} planned — declared ${declaredLabel}`
+        : `set ${formatAppUnit(unit)}`,
+    [sliderDisplayValue, unitName, declaredLabel, formatAppUnit]
+  )
+
 
   const [appUnitConfirmState, setAppUnitConfirmState] = useState({ isOpen: false, title: '', handler: null })
   const closeAppUnitConfirm = useCallback(() => setAppUnitConfirmState({ isOpen: false, title: '', handler: null }), [])
@@ -135,7 +152,7 @@ function AppResources({ clusterName, appId, appConfig, config, user }) {
         min={1}
         max={maxAppUnit}
         step={1}
-        formatFn={formatAppUnit}
+        formatFn={sliderLabel}
         onChange={(unit) => {
           const needsModeSwitch = provAppSizingMode !== 'unit'
           setAppUnitConfirmState({
