@@ -2,7 +2,7 @@ import { Badge } from '@chakra-ui/react'
 import ChildMark from './ChildMark'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
-import ServerStatus, { stateWordOf } from '../../../../components/ServerStatus'
+import ServerStatus, { stateWordOf, productStatusTitle } from '../../../../components/ServerStatus'
 import { getColorFromServerStatus } from '../../../../utility/common'
 
 // The cells a row of the servers table shows in the table and in its card, from the row alone
@@ -15,16 +15,16 @@ export const rowSuffix = (row) => (row?.kind === 'replication' ? '' : row?.roleS
 export const rowBadge = (row) =>
   row.loading ? (
     loadingBadge(row.loading)
-  ) : row.status && row.role === 'Master' ? (
-    statusBadge(row.status, row.statusLevel)
   ) : (
-    <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
-      <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
+    // a product-monitored app keeps its role badge (MASTER: it is the master of its data); its
+    // product's status shows only when it is not good, as the badge's colour and its tooltip
+    <span title={productStatusTitle(row.status, row.statusLevel, row.monitor) || (row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title)}>
+      <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} level={row.statusLevel} />
     </span>
   )
 
-// statusBadge: a running product-monitored app's own status in one word (GREEN, LOADING, READONLY,
-// OK...), coloured by its level (MonitorRow.status, statusLevel), in place of a fixed MASTER
+// statusBadge: a product's own status in one word (GREEN, LOADING, READONLY, OK...) coloured by its
+// level, for the app's Monitor panel only (the rows and cards keep their role badge)
 export const statusColor = (level) => (level === 'error' ? 'red' : level === 'warn' ? 'orange' : 'green')
 export const statusBadge = (word, level) => (
   <span title={`its product's own status: ${word}`}>
