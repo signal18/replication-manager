@@ -5658,8 +5658,10 @@ func (repo *ResticManager) UnlockRepo() error {
 		return fmt.Errorf("failed to check repo locks: %v, stderr: %s", err, stderr)
 	}
 
+	// restic exits non-zero when it cannot unlock (err above). Its text varies by release: 0.14 says
+	// "successfully removed N locks", 0.16 and later print nothing when no lock was there.
 	output := string(stdout) + "\n" + string(stderr)
-	if !strings.Contains(output, "successfully removed") && !strings.Contains(output, "no locks were found") {
+	if strings.Contains(output, "Fatal") {
 		return fmt.Errorf("failed to unlock repo: %s. stderr: %s", stdout, stderr)
 	}
 
@@ -5732,7 +5734,8 @@ func (repo *ResticManager) AddRepoKey(newpassfile string) error {
 		return fmt.Errorf("failed to add repo password: %v, stderr: %s", err, stderr)
 	}
 
-	if !strings.Contains(string(stdout), "saved new key as") {
+	// "saved new key as <id>" (restic 0.14), "saved new key with ID <id>" (0.16 and later)
+	if !strings.Contains(string(stdout), "saved new key") {
 		return fmt.Errorf("failed to add new key: %s. stderr: %s", stdout, stderr)
 	}
 
