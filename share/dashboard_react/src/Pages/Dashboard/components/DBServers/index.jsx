@@ -111,7 +111,8 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
 
   // the status column: 80 px; 112 px only while a badge has a word that does not fit 80 px on its own
   // line (SLAVE_ERROR, SLAVE_LATE...), so that badge keeps its text inside it
-  const statusWidth = rows.some((r) => badgeWord(stateWordOf(r.role, r.state)).length > 7) ? '112px' : '80px'
+  // (a link loading or reloading its index: LOADING, RELOADING)
+  const statusWidth = rows.some((r) => r.loading || badgeWord(stateWordOf(r.role, r.state)).length > 7) ? '112px' : '80px'
 
   const showGridView = useCallback(() => setViewType('grid'), [])
   const showTableView = useCallback(() => setViewType('table'), [])
