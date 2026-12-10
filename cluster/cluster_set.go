@@ -1019,7 +1019,7 @@ func (cluster *Cluster) SetClusterMonitorCredentialsFromConfig() {
 
 	}
 
-	cluster.SetDbServerHosts(cluster.Conf.Hosts)
+	cluster.SetDbServerHosts(cluster.hostsWithAdded())
 	/*
 		cluster.dbUser, cluster.dbPass = misc.SplitPair(splitmonitoringuser)
 

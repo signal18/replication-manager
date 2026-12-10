@@ -8077,6 +8077,8 @@ func (repman *ReplicationManager) handlerMuxServerAdd(w http.ResponseWriter, r *
 // @Param port path string true "Port"
 // @Success 200 {string} string "Monitor dropped successfully"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No such server in the cluster"
+// @Failure 409 {string} string "The server list is set in the system configuration: nothing removed"
 // @Failure 500 {string} string "Cluster Not Found"
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port}/{type} [post]
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port} [post]
@@ -8090,22 +8092,38 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 			return
 		}
 		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rest API receive drop %s monitor command for %s", vars["type"], vars["host"]+":"+vars["port"])
+		var err error
 		if vars["type"] == "" {
-			mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+			err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
 		} else {
 			if mycluster.MonitorType[vars["type"]] == "app" {
 				mycluster.RemoveAppMonitor(vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "proxy" {
 				mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "database" {
-				mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+				err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
 			}
+		}
+		if err != nil {
+			writeServerDropError(w, mycluster, err)
+			return
 		}
 	} else {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
 		return
 	}
 
+}
+
+// writeServerDropError answers a refused or failed server removal: 409 when the server list is
+// set in the system config (nothing was removed), 404 when the server is not in the cluster.
+func writeServerDropError(w http.ResponseWriter, mycluster *cluster.Cluster, err error) {
+	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error removing a database monitor: %s", err)
+	code := http.StatusNotFound
+	if errors.Is(err, cluster.ErrServerListImmutable) {
+		code = http.StatusConflict
+	}
+	http.Error(w, err.Error(), code)
 }
 
 // handlerMuxServerDropByName handles the HTTP request to drop a server monitor from a cluster by its name.
@@ -8119,6 +8137,8 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 // @Param serverName path string true "Monitor Server ID"
 // @Success 200 {string} string "Monitor dropped successfully"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No such server in the cluster"
+// @Failure 409 {string} string "The server list is set in the system configuration: nothing removed"
 // @Failure 500 {string} string "Cluster Not Found"
 // @Router /api/clusters/{clusterName}/actions/dropserver/{serverName} [post]
 func (repman *ReplicationManager) handlerMuxServerDropByName(w http.ResponseWriter, r *http.Request) {
@@ -8145,7 +8165,10 @@ func (repman *ReplicationManager) handlerMuxServerDropByName(w http.ResponseWrit
 
 		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rest API receive drop %s monitor command for %s", vars["type"], vars["host"]+":"+vars["port"])
 		if node != nil {
-			mycluster.RemoveServerMonitor(node.Host, node.Port)
+			if err := mycluster.RemoveServerMonitor(node.Host, node.Port); err != nil {
+				writeServerDropError(w, mycluster, err)
+				return
+			}
 		} else if prx != nil {
 			mycluster.RemoveProxyMonitor(prx.GetType(), prx.GetHost(), prx.GetPort())
 		}

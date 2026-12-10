@@ -231,6 +231,7 @@ type Config struct {
 	PluginConfig                             map[string]map[string]string `mapstructure:"plugin-config" toml:"plugin-config" json:"pluginConfig"`
 	User                                     string                       `secret:"true" mapstructure:"db-servers-credential" toml:"db-servers-credential" json:"dbServersCredential"`
 	Hosts                                    string                       `mapstructure:"db-servers-hosts" toml:"db-servers-hosts" json:"dbServersHosts"`
+	HostsAdded                               string                       `mapstructure:"db-servers-hosts-added" toml:"db-servers-hosts-added" json:"dbServersHostsAdded"`
 	DbServersChangeStateScript               string                       `mapstructure:"db-servers-state-change-script" toml:"db-servers-state-change-script" json:"dbServersStateChangeScript"`
 	HostsDelayed                             string                       `mapstructure:"replication-delayed-hosts" toml:"replication-delayed-hosts" json:"replicationDelayedHosts"`
 	HostsDelayedTime                         int                          `mapstructure:"replication-delayed-time" toml:"replication-delayed-time" json:"replicationDelayedTime"`
