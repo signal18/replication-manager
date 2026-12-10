@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -107,5 +108,27 @@ func TestRandomPasswordTemplateKeysResolve(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("%s resolved to %q (%v), want %q", key, got, err, want)
 		}
+	}
+}
+
+// The standby and peer templates' key against the substitution object replication-manager really
+// builds (not a hand-written one: the hand-written object kept a field the real one had dropped,
+// prov-app-configurator, and every standby add was refused on 4.0.1): the first PostgreSQL app's
+// generated password, selected by its monitor mode.
+func TestStandbyPasswordKeyResolvesOnTheRealSubstitution(t *testing.T) {
+	c := &Cluster{Name: "c", Conf: &config.Config{Timeout: 5}}
+	c.Servers = serverList{&ServerMonitor{Id: "1", Host: "db1.c.svc.x", Port: "5432", ClusterGroup: c}}
+	pg1 := &App{Id: "a1", Name: "db1", Host: "db1", Port: "5432", Mutex: &sync.Mutex{}, ClusterGroup: c,
+		AppConfig: &config.AppConfig{AppMonitorMode: "postgres", AppRandomPassword: "FIRST"}}
+	pg2 := &App{Id: "a2", Name: "db2", Host: "db2", Port: "5432", Mutex: &sync.Mutex{}, ClusterGroup: c,
+		AppConfig: &config.AppConfig{AppMonitorMode: "postgres", AppRandomPassword: "OWN"}}
+	c.Apps = []*App{pg1, pg2}
+	sub, err := c.GetAppsSubstitutionJSon(pg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ParseAppTemplate("{{apps.#(config.appMonitorMode==postgres).randompassword}}", sub)
+	if err != nil || got != "FIRST" {
+		t.Fatalf("standby key resolved to %q (%v), want FIRST; substitution %s", got, err, sub)
 	}
 }

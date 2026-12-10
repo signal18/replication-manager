@@ -1396,7 +1396,7 @@ type AppConfig struct {
 	// expect app-monitor-expect-status, for a web service that accepts connections and may
 	// never answer (#2209); a full app-host name (with a dot) is called as is. "https-cert"
 	// is https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).
-	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode"`
+	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode" groups:"apps"`
 	// AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
 	// (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
 	// 127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set
