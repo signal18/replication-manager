@@ -22,7 +22,8 @@ const KEEP = 30
 
 const unitFormat = (unit) => {
   if (unit === 'bytes') return (v) => (v >= 1 ? formatBytes(v, 1) : String(+v.toFixed(2)))
-  if (unit === 'bool') return (v) => (v >= 0.5 ? 'yes' : 'no')
+  // a yes/no value: only its two ends are labelled (the axis ticks 0, 0.2... 1 between)
+  if (unit === 'bool') return (v) => (v === 1 ? 'yes' : v === 0 ? 'no' : '')
   return null
 }
 

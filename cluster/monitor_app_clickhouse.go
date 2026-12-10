@@ -46,7 +46,7 @@ func (clickhouseProductMonitor) Graphs() []MonitorGraph {
 		{Key: "queries", Label: "Queries running", Chart: "Queries and merges", Unit: "running"},
 		{Key: "merges", Label: "Merges running", Chart: "Queries and merges", Unit: "running"},
 		{Key: "parts", Label: "Active parts", Chart: "Parts", Unit: "parts"},
-		{Key: "max_parts", Label: "Most parts in one partition", Chart: "Parts", Unit: "parts"},
+		{Key: "max_parts", Label: "Max per partition", Chart: "Parts", Unit: "parts"},
 		{Key: "rows", Label: "Rows", Chart: "Rows", Unit: "rows"},
 		{Key: "store_bytes", Label: "On disk", Chart: "Data size", Unit: GraphUnitBytes},
 		{Key: "replication_queue", Label: "Replication queue", Chart: "Replication queue", Unit: "tasks"},
