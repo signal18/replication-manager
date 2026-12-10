@@ -26,7 +26,9 @@ COPY . .
 # Build the application
 ARG PLUGIN_SIGNER_USER=""
 ARG PLUGIN_SIGNER_TOKEN=""
-RUN make pro cli PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
+# PLUGIN_ENTERPRISE=ON: with the signer credentials, the enterprise plugins are built from the
+# signer repo source next to the public ones (#2475); without them, public plugins only.
+RUN make pro cli PLUGIN_ENTERPRISE=ON PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
 # client certificate (#2235)
@@ -38,7 +40,10 @@ FROM golang:1.26-bookworm AS final
 
 ENV PROXYSQL_VERSION=2.7.3
 ENV MARIADB_VERSION=11.4
-ENV MYDUMPER_VERSION=0.17.1-1
+ENV MYDUMPER_VERSION=1.0.19-1
+# One build (#2444): the dev tree runs ./replication-manager-pro or -osc, whose name
+# selects the install profile; only the layout is fixed here.
+ENV REPLICATION_MANAGER_INSTALL_LAYOUT=package
 
 RUN curl -LsS https://r.mariadb.com/downloads/mariadb_repo_setup | bash -s -- --mariadb-server-version="mariadb-$MARIADB_VERSION" --skip-maxscale
 
@@ -62,6 +67,10 @@ WORKDIR /go/src/github.com/signal18/replication-manager
 
 # Copy source and binaries from builder
 COPY --from=builder /go/src/github.com/signal18/replication-manager/build/binaries /go/src/github.com/signal18/replication-manager/build/binaries
+# The plugin binaries (public and enterprise) and their manifests; their .sig and the public key
+# are in share/plugins. Hidden on an instance that mounts its own source tree here: its
+# restart.sh rebuilds them.
+COPY --from=builder /go/src/github.com/signal18/replication-manager/build/plugins /go/src/github.com/signal18/replication-manager/build/plugins
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc /go/src/github.com/signal18/replication-manager/etc
 COPY --from=builder /go/src/github.com/signal18/replication-manager/share /go/src/github.com/signal18/replication-manager/share
 COPY --from=builder /go/src/github.com/signal18/replication-manager/scripts /go/src/github.com/signal18/replication-manager/scripts
@@ -84,7 +93,8 @@ RUN cp etc/local/config.toml.docker /etc/replication-manager/config.toml && \
         cp etc/local/masterslave/haproxy/config.toml /etc/replication-manager/cluster.d/localmasterslavehaproxy.toml && \
         cp etc/local/masterslave/proxysql/config.toml /etc/replication-manager/cluster.d/localmasterslaveproxysql.toml && \
         cp -r share /usr/share/replication-manager/ && \
-        cp build/binaries/replication-manager-pro /usr/bin/replication-manager && \
+        cp build/binaries/replication-manager /usr/bin/replication-manager && \
+        ln -sfn replication-manager /usr/bin/replication-manager-pro && \
         cp build/binaries/replication-manager-cli /usr/bin/replication-manager-cli
 
 RUN bash scripts/post_install.sh

@@ -154,27 +154,20 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
       name: 'Provision',
       subMenu: [
         {
-          name: 'New Cluster Shard',
+          name: 'Sharded Cluster (Spider)',
           isDisabled: !g['cluster-create'],
           onClick: () => {
             setIsNewClusterModalOpen(true)
           }
         },
         {
-          // #1988: needs cluster-staging here and the right to create a cluster; the
-          // modal shows the server's plan or its refusal before anything is created
-          name: 'New Staging Cluster',
-          isDisabled: !g['cluster-staging'] || !(g['cluster-create'] || g['prov-cluster']) || !!selectedCluster?.config?.topologyStaging,
-          onClick: () => {
-            setChildClusterKind('staging')
-          }
-        },
-        {
-          // #1997: a child replicating live from this cluster, to test a migration
+          // #1997 and #1988: one entry, the kinds by replication plugin type in the modal (Native,
+          // with its Staging option, MariaDB CDC, ColumnStore native); the modal shows the
+          // server's plan or its refusal before anything is created
           name: 'New Child Cluster',
-          isDisabled: !g['cluster-replication'] || !(g['cluster-create'] || g['prov-cluster']) || !!selectedCluster?.config?.topologyStaging,
+          isDisabled: !(g['cluster-replication'] || g['cluster-staging']) || !(g['cluster-create'] || g['prov-cluster']) || !!selectedCluster?.config?.topologyStaging,
           onClick: () => {
-            setChildClusterKind('child')
+            setChildClusterKind(g['cluster-replication'] ? 'child' : 'staging')
           }
         },
         {
@@ -516,6 +509,9 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const dataObject = [
     { key: 'Name', value: selectedCluster?.name },
     { key: 'Orchestrator', value: selectedCluster?.config?.provOrchestrator },
+    // its parent clusters: of this replication-manager (cluster head) or of another one, the
+    // source of its S3 feed ("<cluster> on <uri>")
+    ...(selectedCluster?.parents?.length > 0 ? [{ key: 'Parent', value: selectedCluster.parents.map((p) => p.label).join(', ') }] : []),
     {
       key: 'Status',
       value: (
@@ -602,7 +598,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
       )}
 
       {childClusterKind && (
-        <CreateStagingModal selectedCluster={selectedCluster} kind={childClusterKind} isOpen={!!childClusterKind} closeModal={() => setChildClusterKind('')} />
+        <CreateStagingModal selectedCluster={selectedCluster} kind={childClusterKind} canStage={!!g['cluster-staging']} isOpen={!!childClusterKind} closeModal={() => setChildClusterKind('')} />
       )}
       {isNewClusterModalOpen && (
         <NewClusterModal 

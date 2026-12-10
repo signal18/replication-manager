@@ -1,6 +1,6 @@
 # Engine servers: the shape follows the cluster topology (#1925)
 
-An engine server (PostgreSQL, `prov-app-configurator = postgres`) is a monitored server of
+An engine server (PostgreSQL, `app-monitor-mode = postgres`) is a monitored server of
 the cluster whose service definition comes from its app template
 (`OpenSVCUpdateDatabaseTemplate`, `engineAppOfServer`). The postgres templates of
 cloud18-templates describe the **active-passive** shape: one instance that moves with its

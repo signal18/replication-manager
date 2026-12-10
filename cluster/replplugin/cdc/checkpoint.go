@@ -5,20 +5,12 @@
 package cdc
 
 import (
-	"archive/tar"
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
-	"time"
 
 	"github.com/go-mysql-org/go-mysql/schema"
-	gzip "github.com/klauspost/pgzip"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 )
 
@@ -43,6 +35,9 @@ type tableBuf struct {
 	list    []row // keyless: the inserted rows
 	dels    []row // keyless: the deleted rows' key values
 	loads   []row // the restore's rows: into a table the restore created, nothing to delete
+	// truncated: the source emptied the table in this period; what is buffered after it is
+	// applied once the destination table is emptied (wire.TableFiles.Truncate)
+	truncated bool
 }
 
 func newTableBuf(t *schema.Table) *tableBuf {
@@ -105,8 +100,19 @@ func (b *tableBuf) remove(r row) {
 	b.deletes[k] = kv
 }
 
+// truncate: the source emptied the table; every change buffered before it is void, the
+// destination is emptied before the changes that follow are applied.
+func (b *tableBuf) truncate() {
+	b.truncated = true
+	b.inserts, b.order, b.deletes, b.delOrd = map[string]row{}, nil, map[string]row{}, nil
+	b.dels, b.loads = nil, nil
+	if b.list != nil {
+		b.list = []row{}
+	}
+}
+
 func (b *tableBuf) empty() bool {
-	return len(b.inserts) == 0 && len(b.deletes) == 0 && len(b.list) == 0 && len(b.dels) == 0 && len(b.loads) == 0
+	return !b.truncated && len(b.inserts) == 0 && len(b.deletes) == 0 && len(b.list) == 0 && len(b.dels) == 0 && len(b.loads) == 0
 }
 
 // files renders the table's two files: the keys to delete (those of the loaded rows
@@ -166,83 +172,6 @@ func (b *tableBuf) keyNames() []string {
 	return names
 }
 
-// checkpointWriter writes the checkpoints into dir, atomically (a temporary file renamed),
-// waiting first while the checkpoints not yet applied exceed maxPending.
-type checkpointWriter struct {
-	dir        string
-	maxPending int64
-	paused     func(pending int64) // told while it waits, 0 when it ends; called with the capture's lock held: it must not take it
-}
-
-func (w *checkpointWriter) waitRoom() {
-	for waited := false; ; waited = true {
-		p := wire.PendingBytes(w.dir)
-		if p <= w.maxPending {
-			if waited && w.paused != nil {
-				w.paused(0) // room again: the pause ends
-			}
-			return
-		}
-		if w.paused != nil {
-			w.paused(p)
-		}
-		time.Sleep(time.Second)
-	}
-}
-
-// write packs the files and the manifest into checkpoint m.Seq.
-func (w *checkpointWriter) write(m wire.Manifest, files map[string][]byte) error {
-	w.waitRoom()
-	m.Wire = wire.WireVersion
-	var buf bytes.Buffer
-	// parallel gzip, 1 MB blocks over the CPUs: the gzip of a big period (the restore's
-	// rows) was the slow part of a checkpoint
-	gz := gzip.NewWriter(&buf)
-	if err := gz.SetConcurrency(1<<20, runtime.NumCPU()); err != nil {
-		return err
-	}
-	tw := tar.NewWriter(gz)
-	names := make([]string, 0, len(files))
-	for n := range files {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	add := func(name string, data []byte) error {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data)), ModTime: time.Now()}); err != nil {
-			return err
-		}
-		_, err := tw.Write(data)
-		return err
-	}
-	for _, n := range names {
-		if err := add(n, files[n]); err != nil {
-			return err
-		}
-	}
-	mb, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	if err := add(wire.ManifestName, mb); err != nil {
-		return err
-	}
-	if err := tw.Close(); err != nil {
-		return err
-	}
-	if err := gz.Close(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(w.dir, 0750); err != nil {
-		return err
-	}
-	final := filepath.Join(w.dir, wire.CheckpointName(m.Seq))
-	tmp := final + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0640); err != nil {
-		return err
-	}
-	return os.Rename(tmp, final)
-}
-
 // tables renders the buffers of a period into a manifest's tables and their files.
 func renderTables(bufs map[string]*tableBuf) ([]wire.TableFiles, map[string][]byte) {
 	keys := make([]string, 0, len(bufs))
@@ -258,7 +187,7 @@ func renderTables(bufs map[string]*tableBuf) ([]wire.TableFiles, map[string][]by
 			continue
 		}
 		dels, ins, ndel, nins := b.files()
-		tf := wire.TableFiles{Schema: b.t.Schema, Table: b.t.Name, KeyColumns: b.keyNames(), DeleteRows: ndel, InsertRows: nins}
+		tf := wire.TableFiles{Schema: b.t.Schema, Table: b.t.Name, KeyColumns: b.keyNames(), DeleteRows: ndel, InsertRows: nins, Truncate: b.truncated}
 		if ndel > 0 {
 			tf.Deletes = fmt.Sprintf("%d.deletes.tsv", i)
 			files[tf.Deletes] = dels
@@ -324,6 +253,10 @@ func dumpField(c *schema.TableColumn, v dumpValue) interface{} {
 	}
 	return v.Text
 }
+
+// restoreBatchMBMax: the most of restore_batch_mb a seed's restore checkpoint takes, held in
+// memory (an init's parts are spooled: spool.go)
+const restoreBatchMBMax = 256
 
 // sizeBytes: batch_mb or restore_batch_mb in bytes, 64 MB when unset
 func sizeBytes(mb int) int64 {

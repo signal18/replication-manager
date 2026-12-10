@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +60,22 @@ type replPluginRunner struct {
 	inMu  sync.Mutex     // one frame at a time on stdin
 	stdin io.WriteCloser // the running process's, nil when none
 	gen   int64          // the process started, counted
+	// capSent, capGen: the stream cap last sent to a publisher, and to which process
+	capSent wire.StreamCap
+	capGen  int64
+
+	stmtMu      sync.Mutex
+	loggedStmts int64 // the statements of a capture source on its source logged, counted (F11)
+	loggedGen   int64 // the process they were counted in
+	// the statements the apply ran on its target that remove data (a partition purge), logged
+	targetLog stmtLog
+	// stall: the watch of a feed that has work and does not get through it (WARN0372)
+	stall replStall
+}
+
+// stmtLog counts the statements of a plugin process logged so far.
+type stmtLog struct {
+	n, gen int64
 }
 
 // replFeed is a restore feeding a plugin's stdin (#2015): the process it started with, so a
@@ -151,13 +170,47 @@ func (cluster *Cluster) readReplPluginConfigs() (map[string]wire.Config, map[str
 // runner per enabled TOML on the active replication-manager, restarted when its TOML
 // changes; none on a standby or on a stopping cluster. Then the states.
 func (cluster *Cluster) CheckReplicationPlugins() {
-	cfgs, mods, errs := cluster.readReplPluginConfigs()
 	active := cluster.IsActive() && !cluster.exit.Load()
+	if active {
+		cluster.syncReplicationFeed()    // the CDC feed's TOML from its settings (cluster_replplugin_feed.go)
+		cluster.syncReplicationPublish() // the S3 stream's capture end (cluster_replplugin_s3.go)
+		cluster.syncSharedFronts()       // the fronts of the tables several indexes fill (cluster_replplugin_front.go)
+		cluster.dispatchAriaPacks()      // the packs packed Aria indexes wait for (cluster_replplugin_pack.go)
+		cluster.writeTargetSpace()       // the datadir's free space for the plugins' version builds (cluster_replplugin_pack.go)
+		cluster.keepSpiderFrontGlobals() // the Spider fronts' globals, set again after a restart (cluster_replplugin_pack.go)
+		cluster.syncParallelViews()      // the indexes' generated parallel views (cluster_replplugin_views.go)
+		// once per start: the child's main TOML and its indexes' TOMLs rendered from the settings
+		// in force (applyReplPluginSettings), so a field a new release adds, or a setting changed
+		// while repman was down, reaches the plugins without waiting for an index put or a tag
+		// change; a TOML that does not change is left as it is (its plugin keeps running)
+		if !cluster.replPluginTomlsRendered.Load() {
+			if err := cluster.writeReplPluginIndexes(); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Analytic child %s: its plugin TOMLs not rendered from the settings: %s", cluster.Name, err)
+			} else {
+				cluster.replPluginTomlsRendered.Store(true)
+			}
+		}
+	}
+	cfgs, mods, errs := cluster.readReplPluginConfigs()
 	if active {
 		// the source the plugin reads (cluster_repl_source.go): followed after a switchover,
 		// a plugin without a valid source does not run
 		for path, c := range cfgs {
 			if !c.Enabled {
+				continue
+			}
+			// a feed whose source lost its position waits for a new initial load (ERR00140)
+			why, wait, serr := replFeedNeedsInit(path)
+			if serr != nil {
+				cluster.SetState("ERR00132", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00132"], c.Plugin, cluster.Name, "its State file can not be read: "+serr.Error()), ErrFrom: "REPL"})
+				c.Enabled = false
+				cfgs[path] = c
+				continue
+			}
+			if wait {
+				cluster.SetState("ERR00140", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00140"], c.Plugin, cluster.Name, why), ErrFrom: "REPL"})
+				c.Enabled = false
+				cfgs[path] = c
 				continue
 			}
 			// a plugin missing, or that the plan does not grant, never runs (ERR00132)
@@ -183,7 +236,8 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 	}
 	if active {
 		for path, c := range cfgs {
-			if _, running := cluster.replPlugins[path]; running || !c.Enabled {
+			// a rebuild or a removal holds it (holdReplPluginAt): its files are changing
+			if _, running := cluster.replPlugins[path]; running || !c.Enabled || cluster.replPluginsHeld[path] {
 				continue
 			}
 			cluster.startReplPluginLocked(path, c, mods[path])
@@ -195,6 +249,21 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 	}
 	cluster.replPluginsMu.Unlock()
 	cluster.checkReplPluginStates(runners, errs)
+	cluster.ReplicationStreamsStatus = cluster.ReplicationStreams()
+}
+
+// replPluginRunsHere: a replication plugin binary runs only on the active replication-manager,
+// never on a standby (two monitors would both capture or apply the same feed). The supervisor
+// (CheckReplicationPlugins) checks it each tick; every other path that runs the binary (an
+// adapter action, -create, -drop) checks it here.
+func (cluster *Cluster) replPluginRunsHere() error {
+	if !cluster.IsActive() {
+		return fmt.Errorf("replication plugins run only on the active replication-manager; this one is %s", cluster.Status)
+	}
+	if cluster.exit.Load() {
+		return fmt.Errorf("replication plugins do not start on a cluster that is stopping")
+	}
+	return nil
 }
 
 func (cluster *Cluster) startReplPluginLocked(path string, c wire.Config, mod time.Time) {
@@ -265,13 +334,30 @@ func (cluster *Cluster) superviseReplPlugin(ctx context.Context, r *replPluginRu
 	}
 }
 
-// replPluginBinary finds replplugin-<plugin>: the delivered plugins (<WorkingDir>/plugins),
-// else the ones built next to this binary (a source build: build/binaries/.. -> build/plugins).
+// replPluginBinary finds the plugin's binary under one of its names (replPluginBinaryNames:
+// repl-<source>-<target>-cdc, then replplugin-<short>): the delivered plugins
+// (<WorkingDir>/plugins), else the ones built next to this binary (a source build:
+// build/binaries/.. -> build/plugins).
 func (cluster *Cluster) replPluginBinary(plugin string) (string, error) {
-	name := wire.BinaryPrefix + plugin
 	if strings.ContainsAny(plugin, `/\`) || plugin == "" {
 		return "", fmt.Errorf("invalid plugin name %q", plugin)
 	}
+	dirs := cluster.replPluginDirs()
+	names := replPluginBinaryNames(plugin)
+	for _, name := range names {
+		for _, d := range dirs {
+			p := filepath.Join(d, name)
+			if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				return p, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("binary %s not found in %s", strings.Join(names, " or "), strings.Join(dirs, ", "))
+}
+
+// replPluginDirs are where the plugins' binaries are looked for, in order: the delivered ones
+// (<WorkingDir>/plugins), then the ones built next to this binary (build/binaries/.. -> build/plugins).
+func (cluster *Cluster) replPluginDirs() []string {
 	dirs := []string{filepath.Join(cluster.Conf.WorkingDir, logplugin.PluginDirName)}
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
@@ -279,13 +365,7 @@ func (cluster *Cluster) replPluginBinary(plugin string) (string, error) {
 		}
 		dirs = append(dirs, filepath.Join(filepath.Dir(exe), "..", "plugins"))
 	}
-	for _, d := range dirs {
-		p := filepath.Join(d, name)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("binary %s not found in %s", name, strings.Join(dirs, ", "))
+	return dirs
 }
 
 // replPluginSourcePass is the password of the cluster that monitors the plugin's source
@@ -299,6 +379,32 @@ func (cluster *Cluster) replPluginSourcePass(c wire.Config) string {
 				return cl.GetDbPass()
 			}
 		}
+	}
+	return cluster.GetDbPass()
+}
+
+// replPluginTargetPass is the password of a plugin's target: an app's product password (its
+// VALKEY_PASSWORD secret...) when the target is a product app of the cluster (an index's
+// target-app), else the cluster's database password. An engine app is a database server of the
+// cluster (a PostgreSQL child's server deployed from its template): its password is the
+// cluster's database credential, never its template's generated secret (with it, the PostgreSQL
+// CDC apply was refused at every retry after a restart).
+func (cluster *Cluster) replPluginTargetPass(c wire.Config) string {
+	for _, a := range cluster.GetAppsCopy() {
+		if a != nil && a.AppConfig != nil && cluster.engineServerOfApp(a) == nil && strings.EqualFold(a.productHost(), c.Target.Host) &&
+			// the endpoint a CDC index writes into (cdcEndpoint: RabbitMQ's AMQP port is not the app's)
+			(atoiPort(a.GetPort()) == c.Target.Port || a.cdcEndpoint("rabbitmq").Port == c.Target.Port) {
+			return a.appProductPassword()
+		}
+	}
+	return cluster.GetDbPass()
+}
+
+// replPluginStatePass is the password of a plugin's state target (the child's database, a
+// stream's mirror): the cluster's database password; "" without one.
+func (cluster *Cluster) replPluginStatePass(c wire.Config) string {
+	if c.StateTarget == nil || c.StateTarget.Host == "" {
+		return ""
 	}
 	return cluster.GetDbPass()
 }
@@ -321,16 +427,22 @@ func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
 }
 
 // replPluginEnv is a plugin's minimal environment: the passwords, the wire version, the plan,
-// nothing of this process's.
+// the settings its manifest declares (REPMAN_REPL_SETTING_*, REPMAN_REPL_SECRET_*: the
+// cluster's [[repl-plugin]] entry under any of the plugin's names, else the manifest's
+// default), nothing of this process's.
 func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 	env := []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		wire.EnvWireVersion + "=" + strconv.Itoa(wire.WireVersion),
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
-		wire.EnvTargetPassword + "=" + cluster.GetDbPass(),
+		wire.EnvTargetPassword + "=" + cluster.replPluginTargetPass(c),
+		wire.EnvStatePassword + "=" + cluster.replPluginStatePass(c),
 	}
 	if cluster.Conf.EnterprisePluginsPlan() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")
+	}
+	if m := cluster.cdcManifestOf(c.Plugin); len(m.Settings) > 0 {
+		env = append(env, cluster.Conf.ReplPluginEnv(m.Settings, replPluginNames(c.Plugin)...)...)
 	}
 	return env
 }
@@ -338,38 +450,51 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 // replPluginManifest is the manifest shipped next to the plugin's binary
 // (<binary>.manifest.json); a plugin without one is of every plan, with no tag or image.
 func (cluster *Cluster) replPluginManifest(plugin string) (wire.PluginManifest, error) {
+	m, _, err := cluster.replPluginManifests(plugin)
+	return m, err
+}
+
+// replPluginManifests is the manifest file next to the plugin's binary read twice: what the
+// supervisor and the child's creation read (wire.PluginManifest), and its replication fields
+// (ReplicationManifest, cdcManifestOf). Read again only when the file changed: the supervisor
+// and every Refresh ask.
+func (cluster *Cluster) replPluginManifests(plugin string) (wire.PluginManifest, ReplicationManifest, error) {
 	m := wire.PluginManifest{Name: plugin}
 	bin, err := cluster.replPluginBinary(plugin)
 	if err != nil {
-		return m, err
+		return m, ReplicationManifest{}, err
 	}
 	mpath := bin + ".manifest.json"
 	info, err := os.Stat(mpath)
 	if os.IsNotExist(err) {
-		return m, nil
+		return m, ReplicationManifest{}, nil
 	}
 	if err != nil {
-		return m, err
+		return m, ReplicationManifest{}, err
 	}
-	// read again only when it changed: the supervisor asks every tick
 	if c, ok := cluster.replManifests.Load(mpath); ok {
 		if cm := c.(replManifestCache); cm.mod.Equal(info.ModTime()) {
-			return cm.m, nil
+			return cm.m, cm.r, nil
 		}
 	}
 	b, err := os.ReadFile(mpath)
 	if err != nil {
-		return m, err
+		return m, ReplicationManifest{}, err
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return m, fmt.Errorf("%s.manifest.json: %w", filepath.Base(bin), err)
+		return m, ReplicationManifest{}, fmt.Errorf("%s.manifest.json: %w", filepath.Base(bin), err)
 	}
-	cluster.replManifests.Store(mpath, replManifestCache{m: m, mod: info.ModTime()})
-	return m, nil
+	var r ReplicationManifest
+	if err := json.Unmarshal(b, &r); err != nil {
+		return m, ReplicationManifest{}, fmt.Errorf("%s.manifest.json: %w", filepath.Base(bin), err)
+	}
+	cluster.replManifests.Store(mpath, replManifestCache{m: m, r: r, mod: info.ModTime()})
+	return m, r, nil
 }
 
 type replManifestCache struct {
 	m   wire.PluginManifest
+	r   ReplicationManifest
 	mod time.Time
 }
 
@@ -412,11 +537,16 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 // replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
 // enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
+	known := defaultCDCManifest(plugin).Tier == config.ConstArchiveTierEnterprise
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
+		if known {
+			// a public build: the enterprise plugin set is not installed
+			return fmt.Errorf("plugin %s is an enterprise plugin, not installed on this replication-manager: it ships with the enterprise plugin set and needs an enterprise plan (partner, support or developer) (%v)", plugin, err)
+		}
 		return err
 	}
-	if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
+	if (known || m.Tier == config.ConstArchiveTierEnterprise) && !cluster.Conf.EnterprisePluginsPlan() {
 		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
 	}
 	return nil
@@ -428,10 +558,22 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	if err != nil {
 		return err
 	}
+	// never two processes of one TOML: one a previous repman left running is ended first (F2)
+	if replPluginProcRoot != "" {
+		if pids := reapReplPluginProcs(replPluginProcRoot, r.path, signalPid, pidAlive); len(pids) > 0 {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s: process(es) %v of %s left running (by a previous replication-manager) ended before it starts", r.cfg.Plugin, cluster.Name, pids, r.path)
+		}
+	}
 	cmd := exec.CommandContext(ctx, bin, "-config", r.path)
+	cmd.SysProcAttr = replPluginSysProcAttr()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = replPluginStopGrace
 	cmd.Env = cluster.replPluginEnv(r.cfg)
+	streamEnv, streamKeys, err := cluster.replStreamEnv(r.path, r.cfg)
+	if err != nil {
+		return err
+	}
+	cmd.Env = append(cmd.Env, streamEnv...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -442,6 +584,16 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	}
 	var stderr capBuffer
 	cmd.Stderr = &stderr
+	// its stderr kept whole too, in a bounded file: a goroutine dump (SIGQUIT) and a death's last
+	// words, where capBuffer keeps the last line's few KB
+	logPath := replPluginStderrLogPath(r.path)
+	if slog, err := openBoundedLog(logPath, replPluginStderrLogMax); err == nil {
+		fmt.Fprintf(slog, "\n=== %s: started (%s)\n", time.Now().UTC().Format(time.RFC3339), bin)
+		cmd.Stderr = io.MultiWriter(&stderr, slog)
+		defer slog.Close()
+	} else {
+		logPath = ""
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -455,6 +607,14 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 		r.stdin = nil
 		r.inMu.Unlock()
 	}()
+	if streamKeys != nil {
+		done := make(chan struct{})
+		defer close(done)
+		lock := func() func() { r.inMu.Lock(); return r.inMu.Unlock }
+		go renewReplStreamKeys(stdin, lock, streamKeys, done, func(err error) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s: the S3 keys not renewed, tried again: %s", r.cfg.Plugin, cluster.Name, err)
+		})
+	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -471,12 +631,50 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 		return fmt.Errorf("%s", st.Error)
 	}
 	if werr != nil {
-		if s := strings.TrimSpace(stderr.String()); s != "" {
-			return fmt.Errorf("%v: %s", werr, lastLine(s))
+		where := ""
+		if logPath != "" {
+			where = " (its stderr in " + logPath + ")"
 		}
-		return werr
+		if s := strings.TrimSpace(stderr.String()); s != "" {
+			return fmt.Errorf("%v: %s%s", werr, lastLine(s), where)
+		}
+		return fmt.Errorf("%v%s", werr, where)
 	}
 	return nil
+}
+
+// replPluginTargetURL is the URL of the server of the cluster a plugin writes to, "" when it is not
+// one of the cluster's servers.
+func (cluster *Cluster) replPluginTargetURL(cfg wire.Config) string {
+	if srv := cluster.GetServerFromURL(net.JoinHostPort(cfg.Target.Host, strconv.Itoa(cfg.Target.Port))); srv != nil {
+		return srv.URL
+	}
+	return ""
+}
+
+// replPluginLostReloadEvery is the least time between two reloads of one index its store lost:
+// a store that keeps losing it (restarted in a loop) is not reloaded at every tick.
+const replPluginLostReloadEvery = 10 * time.Minute
+
+// reloadLostStoreIndex reloads index (reloadReplicationPluginIndex, the reason LinkByStoreLost on
+// its link) out of the monitor tick (F2: the reload holds the index's process), at most once per
+// replPluginLostReloadEvery.
+func (cluster *Cluster) reloadLostStoreIndex(index string) {
+	cluster.replPluginsMu.Lock()
+	if cluster.replPluginLostReload == nil {
+		cluster.replPluginLostReload = map[string]time.Time{}
+	}
+	if last, ok := cluster.replPluginLostReload[index]; ok && time.Since(last) < replPluginLostReloadEvery {
+		cluster.replPluginsMu.Unlock()
+		return
+	}
+	cluster.replPluginLostReload[index] = time.Now()
+	cluster.replPluginsMu.Unlock()
+	go func() {
+		if err := cluster.reloadReplicationPluginIndex(index, LinkByStoreLost); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Index %s of %s: its store lost it, the reload failed: %s", index, cluster.Name, err)
+		}
+	}()
 }
 
 // checkReplPluginStates raises the states of the plugins.
@@ -496,14 +694,41 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 		if st == nil {
 			continue
 		}
+		cluster.checkReplPluginSourceStates(r, st)
+		cluster.checkReplPluginStall(r, st)
+		cluster.checkCpimportRequests(r, st)
 		if st.ApplyError != "" {
-			cluster.SetState("WARN0243", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0243"], name, cluster.Name, st.ApplyError), ErrFrom: "REPL"})
+			// on the target server: the apply fails there (T3, server level); the index's own
+			// process names its index in the error, and the index list shows it failing
+			cluster.SetState("WARN0243", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0243"], name, cluster.Name, st.ApplyError), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
 		}
 		detail := ""
 		if st.Description != "" {
 			detail = "; " + st.Description
 		}
+		if st.PartitionsDropped > 0 || st.PurgedRowsSkipped > 0 {
+			detail += fmt.Sprintf("; partition purge: %d partitions dropped, %d rows older than its horizon not written", st.PartitionsDropped, st.PurgedRowsSkipped)
+		}
+		r.logTargetStatements(st.TargetStatements, st.TargetStatementsTotal, func(q string) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s ran on its target %s:%d: %s", name, cluster.Name, r.cfg.Target.Host, r.cfg.Target.Port, q)
+		})
 		cluster.SetState("CINF0017", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0017"], name, cluster.Name, st.State, st.GTID, st.AppliedSeq, st.AppliedGTID, st.PendingMB, st.LagSeconds, st.Inserts, st.Updates, st.Deletes, st.Skipped, detail), ErrFrom: "REPL"})
+		if len(st.DocIDCollisions) > 0 {
+			// two keys of an index under one document id: a state, never silent (CDC_CORE.md)
+			cluster.SetState("WARN0376", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0376"], name, cluster.Name, strings.Join(st.DocIDCollisions, "; ")), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
+		// an index its store lost and its reader cannot repair (a store flushed or restarted empty,
+		// a Memcached schema key evicted with no copy of it): loaded again by repman, a state while
+		// the store says so (workload domain, on the target server); never left failed
+		for _, index := range slices.Sorted(maps.Keys(st.StoreLost)) {
+			cluster.WorkloadStateMachine.AddState("WARN0387@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0387", ErrDesc: fmt.Sprintf(clusterError["WARN0387"], name, cluster.Name, index, st.StoreLost[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			cluster.reloadLostStoreIndex(index)
+		}
+		// a gap of an index's live stream (a checkpoint gone) replaced by the version its reload
+		// loads beside: waiting for the switch, then replaced by reload (an hour), on the target
+		for _, index := range slices.Sorted(maps.Keys(st.StreamGaps)) {
+			cluster.WorkloadStateMachine.AddState("WARN0388@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0388", ErrDesc: fmt.Sprintf(clusterError["WARN0388"], name, cluster.Name, index, st.StreamGaps[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+		}
 		if st.LastDDL != "" {
 			// the destination keeps the old structure: a state, not a log line (F7)
 			cluster.SetState("WARN0341", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0341"], name, cluster.Name, st.LastDDL, r.cfg.Target.Host), ErrFrom: "REPL"})
@@ -518,25 +743,92 @@ func (cluster *Cluster) checkReplPluginStates(runners []*replPluginRunner, errs 
 				at = "never"
 			}
 			cluster.SetState("CINF0030", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0030"], name, cluster.Name, st.MergedSeq, st.MergedGTID, at, st.MergeTookMs, st.AppliedSeq-st.MergedSeq, next), ErrFrom: "REPL"})
+			// the merge is a throughput fact of the child, not its HA: the workload domain (T3);
+			// late against the period the plugin waits (self-tuned: MergePeriodMs)
+			period := time.Duration(r.cfg.MergeIntervalMs) * time.Millisecond
+			if st.MergePeriodMs > 0 {
+				period = time.Duration(st.MergePeriodMs) * time.Millisecond
+			}
+			if late := cdcMergeLate(st.NextMergeAt, period, time.Now()); late > 0 {
+				cluster.WorkloadStateMachine.AddState("WARN0353@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0353", ErrDesc: fmt.Sprintf(clusterError["WARN0353"], name, cluster.Name, late, period, at), ErrFrom: "REPL"})
+			}
+			// the merges cannot keep up at the maximum: on the target server, where the staging
+			// grows (T3: server level, workload domain); the plugin computes it from its moving
+			// average, so it does not flap with one slow merge
+			// a version's build waits for free space on its target (a second copy): on that server
+			if st.VersionWaiting != "" {
+				cluster.WorkloadStateMachine.AddState("WARN0378@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0378", ErrDesc: fmt.Sprintf(clusterError["WARN0378"], name, cluster.Name, st.VersionWaiting), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
+			// a version's parts not sorted whole by the index's sort key (its column store's
+			// dictionary and extents less compact): the workload domain, on the target server
+			sortKeyIndexes := make([]string, 0, len(st.SortKeyNotes))
+			for index := range st.SortKeyNotes {
+				sortKeyIndexes = append(sortKeyIndexes, index)
+			}
+			sort.Strings(sortKeyIndexes)
+			for _, index := range sortKeyIndexes {
+				cluster.WorkloadStateMachine.AddState("WARN0385@"+name+"@"+index, state.State{ErrType: "WARNING", ErrKey: "WARN0385", ErrDesc: fmt.Sprintf(clusterError["WARN0385"], name, cluster.Name, index, st.SortKeyNotes[index]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
+			// a store destination that repaired itself (Memcached: its schema key evicted, written
+			// again from the reader's copy): the store is short of memory, on the target server
+			for _, table := range slices.Sorted(maps.Keys(st.StoreNotes)) {
+				cluster.WorkloadStateMachine.AddState("WARN0386@"+name+"@"+table, state.State{ErrType: "WARNING", ErrKey: "WARN0386", ErrDesc: fmt.Sprintf(clusterError["WARN0386"], name, cluster.Name, table, st.StoreNotes[table]), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
+			if st.MergeBehind {
+				cluster.WorkloadStateMachine.AddState("WARN0375@"+name, state.State{ErrType: "WARNING", ErrKey: "WARN0375", ErrDesc: fmt.Sprintf(clusterError["WARN0375"], name, cluster.Name, replPluginIndexNames(r.cfg, name), wire.MergeSelfTuneFactor,
+					time.Duration(st.MergeAvgMs)*time.Millisecond, time.Duration(st.MergeIntervalMaxMs)*time.Millisecond, period), ErrFrom: "REPL", ServerUrl: cluster.replPluginTargetURL(r.cfg)})
+			}
 		}
 	}
 	cluster.checkAnalyticChildStates()
+	cluster.raiseCpimportPreflight()
 	for path, err := range errs {
 		cluster.SetState("WARN0242", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0242"], filepath.Base(path), cluster.Name, "its TOML does not parse: "+err.Error(), time.Duration(0)), ErrFrom: "REPL"})
 	}
 }
 
-// capBuffer keeps the last replPluginStderrMax bytes written to it.
+// replPluginIndexNames names the indexes of plugin cfg, comma separated: an index's own process
+// holds one; the child's own plugin (no index) is named by def.
+func replPluginIndexNames(cfg wire.Config, def string) string {
+	var names []string
+	for _, i := range cfg.Indexes {
+		names = append(names, i.Name)
+	}
+	if len(names) == 0 {
+		return def
+	}
+	return strings.Join(names, ", ")
+}
+
+// cdcMergeLate is how late the merge due at next (RFC 3339) is at now, once it is due since more
+// than one merge interval more; 0 while it is not.
+func cdcMergeLate(next string, interval time.Duration, now time.Time) time.Duration {
+	t, err := time.Parse(time.RFC3339, next)
+	if err != nil || interval <= 0 {
+		return 0
+	}
+	if late := now.Sub(t); late > interval {
+		return late.Round(time.Second)
+	}
+	return 0
+}
+
+// capBuffer keeps the last max bytes written to it (replPluginStderrMax when 0).
 type capBuffer struct {
 	mu  sync.Mutex
 	buf []byte
+	max int
 }
 
 func (b *capBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.buf = append(b.buf, p...)
-	if over := len(b.buf) - replPluginStderrMax; over > 0 {
+	limit := b.max
+	if limit <= 0 {
+		limit = replPluginStderrMax
+	}
+	if over := len(b.buf) - limit; over > 0 {
 		b.buf = b.buf[over:]
 	}
 	return len(p), nil

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"net/http"
 	"os"
@@ -565,6 +566,9 @@ func (s *ReplicationManager) PerformClusterAction(ctx context.Context, in *v3.Cl
 			if err != nil {
 				return nil, v3.NewError(codes.Unknown, err).Err()
 			}
+			if cl := s.getClusterByName(in.Cluster.Name); cl != nil && cl.SplitPathAtCreation() {
+				cl.Save()
+			}
 			return emptyResponse()
 		}
 	}
@@ -922,7 +926,7 @@ func (s *ReplicationManager) GetTags(in *v3.Cluster, stream v3.ClusterService_Ge
 	}
 
 	// Stream tags as generic structures
-	tags := mycluster.Configurator.GetDBModuleTags()
+	tags := mycluster.Configurator.Catalogue(configurator.TypeDB)
 	for i := range tags {
 		if err := marshalAndSend(tags[i], stream.Send); err != nil {
 			return err

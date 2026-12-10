@@ -40,6 +40,12 @@ var databaseACLRules = []ACLRule{
 
 	{"/actions/restart", []string{config.GrantDBStart, config.GrantDBStop}, nil},
 
+	// The host (VM) of a server, on an orchestrator that drives the hosts (api_database_host.go)
+	{"/actions/host-stop", nil, []string{config.GrantDBStop}},
+	{"/actions/host-start", nil, []string{config.GrantDBStart}},
+	{"/actions/host-reboot", []string{config.GrantDBStart, config.GrantDBStop}, nil},
+	{"/host-status", nil, []string{config.GrantDBShowStatus}},
+
 	// Actions with multiple allowed grants (OR logic)
 	{"/actions/analyze-pfs", nil, []string{config.GrantDBOptimize, config.GrantDBAnalyse}},
 
@@ -55,6 +61,8 @@ var databaseACLRules = []ACLRule{
 	{"actions/skip-replication-event", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-master", nil, []string{config.GrantDBReplication}},
 	{"actions/reset-slave-all", nil, []string{config.GrantDBReplication}},
+	// one link of a server (srv_link_action.go): stop, start, skip-event, reset-positions
+	{"/replication-link-actions/", nil, []string{config.GrantDBReplication}},
 
 	// Backup actions
 	{"/actions/backup-logical", nil, []string{config.GrantDBBackup}},
@@ -62,6 +70,14 @@ var databaseACLRules = []ACLRule{
 	{"/actions/backup-physical", nil, []string{config.GrantDBBackup}},
 	{"/actions/backup-slowquery-log", nil, []string{config.GrantDBBackup}},
 	{"/actions/flush-logs", nil, []string{config.GrantDBBackup}},
+
+	// Volume snapshots of a server's data volume (#2443): the list for who sees backups, the
+	// take and the delete for who backs up, the snapback (destructive) for who restores AND
+	// may put the server in maintenance
+	{"/volume-snapshots", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup}},
+	{"/actions/volume-snapshot-take", nil, []string{config.GrantDBBackup}},
+	{"/actions/volume-snapshot-delete/", nil, []string{config.GrantDBBackup}},
+	{"/actions/volume-snapback/", []string{config.GrantDBRestore, config.GrantDBMaintenance}, nil},
 
 	// Restore actions
 	{"/actions/reseed/", nil, []string{config.GrantDBRestore}},
@@ -121,6 +137,8 @@ var proxyACLRules = []ACLRule{
 	{"/actions/stop", nil, []string{config.GrantProxyStop}},
 	{"/actions/abort", nil, []string{config.GrantProxyStop}},
 	{"/actions/clear", nil, []string{config.GrantProxyStart}},
+	// the cluster action workflow's restart (stop, refresh, start): both grants, like a server's
+	{"/actions/restart", []string{config.GrantProxyStop, config.GrantProxyStart}, nil},
 	{"/actions/staging", nil, []string{config.GrantClusterStaging}},
 }
 
@@ -137,6 +155,15 @@ var pricingACLRules = []ACLRule{
 	{"/settings/actions/switch/cloud18-marketplace-bau-client-storage", nil, []string{config.GrantSalesPricing}},
 	// SMT gain calibration (#1958): runs sysbench on the replication-manager host and writes a server setting
 	{"/settings/actions/calibrate-smt-gain", nil, []string{config.GrantGlobalSettings}},
+	// IOPS calibration (ResourceManager page): runs sysbench fileio on the replication-manager
+	// host and, with apply, writes resource-manager-infra-iops; without this rule every caller got 403
+	{"/settings/actions/calibrate-iops", nil, []string{config.GrantGlobalSettings}},
+	// the volume snapshot script (#2443) is a program run on the replication-manager host
+	// for every snapshot action: the instance admin's, never a cluster owner's
+	{"/settings/actions/set/backup-snapshot-script", nil, []string{config.GrantGlobalSettings}},
+	// the settings of an external snapshot plugin (#2456) point a program on the
+	// replication-manager host at a storage system and hand it a credential: the same grant
+	{"/volume-snapshot-plugin-actions/set/", nil, []string{config.GrantGlobalSettings}},
 }
 
 // appACLRules defines ACL rules for application endpoints
@@ -151,14 +178,22 @@ var appACLRules = []ACLRule{
 	{"/deployment/", nil, []string{config.GrantAppDeployment}},
 	{"/storages/", nil, []string{config.GrantAppDeployment}},
 	{"/substitution", nil, []string{config.GrantAppDeployment}},
+	// the app's rendered configurator (read): the grant that reads its service definition
+	{"/configurator", nil, []string{config.GrantProvAppProvision}},
 	{"/resolve-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/reset-from-template", nil, []string{config.GrantAppDeployment}},
 	{"/settings/actions/save-to-template", nil, []string{config.GrantAppDeployment}},
+	// the app's configuration against its template (APP_CONFIG_SECTION.md): apply = the reset
+	// plus the refresh of the service, both grants; an override is a deployment choice
+	{"/settings/actions/apply-template", []string{config.GrantAppDeployment, config.GrantProvAppProvision}, nil},
+	{"/settings/actions/template-override/", nil, []string{config.GrantAppDeployment}},
 	{"/actions/start", nil, []string{config.GrantAppStart}},
 	{"/actions/stop", nil, []string{config.GrantAppStop}},
 	{"/actions/abort", nil, []string{config.GrantAppStop}},
 	{"/actions/clear", nil, []string{config.GrantAppStart}},
 	{"/actions/restart", []string{config.GrantAppStop, config.GrantAppStart}, nil},
+	// the app reloads its configuration (its template's reload command): its configuration's grant
+	{"/actions/reload", nil, []string{config.GrantAppConfig}},
 	{"/settings/actions/", nil, []string{config.GrantAppConfig}},
 	{"/git/", nil, []string{config.GrantAppGit}},
 
@@ -180,6 +215,9 @@ var appACLRules = []ACLRule{
 
 // clusterACLRules defines ACL rules for general cluster-level endpoints
 var clusterACLRules = []ACLRule{
+	// the snapshot plugins of the cluster and their settings, never a secret (#2456): read
+	// as the volume snapshots are
+	{"/volume-snapshot-plugins", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup, config.GrantGlobalSettings}},
 	// Sharding
 	{"/actions/monitor-schemas", nil, []string{config.GrantClusterSharding}},
 	{"/schema", nil, []string{config.GrantClusterSharding}},
@@ -214,6 +252,16 @@ var clusterACLRules = []ACLRule{
 	// grant never reaches a stronger action through the less specific fallback
 	// the vault entries (#2227): an operator adds, edits and removes them; the cluster's
 	// sponsor (db-config-flag) also sees them and turns them on or off
+	{"/replication-plugin-index-list", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-stream", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-index-actions/put", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-index-actions/remove/", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-index-actions/reload/", nil, []string{config.GrantClusterReplication}},
+	{"/replication-plugin-actions/reinit/", nil, []string{config.GrantClusterReplication}},
+	{"/replication-plugin-actions/drop-source-objects/", nil, []string{config.GrantClusterReplication}},
+	{"/replication-plugin-actions/reset-stream/", nil, []string{config.GrantClusterReplication}},
+	{"/replication-plugin-actions/rotate-spider-links", nil, []string{config.GrantClusterReplication}},
+	{"/cdc-links/", nil, []string{config.GrantClusterReplication}},
 	{"/secret-kv-list", nil, []string{config.GrantClusterSettings, config.GrantDBConfigFlag}},
 	{"/secret-kv-actions/add", nil, []string{config.GrantClusterSettings}},
 	{"/secret-kv-actions/edit/", nil, []string{config.GrantClusterSettings}},
@@ -268,6 +316,7 @@ var clusterACLRules = []ACLRule{
 
 	// Testing and Benchmarking
 	{"/actions/sysbench", nil, []string{config.GrantClusterBench, config.GrantClusterTest}},
+	{"/actions/sysbench-stop", nil, []string{config.GrantClusterBench, config.GrantClusterTest}},
 	{"/tests/", nil, []string{config.GrantClusterTest}},
 	// Split-brain simulator endpoints (/test/split-brain-simulator/{simulate-*-failure,restore}).
 	// Note the singular "/test/" — the "/tests/" rule above does not cover these.
@@ -292,16 +341,20 @@ var clusterACLRules = []ACLRule{
 	{"/actions/rotate-passwords", nil, []string{config.GrantClusterRotatePasswords}},
 
 	// Configuration
-	{"/settings/actions/drop-db-tag", nil, []string{config.GrantDBConfigFlag}},
-	{"/settings/actions/add-db-tag", nil, []string{config.GrantDBConfigFlag}},
+	// the tags of every configurator type: the db grant, the proxy grant for the proxy type
+	// (the longest pattern matching wins)
+	{"/settings/actions/drop-tag/", nil, []string{config.GrantDBConfigFlag}},
+	{"/settings/actions/add-tag/", nil, []string{config.GrantDBConfigFlag}},
 	{"/settings/actions/apply-dynamic-config", nil, []string{config.GrantDBConfigFlag}},
-	{"/settings/actions/drop-proxy-tag", nil, []string{config.GrantProxyConfigFlag}},
-	{"/settings/actions/add-proxy-tag", nil, []string{config.GrantProxyConfigFlag}},
+	{"/settings/actions/drop-tag/proxy/", nil, []string{config.GrantProxyConfigFlag}},
+	{"/settings/actions/add-tag/proxy/", nil, []string{config.GrantProxyConfigFlag}},
 	{"/settings/actions/generate-configs", nil, []string{config.GrantProxyConfigFlag}},
 	{"/settings/actions/preserve-variable", nil, []string{config.GrantProxyConfigFlag}},
 
 	// Cluster Settings
 	{"/settings/actions/reload", nil, []string{config.GrantClusterSettings}},
+	// the S3 engine backed by a bucket of the registered account on the Cloud18 storage: a key made and kept
+	{"/settings/actions/cloud18-s3-engine", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/reload-plan-info", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/git-push", nil, []string{config.GrantClusterSettings}},
 	{"/settings/actions/git-repair", nil, []string{config.GrantClusterSettings}},
@@ -325,6 +378,7 @@ var clusterACLRules = []ACLRule{
 
 	// Maintenance
 	{"/actions/checksum-all-tables", nil, []string{config.GrantClusterChecksum}},
+	{"/actions/checksum-cancel", nil, []string{config.GrantClusterChecksum}}, // cancel the running table checksums (#2465)
 	{"/actions/checksum-repair-all-tables", nil, []string{config.GrantClusterChecksumRepair}},
 	{"/actions/analyze-all-tables", nil, []string{config.GrantClusterAnalyze}},
 

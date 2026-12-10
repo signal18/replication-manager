@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"strings"
 
@@ -17,7 +18,7 @@ import (
 
 func (cluster *Cluster) RemoveServerFromIndex(index int) {
 	if index >= 0 && index < len(cluster.Servers) && cluster.Servers[index] != nil {
-		cluster.Servers[index].CloseBinlogEventSyncer()
+		cluster.Servers[index].Release()
 	}
 	newServers := make([]*ServerMonitor, 0)
 	newServers = append(newServers, cluster.Servers[:index]...)
@@ -56,6 +57,7 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		cluster.Servers = newServers
 		cluster.Unlock()
 		cluster.StateMachine.RemoveFailoverState()
+		dropped.Release() // its tailers, watchers and binlog stream leave with it
 		// Same as RemoveServerFromIndex: the removed server's canonical DB
 		// log paths no longer belong to any current server, so close any
 		// writers cached for them.
@@ -92,6 +94,7 @@ func (cluster *Cluster) CancelRollingReprov() error {
 func (cluster *Cluster) DropDBTag(dtag string, dynamic bool) {
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Dropping database tag %s ", dtag)
+	cluster.markTagChanged(dtag)
 	if cluster.Conf.ProvDBApplyDynamicConfig || dynamic {
 		for _, srv := range cluster.Servers {
 			cmd := "mariadb_default"
@@ -126,15 +129,15 @@ func (cluster *Cluster) DropDBTag(dtag string, dynamic bool) {
 }
 
 func (cluster *Cluster) DropDBTagConfig(dtag string) bool {
-	changed := cluster.Configurator.DropDBTag(dtag)
-	cluster.Conf.ProvTags = strings.Join(cluster.Configurator.GetDBTags(), ",")
+	changed := cluster.Configurator.DropTag(configurator.TypeDB, dtag)
+	cluster.Conf.ProvTags = strings.Join(cluster.Configurator.Tags(configurator.TypeDB), ",")
 	cluster.SetClusterCredentialsFromConfig()
 	return changed
 }
 
 func (cluster *Cluster) DropProxyTag(dtag string) {
-	cluster.Configurator.DropProxyTag(dtag)
-	cluster.Conf.ProvProxTags = strings.Join(cluster.Configurator.GetProxyTags(), ",")
+	cluster.Configurator.DropTag(configurator.TypeProxy, dtag)
+	cluster.Conf.ProvProxTags = strings.Join(cluster.Configurator.Tags(configurator.TypeProxy), ",")
 	cluster.SetClusterCredentialsFromConfig()
 	cluster.SetProxiesRestartCookie()
 }
@@ -172,6 +175,7 @@ func (cluster *Cluster) RemoveProxyMonitor(prx string, host string, port string)
 		}
 		cluster.Unlock()
 		cluster.StateMachine.RemoveFailoverState()
+		releaseProxyMonitor(dropped)
 		cluster.RunDropMonitorScript(cluster.monitorHookProxy(prx, host, port, dropped))
 	} else {
 		return fmt.Errorf("Proxy host with address %s:%s not found in cluster", host, port)
@@ -221,6 +225,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 			}
 		}
 		cluster.Unlock()
+		cluster.Save() // the app leaves the cluster's config (APP_CONFIG_SECTION.md)
 		cluster.StateMachine.RemoveFailoverState()
 		// What the app left on the gateway and in the DNS goes with it (curepipe
 		// 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME), and so does

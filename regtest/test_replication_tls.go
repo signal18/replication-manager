@@ -8,6 +8,7 @@ package regtest
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func tlsChannel(cl *cluster.Cluster, s *cluster.ServerMonitor) (dbhelper.SlaveSt
 	if s.Conn == nil {
 		return dbhelper.SlaveStatus{}, fmt.Errorf("no connection to %s", s.URL)
 	}
-	st, _, err := dbhelper.GetSlaveStatus(s.Conn, cl.Conf.MasterConn, s.DBVersion)
+	st, _, err := s.ReplicationLink().Status()
 	return st, err
 }
 
@@ -223,11 +224,11 @@ func (regtest *RegTest) TestReplicationTLSStaleCAEmptied(cl *cluster.Cluster, co
 		tlsLogf(cl, "FAIL ReplicationTLSStaleCAEmptied: the failed handshake is not reported: %s", err)
 		return false
 	}
-	if _, err := slave.SetReplicationGTIDSlavePosFromServer(master); err != nil {
+	if _, err := slave.SetReplicationGTIDSlavePosFromServer(master, cluster.LinkByTest); err != nil {
 		tlsLogf(cl, "FAIL ReplicationTLSStaleCAEmptied: re-point: %s", err)
 		return false
 	}
-	slave.StartSlave()
+	slave.ReplicationLink().Start(cluster.LinkByTest)
 	if err := tlsSlavesReplicate(cl, 60*time.Second, func(ca string) bool { return ca == "" }); err != nil {
 		tlsLogf(cl, "FAIL ReplicationTLSStaleCAEmptied: the CHANGE MASTER did not empty the stale CA: %s", err)
 		return false
@@ -286,7 +287,7 @@ func (regtest *RegTest) TestReplicationTLSVerifyOffWarns(cl *cluster.Cluster, co
 //     keep the tag, #1976), the replicas' CA emptied on the way.
 func (regtest *RegTest) TestReplicationTLSSSLTagLifecycle(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	orch := cl.GetOrchestrator()
-	if (orch != config.ConstOrchestratorOpenSVC && orch != config.ConstOrchestratorKubernetes) || !tlsTopology(cl) || !tlsZeroConfig(cl) || cl.Configurator.HaveDBTag("ssl") {
+	if (orch != config.ConstOrchestratorOpenSVC && orch != config.ConstOrchestratorKubernetes) || !tlsTopology(cl) || !tlsZeroConfig(cl) || cl.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 		tlsLogf(cl, "Skipping ReplicationTLSSSLTagLifecycle: needs a provisioned MariaDB 11.4+ master-slave cluster without the ssl tag")
 		return true
 	}

@@ -406,9 +406,17 @@ func TestAppReloadSandboxTask(t *testing.T) {
 	if r := s["task#reload"]; r["type"] != "host" || r["shared"] != "true" {
 		t.Fatalf("failover reload task: %v", r)
 	}
+	// the refusal is tested on a host only: inside a container (a build in the repman container,
+	// with its /.dockerenv) the command rightly runs, there is nothing to refuse
+	_, errDocker := os.Stat("/.dockerenv")
+	_, errPodman := os.Stat("/run/.containerenv")
+	inContainer := errDocker == nil || errPodman == nil
 	for _, cmd := range []string{appReloadSandboxCommand("runsc-hostnet"), appReloadSandboxCommand("kata")} {
 		if strings.Contains(cmd, " ;") || strings.Contains(cmd, " #") || strings.Contains(cmd, "{") {
 			t.Fatalf("%q: an INI comment marker or an OpenSVC reference", cmd)
+		}
+		if inContainer {
+			continue
 		}
 		marker := t.TempDir() + "/ran"
 		// OpenSVC runs a command with a ';' through /bin/sh -c: the same here
@@ -427,5 +435,55 @@ func TestAppReloadSandboxTask(t *testing.T) {
 	a.AppConfig.Deployment.Variables = config.VariableMaps{{Name: "APP_RELOAD_COMMAND", Type: config.VariableTypeEnv, Value: "kill -HUP 1"}}
 	if _, err := c.OpenSVCGetAppTemplateSectionMap(a); err == nil {
 		t.Fatal("an invalid runtime with a reload task rendered")
+	}
+}
+
+// A database or storage product sized in DBU (app-stateful: ClickHouse, Manticore, Elasticsearch,
+// RustFS...) runs under the node's runtime (runc) on a Cloud18 instance; a front app (APU: the
+// client's code) keeps the sandbox.
+func TestAppDockerRuntimeStatefulRunsNodeRuntime(t *testing.T) {
+	c, a := sandboxTestApp("auto", true)
+	if rt, err := c.appDockerRuntime(a); err != nil || rt != "runsc-hostnet" {
+		t.Fatalf("front app: %q %v", rt, err)
+	}
+	a.AppConfig.AppStateful = true
+	if rt, err := c.appDockerRuntime(a); err != nil || rt != "" {
+		t.Fatalf("DBU app: %q %v", rt, err)
+	}
+	s, err := c.OpenSVCGetAppTemplateSectionMap(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s["container#app"]["run_args"]; strings.Contains(got, "--runtime") {
+		t.Fatalf("a DBU app's container under the sandbox: %q", got)
+	}
+	// an invalid setting stops every app, a DBU one included
+	c.Conf.ProvAppDockerRuntime = "bad runtime"
+	if _, err := c.appDockerRuntime(a); err == nil {
+		t.Fatal("an invalid runtime must stop the rendering")
+	}
+}
+
+// A database or storage app under the node's runtime gets its open files (prov-app-docker-nofile):
+// the node's soft limit (1024) stopped Manticore accepting connections; a front app under the
+// sandbox does not; 0 leaves the node's.
+func TestAppDockerNofileStateful(t *testing.T) {
+	c, a := sandboxTestApp("auto", true)
+	c.Conf.ProvAppDockerNofile = 262144
+	a.AppConfig.AppStateful = true
+	s, err := c.OpenSVCGetAppTemplateSectionMap(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s["container#app"]["run_args"]; !strings.HasSuffix(got, " --ulimit nofile=262144:262144") || strings.Contains(got, "--runtime") {
+		t.Fatalf("a DBU app's run_args: %q", got)
+	}
+	a.AppConfig.AppStateful = false
+	if s, _ = c.OpenSVCGetAppTemplateSectionMap(a); strings.Contains(s["container#app"]["run_args"], "--ulimit") {
+		t.Fatalf("a front app: %q", s["container#app"]["run_args"])
+	}
+	a.AppConfig.AppStateful, c.Conf.ProvAppDockerNofile = true, 0
+	if s, _ = c.OpenSVCGetAppTemplateSectionMap(a); strings.Contains(s["container#app"]["run_args"], "--ulimit") {
+		t.Fatalf("0: the node's limit: %q", s["container#app"]["run_args"])
 	}
 }

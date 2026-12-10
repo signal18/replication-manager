@@ -1,0 +1,9 @@
+@include blink-keyframes;
+
+// the link stopped: the waves in red, blinking like a blocking server state (TagPill)
+span.stopped {
+  @include blink(0); // an icon: the deeper dip it always had
+  img {
+    filter: brightness(0) saturate(100%) invert(18%) sepia(98%) saturate(7400%) hue-rotate(358deg) brightness(97%) contrast(118%);
+  }
+}

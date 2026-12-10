@@ -2,49 +2,27 @@ import { createSlice, createAsyncThunk } from '@reduxjs/toolkit'
 import { handleError, showErrorBanner, showSuccessBanner } from '../utility/common'
 import { configService } from '../services/configService'
 
-export const addDBTag = createAsyncThunk('configs/addDBTag', async ({ clusterName, tag }, thunkAPI) => {
+// the tag of a configurator type (db, proxy, manticore...): one route for every type
+export const addTypeTag = createAsyncThunk('configs/addTypeTag', async ({ clusterName, type, tag }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await configService.addDBTag(clusterName, tag, baseURL)
-    showSuccessBanner(`Db tag ${tag} added successful!`, status, thunkAPI)
+    const { data, status } = await configService.addTypeTag(clusterName, type, tag, baseURL)
+    showSuccessBanner(`${type} tag ${tag} added`, status, thunkAPI)
     return { data, status }
   } catch (error) {
-    showErrorBanner(`Adding db tag ${tag} failed!`, error, thunkAPI)
-    handleError(error, thunkAPI)
-  }
-})
-export const dropDBTag = createAsyncThunk('configs/dropDBTag', async ({ clusterName, tag }, thunkAPI) => {
-  try {
-    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await configService.dropDBTag(clusterName, tag, baseURL)
-    showSuccessBanner(`Db tag ${tag} dropped successful!`, status, thunkAPI)
-    return { data, status }
-  } catch (error) {
-    showErrorBanner(`Dropping db tag ${tag} failed!`, error, thunkAPI)
+    showErrorBanner(`Adding ${type} tag ${tag} failed!`, error, thunkAPI)
     handleError(error, thunkAPI)
   }
 })
 
-export const addProxyTag = createAsyncThunk('configs/addProxyTag', async ({ clusterName, tag }, thunkAPI) => {
+export const dropTypeTag = createAsyncThunk('configs/dropTypeTag', async ({ clusterName, type, tag }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await configService.addProxyTag(clusterName, tag, baseURL)
-    showSuccessBanner(`Proxy tag ${tag} added successful!`, status, thunkAPI)
+    const { data, status } = await configService.dropTypeTag(clusterName, type, tag, baseURL)
+    showSuccessBanner(`${type} tag ${tag} dropped`, status, thunkAPI)
     return { data, status }
   } catch (error) {
-    showErrorBanner(`Adding proxy tag ${tag} failed!`, error, thunkAPI)
-    handleError(error, thunkAPI)
-  }
-})
-
-export const dropProxyTag = createAsyncThunk('configs/dropProxyTag', async ({ clusterName, tag }, thunkAPI) => {
-  try {
-    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await configService.dropProxyTag(clusterName, tag, baseURL)
-    showSuccessBanner(`Proxy tag ${tag} dropped successful!`, status, thunkAPI)
-    return { data, status }
-  } catch (error) {
-    showErrorBanner(`Dropping proxy tag ${tag} failed!`, error, thunkAPI)
+    showErrorBanner(`Dropping ${type} tag ${tag} failed!`, error, thunkAPI)
     handleError(error, thunkAPI)
   }
 })

@@ -9,10 +9,12 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"maps"
 	"net/mail"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +29,8 @@ import (
 func (cluster *Cluster) AddSeededServer(srv string) error {
 	fmt.Printf("ADD SEEDED SERVER\n")
 
-	if strings.Contains(cluster.Conf.Hosts, srv) {
-		return errors.New("Server already exists")
+	if existing := cluster.declaredDBServer(srv); existing != "" {
+		return fmt.Errorf("server %s is already declared in the cluster as %s", srv, existing)
 	}
 	if host, port, ok := strings.Cut(srv, ":"); ok {
 		if err := cluster.RunAddMonitorScript(cluster.monitorHookDatabase(host, port, nil)); err != nil {
@@ -62,10 +64,27 @@ func (cluster *Cluster) AddSeededServer(srv string) error {
 	return nil
 }
 
+// declaredDBServer returns the entry of db-servers-hosts that names the same database as srv
+// ("" when none): host and port compared exactly, a missing port being the default one, so
+// "db1" and "db1:3306" are the same server and "db1" is not "db11". Adding a server twice
+// under two spellings made it a replica of itself at the next bootstrap.
+func (cluster *Cluster) declaredDBServer(srv string) string {
+	host, port := misc.SplitHostPort(strings.TrimSpace(srv))
+	for _, h := range strings.Split(cluster.Conf.Hosts, ",") {
+		if h = strings.TrimSpace(h); h == "" {
+			continue
+		}
+		if eh, ep := misc.SplitHostPort(h); strings.EqualFold(eh, host) && ep == port {
+			return h
+		}
+	}
+	return ""
+}
+
 func (cluster *Cluster) AddDBTagConfig(tag string) {
-	if !cluster.Configurator.HaveDBTag(tag) {
-		cluster.Configurator.AddDBTag(tag)
-		cluster.Conf.ProvTags = cluster.Configurator.GetConfigDBTags()
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
+		cluster.Configurator.AddTag(configurator.TypeDB, tag)
+		cluster.Conf.ProvTags = cluster.Configurator.TagsString(configurator.TypeDB)
 		cluster.SetClusterCredentialsFromConfig()
 	}
 }
@@ -74,8 +93,8 @@ func (cluster *Cluster) AddDBTagConfig(tag string) {
 // provisioned yet: a new child takes its parent's (#2013). Nothing to apply live and no
 // restart: the provisioning renders them.
 func (cluster *Cluster) SetDBTagsConfig(tags []string) {
-	cluster.Configurator.SetDBTags(append([]string(nil), tags...))
-	cluster.Conf.ProvTags = cluster.Configurator.GetConfigDBTags()
+	cluster.Configurator.SetTags(configurator.TypeDB, append([]string(nil), tags...))
+	cluster.Conf.ProvTags = cluster.Configurator.TagsString(configurator.TypeDB)
 	cluster.SetClusterCredentialsFromConfig()
 }
 
@@ -88,7 +107,7 @@ func (cluster *Cluster) addColumnstoreTag() {
 		return
 	}
 	for _, tag := range []string{"mcs", "localinfile"} {
-		if !cluster.Configurator.HaveDBTag(tag) {
+		if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s for topology %s", tag, config.TopoColumnstore)
 			cluster.AddDBTagConfig(tag)
 		}
@@ -120,7 +139,7 @@ func (cluster *Cluster) provDbImageIsMySQL() bool {
 // (gtid_mode through OFF_PERMISSIVE and ON_PERMISSIVE), never a tag rendered behind its
 // back for its next restart.
 func (cluster *Cluster) addMySQLGTIDTag() {
-	if !cluster.provDbImageIsMySQL() || cluster.Conf.MultiMasterGrouprep || cluster.Conf.MultiMasterWsrep || cluster.Configurator.HaveDBTag(ProvisionMySQLGTIDTag) {
+	if !cluster.provDbImageIsMySQL() || cluster.Conf.MultiMasterGrouprep || cluster.Conf.MultiMasterWsrep || cluster.Configurator.HaveTag(configurator.TypeDB, ProvisionMySQLGTIDTag) {
 		return
 	}
 	if cluster.hasDatabaseServerUp() {
@@ -153,7 +172,8 @@ func (cluster *Cluster) hasDatabaseServerUp() bool {
 // ErrColumnstoreNoDynamic: the columnstore topology turns down prov-db-dynamic-resource and
 // prov-db-apply-dynamic-config, which size and tune InnoDB (buffer pool, thread pool, IO
 // threads): a ColumnStore server keeps its plan's resources, its memory sized by ColumnStore
-// from the container's cgroup (#2018)
+// from the container's cgroup (#2018), or by the columnstore share of
+// prov-db-memory-shared-pct where the moduleset renders it (CONFIGURATOR_ENGINE_MEMORY.md)
 var ErrColumnstoreNoDynamic = errors.New("the columnstore topology has no dynamic resource nor dynamic configuration: its servers keep the plan's resources")
 
 // disableColumnstoreDynamic turns the dynamic resource and configuration off on the
@@ -185,9 +205,10 @@ func (cluster *Cluster) raiseColumnstoreDBU() {
 
 func (cluster *Cluster) AddDBTag(tag string, dynamic bool) {
 
-	if !cluster.Configurator.HaveDBTag(tag) {
+	if !cluster.Configurator.HaveTag(configurator.TypeDB, tag) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Adding database tag %s ", tag)
 		cluster.AddDBTagConfig(tag)
+		cluster.markTagChanged(tag)
 		if cluster.Conf.ProvDBApplyDynamicConfig || dynamic {
 			for _, srv := range cluster.Servers {
 				cmd := "mariadb_command"
@@ -214,8 +235,8 @@ func (cluster *Cluster) AddDBTag(tag string, dynamic bool) {
 }
 
 func (cluster *Cluster) AddProxyTag(tag string) {
-	cluster.Configurator.AddProxyTag(tag)
-	cluster.Conf.ProvProxTags = cluster.Configurator.GetConfigProxyTags()
+	cluster.Configurator.AddTag(configurator.TypeProxy, tag)
+	cluster.Conf.ProvProxTags = cluster.Configurator.TagsString(configurator.TypeProxy)
 	cluster.SetClusterCredentialsFromConfig()
 	cluster.SetProxiesRestartCookie()
 }
@@ -708,4 +729,48 @@ func (cluster *Cluster) AddShardingQueryRules(schema string, table string) error
 		}
 	}
 	return nil
+}
+
+// InheritAPIUsers gives the cluster the API accounts of from (a child cluster those of its
+// parent): every account from has and the cluster has not, with the same roles and grants and the
+// same credential (a password-less, SSO-only account stays one), never the instance's own
+// accounts (admin, system), which every cluster already has. The owners of a parent see and run
+// its children; without it a child created by the API (as admin) was invisible to them in the GUI.
+// It returns the accounts added.
+func (cluster *Cluster) InheritAPIUsers(from *Cluster) ([]string, error) {
+	if from == nil {
+		return nil, nil
+	}
+	have := cluster.GetAPIUsers()
+	var added []string
+	for name, u := range from.GetAPIUsers() {
+		if name == "admin" || name == "system" {
+			continue
+		}
+		if _, ok := have[name]; ok {
+			continue
+		}
+		form := UserForm{Username: name, Password: u.Password, Roles: enabledKeys(u.Roles), Grants: enabledKeys(u.Grants)}
+		if err := cluster.addUser(form, "admin", false, false); err != nil {
+			return added, fmt.Errorf("account %s of %s: %w", name, from.Name, err)
+		}
+		added = append(added, name)
+	}
+	if len(added) > 0 {
+		cluster.LoadAPIUsers()
+		cluster.SaveAcls()
+	}
+	return added, nil
+}
+
+// enabledKeys is the set keys of m, sorted, space separated (the form of a grant or role list).
+func enabledKeys(m map[string]bool) string {
+	var out []string
+	for k, v := range m {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
 }

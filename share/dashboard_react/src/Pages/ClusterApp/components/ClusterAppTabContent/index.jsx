@@ -9,6 +9,7 @@ import ServiceOpenSvc from '../../../ClusterDB/components/ServiceOpenSvc'
 import ServerStatus from '../../../../components/ServerStatus'
 import StoragePage from '../Storage'
 import Templates from '../Templates'
+import Configurator from '../Configurator'
 
 function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, config }) {
   const [currentTab, setCurrentTab] = useState('')
@@ -17,6 +18,9 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
   const appHost = selectedApp?.host
 
   const appRouteStatus = selectedApp?.routeStatus
+  const appMonitor = selectedApp?.monitor
+  const appTemplateDrift = selectedApp?.templateDrift
+  const appStates = selectedApp?.states
 
   const overviewComponent = useMemo(() => {
     return (
@@ -29,9 +33,12 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
         config={config}
         user={user}
         routeStatus={appRouteStatus}
+        monitor={appMonitor}
+        templateDrift={appTemplateDrift}
+        states={appStates}
       />
     )
-  }, [clusterName, appId, appName, appHost, appConfig, config, user, appRouteStatus])
+  }, [clusterName, appId, appName, appHost, appConfig, config, user, appRouteStatus, appMonitor, appTemplateDrift])
 
   const storagesComponent = useMemo(() => {
     return (
@@ -65,6 +72,16 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
     )
   }, [clusterName, appConfig, user])
 
+  const appMonitorMode = appConfig?.appMonitorMode || ''
+  const configuratorComponent = useMemo(() => {
+    return (
+      <Configurator
+        clusterName={clusterName}
+        appId={appId}
+        monitorMode={appMonitorMode}
+      />
+    )
+  }, [clusterName, appId, appMonitorMode])
 
   useEffect(() => {
     setCurrentTab(tab)
@@ -103,6 +120,7 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
         : currentTab === "storages" ? (storagesComponent)
         : currentTab === "opensvc" ? (serviceOpenSvcComponent) 
         : currentTab === "templates" ? (templatesComponent)
+        : currentTab === "configurator" ? (configuratorComponent)
         : null }
     </VStack>
   )

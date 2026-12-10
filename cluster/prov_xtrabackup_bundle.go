@@ -274,11 +274,23 @@ func (cluster *Cluster) xtrabackupBundleEnabled() bool {
 // configurator does for dbjobs_new.sh (a server build always carries it, whatever WithEmbed says), then the share
 // directory.
 func (cluster *Cluster) xtrabackupBundleScript() ([]byte, error) {
-	const template = "scripts/xtrabackup_bundle.sh"
+	return cluster.bundleScript("scripts/xtrabackup_bundle.sh")
+}
+
+// bundleScript reads a bundle script of the share directory (the xtrabackup and the engines
+// bundles): the copy embedded in the binary first, then the share directory.
+func (cluster *Cluster) bundleScript(template string) ([]byte, error) {
 	if script, err := share.EmbededDbModuleFS.ReadFile(template); err == nil {
 		return script, nil
 	}
 	return os.ReadFile(cluster.Conf.ShareDir + "/" + template)
+}
+
+// bundleShellCommand is the shell pipeline that runs a bundle script with env in a helper image:
+// the script carried base64-encoded, so it needs no network, no file in the image and no quoting
+// inside an OpenSVC INI value or a Kubernetes argument (env holds no shell metacharacter but quotes).
+func bundleShellCommand(script []byte, env string) string {
+	return "echo " + base64.StdEncoding.EncodeToString(script) + " | base64 -d | " + env + " sh"
 }
 
 // xtrabackupBundleCommand is the shell pipeline that runs the bundle script in the helper image. The script is
@@ -300,7 +312,7 @@ func (cluster *Cluster) xtrabackupBundleCommandForImage(image string) (string, e
 	if series := cluster.xtrabackupServerSeries(); series != "" {
 		env += " XB_SERIES=" + series
 	}
-	return "echo " + base64.StdEncoding.EncodeToString(script) + " | base64 -d | " + env + " sh", nil
+	return bundleShellCommand(script, env), nil
 }
 
 // xtrabackupServerSeries is the series (major.minor, "8.4") the tag of a stock database image names, "" when it

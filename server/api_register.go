@@ -341,10 +341,7 @@ func (repman *ReplicationManager) crmBase() string {
 // registeredInstanceURI returns this instance URI when fully configured.
 // Format: domain.subdomain.zone. Returns empty string when incomplete.
 func (repman *ReplicationManager) registeredInstanceURI() string {
-	if repman.Conf.Cloud18Domain == "" || repman.Conf.Cloud18SubDomain == "" || repman.Conf.Cloud18SubDomainZone == "" {
-		return ""
-	}
-	return repman.Conf.Cloud18Domain + "." + repman.Conf.Cloud18SubDomain + "." + repman.Conf.Cloud18SubDomainZone
+	return repman.Conf.Cloud18InstanceURI()
 }
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,9 @@ type App struct {
 	DbProvisionError       string    `json:"dbProvisionError"`       // last app database auto-create refusal (#1870), "" once one goes through
 	ServiceDefinitionError string    `json:"serviceDefinitionError"` // last refused rendering of the service definition (APPERR012), "" once one renders
 	RefreshInProgress      bool      `json:"refreshInProgress"`
+	// stateApplyMu serializes the application of an observation to the state (Refresh's, and
+	// CheckLate's when the check outlives its deadline).
+	stateApplyMu sync.Mutex
 	// Route-scoped debounce counters are the single source of truth.
 	AppErrConsecutiveMap map[string]int         `json:"-"`
 	ErrState             map[string]state.State `json:"-"`
@@ -99,6 +103,20 @@ type App struct {
 
 	// CheckResults: the last result of each check, by check, for its interval (#2362).
 	CheckResults map[string]appCheckResult `json:"-"`
+
+	// MonitorStatus: the last check of the app's product monitor plugin (monitor_app.go), nil
+	// without one. Replaced whole at each check, never mutated once published.
+	MonitorStatus *AppProductStatus `json:"monitor,omitempty"`
+	// findingChecks, findingSeenAt: the flap guard of the product findings (recordProductFindings):
+	// per finding key, how many consecutive product checks reported it, and the check last counted
+	findingChecks map[string]int
+	findingSeenAt map[string]time.Time
+	// sensorSilentSince: since when its resource sensor has not reported (checkAppSensors)
+	sensorSilentSince time.Time
+
+	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
+	// "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).
+	TemplateDrift string `json:"templateDrift"`
 
 	// liveResizeMutex serializes the live resizes of the app (ResizeAppDynamicResources);
 	// liveResizePending coalesces the plan changes that arrive meanwhile into one more.
@@ -138,11 +156,18 @@ func (cluster *Cluster) newAppList() error {
 	pending := make([]pendingApp, 0, len(confApps))
 	news3providers := make([]string, 0)
 
+	migrated := false
 	for k, appcnf := range confApps {
 		if appcnf.AppHost == "" {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
 				"Skipping app config at index %d: AppHost is empty (file may be incomplete)", k)
 			continue
+		}
+		// an app written before the configurator types named its engine (prov-app-configurator):
+		// its monitor mode now, saved without the key (CONFIGURATOR_TYPES.md section 6)
+		if msg := migrateAppConfigurator(appcnf); msg != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App %s: %s", appcnf.AppHost, msg)
+			migrated = true
 		}
 		app := NewApp(k, cluster, appcnf.AppHost+":"+appcnf.AppPort)
 		hostport := app.GetHost() + ":" + app.GetPort()
@@ -173,10 +198,36 @@ func (cluster *Cluster) newAppList() error {
 	cluster.Unlock()
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "Loaded %d apps", len(cluster.Apps))
+	if migrated {
+		cluster.Save()
+	}
+	for _, app := range newApps {
+		cluster.ensureAppConfigurator(app)
+	}
 
 	cluster.LoadAllAppTemplateMD5Provisioned()
 
 	return nil
+}
+
+// ensureAppConfigurator: the configurator part of the type the app's monitor declares
+// (CONFIGURATOR_TYPES.md): its moduleset, catalogue and accept flow exist from the first app of the
+// type, with the tags its monitor relies on (appMonitorTags, claimed by the monitor). Run at every
+// app list rebuild and when an app's template gives it its monitor mode (AddSeededApp).
+func (cluster *Cluster) ensureAppConfigurator(app *App) {
+	t := app.ConfiguratorType()
+	if t == "" {
+		return
+	}
+	if _, err := cluster.Configurator.EnsureModule(t); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: configurator type %s: %s", app.Name, t, err)
+	}
+	consumer, tags := appMonitorTags(app)
+	for _, tag := range tags {
+		if err := cluster.AddTypeTag(t, tag, consumer); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s", app.Name, err)
+		}
+	}
 }
 
 // appGetsDefaultRoute: an app declared from a docker image gets the default https route;
@@ -233,7 +284,9 @@ func NewApp(placement int, cluster *Cluster, appHost string) *App {
 	appCnf := cluster.GetAppConfig(app.Name, app.Port)
 	app.SetPlacement(placement, appCnf.ProvAppAgents, conf.SlapOSAppPartitions)
 	app.AppConfig = appCnf
-	if conf.ProvNetCNI {
+	// the orchestrator's DNS name of the app's service, never for an address: an app
+	// declared by IP is reached at that IP (10.60.63.246.dev3.svc.cloud18 resolved nowhere)
+	if conf.ProvNetCNI && !misc.IsIPLiteral(app.Host) {
 		app.Host = app.Host + "." + cluster.Name + ".svc." + conf.ProvOrchestratorCluster
 	}
 
@@ -372,6 +425,11 @@ func (app *App) Refresh() error {
 		app.SetRefreshInProgress(false)
 	}()
 
+	if server := cluster.appMonitorServer(app); server != nil {
+		// its monitor is the database server (app-monitor-mode rdbms): one object checked once
+		refreshErr = app.refreshFromServer(server)
+		return nil
+	}
 	app.CheckPrimaryRoute()
 	// a database engine app that is the cluster's database brings it its credential (no-op
 	// once done, app_random_password.go)
@@ -383,6 +441,10 @@ func (app *App) Refresh() error {
 	}
 	refreshErr = err
 
+	// the state is applied under stateApplyMu: CheckLate (a check over its deadline, counted as a
+	// failed one by the scheduler) applies its observation the same way, never interleaved
+	app.stateApplyMu.Lock()
+	defer app.stateApplyMu.Unlock()
 	switch appState {
 	case stateMaintenance:
 		app.SetState(stateMaintenance)
@@ -395,15 +457,7 @@ func (app *App) Refresh() error {
 		app.SetWarnCount(0)
 		app.ApplyOpenSVCPGCapIfPending()
 	case stateFailed:
-		if app.GetFailCount() >= cluster.Conf.MaxFail {
-			app.SetState(stateFailed)
-		} else {
-			app.SetState(stateSuspect)
-			app.SetFailCount(app.GetFailCount() + 1)
-		}
-		// Same reasoning as stateMaintenance: a warning streak interrupted by
-		// a Failed observation is not consecutive.
-		app.SetWarnCount(0)
+		app.applyFailedObservation()
 	case stateAppWarning:
 		// Debounce like stateFailed above: a single transient check failure
 		// should not flip State (and fire the ALERT log) on its own. Reuses
@@ -438,13 +492,58 @@ func (app *App) Refresh() error {
 	// the cycle that actually commits a new State -- e.g. a still-debouncing
 	// AppWarning cycle above never calls SetState, so State==PrevState and no
 	// alert fires below the threshold.
+	app.commitStateTransitionAlert()
+	return nil
+}
+
+// applyFailedObservation: one failed check, debounced -- Suspect and one more failure until
+// MaxFail, then Failed. A warning streak interrupted by a failed observation is not
+// consecutive. Called with stateApplyMu held.
+func (app *App) applyFailedObservation() {
+	if app.GetFailCount() >= app.ClusterGroup.Conf.MaxFail {
+		app.SetState(stateFailed)
+	} else {
+		app.SetState(stateSuspect)
+		app.SetFailCount(app.GetFailCount() + 1)
+	}
+	app.SetWarnCount(0)
+}
+
+// commitStateTransitionAlert advances PrevState and logs the transition: the one place an app's
+// state change raises its alert (T5). Called with stateApplyMu held.
+func (app *App) commitStateTransitionAlert() {
+	cluster := app.ClusterGroup
 	if oldState, newState, changed := app.CommitStateTransition(); changed {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "app %s state changed from %s to %s", app.Name, oldState, newState)
 		if lvl := appTransitionAlertLevel(newState); lvl != "" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, lvl, "app %s state changed from %s to %s", app.Name, oldState, newState)
+			reason := ""
+			if newState != stateAppRunning {
+				if why := app.stateReason(); why != "" {
+					reason = ": " + why
+				}
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, lvl, "app %s state changed from %s to %s%s", app.Name, oldState, newState, reason)
 		}
 	}
-	return nil
+}
+
+// stateReason: the texts of the app's open states, sorted, bounded: why its state is what it is,
+// for the alert of its transition ("" when it has none: a check that outlived its tick).
+func (app *App) stateReason() string {
+	app.Lock()
+	descs := make([]string, 0, len(app.ErrState))
+	for _, st := range app.ErrState {
+		if st.ErrDesc != "" {
+			descs = append(descs, st.ErrDesc)
+		}
+	}
+	app.Unlock()
+	sort.Strings(descs)
+	why := strings.Join(descs, "; ")
+	if len(why) > 1000 {
+		why = why[:1000] + "..."
+	}
+	return why
 }
 
 // appTransitionAlertLevel returns the LogModulePrintf level for a committed

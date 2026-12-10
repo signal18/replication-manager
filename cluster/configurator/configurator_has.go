@@ -30,24 +30,6 @@ func (configurator *Configurator) HasWsrep(Variables map[string]string) bool {
 	return Variables["WSREP_ON"] == "ON"
 }
 
-func (configurator *Configurator) HaveDBTag(tag string) bool {
-	for _, t := range configurator.DBTags {
-		if t == tag {
-			return true
-		}
-	}
-	return false
-}
-
-func (configurator *Configurator) HaveProxyTag(tag string) bool {
-	for _, t := range configurator.ProxyTags {
-		if t == tag {
-			return true
-		}
-	}
-	return false
-}
-
 // filterMatchesTag reports whether a ruleset filter (fset_name, e.g.
 // "mariadb.security.ssl") or a bare tag belongs to tag: the tag must be the filter's
 // whole last segment. A plain suffix match let "ssl" select "mariadb.security.strictssl",
@@ -56,31 +38,8 @@ func filterMatchesTag(filter, tag string) bool {
 	return tag != "" && (filter == tag || strings.HasSuffix(filter, "."+tag))
 }
 
-func (configurator *Configurator) IsFilterInProxyTags(filter string) bool {
-	tags := configurator.GetProxyTags()
-	for _, tag := range tags {
-		if filterMatchesTag(filter, tag) {
-			//fmt.Println("test tag: " + tag + "  against " + filter)
-			return true
-		}
-	}
-	return false
-}
-
-func (configurator *Configurator) IsFilterInDBTags(filter string) bool {
-	tags := configurator.GetDBTags()
-	for _, tag := range tags {
-		if filterMatchesTag(filter, tag) {
-			//	fmt.Println(server.ClusterGroup.Conf.ProvTags + " vs tag: " + tag + "  against " + filter)
-			return true
-		}
-
-	}
-	return false
-}
-
 func (configurator *Configurator) HasProxyReadLeader() bool {
-	if configurator.IsFilterInProxyTags("readonmaster") {
+	if configurator.IsFilterInTags(TypeProxy, "readonmaster") {
 		return true
 	}
 	if configurator.ClusterConfig.PRXServersReadOnMaster {
@@ -90,7 +49,7 @@ func (configurator *Configurator) HasProxyReadLeader() bool {
 }
 
 func (configurator *Configurator) HasProxyReadLeaderNoSlave() bool {
-	if configurator.IsFilterInProxyTags("readonmasternoslave") {
+	if configurator.IsFilterInTags(TypeProxy, "readonmasternoslave") {
 		return true
 	}
 	if configurator.ClusterConfig.PRXServersReadOnMasterNoSlave {
@@ -121,7 +80,7 @@ func (configurator *Configurator) TagManagedVariables() map[string]bool {
 	for _, name := range formerlyRenderedVariables {
 		managed[name] = true
 	}
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if !strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf") {
 			continue
 		}

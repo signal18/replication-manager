@@ -46,10 +46,11 @@ func TestFilterMatchesTag(t *testing.T) {
 
 // The ssl tag renders the ssl file only, never strictssl's require_secure_transport.
 func TestSSLTagDoesNotSelectStrictSSL(t *testing.T) {
-	c := &Configurator{DBTags: []string{"ssl"}, DBModule: loadDBModule(t)}
+	c := withDBTags([]string{"ssl"})
+	c.SetModule(TypeDB, loadDBModule(t))
 	selected := map[string]bool{}
-	for _, rule := range c.DBModule.Rulesets {
-		if rule.Filter != "" && c.IsFilterInDBTags(rule.Filter) {
+	for _, rule := range c.Rulesets(TypeDB) {
+		if rule.Filter != "" && c.IsFilterInTags(TypeDB, rule.Filter) {
 			selected[rule.Filter] = true
 		}
 	}
@@ -63,7 +64,9 @@ func TestSSLTagDoesNotSelectStrictSSL(t *testing.T) {
 
 // Every variable of the module's cnf rulesets is replication-manager's, whatever the tags.
 func TestTagManagedVariables(t *testing.T) {
-	managed := (&Configurator{DBModule: loadDBModule(t)}).TagManagedVariables()
+	mc := &Configurator{}
+	mc.SetModule(TypeDB, loadDBModule(t))
+	managed := mc.TagManagedVariables()
 	for _, v := range []string{"ssl", "ssl_ca", "ssl_cert", "ssl_key", "require_secure_transport"} {
 		if !managed[v] {
 			t.Errorf("%s is rendered by a tag ruleset", v)

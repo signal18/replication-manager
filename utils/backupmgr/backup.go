@@ -71,6 +71,11 @@ type BackupMetadata struct {
 	BinLogFileName  string `json:"binLogFileName"`
 	BinLogFilePos   uint64 `json:"binLogFilePos"`
 	BinLogGtid      string `json:"binLogUuid"`
+	// GTIDBinlogState: the source's whole GTID binary log state when a physical backup started
+	// (MariaDB: every pair of domain and server_id, dbhelper.GetGTIDBinlogState), given back with
+	// BinLogGtid to a server restored from it; "" on MySQL (its GTID set is complete), PostgreSQL,
+	// and backups taken before it was recorded
+	GTIDBinlogState string `json:"gtidBinlogState,omitempty"`
 	Completed       bool   `json:"completed"`
 	SplitUser       bool   `json:"splitUser"`
 	SplitDump       bool   `json:"splitDump"`

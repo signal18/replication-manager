@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -121,7 +120,8 @@ func (app *App) ReloadConfig() error {
 		return err
 	}
 
-	runtime.GOMAXPROCS(app.Config.Common.MaxCPU)
+	// max-cpu is not applied: embedded in replication-manager, carbon never sets the process-wide
+	// GOMAXPROCS (its default of 1 pinned every repman to one core: ticks, API, plugins, backups)
 
 	if app.Persister != nil {
 		app.Persister.Stop()
@@ -240,7 +240,7 @@ func (app *App) Start() (err error) {
 
 	conf := app.Config
 
-	runtime.GOMAXPROCS(conf.Common.MaxCPU)
+	// GOMAXPROCS stays the process's own (see ReloadConfig): carbon is embedded in replication-manager
 
 	cache.Log = Log
 	core := cache.New()

@@ -31,6 +31,7 @@ var (
 	cliJobSecretEnv     string
 	cliJobRetries       int
 	cliJobRestore       string
+	cliJobResult        string
 	cliJobListen        string
 	cliJobAcceptTimeout int
 )
@@ -175,11 +176,11 @@ var jobReceiverCmd = &cobra.Command{
 
 var jobStateCmd = &cobra.Command{
 	Use:   "state TASK STATE",
-	Short: "Report the task state: processing, done, error, waiting (--restore: the metadata of a physical reseed)",
+	Short: "Report the task state: processing, done, error, waiting (--restore: the metadata of a physical reseed; --result: the task's result)",
 	Args:  cobra.ExactArgs(2),
 	Run: func(cmd *cobra.Command, args []string) {
 		c := jobClient()
-		if err := jobRetry(func() error { return c.StateWith(args[0], args[1], json.RawMessage(cliJobRestore)) }); err != nil {
+		if err := jobRetry(func() error { return c.StateWithResult(args[0], args[1], json.RawMessage(cliJobRestore), json.RawMessage(cliJobResult)) }); err != nil {
 			jobFail(err)
 		}
 	},
@@ -366,6 +367,7 @@ func initJobFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().StringVar(&cliJobSecretEnv, "secret-env", "MYSQL_ROOT_PASSWORD", "Name of the environment variable holding the database password")
 	cmd.PersistentFlags().IntVar(&cliJobRetries, "retries", 1, "Attempts of a state or log call, 2 seconds apart")
 	jobStateCmd.Flags().StringVar(&cliJobRestore, "restore", "", "Restore metadata (JSON) of a physical reseed or flashback, sent with its state")
+	jobStateCmd.Flags().StringVar(&cliJobResult, "result", "", "Result (JSON) of the task, sent with its state (cpimport: rows, errors, exit, message, preflight)")
 	jobConfigCmd.Flags().BoolVar(&cliJobConfigForce, "force", false, "Fetch without asking need-config-fetch (a volume with no configuration yet)")
 	for _, c := range []*cobra.Command{jobUpgradeCmd, jobConfigDummyCmd} {
 		c.Flags().StringVar(&cliJobListen, "listen", "", "Jobs listener address host:port (SST_RECEIVER_PORT)")

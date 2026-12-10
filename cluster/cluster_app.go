@@ -10,11 +10,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/pelletier/go-toml"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -91,6 +91,12 @@ func (cluster *Cluster) LoadAppConfigs() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	// The app list is the section's apps then the files of the apps it does not have, unless a
+	// config file sets the list itself (APP_CONFIG_SECTION.md)
+	if _, pinned := cluster.Conf.GetImmuableFlag(appsSectionTable); !pinned {
+		return cluster.loadAppConfigsFromSection(dirname)
 	}
 
 	// Set the new configuration
@@ -522,15 +528,9 @@ func CanonicalizeAppContent(content []byte, appName string) ([]byte, config.AppT
 	return versionedContent, res, nil
 }
 
-// LoadConfig loads the configuration from a file to the configuration struct.
-// If the file does not exist, it will return an error.
-// If the file exists but cannot be read, it will return the old configuration and the error.
+// LoadAppConfig loads apps/<appname>.toml of dirname into the cluster's app list (Conf.Apps).
+// An error when the file does not exist or cannot be read; the list is then unchanged.
 func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
-
-	// Create a new configuration struct
-	var appcnf config.AppConfig
-	appcnf.Deployment = config.NewDeploymentConfig()
-
 	filename := filepath.Join(dirname, appname+".toml")
 
 	// Load the configuration file
@@ -544,9 +544,43 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		return err
 	}
 
-	canonicalContent, canonicalRes, err := CanonicalizeAppContent(rawContent, appname)
+	appcnf, canonicalContent, canonicalChanged, err := cluster.parseAppConfig(rawContent, appname, filename)
 	if err != nil {
 		return err
+	}
+
+	// the file of a legacy shape is rewritten in its canonical shape, while the file is the
+	// app's store (app-config-in-section off): with the section, the save writes the entry
+	if canonicalChanged && !cluster.appConfigInSection() {
+		t, err := toml.LoadBytes(canonicalContent)
+		if err != nil {
+			return err
+		}
+		if err := cluster.writeTomlAtomically(t, filename); err != nil {
+			return err
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
+			"Canonicalized legacy app config template in %q", filename)
+	}
+
+	return cluster.addLoadedAppConfig(appcnf, appname, filename)
+}
+
+// parseAppConfig reads an app's config, the content of an apps/<app>.toml file or of the app's
+// entry of the cluster's config ([[saved-<cluster>.apps]]): canonicalized, decoded, its paths,
+// volumes and routes checked and normalized, its host defaulted to appname. One parser for both
+// stores, so an app reads the same from either (APP_CONFIG_SECTION.md). source names the store
+// in the logs. It returns the canonical content and whether canonicalizing changed it.
+func (cluster *Cluster) parseAppConfig(rawContent []byte, appname, source string) (*config.AppConfig, []byte, bool, error) {
+	filename := source
+
+	// Create a new configuration struct
+	appcnf := &config.AppConfig{}
+	appcnf.Deployment = config.NewDeploymentConfig()
+
+	canonicalContent, canonicalRes, err := CanonicalizeAppContent(rawContent, appname)
+	if err != nil {
+		return nil, nil, false, err
 	}
 
 	// Open TOML file
@@ -555,23 +589,22 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 	err = appViper.ReadConfig(bytes.NewBuffer(canonicalContent))
 	if err != nil {
 		// If there is an error reading the TOML file don't change the configuration
-		return err
+		return nil, nil, false, err
 	}
 
 	// Decode TOML file into the configuration struct
-	err = appViper.Unmarshal(&appcnf)
+	err = appViper.Unmarshal(appcnf)
 	if err != nil {
 		// If there is an error decoding the TOML file don't change the configuration
-		return err
+		return nil, nil, false, err
 	}
-
 	if appcnf.Deployment != nil {
 		if resolveErrs := appcnf.Deployment.ResolvePaths(); len(resolveErrs) > 0 {
 			for _, resolveErr := range resolveErrs {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
 					"App config %q deployment path resolution error: %v", filename, resolveErr)
 			}
-			return fmt.Errorf("invalid deployment path mapping in app config %q", filename)
+			return nil, nil, false, fmt.Errorf("invalid deployment path mapping in app config %q", filename)
 		}
 		// Normalize volume sizes. Invalid sizes are preserved as-is and logged as
 		// warnings so that apps with stale persisted configs remain loadable.
@@ -589,7 +622,7 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		if err := appcnf.Deployment.ValidateRoutes(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
 				"App config %q has invalid routes: %v — fix route config before restarting", filename, err)
-			return fmt.Errorf("invalid routes in app config %q: %w", filename, err)
+			return nil, nil, false, fmt.Errorf("invalid routes in app config %q: %w", filename, err)
 		}
 		for _, route := range appcnf.Deployment.Routes {
 			if route.Monitor == nil || route.Monitor.AuthType == "" {
@@ -607,18 +640,6 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		}
 	}
 
-	if canonicalRes.Changed {
-		t, err := toml.LoadBytes(canonicalContent)
-		if err != nil {
-			return err
-		}
-		if err := cluster.writeTomlAtomically(t, filename); err != nil {
-			return err
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo,
-			"Canonicalized legacy app config template in %q", filename)
-	}
-
 	// Fall back to the file name if app-host is unset, unresolved, or unsafe
 	// as a path component (it gets joined into a path by ImportAppConfig/SaveApp).
 	if appcnf.AppHost == "" || strings.Contains(appcnf.AppHost, "{{") {
@@ -634,6 +655,15 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		appcnf.AppPort = "80"
 	}
 
+	if len(appcnf.ProvAppTemplateOverrides) == 0 {
+		appcnf.ProvAppTemplateOverrides = nil // one reading of "none", whatever the store wrote
+	}
+	return appcnf, canonicalContent, canonicalRes.Changed, nil
+}
+
+// addLoadedAppConfig adds a parsed app config to the cluster's app list, unless an app of the
+// same host and port is there already. source names the store in the logs.
+func (cluster *Cluster) addLoadedAppConfig(appcnf *config.AppConfig, appname, filename string) error {
 	// Skip duplicate entries (same host+port already loaded, e.g. from main config).
 	for _, existing := range cluster.Conf.Apps {
 		if existing.AppHost == appcnf.AppHost && existing.AppPort == appcnf.AppPort {
@@ -643,9 +673,9 @@ func (cluster *Cluster) LoadAppConfig(dirname, appname string) error {
 		}
 	}
 
-	cluster.Conf.Apps = append(cluster.Conf.Apps, &appcnf)
+	cluster.Conf.Apps = append(cluster.Conf.Apps, appcnf)
 
-	errormap := config.ParseConfigMeasurement(&appcnf, cluster.Conf.DefaultFlagMap, cluster.Conf.MeasurementAutoClampLimit)
+	errormap := config.ParseConfigMeasurement(appcnf, cluster.Conf.DefaultFlagMap, cluster.Conf.MeasurementAutoClampLimit)
 	if len(errormap) > 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error parsing app config %s: %v", appname, errormap)
 		return errormap
@@ -727,6 +757,18 @@ func (cluster *Cluster) SaveAppConfigs() (bool, error) {
 	return has_changed, nil
 }
 
+// SaveAppAsTemplate writes the app's config as a local template (save as template): a template
+// file, not the app's config, which only the config save writes (T25).
+func (cluster *Cluster) SaveAppAsTemplate(app *App, templatePath string) error {
+	if templatePath == "" {
+		return errors.New("no template path")
+	}
+	_, err := cluster.SaveAppConfigFile(app, "", templatePath)
+	return err
+}
+
+// SaveApp writes apps/<app>.toml, the app's store while app-config-in-section is off: called by
+// the config save only (SaveAppConfigs), every other change asks for the save (T25).
 func (cluster *Cluster) SaveApp(app *App, templatePath string) (bool, error) {
 	var has_changed bool
 	_, file, no, ok := runtime.Caller(1)
@@ -766,13 +808,15 @@ func (cluster *Cluster) SaveAppConfigFile(app *App, filePath, templatePath strin
 		return false, err
 	}
 
-	if err := cluster.writeTomlAtomically(t, filePath); err != nil {
-		if os.IsPermission(err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error writing app file atomically: %s", err)
+	if filePath != "" { // "": the template only (SaveAppAsTemplate)
+		if err := cluster.writeTomlAtomically(t, filePath); err != nil {
+			if os.IsPermission(err) {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)
+			} else {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error writing app file atomically: %s", err)
+			}
+			return false, err
 		}
-		return false, err
 	}
 
 	if templatePath != "" {
@@ -1032,6 +1076,8 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 		newViper.Set("app-port", port)
 		newViper.Set("prov-app-docker-img", dockerImg)
 		newViper.Set("prov-app-template", template)
+		// the version of the template the app is rendered from (APP_CONFIG_SECTION.md)
+		newViper.Set("prov-app-template-version", AppTemplateVersion(content))
 
 		// Unmarshal the parsed content into the app configuration
 		err = newViper.Unmarshal(appcnf)
@@ -1039,6 +1085,10 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "Error unmarshalling parsed template file %s: %s", template, err)
 			rollbackAddedApp()
 			return err
+		}
+		// a template written before the configurator types names its engine: its monitor mode
+		if msg := migrateAppConfigurator(appcnf); msg != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "App template %s: %s", template, msg)
 		}
 		if err := cluster.ApplyAppDbDefaults(appcnf); err != nil { // app-db-auto-create set by the template itself
 			rollbackAddedApp()
@@ -1080,13 +1130,16 @@ func (cluster *Cluster) AddSeededApp(srv, port, dockerImg, template string, moni
 	// a monitored server and its agents join prov-db-agents; the template only gives the
 	// deployment definition and the placement.
 	cluster.registerEngineAppAsServer(appcnf)
+	// the template gave the app its monitor mode: its configurator type and the tags its monitor
+	// relies on (the app list was built before the template was read)
+	cluster.ensureAppConfigurator(app)
 	return nil
 }
 
 // appPlanIncreaseAllowed asks the physical ledger whether the reservation this app will
-// register (RefreshComputePlanAPU: Compute profile from its memory, cores and disk, at
-// least 1 APU; Database profile for a stateful app, at least 1 DBU; times its instances)
-// fits the plan pot. A monitored engine server (PostgreSQL app) reserves through the
+// register (appPlanReservation, the one RefreshComputePlanAPU registers) fits the plan pot:
+// whole DBU for a stateful app (the one DBU definition, DBUReservation: its iops included),
+// the app's APU shape otherwise. A monitored engine server (PostgreSQL app) reserves through the
 // cluster's DBU plan, not here. Unknown capacity never gates.
 func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *App) (bool, string) {
 	if cluster.resources == nil || appcnf == nil || appcnf.IsMonitorOnly() {
@@ -1095,27 +1148,63 @@ func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *Ap
 	if app != nil && cluster.engineServerOfApp(app) != nil {
 		return true, ""
 	}
-	n := 1.0
+	n := 1
 	if app != nil {
-		if c := cluster.appInstanceCount(app); c > 1 {
-			n = float64(c)
-		}
+		n = cluster.appInstanceCount(app)
 	}
-	now := time.Now()
-	if appcnf.AppStateful {
-		d := cluster.computePlanDBUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf))
-		units := d.Dbu
+	d, r := cluster.appPlanReservation(time.Now(), appcnf, n)
+	if d != nil {
+		// A stateful app (app-stateful: minio, rustfs) is sold in DBU (RESOURCE_MANAGER.md,
+		// "Stateful apps are DBU") and reserves what its DBU reserve, iops included, like a
+		// database: an exhausted io pot refuses it. The refusal says it is a stateful app.
+		if ok, why := cluster.resources.CanPlanIncrease(cluster.Name, ProfileDatabase, d.Dbu); !ok {
+			return false, "stateful app, counted in DBU: " + why
+		}
+		return true, ""
+	}
+	if ok, why := cluster.resources.CanPlanReserve(cluster.Name, ProfileCompute, r.Apu, r.Physical()); !ok {
+		return false, "app, counted in APU: " + why
+	}
+	return true, ""
+}
+
+// appPlanReservation is the plan an app reserves: the one RefreshComputePlanAPU registers and the
+// one its add is gated on (appPlanIncreaseAllowed), a single computation (T2). A stateful app
+// (app-stateful) returns its DBU reading, any other app its APU reading.
+//
+// PER-APP sizing: each app reserves from its OWN AppConfig (GetApp* fall back to the cluster
+// default only when the app sets nothing). A STATEFUL app (e.g. minio) takes the same declared
+// shape on the DATABASE profile -> whole DBU, reserved in the DBU pool and billed at the DBU price
+// (Stéphane 2026-09-29: "minio should account as DBU because it is a stateful service"): its
+// shape gives its DBU count (the pivot of the declared axes at the Database ratio), and those DBU
+// reserve what any DBU reserves on every axis, 1000 iops each included (DBUReservation, the one
+// DBU definition). Floor 1 unit (1 DBU, or 1 APU like a proxy): a sub-1 shape is the unit's. The shape is PER
+// INSTANCE: a flex app runs one instance per agent (n x the shape), a failover app runs ONE (its
+// standby agents only hold a copy of its volume, billed as disk in BKU; Stéphane 2026-09-28:
+// "failover consume disk, no memory, no cpu").
+func (cluster *Cluster) appPlanReservation(now time.Time, appcnf *config.AppConfig, n int) (*DBUReading, *APUReading) {
+	if appcnf != nil && appcnf.AppStateful {
+		units := cluster.computePlanDBUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf)).Dbu
 		if units < 1 {
 			units = 1
 		}
-		return cluster.resources.CanPlanIncrease(ProfileDatabase, units*n)
+		if n > 1 {
+			units *= float64(n)
+		}
+		d := cluster.resources.DBUReservation(now, units)
+		return &d, nil
 	}
 	r := cluster.computePlanAPUReading(now, cluster.GetAppMemory(appcnf), cluster.GetAppCores(appcnf), cluster.GetAppDisk(appcnf))
-	units := r.Apu
-	if units < 1 {
-		units = 1
+	if r.Apu < 1 {
+		cr := cluster.resources.Ratios(ProfileCompute)
+		r = cluster.resources.ComputeUsedAPU(now, now,
+			int64(cr.MemMBPerUnit)*1024*1024, cr.CoresPerUnit, int64(cr.DiskGBPerUnit)*1024*1024*1024)
 	}
-	return cluster.resources.CanPlanIncrease(ProfileCompute, units*n)
+	if n > 1 {
+		r = cluster.resources.ComputeUsedAPU(now, now,
+			r.MemMaxBytes*int64(n), r.CpuMaxCores*float64(n), r.DiskMaxBytes*int64(n))
+	}
+	return nil, &r
 }
 
 // registerEngineAppAsServer adds an engine app to the cluster's monitored servers
@@ -1124,11 +1213,10 @@ func (cluster *Cluster) appPlanIncreaseAllowed(appcnf *config.AppConfig, app *Ap
 // actions. PostgreSQL servers are declared host:port/database.
 func (cluster *Cluster) registerEngineAppAsServer(appcnf *config.AppConfig) {
 	if !isDatabaseEngineApp(appcnf) {
-		return // no configurator, or one of an application runtime (php): an app, not a server
+		return // its monitor is not the rdbms family's (a product, php, a port check): an app, not a server
 	}
-	engine := strings.TrimSpace(appcnf.ProvAppConfigurator)
 	host := appcnf.AppHost + ":" + appcnf.AppPort
-	if engine == "postgres" {
+	if appConfiguratorTypeOf(appcnf) == configurator.TypePostgres {
 		host += "/postgres"
 	}
 	if !strings.Contains(","+cluster.Conf.Hosts+",", ","+host+",") {
@@ -1167,10 +1255,13 @@ func (cluster *Cluster) registerEngineAppAsServer(appcnf *config.AppConfig) {
 	cluster.SetProvDbAgents(strings.Join(cleaned, ","))
 }
 
+// GetAppByHostPort finds an app by the host as declared (its name) or as monitored (the
+// name qualified with the orchestrator's domain), and its port: a drop by the host as typed
+// found nothing and dropped nothing.
 func (cluster *Cluster) GetAppByHostPort(host, port string) (*App, int) {
 	// Check if the app exists in the cluster
 	for i, app := range cluster.Apps {
-		if app.GetHost() == host && app.GetPort() == port {
+		if (app.GetHost() == host || app.GetName() == host) && app.GetPort() == port {
 			return app, i // Return the existing app and its index
 		}
 	}
@@ -1352,8 +1443,9 @@ func (cluster *Cluster) appIsStateful(name string) bool {
 }
 
 // computePlanDBUReading is the stateful-app twin of computePlanAPUReading: the declared
-// prov-app-* shape projected with the Database ratio. An app declares no IOPS, so the io
-// axis is 0 and the unit follows cores, memory or disk.
+// prov-app-* shape projected with the Database ratio, to COUNT its DBU. An app declares no
+// IOPS, so the count follows cores, memory or disk; what those DBU reserve (iops included)
+// is DBUReservation's, never this reading's (appPlanReservation).
 func (cluster *Cluster) computePlanDBUReading(now time.Time, memStr, coresStr, diskStr string) DBUReading {
 	memMB, _ := config.ParseUnitMeasurementToInt("M,bytes,required", memStr, true)
 	diskGB, _ := config.ParseUnitMeasurementToInt("G,bytes,required", diskStr, true)
@@ -1410,22 +1502,8 @@ func (cluster *Cluster) RefreshComputePlanAPU() {
 			continue
 		}
 		if app.AppConfig != nil && app.AppConfig.AppStateful {
-			// STATEFUL app (app-stateful, e.g. minio): the same declared shape and the same
-			// instance rule, but on the DATABASE profile -> whole DBU, reserved in the DBU
-			// pool and billed at the DBU price (Stéphane 2026-09-29: "minio should account
-			// as DBU because it is a stateful service"). Floor 1 DBU per instance.
-			d := cluster.computePlanDBUReading(now,
-				cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig), cluster.GetAppDisk(app.AppConfig))
-			if d.Dbu < 1 {
-				dr := cluster.resources.Ratios(ProfileDatabase)
-				d = cluster.resources.ComputeUsedDBU(now, now,
-					int64(dr.MemMBPerUnit)*1024*1024, dr.CoresPerUnit, 0, int64(dr.DiskGBPerUnit)*1024*1024*1024)
-			}
-			if n := cluster.appInstanceCount(app); n > 1 {
-				d = cluster.resources.ComputeUsedDBU(now, now,
-					d.MemMaxBytes*int64(n), d.CpuMaxCores*float64(n), 0, d.DiskMaxBytes*int64(n))
-			}
-			cluster.resources.SetStatefulPlan(k, &d)
+			d, _ := cluster.appPlanReservation(now, app.AppConfig, cluster.appInstanceCount(app))
+			cluster.resources.SetStatefulPlan(k, d)
 			cluster.resources.SetAppPlan(k, nil)
 			if app.Agent != "" {
 				cluster.resources.SetAppAgent(k, app.Agent)
@@ -1433,29 +1511,8 @@ func (cluster *Cluster) RefreshComputePlanAPU() {
 			continue
 		}
 		cluster.resources.SetStatefulPlan(k, nil)
-		// PER-APP sizing: each app reserves from its OWN AppConfig (GetApp* fall back to the
-		// cluster default only when the app sets nothing), so a dev php (~0) and a prod php
-		// (large) are distinct reservations -- not a cluster average. This is the app class:
-		// client-defined, repman tracks + scales its reservation, never reshapes its definition.
-		r := cluster.computePlanAPUReading(now,
-			cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig), cluster.GetAppDisk(app.AppConfig))
-		// Every app contracts a MINIMUM of 1 APU (same floor as a proxy) -- a tiny app
-		// still reserves one Compute unit; a bigger app contracts more. Floor a sub-1
-		// computed plan to exactly the 1-APU unit (the Compute ratios).
-		if r.Apu < 1 {
-			cr := cluster.resources.Ratios(ProfileCompute)
-			r = cluster.resources.ComputeUsedAPU(now, now,
-				int64(cr.MemMBPerUnit)*1024*1024, cr.CoresPerUnit, int64(cr.DiskGBPerUnit)*1024*1024*1024)
-		}
-		// The shape is PER INSTANCE: a flex app runs one instance per agent behind the load
-		// balancer (N x the shape), a failover app runs ONE instance (its standby agents only
-		// hold a copy of its volume, billed as disk in BKU, never as cpu/memory here).
-		// Stéphane 2026-09-28: "failover consume disk, no memory, no cpu".
-		if n := cluster.appInstanceCount(app); n > 1 {
-			r = cluster.resources.ComputeUsedAPU(now, now,
-				r.MemMaxBytes*int64(n), r.CpuMaxCores*float64(n), r.DiskMaxBytes*int64(n))
-		}
-		cluster.resources.SetAppPlan(k, &r)
+		_, r := cluster.appPlanReservation(now, app.AppConfig, cluster.appInstanceCount(app))
+		cluster.resources.SetAppPlan(k, r)
 		if app.Agent != "" {
 			cluster.resources.SetAppAgent(k, app.Agent)
 		}
@@ -1534,16 +1591,6 @@ func (cluster *Cluster) GetAppHATopology(appcnf *config.AppConfig) string {
 	return haTopology
 }
 
-// appRefreshTickWait: how long the tick waits for the app refresh after its database
-// and proxy work (#2209): one check timeout and a second of margin. Each app runs in its
-// own goroutine, so a batch whose checks all honour the timeout ends within it.
-func appRefreshTickWait(timeoutSeconds int) time.Duration {
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 5
-	}
-	return time.Duration(timeoutSeconds+1) * time.Second
-}
-
 // appRefreshStaleThreshold picks the staleness/stuck threshold for
 // APPERR007: the largest of three lower bounds.
 //
@@ -1611,105 +1658,83 @@ func appRefreshStaleness(inProgress bool, lastStart, lastEnd, now time.Time, thr
 	return stale, stuck
 }
 
-// maybeRefreshAppsAsync runs one app-refresh batch, unless a previous batch
-// is still in flight (single-flight, guarded by cluster.appRefreshInProgress).
-// The tick launches it next to the database and proxy work and waits for it
-// at the end, at most appRefreshTickWait (#2209): topology discovery and
-// failover detection never wait on it, and an app whose refresh outlives the
-// wait keeps this guard closed until it returns instead of piling up batches.
-// Each app is refreshed in its own goroutine, so the batch opens one check per
-// configured app at once: bounded by the app list, never by the checks' speed.
-// Per-app results are aggregated locally and published to
-// cluster.publishedAppErrStates in a single atomic Store once the whole batch
-// completes, so EmitAppErrors() never observes a half-old/half-new mix of app
-// error state.
-func (cluster *Cluster) maybeRefreshAppsAsync() {
-	if !cluster.appRefreshInProgress.CompareAndSwap(false, true) {
-		cluster.Lock()
-		cluster.AppRefreshSkippedCount++
-		cluster.Unlock()
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlDbg,
-			"Skipping app refresh: previous batch still in progress")
-		return
-	}
-	defer cluster.appRefreshInProgress.Store(false)
-
-	start := time.Now()
-
-	// Snapshot cluster.Apps under cluster.Lock(): it's reassigned wholesale
-	// under this lock elsewhere (newAppList, cluster_del.go), so iterating
-	// the live slice without it races on the slice header itself -- same
-	// class of bug already found and fixed in GetAppsSubstitutionJSon
-	// (cluster/app_get.go). appCount is taken from this same snapshot so
-	// AppRefreshLastAppCount reflects the batch actually processed, not a
-	// possibly-since-changed cluster.Apps read again after the fact.
-	//
-	// AppRefreshSkippedCount is reset here, at batch start, not at batch
-	// end: resetting at the end races against the deferred
-	// appRefreshInProgress.Store(false) above, which only runs after this
-	// whole function returns -- a tick landing in that gap would fail the
-	// CompareAndSwap and increment a counter that was just zeroed,
-	// appearing as stray leftover contention from a batch that actually
-	// just succeeded cleanly. Resetting at start has no such window: it
-	// happens strictly after this goroutine wins the CompareAndSwap above,
-	// so every rejection counted from here on is unambiguously "since this
-	// batch started."
-	cluster.Lock()
-	cluster.AppRefreshLastStart = start
-	cluster.AppRefreshSkippedCount = 0
-	apps := make([]*App, len(cluster.Apps))
-	copy(apps, cluster.Apps)
-	cluster.Unlock()
-
-	var workerWg sync.WaitGroup
-
-	// Keyed by state.BuildStateKey(errKey, ServerUrl), not the bare error
-	// key: multiple apps can raise the same error code (e.g. APPERR002), and
-	// a bare key would let one app's entry overwrite another's here before
-	// the batch is ever published.
-	var aggMu sync.Mutex
-	aggregated := make(map[string]state.State)
-
-	// One goroutine per app (#2209): every check is bounded by its own timeout, so a
-	// hanging app costs that timeout and delays no other app (a pool of N workers let two
-	// hanging apps hold back every other check of the batch).
-	for _, app := range apps {
-		if app == nil {
-			continue
+// startAppChecks starts the apps' due checks (monitor_subscription.go): one goroutine per app,
+// each bounded by its deadline, never waited for by the tick. An app whose check still runs is
+// skipped (counted) and, past its deadline, counted as a failed check (App.CheckLate). Each check
+// publishes the app's findings when it ends (publishAppCheck).
+func (cluster *Cluster) startAppChecks() {
+	subs := cluster.subscriptionsSnapshot(subscriptionHasPrefix(subscriptionAppPrefix))
+	skipped := 0
+	for _, s := range subs {
+		if s.running.Load() {
+			skipped++
 		}
-		workerWg.Add(1)
-		go func(app *App) {
-			defer workerWg.Done()
-			app.Refresh()
-			app.Lock()
-			for key, st := range app.ErrState {
-				if st.ErrKey == "" {
-					st.ErrKey = key
-				}
-				aggMu.Lock()
-				aggregated[state.BuildStateKey(key, st.ServerUrl)] = st
-				aggMu.Unlock()
-			}
-			app.Unlock()
-		}(app)
 	}
-
-	workerWg.Wait()
-
-	cluster.publishedAppErrStates.Store(&aggregated)
-	atomic.AddUint64(&cluster.appRefreshEpoch, 1)
-
+	cluster.startDueSubscriptions(subs, time.Now(), cluster.publishAppCheck)
+	oldest, lastEnd, longest, _ := subscriptionsFreshness(subs)
 	cluster.Lock()
-	cluster.AppRefreshLastEnd = time.Now()
-	cluster.AppRefreshLastDurationMs = cluster.AppRefreshLastEnd.Sub(start).Milliseconds()
+	cluster.AppRefreshLastStart = oldest
+	cluster.AppRefreshLastEnd = lastEnd
+	cluster.AppRefreshLastDurationMs = longest.Milliseconds()
 	cluster.AppRefreshLastSuccess = true
 	cluster.AppRefreshLastError = ""
-	cluster.AppRefreshLastAppCount = len(apps)
+	cluster.AppRefreshLastAppCount = len(subs)
+	cluster.AppRefreshSkippedCount = skipped
 	cluster.Unlock()
 }
 
-// EmitAppErrors feeds the cluster-wide state machine from the last
-// completed app-refresh batch (see maybeRefreshAppsAsync). It deliberately
+// publishAppCheck publishes an app's findings once its check has ended: its entry is replaced,
+// then the aggregate EmitAppErrors reads is rebuilt and stored at once, so a reader never sees a
+// half-written app. Keyed by state.BuildStateKey(errKey, ServerUrl): two apps can raise the same
+// code.
+func (cluster *Cluster) publishAppCheck(s *monitorSubscription) {
+	app, ok := s.config().Monitor.(*App)
+	if !ok || app == nil {
+		return
+	}
+	states := make(map[string]state.State)
+	app.Lock()
+	for key, st := range app.ErrState {
+		if st.ErrKey == "" {
+			st.ErrKey = key
+		}
+		states[state.BuildStateKey(key, st.ServerUrl)] = st
+	}
+	app.Unlock()
+	cluster.appErrStatesMu.Lock()
+	if cluster.appErrStatesByApp == nil {
+		cluster.appErrStatesByApp = make(map[string]map[string]state.State)
+	}
+	cluster.appErrStatesByApp[app.GetId()] = states
+	cluster.publishAppErrStatesLocked()
+	cluster.appErrStatesMu.Unlock()
+	atomic.AddUint64(&cluster.appRefreshEpoch, 1)
+}
+
+// dropAppErrStates removes an unsubscribed app's findings from the aggregate.
+func (cluster *Cluster) dropAppErrStates(appID string) {
+	cluster.appErrStatesMu.Lock()
+	defer cluster.appErrStatesMu.Unlock()
+	if _, ok := cluster.appErrStatesByApp[appID]; !ok {
+		return
+	}
+	delete(cluster.appErrStatesByApp, appID)
+	cluster.publishAppErrStatesLocked()
+}
+
+// publishAppErrStatesLocked rebuilds the aggregate; appErrStatesMu held.
+func (cluster *Cluster) publishAppErrStatesLocked() {
+	aggregated := make(map[string]state.State)
+	for _, states := range cluster.appErrStatesByApp {
+		for k, st := range states {
+			aggregated[k] = st
+		}
+	}
+	cluster.publishedAppErrStates.Store(&aggregated)
+}
+
+// EmitAppErrors feeds the cluster-wide state machine from the apps'
+// published findings (see publishAppCheck). It deliberately
 // does not read cluster.Apps live: since app refresh runs asynchronously
 // and can be mid-batch on any given tick, reading live per-app state here
 // would risk mixing already-refreshed apps with stale ones into a single
@@ -1729,7 +1754,16 @@ func (cluster *Cluster) EmitAppErrors() {
 		return
 	}
 	for _, st := range *snap {
-		cluster.SetState(st.ErrKey, st)
+		// a product plugin's finding goes to its domain's state machine (T3), the app's health
+		// to the HA view
+		switch appProductStateDomain(st.ErrKey) {
+		case AppProductDomainWorkload:
+			cluster.WorkloadStateMachine.AddState(st.ErrKey, st)
+		case AppProductDomainConfig:
+			cluster.ConfigStateMachine.AddState(st.ErrKey, st)
+		default:
+			cluster.SetState(st.ErrKey, st)
+		}
 	}
 }
 
@@ -2242,6 +2276,11 @@ func (cluster *Cluster) ParseTemplateContent(app *App, content []byte) ([]byte, 
 
 func (cluster *Cluster) RefreshAppTemplateMD5(app *App) error {
 	if app.IsHashingTemplate {
+		return nil
+	}
+	// a monitor-only app (#2209) is never provisioned: it has no service definition to hash,
+	// and rendering one refuses it (no image) with APPERR012, which failed the app
+	if app.AppConfig != nil && app.AppConfig.IsMonitorOnly() {
 		return nil
 	}
 

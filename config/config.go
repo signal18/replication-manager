@@ -57,6 +57,8 @@ type Config struct {
 	GoArch                                   string                       `mapstructure:"goarch" toml:"-" json:"goArch"`
 	WithTarball                              string                       `mapstructure:"-" toml:"-" json:"withTarball"`
 	WithEmbed                                string                       `mapstructure:"-" toml:"-" json:"withEmbed"`
+	InstallProfile                           string                       `mapstructure:"-" toml:"-" json:"installProfile"` // osc|tst|pro, resolved at start, not a key (#2444)
+	InstallLayout                            string                       `mapstructure:"-" toml:"-" json:"installLayout"`  // package|tarball|embed, resolved at start, not a key (#2444)
 	MemProfile                               string                       `mapstructure:"-" toml:"-" json:"-"`
 	Include                                  string                       `mapstructure:"include" toml:"-" json:"-"`
 	MonitoringSystemUser                     string                       `scope:"server" mapstructure:"user" toml:"-" json:"-"`
@@ -344,6 +346,7 @@ type Config struct {
 	AutorejoinBackupBinlog                   bool                         `mapstructure:"autorejoin-backup-binlog" toml:"autorejoin-backup-binlog" json:"autorejoinBackupBinlog"`
 	AutorejoinSemisync                       bool                         `mapstructure:"autorejoin-flashback-on-sync" toml:"autorejoin-flashback-on-sync" json:"autorejoinFlashbackOnSync"`
 	AutorejoinNoSemisync                     bool                         `mapstructure:"autorejoin-flashback-on-unsync" toml:"autorejoin-flashback-on-unsync" json:"autorejoinFlashbackOnUnsync"`
+	AutorejoinAsyncFlashbackDropBinlog       bool                         `mapstructure:"autorejoin-async-flashback-drop-binlog" toml:"autorejoin-async-flashback-drop-binlog" json:"autorejoinAsyncFlashbackDropBinlog"`
 	AutorejoinSlavePositionalHeartbeat       bool                         `mapstructure:"autorejoin-slave-positional-heartbeat" toml:"autorejoin-slave-positional-heartbeat" json:"autorejoinSlavePositionalHeartbeat"`
 	CheckType                                string                       `mapstructure:"check-type" toml:"check-type" json:"checkType"`
 	CheckReplFilter                          bool                         `mapstructure:"check-replication-filters" toml:"check-replication-filters" json:"checkReplicationFilters"`
@@ -416,6 +419,23 @@ type Config struct {
 	TeamsUrl                                 string                       `mapstructure:"alert-teams-url" toml:"alert-teams-url" json:"alertTeamsUrl"`
 	TeamsProxyUrl                            string                       `mapstructure:"alert-teams-proxy-url" toml:"alert-teams-proxy-url" json:"alertTeamsProxyUrl"`
 	TeamsAlertState                          string                       `mapstructure:"alert-teams-state" toml:"alert-teams-state" json:"alertTeamsState"`
+	AlertQueueLimit                          int                          `mapstructure:"alert-queue-limit" toml:"alert-queue-limit" json:"alertQueueLimit"`
+	AlertSendTimeout                         int                          `mapstructure:"alert-send-timeout" toml:"alert-send-timeout" json:"alertSendTimeout"`
+	AlertScriptTimeout                       int                          `mapstructure:"alert-script-timeout" toml:"alert-script-timeout" json:"alertScriptTimeout"`
+	AlertAlertmanager                        bool                         `mapstructure:"alert-alertmanager" toml:"alert-alertmanager" json:"alertAlertmanager"`
+	AlertAlertmanagerURL                     string                       `mapstructure:"alert-alertmanager-url" toml:"alert-alertmanager-url" json:"alertAlertmanagerUrl"`
+	AlertAlertmanagerUser                    string                       `mapstructure:"alert-alertmanager-user" toml:"alert-alertmanager-user" json:"alertAlertmanagerUser"`
+	AlertAlertmanagerPassword                string                       `secret:"true" mapstructure:"alert-alertmanager-password" toml:"alert-alertmanager-password" json:"alertAlertmanagerPassword"`
+	AlertAlertmanagerBearerToken             string                       `secret:"true" mapstructure:"alert-alertmanager-bearer-token" toml:"alert-alertmanager-bearer-token" json:"alertAlertmanagerBearerToken"`
+	AlertAlertmanagerTLSSkipVerify           bool                         `mapstructure:"alert-alertmanager-tls-skip-verify" toml:"alert-alertmanager-tls-skip-verify" json:"alertAlertmanagerTlsSkipVerify"`
+	AlertAlertmanagerTimeout                 int                          `mapstructure:"alert-alertmanager-timeout" toml:"alert-alertmanager-timeout" json:"alertAlertmanagerTimeout"`
+	AlertAlertmanagerResendInterval          int                          `mapstructure:"alert-alertmanager-resend-interval" toml:"alert-alertmanager-resend-interval" json:"alertAlertmanagerResendInterval"`
+	AlertTelegram                            bool                         `mapstructure:"alert-telegram" toml:"alert-telegram" json:"alertTelegram"`
+	AlertTelegramBotToken                    string                       `secret:"true" mapstructure:"alert-telegram-bot-token" toml:"alert-telegram-bot-token" json:"alertTelegramBotToken"`
+	AlertTelegramChatID                      string                       `mapstructure:"alert-telegram-chat-id" toml:"alert-telegram-chat-id" json:"alertTelegramChatId"`
+	AlertTelegramParseMode                   string                       `mapstructure:"alert-telegram-parse-mode" toml:"alert-telegram-parse-mode" json:"alertTelegramParseMode"`
+	AlertTelegramAPIURL                      string                       `mapstructure:"alert-telegram-api-url" toml:"alert-telegram-api-url" json:"alertTelegramApiUrl"`
+	AlertTelegramTimeout                     int                          `mapstructure:"alert-telegram-timeout" toml:"alert-telegram-timeout" json:"alertTelegramTimeout"`
 	Heartbeat                                bool                         `mapstructure:"heartbeat-table" toml:"heartbeat-table" json:"heartbeatTable"`
 	ExtProxyOn                               bool                         `mapstructure:"extproxy" toml:"extproxy" json:"extproxy"`
 	ExtProxyVIP                              string                       `mapstructure:"extproxy-address" toml:"extproxy-address" json:"extproxyAddress"`
@@ -548,188 +568,268 @@ type Config struct {
 	ReplicationPluginTables                  string                       `mapstructure:"replication-plugin-tables" toml:"replication-plugin-tables" json:"replicationPluginTables"`
 	ReplicationPluginSource                  string                       `mapstructure:"replication-plugin-source" toml:"replication-plugin-source" json:"replicationPluginSource"`
 	ReplicationPluginCheckpointInterval      int                          `mapstructure:"replication-plugin-checkpoint-interval" toml:"replication-plugin-checkpoint-interval" json:"replicationPluginCheckpointInterval"`
+	ReplicationPluginSubscriberTimeout       int                          `mapstructure:"replication-plugin-subscriber-timeout" toml:"replication-plugin-subscriber-timeout" json:"replicationPluginSubscriberTimeout"`
+	ReplicationPluginStallTimeout            int                          `mapstructure:"replication-plugin-stall-timeout" toml:"replication-plugin-stall-timeout" json:"replicationPluginStallTimeout"`
 	ReplicationPluginMergeInterval           int                          `mapstructure:"replication-plugin-merge-interval" toml:"replication-plugin-merge-interval" json:"replicationPluginMergeInterval"`
-	StagingProxyHosts                        string                       `mapstructure:"staging-proxy-hosts" toml:"staging-proxy-hosts" json:"stagingProxyHosts"`
-	StagingServerHost                        string                       `mapstructure:"staging-server-host" toml:"staging-server-host" json:"stagingServerHost"`
-	GraphiteMetrics                          bool                         `scope:"server" mapstructure:"graphite-metrics" toml:"graphite-metrics" json:"graphiteMetrics"`
-	GraphiteEmbedded                         bool                         `scope:"server" mapstructure:"graphite-embedded" toml:"graphite-embedded" json:"graphiteEmbedded"`
-	GraphiteWhitelist                        bool                         `scope:"server" mapstructure:"graphite-whitelist" toml:"graphite-whitelist" json:"graphiteWhitelist"`
-	GraphiteBlacklist                        bool                         `scope:"server" mapstructure:"graphite-blacklist" toml:"graphite-blacklist" json:"graphiteBlacklist"`
-	GraphiteWhitelistTemplate                string                       `scope:"server" mapstructure:"graphite-whitelist-template" toml:"graphite-whitelist-template" json:"graphiteWhitelistTemplate"`
-	GraphiteCarbonHost                       string                       `scope:"server" mapstructure:"graphite-carbon-host" toml:"graphite-carbon-host" json:"graphiteCarbonHost"`
-	GraphiteCarbonPort                       int                          `scope:"server" mapstructure:"graphite-carbon-port" toml:"graphite-carbon-port" json:"graphiteCarbonPort"`
-	GraphiteCarbonApiPort                    int                          `scope:"server" mapstructure:"graphite-carbon-api-port" toml:"graphite-carbon-api-port" json:"graphiteCarbonApiPort"`
-	GraphiteCarbonServerPort                 int                          `scope:"server" mapstructure:"graphite-carbon-server-port" toml:"graphite-carbon-server-port" json:"graphiteCarbonServerPort"`
-	GraphiteCarbonLinkPort                   int                          `scope:"server" mapstructure:"graphite-carbon-link-port" toml:"graphite-carbon-link-port" json:"graphiteCarbonLinkPort"`
-	GraphiteCarbonPicklePort                 int                          `scope:"server" mapstructure:"graphite-carbon-pickle-port" toml:"graphite-carbon-pickle-port" json:"graphiteCarbonPicklePort"`
-	GraphiteCarbonPprofPort                  int                          `scope:"server" mapstructure:"graphite-carbon-pprof-port" toml:"graphite-carbon-pprof-port" json:"graphiteCarbonPprofPort"`
-	GraphiteMetricsQueueLimit                int                          `mapstructure:"graphite-metrics-queue-limit" toml:"graphite-metrics-queue-limit" json:"graphiteMetricsQueueLimit"`
-	SysbenchBinaryPath                       string                       `scope:"server" mapstructure:"sysbench-binary-path" toml:"sysbench-binary-path" json:"sysbenchBinaryPath"`
-	SysbenchTest                             string                       `mapstructure:"sysbench-test" toml:"sysbench-test" json:"sysbenchBinaryTest"`
-	SysbenchV1                               bool                         `scope:"server" mapstructure:"sysbench-v1" toml:"sysbench-v1" json:"sysbenchV1"` // deprecated, version is now detected by binary
-	SysbenchTime                             int                          `mapstructure:"sysbench-time" toml:"sysbench-time" json:"sysbenchTime"`
-	SysbenchThreads                          int                          `mapstructure:"sysbench-threads" toml:"sysbench-threads" json:"sysbenchThreads"`
-	SysbenchTables                           int                          `mapstructure:"sysbench-tables" toml:"sysbench-tables" json:"sysbenchTables"`
-	SysbenchScale                            int                          `mapstructure:"sysbench-scale" toml:"sysbench-scale" json:"sysbenchScale"`
-	SysbenchForcePK                          bool                         `mapstructure:"sysbench-force-pk" toml:"sysbench-force-pk" json:"sysbenchForcePk"`
-	Arbitration                              bool                         `scope:"server" mapstructure:"arbitration-external" toml:"arbitration-external" json:"arbitrationExternal"`
-	ArbitrationSasSecret                     string                       `secret:"true" scope:"server" mapstructure:"arbitration-external-secret" toml:"arbitration-external-secret" json:"arbitrationExternalSecret"`
-	ArbitrationSasHosts                      string                       `scope:"server" mapstructure:"arbitration-external-hosts" toml:"arbitration-external-hosts" json:"arbitrationExternalHosts"`
-	ArbitrationSasUniqueId                   int                          `scope:"server" mapstructure:"arbitration-external-unique-id" toml:"arbitration-external-unique-id" json:"arbitrationExternalUniqueId"`
-	ArbitrationPeerHosts                     string                       `scope:"server" mapstructure:"arbitration-peer-hosts" toml:"arbitration-peer-hosts" json:"arbitrationPeerHosts"`
-	ArbitrationFailedMasterScript            string                       `scope:"server" mapstructure:"arbitration-failed-master-script" toml:"arbitration-failed-master-script" json:"arbitrationFailedMasterScript"`
-	ArbitratorAddress                        string                       `mapstructure:"arbitrator-bind-address" toml:"arbitrator-bind-address" json:"arbitratorBindAddress"`
-	ArbitratorDriver                         string                       `mapstructure:"arbitrator-driver" toml:"arbitrator-driver" json:"arbitratorDriver"`
-	ArbitratorURICheck                       bool                         `mapstructure:"arbitrator-uri-check" toml:"arbitrator-uri-check" json:"arbitratorUriCheck"`
-	ArbitratorURICheckURL                    string                       `mapstructure:"arbitrator-uri-check-url" toml:"arbitrator-uri-check-url" json:"arbitratorUriCheckUrl"`
-	ArbitratorConnectTimeout                 int                          `mapstructure:"arbitrator-connect-timeout" toml:"arbitrator-connect-timeout" json:"arbitratorConnectTimeout"`
-	ArbitrationReadTimout                    int                          `scope:"server" mapstructure:"arbitration-read-timeout" toml:"arbitration-read-timeout" json:"arbitrationReadTimout"`
-	ArbitrationVerdictStreak                 int                          `mapstructure:"arbitration-verdict-streak" toml:"arbitration-verdict-streak" json:"arbitrationVerdictStreak"`
-	SwitchoverCopyOldLeaderGtid              bool                         `toml:"-" json:"-"` //suspicious code
-	Test                                     bool                         `mapstructure:"test" toml:"test" json:"test"`
-	TestInjectTraffic                        bool                         `mapstructure:"test-inject-traffic" toml:"test-inject-traffic" json:"testInjectTraffic"`
-	TestInjectTrafficStaging                 bool                         `mapstructure:"test-inject-traffic-staging" toml:"test-inject-traffic-staging" json:"testInjectTrafficStaging"`
-	InjectTrafficMode                        string                       `mapstructure:"inject-traffic-mode" toml:"inject-traffic-mode" json:"injectTrafficMode"`
-	Enterprise                               bool                         `toml:"enterprise" json:"enterprise"` //used to talk to opensvc collector
-	KubeConfig                               string                       `mapstructure:"kube-config" toml:"kube-config" json:"kubeConfig"`
-	SlapOSConfig                             string                       `mapstructure:"slapos-config" toml:"slapos-config" json:"slaposConfig"`
-	SlapOSDBPartitions                       string                       `mapstructure:"slapos-db-partitions" toml:"slapos-db-partitions" json:"slaposDbPartitions"`
-	SlapOSProxySQLPartitions                 string                       `mapstructure:"slapos-proxysql-partitions" toml:"slapos-proxysql-partitions" json:"slaposProxysqlPartitions"`
-	SlapOSHaProxyPartitions                  string                       `mapstructure:"slapos-haproxy-partitions" toml:"slapos-haproxy-partitions" json:"slaposHaproxyPartitions"`
-	SlapOSMaxscalePartitions                 string                       `mapstructure:"slapos-maxscale-partitions" toml:"slapos-maxscale-partitions" json:"slaposMaxscalePartitions"`
-	SlapOSShardProxyPartitions               string                       `mapstructure:"slapos-shardproxy-partitions" toml:"slapos-shardproxy-partitions" json:"slaposShardproxyPartitions"`
-	SlapOSSphinxPartitions                   string                       `mapstructure:"slapos-sphinx-partitions" toml:"slapos-sphinx-partitions" json:"slaposSphinxPartitions"`
-	SlapOSAppPartitions                      string                       `mapstructure:"slapos-app-partitions" toml:"slapos-app-partitions" json:"slaposAppPartitions"`
-	ProvHost                                 string                       `mapstructure:"opensvc-host" toml:"opensvc-host" json:"opensvcHost"`
-	OnPremiseSSH                             bool                         `mapstructure:"onpremise-ssh" toml:"onpremise-ssh" json:"onpremiseSsh"`
-	OnPremiseSSHPort                         int                          `mapstructure:"onpremise-ssh-port" toml:"onpremise-ssh-port" json:"onpremiseSshPort"`
-	OnPremiseSSHCredential                   string                       `secret:"true" mapstructure:"onpremise-ssh-credential" toml:"onpremise-ssh-credential" json:"onpremiseSshCredential"`
-	OnPremiseSSHPrivateKey                   string                       `mapstructure:"onpremise-ssh-private-key" toml:"onpremise-ssh-private-key" json:"onpremiseSshPrivateKey"`
-	OnPremiseSSHStartDbScript                string                       `mapstructure:"onpremise-ssh-start-db-script" toml:"onpremise-ssh-start-db-script" json:"onpremiseSshStartDbScript"`
-	OnPremiseSSHStartProxyScript             string                       `mapstructure:"onpremise-ssh-start-proxy-script" toml:"onpremise-ssh-start-proxy-script" json:"onpremiseSshStartProxyScript"`
-	OnPremiseSSHStopProxyScript              string                       `mapstructure:"onpremise-ssh-stop-proxy-script" toml:"onpremise-ssh-stop-proxy-script" json:"onpremiseSshStopProxyScript"`
-	OnPremiseSSHDbJobScript                  string                       `mapstructure:"onpremise-ssh-db-job-script" toml:"onpremise-ssh-db-job-script" json:"onpremiseSshDbJobScript"`
-	OnPremiseSSHUpgradeDbScript              string                       `mapstructure:"onpremise-ssh-upgrade-db-script" toml:"onpremise-ssh-upgrade-db-script" json:"onpremiseSshUpgradeDbScript"`
-	ProvOpensvcP12Certificate                string                       `mapstructure:"opensvc-p12-certificate" toml:"opensvc-p12-certificate" json:"opensvcP12Certificate"`
-	ProvOpensvcP12Secret                     string                       `secret:"true" mapstructure:"opensvc-p12-secret" toml:"opensvc-p12-secret" json:"opensvcP12Secret"`
-	ProvOpensvcUseCollectorAPI               bool                         `mapstructure:"opensvc-use-collector-api" toml:"opensvc-use-collector-api" json:"opensvcUseCollectorApi"`
-	ProvOpensvcCollectorAccount              string                       `mapstructure:"opensvc-collector-account" toml:"opensvc-collector-account" json:"opensvcCollectorAccount"`
-	ProvOpensvcV3ProvisionDelay              int                          `mapstructure:"opensvc-v3-provision-delay" toml:"opensvc-v3-provision-delay" json:"opensvcV3ProvisionDelay"`
-	ProvOpensvcImageForcePull                bool                         `mapstructure:"opensvc-image-force-pull" toml:"opensvc-image-force-pull" json:"opensvcImageForcePull"`
-	ProvOpensvcUseOrchestratedStart          bool                         `mapstructure:"opensvc-use-orchestrated-start" toml:"opensvc-use-orchestrated-start" json:"opensvcUseOrchestratedStart"`
-	ProvUser                                 string                       `mapstructure:"opensvc-user" toml:"opensvc-user" json:"opensvcUser"`
-	ProvCodeApp                              string                       `mapstructure:"opensvc-codeapp" toml:"opensvc-codeapp" json:"opensvcCodeapp"`
-	ProvEventTimeout                         int                          `mapstructure:"prov-timeout" toml:"prov-timeout" json:"provEventTimeout"`
-	ProvSerialized                           bool                         `mapstructure:"prov-serialized" toml:"prov-serialized" json:"provSerialized"`
-	ProvObjectAllowOverwrite                 bool                         `mapstructure:"prov-object-allow-overwrite" toml:"prov-object-allow-overwrite" json:"provObjectAllowOverwrite"`
-	ProvOrchestrator                         string                       `mapstructure:"prov-orchestrator" toml:"prov-orchestrator" json:"provOrchestrator"`
-	ProvOrchestratorEnable                   string                       `mapstructure:"prov-orchestrator-enable" toml:"prov-orchestrator-enable" json:"provOrchestratorEnable"`
-	ProvOrchestratorCluster                  string                       `mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
-	ProvDbUpgradeMajorReprov                 bool                         `mapstructure:"prov-db-upgrade-major-reprov" toml:"prov-db-upgrade-major-reprov" json:"provDbUpgradeMajorReprov"`
-	ProvOrchestratorDeploymentUpgradeOnStart bool                         `mapstructure:"prov-orchestrator-deployment-upgrade-on-start" toml:"prov-orchestrator-deployment-upgrade-on-start" json:"provOrchestratorDeploymentUpgradeOnStart"`
-	ProvDBApplyDynamicConfig                 bool                         `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
-	ProvDBDynamicResource                    bool                         `mapstructure:"prov-db-dynamic-resource" toml:"prov-db-dynamic-resource" json:"provDbDynamicResource"`
-	ProvAppDynamicResource                   bool                         `mapstructure:"prov-app-dynamic-resource" toml:"prov-app-dynamic-resource" json:"provAppDynamicResource"`                       // apps follow a memory/cores (APU) change live: cgroup, configurator, reload (app_resize_dynamic.go)
-	ProvDBResourceAlign                      string                       `mapstructure:"prov-db-resource-align" toml:"prov-db-resource-align" json:"provDbResourceAlign"`                                // container memory cap alignment to the DBU tier: "plan" (default) / "up" / "off"
-	ProvDBDynamicResizePolicy                string                       `mapstructure:"prov-db-dynamic-resize-policy" toml:"prov-db-dynamic-resize-policy" json:"provDBDynamicResizePolicy"`            // WHEN a live memory resize applies: "scale-speed" (default) / "daily-time"
-	ProvDBDynamicResizeDailyTime             string                       `mapstructure:"prov-db-dynamic-resize-daily-time" toml:"prov-db-dynamic-resize-daily-time" json:"provDBDynamicResizeDailyTime"` // HH:MM daily window when policy = daily-time
-	ProvDBOvercommitPct                      int                          `mapstructure:"prov-db-overcommit-pct" toml:"prov-db-overcommit-pct" json:"provDbOvercommitPct"`                                // COMMERCIAL scalability-up barrier: max % the dynamic resource change may auto-grow the plan (plan × (1+pct/100)) before a plan raise is required. Not a technical cap formula (see ResourceManager.CanGrowBeyondPlan)
-	ProvDBUndercommitPct                     int                          `mapstructure:"prov-db-undercommit-pct" toml:"prov-db-undercommit-pct" json:"provDbUndercommitPct"`                             // scale-down floor: auto-shrink never under floor(plan x (1 - pct/100)) DBU/node, min 1 -- the pendant of prov-db-overcommit-pct
-	ProvDBCapSafetyPct                       int                          `mapstructure:"prov-db-cap-safety-pct" toml:"prov-db-cap-safety-pct" json:"provDbCapSafetyPct"`                                 // HIGH-water margin: a server is "over" a reference on an axis when consumed >= ref x (1 - pct/100). Drives raise-resources (vs config) and cap-up (vs plan). Default 15 (85%)
-	ProvDBCapShrinkPct                       int                          `mapstructure:"prov-db-cap-shrink-pct" toml:"prov-db-cap-shrink-pct" json:"provDbCapShrinkPct"`                                 // LOW-water margin: a server is "under" a reference on an axis when consumed <= ref x (pct/100). Drives shrink-resources (vs config) and cap-down (vs plan). The dead-band [shrink-pct, 100-safety-pct] = status quo (anti-flap). Default 50
+	ReplicationPluginMergeIntervalMax        int                          `mapstructure:"replication-plugin-merge-interval-max" toml:"replication-plugin-merge-interval-max" json:"replicationPluginMergeIntervalMax"`
+	ReplicationPluginThreads                 int                          `mapstructure:"replication-plugin-threads" toml:"replication-plugin-threads" json:"replicationPluginThreads"`
+	ReplicationPluginPackThreads             int                          `mapstructure:"replication-plugin-pack-threads" toml:"replication-plugin-pack-threads" json:"replicationPluginPackThreads"`
+	ReplicationPluginRebuildThreads          int                          `mapstructure:"replication-plugin-rebuild-threads" toml:"replication-plugin-rebuild-threads" json:"replicationPluginRebuildThreads"`
+	ReplicationPluginDdlTimeout              int                          `mapstructure:"replication-plugin-ddl-timeout" toml:"replication-plugin-ddl-timeout" json:"replicationPluginDdlTimeout"`
+	ReplicationPluginSwitchTimeout           int                          `mapstructure:"replication-plugin-switch-timeout" toml:"replication-plugin-switch-timeout" json:"replicationPluginSwitchTimeout"`
+	ReplicationPluginManticoreRtMemLimit     int                          `mapstructure:"replication-plugin-manticore-rt-mem-limit" toml:"replication-plugin-manticore-rt-mem-limit" json:"replicationPluginManticoreRtMemLimit"`
+	ReplicationPluginManticorePerPartition   bool                         `mapstructure:"replication-plugin-manticore-per-partition" toml:"replication-plugin-manticore-per-partition" json:"replicationPluginManticorePerPartition"`
+	ReplicationPluginRestoreBatchGB          float64                      `mapstructure:"replication-plugin-restore-batch-gb" toml:"replication-plugin-restore-batch-gb" json:"replicationPluginRestoreBatchGb"`
+	ReplicationPluginSpoolMaxGB              float64                      `mapstructure:"replication-plugin-spool-max-gb" toml:"replication-plugin-spool-max-gb" json:"replicationPluginSpoolMaxGb"`
+	ReplicationPluginMaxPendingMB            int                          `mapstructure:"replication-plugin-max-pending-mb" toml:"replication-plugin-max-pending-mb" json:"replicationPluginMaxPendingMb"`
+	ReplicationPluginInitWriterMemoryMB      int                          `mapstructure:"replication-plugin-init-writer-memory-mb" toml:"replication-plugin-init-writer-memory-mb" json:"replicationPluginInitWriterMemoryMb"`
+	ReplicationPluginSortKeyMemoryMB         int                          `mapstructure:"replication-plugin-sort-key-memory-mb" toml:"replication-plugin-sort-key-memory-mb" json:"replicationPluginSortKeyMemoryMb"`
+	ReplicationPluginRocksdbCommitRows       int                          `mapstructure:"replication-plugin-rocksdb-commit-rows" toml:"replication-plugin-rocksdb-commit-rows" json:"replicationPluginRocksdbCommitRows"`
+	ReplicationPluginThreadsMax              int                          `mapstructure:"replication-plugin-threads-max" toml:"replication-plugin-threads-max" json:"replicationPluginThreadsMax"`
+	ReplicationPluginReloadShadow            bool                         `mapstructure:"replication-plugin-reload-shadow" toml:"replication-plugin-reload-shadow" json:"replicationPluginReloadShadow"`
+	ReplicationPluginLoadPkOrder             bool                         `mapstructure:"replication-plugin-load-pk-order" toml:"replication-plugin-load-pk-order" json:"replicationPluginLoadPkOrder"`
+	ReplicationPluginLoadPkRebuild           bool                         `mapstructure:"replication-plugin-load-pk-rebuild" toml:"replication-plugin-load-pk-rebuild" json:"replicationPluginLoadPkRebuild"`
+	ReplicationPluginIndexPkOnly             bool                         `mapstructure:"replication-plugin-index-pk-only" toml:"replication-plugin-index-pk-only" json:"replicationPluginIndexPkOnly"`
+	ReplicationPluginInitLanes               bool                         `mapstructure:"replication-plugin-init-lanes" toml:"replication-plugin-init-lanes" json:"replicationPluginInitLanes"`
+	ReplicationPluginColumnstoreVersions     bool                         `mapstructure:"replication-plugin-columnstore-versions" toml:"replication-plugin-columnstore-versions" json:"replicationPluginColumnstoreVersions"`
+	ReplicationPluginColumnstoreCpimport     bool                         `mapstructure:"replication-plugin-columnstore-cpimport" toml:"replication-plugin-columnstore-cpimport" json:"replicationPluginColumnstoreCpimport"`
+	ReplicationPluginS3Compression           string                       `mapstructure:"replication-plugin-s3-compression" toml:"replication-plugin-s3-compression" json:"replicationPluginS3Compression"`
+	ReplicationPluginIndexes                 []ReplicationPluginIndex     `mapstructure:"replication-plugin-index" toml:"replication-plugin-index" json:"replicationPluginIndexes"`
+	ReplicationPluginFeedEnabled             bool                         `mapstructure:"replication-plugin-feed-enabled" toml:"replication-plugin-feed-enabled" json:"replicationPluginFeedEnabled"`
+	ReplicationPluginFeedSourceCluster       string                       `mapstructure:"replication-plugin-feed-source-cluster" toml:"replication-plugin-feed-source-cluster" json:"replicationPluginFeedSourceCluster"`
+	ReplicationPluginFeedDatabase            string                       `mapstructure:"replication-plugin-feed-database" toml:"replication-plugin-feed-database" json:"replicationPluginFeedDatabase"`
+	ReplicationPluginFeedSchemaMap           string                       `mapstructure:"replication-plugin-feed-schema-map" toml:"replication-plugin-feed-schema-map" json:"replicationPluginFeedSchemaMap"`
+	ReplicationPluginFeedTables              string                       `mapstructure:"replication-plugin-feed-tables" toml:"replication-plugin-feed-tables" json:"replicationPluginFeedTables"`
+	ReplicationPluginFeedCreateSourceObjects bool                         `mapstructure:"replication-plugin-feed-create-source-objects" toml:"replication-plugin-feed-create-source-objects" json:"replicationPluginFeedCreateSourceObjects"`
+	ReplicationPluginFeedRetainedMax         int                          `mapstructure:"replication-plugin-feed-retained-max" toml:"replication-plugin-feed-retained-max" json:"replicationPluginFeedRetainedMax"`
+	// The S3 CDC stream between replication-manager instances (#2473): the source cluster
+	// publishes its tables into a bucket prefix (replication-plugin-publish-*), the destination
+	// cluster applies them (replication-plugin-feed-s3-*); an empty provider is the off switch
+	ReplicationPluginPublishEnabled          bool   `mapstructure:"replication-plugin-publish-enabled" toml:"replication-plugin-publish-enabled" json:"replicationPluginPublishEnabled"`
+	ReplicationPluginPublishTables           string `mapstructure:"replication-plugin-publish-tables" toml:"replication-plugin-publish-tables" json:"replicationPluginPublishTables"`
+	ReplicationPluginPublishS3Provider       string `mapstructure:"replication-plugin-publish-s3-provider" toml:"replication-plugin-publish-s3-provider" json:"replicationPluginPublishS3Provider"`
+	ReplicationPluginPublishS3Bucket         string `mapstructure:"replication-plugin-publish-s3-bucket" toml:"replication-plugin-publish-s3-bucket" json:"replicationPluginPublishS3Bucket"`
+	ReplicationPluginPublishCloud18User      string `mapstructure:"replication-plugin-publish-cloud18-user" toml:"replication-plugin-publish-cloud18-user" json:"replicationPluginPublishCloud18User"`
+	ReplicationPluginPublishCloud18Password  string `secret:"true" mapstructure:"replication-plugin-publish-cloud18-password" toml:"replication-plugin-publish-cloud18-password" json:"-"`
+	ReplicationPluginPublishStartedBy        string `mapstructure:"replication-plugin-publish-started-by" toml:"replication-plugin-publish-started-by" json:"replicationPluginPublishStartedBy"`
+	ReplicationPluginFeedS3Provider          string `mapstructure:"replication-plugin-feed-s3-provider" toml:"replication-plugin-feed-s3-provider" json:"replicationPluginFeedS3Provider"`
+	ReplicationPluginFeedS3Bucket            string `mapstructure:"replication-plugin-feed-s3-bucket" toml:"replication-plugin-feed-s3-bucket" json:"replicationPluginFeedS3Bucket"`
+	ReplicationPluginFeedS3SourceUri         string `mapstructure:"replication-plugin-feed-s3-source-uri" toml:"replication-plugin-feed-s3-source-uri" json:"replicationPluginFeedS3SourceUri"`
+	ReplicationPluginFeedS3SourceCluster     string `mapstructure:"replication-plugin-feed-s3-source-cluster" toml:"replication-plugin-feed-s3-source-cluster" json:"replicationPluginFeedS3SourceCluster"`
+	ReplicationPluginFeedS3Plugin            string `mapstructure:"replication-plugin-feed-s3-plugin" toml:"replication-plugin-feed-s3-plugin" json:"replicationPluginFeedS3Plugin"`
+	ReplicationPluginFeedCloud18User         string `mapstructure:"replication-plugin-feed-cloud18-user" toml:"replication-plugin-feed-cloud18-user" json:"replicationPluginFeedCloud18User"`
+	ReplicationPluginFeedCloud18Password     string `secret:"true" mapstructure:"replication-plugin-feed-cloud18-password" toml:"replication-plugin-feed-cloud18-password" json:"-"`
+	ReplicationPluginFeedStartedBy           string `mapstructure:"replication-plugin-feed-started-by" toml:"replication-plugin-feed-started-by" json:"replicationPluginFeedStartedBy"`
+	StagingProxyHosts                        string `mapstructure:"staging-proxy-hosts" toml:"staging-proxy-hosts" json:"stagingProxyHosts"`
+	StagingServerHost                        string `mapstructure:"staging-server-host" toml:"staging-server-host" json:"stagingServerHost"`
+	GraphiteMetrics                          bool   `scope:"server" mapstructure:"graphite-metrics" toml:"graphite-metrics" json:"graphiteMetrics"`
+	GraphiteEmbedded                         bool   `scope:"server" mapstructure:"graphite-embedded" toml:"graphite-embedded" json:"graphiteEmbedded"`
+	GraphiteWhitelist                        bool   `scope:"server" mapstructure:"graphite-whitelist" toml:"graphite-whitelist" json:"graphiteWhitelist"`
+	GraphiteBlacklist                        bool   `scope:"server" mapstructure:"graphite-blacklist" toml:"graphite-blacklist" json:"graphiteBlacklist"`
+	GraphiteWhitelistTemplate                string `scope:"server" mapstructure:"graphite-whitelist-template" toml:"graphite-whitelist-template" json:"graphiteWhitelistTemplate"`
+	GraphiteCarbonHost                       string `scope:"server" mapstructure:"graphite-carbon-host" toml:"graphite-carbon-host" json:"graphiteCarbonHost"`
+	GraphiteCarbonPort                       int    `scope:"server" mapstructure:"graphite-carbon-port" toml:"graphite-carbon-port" json:"graphiteCarbonPort"`
+	GraphiteCarbonApiPort                    int    `scope:"server" mapstructure:"graphite-carbon-api-port" toml:"graphite-carbon-api-port" json:"graphiteCarbonApiPort"`
+	GraphiteCarbonServerPort                 int    `scope:"server" mapstructure:"graphite-carbon-server-port" toml:"graphite-carbon-server-port" json:"graphiteCarbonServerPort"`
+	GraphiteCarbonLinkPort                   int    `scope:"server" mapstructure:"graphite-carbon-link-port" toml:"graphite-carbon-link-port" json:"graphiteCarbonLinkPort"`
+	GraphiteCarbonPicklePort                 int    `scope:"server" mapstructure:"graphite-carbon-pickle-port" toml:"graphite-carbon-pickle-port" json:"graphiteCarbonPicklePort"`
+	GraphiteCarbonPprofPort                  int    `scope:"server" mapstructure:"graphite-carbon-pprof-port" toml:"graphite-carbon-pprof-port" json:"graphiteCarbonPprofPort"`
+	GraphiteMetricsQueueLimit                int    `mapstructure:"graphite-metrics-queue-limit" toml:"graphite-metrics-queue-limit" json:"graphiteMetricsQueueLimit"`
+	SysbenchBinaryPath                       string `scope:"server" mapstructure:"sysbench-binary-path" toml:"sysbench-binary-path" json:"sysbenchBinaryPath"`
+	SysbenchTest                             string `mapstructure:"sysbench-test" toml:"sysbench-test" json:"sysbenchBinaryTest"`
+	SysbenchV1                               bool   `scope:"server" mapstructure:"sysbench-v1" toml:"sysbench-v1" json:"sysbenchV1"` // deprecated, version is now detected by binary
+	SysbenchTime                             int    `mapstructure:"sysbench-time" toml:"sysbench-time" json:"sysbenchTime"`
+	SysbenchThreads                          int    `mapstructure:"sysbench-threads" toml:"sysbench-threads" json:"sysbenchThreads"`
+	SysbenchTables                           int    `mapstructure:"sysbench-tables" toml:"sysbench-tables" json:"sysbenchTables"`
+	SysbenchScale                            int    `mapstructure:"sysbench-scale" toml:"sysbench-scale" json:"sysbenchScale"`
+	SysbenchForcePK                          bool   `mapstructure:"sysbench-force-pk" toml:"sysbench-force-pk" json:"sysbenchForcePk"`
+	Arbitration                              bool   `scope:"server" mapstructure:"arbitration-external" toml:"arbitration-external" json:"arbitrationExternal"`
+	ArbitrationSasSecret                     string `secret:"true" scope:"server" mapstructure:"arbitration-external-secret" toml:"arbitration-external-secret" json:"arbitrationExternalSecret"`
+	ArbitrationSasHosts                      string `scope:"server" mapstructure:"arbitration-external-hosts" toml:"arbitration-external-hosts" json:"arbitrationExternalHosts"`
+	ArbitrationSasUniqueId                   int    `scope:"server" mapstructure:"arbitration-external-unique-id" toml:"arbitration-external-unique-id" json:"arbitrationExternalUniqueId"`
+	ArbitrationPeerHosts                     string `scope:"server" mapstructure:"arbitration-peer-hosts" toml:"arbitration-peer-hosts" json:"arbitrationPeerHosts"`
+	ArbitrationFailedMasterScript            string `scope:"server" mapstructure:"arbitration-failed-master-script" toml:"arbitration-failed-master-script" json:"arbitrationFailedMasterScript"`
+	ArbitratorAddress                        string `mapstructure:"arbitrator-bind-address" toml:"arbitrator-bind-address" json:"arbitratorBindAddress"`
+	ArbitratorDriver                         string `mapstructure:"arbitrator-driver" toml:"arbitrator-driver" json:"arbitratorDriver"`
+	ArbitratorURICheck                       bool   `mapstructure:"arbitrator-uri-check" toml:"arbitrator-uri-check" json:"arbitratorUriCheck"`
+	ArbitratorURICheckURL                    string `mapstructure:"arbitrator-uri-check-url" toml:"arbitrator-uri-check-url" json:"arbitratorUriCheckUrl"`
+	ArbitratorConnectTimeout                 int    `mapstructure:"arbitrator-connect-timeout" toml:"arbitrator-connect-timeout" json:"arbitratorConnectTimeout"`
+	ArbitrationReadTimout                    int    `scope:"server" mapstructure:"arbitration-read-timeout" toml:"arbitration-read-timeout" json:"arbitrationReadTimout"`
+	ArbitrationVerdictStreak                 int    `mapstructure:"arbitration-verdict-streak" toml:"arbitration-verdict-streak" json:"arbitrationVerdictStreak"`
+	SwitchoverCopyOldLeaderGtid              bool   `toml:"-" json:"-"` //suspicious code
+	Test                                     bool   `mapstructure:"test" toml:"test" json:"test"`
+	TestInjectTraffic                        bool   `mapstructure:"test-inject-traffic" toml:"test-inject-traffic" json:"testInjectTraffic"`
+	TestInjectTrafficStaging                 bool   `mapstructure:"test-inject-traffic-staging" toml:"test-inject-traffic-staging" json:"testInjectTrafficStaging"`
+	InjectTrafficMode                        string `mapstructure:"inject-traffic-mode" toml:"inject-traffic-mode" json:"injectTrafficMode"`
+	Enterprise                               bool   `toml:"enterprise" json:"enterprise"` //used to talk to opensvc collector
+	KubeConfig                               string `mapstructure:"kube-config" toml:"kube-config" json:"kubeConfig"`
+	SlapOSConfig                             string `mapstructure:"slapos-config" toml:"slapos-config" json:"slaposConfig"`
+	SlapOSDBPartitions                       string `mapstructure:"slapos-db-partitions" toml:"slapos-db-partitions" json:"slaposDbPartitions"`
+	SlapOSProxySQLPartitions                 string `mapstructure:"slapos-proxysql-partitions" toml:"slapos-proxysql-partitions" json:"slaposProxysqlPartitions"`
+	SlapOSHaProxyPartitions                  string `mapstructure:"slapos-haproxy-partitions" toml:"slapos-haproxy-partitions" json:"slaposHaproxyPartitions"`
+	SlapOSMaxscalePartitions                 string `mapstructure:"slapos-maxscale-partitions" toml:"slapos-maxscale-partitions" json:"slaposMaxscalePartitions"`
+	SlapOSShardProxyPartitions               string `mapstructure:"slapos-shardproxy-partitions" toml:"slapos-shardproxy-partitions" json:"slaposShardproxyPartitions"`
+	SlapOSSphinxPartitions                   string `mapstructure:"slapos-sphinx-partitions" toml:"slapos-sphinx-partitions" json:"slaposSphinxPartitions"`
+	SlapOSAppPartitions                      string `mapstructure:"slapos-app-partitions" toml:"slapos-app-partitions" json:"slaposAppPartitions"`
+	ProvHost                                 string `mapstructure:"opensvc-host" toml:"opensvc-host" json:"opensvcHost"`
+	OnPremiseSSH                             bool   `mapstructure:"onpremise-ssh" toml:"onpremise-ssh" json:"onpremiseSsh"`
+	OnPremiseSSHPort                         int    `mapstructure:"onpremise-ssh-port" toml:"onpremise-ssh-port" json:"onpremiseSshPort"`
+	OnPremiseSSHCredential                   string `secret:"true" mapstructure:"onpremise-ssh-credential" toml:"onpremise-ssh-credential" json:"onpremiseSshCredential"`
+	OnPremiseSSHPrivateKey                   string `mapstructure:"onpremise-ssh-private-key" toml:"onpremise-ssh-private-key" json:"onpremiseSshPrivateKey"`
+	OnPremiseSSHStartDbScript                string `mapstructure:"onpremise-ssh-start-db-script" toml:"onpremise-ssh-start-db-script" json:"onpremiseSshStartDbScript"`
+	OnPremiseSSHStartProxyScript             string `mapstructure:"onpremise-ssh-start-proxy-script" toml:"onpremise-ssh-start-proxy-script" json:"onpremiseSshStartProxyScript"`
+	OnPremiseSSHStopProxyScript              string `mapstructure:"onpremise-ssh-stop-proxy-script" toml:"onpremise-ssh-stop-proxy-script" json:"onpremiseSshStopProxyScript"`
+	OnPremiseSSHDbJobScript                  string `mapstructure:"onpremise-ssh-db-job-script" toml:"onpremise-ssh-db-job-script" json:"onpremiseSshDbJobScript"`
+	OnPremiseSSHUpgradeDbScript              string `mapstructure:"onpremise-ssh-upgrade-db-script" toml:"onpremise-ssh-upgrade-db-script" json:"onpremiseSshUpgradeDbScript"`
+	ProxmoxAPIURL                            string `mapstructure:"proxmox-api-url" toml:"proxmox-api-url" json:"proxmoxApiUrl"`
+	ProxmoxAPIToken                          string `secret:"true" mapstructure:"proxmox-api-token" toml:"proxmox-api-token" json:"proxmoxApiToken"`
+	ProxmoxAPIInsecure                       bool   `mapstructure:"proxmox-api-insecure" toml:"proxmox-api-insecure" json:"proxmoxApiInsecure"`
+	ProvDbHostVmids                          string `mapstructure:"prov-db-host-vmids" toml:"prov-db-host-vmids" json:"provDbHostVmids"`
+	ProvDbRollingUpgradeHost                 bool   `mapstructure:"prov-db-rolling-upgrade-host" toml:"prov-db-rolling-upgrade-host" json:"provDbRollingUpgradeHost"`
+	ProvDbHostUpgradeScript                  string `mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
+	ProvDbHostRebootTimeout                  int    `mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
+	ProvOpensvcP12Certificate                string `mapstructure:"opensvc-p12-certificate" toml:"opensvc-p12-certificate" json:"opensvcP12Certificate"`
+	ProvOpensvcP12Secret                     string `secret:"true" mapstructure:"opensvc-p12-secret" toml:"opensvc-p12-secret" json:"opensvcP12Secret"`
+	ProvOpensvcUseCollectorAPI               bool   `mapstructure:"opensvc-use-collector-api" toml:"opensvc-use-collector-api" json:"opensvcUseCollectorApi"`
+	ProvOpensvcCollectorAccount              string `mapstructure:"opensvc-collector-account" toml:"opensvc-collector-account" json:"opensvcCollectorAccount"`
+	ProvOpensvcV3ProvisionDelay              int    `mapstructure:"opensvc-v3-provision-delay" toml:"opensvc-v3-provision-delay" json:"opensvcV3ProvisionDelay"`
+	ProvOpensvcImageForcePull                bool   `mapstructure:"opensvc-image-force-pull" toml:"opensvc-image-force-pull" json:"opensvcImageForcePull"`
+	ProvOpensvcUseOrchestratedStart          bool   `mapstructure:"opensvc-use-orchestrated-start" toml:"opensvc-use-orchestrated-start" json:"opensvcUseOrchestratedStart"`
+	ProvUser                                 string `mapstructure:"opensvc-user" toml:"opensvc-user" json:"opensvcUser"`
+	ProvCodeApp                              string `mapstructure:"opensvc-codeapp" toml:"opensvc-codeapp" json:"opensvcCodeapp"`
+	ProvEventTimeout                         int    `mapstructure:"prov-timeout" toml:"prov-timeout" json:"provEventTimeout"`
+	ProvSerialized                           bool   `mapstructure:"prov-serialized" toml:"prov-serialized" json:"provSerialized"`
+	ProvObjectAllowOverwrite                 bool   `mapstructure:"prov-object-allow-overwrite" toml:"prov-object-allow-overwrite" json:"provObjectAllowOverwrite"`
+	ProvOrchestrator                         string `mapstructure:"prov-orchestrator" toml:"prov-orchestrator" json:"provOrchestrator"`
+	ProvOrchestratorEnable                   string `mapstructure:"prov-orchestrator-enable" toml:"prov-orchestrator-enable" json:"provOrchestratorEnable"`
+	ProvOrchestratorCluster                  string `mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	ProvDbUpgradeMajorReprov                 bool   `mapstructure:"prov-db-upgrade-major-reprov" toml:"prov-db-upgrade-major-reprov" json:"provDbUpgradeMajorReprov"`
+	ProvOrchestratorDeploymentUpgradeOnStart bool   `mapstructure:"prov-orchestrator-deployment-upgrade-on-start" toml:"prov-orchestrator-deployment-upgrade-on-start" json:"provOrchestratorDeploymentUpgradeOnStart"`
+	ProvDBApplyDynamicConfig                 bool   `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
+	ProvDBDynamicResource                    bool   `mapstructure:"prov-db-dynamic-resource" toml:"prov-db-dynamic-resource" json:"provDbDynamicResource"`
+	ProvAppDynamicResource                   bool   `mapstructure:"prov-app-dynamic-resource" toml:"prov-app-dynamic-resource" json:"provAppDynamicResource"`                       // apps follow a memory/cores (APU) change live: cgroup, configurator, reload (app_resize_dynamic.go)
+	AppConfigInSection                       bool   `mapstructure:"app-config-in-section" toml:"app-config-in-section" json:"appConfigInSection"`                                   // the apps are saved as [[saved-<cluster>.apps]] in the cluster's config (APP_CONFIG_SECTION.md); off: one apps/<app>.toml per app, as before
+	ProvDBResourceAlign                      string `mapstructure:"prov-db-resource-align" toml:"prov-db-resource-align" json:"provDbResourceAlign"`                                // container memory cap alignment to the DBU tier: "plan" (default) / "up" / "off"
+	ProvDBDynamicResizePolicy                string `mapstructure:"prov-db-dynamic-resize-policy" toml:"prov-db-dynamic-resize-policy" json:"provDBDynamicResizePolicy"`            // WHEN a live memory resize applies: "scale-speed" (default) / "daily-time"
+	ProvDBDynamicResizeDailyTime             string `mapstructure:"prov-db-dynamic-resize-daily-time" toml:"prov-db-dynamic-resize-daily-time" json:"provDBDynamicResizeDailyTime"` // HH:MM daily window when policy = daily-time
+	ProvDBOvercommitPct                      int    `mapstructure:"prov-db-overcommit-pct" toml:"prov-db-overcommit-pct" json:"provDbOvercommitPct"`                                // COMMERCIAL scalability-up barrier: max % the dynamic resource change may auto-grow the plan (plan × (1+pct/100)) before a plan raise is required. Not a technical cap formula (see ResourceManager.CanGrowBeyondPlan)
+	ProvDBUndercommitPct                     int    `mapstructure:"prov-db-undercommit-pct" toml:"prov-db-undercommit-pct" json:"provDbUndercommitPct"`                             // scale-down floor: auto-shrink never under floor(plan x (1 - pct/100)) DBU/node, min 1 -- the pendant of prov-db-overcommit-pct
+	ProvDBCapSafetyPct                       int    `mapstructure:"prov-db-cap-safety-pct" toml:"prov-db-cap-safety-pct" json:"provDbCapSafetyPct"`                                 // HIGH-water margin: a server is "over" a reference on an axis when consumed >= ref x (1 - pct/100). Drives raise-resources (vs config) and cap-up (vs plan). Default 15 (85%)
+	ProvDBCapShrinkPct                       int    `mapstructure:"prov-db-cap-shrink-pct" toml:"prov-db-cap-shrink-pct" json:"provDbCapShrinkPct"`                                 // LOW-water margin: a server is "under" a reference on an axis when consumed <= ref x (pct/100). Drives shrink-resources (vs config) and cap-down (vs plan). The dead-band [shrink-pct, 100-safety-pct] = status quo (anti-flap). Default 50
 	// Client-settable SCALE SPEED: how long a saturation must persist before repman scales the
 	// resources up. Today this behaviour was fixed at 1 minute; this makes it a client knob.
 	// A duration string; the default 1m is the current (fastest) behaviour. The down/plan
 	// variants (ScaleDownConfigInPlan, ScaleUp/DownPlan) will follow the same naming when wired.
-	ScaleUpConfigInPlanSpeed                  string            `mapstructure:"prov-db-scale-up-config-in-plan-speed" toml:"prov-db-scale-up-config-in-plan-speed" json:"scaleUpConfigInPlanSpeed"`       // sustain duration before scaling UP a server's config resources within the plan. Default 1m
-	ScaleDownConfigInPlanSpeed                string            `mapstructure:"prov-db-scale-down-config-in-plan-speed" toml:"prov-db-scale-down-config-in-plan-speed" json:"scaleDownConfigInPlanSpeed"` // sustain duration before scaling DOWN a server's config resources within the plan. Default 5m
-	ScaleUpPlanSpeed                          string            `mapstructure:"prov-db-scale-up-plan-speed" toml:"prov-db-scale-up-plan-speed" json:"scaleUpPlanSpeed"`                                   // sustain duration before raising the PLAN (cap up) -- commercial, slower than in-plan. Default 30m
-	ScaleDownPlanSpeed                        string            `mapstructure:"prov-db-scale-down-plan-speed" toml:"prov-db-scale-down-plan-speed" json:"scaleDownPlanSpeed"`                             // sustain duration before lowering the PLAN (cap down) -- most conservative, don't yo-yo the billed plan. Default 1h
-	ProvDBDynamicResourceCanChangeScript      string            `mapstructure:"prov-db-dynamic-resource-can-change-script" toml:"prov-db-dynamic-resource-can-change-script" json:"provDbDynamicResourceCanChangeScript"`
-	ProvDBDynamicResourceChangeScript         string            `mapstructure:"prov-db-dynamic-resource-change-script" toml:"prov-db-dynamic-resource-change-script" json:"provDbDynamicResourceChangeScript"`
-	ProvPlanIncreaseScript                    string            `mapstructure:"prov-plan-increase-script" toml:"prov-plan-increase-script" json:"provPlanIncreaseScript"`
-	ProvDBResourceRaisedOverPlanScript        string            `mapstructure:"prov-db-resource-raised-over-plan-script" toml:"prov-db-resource-raised-over-plan-script" json:"provDbResourceRaisedOverPlanScript"`
-	ProvDBConfig                              bool              `mapstructure:"prov-db-config" toml:"prov-db-config" json:"provDbConfig"`
-	ProvDBForceWriteConfig                    bool              `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
-	ProvDBConfigPreserve                      bool              `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
-	ProvDBConfigPreserveVars                  string            `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
-	ProvDBClientBasedir                       string            `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
-	ProvDBBinaryBasedir                       string            `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
-	ProvDBBinaryLogName                       string            `mapstructure:"prov-db-binary-log-name" toml:"prov-db-binary-log-name" json:"provDbBinaryLogName"`
-	ProvType                                  string            `mapstructure:"prov-db-service-type" toml:"prov-db-service-type" json:"provDbServiceType"`
-	ProvAgents                                string            `mapstructure:"prov-db-agents" toml:"prov-db-agents" json:"provDbAgents"`
-	ProvMem                                   string            `measurement:"M,bytes,required" mapstructure:"prov-db-memory" toml:"prov-db-memory" json:"provDbMemory"`
-	ProvMemSharedPct                          string            `mapstructure:"prov-db-memory-shared-pct" toml:"prov-db-memory-shared-pct" json:"provDbMemorySharedPct"`
-	ProvMemThreadedPct                        string            `mapstructure:"prov-db-memory-threaded-pct" toml:"prov-db-memory-threaded-pct" json:"provDbMemoryThreadedPct"`
-	ProvIops                                  string            `mapstructure:"prov-db-disk-iops" toml:"prov-db-disk-iops" json:"provDbDiskIops"`
-	ProvIopsLatency                           string            `mapstructure:"prov-db-disk-iops-latency" toml:"prov-db-disk-iops-latency" json:"provDbDiskIopsLatency"`
-	ProvExpireLogDays                         int               `mapstructure:"prov-db-expire-log-days" toml:"prov-db-expire-log-days" json:"provDbExpireLogDays"`
-	ProvBinlogTotalSizePct                    int               `mapstructure:"prov-db-binlog-total-size-pct" toml:"prov-db-binlog-total-size-pct" json:"provDbBinlogTotalSizePct"`                                           // max_binlog_total_size as a % of prov-db-disk-size (template env SVC_CONF_ENV_MAX_BINLOG_TOTAL_SIZE, 2G floor, #2124)
-	ProvReplicationParallelThreads            int               `mapstructure:"prov-db-replication-parallel-threads" toml:"prov-db-replication-parallel-threads" json:"provDbReplicationParallelThreads"`                     // slave_parallel_threads written by the configurator (template env SVC_CONF_ENV_SLAVE_PARALLEL_THREADS); concurrency to absorb latency, NOT tied to cores
-	ProvReplicationDomainParallelThreads      int               `mapstructure:"prov-db-replication-domain-parallel-threads" toml:"prov-db-replication-domain-parallel-threads" json:"provDbReplicationDomainParallelThreads"` // slave_domain_parallel_threads (SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS); 0 = no per-domain cap (MariaDB default)
-	ProvMaxConnections                        int               `mapstructure:"prov-db-max-connections" toml:"prov-db-max-connections" json:"provDbMaxConnections"`
-	ProvCores                                 string            `mapstructure:"prov-db-cpu-cores" toml:"prov-db-cpu-cores" json:"provDbCpuCores"`
-	ProvTags                                  string            `mapstructure:"prov-db-tags" toml:"prov-db-tags" json:"provDbTags"`
-	ProvBinaryInTarball                       bool              `mapstructure:"prov-db-binary-in-tarball" toml:"prov-db-binary-in-tarball" json:"provDbBinaryInTarball"`
-	ProvBinaryTarballName                     string            `mapstructure:"prov-db-binary-tarball-name" toml:"prov-db-binary-tarball-name" json:"provDbBinaryTarballName"`
-	ProvDomain                                string            `mapstructure:"prov-db-domain" toml:"prov-db-domain" json:"provDbDomain"`
-	ProvDisk                                  string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-size" toml:"prov-db-disk-size" json:"provDbDiskSize"`
-	ProvDiskSystemSize                        string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-system-size" toml:"prov-db-disk-system-size" json:"provDbDiskSystemSize"`
-	ProvDiskTempSize                          string            `measurement:"M,bytes,required" mapstructure:"prov-db-disk-temp-size" toml:"prov-db-disk-temp-size" json:"provDbDiskTempSize"`
-	ProvDiskDockerSize                        string            `measurement:"G,bytes,required" mapstructure:"prov-db-disk-docker-size" toml:"prov-db-disk-docker-size" json:"provDbDiskDockerSize"`
-	ProvVolumeDocker                          string            `mapstructure:"prov-db-volume-docker" toml:"prov-db-volume-docker" json:"provDbVolumeDocker"`
-	ProvVolumeData                            string            `mapstructure:"prov-db-volume-data" toml:"prov-db-volume-data" json:"provDbVolumeData"`
-	ProvVolumeDataFailover                    string            `mapstructure:"prov-db-volume-data-failover" toml:"prov-db-volume-data-failover" json:"provDbVolumeDataFailover"` // active-passive: the failover-capable pool of the single server's data volume (#2004)
-	ProvDBRunAsUID                            string            `mapstructure:"prov-db-run-as-uid" toml:"prov-db-run-as-uid" json:"provDbRunAsUid"`
-	ProvDBVolumeUID                           string            `mapstructure:"prov-db-volume-uid" toml:"prov-db-volume-uid" json:"provDbVolumeUid"`
-	ProvDiskFS                                string            `mapstructure:"prov-db-disk-fs" toml:"prov-db-disk-fs" json:"provDbDiskFs"`
-	ProvDiskFSCompress                        string            `mapstructure:"prov-db-disk-fs-compress" toml:"prov-db-disk-fs-compress" json:"provDbDiskFsCompress"`
-	ProvDiskPool                              string            `mapstructure:"prov-db-disk-pool" toml:"prov-db-disk-pool" json:"provDbDiskPool"`
-	ProvDiskDevice                            string            `mapstructure:"prov-db-disk-device" toml:"prov-db-disk-device" json:"provDbDiskDevice"`
-	ProvDiskType                              string            `mapstructure:"prov-db-disk-type" toml:"prov-db-disk-type" json:"provDbDiskType"`
-	ProvDiskSnapshot                          bool              `mapstructure:"prov-db-disk-snapshot-prefered-master" toml:"prov-db-disk-snapshot-prefered-master" json:"provDbDiskSnapshotPreferedMaster"`
-	ProvDiskSnapshotKeep                      int               `mapstructure:"prov-db-disk-snapshot-keep" toml:"prov-db-disk-snapshot-keep" json:"provDbDiskSnapshotKeep"`
-	ProvNetIface                              string            `mapstructure:"prov-db-net-iface" toml:"prov-db-net-iface" json:"provDbNetIface"`
-	ProvNetmask                               string            `mapstructure:"prov-db-net-mask" toml:"prov-db-net-mask" json:"provDbNetMask"`
-	ProvGateway                               string            `mapstructure:"prov-db-net-gateway" toml:"prov-db-net-gateway" json:"provDbNetGateway"`
-	ProvUseIpv6                               bool              `mapstructure:"prov-use-ipv6" toml:"prov-use-ipv6" json:"provUseIpv6"`
-	ProvDbImg                                 string            `mapstructure:"prov-db-docker-img" toml:"prov-db-docker-img" json:"provDbDockerImg"`
-	ProvDbImgResolved                         string            `mapstructure:"prov-db-docker-img-resolved" toml:"prov-db-docker-img-resolved" json:"provDbDockerImgResolved"`
-	ProvDbDockerXtrabackupImg                 string            `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
-	ProvDBDockerTmpfsSize                     string            `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`
-	ProvDBDockerRunArgs                       string            `mapstructure:"prov-db-docker-run-args" toml:"prov-db-docker-run-args" json:"provDbDockerRunArgs"`
-	ProvDBDockerRunArgsLimit                  bool              `mapstructure:"prov-db-docker-run-args-limit" toml:"prov-db-docker-run-args-limit" json:"provDbDockerRunArgsLimit"`
-	ProvDBDockerJemallocPreload               string            `mapstructure:"prov-db-docker-jemalloc-preload" toml:"prov-db-docker-jemalloc-preload" json:"provDbDockerJemallocPreload"`
-	ProvDBJobsDockerRunArgs                   string            `mapstructure:"prov-db-jobs-docker-run-args" toml:"prov-db-jobs-docker-run-args" json:"provDbJobsDockerRunArgs"`
-	ProvDatadirVersion                        string            `mapstructure:"prov-db-datadir-version" toml:"prov-db-datadir-version" json:"provDbDatadirVersion"`
-	ProvDBLoadSQL                             string            `mapstructure:"prov-db-load-sql" toml:"prov-db-load-sql" json:"provDbLoadSql"`
-	ProvDBLoadCSV                             string            `mapstructure:"prov-db-load-csv" toml:"prov-db-load-csv" json:"provDbLoadCsv"`
-	ProvProxType                              string            `mapstructure:"prov-proxy-service-type" toml:"prov-proxy-service-type" json:"provProxyServiceType"`
-	ProvProxAgents                            string            `mapstructure:"prov-proxy-agents" toml:"prov-proxy-agents" json:"provProxyAgents"`
-	ProvProxAgentsFailover                    string            `mapstructure:"prov-proxy-agents-failover" toml:"prov-proxy-agents-failover" json:"provProxyAgentsFailover"`
-	ProvProxMem                               string            `measurement:"M,bytes,required" mapstructure:"prov-proxy-memory" toml:"prov-proxy-memory" json:"provProxyMemory"`
-	ProvProxCores                             string            `mapstructure:"prov-proxy-cpu-cores" toml:"prov-proxy-cpu-cores" json:"provProxyCpuCores"`
-	ProvProxDisk                              string            `measurement:"G,bytes,required" mapstructure:"prov-proxy-disk-size" toml:"prov-proxy-disk-size" json:"provProxyDiskSize"`
-	ProvProxyApu                              int               `mapstructure:"prov-proxy-apu" toml:"prov-proxy-apu" json:"provProxyApu"`
-	ProvProxDiskFS                            string            `mapstructure:"prov-proxy-disk-fs" toml:"prov-proxy-disk-fs" json:"provProxyDiskFs"`
-	ProvProxDiskPool                          string            `mapstructure:"prov-proxy-disk-pool" toml:"prov-proxy-disk-pool" json:"provProxyDiskPool"`
-	ProvProxDiskDevice                        string            `mapstructure:"prov-proxy-disk-device" toml:"prov-proxy-disk-device" json:"provProxyDiskDevice"`
-	ProvProxDiskType                          string            `mapstructure:"prov-proxy-disk-type" toml:"prov-proxy-disk-type" json:"provProxyDiskType"`
-	ProvProxVolumeData                        string            `mapstructure:"prov-proxy-volume-data" toml:"prov-proxy-volume-data" json:"provProxyVolumeData"`
-	ProvProxNetIface                          string            `mapstructure:"prov-proxy-net-iface" toml:"prov-proxy-net-iface" json:"provProxyNetIface"`
-	ProvProxNetmask                           string            `mapstructure:"prov-proxy-net-mask" toml:"prov-proxy-net-mask" json:"provProxyNetMask"`
-	ProvProxGateway                           string            `mapstructure:"prov-proxy-net-gateway" toml:"prov-proxy-net-gateway" json:"provProxyNetGateway"`
-	ProvProxRouteAddr                         string            `mapstructure:"prov-proxy-route-addr" toml:"prov-proxy-route-addr" json:"provProxyRouteAddr"`
-	ProvProxRoutePort                         string            `mapstructure:"prov-proxy-route-port" toml:"prov-proxy-route-port" json:"provProxyRoutePort"`
-	ProvProxRouteMask                         string            `mapstructure:"prov-proxy-route-mask" toml:"prov-proxy-route-mask" json:"provProxyRouteMask"`
-	ProvProxRoutePolicy                       string            `mapstructure:"prov-proxy-route-policy" toml:"prov-proxy-route-policy" json:"provProxyRoutePolicy"`
-	ProvProxShardingImg                       string            `mapstructure:"prov-proxy-docker-shardproxy-img" toml:"prov-proxy-docker-shardproxy-img" json:"provProxyDockerShardproxyImg"`
-	ProvProxMaxscaleImg                       string            `mapstructure:"prov-proxy-docker-maxscale-img" toml:"prov-proxy-docker-maxscale-img" json:"provProxyDockerMaxscaleImg"`
-	ProvProxHaproxyImg                        string            `mapstructure:"prov-proxy-docker-haproxy-img" toml:"prov-proxy-docker-haproxy-img" json:"provProxyDockerHaproxyImg"`
-	ProvProxProxysqlImg                       string            `mapstructure:"prov-proxy-docker-proxysql-img" toml:"prov-proxy-docker-proxysql-img" json:"provProxyDockerProxysqlImg"`
-	ProvProxMysqlRouterImg                    string            `mapstructure:"prov-proxy-docker-mysqlrouter-img" toml:"prov-proxy-docker-mysqlrouter-img" json:"provProxyDockerMysqlrouterImg"`
-	ProvProxDockerRunArgs                     string            `mapstructure:"prov-proxy-docker-run-args" toml:"prov-proxy-docker-run-args" json:"provProxyDockerRunArgs"`
-	ProvProxTags                              string            `mapstructure:"prov-proxy-tags" toml:"prov-proxy-tags" json:"provProxyTags"`
+	ScaleUpConfigInPlanSpeed             string `mapstructure:"prov-db-scale-up-config-in-plan-speed" toml:"prov-db-scale-up-config-in-plan-speed" json:"scaleUpConfigInPlanSpeed"`       // sustain duration before scaling UP a server's config resources within the plan. Default 1m
+	ScaleDownConfigInPlanSpeed           string `mapstructure:"prov-db-scale-down-config-in-plan-speed" toml:"prov-db-scale-down-config-in-plan-speed" json:"scaleDownConfigInPlanSpeed"` // sustain duration before scaling DOWN a server's config resources within the plan. Default 5m
+	ScaleUpPlanSpeed                     string `mapstructure:"prov-db-scale-up-plan-speed" toml:"prov-db-scale-up-plan-speed" json:"scaleUpPlanSpeed"`                                   // sustain duration before raising the PLAN (cap up) -- commercial, slower than in-plan. Default 30m
+	ScaleDownPlanSpeed                   string `mapstructure:"prov-db-scale-down-plan-speed" toml:"prov-db-scale-down-plan-speed" json:"scaleDownPlanSpeed"`                             // sustain duration before lowering the PLAN (cap down) -- most conservative, don't yo-yo the billed plan. Default 1h
+	ProvDBDynamicResourceCanChangeScript string `mapstructure:"prov-db-dynamic-resource-can-change-script" toml:"prov-db-dynamic-resource-can-change-script" json:"provDbDynamicResourceCanChangeScript"`
+	ProvDBDynamicResourceChangeScript    string `mapstructure:"prov-db-dynamic-resource-change-script" toml:"prov-db-dynamic-resource-change-script" json:"provDbDynamicResourceChangeScript"`
+	ProvPlanIncreaseScript               string `mapstructure:"prov-plan-increase-script" toml:"prov-plan-increase-script" json:"provPlanIncreaseScript"`
+	ProvDBResourceRaisedOverPlanScript   string `mapstructure:"prov-db-resource-raised-over-plan-script" toml:"prov-db-resource-raised-over-plan-script" json:"provDbResourceRaisedOverPlanScript"`
+	ProvDBConfig                         bool   `mapstructure:"prov-db-config" toml:"prov-db-config" json:"provDbConfig"`
+	ProvDBForceWriteConfig               bool   `mapstructure:"prov-db-force-write-config" toml:"prov-db-force-write-config" json:"provDBForceWriteConfig"`
+	ProvDBConfigPreserve                 bool   `mapstructure:"prov-db-config-preserve" toml:"prov-db-config-preserve" json:"provDbConfigPreserve"`
+	ProvDBConfigSingleFile               bool   `mapstructure:"prov-db-config-single-file" toml:"prov-db-config-single-file" json:"provDbConfigSingleFile"` // #1495: conf.d holds one replication-manager.cnf, the tags merged, the server's unknown options left out; off: one fragment per tag
+	ProvDBConfigPreserveVars             string `mapstructure:"prov-db-config-preserve-vars" toml:"prov-db-config-preserve-vars" json:"provDbConfigPreserveVars"`
+	ProvDBHttpProxy                      string `mapstructure:"prov-db-http-proxy" toml:"prov-db-http-proxy" json:"provDbHttpProxy"`    // HTTP(S) proxy of the database containers (an IPv6-only infrastructure's declared proxy): a URL, or node=URL pairs; empty: none
+	ProvDBNoProxy                        string `mapstructure:"prov-db-no-proxy" toml:"prov-db-no-proxy" json:"provDbNoProxy"`          // names and ranges the database containers reach without the proxy, added to localhost and the cluster's own names
+	ProvDbS3Provider                     string `mapstructure:"prov-db-s3-provider" toml:"prov-db-s3-provider" json:"provDbS3Provider"` // S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine of the database nodes; empty: no backend
+	ProvDBClientBasedir                  string `mapstructure:"prov-db-client-basedir" toml:"prov-db-client-basedir" json:"provDbClientBasedir"`
+	ProvDBBinaryBasedir                  string `mapstructure:"prov-db-binary-basedir" toml:"prov-db-binary-basedir" json:"provDbBinaryBasedir"`
+	ProvDBBinaryLogName                  string `mapstructure:"prov-db-binary-log-name" toml:"prov-db-binary-log-name" json:"provDbBinaryLogName"`
+	ProvType                             string `mapstructure:"prov-db-service-type" toml:"prov-db-service-type" json:"provDbServiceType"`
+	ProvAgents                           string `mapstructure:"prov-db-agents" toml:"prov-db-agents" json:"provDbAgents"`
+	ProvMem                              string `measurement:"M,bytes,required" mapstructure:"prov-db-memory" toml:"prov-db-memory" json:"provDbMemory"`
+	ProvMemSharedPct                     string `mapstructure:"prov-db-memory-shared-pct" toml:"prov-db-memory-shared-pct" json:"provDbMemorySharedPct"`
+	ProvMemThreadedPct                   string `mapstructure:"prov-db-memory-threaded-pct" toml:"prov-db-memory-threaded-pct" json:"provDbMemoryThreadedPct"`
+	ProvIops                             string `mapstructure:"prov-db-disk-iops" toml:"prov-db-disk-iops" json:"provDbDiskIops"`
+	ProvIopsLatency                      string `mapstructure:"prov-db-disk-iops-latency" toml:"prov-db-disk-iops-latency" json:"provDbDiskIopsLatency"`
+	ProvExpireLogDays                    int    `mapstructure:"prov-db-expire-log-days" toml:"prov-db-expire-log-days" json:"provDbExpireLogDays"`
+	ProvBinlogTotalSizePct               int    `mapstructure:"prov-db-binlog-total-size-pct" toml:"prov-db-binlog-total-size-pct" json:"provDbBinlogTotalSizePct"`                                           // max_binlog_total_size as a % of prov-db-disk-size (template env SVC_CONF_ENV_MAX_BINLOG_TOTAL_SIZE, 2G floor, #2124)
+	ProvReplicationParallelThreads       int    `mapstructure:"prov-db-replication-parallel-threads" toml:"prov-db-replication-parallel-threads" json:"provDbReplicationParallelThreads"`                     // slave_parallel_threads written by the configurator (template env SVC_CONF_ENV_SLAVE_PARALLEL_THREADS); concurrency to absorb latency, NOT tied to cores
+	ProvReplicationDomainParallelThreads int    `mapstructure:"prov-db-replication-domain-parallel-threads" toml:"prov-db-replication-domain-parallel-threads" json:"provDbReplicationDomainParallelThreads"` // slave_domain_parallel_threads (SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS); 0 = no per-domain cap (MariaDB default)
+	ProvMaxConnections                   int    `mapstructure:"prov-db-max-connections" toml:"prov-db-max-connections" json:"provDbMaxConnections"`
+	ProvCores                            string `mapstructure:"prov-db-cpu-cores" toml:"prov-db-cpu-cores" json:"provDbCpuCores"`
+	ProvTags                             string `mapstructure:"prov-db-tags" toml:"prov-db-tags" json:"provDbTags"`
+	ProvBinaryInTarball                  bool   `mapstructure:"prov-db-binary-in-tarball" toml:"prov-db-binary-in-tarball" json:"provDbBinaryInTarball"`
+	ProvBinaryTarballName                string `mapstructure:"prov-db-binary-tarball-name" toml:"prov-db-binary-tarball-name" json:"provDbBinaryTarballName"`
+	ProvDomain                           string `mapstructure:"prov-db-domain" toml:"prov-db-domain" json:"provDbDomain"`
+	ProvDisk                             string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-size" toml:"prov-db-disk-size" json:"provDbDiskSize"`
+	ProvDiskSystemSize                   string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-system-size" toml:"prov-db-disk-system-size" json:"provDbDiskSystemSize"`
+	ProvDiskTempSize                     string `measurement:"M,bytes,required" mapstructure:"prov-db-disk-temp-size" toml:"prov-db-disk-temp-size" json:"provDbDiskTempSize"`
+	ProvDiskDockerSize                   string `measurement:"G,bytes,required" mapstructure:"prov-db-disk-docker-size" toml:"prov-db-disk-docker-size" json:"provDbDiskDockerSize"`
+	ProvVolumeDocker                     string `mapstructure:"prov-db-volume-docker" toml:"prov-db-volume-docker" json:"provDbVolumeDocker"`
+	ProvVolumeData                       string `mapstructure:"prov-db-volume-data" toml:"prov-db-volume-data" json:"provDbVolumeData"`
+	ProvVolumeDataFailover               string `mapstructure:"prov-db-volume-data-failover" toml:"prov-db-volume-data-failover" json:"provDbVolumeDataFailover"` // active-passive: the failover-capable pool of the single server's data volume (#2004)
+	ProvDBRunAsUID                       string `mapstructure:"prov-db-run-as-uid" toml:"prov-db-run-as-uid" json:"provDbRunAsUid"`
+	ProvDBVolumeUID                      string `mapstructure:"prov-db-volume-uid" toml:"prov-db-volume-uid" json:"provDbVolumeUid"`
+	ProvDiskFS                           string `mapstructure:"prov-db-disk-fs" toml:"prov-db-disk-fs" json:"provDbDiskFs"`
+	ProvDiskFSCompress                   string `mapstructure:"prov-db-disk-fs-compress" toml:"prov-db-disk-fs-compress" json:"provDbDiskFsCompress"`
+	ProvDiskPool                         string `mapstructure:"prov-db-disk-pool" toml:"prov-db-disk-pool" json:"provDbDiskPool"`
+	ProvDiskDevice                       string `mapstructure:"prov-db-disk-device" toml:"prov-db-disk-device" json:"provDbDiskDevice"`
+	ProvDiskType                         string `mapstructure:"prov-db-disk-type" toml:"prov-db-disk-type" json:"provDbDiskType"`
+	ProvDiskSnapshot                     bool   `mapstructure:"prov-db-disk-snapshot-prefered-master" toml:"prov-db-disk-snapshot-prefered-master" json:"provDbDiskSnapshotPreferedMaster"`
+	ProvDiskSnapshotKeep                 int    `mapstructure:"prov-db-disk-snapshot-keep" toml:"prov-db-disk-snapshot-keep" json:"provDbDiskSnapshotKeep"`
+	ProvNetIface                         string `mapstructure:"prov-db-net-iface" toml:"prov-db-net-iface" json:"provDbNetIface"`
+	ProvNetmask                          string `mapstructure:"prov-db-net-mask" toml:"prov-db-net-mask" json:"provDbNetMask"`
+	ProvGateway                          string `mapstructure:"prov-db-net-gateway" toml:"prov-db-net-gateway" json:"provDbNetGateway"`
+	ProvUseIpv6                          bool   `mapstructure:"prov-use-ipv6" toml:"prov-use-ipv6" json:"provUseIpv6"`
+	ProvDbImg                            string `mapstructure:"prov-db-docker-img" toml:"prov-db-docker-img" json:"provDbDockerImg"`
+	ProvDbImgResolved                    string `mapstructure:"prov-db-docker-img-resolved" toml:"prov-db-docker-img-resolved" json:"provDbDockerImgResolved"`
+	ProvDbDockerXtrabackupImg            string `mapstructure:"prov-db-docker-xtrabackup-img" toml:"prov-db-docker-xtrabackup-img" json:"provDbDockerXtrabackupImg"`
+	ProvDbDockerEnginesBundle            bool   `mapstructure:"prov-db-docker-engines-bundle" toml:"prov-db-docker-engines-bundle" json:"provDbDockerEnginesBundle"`
+	ProvDbColumnstoreThreads             bool   `mapstructure:"prov-db-columnstore-threads" toml:"prov-db-columnstore-threads" json:"provDbColumnstoreThreads"`
+	ProvDbColumnstoreDiskAggregation     bool   `mapstructure:"prov-db-columnstore-disk-aggregation" toml:"prov-db-columnstore-disk-aggregation" json:"provDbColumnstoreDiskAggregation"`
+	ProvDbColumnstoreDiskJoin            bool   `mapstructure:"prov-db-columnstore-disk-join" toml:"prov-db-columnstore-disk-join" json:"provDbColumnstoreDiskJoin"`
+	ProvDbColumnstoreBlockCacheMb        int    `mapstructure:"prov-db-columnstore-block-cache-mb" toml:"prov-db-columnstore-block-cache-mb" json:"provDbColumnstoreBlockCacheMb"`
+	ProvDbColumnstoreUmMemMb             int    `mapstructure:"prov-db-columnstore-um-mem-mb" toml:"prov-db-columnstore-um-mem-mb" json:"provDbColumnstoreUmMemMb"`
+	ProvDBDockerTmpfsSize                string `measurement:"M,bytes" mapstructure:"prov-db-docker-tmpfs-size" toml:"prov-db-docker-tmpfs-size" json:"provDbDockerTmpfsSize"`
+	ProvDBDockerRunArgs                  string `mapstructure:"prov-db-docker-run-args" toml:"prov-db-docker-run-args" json:"provDbDockerRunArgs"`
+	ProvDBDockerRunArgsLimit             bool   `mapstructure:"prov-db-docker-run-args-limit" toml:"prov-db-docker-run-args-limit" json:"provDbDockerRunArgsLimit"`
+	ProvDBDockerJemallocPreload          string `mapstructure:"prov-db-docker-jemalloc-preload" toml:"prov-db-docker-jemalloc-preload" json:"provDbDockerJemallocPreload"`
+	ProvDBJobsDockerRunArgs              string `mapstructure:"prov-db-jobs-docker-run-args" toml:"prov-db-jobs-docker-run-args" json:"provDbJobsDockerRunArgs"`
+	ProvDatadirVersion                   string `mapstructure:"prov-db-datadir-version" toml:"prov-db-datadir-version" json:"provDbDatadirVersion"`
+	ProvDBLoadSQL                        string `mapstructure:"prov-db-load-sql" toml:"prov-db-load-sql" json:"provDbLoadSql"`
+	ProvDBLoadCSV                        string `mapstructure:"prov-db-load-csv" toml:"prov-db-load-csv" json:"provDbLoadCsv"`
+	ProvProxType                         string `mapstructure:"prov-proxy-service-type" toml:"prov-proxy-service-type" json:"provProxyServiceType"`
+	ProvProxAgents                       string `mapstructure:"prov-proxy-agents" toml:"prov-proxy-agents" json:"provProxyAgents"`
+	ProvProxAgentsFailover               string `mapstructure:"prov-proxy-agents-failover" toml:"prov-proxy-agents-failover" json:"provProxyAgentsFailover"`
+	ProvProxMem                          string `measurement:"M,bytes,required" mapstructure:"prov-proxy-memory" toml:"prov-proxy-memory" json:"provProxyMemory"`
+	ProvProxCores                        string `mapstructure:"prov-proxy-cpu-cores" toml:"prov-proxy-cpu-cores" json:"provProxyCpuCores"`
+	ProvProxDisk                         string `measurement:"G,bytes,required" mapstructure:"prov-proxy-disk-size" toml:"prov-proxy-disk-size" json:"provProxyDiskSize"`
+	ProvProxyApu                         int    `mapstructure:"prov-proxy-apu" toml:"prov-proxy-apu" json:"provProxyApu"`
+	ProvProxDiskFS                       string `mapstructure:"prov-proxy-disk-fs" toml:"prov-proxy-disk-fs" json:"provProxyDiskFs"`
+	ProvProxDiskPool                     string `mapstructure:"prov-proxy-disk-pool" toml:"prov-proxy-disk-pool" json:"provProxyDiskPool"`
+	ProvProxDiskDevice                   string `mapstructure:"prov-proxy-disk-device" toml:"prov-proxy-disk-device" json:"provProxyDiskDevice"`
+	ProvProxDiskType                     string `mapstructure:"prov-proxy-disk-type" toml:"prov-proxy-disk-type" json:"provProxyDiskType"`
+	ProvProxVolumeData                   string `mapstructure:"prov-proxy-volume-data" toml:"prov-proxy-volume-data" json:"provProxyVolumeData"`
+	ProvProxNetIface                     string `mapstructure:"prov-proxy-net-iface" toml:"prov-proxy-net-iface" json:"provProxyNetIface"`
+	ProvProxNetmask                      string `mapstructure:"prov-proxy-net-mask" toml:"prov-proxy-net-mask" json:"provProxyNetMask"`
+	ProvProxGateway                      string `mapstructure:"prov-proxy-net-gateway" toml:"prov-proxy-net-gateway" json:"provProxyNetGateway"`
+	ProvProxRouteAddr                    string `mapstructure:"prov-proxy-route-addr" toml:"prov-proxy-route-addr" json:"provProxyRouteAddr"`
+	ProvProxRoutePort                    string `mapstructure:"prov-proxy-route-port" toml:"prov-proxy-route-port" json:"provProxyRoutePort"`
+	ProvProxRouteMask                    string `mapstructure:"prov-proxy-route-mask" toml:"prov-proxy-route-mask" json:"provProxyRouteMask"`
+	ProvProxRoutePolicy                  string `mapstructure:"prov-proxy-route-policy" toml:"prov-proxy-route-policy" json:"provProxyRoutePolicy"`
+	ProvProxShardingImg                  string `mapstructure:"prov-proxy-docker-shardproxy-img" toml:"prov-proxy-docker-shardproxy-img" json:"provProxyDockerShardproxyImg"`
+	ProvProxMaxscaleImg                  string `mapstructure:"prov-proxy-docker-maxscale-img" toml:"prov-proxy-docker-maxscale-img" json:"provProxyDockerMaxscaleImg"`
+	ProvProxHaproxyImg                   string `mapstructure:"prov-proxy-docker-haproxy-img" toml:"prov-proxy-docker-haproxy-img" json:"provProxyDockerHaproxyImg"`
+	ProvProxProxysqlImg                  string `mapstructure:"prov-proxy-docker-proxysql-img" toml:"prov-proxy-docker-proxysql-img" json:"provProxyDockerProxysqlImg"`
+	ProvProxMysqlRouterImg               string `mapstructure:"prov-proxy-docker-mysqlrouter-img" toml:"prov-proxy-docker-mysqlrouter-img" json:"provProxyDockerMysqlrouterImg"`
+	ProvProxDockerRunArgs                string `mapstructure:"prov-proxy-docker-run-args" toml:"prov-proxy-docker-run-args" json:"provProxyDockerRunArgs"`
+	ProvProxTags                         string `mapstructure:"prov-proxy-tags" toml:"prov-proxy-tags" json:"provProxyTags"`
+	// the configurator tags of each app type (cluster/configurator/module.go), as prov-db-tags and
+	// prov-proxy-tags for the databases and the proxies
+	ProvPostgresTags                          string            `mapstructure:"prov-postgres-tags" toml:"prov-postgres-tags" json:"provPostgresTags"`
+	ProvPhpTags                               string            `mapstructure:"prov-php-tags" toml:"prov-php-tags" json:"provPhpTags"`
+	ProvManticoreTags                         string            `mapstructure:"prov-manticore-tags" toml:"prov-manticore-tags" json:"provManticoreTags"`
+	ProvClickhouseTags                        string            `mapstructure:"prov-clickhouse-tags" toml:"prov-clickhouse-tags" json:"provClickhouseTags"`
+	ProvElasticsearchTags                     string            `mapstructure:"prov-elasticsearch-tags" toml:"prov-elasticsearch-tags" json:"provElasticsearchTags"`
+	ProvKafkaTags                             string            `mapstructure:"prov-kafka-tags" toml:"prov-kafka-tags" json:"provKafkaTags"`
+	ProvValkeyTags                            string            `mapstructure:"prov-valkey-tags" toml:"prov-valkey-tags" json:"provValkeyTags"`
+	ProvMemcachedTags                         string            `mapstructure:"prov-memcached-tags" toml:"prov-memcached-tags" json:"provMemcachedTags"`
+	ProvRabbitmqTags                          string            `mapstructure:"prov-rabbitmq-tags" toml:"prov-rabbitmq-tags" json:"provRabbitmqTags"`
 	ProvSphinxAgents                          string            `mapstructure:"prov-sphinx-agents" toml:"prov-sphinx-agents" json:"provSphinxAgents"`
 	ProvSphinxImg                             string            `mapstructure:"prov-sphinx-docker-img" toml:"prov-sphinx-docker-img" json:"provSphinxDockerImg"`
 	ProvSphinxMem                             string            `measurement:"M,bytes,required" mapstructure:"prov-sphinx-memory" toml:"prov-sphinx-memory" json:"provSphinxMemory"`
@@ -742,6 +842,8 @@ type Config struct {
 	ProvSphinxDiskType                        string            `mapstructure:"prov-sphinx-disk-type" toml:"prov-sphinx-disk-type" json:"provSphinxDiskType"`
 	ProvSphinxTags                            string            `mapstructure:"prov-sphinx-tags" toml:"prov-sphinx-tags" json:"provSphinxTags"`
 	ProvSphinxCron                            string            `mapstructure:"prov-sphinx-reindex-schedule" toml:"prov-sphinx-reindex-schedule" json:"provSphinxReindexSchedule"`
+	ProvSphinxIndexName                       string            `mapstructure:"prov-sphinx-index-name" toml:"prov-sphinx-index-name" json:"provSphinxIndexName"`
+	ProvSphinxIndexQuery                      string            `mapstructure:"prov-sphinx-index-query" toml:"prov-sphinx-index-query" json:"provSphinxIndexQuery"`
 	ProvSphinxType                            string            `mapstructure:"prov-sphinx-service-type" toml:"prov-sphinx-service-type" json:"provSphinxServiceType"`
 	ProvSSLCa                                 string            `mapstructure:"prov-tls-server-ca" toml:"prov-tls-server-ca" json:"provTlsServerCa"`
 	ProvSSLCert                               string            `mapstructure:"prov-tls-server-cert" toml:"prov-tls-server-cert" json:"provTlsServerCert"`
@@ -790,6 +892,9 @@ type Config struct {
 	ProvProxySingleFailover                   bool              `mapstructure:"prov-proxy-single-failover" toml:"prov-proxy-single-failover" json:"provProxySingleFailover"`
 	ProvDbStopScript                          string            `mapstructure:"prov-db-stop-script" toml:"prov-db-stop-script" json:"provDbStopScript"`
 	ProvProxyStopScript                       string            `mapstructure:"prov-proxy-stop-script" toml:"prov-proxy-stop-script" json:"provProxyStopScript"`
+	ProvDbActionScript                        string            `mapstructure:"prov-db-action-script" toml:"prov-db-action-script" json:"provDbActionScript"`
+	ProvProxyActionScript                     string            `mapstructure:"prov-proxy-action-script" toml:"prov-proxy-action-script" json:"provProxyActionScript"`
+	ProvAppActionScript                       string            `mapstructure:"prov-app-action-script" toml:"prov-app-action-script" json:"provAppActionScript"`
 	ProvDBCompliance                          string            `mapstructure:"prov-db-compliance" toml:"prov-db-compliance" json:"provDBCompliance"`
 	ProvProxyCompliance                       string            `mapstructure:"prov-proxy-compliance" toml:"prov-proxy-compliance" json:"provProxyCompliance"`
 	ProvAutoUpdateCompliance                  bool              `mapstructure:"prov-auto-update-compliance" toml:"prov-auto-update-compliance" json:"provAutoUpdateCompliance"`
@@ -800,6 +905,7 @@ type Config struct {
 	AppHosts                                  string            `mapstructure:"app-hosts" toml:"app-hosts" json:"appHosts"`
 	AppHostsIPV6                              string            `mapstructure:"app-hosts-ipv6" toml:"app-hosts-ipv6" json:"appHostsIpv6"`
 	AppErrorDebounceThreshold                 int               `mapstructure:"app-error-debounce-threshold" toml:"app-error-debounce-threshold" json:"appErrorDebounceThreshold"`
+	MonitorAppProduct                         bool              `mapstructure:"monitor-app-product" toml:"monitor-app-product" json:"monitorAppProduct"` // the product monitor plugins of the apps (app-monitor-mode redis, memcached...); off: the apps are probed on their port
 	AppRefreshConcurrency                     int               `mapstructure:"app-refresh-concurrency" toml:"app-refresh-concurrency" json:"appRefreshConcurrency"`
 	ProvAppMem                                string            `measurement:"M,bytes,required" mapstructure:"prov-app-memory" toml:"prov-app-memory" json:"provAppMemory" groups:"apps"`
 	ProvAppStartTimeout                       string            `mapstructure:"prov-app-start-timeout" toml:"prov-app-start-timeout" json:"provAppStartTimeout" groups:"apps"`
@@ -819,6 +925,8 @@ type Config struct {
 	ProvAppTemplateRepoAllowOverride          bool              `scope:"server" mapstructure:"prov-app-template-repo-allow-override" toml:"prov-app-template-repo-allow-override" json:"provAppTemplateRepoAllowOverride"`
 	ProvAppDockerRuntime                      string            `scope:"server" mapstructure:"prov-app-docker-runtime" toml:"prov-app-docker-runtime" json:"provAppDockerRuntime"` // docker runtime of the containers that run a client app image: auto (runsc-hostnet on a Cloud18 instance, none otherwise), none or empty (off), or a runtime name registered on the nodes
 	ProvAppDockerTrusted                      string            `scope:"server" mapstructure:"prov-app-docker-trusted" toml:"prov-app-docker-trusted" json:"provAppDockerTrusted"` // comma list of app ids (ap<n>) trusted by the instance admin: their containers run under the node's default runtime, never prov-app-docker-runtime
+	ProvAppDockerNofile                       int               `scope:"server" mapstructure:"prov-app-docker-nofile" toml:"prov-app-docker-nofile" json:"provAppDockerNofile"`    // the open files (soft and hard) of a database or storage app (app-stateful) under the node's runtime, 0 the node's
+	ProvAppIPv6Forward                        bool              `mapstructure:"prov-app-ipv6-forward" toml:"prov-app-ipv6-forward" json:"provAppIpv6Forward"`                      // the IPv6 forward sidecar of the apps that set app-ipv6-forward-ports (an image that listens on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it
 	TemplateVariableMaxDepth                  int               `mapstructure:"template-var-max-depth" toml:"template-var-max-depth" json:"templateVarMaxDepth"`
 	TemplateStrict                            bool              `mapstructure:"template-strict" toml:"template-strict" json:"templateStrict"`
 	APIUsers                                  string            `secret:"true" scope:"server" mapstructure:"api-credentials" toml:"api-credentials" json:"apiCredentials"`
@@ -915,6 +1023,14 @@ type Config struct {
 	BackupKeepWeekly                          int               `mapstructure:"backup-keep-weekly" toml:"backup-keep-weekly" json:"backupKeepWeekly"`
 	BackupKeepMonthly                         int               `mapstructure:"backup-keep-monthly" toml:"backup-keep-monthly" json:"backupKeepMonthly"`
 	BackupKeepYearly                          int               `mapstructure:"backup-keep-yearly" toml:"backup-keep-yearly" json:"backupKeepYearly"`
+	BackupSnapshot                            bool              `mapstructure:"backup-snapshot" toml:"backup-snapshot" json:"backupSnapshot"`
+	BackupSnapshotPlugin                      string            `mapstructure:"backup-snapshot-plugin" toml:"backup-snapshot-plugin" json:"backupSnapshotPlugin"`
+	BackupSnapshotTarget                      string            `mapstructure:"backup-snapshot-target" toml:"backup-snapshot-target" json:"backupSnapshotTarget"`
+	BackupSnapshotKeep                        int               `mapstructure:"backup-snapshot-keep" toml:"backup-snapshot-keep" json:"backupSnapshotKeep"`
+	BackupSnapshotLVMSize                     string            `mapstructure:"backup-snapshot-lvm-size" toml:"backup-snapshot-lvm-size" json:"backupSnapshotLvmSize"`
+	BackupSnapshotScript                      string            `mapstructure:"backup-snapshot-script" toml:"backup-snapshot-script" json:"backupSnapshotScript"`
+	BackupSnapshotTimeout                     int               `mapstructure:"backup-snapshot-timeout" toml:"backup-snapshot-timeout" json:"backupSnapshotTimeout"`
+	BackupSnapshotUnmount                     bool              `mapstructure:"backup-snapshot-unmount" toml:"backup-snapshot-unmount" json:"backupSnapshotUnmount"`
 	BackupKeepWithin                          string            `mapstructure:"backup-keep-within" toml:"backup-keep-within" json:"backupKeepWithin"`
 	BackupKeepWithinHourly                    string            `mapstructure:"backup-keep-within-hourly" toml:"backup-keep-within-hourly" json:"backupKeepWithinHourly"`
 	BackupKeepWithinDaily                     string            `mapstructure:"backup-keep-within-daily" toml:"backup-keep-within-daily" json:"backupKeepWithinDaily"`
@@ -1200,6 +1316,16 @@ type Config struct {
 	//OAuthRedirectURL                          string                 `mapstructure:"api-oauth-redirect-url" toml:"git-url" json:"-"`
 	//	BackupResticStoragePolicy                  string `mapstructure:"backup-restic-storage-policy"  toml:"backup-restic-storage-policy" json:"backupResticStoragePolicy"`
 	//ProvMode                           string `mapstructure:"prov-mode" toml:"prov-mode" json:"provMode"` //InitContainer vs API
+
+	// SnapshotPluginEntries: the settings of the external snapshot plugins (#2456)
+	SnapshotPluginEntries []SnapshotPluginEntry `mapstructure:"snapshot-plugin" toml:"snapshot-plugin" json:"snapshotPlugins"`
+	// ReplPluginEntries: the settings of the external replication plugins, declared by their
+	// manifests (REPLICATION_INTERFACE.md "Settings: per plugin")
+	ReplPluginEntries []ReplPluginEntry `mapstructure:"repl-plugin" toml:"repl-plugin" json:"replPlugins"`
+
+	// AutorejoinAsyncFlashbackDropBinlogMaxTransactions: the cap of the binlog drop of the flashback
+	// rejoin (cluster/srv_rejoin_flashback_drop.go), 0 = 10000
+	AutorejoinAsyncFlashbackDropBinlogMaxTransactions int `mapstructure:"autorejoin-async-flashback-drop-binlog-max-transactions" toml:"autorejoin-async-flashback-drop-binlog-max-transactions" json:"autorejoinAsyncFlashbackDropBinlogMaxTransactions"`
 }
 
 func init() {
@@ -1234,7 +1360,7 @@ type AppConfig struct {
 	ProvAppHATopology     string `mapstructure:"prov-app-ha-topology" toml:"prov-app-ha-topology" json:"provAppHaTopology"`
 	ProvAppAgentsFailover string `mapstructure:"prov-app-agents-failover" toml:"prov-app-agents-failover" json:"provAppAgentsFailover"`
 	ProvAppSizingMode     string `mapstructure:"prov-app-sizing-mode" toml:"prov-app-sizing-mode" json:"provAppSizingMode"`
-	ProvAppConfigurator   string `mapstructure:"prov-app-configurator" toml:"prov-app-configurator" json:"provAppConfigurator" groups:"apps"`         // engine whose moduleset (share/opensvc/moduleset_<engine>.svc.mrm.db.json) is rendered from the app plan and handed to the container (postgres); empty = none
+	ProvAppConfigurator   string `mapstructure:"prov-app-configurator" toml:"prov-app-configurator,omitempty" json:"-"`                               // load-only: the engine named before the configurator types, migrated to app-monitor-mode on load and cleared (cluster.migrateAppConfigurator), never written back
 	AppRandomPassword     string `secret:"true" mapstructure:"app-random-password" toml:"app-random-password" json:"appRandomPassword" groups:"apps"` // generated when the template references {{app.randompassword}}, stored encrypted
 	AppAPIToken           string `secret:"true" mapstructure:"app-api-token" toml:"app-api-token" json:"appApiToken"`                                 // minted when the template references {{app.api.token}} (#2158), stored encrypted
 	AppAPITokenID         string `mapstructure:"app-api-token-id" toml:"app-api-token-id" json:"appApiTokenId"`                                       // the token's id in the API token store, to renew and revoke it
@@ -1270,6 +1396,12 @@ type AppConfig struct {
 	// never answer (#2209); a full app-host name (with a dot) is called as is. "https-cert"
 	// is https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).
 	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode"`
+	// AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
+	// (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
+	// 127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set
+	// by the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a
+	// reprovision of the app (app_ipv6_forward.go).
+	AppIPv6ForwardPorts string `mapstructure:"app-ipv6-forward-ports" toml:"app-ipv6-forward-ports" json:"appIpv6ForwardPorts"`
 	// AppMonitorPath: the path of the http/https check (default "/"), like a route's monitor path.
 	AppMonitorPath string `mapstructure:"app-monitor-path" toml:"app-monitor-path" json:"appMonitorPath"`
 	// AppMonitorExpectStatus: the accepted status codes of the http/https check (default
@@ -1289,8 +1421,17 @@ type AppConfig struct {
 	// cluster.CanonicalizeAppContent. 0/missing means unflagged legacy (V1)
 	// content; AppConfigVersionV2 means content already matches the V1 -> V2
 	// migration baseline and does not need re-canonicalizing for shape alone.
-	AppConfigVersion int         `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
-	Deployment       *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
+	AppConfigVersion int `mapstructure:"app-config-version" toml:"app-config-version" json:"appConfigVersion"`
+	// ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the
+	// checksum of the template's content (sha256:<hex>, APP_CONFIG_SECTION.md). Recorded at a
+	// creation and at a reset from the template; an app saved before it records the template's
+	// version of the first drift check. The template's version moves on: APPERR019 (drift).
+	ProvAppTemplateVersion string `mapstructure:"prov-app-template-version" toml:"prov-app-template-version" json:"provAppTemplateVersion"`
+	// ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset
+	// from the template (the preserved variables of the database, for an app): a template-owned
+	// setting by its name (prov-app-memory), a deployment variable as variables.<NAME>.
+	ProvAppTemplateOverrides []string    `mapstructure:"prov-app-template-overrides" toml:"prov-app-template-overrides" json:"provAppTemplateOverrides"`
+	Deployment               *Deployment `mapstructure:"deployment" toml:"deployment" json:"deployment" groups:"apps"`
 }
 
 // IsMonitorOnly: see AppMonitorOnly (#2209).
@@ -1681,6 +1822,9 @@ const (
 	ConstOrchestratorSlapOS     string = "slapos"
 	ConstOrchestratorLocalhost  string = "local"
 	ConstOrchestratorOnPremise  string = "onpremise"
+	// ConstOrchestratorProxmox is the Proxmox VE backend: the on-premise service operations
+	// (SSH into the guest) plus the host facet (the VM, through the Proxmox API).
+	ConstOrchestratorProxmox string = "proxmox"
 
 	// DB container memory-cap alignment modes (prov-db-resource-align). The cgroup --memory
 	// cap is deliberately set ABOVE the MySQL config memory (prov-db-memory) so mariadbd's
@@ -1848,6 +1992,8 @@ const (
 	ConstTaskAuditLog           TaskName = "auditlog"
 	ConstTaskZFS                TaskName = "zfssnapback"
 	ConstTaskOptimize           TaskName = "optimize"
+	ConstTaskAriaPack           TaskName = "ariapack"       // the jobs container packs the Aria tables of the pending CDC pack requests (aria_pack, aria_chk -rq on closed files)
+	ConstTaskCpimport           TaskName = "cpimport"       // the jobs container loads a CDC version's ColumnStore table with cpimport, its rows read from the replication plugin's receiver
 	ConstTaskMariadbUpgrade     TaskName = "mariadbupgrade" // the jobs container runs mariadb-upgrade (mysql_upgrade) --upgrade-system-tables, #2022
 	ConstTaskReseedXB           TaskName = "reseedxtrabackup"
 	ConstTaskReseedMB           TaskName = "reseedmariabackup"
@@ -1915,7 +2061,11 @@ var TaskRegistry = map[TaskName]TaskDef{
 	ConstTaskAuditLog:  {Name: ConstTaskAuditLog, Capability: TaskCapRemoteOnly},
 	ConstTaskZFS:       {Name: ConstTaskZFS, Capability: TaskCapRemoteOnly},
 	// the upgrade tool of the server's own release: the database image's, in its jobs container
-	ConstTaskMariadbUpgrade:     {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
+	ConstTaskMariadbUpgrade: {Name: ConstTaskMariadbUpgrade, Capability: TaskCapRemoteOnly},
+	// aria_pack and aria_chk on the closed table files: next to the datadir, in the jobs container
+	ConstTaskAriaPack:           {Name: ConstTaskAriaPack, Capability: TaskCapRemoteOnly},
+	// cpimport of the engines bundle's ColumnStore, beside the server's ColumnStore volumes
+	ConstTaskCpimport: {Name: ConstTaskCpimport, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsCheck:          {Name: ConstTaskJobsCheck, Capability: TaskCapRemoteOnly},
 	ConstTaskJobsUpgrade:        {Name: ConstTaskJobsUpgrade, Capability: TaskCapRemoteOnly},
 	ConstTaskPrintCurrentConfig: {Name: ConstTaskPrintCurrentConfig, Capability: TaskCapRemoteOnly},
@@ -3205,6 +3355,12 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 			Id:        5,
 			Name:      ConstOrchestratorOnPremise,
 			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorOnPremise),
+			Label:     "",
+		},
+		ConfigVariableType{
+			Id:        6,
+			Name:      ConstOrchestratorProxmox,
+			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorProxmox),
 			Label:     "",
 		},
 	}
@@ -4883,6 +5039,11 @@ func (conf *Config) LoadAppTemplateListWithRefresh(forceRefresh bool) ([]string,
 	return result, syncErr
 }
 
+// DefaultAppTemplateRepoBranch is the branch of the app templates repository a cluster reads when
+// it names none: release/4.0.1 holds the templates of the 4.0.1 configurator types (the app's
+// monitor mode declares its configurator, no prov-app-configurator), main those of 3.1.
+const DefaultAppTemplateRepoBranch = "release/4.0.1"
+
 // ErrAppTemplateRepoNotConfigured means the cluster simply has no
 // prov-app-template-repo set — a valid state (local/shared templates only),
 // not a sync failure.
@@ -4894,7 +5055,7 @@ func (conf *Config) ResolveAppTemplateRepoCacheDir() (string, error) {
 	}
 	branch := strings.TrimSpace(conf.ProvAppTemplateRepoBranch)
 	if branch == "" {
-		branch = "main"
+		branch = DefaultAppTemplateRepoBranch
 	}
 	sum := md5.Sum([]byte(strings.TrimSpace(conf.ProvAppTemplateRepo) + "::" + branch))
 	key := fmt.Sprintf("%x", sum)
@@ -4942,7 +5103,7 @@ func (conf *Config) SyncAppTemplateRepoCache(forceRefresh bool) (string, error) 
 
 	branch := strings.TrimSpace(conf.ProvAppTemplateRepoBranch)
 	if branch == "" {
-		branch = "main"
+		branch = DefaultAppTemplateRepoBranch
 	}
 
 	timeout := conf.ProvAppTemplateRepoTimeout

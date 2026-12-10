@@ -477,7 +477,16 @@ func (cluster *Cluster) OpenSVCGetProxyTemplateSectionMap(servers string, pri Da
 	}
 
 	if prx, ok := pri.(*MariadbShardProxy); ok {
+		// Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md)
+		engines := cluster.shardProxyEnginesBundle()
+		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env.shardproxy_img}"); len(section) > 0 {
+			svcsection["container#04"] = section
+			if vol := svcsection["volume#01"]; vol != nil {
+				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
+			}
+		}
 		svcsection["container#prx"] = cluster.OpenSVCGetShardproxyContainerSection(prx)
+		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
 	}
 
 	svcsection["volume#02"] = cluster.OpenSVCGetShardProxyVolumeSecret()

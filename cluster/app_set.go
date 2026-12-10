@@ -25,8 +25,10 @@ import (
 
 func (app *App) SetID() {
 	cluster := app.ClusterGroup
+	// name and port, as a proxy's id (prx_set.go): two apps on one host, on two ports,
+	// are two apps and had one id
 	app.Id = "ap" + strconv.FormatUint(
-		crc64.Checksum([]byte(cluster.Name+app.Name), cluster.crcTable),
+		crc64.Checksum([]byte(cluster.Name+app.Name+":"+app.Port), cluster.crcTable),
 		10)
 }
 
@@ -242,6 +244,21 @@ func (app *App) deriveUnitFromStoredResources() int {
 	return appUnit
 }
 
+// refreshIndexTargets writes again the TOMLs of the CDC indexes of the app's cluster, which carry
+// the memory and the disk of the app they are written into (wire.Config TargetMemoryMB,
+// TargetDiskMB: Manticore sizes its RAM chunks and checks the room for a version with them);
+// writeReplPluginIndexes rewrites only a TOML whose content changed, so an index of another app
+// keeps running. Without it a grown disk reached the plugin only at the next index put.
+func (app *App) refreshIndexTargets() {
+	cluster := app.ClusterGroup
+	if cluster == nil || !cluster.HasAnalyticChild() {
+		return
+	}
+	if err := cluster.writeReplPluginIndexes(); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "App %s: the index configurations not written: %s", app.Name, err)
+	}
+}
+
 func (app *App) SetSetting(key, value string) error {
 	switch key {
 	case "prov-app-docker-img":
@@ -266,13 +283,6 @@ func (app *App) SetSetting(key, value string) error {
 			}
 		}
 		app.AppConfig.ProvAppStartTimeout = value
-	case "prov-app-configurator":
-		if value != "" {
-			if _, err := loadAppConfiguratorModule(app.ClusterGroup.appConfiguratorPluginDataDir(), value); err != nil {
-				return err
-			}
-		}
-		app.AppConfig.ProvAppConfigurator = value
 	case "prov-app-agents":
 		// The shape (prov-app-cpu-cores/memory/disk) is PER INSTANCE and never depends on
 		// the agent count; the instances follow the topology (flex = agents, failover = 1).
@@ -404,12 +414,27 @@ func (app *App) SetSetting(key, value string) error {
 	case "app-monitor-mode":
 		// How an app without a route is probed: port (TCP connect to app-port), ping
 		// (ICMP echo to the host, for a process that listens on nothing, #1919), or http /
-		// https (a GET that must answer app-monitor-expect-status, #2209).
+		// https (a GET that must answer app-monitor-expect-status, #2209), or the name of a
+		// product monitor plugin (redis, memcached..., monitor_app.go).
 		mode := strings.ToLower(strings.TrimSpace(value))
-		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" {
-			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https or https-cert", value)
+		_, product := appProductMonitorByName(mode)
+		rdbms := mode == AppMonitorModeRDBMS || mode == AppMonitorModePostgres
+		if mode != "" && mode != "port" && mode != "ping" && mode != "http" && mode != "https" && mode != "https-cert" && !rdbms && !product {
+			return fmt.Errorf("app-monitor-mode: %q is not port, ping, http, https, https-cert, rdbms, postgres or a product (%s)", value, strings.Join(AppProductMonitorNames(), ", "))
+		}
+		if rdbms && app.ClusterGroup != nil && !app.ClusterGroup.appIsMonitoredServer(app) {
+			// rdbms, postgres: the app's monitor is its database server; an app that is not one has none
+			return fmt.Errorf("app-monitor-mode %s: %s is not a database server of the cluster (an engine app registered in db-servers-hosts)", mode, app.Name)
 		}
 		app.AppConfig.AppMonitorMode = mode
+	case "app-ipv6-forward-ports":
+		// the ports an IPv4-only image is reached on from IPv6 (app_ipv6_forward.go); applied
+		// by the app's next reprovision
+		ports, err := ParseAppIPv6ForwardPorts(value)
+		if err != nil {
+			return err
+		}
+		app.AppConfig.AppIPv6ForwardPorts = strings.Join(ports, " ")
 	case "app-monitor-path":
 		path := strings.TrimSpace(value)
 		if path != "" && !strings.HasPrefix(path, "/") {
@@ -473,6 +498,9 @@ func (app *App) SetSetting(key, value string) error {
 	case "prov-app-memory":
 		old := app.AppConfig.ProvAppMem
 		app.AppConfig.ProvAppMem = value
+		if value != old {
+			app.refreshIndexTargets()
+		}
 		if value != old && app.onAppResize(appPlanGrows(old, value, "", "")) {
 			break // applied live (prov-app-dynamic-resource)
 		}
@@ -480,7 +508,14 @@ func (app *App) SetSetting(key, value string) error {
 			app.SetReprovCookie()
 		}
 	case "prov-app-disk-size":
+		old := app.AppConfig.ProvAppDisk
 		app.AppConfig.ProvAppDisk = value
+		if value != old {
+			app.refreshIndexTargets()
+		}
+		if value != old && app.onAppDiskResize(old, value) {
+			break // its volumes moved live (prov-app-dynamic-resource, app_resize_disk.go)
+		}
 		if app.effectiveSizingMode() == config.AppSizingModeManual {
 			app.SetReprovCookie()
 		}
@@ -582,15 +617,9 @@ func (app *App) applyUnitShape(units int) {
 // for a stateful app (DBU), the Compute ratio otherwise (APU).
 func (app *App) unitRatioInts() (cores, memMB, diskGB int) {
 	if app.AppConfig != nil && app.AppConfig.AppStateful {
+		// one DBU (DBUReservation through the dynamic-move helpers), never a ratio read here
 		c, m := app.ClusterGroup.dbuRatioInts()
-		d := 0
-		if app.ClusterGroup.resources != nil {
-			d = int(app.ClusterGroup.resources.Ratios(ProfileDatabase).DiskGBPerUnit + 0.5)
-		}
-		if d <= 0 {
-			d = int(mustRatio(DefaultRatioDBU).DiskGBPerUnit + 0.5)
-		}
-		return c, m, d
+		return c, m, app.ClusterGroup.dbuDiskGBPerUnit()
 	}
 	return app.ClusterGroup.computeRatioInts()
 }

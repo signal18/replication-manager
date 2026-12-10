@@ -1,9 +1,11 @@
 package cluster
 
 import (
-	"github.com/signal18/replication-manager/config"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/signal18/replication-manager/config"
 )
 
 // Preprod-like ledger: 64 cores / 576 GB / 4050 GB / 60000 iops, quota 40 %; plans = 20 DBU
@@ -72,23 +74,23 @@ func TestLedgerPots(t *testing.T) {
 // later drives the over-commit pot negative (precedence) and the ledger says so.
 func TestLedgerGates(t *testing.T) {
 	m := ledgerFixture(t)
-	if ok, why := m.CanPlanIncrease(ProfileDatabase, 1); ok {
+	if ok, why := m.CanPlanIncrease("", ProfileDatabase, 1); ok {
 		t.Fatalf("plan pot is negative on cpu, a DBU sale must be refused: %s", why)
 	}
-	if ok, _ := m.CanPlanIncrease(ProfileStorage, 16); !ok {
+	if ok, _ := m.CanPlanIncrease("", ProfileStorage, 16); !ok {
 		t.Fatalf("16 BKU fit the 330 GB plan pot on disk")
 	}
-	if ok, _ := m.CanPlanIncrease(ProfileStorage, 17); ok {
+	if ok, _ := m.CanPlanIncrease("", ProfileStorage, 17); ok {
 		t.Fatalf("17 BKU (340 GB) do not fit the 330 GB plan pot")
 	}
-	if ok, _ := m.CanBorrow(ProfileDatabase, 0.5); ok {
+	if ok, _ := m.CanBorrow("", ProfileDatabase, 0.5); ok {
 		t.Fatalf("over-commit pot is 0 cores, a borrow must be refused")
 	}
 	m.SetBorrowed("curepipe", "db", PhysicalUsage{}) // give the 3 cores back
-	if ok, why := m.CanBorrow(ProfileDatabase, 2); !ok {
+	if ok, why := m.CanBorrow("", ProfileDatabase, 2); !ok {
 		t.Fatalf("3 cores unreserved, 2 DBU borrow must pass: %s", why)
 	}
-	if ok, _ := m.CanBorrow(ProfileDatabase, 4); ok {
+	if ok, _ := m.CanBorrow("", ProfileDatabase, 4); ok {
 		t.Fatalf("4 DBU exceed the 3 unreserved cores")
 	}
 	// Precedence: a borrow of 3, then the metal is sold (quota 100): the over-commit pot goes negative.
@@ -103,7 +105,7 @@ func TestLedgerGates(t *testing.T) {
 	}
 	// Unknown capacity never gates.
 	m.SetInfraCapacity(nil)
-	if ok, _ := m.CanPlanIncrease(ProfileDatabase, 100); !ok {
+	if ok, _ := m.CanPlanIncrease("", ProfileDatabase, 100); !ok {
 		t.Fatalf("unknown capacity cannot gate")
 	}
 }
@@ -113,7 +115,7 @@ func TestLedgerGates(t *testing.T) {
 // free pool, not to the sum of plans sold (#1905).
 func TestOverdrawnLedgerDoesNotGateResourceGrow(t *testing.T) {
 	m := ledgerFixture(t)
-	if ok, _ := m.CanBorrow(ProfileDatabase, 0.5); ok {
+	if ok, _ := m.CanBorrow("", ProfileDatabase, 0.5); ok {
 		t.Fatalf("fixture: the over-commit pot must be exhausted for the test to mean anything")
 	}
 	cl := &Cluster{Name: "t", resources: m, Conf: &config.Config{ProvDbDbu: 2, ProvDBOvercommitPct: 50}}
@@ -137,5 +139,87 @@ func TestAppPlanIncreaseAllowed(t *testing.T) {
 	}
 	if ok, _ := (&Cluster{Name: "t", Conf: &config.Config{}}).appPlanIncreaseAllowed(cnf, nil); !ok {
 		t.Fatalf("no ledger: never gated")
+	}
+}
+
+// Clusters for sale (#2144 in the ledger): the plan an offer holds above its floor is room for
+// the plan gate and the borrow gate, behind the switch; an offer never counts it for itself;
+// what was taken from it is a loan that gives way when the offer is sold.
+func TestLedgerForSaleRoom(t *testing.T) {
+	m := ledgerFixture(t)
+	m.SetQuotaPct(100) // sellable 64 cores, reserved 61: plan pot 3 cores, over-commit pot 0
+	if ok, _ := m.CanPlanIncrease("", ProfileDatabase, 4); ok {
+		t.Fatalf("4 DBU (4 cores) do not fit a 3 core plan pot without the offers")
+	}
+	// crm is for sale: 4 DBU and 24 APU planned, floor 1 DBU and 2 APU -> 3 DBU + 22 APU releasable.
+	m.SetForSale("crm", &UnitPots{Dbu: 1, Apu: 2})
+	l := m.Ledger()
+	if l.ForSaleUnits.Dbu != 3 || l.ForSaleUnits.Apu != 22 || l.ForSaleByCluster["crm"].Dbu != 3 {
+		t.Fatalf("releasable = %+v by cluster %+v, want 3 DBU / 22 APU", l.ForSaleUnits, l.ForSaleByCluster)
+	}
+	if got := l.ForSale.Cores; got < 24.99 || got > 25.01 {
+		t.Fatalf("releasable cores = %v, want 25 (3 DBU + 22 APU)", got)
+	}
+	// Switch off (the default of a bare manager): shown, never counted.
+	if l.ConsumeForSale || l.PlanRoom != l.PlanPot {
+		t.Fatalf("switch off: the plan room is the plan pot")
+	}
+	if ok, why := m.CanPlanIncrease("", ProfileDatabase, 4); ok || !strings.Contains(why, "no room in the plan pot") {
+		t.Fatalf("switch off: the offers' room does not count: %v %s", ok, why)
+	}
+	m.SetConsumeForSale(true)
+	if ok, why := m.CanPlanIncrease("", ProfileDatabase, 4); !ok {
+		t.Fatalf("3 cores free + 25 releasable must admit 4 DBU: %s", why)
+	}
+	if ok, why := m.CanPlanIncrease("", ProfileDatabase, 29); ok || !strings.Contains(why, "releasable from clusters for sale") {
+		t.Fatalf("29 DBU exceed free + releasable, and the refusal names both: %v %s", ok, why)
+	}
+	if ok, _ := m.CanPlanIncrease("crm", ProfileDatabase, 4); ok {
+		t.Fatalf("an offer never grows on the offers' room")
+	}
+	// Borrow gate: the over-commit pot is 0 cores, the offers lend 25.
+	if ok, why := m.CanBorrow("", ProfileDatabase, 2); !ok {
+		t.Fatalf("a borrow fits the offers' room: %s", why)
+	}
+	if ok, _ := m.CanBorrow("crm", ProfileDatabase, 2); ok {
+		t.Fatalf("an offer never borrows the offers' room")
+	}
+	// A plan sold on the offers' room: the plan pot goes negative, the plan room does not.
+	now := time.Now()
+	r := m.ComputeUsedDBU(now, now, 5*4096*1024*1024, 5, 5000, 5*20*1024*1024*1024)
+	m.SetPlan(ResourceKey{Cluster: "child", Server: "db1"}, &r)
+	m.SetBorrowed("flacq", "db", PhysicalUsage{CpuCores: 10})
+	l = m.Ledger()
+	if !l.PlansOnForSale || l.Overdrawn {
+		t.Fatalf("plans on the offers' room: plansOnForSale=%v overdrawn=%v (plan pot %v, borrow room %v)", l.PlansOnForSale, l.Overdrawn, l.PlanPot.Cores, l.BorrowRoom.Cores)
+	}
+	// Sale reclaim: crm is sold. Its plan is real again, the borrow gives way (overdrawn,
+	// GWARN017) and the plans that rested on its room are over the sellable (GWARN016).
+	m.SetForSale("crm", nil)
+	l = m.Ledger()
+	if !l.Overdrawn || l.PlansOnForSale || l.PlanRoom.Cores >= 0 {
+		t.Fatalf("after the sale: overdrawn=%v plansOnForSale=%v plan room %v", l.Overdrawn, l.PlansOnForSale, l.PlanRoom.Cores)
+	}
+	if ok, _ := m.CanBorrow("", ProfileDatabase, 1); ok {
+		t.Fatalf("after the sale no further borrow is admitted")
+	}
+	// A deleted offer leaves the ledger.
+	m.SetForSale("crm", &UnitPots{Dbu: 1, Apu: 2})
+	m.ForgetCluster("crm")
+	if m.IsForSale("crm") || m.Ledger().ForSaleUnits != (UnitPots{}) {
+		t.Fatalf("a forgotten cluster is no longer for sale")
+	}
+}
+
+// ForSaleFloor: only a provisioned cluster for sale lends room.
+func TestClusterForSaleFloor(t *testing.T) {
+	cl := &Cluster{Name: "t", Conf: &config.Config{Cloud18Shared: true, ProvDbDbu: 4}}
+	if cl.ForSaleFloor() != nil {
+		t.Fatalf("an unprovisioned cluster reserves nothing, lends nothing")
+	}
+	cl.IsProvision = true
+	cl.Conf.Cloud18Shared = false
+	if cl.ForSaleFloor() != nil {
+		t.Fatalf("a cluster not for sale lends nothing")
 	}
 }

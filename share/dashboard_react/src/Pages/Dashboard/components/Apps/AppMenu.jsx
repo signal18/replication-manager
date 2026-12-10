@@ -8,6 +8,7 @@ import {
   clearApp,
   dropApp,
   provisionApp,
+  reloadApp,
   startApp,
   stopApp,
   unprovisionApp,
@@ -65,6 +66,22 @@ function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView',
           {
             name: 'Restart App',
             onClick: () => setIsRestartModalOpen(true)
+          }
+        ]
+      : []),
+    // the app reloads its configuration (its template's APP_RELOAD_COMMAND, the step a live
+    // resize ends with), without a restart; offered when its template has one (canReload)
+    ...(user?.grants['app-config']
+      ? [
+          {
+            name: 'Reload App',
+            isDisabled: !row?.canReload,
+            disabledReason: 'its template has no reload command (APP_RELOAD_COMMAND)',
+            onClick: () => {
+              openConfirmModal()
+              setConfirmTitle(`Reload the configuration of ${appName} (its template's reload command, no restart)?`)
+              setConfirmHandler(() => () => dispatch(reloadApp({ clusterName, appId: row.id })))
+            }
           }
         ]
       : []),

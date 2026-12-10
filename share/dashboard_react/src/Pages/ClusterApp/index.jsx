@@ -101,6 +101,7 @@ function ClusterApp() {
         authorizedTabs.push('Storages')
         authorizedTabs.push('Service OpenSVC')
         authorizedTabs.push('Templates')
+        authorizedTabs.push('Configurator')
         tabs.current = authorizedTabs
         setUser(apiUser)
       }
@@ -168,6 +169,15 @@ function ClusterApp() {
             <ClusterAppTabContent
               key='cluster-app-tab-templates'
               tab='templates'
+              appId={appId}
+              clusterName={clusterName}
+              user={user}
+              selectedApp={selectedApp}
+              config={clusterData?.config}
+            />,
+            <ClusterAppTabContent
+              key='cluster-app-tab-configurator'
+              tab='configurator'
               appId={appId}
               clusterName={clusterName}
               user={user}

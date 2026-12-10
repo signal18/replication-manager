@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState, useRef } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { getDatabaseService } from '../../../../redux/clusterSlice'
 import { createColumnHelper } from '@tanstack/react-table'
-import { Box, Flex, HStack, Input, VStack } from '@chakra-ui/react'
+import { Box, Flex, VStack } from '@chakra-ui/react'
 import styles from '../../styles.module.scss'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import { isEqual } from 'lodash'
 import Toolbar from '../Toolbar'
 
@@ -17,8 +17,6 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
     }
   } = useSelector((state) => state)
 
-  const [search, setSearch] = useState('')
-  const [data, setData] = useState(metadataLocks || [])
   const [allData, setAllData] = useState(metadataLocks || [])
   const prevMetadataLocksRef = useRef(metadataLocks)
 
@@ -30,33 +28,12 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
     if (metadataLocks?.length > 0) {
       if (!isEqual(metadataLocks, prevMetadataLocksRef.current)) {
         setAllData(metadataLocks)
-        setData(searchData(metadataLocks))
 
         prevMetadataLocksRef.current = metadataLocks
       }
     }
   }, [metadataLocks])
 
-  useEffect(() => {
-    setData(searchData(allData))
-  }, [search])
-
-  const searchData = (data) => {
-    const searchedData = data.filter((x) => {
-      const searchValue = search.toLowerCase()
-      if (
-        x.lockMode?.String.toLowerCase().includes(searchValue) ||
-        x.shemaName?.String.toLowerCase().includes(searchValue) ||
-        x.shemaName?.String.toLowerCase().includes(searchValue)
-      ) {
-        return x
-      }
-    })
-    return searchedData
-  }
-  const handleSearch = (e) => {
-    setSearch(e.target.value)
-  }
   const columnHelper = createColumnHelper()
 
   const columns = useMemo(
@@ -64,8 +41,12 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
       columnHelper.accessor((row, rowIndex) => rowIndex + 1, {
         header: '#'
       }),
-      columnHelper.accessor((row) => row.lastSeen, {
-        header: 'Time'
+      // the server sends no time of its own for a lock (dbhelper.MetaDataLock): its holder's
+      // thread here, its duration in Lock Time(ms)
+      columnHelper.accessor((row) => row.threadId, {
+        id: 'thread',
+        header: 'Thread',
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.lockMode.String, {
         header: 'Lock Mode'
@@ -73,7 +54,8 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
       columnHelper.accessor((row) => row.lockDuration.String, {
         header: 'Duration'
       }),
-      columnHelper.accessor((row) => row.lockTimeMs.Int64, {
+      columnHelper.accessor((row) => row.lockTimeMs?.Int64, {
+        sortingFn: numericSort,
         header: 'Lock Time(ms)'
       }),
       columnHelper.accessor((row) => row.lockType.String, {
@@ -94,16 +76,10 @@ function MetadataLocks({ clusterName, dbId, selectedDBServer }) {
   return (
     <VStack className={styles.contentContainer}>
       <Flex className={styles.actions}>
-        <HStack gap='4'>
-          <HStack className={styles.search}>
-            <label htmlFor='search'>Search</label>
-            <Input id='search' type='search' onChange={handleSearch} />
-          </HStack>
-        </HStack>
         <Toolbar clusterName={clusterName} tab='metadataLocks' dbId={dbId} selectedDBServer={selectedDBServer} />
       </Flex>
       <Box className={styles.tableContainer}>
-        <DataTable key="metadata" data={data} columns={columns} className={styles.table} />
+        <DataGrid key='metadata' heading='Metadata locks' data={allData} columns={columns} storageKey='serverMetadataLocksColumns' countLabel='locks' />
       </Box>
     </VStack>
   )

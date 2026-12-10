@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"os"
 	"path/filepath"
@@ -3004,7 +3005,7 @@ func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testin
 		{
 			name: "resolver-backed proxy (HasDNS) does not affect the result",
 			mutate: func(cluster *Cluster, proxy *HaproxyProxy) {
-				cluster.Configurator.ProxyTags = []string{"dns"}
+				cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 			},
 			want:    true,
 			explain: "runtimeapi's server lines carry no \"resolvers\" clause regardless of proxy.HasDNS(), so a K8s/OpenSVC proxy still self-corrects",
@@ -3843,7 +3844,7 @@ func TestHaproxyReconcileSkipsAddressUpdateOnDNSCluster(t *testing.T) {
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
 	// Forces proxy.HasDNS() == true without needing proxy.Host itself to be
 	// a resolvable hostname (the fake server below is still dialed by IP).
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -3919,7 +3920,7 @@ func TestHaproxyReconcileUpdatesChangedAddressForIPServerBehindDNSProxy(t *testi
 	// Forces proxy.HasDNS() == true for a reason entirely unrelated to
 	// slave1's own address (an IP): e.g. the same tag OpenSVC/Kubernetes
 	// deployments set, or simply proxy.Host being a hostname elsewhere.
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -4006,7 +4007,7 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByIPWithoutFQDNTranslation(t *te
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
 	// Forces proxy.HasDNS() == true, the same way the config generator sees
 	// a K8s/OpenSVC proxy.
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -4092,7 +4093,7 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByFQDNWithoutBootstrapFlag(t *te
 		// HaproxyAPIBootstrapServers left false (the default).
 	}
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -4187,7 +4188,7 @@ func TestHaproxyReconcileAddsMissingMemberOnDNSClusterWhenResolved(t *testing.T)
 	}
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
 	// Forces proxy.HasDNS() == true, same as the other DNS-gated tests above.
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -4263,7 +4264,7 @@ func TestHaproxyReconcileSkipsAddingMemberWithUnresolvedAddress(t *testing.T) {
 		HaproxyMode:                "runtimeapi",
 	}
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"
@@ -4342,7 +4343,7 @@ func TestHaproxyReconcileStillDrainsStaleServerOnDNSCluster(t *testing.T) {
 		HaproxyMode:                "runtimeapi",
 	}
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = true
-	cluster.Configurator.ProxyTags = []string{"dns"}
+	cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 
 	master := cluster.Servers[0]
 	master.Id = "master1"

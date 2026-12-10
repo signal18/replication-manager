@@ -176,10 +176,10 @@ readonly JOBS_MODE="$_JOBS_MODE"
 # Job types
 readonly -a JOBS=(
     "xtrabackup" "mariabackup" "errorlog" "slowquery"
-    "auditlog" "sqlerrorlog" "zfssnapback" "optimize" "mariadbupgrade"
+    "auditlog" "sqlerrorlog" "zfssnapback" "optimize" "mariadbupgrade" "ariapack"
     "reseedxtrabackup" "reseedmariabackup"
     "flashbackxtrabackup" "flashbackmariabackup"
-    "stop" "restart" "start" "mysqldump"
+    "stop" "restart" "start" "mysqldump" "cpimport"
 )
 
 # Logging levels
@@ -352,21 +352,26 @@ check_task_needs() {
 # Usage: get_task_receiver "taskname"
 get_task_receiver() {
     local answer
-    RECEIVER_ADDRESS="" RECEIVER_DUMP_ARGS="" RECEIVER_LOCK_DDL=""
+    RECEIVER_ADDRESS="" RECEIVER_DUMP_ARGS="" RECEIVER_LOCK_DDL="" RECEIVER_CPIMPORT_ARGS=""
     answer=$(job_cli receiver "$1" 2>>"$API_LOG_FILE") || return 1
-    # host:port, for mysqldump followed by DUMP_ARGS=<base64> and LOCK_DDL=<0|1>
+    # host:port, for mysqldump followed by DUMP_ARGS=<base64> and LOCK_DDL=<0|1>, for cpimport by
+    # CPIMPORT_ARGS=<base64>
     RECEIVER_ADDRESS="${answer%% *}"
     RECEIVER_DUMP_ARGS=$(echo "$answer" | sed -n 's/.* DUMP_ARGS=\([A-Za-z0-9+\/=]*\).*/\1/p')
     RECEIVER_LOCK_DDL=$(echo "$answer" | sed -n 's/.* LOCK_DDL=\([01]\).*/\1/p')
+    RECEIVER_CPIMPORT_ARGS=$(echo "$answer" | sed -n 's/.* CPIMPORT_ARGS=\([A-Za-z0-9+\/=]*\).*/\1/p')
     return 0
 }
 
 # Report job state to repman API (api mode only).
-# Usage: report_job_state "taskname" "state" ["restore_json"]
+# Usage: report_job_state "taskname" "state" ["restore_json"] ["result_json"]
 # States: processing, done, error, waiting
 report_job_state() {
     local taskname="$1"
     local jobstate="$2"
+    # Optional: the task's result as a JSON object (the cpimport load's rows, refused rows, exit
+    # code, message, preflight), the job-state body's "result"
+    local result_json="${4:-}"
     # Optional: a JSON object (e.g. PARTIAL_RESTORE_JSON) sent as the job-state
     # body's "restore", read by handlerMuxServerJobState
     # (server/api_database.go) for a physical reseed/flashback task's "done"
@@ -397,7 +402,13 @@ report_job_state() {
 
     local -a restore=()
     [[ -n "$restore_json" ]] && restore=(--restore "$restore_json")
+    [[ -n "$result_json" ]] && restore+=(--result "$result_json")
     if job_cli state "$taskname" "$jobstate" --retries "$retries" "${restore[@]}" 2>>"$API_LOG_FILE"; then
+        return 0
+    fi
+    if [[ -n "$result_json" ]] && job_cli state "$taskname" "$jobstate" --retries "$retries" 2>>"$API_LOG_FILE"; then
+        # a replication-manager-cli without --result: the state alone (replication-manager then
+        # takes the load as failed, nothing silently counted)
         return 0
     fi
 
@@ -423,8 +434,15 @@ resolve_dbu_cgroup() {
     fi
     # the OpenSVC cgroup tree bound at /svc-cgroup-root (a namespace or service name systemd
     # escapes, a dash is \x2d, cannot be bound as the exact slice): the slice by decoded name
-    if [[ -d /svc-cgroup-root && -n "${REPLICATION_MANAGER_CLUSTER_NAME:-}" ]]; then
-        local ns="$REPLICATION_MANAGER_CLUSTER_NAME" svc="${REPLICATION_MANAGER_HOST_NAME%%.*}" d s
+    # the namespace and service: the jobs environment's when it has them (an engine app),
+    # else the script's own rendered cluster and server (a database service's jobs container
+    # gets no REPLICATION_MANAGER_* environment: without this fallback its sensor never found
+    # its slice and never pushed a reading)
+    local cg_ns="${REPLICATION_MANAGER_CLUSTER_NAME:-$CLUSTER_NAME}" cg_host="${REPLICATION_MANAGER_HOST_NAME:-$MYSQL_SERVER}"
+    [[ "$cg_ns" == *%%* ]] && cg_ns=""
+    [[ "$cg_host" == *%%* ]] && cg_host=""
+    if [[ -d /svc-cgroup-root && -n "$cg_ns" && -n "$cg_host" ]]; then
+        local ns="$cg_ns" svc="${cg_host%%.*}" d s
         # The REAL slice is the systemd-escaped spelling (a dash is \x2d, kept literally in
         # the directory name). Next to it the tree may hold EMPTY look-alikes -- the plain
         # dashed name and the backslash-less one (om3 drops the backslash of a bind it
@@ -657,10 +675,16 @@ fetch_and_extract_config() {
 create_dummy_config_file() {
     local base_dir="$1"
     local dummy_config_file="$base_dir/dummy.cnf"
+    # single-file mode (#1495): conf.d holds the merge without the options this check found
+    # unknown; check.d holds it unfiltered, so the check finds them again whatever the mode
+    local conf_dir="$base_dir/etc/mysql/conf.d"
+    if [[ -d "$base_dir/etc/mysql/check.d" ]]; then
+        conf_dir="$base_dir/etc/mysql/check.d"
+    fi
 
     cat > "$dummy_config_file" <<EOF
 [mysqld]
-!includedir $base_dir/etc/mysql/conf.d
+!includedir $conf_dir
 !includedir $base_dir/etc/mysql/custom.d
 EOF
 
@@ -697,6 +721,33 @@ db_server_binary() {
     return 1
 }
 
+# ENGINES_BUNDLE_MOUNT: where the jobs container sees the engines bundle (prov_engines_bundle.go
+# enginesBundleMount), mounted read-only when the server's db tags ask for engines its image lacks.
+ENGINES_BUNDLE_MOUNT="/usr/lib/mysql/plugin-bundle"
+
+# server_plugin_dir prints the plugin directory the running server uses, for the config check: the
+# --plugin-dir / --plugin_dir of its command line (its PID file, readable when the jobs share its
+# process namespace), else the engines bundle's when it is mounted here, else nothing (the image's
+# default directory). Without it, mariadbd --help --verbose could not load the engines of
+# plugin-load-add and reported every rocksdb_*, spider_*, s3_*, duckdb_* variable unknown on a
+# server where they were active.
+server_plugin_dir() {
+    local pid_file="$1" pid arg
+    if [[ -n "$pid_file" && -r "$pid_file" ]]; then
+        pid=$(tr -d '[:space:]' < "$pid_file")
+        if [[ -n "$pid" && -r "/proc/$pid/cmdline" ]]; then
+            while IFS= read -r arg; do
+                case "$arg" in
+                    --plugin-dir=*|--plugin_dir=*) echo "${arg#*=}"; return 0 ;;
+                esac
+            done < <(tr '\0' '\n' < "/proc/$pid/cmdline")
+        fi
+    fi
+    if [[ -d "$ENGINES_BUNDLE_MOUNT/plugin" ]]; then
+        echo "$ENGINES_BUNDLE_MOUNT/plugin"
+    fi
+}
+
 # Send MariaDB defaults over TCP
 send_mariadb_defaults() {
     local defaults_file="$1"
@@ -725,7 +776,18 @@ send_mariadb_defaults() {
     # so repman can present them in the configurator for user action.
     # The grep+sed pattern matches MariaDB/MySQL "unknown variable 'name=value'" format.
     # If the message format changes in future versions, this silently produces no output.
-    local unknown_vars=$($command --defaults-file="$defaults_file" --help --verbose 2>&1 | grep "unknown variable" | sed "s/.*unknown variable '\\([^']*\\)'.*/\\1/" || true)
+    # With the server's plugin directory (server_plugin_dir), and the bundle's libraries for this
+    # command only, the engines of plugin-load-add load and their variables are known.
+    local plugin_dir plugin_args=() lib_path="${LD_LIBRARY_PATH:-}"
+    plugin_dir=$(server_plugin_dir "${CURRENT_PID_FILE:-}")
+    if [[ -n "$plugin_dir" ]]; then
+        plugin_args=(--plugin-dir="$plugin_dir")
+        if [[ "$plugin_dir" == "$ENGINES_BUNDLE_MOUNT"/* && -d "$ENGINES_BUNDLE_MOUNT/lib" ]]; then
+            lib_path="$ENGINES_BUNDLE_MOUNT/lib${lib_path:+:$lib_path}"
+        fi
+        send_lines_to_api "Config check with the server's plugin directory $plugin_dir" "print-defaults" "$LVL_DEBUG"
+    fi
+    local unknown_vars=$(LD_LIBRARY_PATH="$lib_path" $command --defaults-file="$defaults_file" "${plugin_args[@]}" --help --verbose 2>&1 | grep "unknown variable" | sed "s/.*unknown variable '\\([^']*\\)'.*/\\1/" || true)
     if [[ -n "$unknown_vars" ]]; then
         while IFS= read -r bad_var; do
             if [[ -n "$bad_var" ]]; then
@@ -867,6 +929,8 @@ run_config_print_jobs() {
     local current_config_port=$(parse_json_field "$receiver_json" "current_config_port")
     local current_pid_file=$(parse_json_field "$receiver_json" "current_pid_file")
     local default_config_path=$(parse_json_field "$receiver_json" "default_config_dir")
+    # read by send_mariadb_defaults (server_plugin_dir) in both checks
+    CURRENT_PID_FILE="$current_pid_file"
 
     send_lines_to_api "Monitor Address: $monitor_address, Dummy Port: $dummy_config_port, Current Port: $current_config_port" "print-defaults" "$LVL_DEBUG"
 
@@ -1218,6 +1282,181 @@ run_mariadb_upgrade() {
     } >"$LOG_DIR/$job.out"
 }
 
+# The cpimport task (replication-plugin-columnstore-cpimport, CDC_CORE.md "The cpimport loader"): a CDC
+# version's ColumnStore table loaded by cpimport here, its rows read from the replication plugin's
+# receiver (RECEIVER_ADDRESS) after the request's token. The arguments (RECEIVER_CPIMPORT_ARGS, base64,
+# one per line): the token, the database, the table, then cpimport's options. cpimport is the
+# image's own, else the engines bundle's ColumnStore. Before any row is read, the preflight checks
+# what cpimport needs here: /dev/shm of 1 GB or more (the server's, where the BRM lives), the
+# ColumnStore configuration, the DBRM controller (8616) and the WriteEngineServer (8630); a failed
+# preflight reads nothing (the plugin loads with LOAD DATA). Sets CPIMPORT_RESULT (JSON) and
+# CPIMPORT_RC.
+readonly CS_BUNDLE_ROOT="/usr/lib/mysql/plugin-bundle/columnstore/root"
+readonly CPIMPORT_SHM_MIN_KB=1048576
+
+# json_text: $1 as a JSON string's content (quotes, backslashes and control characters dropped:
+# cpimport colours its output with escape sequences)
+json_text() {
+    printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '"\\\000-\037\177' | cut -c1-900
+}
+
+cpimport_result() {
+    # rows errors exit preflight(true|false) message
+    CPIMPORT_RESULT=$(printf '{"rows":%d,"errors":%d,"exit":%d,"preflight":%s,"message":"%s"}' "${1:-0}" "${2:-0}" "${3:-1}" "$4" "$(json_text "$5")")
+}
+
+# cpimport_tools: CPIMPORT (the binary) and its environment (PATH, LD_LIBRARY_PATH) for this run.
+# cpimport runs cpimport.bin from /usr/bin by its full path (this node is a PM): from the engines
+# bundle, it is linked there (the jobs container's own filesystem, never the image's file)
+cpimport_tools() {
+    CPIMPORT="$(command -v cpimport 2>/dev/null)"
+    if [[ -z "$CPIMPORT" && -x "$CS_BUNDLE_ROOT/usr/bin/cpimport" ]]; then
+        CPIMPORT="$CS_BUNDLE_ROOT/usr/bin/cpimport"
+        export PATH="$CS_BUNDLE_ROOT/usr/bin:$PATH"
+        export LD_LIBRARY_PATH="$CS_BUNDLE_ROOT/usr/lib:$CS_BUNDLE_ROOT/usr/lib/x86_64-linux-gnu:$CS_BUNDLE_ROOT/usr/lib/aarch64-linux-gnu:$CS_BUNDLE_ROOT/usr/lib/mysql:/usr/lib/mysql/plugin-bundle/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        [[ -e /usr/bin/cpimport.bin ]] || ln -s "$CS_BUNDLE_ROOT/usr/bin/cpimport.bin" /usr/bin/cpimport.bin 2>/dev/null
+    fi
+    [[ -n "$CPIMPORT" && -x /usr/bin/cpimport.bin ]]
+}
+
+# cpimport_port_open host port: the port answers
+cpimport_port_open() {
+    timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
+}
+
+# cpimport_preflight: "" when cpimport can run here, else why
+cpimport_preflight() {
+    local shm host
+    cpimport_tools || { echo "no cpimport (or no /usr/bin/cpimport.bin): the image ships none and the engines bundle has no ColumnStore"; return; }
+    [[ -r /etc/columnstore/Columnstore.xml ]] || { echo "no /etc/columnstore/Columnstore.xml in the jobs container (the ColumnStore volumes are not mounted: restart the service from replication-manager)"; return; }
+    shm=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')
+    if [[ -z "$shm" || "$shm" -lt $CPIMPORT_SHM_MIN_KB ]]; then
+        echo "/dev/shm is ${shm:-unknown} KB, cpimport needs 1 GB or more (the ColumnStore workernode dies short of it)"
+        return
+    fi
+    host=$(sed -n '/<DBRM_Controller>/,/<\/DBRM_Controller>/s/.*<IPAddr>\(.*\)<\/IPAddr>.*/\1/p' /etc/columnstore/Columnstore.xml | head -1)
+    host="${host:-127.0.0.1}"
+    cpimport_port_open "$host" 8616 || { echo "the DBRM controller $host:8616 does not answer"; return; }
+    cpimport_port_open 127.0.0.1 8630 || { echo "the WriteEngineServer 127.0.0.1:8630 does not answer"; return; }
+}
+
+run_cpimport() {
+    local job="$1" out="$LOG_DIR/$1.process.out" why host port token db table rows errors owner
+    local -a args
+    CPIMPORT_RC=1
+    : >"$out"
+    if [[ -z "$RECEIVER_CPIMPORT_ARGS" || -z "$RECEIVER_ADDRESS" ]]; then
+        cpimport_result 0 0 -1 true "no load arguments from replication-manager"
+        return
+    fi
+    mapfile -t args < <(echo "$RECEIVER_CPIMPORT_ARGS" | base64 -d)
+    token="${args[0]}" db="${args[1]}" table="${args[2]}"
+    args=("${args[@]:3}")
+    why=$(cpimport_preflight)
+    if [[ -n "$why" ]]; then
+        echo "cpimport preflight: $why" >>"$out"
+        cpimport_result 0 0 -1 true "preflight: $why"
+        return
+    fi
+    cpimport_tools
+    host="${RECEIVER_ADDRESS%:*}" port="${RECEIVER_ADDRESS##*:}"
+    host="${host#[}" host="${host%]}"
+    if ! exec 4<>"/dev/tcp/$host/$port"; then
+        cpimport_result 0 0 -1 true "the plugin's receiver $RECEIVER_ADDRESS does not answer"
+        return
+    fi
+    printf '%s\n' "$token" >&4
+    echo "cpimport into $db.$table from $RECEIVER_ADDRESS" >>"$out"
+    # as the owner of ColumnStore's storage (the server's processes run as it): the extents
+    # cpimport writes must stay theirs; its logs and job files in this container
+    owner=$(stat -c '%u:%g' /var/lib/columnstore 2>/dev/null)
+    owner="${owner:-$(db_owner mysql:mysql)}"
+    mkdir -p /var/log/mariadb/columnstore/cpimport && chown -R "$owner" /var/log/mariadb/columnstore
+    (cd /tmp && setpriv --reuid "${owner%%:*}" --regid "${owner##*:}" --clear-groups "$CPIMPORT" "${args[@]}" "$db" "$table") <&4 >>"$out" 2>&1
+    CPIMPORT_RC=$?
+    exec 4<&- 4>&-
+    # cpimport's front end may exit 0 when its loader failed ("Error in loading job data", "Return
+    # status of cpimport is -1"): an error then
+    if [[ "$CPIMPORT_RC" == 0 ]] && grep -qE 'Error in loading|Return status of cpimport is -|Rolling back' "$out"; then
+        CPIMPORT_RC=1
+    fi
+    # cpimport's summary: "... N rows processed and M rows inserted." (or "Rows inserted: M"), the
+    # rejected rows likewise
+    rows=$(grep -oiE '[0-9]+ rows? inserted|rows? inserted[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+' | tail -1)
+    errors=$(grep -oiE '[0-9]+ rows? (rejected|with errors?)|rows? (rejected|with errors?)[^0-9]*[0-9]+' "$out" | grep -oE '[0-9]+' | tail -1)
+    cpimport_result "${rows:-0}" "${errors:-0}" "$CPIMPORT_RC" false "$(tail -c 900 "$out")"
+}
+
+# run_aria_pack: packed Aria (CDC_S3_STREAM.md, "Packed Aria, per partition"). Every pending
+# request of replication_manager_schema.cdc_pack_requests (a table a CDC rebuild built, read by no
+# one yet) is packed on its closed files: FLUSH TABLES (no lock held: a FLUSH ... WITH READ LOCK held
+# during the pack leaves a stale page cache, errors 176/1034), aria_pack then aria_chk -rq on
+# $DATADIR/<schema>/<table>, the files given back to the datadir's owner, FLUSH TABLES again (the
+# server reads the packed files), and the request marked done or failed with the commands'
+# output. The job fails when one request failed (ariapack.rc).
+run_aria_pack() {
+    local job="$1" pack chk owner id s t par n=0
+    pack=$(command -v aria_pack || echo "$CLIENT_BASEDIR/aria_pack")
+    chk=$(command -v aria_chk || echo "$CLIENT_BASEDIR/aria_chk")
+    owner=$(db_owner mysql:mysql)
+    # the requests packed at once (each aria_pack one core on its own table's files): one per core
+    # of the jobs container, or ARIA_PACK_PARALLEL; 28 partitions one after the other took ~16 min
+    # on a 16-core test host (07/12)
+    par="${ARIA_PACK_PARALLEL:-$(nproc 2>/dev/null || echo 1)}"
+    [[ "$par" =~ ^[0-9]+$ && "$par" -ge 1 ]] || par=1
+    rm -f "$LOG_DIR/$job".req.*
+    : >"$LOG_DIR/$job.process.out"
+    while read -r id s t; do
+        [[ -z "$id" ]] && continue
+        aria_pack_one "$job" "$pack" "$chk" "$owner" "$id" "$s" "$t" &
+        n=$((n + 1))
+        while [[ $(jobs -rp | wc -l) -ge $par ]]; do wait -n; done
+    done < <(echo "SELECT id, table_schema, table_name FROM replication_manager_schema.cdc_pack_requests WHERE state='pending' ORDER BY id" | $BINARY_CLIENT -N 2>>"$LOG_DIR/$job.process.out")
+    wait
+    local rc=0 f
+    for f in "$LOG_DIR/$job".req.*.out; do
+        [[ -e "$f" ]] || continue
+        cat "$f" >>"$LOG_DIR/$job.process.out"
+    done
+    ls "$LOG_DIR/$job".req.*.failed >/dev/null 2>&1 && rc=1
+    rm -f "$LOG_DIR/$job".req.*
+    echo "$rc" >"$LOG_DIR/$job.rc"
+    {
+        echo "aria_pack of the $n pending CDC pack requests ($par at once) ended with $rc"
+        tail -n 20 "$LOG_DIR/$job.process.out"
+    } >"$LOG_DIR/$job.out"
+}
+
+# aria_pack_one: one request of run_aria_pack, on its own table's files: its output in
+# $LOG_DIR/<job>.req.<id>.out, a <job>.req.<id>.failed mark when it failed.
+aria_pack_one() {
+    local job="$1" pack="$2" chk="$3" owner="$4" id="$5" s="$6" t="$7" f out r st=done
+    if [[ ! "$s" =~ ^[A-Za-z0-9_]+$ || ! "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+        out="refused: $s.$t is not a name of letters, digits and _"
+        r=1
+    else
+        f="$DATADIR/$s/$t"
+        $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+        out=$( { echo "$ $pack $f"; "$pack" "$f" </dev/null; r1=$?; [ $r1 -eq 0 ] && { echo "$ $chk -rq $f"; "$chk" -rq "$f" </dev/null; }; } 2>&1 )
+        r=$?
+        [[ $r -eq 0 ]] && grep -q "^\$ $chk" <<<"$out" || r=1
+        # a table of a few rows is left as it is (aria_pack: "is too small to compress"):
+        # readable, nothing to gain; the request is done, its result says so
+        [[ $r -ne 0 ]] && grep -q "is too small to compress" <<<"$out" && r=0
+        chown "$owner" "$f".MA? 2>/dev/null
+        $BINARY_CLIENT -e "set sql_log_bin=0; FLUSH TABLES \`$s\`.\`$t\`" </dev/null >/dev/null 2>&1
+    fi
+    echo "$out" >"$LOG_DIR/$job.req.$id.out"
+    [[ $r -ne 0 ]] && { st=failed; : >"$LOG_DIR/$job.req.$id.failed"; }
+    out=$(tail -c 4000 <<<"$out" | sed "s/'/''/g; s/\\\\/\\\\\\\\/g")
+    $BINARY_CLIENT -e "set sql_log_bin=0; UPDATE replication_manager_schema.cdc_pack_requests SET state='$st', result='$out', ended_at=NOW() WHERE id=$id AND state='pending'" </dev/null
+}
+
+# aria_pack_succeeded: every request of the last ariapack run was packed
+aria_pack_succeeded() {
+    [[ "$(cat "$LOG_DIR/ariapack.rc" 2>/dev/null)" == "0" ]]
+}
+
 # mariadb_upgrade_succeeded: the upgrade tool ended with 0
 mariadb_upgrade_succeeded() {
     [[ "$(cat "$LOG_DIR/mariadbupgrade.rc" 2>/dev/null)" == "0" ]]
@@ -1255,6 +1494,11 @@ doneJob() {
     fi
 
     if [[ "$job" == "mariadbupgrade" ]] && ! mariadb_upgrade_succeeded; then
+        jobstate=5
+        done=0
+    fi
+
+    if [[ "$job" == "ariapack" ]] && ! aria_pack_succeeded; then
         jobstate=5
         done=0
     fi
@@ -2971,7 +3215,7 @@ for job in "${JOBS[@]}"; do
             TASK_NEEDED=true
             # For tasks that stream data, get the receiver address from the API
             case "$job" in
-                mariabackup|xtrabackup|mysqldump|reseedmariabackup|reseedxtrabackup|flashbackmariabackup|flashbackxtrabackup|errorlog|slowquery|auditlog|sqlerrorlog)
+                mariabackup|xtrabackup|mysqldump|cpimport|reseedmariabackup|reseedxtrabackup|flashbackmariabackup|flashbackxtrabackup|errorlog|slowquery|auditlog|sqlerrorlog)
                     if get_task_receiver "$job"; then
                         ADDRESS="$RECEIVER_ADDRESS"
                         DUMP_ARGS_B64="$RECEIVER_DUMP_ARGS"
@@ -3142,6 +3386,12 @@ for job in "${JOBS[@]}"; do
         mariadbupgrade)
             run_mariadb_upgrade "$job"
             ;;
+        ariapack)
+            run_aria_pack "$job"
+            ;;
+        cpimport)
+            run_cpimport "$job"
+            ;;
         restart)
             systemctl restart mysql
             journalctl -u mysql >"$LOG_DIR/$job.process.out"
@@ -3175,6 +3425,16 @@ for job in "${JOBS[@]}"; do
                     api_job_result="error"
                 fi
                 ;;
+            ariapack)
+                if ! aria_pack_succeeded; then
+                    api_job_result="error"
+                fi
+                ;;
+            cpimport)
+                if [[ "$CPIMPORT_RC" != "0" ]]; then
+                    api_job_result="error"
+                fi
+                ;;
             mysqldump)
                 # the dump client and the stream to the receiver must both succeed
                 if [[ "${DUMP_RC[0]}" != "0" || "${DUMP_RC[1]:-1}" != "0" ]]; then
@@ -3204,6 +3464,9 @@ for job in "${JOBS[@]}"; do
             case "$job" in
             reseedmariabackup|reseedxtrabackup|flashbackmariabackup|flashbackxtrabackup)
                 report_job_state "$job" "$api_job_result" "$PARTIAL_RESTORE_JSON"
+                ;;
+            cpimport)
+                report_job_state "$job" "$api_job_result" "" "$CPIMPORT_RESULT"
                 ;;
             *)
                 report_job_state "$job" "$api_job_result"

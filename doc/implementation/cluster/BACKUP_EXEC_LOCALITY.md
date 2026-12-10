@@ -329,6 +329,36 @@ fails the reseed or the flashback and replication is not started. The flashback
 returns it (its callers in `srv_rejoin.go` read the returned error, not only
 the job state), as it now returns a failed myloader load.
 
+A physical restore (mariabackup, xtrabackup: `applyPhysicalRestoreGTID`) resets
+the binary log and sets the GTID state the backup carries, through
+`dbhelper.SetRestoredGTIDState`:
+
+- MariaDB: `RESET MASTER`, then `SET GLOBAL gtid_binlog_state` and `SET GLOBAL
+  gtid_slave_pos` to the backup's GTID. With `gtid_slave_pos` alone (before
+  09/12), the restored server's first binary log began with an empty
+  `Gtid_list` and the next transaction: promoted by a switchover, a reader
+  asking for exactly the backup's GTID (a CDC feed, a replica at that
+  position) got error 1236 under `gtid_strict_mode`, the GTID being in no
+  binary log of the new master (a test child, 09/12).
+- MariaDB, the whole state (09/12): mariabackup records the last GTID of each
+  domain only, so the restored state lost the pairs of a domain's former
+  masters, and a reader at one of them (a CDC index whose source was idle since
+  that master) got error 1236 once the restored server was promoted. When a
+  physical backup starts, repman records the source's `gtid_binlog_state`
+  (`dbhelper.GetGTIDBinlogState`) in the backup's metadata (`gtidBinlogState`);
+  the restore finds the backup by its GTID (`recordedGTIDBinlogState`) and seeds
+  `gtid_binlog_state` with that state merged with the backup's GTID
+  (`dbhelper.MergeGTIDBinlogState`: every pair kept, the backup's GTID last in
+  its domain). A backup without it (taken before) gives the backup's GTID alone.
+- MySQL/Percona with GTID: `RESET MASTER` (`RESET BINARY LOGS AND GTIDS` from
+  8.4), then `GTID_PURGED`: the backup's `gtid_executed` is already complete
+  (every server's transactions), nothing more is recorded.
+- PostgreSQL: none (a documented error, `ErrReplicaPositionPostgreSQL`): a
+  base backup carries its own WAL position.
+
+The statements run are logged with the restore (F11). The replication channel
+is not touched (T27).
+
 ## Dump client compatibility
 
 Rules between the dump client and the server, next to the existing tool rules

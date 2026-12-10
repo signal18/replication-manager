@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
 
@@ -50,10 +51,10 @@ func TestRejoinGTIDHelpersRefuseMySQLWithoutGTID(t *testing.T) {
 			replica.Variables.Set("ENFORCE_GTID_CONSISTENCY", "ON")
 		}
 		source, _ := mysqlGTIDServer(t, c, "db1", tc.source)
-		if _, err := replica.SetReplicationGTIDCurrentPosFromServer(source); !errors.Is(err, errNoMySQLGTID) {
+		if _, err := replica.SetReplicationGTIDCurrentPosFromServer(source, LinkByTest); !errors.Is(err, errNoMySQLGTID) {
 			t.Errorf("%s, current pos: %v", tc.name, err)
 		}
-		if _, err := replica.SetReplicationGTIDSlavePosFromServer(source); !errors.Is(err, errNoMySQLGTID) {
+		if _, err := replica.SetReplicationGTIDSlavePosFromServer(source, LinkByTest); !errors.Is(err, errNoMySQLGTID) {
 			t.Errorf("%s, slave pos: %v", tc.name, err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
@@ -176,7 +177,7 @@ func TestAddMySQLGTIDTag(t *testing.T) {
 		}
 		c.Servers = []*ServerMonitor{{URL: "db1:3306", State: state, DBVersion: dbVersion, ClusterGroup: c}}
 		c.addMySQLGTIDTag()
-		if got := c.Configurator.HaveDBTag(ProvisionMySQLGTIDTag); got != tc.want {
+		if got := c.Configurator.HaveTag(configurator.TypeDB, ProvisionMySQLGTIDTag); got != tc.want {
 			t.Errorf("%s: tag %t, want %t (tags %s)", tc.name, got, tc.want, c.Conf.ProvTags)
 		}
 	}

@@ -108,7 +108,28 @@ func (cluster *Cluster) WritePreservedVarsCnfContent(content string) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Successfully wrote preserved_variables.cnf to %s", preservedPath)
 
+	// every server takes it now (its 01_preserved.cnf and delta, delivered with its next config):
+	// before, the cluster file only reached a server whose deployed config changed afterwards
+	cluster.applyClusterPreservedVars()
 	return nil
+}
+
+// applyClusterPreservedVars merges the cluster-level preserved variables into each server's
+// variables and writes its preserved and delta files.
+func (cluster *Cluster) applyClusterPreservedVars() {
+	for _, server := range cluster.Servers {
+		if server == nil || server.VariablesMap == nil {
+			continue
+		}
+		if err := server.ReadPreservedVariables(); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Cluster preserved variables not merged into %s: %s", server.URL, err)
+			continue
+		}
+		if err := server.WritePreservedVariables(); err != nil {
+			continue // logged inside
+		}
+		server.WriteDeltaVariables()
+	}
 }
 
 // reloadPreservedVarsUnsafe reloads preserved variables without locking (internal use)

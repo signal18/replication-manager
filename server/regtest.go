@@ -51,6 +51,7 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 	regtest.GetPeerFailoverMode = repman.PeerFailoverMode
 	regtest.SetPeerFailoverMode = repman.SetPeerFailoverMode
 	regtest.APIToken = repman.regtestAPIToken
+	regtest.APITokenOf = repman.regtestAPITokenOf
 	regtest.APIRequest = repman.regtestAPIRequest
 	regtest.APIRequestBody = repman.regtestAPIRequestBody
 	regtest.LoadClusterConfigFromDisk = repman.regtestLoadClusterConfigFromDisk
@@ -266,6 +267,39 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testFailoverSemisyncDisabledAllowed" {
 			res = regtest.TestFailoverSemisyncDisabledAllowed(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testElectionGTIDPositionalFailover" {
+			res = regtest.TestElectionGTIDPositionalFailover(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionGTIDPositionalRefusal" {
+			res = regtest.TestElectionGTIDPositionalRefusal(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionGTIDPositionalSwitchover" {
+			res = regtest.TestElectionGTIDPositionalSwitchover(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionGTIDPositionalErrant" {
+			res = regtest.TestElectionGTIDPositionalErrant(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionPendingRelayLogCatchUp" {
+			res = regtest.TestElectionPendingRelayLogCatchUp(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionMMSwitchSingleWriter" {
+			res = regtest.TestElectionMMSwitchSingleWriter(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionMMSwitchConcurrent" {
+			res = regtest.TestElectionMMSwitchConcurrent(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionMMFailover" {
+			res = regtest.TestElectionMMFailover(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionRingSwitch" {
+			res = regtest.TestElectionRingSwitch(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionRingFailover" {
+			res = regtest.TestElectionRingFailover(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testElectionMultiTier" {
+			res = regtest.TestElectionMultiTier(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testFailoverAllSlavesDelayNoRplChecksNoSemiSync" {
 			res = regtest.TestFailoverAllSlavesDelayNoRplChecksNoSemiSync(cl, test.ConfigFile, &test)
 		}
@@ -410,6 +444,15 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testAnalyticChildCDC" {
 			res = regtest.TestAnalyticChildCDC(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testAnalyticChildDenormalize" {
+			res = regtest.TestAnalyticChildDenormalize(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testAnalyticChildTableMode" {
+			res = regtest.TestAnalyticChildTableMode(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testAnalyticChildIndexFollowsMaster" {
+			res = regtest.TestAnalyticChildIndexFollowsMaster(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testRollingReprovReseed" {
 			res = regtest.TestRollingReprovReseed(cl, test.ConfigFile, &test)
 		}
@@ -449,6 +492,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testFailoverRejoinLogicalBackupOfNewPrimary" {
 			res = regtest.TestFailoverRejoinLogicalBackupOfNewPrimary(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testFailoverRejoinTaggedGtidDivergence" {
+			res = regtest.TestFailoverRejoinTaggedGtidDivergence(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testBackupRegisterArchive" {
 			res = regtest.TestBackupRegisterArchive(cl, test.ConfigFile, &test)
 		}
@@ -485,6 +531,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testAppSecretVersions" {
 			res = regtest.TestAppSecretVersions(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testVolumeSnapshotExternalPlugin" {
+			res = regtest.TestVolumeSnapshotExternalPlugin(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testAppSecretVersionsVault" {
 			res = regtest.TestAppSecretVersionsVault(cl, test.ConfigFile, &test)
 		}
@@ -518,6 +567,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testSchemaEventsDrift" {
 			res = regtest.TestSchemaEventsDrift(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testTableChecksum" {
+			res = regtest.TestTableChecksum(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testSchemaEventsFailoverIsolation" {
 			res = regtest.TestSchemaEventsFailoverIsolation(cl, test.ConfigFile, &test)
 		}
@@ -530,6 +582,12 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		if test.Name == "testProxySQLStaleOfflineRowRecovery" {
 			res = regtest.TestProxySQLStaleOfflineRowRecovery(cl, test.ConfigFile, &test)
 		}
+		if test.Name == "testCDCFeedPostgres" {
+			res = regtest.TestCDCFeedPostgres(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testAnalyticChildPostgres" {
+			res = regtest.TestAnalyticChildPostgres(cl, test.ConfigFile, &test)
+		}
 		if test.Name == "testProxySQLPostgresRouting" {
 			res = regtest.TestProxySQLPostgresRouting(cl, test.ConfigFile, &test)
 		}
@@ -541,6 +599,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 		}
 		if test.Name == "testAppMonitorHTTP" {
 			res = regtest.TestAppMonitorHTTP(cl, test.ConfigFile, &test)
+		}
+		if test.Name == "testAppMonitorProduct" {
+			res = regtest.TestAppMonitorProduct(cl, test.ConfigFile, &test)
 		}
 		if test.Name == "testAppCheckInterval" {
 			res = regtest.TestAppCheckInterval(cl, test.ConfigFile, &test)
@@ -578,7 +639,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 	}
 	sort.Strings(keys)
 	for _, v := range keys {
-		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Result %s -> %s", strings.Trim(v+strings.Repeat(" ", 60-len(v)), "test"), allTests[v].Result)
+		// padded to 60 characters; a longer <cluster>/<test> name is not padded (a negative count
+		// panicked, and the test's result was lost in an HTTP 500)
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Result %s -> %s", strings.Trim(v+strings.Repeat(" ", max(0, 60-len(v))), "test"), allTests[v].Result)
 	}
 	cl.CleanAll = false
 	regtest.SaveTestsFromResult(cl, allTests)

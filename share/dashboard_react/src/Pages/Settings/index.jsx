@@ -18,6 +18,9 @@ import RepFailOverSettings from './RepFailOverSettings'
 import RepConfigSettings from './RepConfigSettings'
 import CredentialsSettings from './CredentialsSettings'
 import AnalyticChildSettings from './AnalyticChildSettings'
+import BenchmarkSettings from './BenchmarkSettings'
+import ReplicationFeedSettings from './ReplicationFeedSettings'
+import ReplicationStreamSettings from './ReplicationStreamSettings'
 import AppTemplateRepoSection from './components/AppTemplateRepoSection'
 import { setSetting } from '../../redux/settingsSlice'
 import { useDispatch } from 'react-redux'
@@ -28,8 +31,8 @@ import { useDispatch } from 'react-redux'
 // its own tabs inside (by channel, Cloud18 Support for a Cloud18 cluster).
 const SETUP_GROUPS = [
   { name: 'Connect', sections: ['isCredentialsOpen', 'isConnectionOpen'] },
-  { name: 'High Availability', sections: ['isGeneralOpen', 'isRepFailOverOpen', 'isRejoinOpen', 'isRepConfigOpen', 'isProxiesOpen', 'isAnalyticChildOpen'] },
-  { name: 'Collecting', sections: ['isMonitoringOpen', 'isLogsOpen', 'isGraphsOpen'] },
+  { name: 'High Availability', sections: ['isGeneralOpen', 'isRepFailOverOpen', 'isRejoinOpen', 'isRepConfigOpen', 'isProxiesOpen', 'isAnalyticChildOpen', 'isReplicationFeedOpen', 'isReplicationStreamOpen'] },
+  { name: 'Collecting', sections: ['isMonitoringOpen', 'isLogsOpen', 'isGraphsOpen', 'isBenchmarkOpen'] },
   { name: 'Alerts', sections: ['alerts'] },
   { name: 'Marketplace', sections: ['isCloud18Open', 'isAppTemplateRepoOpen'] },
   { name: 'Plugins', sections: ['isPluginsOpen'] }
@@ -91,7 +94,10 @@ function Settings({ selectedCluster, user, onTabChange, monitor }) {
     isLogsOpen: { title: 'Logs', body: <LogsSettings selectedCluster={selectedCluster} user={user} openConfirmModal={openConfirmModal} /> },
     isRejoinOpen: { title: 'Rejoin', body: <RejoinSettings selectedCluster={selectedCluster} user={user} openConfirmModal={openConfirmModal} /> },
     isAnalyticChildOpen: { title: 'Analytic Child', body: <AnalyticChildSettings selectedCluster={selectedCluster} user={user} /> },
+    isReplicationFeedOpen: { title: 'CDC Feed', body: <ReplicationFeedSettings selectedCluster={selectedCluster} user={user} /> },
+    isReplicationStreamOpen: { title: 'S3 CDC Stream', body: <ReplicationStreamSettings selectedCluster={selectedCluster} user={user} /> },
     isProxiesOpen: { title: 'Proxies', body: <ProxySettings selectedCluster={selectedCluster} user={user} openConfirmModal={openConfirmModal} /> },
+    isBenchmarkOpen: { title: 'Benchmark', body: <BenchmarkSettings selectedCluster={selectedCluster} user={user} /> },
     isGraphsOpen: { title: 'Graphs', body: <GraphSettings selectedCluster={selectedCluster} user={user} openConfirmModal={openConfirmModal} /> },
     // Marketplace (the Cloud18 settings): a sub-tab of its own
     isCloud18Open: { title: 'Cloud18', body: <CloudSettings selectedCluster={selectedCluster} user={user} openConfirmModal={openConfirmModal} /> },

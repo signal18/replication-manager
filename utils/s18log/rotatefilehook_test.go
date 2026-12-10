@@ -5,10 +5,33 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
+// rotateTestDir is a temporary directory removed once the writer's background cleanup has let go of
+// it: the rotation's old-file cleanup runs after the rotation, in its own goroutine, and may still
+// create or remove a file when the test ends (t.TempDir's removal then fails, "directory not empty").
+func rotateTestDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var err error
+		for i := 0; i < 50; i++ {
+			if err = os.RemoveAll(dir); err == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Errorf("remove %s: %v", dir, err)
+	})
+	return dir
+}
+
 func TestNewRotateWriterRotatesOnSize(t *testing.T) {
-	dir := t.TempDir()
+	dir := rotateTestDir(t)
 	logfile := filepath.Join(dir, "log_slow_query.log")
 
 	w, err := NewRotateWriter(RotateFileConfig{

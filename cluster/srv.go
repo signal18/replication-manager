@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -48,19 +49,28 @@ import (
 
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
-	legacyJobLoginAt int64        // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
-	jobBodyAt        int64        // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
-	jobsRunningSince time.Time    // when CheckJobsSilent first saw this server running on the active monitor (zero: not running); the tick only
-	jobStream        atomic.Value // jobStreamAuth: how the server's jobs script signs and checks its streams (OpenJobBody)
-	jobStreamRefused atomic.Value // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
+	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
+	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
+	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
+	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
+	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
+	// the last flashback rejoin stopped before RESET MASTER, its lost transactions not saved: ERR00141 for a day
+	flashbackUnsaved atomic.Pointer[flashbackDropRefusal]
+
+	legacyJobLoginAt int64               // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
+	jobBodyAt        int64               // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
+	jobsRunningSince time.Time           // when CheckJobsSilent first saw this server running on the active monitor (zero: not running); the tick only
+	jobStream        atomic.Value        // jobStreamAuth: how the server's jobs script signs and checks its streams (OpenJobBody)
+	jobStreamRefused atomic.Value        // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
-	jobLoginRefused  atomic.Value // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
+	jobLoginRefused  atomic.Value        // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
 
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
 	Domain                      string                   `json:"domain" groups:"apps""` // Use to store orchestrator CNI domain .<cluster_name>.svc.<cluster_name>
 	ServiceName                 string                   `json:"serviceName"`
 	SourceClusterName           string                   `json:"sourceClusterName" groups:"apps"` //Used to idenfied server added from other clusters linked with multi source
+	FiltersDiffer               string                   `json:"filtersDiffer,omitempty"`         // the filters that differ from the master's (srv_filters.go), "" none
 	Conn                        *sqlx.DB                 `json:"-"`
 	freezeConn                  *sqlx.DB                 `json:"-"` // dedicated 1-session conn holding FLUSH TABLES WITH READ LOCK
 	freezeMu                    sync.Mutex               `json:"-"`
@@ -119,84 +129,89 @@ type ServerMonitor struct {
 	// upgrade with, when it was deferred (DeferJobsUpgrade); nil when not deferred
 	jobsUpgradeDeferred atomic.Pointer[string]
 
-	HaveHealthyReplica          bool                     `json:"HaveHealthyReplica"`
-	HaveEventScheduler          bool                     `json:"eventScheduler"`
-	HaveSemiSync                bool                     `json:"haveSemiSync"`
-	HaveInnodbTrxCommit         bool                     `json:"haveInnodbTrxCommit"`
-	HaveChecksum                bool                     `json:"haveInnodbChecksum"`
-	HaveLogGeneral              bool                     `json:"haveLogGeneral"`
-	HaveBinlog                  bool                     `json:"haveBinlog"`
-	HaveBinlogSync              bool                     `json:"haveBinLogSync"`
-	HaveBinlogRow               bool                     `json:"haveBinlogRow"`
-	HaveBinlogMixed             bool                     `json:"haveBinlogMixed"`
-	HaveBinlogStatement         bool                     `json:"haveBinlogStatement"`
-	HaveBinlogAnnotate          bool                     `json:"haveBinlogAnnotate"`
-	HaveBinlogSlowqueries       bool                     `json:"haveBinlogSlowqueries"`
-	HaveBinlogCompress          bool                     `json:"haveBinlogCompress"`
-	HaveBinlogSlaveUpdates      bool                     `json:"HaveBinlogSlaveUpdates"`
-	HaveGtidStrictMode          bool                     `json:"haveGtidStrictMode"`
-	HaveMySQLGTID               bool                     `json:"haveMysqlGtid"`
-	HaveMariaDBGTID             bool                     `json:"haveMariadbGtid"`
-	HaveSlowQueryLog            bool                     `json:"haveSlowQueryLog"`
-	HavePFSSlowQueryLog         bool                     `json:"havePFSSlowQueryLog"`
-	HaveMetaDataLocksLog        bool                     `json:"haveMetaDataLocksLog"`
-	HaveQueryResponseTimeLog    bool                     `json:"haveQueryResponseTimeLog"`
-	HaveDiskMonitor             bool                     `json:"haveDiskMonitor"`
-	HaveSQLErrorLog             bool                     `json:"haveSQLErrorLog"`
-	HavePFS                     bool                     `json:"havePFS"`
-	HaveWsrep                   bool                     `json:"haveWsrep"`
-	HaveReadOnly                bool                     `json:"haveReadOnly"`
-	HaveNoMasterOnStart         bool                     `json:"haveNoMasterOnStart"`
-	HaveSlaveIdempotent         bool                     `json:"haveSlaveIdempotent"`
-	HaveSlaveOptimistic         bool                     `json:"haveSlaveOptimistic"`
-	HaveSlaveSerialized         bool                     `json:"haveSlaveSerialized"`
-	HaveSlaveAggressive         bool                     `json:"haveSlaveAggressive"`
-	HaveSlaveMinimal            bool                     `json:"haveSlaveMinimal"`
-	HaveSlaveConservative       bool                     `json:"haveSlaveConservative"`
-	IsWsrepSync                 bool                     `json:"isWsrepSync"`
-	IsWsrepDonor                bool                     `json:"isWsrepDonor"`
-	IsWsrepPrimary              bool                     `json:"isWsrepPrimary"`
-	IsMaxscale                  bool                     `json:"isMaxscale"`
-	IsRelay                     bool                     `json:"isRelay"`
-	IsSlave                     bool                     `json:"isSlave"`
-	IsGroupReplicationSlave     bool                     `json:"isGroupReplicationSlave"`
-	IsGroupReplicationMaster    bool                     `json:"isGroupReplicationMaster"`
-	IsVirtualMaster             bool                     `json:"isVirtualMaster"`
-	IsMaintenance               bool                     `json:"isMaintenance"`
-	IsCompute                   bool                     `json:"isCompute"` //Used to idenfied spider compute nide
-	IsDelayed                   bool                     `json:"isDelayed"`
-	IsFull                      bool                     `json:"isFull"`
-	IsConfigGen                 bool                     `json:"isConfigGen"`
-	IsRunningJobs               bool                     `json:"isRunningJobs"`
-	IsDataDiverge               bool                     `json:"isDataDiverge"`
-	Ignored                     bool                     `json:"ignored"`
-	IgnoredRO                   bool                     `json:"ignoredRO"`
-	Prefered                    bool                     `json:"prefered"`
-	PreferedBackup              bool                     `json:"preferedBackup"`
-	InCaptureMode               bool                     `json:"inCaptureMode"`
-	LongQueryTimeSaved          string                   `json:"longQueryTimeSaved"`
-	LongQueryTime               string                   `json:"longQueryTime"`
-	LogOutput                   string                   `json:"logOutput"`
-	SlowQueryLog                string                   `json:"slowQueryLog"`
-	SlowQueryCapture            bool                     `json:"slowQueryCapture"`
-	BinlogDumpThreads           int                      `json:"binlogDumpThreads"`
-	MxsVersion                  int                      `json:"maxscaleVersion"`
-	MxsHaveGtid                 bool                     `json:"maxscaleHaveGtid"`
-	MxsServerName               string                   `json:"maxscaleServerName"` //Unique server Name in maxscale conf
-	MxsServerStatus             string                   `json:"maxscaleServerStatus"`
-	ProxysqlHostgroup           string                   `json:"proxysqlHostgroup"`
-	RelayLogSize                uint64                   `json:"relayLogSize"`
-	Replications                []dbhelper.SlaveStatus   `json:"replications"`
-	LastSeenReplications        []dbhelper.SlaveStatus   `json:"lastSeenReplications"`
-	MasterStatus                dbhelper.MasterStatus    `json:"masterStatus"`
-	SlaveStatus                 *dbhelper.SlaveStatus    `json:"-"`
-	ReplicationSourceName       string                   `json:"replicationSourceName"`
-	DBVersion                   *version.Version         `json:"dbVersion"`
-	Version                     int                      `json:"-"`
-	QPS                         int64                    `json:"qps"`
-	ReplicationGroupCommitSize  float64                  `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
-	ReplicationParallelThreads  int64                    `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
-	lastParallelModeEnforce     time.Time                `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
+	HaveHealthyReplica       bool              `json:"HaveHealthyReplica"`
+	HaveEventScheduler       bool              `json:"eventScheduler"`
+	HaveSemiSync             bool              `json:"haveSemiSync"`
+	HaveInnodbTrxCommit      bool              `json:"haveInnodbTrxCommit"`
+	HaveChecksum             bool              `json:"haveInnodbChecksum"`
+	HaveLogGeneral           bool              `json:"haveLogGeneral"`
+	HaveBinlog               bool              `json:"haveBinlog"`
+	HaveBinlogSync           bool              `json:"haveBinLogSync"`
+	HaveBinlogRow            bool              `json:"haveBinlogRow"`
+	HaveBinlogMixed          bool              `json:"haveBinlogMixed"`
+	HaveBinlogStatement      bool              `json:"haveBinlogStatement"`
+	HaveBinlogAnnotate       bool              `json:"haveBinlogAnnotate"`
+	HaveBinlogSlowqueries    bool              `json:"haveBinlogSlowqueries"`
+	HaveBinlogCompress       bool              `json:"haveBinlogCompress"`
+	HaveBinlogSlaveUpdates   bool              `json:"HaveBinlogSlaveUpdates"`
+	HaveGtidStrictMode       bool              `json:"haveGtidStrictMode"`
+	HaveMySQLGTID            bool              `json:"haveMysqlGtid"`
+	HaveMariaDBGTID          bool              `json:"haveMariadbGtid"`
+	HaveSlowQueryLog         bool              `json:"haveSlowQueryLog"`
+	HavePFSSlowQueryLog      bool              `json:"havePFSSlowQueryLog"`
+	HaveMetaDataLocksLog     bool              `json:"haveMetaDataLocksLog"`
+	HaveQueryResponseTimeLog bool              `json:"haveQueryResponseTimeLog"`
+	HaveDiskMonitor          bool              `json:"haveDiskMonitor"`
+	HaveSQLErrorLog          bool              `json:"haveSQLErrorLog"`
+	HavePFS                  bool              `json:"havePFS"`
+	HaveWsrep                bool              `json:"haveWsrep"`
+	HaveReadOnly             bool              `json:"haveReadOnly"`
+	HaveNoMasterOnStart      bool              `json:"haveNoMasterOnStart"`
+	HaveSlaveIdempotent      bool              `json:"haveSlaveIdempotent"`
+	HaveSlaveOptimistic      bool              `json:"haveSlaveOptimistic"`
+	HaveSlaveSerialized      bool              `json:"haveSlaveSerialized"`
+	HaveSlaveAggressive      bool              `json:"haveSlaveAggressive"`
+	HaveSlaveMinimal         bool              `json:"haveSlaveMinimal"`
+	HaveSlaveConservative    bool              `json:"haveSlaveConservative"`
+	IsWsrepSync              bool              `json:"isWsrepSync"`
+	IsWsrepDonor             bool              `json:"isWsrepDonor"`
+	IsWsrepPrimary           bool              `json:"isWsrepPrimary"`
+	IsMaxscale               bool              `json:"isMaxscale"`
+	IsRelay                  bool              `json:"isRelay"`
+	IsSlave                  bool              `json:"isSlave"`
+	IsGroupReplicationSlave  bool              `json:"isGroupReplicationSlave"`
+	IsGroupReplicationMaster bool              `json:"isGroupReplicationMaster"`
+	IsVirtualMaster          bool              `json:"isVirtualMaster"`
+	IsMaintenance            bool              `json:"isMaintenance"`
+	IsCompute                bool              `json:"isCompute"` //Used to idenfied spider compute nide
+	IsDelayed                bool              `json:"isDelayed"`
+	IsFull                   bool              `json:"isFull"`
+	IsConfigGen              bool              `json:"isConfigGen"`
+	IsRunningJobs            bool              `json:"isRunningJobs"`
+	IsDataDiverge            bool              `json:"isDataDiverge"`
+	Ignored                  bool              `json:"ignored"`
+	IgnoredRO                bool              `json:"ignoredRO"`
+	Prefered                 bool              `json:"prefered"`
+	PreferedBackup           bool              `json:"preferedBackup"`
+	InCaptureMode            bool              `json:"inCaptureMode"`
+	LongQueryTimeSaved       string            `json:"longQueryTimeSaved"`
+	LongQueryTime            string            `json:"longQueryTime"`
+	LogOutput                string            `json:"logOutput"`
+	SlowQueryLog             string            `json:"slowQueryLog"`
+	SlowQueryCapture         bool              `json:"slowQueryCapture"`
+	BinlogDumpThreads        int               `json:"binlogDumpThreads"`
+	MxsVersion               int               `json:"maxscaleVersion"`
+	MxsHaveGtid              bool              `json:"maxscaleHaveGtid"`
+	MxsServerName            string            `json:"maxscaleServerName"` //Unique server Name in maxscale conf
+	MxsServerStatus          string            `json:"maxscaleServerStatus"`
+	ProxysqlHostgroup        string            `json:"proxysqlHostgroup"`
+	RelayLogSize             uint64            `json:"relayLogSize"`
+	Replications             ReplicationList   `json:"replications"`         // every replication writing into this server: its native channels, then the CDC feeds (replication.go); filled by Refresh only
+	LastSeenReplications     ReplicationList   `json:"lastSeenReplications"` // Replications when the server was last seen up
+	ExternalReplicas         []ExternalReplica `json:"externalReplicas"`     // on the master: its replicas in other clusters (cluster_external_replica.go)
+	CrossClusterLink         bool              `json:"crossClusterLink"`
+	// ParentLinkStopped: the WARN0368 of this server (its link from its parent cluster stopped),
+	// set by its cluster's check, so a parent's table shows the stopped link of its child's master
+	ParentLinkStopped          string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
+	MasterStatus               dbhelper.MasterStatus `json:"masterStatus"`
+	SlaveStatus                *dbhelper.SlaveStatus `json:"-"`
+	ReplicationSourceName      string                `json:"replicationSourceName"`
+	DBVersion                  *version.Version      `json:"dbVersion"`
+	Version                    int                   `json:"-"`
+	QPS                        int64                 `json:"qps"`
+	ReplicationGroupCommitSize float64               `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
+	ReplicationParallelThreads int64                 `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
+	lastParallelModeEnforce    time.Time             `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
 
 	// when the managed channel last received from its source and its heartbeat period, for
 	// the false-positive heartbeat check (#2208, srv_heartbeat.go)
@@ -212,25 +227,28 @@ type ServerMonitor struct {
 	heartbeatEnforceFailed       bool
 	heartbeatEnforceFailedPeriod float64
 
-	ReplicationHealth        string                      `json:"replicationHealth"`
-	EventStatus              []dbhelper.Event            `json:"eventStatus"`
-	FullProcessList          []dbhelper.Processlist      `json:"-"`
-	Variables                *config.StringsMap          `json:"-"`
-	GraphiteHost             published[string]           `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
-	PrevVariables            *config.StringsMap          `json:"-"`
-	SensitiveVariables       *config.StringsMap          `json:"-"`
-	VariablesMap             *config.VariablesMap        `json:"-"`
-	EngineInnoDB             *config.StringsMap          `json:"engineInnodb"`
-	ErrorLog                 s18log.HttpLog              `json:"-"`
-	SqlErrorLog              s18log.HttpLog              `json:"-"`
-	AuditLog                 s18log.HttpLog              `json:"-"`
-	SlowLog                  s18log.SlowLog              `json:"-"`
-	Status                   *config.StringsMap          `json:"-"`
-	PrevStatus               *config.StringsMap          `json:"-"`
-	PFSQueries               *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries
-	PFSInstruments           *config.StringsMap          `json:"pfsInstruments"`
-	SlowPFSQueries           *dbhelper.PFSQueriesMap     `json:"-"` //PFS queries from slow
-	DictTables               *dbhelper.TablesMap         `json:"-"`
+	ReplicationHealth  string                  `json:"replicationHealth"`
+	EventStatus        []dbhelper.Event        `json:"eventStatus"`
+	FullProcessList    []dbhelper.Processlist  `json:"-"`
+	Variables          *config.StringsMap      `json:"-"`
+	GraphiteHost       published[string]       `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
+	PrevVariables      *config.StringsMap      `json:"-"`
+	SensitiveVariables *config.StringsMap      `json:"-"`
+	VariablesMap       *config.VariablesMap    `json:"-"`
+	EngineInnoDB       *config.StringsMap      `json:"engineInnodb"`
+	ErrorLog           s18log.HttpLog          `json:"-"`
+	SqlErrorLog        s18log.HttpLog          `json:"-"`
+	AuditLog           s18log.HttpLog          `json:"-"`
+	SlowLog            s18log.SlowLog          `json:"-"`
+	Status             *config.StringsMap      `json:"-"`
+	PrevStatus         *config.StringsMap      `json:"-"`
+	PFSQueries         *dbhelper.PFSQueriesMap `json:"-"` //PFS queries
+	PFSInstruments     *config.StringsMap      `json:"pfsInstruments"`
+	SlowPFSQueries     *dbhelper.PFSQueriesMap `json:"-"` //PFS queries from slow
+	DictTables         *dbhelper.TablesMap     `json:"-"`
+	// ColumnstoreDown: why ColumnStore serves no query at its last probe (checkColumnstoreEngine),
+	// "" when it answers or is not there: ERR00142 while set
+	ColumnstoreDown          string                      `json:"columnstoreDown,omitempty"`
 	Tables                   []dbhelper.Table            `json:"-"`
 	Disks                    []dbhelper.Disk             `json:"-"`
 	Plugins                  *dbhelper.PluginsMap        `json:"-"`
@@ -275,6 +293,9 @@ type ServerMonitor struct {
 	MaxSlowQueryTimestamp    int64                       `json:"maxSlowQueryTimestamp"`
 	WorkLoad                 *config.WorkLoadsMap        `json:"workLoad"`
 	DBUConsumed              *DBUReading                 `json:"dbuConsumed"`
+	// resourceSilentSince: since when the server is up without any sensor reading
+	// (checkResourceSensorSilent)
+	resourceSilentSince time.Time
 	// Per-server consumed-vs-reference axis states (set by CheckResourceConsumed, checkState only,
 	// no action). Over = consumed_axis >= ref x (1 - cap-safety-pct/100); under = consumed_axis <=
 	// ref x (cap-shrink-pct/100); dead-band between = status quo. Config ref = THIS server's
@@ -346,6 +367,9 @@ type ServerMonitor struct {
 	snapshotsRunning            atomic.Int32
 	binlogCopyRunning           atomic.Int32
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
+	logTailersMu                sync.Mutex                         // guards the four log tailers while they are swapped or stopped
+	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
+	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
@@ -360,9 +384,12 @@ type ServerMonitor struct {
 	reseedPhase                 atomic.Value                       // string: one of the ReseedPhase* constants (restore_progress.go), physical reseed/flashback only; empty for paths that don't set it
 	logicalReseedDispatching    atomic.Bool                        // claimed for the duration of an in-flight launchLogicalReseed call, so repeated StateProcessing ticks over the same open WARN0075 can't enter ProcessReseedLogical concurrently
 	physicalJobDispatched       atomic.Bool                        // the physical reseed/flashback armed by SetInReseedBackup was dispatched (dispatchPhysicalJob): its backup is streamed once
-	reseedLinksMu               sync.Mutex                         // guards reseedLinks: the reseed records, the refresh drops (#2093)
-	reseedLinks                 reseedStoppedLinks                 // the channels a reseed stopped and has not started again, WARN0252 while one does not run
+	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
+	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
+	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
+	pendingTag                  pendingTagVars                     // the variables of a tag that changed, kept out of the delta until they converge (srv_cnf_pending_tag.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
+	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
 	restoreKeptMu               sync.Mutex                         // guards restoreKept
 	restoreKept                 []string                           // the tables the last logical restore kept as the server has them (MySQL refuses their DDL), WARN0280 while any
 	logicalRestoreGatePurging   atomic.Bool                        // a binlog rotation of that restore is being handled
@@ -413,21 +440,26 @@ type SlaveVariables struct {
 type serverList []*ServerMonitor
 
 const (
-	stateFailed       string = "Failed"
-	stateMaster       string = "Master"
-	stateSlave        string = "Slave"
-	stateSlaveErr     string = "SlaveErr"
-	stateSlaveLate    string = "SlaveLate"
-	stateMaintenance  string = "Maintenance"
-	stateUnconn       string = "StandAlone"
-	stateErrorAuth    string = "ErrorAuth"
-	stateSuspect      string = "Suspect"
-	stateShard        string = "Shard"
-	stateProv         string = "Provision"
-	stateMasterAlone  string = "MasterAlone"
-	stateRelay        string = "Relay"
-	stateRelayErr     string = "RelayErr"
-	stateRelayLate    string = "RelayLate"
+	stateFailed      string = "Failed"
+	stateMaster      string = "Master"
+	stateSlave       string = "Slave"
+	stateSlaveErr    string = "SlaveErr"
+	stateSlaveLate   string = "SlaveLate"
+	stateMaintenance string = "Maintenance"
+	stateUnconn      string = "StandAlone"
+	stateErrorAuth   string = "ErrorAuth"
+	stateSuspect     string = "Suspect"
+	stateShard       string = "Shard"
+	stateProv        string = "Provision"
+	stateMasterAlone string = "MasterAlone"
+	stateRelay       string = "Relay"
+	stateRelayErr    string = "RelayErr"
+	stateRelayLate   string = "RelayLate"
+	// an index link of a CDC child (cdc:index-<index>) in its child's servers table: a replica row
+	// of its own, an index, not a server (replicationLinkState)
+	stateSlaveIdx     string = "SlaveIdx"
+	stateSlaveIdxErr  string = "SlaveIdxErr"
+	stateSlaveIdxLate string = "SlaveIdxLate"
 	stateWsrep        string = "Wsrep"
 	stateWsrepDonor   string = "WsrepDonor"
 	stateWsrepLate    string = "WsrepUnsync"
@@ -472,7 +504,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 		// ran its MySQL query at start: column "engine" does not exist)
 		server.DBVersion.Flavor = "PostgreSQL"
 	}
-	server.ServiceName = cluster.Name + "/svc/" + server.Name
 	server.IsGroupReplicationSlave = false
 	server.IsGroupReplicationMaster = false
 	server.JobResults = config.NewTasksMap()
@@ -489,6 +520,10 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	} else {
 		server.SourceClusterName = cluster.Name
 	}
+	// The orchestrator service is the owning cluster's: a child's server that the parent
+	// monitors (AddChildServers) is the child's service, never the parent's service of the same
+	// short name (dev3: the child's db1 carried dev3/svc/db1, the parent master's service).
+	server.ServiceName = server.SourceClusterName + "/svc/" + server.Name
 
 	if server.Domain != "" {
 		// server.Domain comes from GetDomain()/GetDomainHeadCluster()
@@ -562,11 +597,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 
 	server.InitLogTailers()
 
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
-
 	// Prevent child cluster as prefered
 	if server.SourceClusterName == cluster.Name {
 		server.SetIgnored(cluster.IsInIgnoredHosts(server))
@@ -614,10 +644,13 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	return server, err
 }
 
+// InitLogTailers (re)starts the four fetched-DB-log tailers, their watchers and
+// fresh ring buffers. Tailers already running are stopped first, so a second call
+// (ForgetInstance re-arms them on emptied files) never leaves the old ones behind.
 func (server *ServerMonitor) InitLogTailers() {
 	cluster := server.ClusterGroup
 
-	server.startLogTailers()
+	server.StopLogTailers()
 	server.ErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorErrorLogLength)
 	server.SlowLog = s18log.NewSlowLog(cluster.Conf.MonitorLongQueryLogLength)
 	server.SqlErrorLog = s18log.NewHttpLog(cluster.Conf.MonitorSqlErrorLogLength)
@@ -629,6 +662,7 @@ func (server *ServerMonitor) InitLogTailers() {
 		sz = cluster.Conf.MonitorBinlogEventLogLength
 	}
 	server.BinlogEventLog = s18log.NewBinlogEventLog(sz)
+	server.startLogTailers()
 }
 
 // startLogTailers opens tail.Tail instances for the four fetched DB log
@@ -637,6 +671,11 @@ func (server *ServerMonitor) InitLogTailers() {
 // location change).
 func (server *ServerMonitor) startLogTailers() {
 	cluster := server.ClusterGroup
+	if server.released.Load() {
+		return // the monitor left its cluster: nothing may follow its files any more
+	}
+	server.logTailersMu.Lock()
+	defer server.logTailersMu.Unlock()
 
 	var err error
 	server.ErrorLogTailer, err = server.NewLogTailer("error")
@@ -655,6 +694,20 @@ func (server *ServerMonitor) startLogTailers() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Cannot open sql error log tailer for %s: %s", server.URL, err)
 	}
+	// each watcher reads the tailer it is given until that tailer stops (its Lines
+	// channel closes): stopping the tailer is what ends the watcher
+	if server.ErrorLogTailer != nil {
+		go server.errorLogWatch(server.ErrorLogTailer)
+	}
+	if server.SlowLogTailer != nil {
+		go server.slowLogWatch(server.SlowLogTailer)
+	}
+	if server.AuditLogTailer != nil {
+		go server.auditLogWatch(server.AuditLogTailer)
+	}
+	if server.SqlErrorLogTailer != nil {
+		go server.sqlErrorLogWatch(server.SqlErrorLogTailer)
+	}
 }
 
 // RestartLogTailers stops the currently running fetched-DB-log tailers and
@@ -667,20 +720,8 @@ func (server *ServerMonitor) startLogTailers() {
 // not a switch to a different path, so without this the tailers would keep
 // reading the stale legacy/backup-backed file until repman restarts.
 func (server *ServerMonitor) RestartLogTailers() {
-	for _, t := range []*tail.Tail{server.ErrorLogTailer, server.SlowLogTailer, server.AuditLogTailer, server.SqlErrorLogTailer} {
-		if t == nil {
-			continue
-		}
-		t.Stop()
-		t.Cleanup()
-	}
-
+	server.StopLogTailers()
 	server.startLogTailers()
-
-	go server.ErrorLogWatcher()
-	go server.SlowLogWatcher()
-	go server.AuditLogWatcher()
-	go server.SqlErrorLogWatcher()
 }
 
 // NewLogTailer opens a tailer on the canonical path for one fetched DB log
@@ -836,6 +877,10 @@ func (cluster *Cluster) IsActiveStagingServer(server *ServerMonitor) bool {
 func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	cluster := server.ClusterGroup
 	defer wg.Done()
+	// the phase CheckLate reads when this check outlives its deadline: only the connect (bounded
+	// by db-servers-connect-timeout) counts a failure, a late collection never does
+	server.monitorPhase.Store(serverPhaseConnect)
+	defer server.monitorPhase.Store(serverPhaseIdle)
 
 	if cluster.vmaster != nil {
 		if cluster.vmaster.ServerID == server.ServerID {
@@ -852,11 +897,16 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		conn, connPort, err = server.getNewDBConnPort()
 		server.MonitorPort = connPort
 	case "agent":
+		// bounded like a connect: the agent check is the ping of this check type
+		agentClient := &http.Client{Timeout: time.Duration(cluster.Conf.Timeout) * time.Second}
 		var resp *http.Response
-		resp, err = http.Get("http://" + server.Host + ":10001/check/")
-		if resp.StatusCode != 200 {
-			// if 404, consider server down or agent killed. Don't initiate anything
-			err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+		resp, err = agentClient.Get("http://" + server.Host + ":10001/check/")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				// if 404, consider server down or agent killed. Don't initiate anything
+				err = fmt.Errorf("HTTP Response Code Error: %d", resp.StatusCode)
+			}
 		}
 	}
 
@@ -972,7 +1022,8 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		return
 	}
 
-	// From here we have a new connection
+	// From here we have a new connection: what follows is the collection
+	server.monitorPhase.Store(serverPhaseCollect)
 
 	// Down-to-up transition: server.State here still reflects the previous
 	// tick (nothing below has mutated it yet), so IsDown() correctly means
@@ -1046,7 +1097,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	}
 	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,LvlInfo, "niac %s: %s", server.URL, server.DBVersion)
 	var ss dbhelper.SlaveStatus
-	ss, _, errss := dbhelper.GetSlaveStatus(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
+	ss, _, errss := server.ReplicationLink().Status()
 	// We have no replicatieon can this be the old master
 	//  1617 is no multi source channel found
 	noChannel := false
@@ -1116,7 +1167,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 				} else {
 					// async: a reseed can run for hours/days; never block the monitor
 					// loop. RejoinMaster's rejoinInProgress guard makes the spawn safe.
-					go server.RejoinMaster()
+					go server.ReplicationLink().Rejoin()
 				}
 			} else {
 				// Name the ACTUAL failing gate: this used to always print "Auto Rejoin
@@ -1231,8 +1282,8 @@ func (server *ServerMonitor) ProcessFailedSlave() {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Rexep failed replication-restart-on-sqlerror-match %s %s", cluster.Conf.ReplicationRestartOnSQLErrorMatch, err)
 			} else if matched {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rexep restart slave  %s  matching: %s", cluster.Conf.ReplicationRestartOnSQLErrorMatch, ss.LastSQLError.String)
-				server.SkipReplicationEvent()
-				server.StartSlave()
+				server.SkipReplicationEvent(LinkBySQLErrorRestart)
+				server.ReplicationLink().Start(LinkBySQLErrorRestart)
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Skip event and restart slave on %s", server.URL)
 			}
 		}
@@ -1304,7 +1355,12 @@ func (server *ServerMonitor) Refresh() error {
 		server.DBVersion, logs, err = dbhelper.GetDBVersion(server.Conn)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database version %s %s", server.URL, err)
 
-		vars, logs, err := dbhelper.GetVariables(server.Conn, server.DBVersion)
+		// the server's own variables read: its GTID_EXECUTED is the complete set (a MySQL/Percona 5.7+ variables table cuts it at
+		// 1,024 characters) and is there only when this read completed, the one value server.Variables, GTIDExecuted, GTIDBinlogPos
+		// and CurrentGtid are all made from
+		vars, logs, err := dbhelper.GetServerVariables(server.Conn, server.DBVersion)
+		gtidExecuted, gtidRead := vars["GTID_EXECUTED"]
+		checkedGTID := server.DBVersion.IsMySQLOrPerconaGreater57() // the MySQL/Percona 5.7+ path: the only one whose GTID snapshot is published below
 		if err == nil && server.DBVersion != nil && server.DBVersion.IsPostgreSQL() {
 			if _, ok := vars["HOSTNAME"]; !ok {
 				// PostgreSQL has no hostname setting: the graphite series of the server
@@ -1316,6 +1372,12 @@ func (server *ServerMonitor) Refresh() error {
 				vars["HOSTNAME"] = strings.ToUpper(server.Host)
 			}
 		}
+		if !gtidRead && checkedGTID && server.GTIDBinlogPos != nil {
+			// this read did not acquire a GTID set (it failed, or the row is missing): server.Variables, rebuilt below from what was read,
+			// keeps the last set a read did acquire, the one the GTID fields hold, so the raw and the derived values agree. That
+			// set is not fresh. With no such set (a first read that failed) the key stays absent: no empty set stands for it.
+			vars["GTID_EXECUTED"] = server.GTIDExecuted
+		}
 		server.Variables = config.FromNormalStringMap(server.Variables, vars)
 		server.GraphiteHost.Store(server.graphiteHostname())
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
@@ -1323,7 +1385,18 @@ func (server *ServerMonitor) Refresh() error {
 			return nil
 		}
 
-		vars, _, err = dbhelper.GetVariablesCase(server.Conn, server.DBVersion, "LOWER")
+		if checkedGTID {
+			// the GTID snapshot of a MySQL/Percona 5.7+ server (its set, the lists made from it and its UUID hash) is published here, with the
+			// read that acquired it and not after the case-kept read below, so that a failure of that read leaves it consistent with
+			// server.Variables. The other engines publish their GTID fields where they always did, after that read
+			if gtidRead {
+				server.setMySQLGTIDSnapshot(gtidExecuted, vars["SERVER_UUID"])
+			} else {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "No GTID_EXECUTED read from %s: its GTID snapshot stays the previous one", server.URL)
+			}
+		}
+
+		vars, _, err = dbhelper.GetServerVariablesCase(server.Conn, server.DBVersion, "LOWER")
 		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 		if err != nil {
 			return nil
@@ -1502,12 +1575,18 @@ func (server *ServerMonitor) Refresh() error {
 					server.DomainID = uint64(sid)
 				}
 			} else {
-				server.GTIDBinlogPos = gtid.NewMySQLList(server.Variables.Get("GTID_EXECUTED"), server.GetCluster().GetCrcTable())
-				server.GTIDExecuted = server.Variables.Get("GTID_EXECUTED")
-				server.CurrentGtid = server.GTIDBinlogPos
+				if !checkedGTID {
+					// outside the MySQL/Percona 5.7+ path (MySQL before 5.7, an unknown flavor) the GTID fields and the UUID hash are
+					// made here, after the case-kept read, as they always were; the 5.7+ snapshot was published with the variables read above
+					server.GTIDBinlogPos = gtid.NewMySQLList(server.Variables.Get("GTID_EXECUTED"), server.GetCluster().GetCrcTable())
+					server.GTIDExecuted = server.Variables.Get("GTID_EXECUTED")
+					server.CurrentGtid = server.GTIDBinlogPos
+				}
 				server.SlaveGtid = gtid.NewList(server.Variables.Get("GTID_SLAVE_POS"))
-				server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(server.Variables.Get("SERVER_UUID"))), server.GetCluster().GetCrcTable())
-				//		fmt.Fprintf(os.Stdout, "gniac2 "+strings.ToUpper(server.Variables.Get("SERVER_UUID"))+" "+strconv.FormatUint(server.HashUUID, 10))
+				if !checkedGTID {
+					server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(server.Variables.Get("SERVER_UUID"))), server.GetCluster().GetCrcTable())
+					//		fmt.Fprintf(os.Stdout, "gniac2 "+strings.ToUpper(server.Variables.Get("SERVER_UUID"))+" "+strconv.FormatUint(server.HashUUID, 10))
+				}
 			}
 			// group replication is MySQL/Percona: its role was read in the MariaDB branch
 			// only, so never on a server that can run it (#2170)
@@ -1670,16 +1749,12 @@ func (server *ServerMonitor) Refresh() error {
 
 	// SHOW SLAVE STATUS
 
-	if (!cluster.Conf.MxsBinlogOn || !server.IsMaxscale) && server.DBVersion.IsMariaDB() || server.DBVersion.IsPostgreSQL() {
-		server.Replications, logs, err = dbhelper.GetAllSlavesStatus(server.Conn, server.DBVersion)
-		if len(server.Replications) > 0 && err == nil && server.DBVersion.IsPostgreSQL() && server.ReplicationSourceName == "" {
-			//setting first subscription if we don't have one
-			server.ReplicationSourceName = server.Replications[0].ConnectionName.String
-		}
-	} else {
-		server.Replications, logs, err = dbhelper.GetChannelSlaveStatus(server.Conn, server.DBVersion)
-	}
+	var native ReplicationList
+	native, logs, err = server.refreshNativeLinks()
 	cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get slaves status %s %s", server.URL, err)
+	// one list: the native channels, then the CDC feeds that write into this server
+	// (replication_cdc.go), stored at once
+	server.Replications = append(native, cluster.cdcFeedsOf(server)...)
 
 	// select a replication status get an err if repliciations array is empty
 	server.SlaveStatus, err = server.GetSlaveStatus(server.ReplicationSourceName)
@@ -1691,6 +1766,13 @@ func (server *ServerMonitor) Refresh() error {
 		} else {
 			server.IsSlave = false
 		}
+		// no channel of replication-source-name: a child cluster's master replicates from its
+		// parent through the parent's name, not its own. Its GTID mode is its links' (a GTID
+		// channel to the parent, or a CDC feed, which always replicates by GTID), never left at
+		// its zero value: the GUI and the positions read it (dev4-dwh 30/11: binlog file:pos
+		// shown for a GTID link; an index-mode child, which has CDC feeds and no native channel,
+		// was shown positional)
+		server.HaveMariaDBGTID = server.DBVersion.IsMariaDB() && linksUseGTID(server.Replications)
 	} else {
 
 		server.IsSlave = true
@@ -1708,8 +1790,10 @@ func (server *ServerMonitor) Refresh() error {
 				sid = src.ServerID
 			}
 			server.SlaveStatus.MasterServerID = sid
-			for i := range server.Replications {
-				server.Replications[i].MasterServerID = sid
+			for _, r := range server.NativeReplications() {
+				if row := mutableRow(r); row != nil {
+					row.MasterServerID = sid
+				}
 			}
 
 			server.SlaveGtid = gtid.NewList(server.SlaveStatus.GtidSlavePos.String)
@@ -1721,7 +1805,9 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveMariaDBGTID = false
 			}
 			if server.DBVersion.IsMySQLOrPerconaGreater57() && server.HasGTIDReplication() {
-				server.SlaveGtid = gtid.NewList(server.SlaveStatus.ExecutedGtidSet.String)
+				// MySQL and Percona: the executed set through the MySQL GTID abstraction, which maps a UUID set onto the
+				// same model as a MariaDB GTID (the MariaDB parser read a number out of the source UUID, #2451)
+				server.SlaveGtid = gtid.NewMySQLList(server.SlaveStatus.ExecutedGtidSet.String, cluster.GetCrcTable())
 			}
 			server.AddReplicationTag(server.SlaveStatus.ReplicateDoTable.String != "" ||
 				server.SlaveStatus.ReplicateDoDB.String != "" ||
@@ -1761,8 +1847,11 @@ func (server *ServerMonitor) Refresh() error {
 		}
 	}
 	server.ReplicationHealth = server.CheckReplication()
-	server.checkReseedStoppedLinks() // WARN0252: links a reseed stopped and that do not run (#2093)
+	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
+	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
+	server.checkFilters()            // WARN0374: filters that differ from the master's refuse it as a candidate
 	server.checkLogicalRestoreGate() // WARN0254: a restore with the binlog on paused for its replicas (#2124)
+	server.checkChecksumWait()       // WARN0086: a table checksum waiting for this replica (#2465)
 	server.checkRestoreKeptTables()  // WARN0280: tables the last restore kept as the server has them
 
 	if server.IsSlave {
@@ -1786,6 +1875,7 @@ func (server *ServerMonitor) Refresh() error {
 	if server.HasHighNumberSlowQueries() {
 		cluster.SetState("WARN0088", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["WARN0088"], server.URL), ServerUrl: server.URL, ErrFrom: "MON"})
 	}
+	server.setColumnstoreDownState()
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {
 		if cluster.StateMachine.GetHeartbeats()%60 == 0 {
@@ -1795,6 +1885,8 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveMetaDataLocksLog = server.HasInstallPlugin("METADATA_LOCK_INFO")
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
+				server.checkEnginesBundle()
+				server.checkColumnstoreEngine()
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
 			server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
@@ -1844,7 +1936,7 @@ func (server *ServerMonitor) freeze() bool {
 		}
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes stopping all slaves on %s", server.URL)
-	logs, err := server.StopAllSlaves()
+	logs, err := server.StopAllSlaves(LinkByFreeze)
 	cluster.LogSQL(logs, err, server.URL, "Freeze", config.LvlInfo, "Could not stop replicas source on %s ", server.URL)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes set read only on %s", server.URL)
 	logs, err = server.SetReadOnly()
@@ -1898,11 +1990,20 @@ func (server *ServerMonitor) freeze() bool {
 	return true
 }
 
+// relayLogStatus is the status row of the managed channel (replication-source-name) that
+// ReadAllRelayLogs waits on. The first read named the default channel "" (since 2019): with a
+// named channel it found no row, its empty Using_Gtid ended the wait at once, and the failover
+// reset a candidate that had not applied its relay log (a test failover: IO at 1309861, applied
+// 1308314, 1547 received transactions dropped, the old master then rejoined as not diverged).
+func (server *ServerMonitor) relayLogStatus() (dbhelper.SlaveStatus, string, error) {
+	return dbhelper.GetMSlaveStatus(server.Conn, server.ClusterGroup.Conf.MasterConn, server.DBVersion)
+}
+
 func (server *ServerMonitor) ReadAllRelayLogs() error {
 	cluster := server.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Reading all relay logs on %s", server.URL)
 	if server.DBVersion.IsMariaDB() && server.HaveMariaDBGTID {
-		ss, logs, err := dbhelper.GetMSlaveStatus(server.Conn, "", server.DBVersion)
+		ss, logs, err := server.relayLogStatus()
 		cluster.LogSQL(logs, err, server.URL, "ReadAllRelayLogs", config.LvlInfo, "Could not get slave status %s %s", server.URL, err)
 		if err != nil {
 			return err
@@ -1915,7 +2016,7 @@ func (server *ServerMonitor) ReadAllRelayLogs() error {
 
 		for !myGtid_Slave_Pos.Equal(myGtid_IO_Pos) && ss.UsingGtid.String != "" && ss.GtidSlavePos.String != "" && server.State != stateFailed {
 			server.Refresh()
-			ss, logs, err = dbhelper.GetMSlaveStatus(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
+			ss, logs, err = server.relayLogStatus()
 			cluster.LogSQL(logs, err, server.URL, "ReadAllRelayLogs", config.LvlInfo, "Could not get slave status %s %s", server.URL, err)
 
 			if err != nil {
@@ -1928,7 +2029,7 @@ func (server *ServerMonitor) ReadAllRelayLogs() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting sync IO_Pos:%s, Slave_Pos:%s", myGtid_IO_Pos.Sprint(), myGtid_Slave_Pos.Sprint())
 		}
 	} else {
-		ss, logs, err := dbhelper.GetSlaveStatus(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
+		ss, logs, err := server.ReplicationLink().Status()
 		cluster.LogSQL(logs, err, server.URL, "ReadAllRelayLogs", config.LvlInfo, "Could not get slave status %s %s", server.URL, err)
 		if err != nil {
 			return err
@@ -1938,7 +2039,7 @@ func (server *ServerMonitor) ReadAllRelayLogs() error {
 			if ss.MasterLogFile == ss.RelayMasterLogFile && ss.ReadMasterLogPos == ss.ExecMasterLogPos {
 				break
 			}
-			ss, logs, err = dbhelper.GetSlaveStatus(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
+			ss, logs, err = server.ReplicationLink().Status()
 			cluster.LogSQL(logs, err, server.URL, "ReadAllRelayLogs", config.LvlErr, "Could not get slave status %s %s", server.URL, err)
 			if err != nil {
 				return err
@@ -1951,6 +2052,18 @@ func (server *ServerMonitor) ReadAllRelayLogs() error {
 		}
 	}
 	return nil
+}
+
+// setMySQLGTIDSnapshot publishes the GTID snapshot of a MySQL or Percona server: the executed set it holds, the lists made from it and
+// the hash of its UUID (the identity the election adds for the primary's own transactions), all from the one variables read that
+// acquired them. The latest snapshot replaces the previous one and nothing accumulates. A refresh whose read did not acquire the set
+// does not call it: the previous snapshot stays, the zero value before a first one, which the election reads as no reference.
+func (server *ServerMonitor) setMySQLGTIDSnapshot(executed, serverUUID string) {
+	crc := server.GetCluster().GetCrcTable()
+	server.GTIDBinlogPos = gtid.NewMySQLList(executed, crc)
+	server.GTIDExecuted = executed
+	server.CurrentGtid = server.GTIDBinlogPos
+	server.HashUUID = crc64.Checksum([]byte(strings.ToUpper(serverUUID)), crc)
 }
 
 func (server *ServerMonitor) LogReplPostion() {
@@ -1997,74 +2110,6 @@ func (server *ServerMonitor) delete(sl *serverList) {
 	*sl = lsm
 }
 
-func (server *ServerMonitor) StopSlave() (string, error) {
-	cluster := server.ClusterGroup
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	return dbhelper.StopSlave(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
-}
-
-func (server *ServerMonitor) StopSlaveChannel(channel string) (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	return dbhelper.StopSlave(server.Conn, channel, server.DBVersion)
-}
-
-func (server *ServerMonitor) StopAllSlaves() (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	sql := ""
-	var lasterror error
-	for _, rep := range server.Replications {
-		res, errslave := dbhelper.StopSlave(server.Conn, rep.ConnectionName.String, server.DBVersion)
-		sql += res
-		if errslave != nil {
-			lasterror = errslave
-		}
-	}
-
-	return sql, lasterror
-}
-
-func (server *ServerMonitor) StopAllExtraSourceSlaves() (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	cluster := server.ClusterGroup
-	sql := ""
-	var lasterror error
-	for _, rep := range server.Replications {
-		if rep.ConnectionName.String != cluster.Conf.MasterConn {
-			res, errslave := dbhelper.StopSlave(server.Conn, rep.ConnectionName.String, server.DBVersion)
-			sql += res
-			if errslave != nil {
-				lasterror = errslave
-			}
-		}
-	}
-
-	return sql, lasterror
-}
-
-func (server *ServerMonitor) StartSlave() (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection")
-	}
-	cluster := server.ClusterGroup
-	return dbhelper.StartSlave(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
-
-}
-
-func (server *ServerMonitor) StartSlaveChannel(channel string) (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection")
-	}
-	return dbhelper.StartSlave(server.Conn, channel, server.DBVersion)
-}
-
 func (server *ServerMonitor) ResetMaster() (string, error) {
 	if server.Conn == nil {
 		return "", errors.New("No database connection pool")
@@ -2075,34 +2120,6 @@ func (server *ServerMonitor) ResetMaster() (string, error) {
 
 func (server *ServerMonitor) ResetPFSQueries() error {
 	return server.ExecQueryNoBinLog("truncate performance_schema.events_statements_summary_by_digest", 5*time.Second)
-}
-
-func (server *ServerMonitor) StopSlaveIOThread() (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	cluster := server.ClusterGroup
-	return dbhelper.StopSlaveIOThread(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
-}
-
-func (server *ServerMonitor) StopSlaveSQLThread() (string, error) {
-	if server.Conn == nil {
-		return "", errors.New("No database connection pool")
-	}
-	cluster := server.ClusterGroup
-	return dbhelper.StopSlaveSQLThread(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
-}
-
-func (server *ServerMonitor) ResetSlave() (string, error) {
-	cluster := server.ClusterGroup
-	return dbhelper.ResetSlave(server.Conn, true, cluster.Conf.MasterConn, server.DBVersion)
-}
-
-// ResetSlavePositions clears the managed channel's positions and relay logs and keeps the
-// link (RESET SLAVE without ALL): what a reseed may do, never delete the link (law T27, #2093).
-func (server *ServerMonitor) ResetSlavePositions() (string, error) {
-	cluster := server.ClusterGroup
-	return dbhelper.ResetSlave(server.Conn, false, cluster.Conf.MasterConn, server.DBVersion)
 }
 
 func (server *ServerMonitor) FlushLogs() (string, error) {
@@ -2133,13 +2150,6 @@ func (server *ServerMonitor) Uprovision() {
 func (server *ServerMonitor) Provision() {
 	cluster := server.ClusterGroup
 	cluster.OpenSVCProvisionDatabaseService(server)
-}
-
-func (server *ServerMonitor) SkipReplicationEvent() {
-	cluster := server.ClusterGroup
-	server.StopSlave()
-	dbhelper.SkipBinlogEvent(server.Conn, cluster.Conf.MasterConn, server.DBVersion)
-	server.StartSlave()
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {
@@ -2299,7 +2309,7 @@ func (server *ServerMonitor) SaveInfos() error {
 	clsave.Variables = server.SensitiveVariables.ToNewMap()
 	clsave.Status = server.Status.ToNewMap()
 	clsave.ProcessList = server.FullProcessList
-	clsave.SlaveStatus = server.LastSeenReplications
+	clsave.SlaveStatus = server.LastSeenReplications.OfKind(ReplicationKindNative).Rows()
 	clsave.MaxSlowQueryTimestamp = server.MaxSlowQueryTimestamp
 	// DictTables saved separately in dicttables.json (not pushed to git)
 	if server.JobResults != nil {
@@ -2362,6 +2372,11 @@ func (server *ServerMonitor) ReloadDictTables(legacyTables map[string]*dbhelper.
 	}
 	var tottablesize, totindexsize int64
 	for k, v := range tables {
+		// no checksum survives a restart: one saved running (PR) or waiting (WA) never
+		// ends, and kept ChecksumIsRunning true for good (#2465)
+		if v != nil && (v.TableSync == "PR" || v.TableSync == "WA") {
+			v.TableSync = ""
+		}
 		server.DictTables.Set(k, v)
 		tottablesize += v.DataLength
 		totindexsize += v.IndexLength
@@ -2456,11 +2471,7 @@ func (server *ServerMonitor) CaptureLoop(start int64) {
 		clsave.Status, logs, err = dbhelper.GetStatus(server.Conn, server.DBVersion, server.HasLogMutex(), server.HasLogLatch(), server.HasLogPFSMemory())
 		cluster.LogSQL(logs, err, server.URL, "CaptureLoop", config.LvlDbg, "Failed Status for server %s: %s ", server.URL, err)
 
-		if (!cluster.Conf.MxsBinlogOn || !server.IsMaxscale) && server.DBVersion.IsMariaDB() {
-			clsave.SlaveSatus, logs, err = dbhelper.GetAllSlavesStatus(server.Conn, server.DBVersion)
-		} else {
-			clsave.SlaveSatus, logs, err = dbhelper.GetChannelSlaveStatus(server.Conn, server.DBVersion)
-		}
+		clsave.SlaveSatus, logs, err = server.readNativeLinks((!cluster.Conf.MxsBinlogOn || !server.IsMaxscale) && server.DBVersion.IsMariaDB())
 		cluster.LogSQL(logs, err, server.URL, "CaptureLoop", config.LvlDbg, "Failed Slave Status for server %s: %s ", server.URL, err)
 
 		saveJSON, _ := json.MarshalIndent(clsave, "", "\t")
@@ -2631,7 +2642,7 @@ func (server *ServerMonitor) ShutdownClean() error {
 	return nil
 }
 
-func (server *ServerMonitor) ChangeMasterTo(master *ServerMonitor, master_use_gitd string) error {
+func (server *ServerMonitor) ChangeMasterTo(master *ServerMonitor, master_use_gitd string, reason string) error {
 	logs := ""
 	cluster := server.ClusterGroup
 	var err error
@@ -2642,7 +2653,8 @@ func (server *ServerMonitor) ChangeMasterTo(master *ServerMonitor, master_use_gi
 	hasMyGTID := server.HasMySQLGTID()
 	if cluster.Conf.MultiMasterGrouprep {
 		//MySQL group replication
-		logs, err = server.ChangeMaster(cluster.GetChangeMasterBaseOptForReplGroup(server))
+		opt := cluster.GetChangeMasterBaseOptForReplGroup(server)
+		logs, err = server.ReplicationLink().ChangeSource(SourceOf(opt), opt, reason)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Group Replication bootstrapped for %v", server.URL)
 	} else if !cluster.Conf.ForceSlaveNoGtid && server.DBVersion.IsMariaDB() && server.DBVersion.Major >= 10 {
 		//mariadb using GTID
@@ -2653,13 +2665,13 @@ func (server *ServerMonitor) ChangeMasterTo(master *ServerMonitor, master_use_gi
 		}
 		changemasteropt := cluster.GetChangeMasterBaseOptForSlave(server, master, server.IsDelayed)
 		changemasteropt.Mode = master_use_gitd
-		logs, err = server.ChangeMaster(changemasteropt)
+		logs, err = server.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, reason)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication bootstrapped on %s with %s as master", server.URL, master.URL)
 	} else if hasMyGTID && !cluster.Conf.ForceSlaveNoGtid {
 		// MySQL GTID
 		changemasteropt := cluster.GetChangeMasterBaseOptForSlave(server, master, server.IsDelayed)
 		changemasteropt.Mode = "MASTER_AUTO_POSITION"
-		logs, err = server.ChangeMaster(changemasteropt)
+		logs, err = server.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, reason)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication bootstrapped on %s with MySQL GTID replication style and %s as master", server.URL, master.URL)
 
 	} else {
@@ -2667,13 +2679,13 @@ func (server *ServerMonitor) ChangeMasterTo(master *ServerMonitor, master_use_gi
 		changemasteropt.Mode = "POSITIONAL"
 		changemasteropt.Logfile = master.BinaryLogFile
 		changemasteropt.Logpos = master.BinaryLogPos
-		logs, err = server.ChangeMaster(changemasteropt)
+		logs, err = server.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, reason)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication bootstrapped on %s with old replication style and %s as master", server.URL, master.URL)
 	}
 	if err != nil {
 		cluster.LogSQL(logs, err, server.URL, "BootstrapReplication", config.LvlErr, "Replication can't be bootstrap for server %s with %s as master: %s ", server.URL, master.URL, err)
 	}
-	_, err = server.StartSlave()
+	_, err = server.ReplicationLink().Start(reason)
 	if err != nil {
 		err = errors.New(fmt.Sprintln("Can't start slave: ", err))
 	}
@@ -2692,36 +2704,6 @@ func (server *ServerMonitor) CertificatesReload() error {
 	_, err := server.Conn.Exec(cmd)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reload certificatd %s", err)
-		return err
-	}
-	return nil
-}
-
-// setGroupReplicationAllowlist names the cluster's servers as the hosts allowed to join,
-// before group replication starts (#2164). A failure is logged: the start goes on.
-func (server *ServerMonitor) setGroupReplicationAllowlist() {
-	cluster := server.ClusterGroup
-	logs, err := dbhelper.SetGroupReplicationAllowlist(server.Conn, server.DBVersion, cluster.GetGroupReplicationWhiteList())
-	cluster.LogSQL(logs, err, server.URL, "SetGroupReplicationAllowlist", config.LvlErr, "Group replication allowlist can't be set on server %s: %s", server.URL, err)
-}
-
-func (server *ServerMonitor) BootstrapGroupReplication() error {
-	server.setGroupReplicationAllowlist()
-	logs, err := dbhelper.BootstrapGroupReplication(server.Conn, server.DBVersion)
-	cluster := server.ClusterGroup
-	if err != nil {
-		cluster.LogSQL(logs, err, server.URL, "BootstrapReplication", config.LvlErr, "Group Replication can't be bootstrap on server %s :%s ", server.URL, err)
-		return err
-	}
-	return nil
-}
-
-func (server *ServerMonitor) StartGroupReplication() error {
-	server.setGroupReplicationAllowlist()
-	logs, err := dbhelper.StartGroupReplication(server.Conn, server.DBVersion)
-	cluster := server.ClusterGroup
-	if err != nil {
-		cluster.LogSQL(logs, err, server.URL, "BootstrapReplication", config.LvlErr, "Group Replication can't be joined on server %s :%s ", server.URL, err)
 		return err
 	}
 	return nil
@@ -2813,7 +2795,7 @@ func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
 		return nil
 	}
 
-	srvname := cluster.Name + "/svc/" + server.Name
+	srvname := server.ServiceName
 
 	svc := cluster.OpenSVCConnect()
 	agents, err := svc.GetServiceNodeFromState(srvname)
@@ -2934,3 +2916,14 @@ func (server *ServerMonitor) refreshReplicationParallelism() {
 // replacedPoolGrace: a global pool replaced by Ping is closed after this delay, enough for
 // the queries already running on it to finish.
 const replacedPoolGrace = 30 * time.Second
+
+// linksUseGTID: one of the links replicates by MariaDB GTID (Slave_Pos or Current_Pos): a native
+// channel in GTID mode, or a CDC feed (its row says Slave_Pos: it captures and applies by GTID).
+func linksUseGTID(links ReplicationList) bool {
+	for _, r := range links {
+		if m := r.Row().UsingGtid.String; m == "Slave_Pos" || m == "Current_Pos" {
+			return true
+		}
+	}
+	return false
+}

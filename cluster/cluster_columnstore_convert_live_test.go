@@ -79,7 +79,7 @@ func TestColumnstoreConversionLive(t *testing.T) {
 			cols, _, _ := dbhelper.GetTableColumns(db, nil, schema, tb.name)
 			checks, _, _ := dbhelper.GetTableChecks(db, nil, schema, tb.name)
 			opts, _, _ := dbhelper.GetTableOptions(db, nil, schema, tb.name)
-			conv, cerr := columnstoreTableDDL(schema, tb.name+"__probe", cols, checks, opts, nil, nil)
+			conv, cerr := dbhelper.ColumnstoreTableDDL(schema, tb.name+"__probe", cols, checks, opts, nil, nil)
 			if cerr == nil {
 				_, cerr = conn.ExecContext(ctx, conv.DDL)
 			}

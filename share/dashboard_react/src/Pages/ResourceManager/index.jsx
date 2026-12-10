@@ -146,11 +146,11 @@ function ResourceManager() {
           <Box mt={6}>
             <Text fontSize='md' fontWeight='bold' mb={1}>Physical ledger — one metal, two pots</Text>
             <Text fontSize='xs' opacity={0.6} mb={2}>
-              DBU, APU and BKU share the same metal. Plan pot = capacity × {fmt(L.quotaPct)} % quota − every plan sold (a plan is a guarantee: only other plans bind it). Over-commit pot = capacity − every plan − everything already borrowed (a loan above a plan, never a sale). Precedence: a plan increase always wins over borrowed resources; when the over-commit pot goes negative the borrowed part must give way (GWARN017).
+              DBU, APU and BKU share the same metal. Plan pot = capacity × {fmt(L.quotaPct)} % quota − every plan sold (a plan is a guarantee: only other plans bind it). Over-commit pot = capacity − every plan − everything already borrowed (a loan above a plan, never a sale). Precedence: a plan increase always wins over borrowed resources; when the over-commit pot goes negative the borrowed part must give way (GWARN017). Clusters for sale (cloud18-shared) keep their floor; their plan above it is releasable room the plan and borrow gates count when cloud18-self-service-clusters-can-consume-for-sale is on ({L.consumeForSale ? 'on' : 'off'}). What is taken from it is a loan: once the offer is sold, the borrowed part gives way (GWARN017) and plans resting on it are reported (GWARN029).
             </Text>
             <Box overflowX='auto'>
               <Table size='sm' variant='simple'>
-                <Thead><Tr><Th>Axis</Th><Th isNumeric>Capacity</Th><Th isNumeric>Sellable (quota)</Th><Th isNumeric>Reserved (plans)</Th><Th isNumeric>Borrowed</Th><Th isNumeric>Plan pot</Th><Th isNumeric>Over-commit pot</Th><Th>Unit</Th></Tr></Thead>
+                <Thead><Tr><Th>Axis</Th><Th isNumeric>Capacity</Th><Th isNumeric>Sellable (quota)</Th><Th isNumeric>Reserved (plans)</Th><Th isNumeric>Borrowed</Th><Th isNumeric>Plan pot</Th><Th isNumeric>Over-commit pot</Th><Th isNumeric>Releasable (for sale)</Th><Th>Unit</Th></Tr></Thead>
                 <Tbody>
                   {rows.map((r) => (
                     <Tr key={r.axis}>
@@ -161,6 +161,7 @@ function ResourceManager() {
                       <Td isNumeric>{r.f(L.borrowed)}</Td>
                       <Td isNumeric style={neg(L.planPot?.[r.axis === 'cpu' ? 'cores' : r.axis === 'mem' ? 'memBytes' : r.axis === 'io' ? 'iops' : 'diskBytes'])}>{r.f(L.planPot)}</Td>
                       <Td isNumeric style={neg(L.overCommitPot?.[r.axis === 'cpu' ? 'cores' : r.axis === 'mem' ? 'memBytes' : r.axis === 'io' ? 'iops' : 'diskBytes'])}>{r.f(L.overCommitPot)}</Td>
+                      <Td isNumeric style={L.consumeForSale ? {} : { opacity: 0.5 }}>{r.f(L.forSale)}</Td>
                       <Td>{r.unit}</Td>
                     </Tr>
                   ))}
@@ -171,9 +172,20 @@ function ResourceManager() {
               <Text fontSize='sm'>Reserved: <b>{fmt(L.reservedUnits?.dbu)} DBU</b> · <b>{fmt(L.reservedUnits?.apu)} APU</b> · <b>{fmt(L.reservedUnits?.bku)} BKU</b></Text>
               <Text fontSize='sm'>Free to sell (plan pot): <b style={neg(L.planPotUnits?.dbu)}>{fmt(L.planPotUnits?.dbu)} DBU</b> · <b style={neg(L.planPotUnits?.apu)}>{fmt(L.planPotUnits?.apu)} APU</b> · <b style={neg(L.planPotUnits?.bku)}>{fmt(L.planPotUnits?.bku)} BKU</b></Text>
               <Text fontSize='sm'>Free to borrow (over-commit pot): <b style={neg(L.borrowPot?.dbu)}>{fmt(L.borrowPot?.dbu)} DBU</b> · <b style={neg(L.borrowPot?.apu)}>{fmt(L.borrowPot?.apu)} APU</b> · <b style={neg(L.borrowPot?.bku)}>{fmt(L.borrowPot?.bku)} BKU</b></Text>
+              {(L.forSaleUnits?.dbu > 0 || L.forSaleUnits?.apu > 0) && (
+                <Text fontSize='sm' title={Object.entries(L.forSaleByCluster || {}).map(([c, u]) => `${c}: ${fmt(u.dbu)} DBU, ${fmt(u.apu)} APU above its floor`).join('\n')}>
+                  Releasable from clusters for sale: <b>{fmt(L.forSaleUnits?.dbu)} DBU</b> · <b>{fmt(L.forSaleUnits?.apu)} APU</b>
+                  {L.consumeForSale
+                    ? <> → room to sell <b style={neg(L.planRoomUnits?.dbu)}>{fmt(L.planRoomUnits?.dbu)} DBU</b> · <b style={neg(L.planRoomUnits?.apu)}>{fmt(L.planRoomUnits?.apu)} APU</b>, room to borrow <b style={neg(L.borrowRoomUnits?.dbu)}>{fmt(L.borrowRoomUnits?.dbu)} DBU</b> · <b style={neg(L.borrowRoomUnits?.apu)}>{fmt(L.borrowRoomUnits?.apu)} APU</b></>
+                    : <> (not counted: switch off)</>}
+                </Text>
+              )}
             </Flex>
+            {L.plansOnForSale && (
+              <Text fontSize='xs' color='var(--warning-color, #d69e2e)' mt={1}>Plans rest on room the clusters for sale hold above their floors (GWARN029): a loan, sell those offers at their floor.</Text>
+            )}
             {L.overdrawn && (
-              <Text fontSize='xs' color='var(--danger-color, #e0603a)' mt={1}>Overdrawn: borrowed resources exceed the unreserved capacity. Plans take precedence, the borrowed part must give way; no further borrow is admitted.</Text>
+              <Text fontSize='xs' color='var(--danger-color, #e0603a)' mt={1}>Overdrawn: borrowed resources exceed the unreserved capacity (plus what the clusters for sale may release). Plans take precedence, the borrowed part must give way; no further borrow is admitted.</Text>
             )}
           </Box>
         )

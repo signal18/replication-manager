@@ -11,6 +11,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"os"
 
@@ -77,7 +78,7 @@ func (proxy *Proxy) IsDown() bool {
 }
 
 func (proxy *Proxy) HasDNS() bool {
-	if net.ParseIP(proxy.Host) == nil || proxy.ClusterGroup.Configurator.HaveProxyTag("dns") || proxy.GetOrchestrator() == config.ConstOrchestratorOpenSVC || proxy.GetOrchestrator() == config.ConstOrchestratorKubernetes {
+	if net.ParseIP(proxy.Host) == nil || proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeProxy, "dns") || proxy.GetOrchestrator() == config.ConstOrchestratorOpenSVC || proxy.GetOrchestrator() == config.ConstOrchestratorKubernetes {
 		return true
 	}
 	return false

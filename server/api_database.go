@@ -162,6 +162,8 @@ func (repman *ReplicationManager) apiDatabaseUnprotectedHandler(router *mux.Rout
 
 func (repman *ReplicationManager) apiDatabaseProtectedHandler(router *mux.Router) {
 	//PROTECTED ENDPOINTS FOR SERVERS
+	// the host (VM) of a server: api_database_host.go
+	repman.apiDatabaseHostHandlers(router)
 	router.Handle("/api/clusters/{clusterName}/servers/{serverName}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServer)),
@@ -2151,7 +2153,7 @@ func (repman *ReplicationManager) handlerMuxServerSwitchSqlErrorLog(w http.Respo
 
 // handlerMuxServerStartSlave handles the HTTP request to start the slave on a specific server within a cluster.
 // @Summary Start the slave on a server
-// @Description Starts the slave on a specified server within a cluster.
+// @Description Starts the replication of a server: the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels started; a failure is an error answer and the state WARN0373.
 // @Tags DatabaseReplication
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -2172,7 +2174,18 @@ func (repman *ReplicationManager) handlerMuxServerStartSlave(w http.ResponseWrit
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil {
-			node.StartSlave()
+			// the channel the server really replicates through, the parent's for a child master
+			// (OperatorLinks); a failure is an error answer and WARN0373, never dropped
+			channels, err := node.OperatorLinkAction(true)
+			if errors.Is(err, cluster.ErrNoOperatorLink) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeArchiveJSON(w, map[string][]string{"channels": channels})
 		} else {
 			http.Error(w, "Server Not Found", 500)
 			return
@@ -2185,7 +2198,7 @@ func (repman *ReplicationManager) handlerMuxServerStartSlave(w http.ResponseWrit
 
 // handlerMuxServerStopSlave handles the HTTP request to stop the slave on a specific server within a cluster.
 // @Summary Stop the slave on a server
-// @Description Stops the slave on a specified server within a cluster.
+// @Description Stops the replication of a server, link kept (T27): the channel of its cluster's replication-source-name, or, on a child cluster's master, its links from the parent cluster (each by its name). Answers the channels stopped; a failure is an error answer and the state WARN0373.
 // @Tags DatabaseReplication
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
@@ -2206,7 +2219,18 @@ func (repman *ReplicationManager) handlerMuxServerStopSlave(w http.ResponseWrite
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil {
-			node.StopSlave()
+			// the channel the server really replicates through, the parent's for a child master
+			// (OperatorLinks); a failure is an error answer and WARN0373, never dropped
+			channels, err := node.OperatorLinkAction(false)
+			if errors.Is(err, cluster.ErrNoOperatorLink) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeArchiveJSON(w, map[string][]string{"channels": channels})
 		} else {
 			http.Error(w, "Server Not Found", 500)
 			return
@@ -2241,8 +2265,8 @@ func (repman *ReplicationManager) handlerMuxServerResetSlaveAll(w http.ResponseW
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil {
-			node.StopSlave()
-			node.ResetSlave()
+			node.ReplicationLink().Stop(cluster.LinkByOperator)
+			node.ReplicationLink().Remove(cluster.LinkByOperator)
 			node.SetSuspect() // For refreshing state
 		} else {
 			http.Error(w, "Server Not Found", 500)
@@ -3797,7 +3821,7 @@ func (repman *ReplicationManager) handlerMuxServersWriteLog(w http.ResponseWrite
 			mod = config.ConstLogModDbOptimize
 		case "mariabackup", "xtrabackup", "mysqldump", "reseedxtrabackup", "reseedmariabackup", "flashbackxtrabackup", "flashbackmariadbackup", "reseedmysqldump", "flashbackmysqldump":
 			mod = config.ConstLogModBackupStream
-		case "zfssnapback", "stop", "restart", "start", "main", "jobs-check", "jobs-upgrade", "print-defaults":
+		case "zfssnapback", "stop", "restart", "start", "main", "jobs-check", "jobs-upgrade", "print-defaults", "cpimport", "ariapack":
 			mod = config.ConstLogModTask
 		default:
 			http.Error(w, "Bad request: Task is not registered", http.StatusBadRequest)
@@ -4664,7 +4688,7 @@ func (repman *ReplicationManager) handlerMuxSkipReplicationEvent(w http.Response
 		}
 		node := mycluster.GetServerFromName(vars["serverName"])
 		if node != nil && !node.IsDown() {
-			node.SkipReplicationEvent()
+			node.SkipReplicationEvent(cluster.LinkByOperator)
 		} else {
 			w.WriteHeader(http.StatusInternalServerError)
 			w.Write([]byte("503 -Not a Valid Server!"))
@@ -5450,7 +5474,7 @@ func (repman *ReplicationManager) handlerMuxServerJobsCheckReceiver(w http.Respo
 // @Param serverName path string true "Server hostname"
 // @Param serverPort path string true "Server port"
 // @Param taskname path string true "Task name (xtrabackup, mariabackup, mysqldump, errorlog, etc.)"
-// @Success 200 {string} string "RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client"
+// @Success 200 {string} string "RECEIVER_PORT=<port>, for mysqldump RECEIVER_PORT=<port> DUMP_ARGS=<base64>, then LOCK_DDL=1 when dbjobs blocks DDL around the dump client; for cpimport RECEIVER_PORT=<port> CPIMPORT_ARGS=<base64: the token, the database, the table, then cpimport's options, one per line>"
 // @Failure 500 {string} string "No remote mysqldump backup waiting on <server>, or for xtrabackup/mariabackup, No physical backup <task> waiting for its stream on <server>"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/receive-task/{taskname} [post]
 func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWriter, r *http.Request) {
@@ -5569,6 +5593,19 @@ func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWri
 		w.WriteHeader(200)
 		w.Write([]byte("LISTEN=" + node.SSTPort + " TARGET=" + node.PostgresNextStartTarget(taskname)))
 		return
+	case config.ConstTaskCpimport:
+		// a CDC version's ColumnStore load (cluster_replplugin_cpimport.go): the receiver is the
+		// replication plugin's own, opened before it asked; the answer gives its port and the
+		// load's arguments (the token, the database, the table, cpimport's options)
+		answer, err := mycluster.CpimportReceiver(node)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModSST, config.LvlInfo, "cpimport receiver given to %s", node.Name)
+		w.WriteHeader(200)
+		w.Write([]byte(answer))
+		return
 	case config.ConstTaskReseedXB, config.ConstTaskReseedMB, config.ConstTaskFlashXB, config.ConstTaskFlashMB:
 		dest = node.GetMyBackupDirectory() + taskname
 		rcvPort, err = mycluster.SSTRunReceiverToFile(node, dest, cluster.ConstJobCreateFile, taskname)
@@ -5598,6 +5635,8 @@ func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWri
 // rides in this same HTTP callback instead.
 type physicalRestoreJobStateBody struct {
 	Restore *cluster.PhysicalRestoreMeta `json:"restore,omitempty"`
+	// Result: the task's result (cpimport: its rows, refused rows, exit code, message, preflight)
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 // physicalRestoreJobTasks are the task names AfterJobProcess also recognizes
@@ -5610,6 +5649,15 @@ var physicalRestoreJobTasks = map[string]bool{
 	"flashbackmariabackup": true,
 }
 
+// jobStateResult is the "result" member of a job-state body, nil none.
+func jobStateResult(decrypted string) json.RawMessage {
+	var body physicalRestoreJobStateBody
+	if json.Unmarshal([]byte(decrypted), &body) != nil {
+		return nil
+	}
+	return body.Result
+}
+
 // handlerMuxServerJobState receives job state updates from the dbjobs script
 // in API mode. The script calls this instead of updating the jobs SQL table.
 // @Summary Update job state from dbjobs script
@@ -5619,6 +5667,7 @@ var physicalRestoreJobTasks = map[string]bool{
 // @Param serverPort path string true "Server port"
 // @Param taskname path string true "Task name"
 // @Param jobstate path string true "Job state: processing, done, error"
+// @Description The encrypted body may carry "restore" (a physical reseed's metadata) and "result" (cpimport: rows, errors, exit, message, preflight).
 // @Router /api/clusters/{clusterName}/servers/{serverName}/{serverPort}/actions/job-state/{taskname}/{jobstate} [post]
 func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -5702,6 +5751,9 @@ func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter
 		// MarkBackupPhysicalDone's doc comment for the full mechanism.
 		node.MarkBackupPhysicalDone(taskname)
 		node.JobsUpdateState(taskname, result, state, 1)
+		if taskname == string(config.ConstTaskCpimport) {
+			mycluster.CpimportReported(node, true, jobStateResult(decrypted))
+		}
 	case "error":
 		if strings.HasPrefix(taskname, "pg") && node.HasReseedingState(taskname) {
 			// a PostgreSQL reseed or restore that failed in the sidecar releases the state
@@ -5715,6 +5767,9 @@ func (repman *ReplicationManager) handlerMuxServerJobState(w http.ResponseWriter
 			node.FinishReseedJobState(taskname, "job-error")
 		}
 		node.JobsUpdateState(taskname, "error", cluster.JobStateErrorExec, 1)
+		if taskname == string(config.ConstTaskCpimport) {
+			mycluster.CpimportReported(node, false, jobStateResult(decrypted))
+		}
 	case "waiting":
 		node.JobsUpdateState(taskname, "waiting", cluster.JobStateHalted, 0)
 	default:
@@ -6078,7 +6133,8 @@ func (repman *ReplicationManager) handlerMuxServerConfigFiles(w http.ResponseWri
 		if err != nil {
 			return ""
 		}
-		return string(data)
+		// a secret variable (s3_secret_key, a password) is never served in clear (F10)
+		return config.RedactCnfContent(string(data))
 	}
 
 	result := map[string]string{

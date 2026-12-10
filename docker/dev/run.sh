@@ -1,4 +1,12 @@
 #!/bin/bash
+# The Go release go.mod requires (see restart.sh): an older Go with GOTOOLCHAIN=local refuses the build.
+if [ -z "$GOTOOLCHAIN" ] || [ "$GOTOOLCHAIN" = "local" ]; then
+    export GOTOOLCHAIN=auto
+fi
+# Enterprise plugins built from the signer repo source by every make below, when the signer
+# credentials (PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN) are in the environment (#2475);
+# PLUGIN_ENTERPRISE=OFF in the environment builds the public plugins only.
+export PLUGIN_ENTERPRISE="${PLUGIN_ENTERPRISE:-ON}"
 set -e
 arg="$1"
 

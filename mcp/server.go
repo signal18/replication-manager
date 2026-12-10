@@ -34,6 +34,13 @@ type RepmanProvider interface {
 	SetClusterSetting(cl *cluster.Cluster, key, value string) error
 	// SwitchClusterSetting toggles a boolean configuration key for a cluster.
 	SwitchClusterSetting(cl *cluster.Cluster, key string) error
+	// SetClusterSettingAs and SwitchClusterSettingAs are the two for a caller: an S3 CDC link
+	// on the Cloud18 storage records the Cloud18 account it runs as and who started it (#2473): a Cloud18 user as itself, an instance admin as the registered account (its credential kept by repman)
+	SetClusterSettingAs(p *Principal, cl *cluster.Cluster, key, value string) error
+	SwitchClusterSettingAs(p *Principal, cl *cluster.Cluster, key string) error
+	// CDCLinkActionAs sends start, stop or reset-stream to the replication-manager on the other
+	// side of a CDC link, as the caller's own Cloud18 identity (its ACL decides).
+	CDCLinkActionAs(p *Principal, cl *cluster.Cluster, linkID, action string) (any, error)
 	// AuthenticateMCP resolves the bearer of an MCP HTTP request (interactive
 	// login JWT or user-issued API token) into a Principal, or an error (#1838).
 	AuthenticateMCP(r *http.Request) (*Principal, error)
@@ -98,7 +105,20 @@ type ChildClusterSpec struct {
 	// and feeds them; its manifest gives the default image and the tags
 	Destination string `json:"destination,omitempty"`
 	Tables      string `json:"tables,omitempty"`
-	Confirm     bool   `json:"confirm"` // false: the plan only
+	// S3Provider: child only, an S3 provider of the PARENT's library (list-cluster-s3-providers)
+	// copied into the child's library, keys included (encrypted as every provider), and set as the
+	// child's prov-db-s3-provider with the s3 db tag: the backend of its MariaDB S3 engine. A
+	// destination whose plugin needs the s3 tag (the S3 CDC destination) requires it
+	S3Provider string `json:"s3Provider,omitempty"`
+	// Mode: an analytic child's mode, "table" (or empty): the Tables copied as they are; "index":
+	// the named Indexes, each a denormalizing query and its destination (the keys of
+	// replication-plugin-index: name, sql, slaveSchema, slaveTable, targetEngine, destination)
+	Mode    string                          `json:"mode,omitempty"`
+	Indexes []config.ReplicationPluginIndex `json:"indexes,omitempty"`
+	// DBU: the DBU of each database of the new cluster; 0 the parent's (prov-db-dbu). An
+	// analytic (DWH) child has at least AnalyticChildMinDBU, a ColumnStore child its minimum
+	DBU     int  `json:"dbu,omitempty"`
+	Confirm bool `json:"confirm"` // false: the plan only
 }
 
 // Cloud18ClusterSpec is a self-service cluster request on an infrastructure.

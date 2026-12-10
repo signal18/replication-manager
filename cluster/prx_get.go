@@ -13,6 +13,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
 	"time"
@@ -186,13 +187,13 @@ func (proxy *Proxy) GetBindAddressExtraIPV6() string {
 	return ""
 }
 func (proxy *Proxy) GetUseSSL() string {
-	if proxy.ClusterGroup.Configurator.IsFilterInProxyTags("ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
+	if proxy.ClusterGroup.Configurator.IsFilterInTags(configurator.TypeProxy, "ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
 		return "true"
 	}
 	return "false"
 }
 func (proxy *Proxy) GetUseCompression() string {
-	if proxy.ClusterGroup.Configurator.IsFilterInProxyTags("nonetworkcompress") {
+	if proxy.ClusterGroup.Configurator.IsFilterInTags(configurator.TypeProxy, "nonetworkcompress") {
 		return "false"
 	}
 	return "true"
@@ -200,7 +201,7 @@ func (proxy *Proxy) GetUseCompression() string {
 }
 
 func (proxy *Proxy) GetCausalRead() string {
-	if proxy.ClusterGroup.Configurator.IsFilterInProxyTags("causalread") {
+	if proxy.ClusterGroup.Configurator.IsFilterInTags(configurator.TypeProxy, "causalread") {
 		return "causal_reads = local"
 	}
 	return ""
@@ -297,7 +298,7 @@ func (proxy *Proxy) GetBaseEnv() map[string]string {
 }
 
 func (proxy *Proxy) GetConfigProxySQLReadOnMaster() string {
-	if proxy.GetCluster().Configurator.IsFilterInProxyTags("proxy.route.readonmaster") {
+	if proxy.GetCluster().Configurator.IsFilterInTags(configurator.TypeProxy, "proxy.route.readonmaster") {
 		return "1"
 	}
 	return "0"
@@ -472,7 +473,7 @@ protocol=MariaDBBackend
     server server` + strconv.Itoa(i) + ` ` + misc.Unbracket(db.Host) + `:` + db.Port + DNS + `  weight 100 maxconn 2000 check inter 1000`
 		}
 		UseSSL := "0"
-		if proxy.ClusterGroup.Configurator.HaveDBTag("ssl") {
+		if proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 			UseSSL = "1"
 		}
 		confproxysql += `

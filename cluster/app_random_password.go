@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -23,7 +24,7 @@ import (
 // A sibling reads it with {{apps.#(name==x).randompassword}}, so two services can share one
 // secret (a PostgreSQL standby and its primary). No template carries a password.
 //
-// A database engine app (prov-app-configurator) that is a monitored server of the cluster
+// A database engine app (isDatabaseEngineApp) that is a monitored server of the cluster
 // also brings the cluster its database credential: see adoptEngineAppCredential.
 
 // appRandomPasswordRe matches the app's OWN key, not a sibling's
@@ -58,8 +59,8 @@ const defaultDatabasePassword = "mariadb"
 // appEngineSuperuser is the superuser name of a database engine app: its own variable
 // when the template sets one, else the engine's default.
 func appEngineSuperuser(app *App) string {
-	switch strings.TrimSpace(app.AppConfig.ProvAppConfigurator) {
-	case "postgres":
+	switch appConfiguratorTypeOf(app.AppConfig) {
+	case configurator.TypePostgres:
 		if app.AppConfig.Deployment != nil {
 			for _, v := range app.AppConfig.Deployment.Variables {
 				if v.Name == "POSTGRES_USER" && strings.TrimSpace(v.Value) != "" {
@@ -162,6 +163,10 @@ func (cluster *Cluster) adoptEngineAppCredential(app *App) bool {
 	}
 	cluster.Conf.User = credential
 	cluster.SetClusterMonitorCredentialsFromConfig()
+	// the servers already registered (the engine app's own server, registered just before)
+	// take it now: they were made with the credential of the moment (a PostgreSQL child: its
+	// parent's MariaDB user, refused by PostgreSQL at every tick)
+	cluster.ApplyMonitorCredential()
 	cluster.SetReplicationCredential(credential)
 	cluster.Save()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "The cluster database credential is now the one generated for the database app %s (user %s)", app.Name, user)

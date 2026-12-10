@@ -15,7 +15,7 @@ change. Off by default; cluster setting `prov-app-dynamic-resource`, the app sib
 | OpenSVC v3 | `openSVCApplyPGKeywords`: `pg_mem_limit` / `pg_cpu_quota` in DEFAULT, wait settled, `pg update` | `openSVCApplyServicePGKeywords` (the same primitive, generalized to a service and its nodes): every node of a flex app |
 | After start | `ArmOpenSVCPGCap` / `ApplyOpenSVCPGCapIfPending` (om3 applies pg keywords on a pg update only) | `App.ArmOpenSVCPGCap` at provision, start and restart, `App.ApplyOpenSVCPGCapIfPending` from the refresh once the app runs, on each node |
 | Docker cap | `prov-db-docker-run-args-limit` on: `--memory/--cpus` in run_args bind | same flag: on, the app keeps its run_args cap and the resize arms the reprovision; off, the template renders the pg keywords in DEFAULT (`appCapOnSlice`) |
-| Configuration | configurator values + `SET GLOBAL` | app configurator (`prov-app-configurator`) renders `APP_CONFIGURATOR_SCRIPT` again from the new plan (`appConfiguratorSizing`), pushed by `OpenSVCPushAppVariableMaps`; waits for the `cfg` object to load on each node |
+| Configuration | configurator values + `SET GLOBAL` | app configurator (the type its monitor declares) renders `APP_CONFIGURATOR_SCRIPT` again from the new plan (`appConfiguratorSizing`), pushed by `OpenSVCPushAppVariableMaps`; waits for the `cfg` object to load on each node |
 | Apply | `SET GLOBAL` | `task#reload` on each node: the template's `APP_RELOAD_COMMAND` |
 | Order | grow: cgroup then buffer pool; shrink: buffer pool then cgroup | grow: cap then reload (no reload when the cap could not grow: reprovision); shrink: reload then cap |
 | Other backends | k8sResizer, change script, restart | no live app path yet: `ConfigResizeApp` returns false, the reprovision stays |
@@ -65,10 +65,10 @@ database configurator reads its own: the copy the back office pushes through the
 collector reaches the apps at their next render without a new binary; otherwise the export
 embedded in the binary (`share/opensvc/`, listed in `share/embed.go`) is used.
 
-A configurator is not always a database. `prov-app-configurator` first served PostgreSQL,
+A configurator is not always a database. The app configurator first served PostgreSQL,
 where the app IS a database engine server of the cluster (a monitored server, its agents in
 `prov-db-agents`, the database plan and priority, rendered from `server.GetEnv()`). Those
-decisions now go through one rule, `isDatabaseEngineApp` (postgres, mariadb, mysql): a `php`
+decisions now go through one rule, `isDatabaseEngineApp` (monitor mode rdbms or postgres): a `php`
 configurator configures an application runtime, so the app stays an app, sized and rendered
 from its own APU plan. Before this rule, adding a `php` app registered it as a database
 server and its render failed on the missing PHP tokens.
@@ -89,9 +89,24 @@ cleared by the next successful one). The app log (module app) carries every step
 replayable commands (F11): `om <svc> instance pg update --node <n>`,
 `om <svc> instance run --rid task#reload --node <n>`.
 
+## Disk (08/12, `app_resize_disk.go`)
+
+With `prov-app-dynamic-resource` on, a new `prov-app-disk-size` moves the app's volumes live
+instead of arming the reprovision, like a database server's disk (#1854): the volumes that
+follow the disk (deployment volumes without a size of their own, `volume#N size = {env.size}`)
+get `env.size` written on the app's service, then the om3 resize action on each volume object
+`<namespace>/vol/<name>` (`ResourceResizer.ResizeAppDisk` -> `openSVCResizeAppDisk` ->
+`openSVCResizeVolume`, the code the server path uses), followed through the instance monitors.
+A refusal or a resize that does not settle is `APPERR023` (WARN, app level, cleared by the next
+move that goes through), never a reprovision: the volume is data. A shrink the orchestrator does
+not honour leaves the volume above the declared disk (logged). A volume not made yet (the app not
+provisioned) is left to its provision. OpenSVC v2, the collector API, a change script and
+Kubernetes have no live path: the reprovision as before. Replayable (F11): `om <ns>/vol/<name>
+resize <N>g`.
+
 ## Limits
 
 - The cpu quota is computed on the node of the app's first agent (SMT factor).
-- Disk changes still need the reprovision.
+- Disk: OpenSVC v3 only (above); a volume with its own size does not follow the app's disk.
 - A monitored database server deployed as an app follows `prov-db-dynamic-resource`.
 - No automatic APU-driven grow/shrink yet: the trigger is the plan change.

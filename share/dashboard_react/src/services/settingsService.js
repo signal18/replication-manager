@@ -17,6 +17,7 @@ export const settingsService = {
   switchSettings,
   changeTopology,
   setSetting,
+  setSettingInBody,
   changePlanUnits,
   clearSetting,
   updateGraphiteWhiteList,
@@ -26,6 +27,8 @@ export const settingsService = {
   clearAppSetting,
   resetAppFromTemplate,
   previewResetAppTemplateImpact,
+  applyAppTemplate,
+  clearAppTemplateOverride,
   getAppTemplateContent,
   saveAppTemplateContent,
   deleteAppTemplateContent,
@@ -50,6 +53,12 @@ function setSetting(clusterName, setting, value, baseURL) {
   } else {
     return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/set/${setting}/${encodeURIComponent(value)}`)
   }
+}
+
+// the value as the POST body, the URL ending at the setting name: for a value that must not sit in
+// a URL (a private key), which proxies log
+function setSettingInBody(clusterName, setting, value, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/settings/actions/set/${setting}/`, value, { headers: { 'Content-Type': 'text/plain' } })
 }
 
 function changePlanUnits(clusterName, unit, delta, baseURL) {
@@ -119,6 +128,16 @@ function createLocalAppTemplateCopy(clusterName, templateName, localTemplateName
 	return getApi(baseURL).post(`clusters/${clusterName}/templates/apps/${templateName}/content/actions/create-local-copy`, {
 		localTemplateName
 	})
+}
+
+// apply the app's own template: the reset with the overrides kept, then the refresh of the service
+function applyAppTemplate(clusterName, appId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/settings/actions/apply-template`)
+}
+
+// forget an override: the next reset takes the template's value
+function clearAppTemplateOverride(clusterName, appId, key, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/settings/actions/template-override/clear/${encodeURIComponent(key)}`)
 }
 
 function saveAppAsTemplate( clusterName, appId, template, baseURL) {

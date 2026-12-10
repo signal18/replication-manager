@@ -10,18 +10,17 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"hash/crc32"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/signal18/replication-manager/config"
-	v3 "github.com/signal18/replication-manager/repmanv3"
 	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/crypto"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -30,48 +29,29 @@ import (
 )
 
 type Configurator struct {
-	ClusterConfig         config.Config     `json:"-"`
-	ClusterConfigDiscover config.Config     `json:"-"`
-	DBModule              config.Compliance `json:"-"`
-	ProxyModule           config.Compliance `json:"-"`
-	Logger                *logrus.Logger    `json:"-"`
-	ConfigDBTags          []*v3.Tag         `json:"configTags"`    //from module
-	ConfigPrxTags         []*v3.Tag         `json:"configPrxTags"` //from module
-	DBTags                []string          `json:"dbServersTags"` //from conf
-	ProxyTags             []string          `json:"proxyServersTags"`
-	DBTagsDiscover        []string          `json:"dbServersTagsDiscover"` //from conf
-	ProxyTagsDiscover     []string          `json:"proxyServersTagsDiscover"`
-	WorkingDir            string            `json:"-"` // working dir is the place to generate the all cluster config
-	DocHelp               *DocHelp          `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
-	DBDistributions       *DBDistributions  `json:"-"` // install/upgrade distribution info per tag
-	PluginDataDir         string            `json:"-"` // path to plugins/data/ for reloads
-	complianceMu          sync.Mutex        // protects Pending/Active CRC fields, DBModule, ProxyModule during compliance check/accept
-	// ActiveDBCRC and ActivePrxCRC are CRC32 checksums of the compliance
-	// modules last accepted by the user. Persisted to disk so upgrades
-	// (new embedded module) and BO pushes are both detected on restart.
-	ActiveDBCRC  uint32 `json:"-"`
-	ActivePrxCRC uint32 `json:"-"`
-	// PendingDBCRC and PendingPrxCRC are CRC32 checksums of new compliance
-	// files found in PluginDataDir or embedded. Non-zero when an update is pending.
-	PendingDBCRC  uint32 `json:"pendingDBCRC,omitempty"`
-	PendingPrxCRC uint32 `json:"pendingPrxCRC,omitempty"`
+	ClusterConfig         config.Config  `json:"-"`
+	ClusterConfigDiscover config.Config  `json:"-"`
+	Logger                *logrus.Logger `json:"-"`
+	// Modules: the configurator part of each app type the cluster has (module.go): db and proxy
+	// from the start, the others created by the first app of their type
+	Modules           map[string]*Module `json:"modules"`
+	WorkingDir        string             `json:"-"` // working dir is the place to generate the all cluster config
+	DocHelp           *DocHelp           `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
+	DBDistributions   *DBDistributions   `json:"-"` // install/upgrade distribution info per tag
+	PluginDataDir     string             `json:"-"` // path to plugins/data/ for reloads
+	ariaFloorLogged   atomic.Int64       // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
+	engineFloorLogged sync.Map           // engine -> the last index engine floor logged (indexEngineFloor), int64
+	complianceMu      sync.Mutex         // protects the modulesets and their CRCs during compliance check/accept
 }
 
 func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger) error {
-	var err error
 	configurator.SetLogger(logger)
 	configurator.SetConfig(conf)
-
-	err = configurator.LoadDBModules()
-	if err != nil {
-		return err
+	for _, t := range []string{TypeDB, TypeProxy} {
+		if err := configurator.loadModule(t); err != nil {
+			return err
+		}
 	}
-	err = configurator.LoadProxyModules()
-	if err != nil {
-		return err
-	}
-	configurator.ConfigDBTags = configurator.GetDBModuleTags()
-	configurator.ConfigPrxTags = configurator.GetProxyModuleTags()
 	configurator.DocHelp = NewDocHelp(conf.ShareDir + "/plugins/data")
 	if dist, err := LoadDBDistributions(conf.ShareDir + "/plugins/data"); err != nil {
 		configurator.Logger.Warnf("Failed to load db_distributions.json: %s (upgrade scripts will use auto-detection)", err)
@@ -82,151 +62,68 @@ func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger
 	if conf.ProvAutoUpdateCompliance {
 		// Trust mode (default): always use the current module (embedded or BO-pushed).
 		// Save it to disk so it becomes the baseline for future comparisons.
-		configurator.ActiveDBCRC = configurator.complianceCRC(configurator.DBModule)
-		configurator.ActivePrxCRC = configurator.complianceCRC(configurator.ProxyModule)
+		for _, m := range configurator.Modules {
+			m.ActiveCRC = complianceCRC(m.Compliance)
+		}
 		configurator.saveAcceptedCompliance()
 	} else {
 		// Approval mode: load the previously accepted compliance from disk.
 		// If found, use it instead of the embedded module — this preserves the
 		// accepted version across binary upgrades until the user explicitly
 		// approves the new version via the API.
-		if configurator.loadAcceptedCompliance() {
-			configurator.ConfigDBTags = configurator.GetDBModuleTags()
-			configurator.ConfigPrxTags = configurator.GetProxyModuleTags()
+		configurator.loadAcceptedCompliance()
+		for _, m := range configurator.Modules {
+			m.ActiveCRC = complianceCRC(m.Compliance)
 		}
-		configurator.ActiveDBCRC = configurator.complianceCRC(configurator.DBModule)
-		configurator.ActivePrxCRC = configurator.complianceCRC(configurator.ProxyModule)
 	}
-	if conf.PRXServersReadOnMaster && !configurator.IsFilterInProxyTags("readonmaster") {
-		configurator.AddProxyTag("readonmaster")
+	if conf.PRXServersReadOnMaster && !configurator.IsFilterInTags(TypeProxy, "readonmaster") {
+		configurator.AddTag(TypeProxy, "readonmaster")
 	} else {
-		configurator.DropProxyTag("readonmaster")
-	}
-	// We should not force this here but rather via adding the readonly tag in default de tags
-	/*
-		if conf.ReadOnly && !configurator.IsFilterInDBTags("readonly") {
-			configurator.AddDBTag("readonly")
-
-		} else {
-			configurator.DropDBTag("readonly")
-		}*/
-	return err
-}
-
-func (configurator *Configurator) LoadDBModules() error {
-	var byteValue []byte
-	if configurator.ClusterConfig.Test {
-		file := configurator.ClusterConfig.ShareDir + "/opensvc/moduleset_mariadb.svc.mrm.db.json"
-		if configurator.ClusterConfig.ProvDBCompliance != "" {
-			file = configurator.ClusterConfig.ProvDBCompliance
-		}
-		jsonFile, err := os.Open(file)
-		if err != nil {
-			return fmt.Errorf("Failed opened module %s %s", file, err)
-		}
-		// defer the closing of our jsonFile so that we can parse it later on
-		defer jsonFile.Close()
-
-		byteValue, _ = io.ReadAll(jsonFile)
-	} else {
-		byteValue, _ = share.EmbededDbModuleFS.ReadFile("opensvc/moduleset_mariadb.svc.mrm.db.json")
-	}
-
-	err := json.Unmarshal([]byte(byteValue), &configurator.DBModule)
-	if err != nil {
-		return fmt.Errorf("Failed unmarshal file %s %s", "opensvc/moduleset_mariadb.svc.mrm.db.json", err)
+		configurator.DropTag(TypeProxy, "readonmaster")
 	}
 	return nil
 }
 
 // ReloadComplianceFromDataDir checks for updated compliance files in the
 // plugin data directory (pushed by the back office via git pull) and reloads
-// the DB and Proxy modules if the files exist and parse successfully.
-// Returns true if either module was reloaded.
+// the module of every type the cluster has whose file exists and parses.
+// Returns true if any module was reloaded.
 func (configurator *Configurator) ReloadComplianceFromDataDir(pluginDataDir string) (bool, error) {
 	reloaded := false
-
-	dbFile := filepath.Join(pluginDataDir, "moduleset_mariadb.svc.mrm.db.json")
-	if data, err := os.ReadFile(dbFile); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil && len(module.Rulesets) > 0 {
-			configurator.DBModule = module
-			configurator.ConfigDBTags = configurator.GetDBModuleTags()
+	for _, t := range configurator.sortedModuleTypes() {
+		if configurator.reloadModuleFromDataDir(t, pluginDataDir) {
 			reloaded = true
 		}
 	}
-
-	proxyFile := filepath.Join(pluginDataDir, "moduleset_mariadb.svc.mrm.proxy.json")
-	if data, err := os.ReadFile(proxyFile); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil && len(module.Rulesets) > 0 {
-			configurator.ProxyModule = module
-			configurator.ConfigPrxTags = configurator.GetProxyModuleTags()
-			reloaded = true
-		}
-	}
-
 	return reloaded, nil
 }
 
-// complianceCRC computes a CRC32 checksum of a compliance module by
-// re-serialising it to JSON. Used to detect changes.
-func (configurator *Configurator) complianceCRC(module config.Compliance) uint32 {
-	data, err := json.Marshal(module)
-	if err != nil {
-		return 0
-	}
-	return crc32.ChecksumIEEE(data)
-}
-
-// CheckComplianceUpdate checks if the current in-memory compliance modules
-// differ from the last accepted CRC. This detects both:
-// - BO-pushed files in PluginDataDir (pulled via git)
-// - Embedded module changes from a binary upgrade
-// Sets PendingDBCRC/PendingPrxCRC when a change is pending.
+// CheckComplianceUpdate checks, for every type the cluster has, whether the moduleset it would take
+// (candidateModule: the back office's pull copy, else the one the binary carries, so a binary upgrade
+// is a pending change too) differs from the last accepted CRC; sets its PendingCRC when a change is
+// pending.
 func (configurator *Configurator) CheckComplianceUpdate(pluginDataDir string) bool {
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
-
 	pending := false
-
-	// Always use complianceCRC (json.Marshal) for consistent comparison.
-	// When a BO file exists, unmarshal it first then compute CRC from the
-	// re-marshalled output — same path as ActiveDBCRC computation.
-	dbCRC := uint32(0)
-	dbFile := filepath.Join(pluginDataDir, "moduleset_mariadb.svc.mrm.db.json")
-	if data, err := os.ReadFile(dbFile); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil {
-			dbCRC = configurator.complianceCRC(module)
+	for _, t := range configurator.sortedModuleTypes() {
+		m := configurator.Modules[t]
+		if len(m.Compliance.Rulesets) == 0 {
+			continue // a part holding tags only: its moduleset loads with its first app
 		}
-	} else {
-		dbCRC = configurator.complianceCRC(configurator.DBModule)
-	}
-	if dbCRC != 0 && dbCRC != configurator.ActiveDBCRC {
-		configurator.PendingDBCRC = dbCRC
-		pending = true
-	} else {
-		configurator.PendingDBCRC = 0
-	}
-
-	prxCRC := uint32(0)
-	prxFile := filepath.Join(pluginDataDir, "moduleset_mariadb.svc.mrm.proxy.json")
-	if data, err := os.ReadFile(prxFile); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil {
-			prxCRC = configurator.complianceCRC(module)
+		// Always use complianceCRC (json.Marshal) for consistent comparison: a BO file is
+		// unmarshalled first, then its CRC computed from the re-marshalled output.
+		crc := uint32(0)
+		if module, ok := configurator.candidateModule(t, pluginDataDir); ok {
+			crc = complianceCRC(module)
 		}
-	} else {
-		prxCRC = configurator.complianceCRC(configurator.ProxyModule)
+		if crc != 0 && crc != m.ActiveCRC {
+			m.PendingCRC = crc
+			pending = true
+		} else {
+			m.PendingCRC = 0
+		}
 	}
-	if prxCRC != 0 && prxCRC != configurator.ActivePrxCRC {
-		configurator.PendingPrxCRC = prxCRC
-		pending = true
-	} else {
-		configurator.PendingPrxCRC = 0
-	}
-
 	return pending
 }
 
@@ -235,33 +132,60 @@ func (configurator *Configurator) CheckComplianceUpdate(pluginDataDir string) bo
 func (configurator *Configurator) HasPendingComplianceUpdate() bool {
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
-	return configurator.PendingDBCRC != 0 || configurator.PendingPrxCRC != 0
+	for _, m := range configurator.Modules {
+		if m.PendingCRC != 0 {
+			return true
+		}
+	}
+	return false
 }
 
-// AcceptComplianceUpdate loads the pending compliance (from PluginDataDir or
-// the new embedded modules after a binary upgrade), replaces the in-memory
-// modules, persists the full accepted compliance to disk, and clears the
-// pending state. On next restart the accepted version is loaded from disk.
-func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string) error {
+// ComplianceCRCSummary lists each type's active CRC and, with pending, its pending one
+// ("db 1a2b3c4d -> 5e6f7a8b, proxy 0a0b0c0d"): WARN0168 and the accept log.
+func (configurator *Configurator) ComplianceCRCSummary(pending bool) string {
+	var parts []string
+	for _, t := range configurator.sortedModuleTypes() {
+		m := configurator.Modules[t]
+		if pending && m.PendingCRC == 0 {
+			continue
+		}
+		s := fmt.Sprintf("%s %08x", t, m.ActiveCRC)
+		if pending {
+			s += fmt.Sprintf(" -> %08x", m.PendingCRC)
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// AcceptComplianceUpdate loads the pending compliance of the types given, every type when none (from PluginDataDir or the
+// new embedded modules after a binary upgrade), persists the accepted modules to disk, and clears
+// the pending state. On next restart the accepted version is loaded from disk.
+func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string, types ...string) error {
 	configurator.complianceMu.Lock()
 	defer configurator.complianceMu.Unlock()
-
-	// Try loading from PluginDataDir first (BO push)
-	reloaded, _ := configurator.ReloadComplianceFromDataDir(pluginDataDir)
-	if !reloaded {
-		// No BO files — the change is from an embedded module upgrade.
-		// Reload from the embedded defaults to get the new version.
-		configurator.LoadDBModules()
-		configurator.LoadProxyModules()
-		configurator.ConfigDBTags = configurator.GetDBModuleTags()
-		configurator.ConfigPrxTags = configurator.GetProxyModuleTags()
+	for _, t := range types {
+		if configurator.Modules[t] == nil {
+			return fmt.Errorf("configurator type %q: the cluster has none", t)
+		}
 	}
-	configurator.ActiveDBCRC = configurator.complianceCRC(configurator.DBModule)
-	configurator.ActivePrxCRC = configurator.complianceCRC(configurator.ProxyModule)
-	configurator.PendingDBCRC = 0
-	configurator.PendingPrxCRC = 0
-	// Persist the full accepted modules to disk so they survive the next restart.
-	configurator.saveAcceptedCompliance()
+	for _, t := range configurator.sortedModuleTypes() {
+		if len(configurator.Modules[t].Compliance.Rulesets) == 0 {
+			continue // a part holding tags only: its moduleset loads with its first app
+		}
+		if len(types) > 0 && !slices.Contains(types, t) {
+			continue // the accept of other types
+		}
+		// the BO's push first; without it the change is an embedded module upgrade
+		if !configurator.reloadModuleFromDataDir(t, pluginDataDir) {
+			if err := configurator.loadModule(t); err != nil {
+				return err
+			}
+		}
+		m := configurator.Modules[t]
+		m.ActiveCRC, m.PendingCRC = complianceCRC(m.Compliance), 0
+		configurator.saveAcceptedModule(t)
+	}
 	return nil
 }
 
@@ -278,83 +202,70 @@ func (configurator *Configurator) ReloadDBDistributions() {
 	configurator.DBDistributions = dist
 }
 
-const (
-	acceptedDBFile  = "accepted_compliance_db.json"
-	acceptedPrxFile = "accepted_compliance_proxy.json"
-	previousDBFile  = "accepted_compliance_db.json.old"
-	previousPrxFile = "accepted_compliance_proxy.json.old"
-)
+// acceptedFile is the accepted copy of type t's moduleset in the working directory (the names of
+// the db and proxy copies are those written before types: accepted_compliance_db.json,
+// accepted_compliance_proxy.json); the previous one is kept as .old for the diff.
+func acceptedFile(t string) string { return "accepted_compliance_" + t + ".json" }
 
-// saveAcceptedCompliance writes the current in-memory compliance modules to
-// disk so they survive binary upgrades. The previous accepted version is
-// renamed to .old so operators can diff what changed.
+// saveAcceptedCompliance writes the in-memory module of every type to disk so it survives binary
+// upgrades. The previous accepted version is renamed to .old so operators can diff what changed.
 func (configurator *Configurator) saveAcceptedCompliance() {
+	for _, t := range configurator.sortedModuleTypes() {
+		configurator.saveAcceptedModule(t)
+	}
+}
+
+// saveAcceptedModule writes the accepted copy of type t's moduleset (saveAcceptedCompliance).
+func (configurator *Configurator) saveAcceptedModule(t string) {
 	if configurator.WorkingDir == "" {
 		return
 	}
-	dbPath := filepath.Join(configurator.WorkingDir, acceptedDBFile)
-	prxPath := filepath.Join(configurator.WorkingDir, acceptedPrxFile)
-
+	m := configurator.Modules[t]
+	if m == nil || len(m.Compliance.Rulesets) == 0 {
+		return // a part holding tags only: no moduleset to accept yet
+	}
+	path := filepath.Join(configurator.WorkingDir, acceptedFile(t))
 	// Write to temp file first, then rename atomically.
 	// Only rotate current→.old after the new file is safely written.
-	writeAtomically := func(path, oldPath string, module config.Compliance) {
-		data, err := json.Marshal(module)
-		if err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to marshal compliance for %s: %s", path, err)
-			}
-			return
+	data, err := json.Marshal(m.Compliance)
+	if err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to marshal compliance for %s: %s", path, err)
 		}
-		tmpPath := path + ".tmp"
-		if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to write temp compliance file %s: %s", tmpPath, err)
-			}
-			return
+		return
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to write temp compliance file %s: %s", tmpPath, err)
 		}
-		// Rotate: current → .old (only after temp write succeeded)
-		if _, err := os.Stat(path); err == nil {
-			os.Rename(path, oldPath)
-		}
-		// Promote temp → current
-		if err := os.Rename(tmpPath, path); err != nil {
-			if configurator.Logger != nil {
-				configurator.Logger.Errorf("Failed to rename %s to %s: %s", tmpPath, path, err)
-			}
+		return
+	}
+	if _, err := os.Stat(path); err == nil {
+		os.Rename(path, path+".old")
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		if configurator.Logger != nil {
+			configurator.Logger.Errorf("Failed to rename %s to %s: %s", tmpPath, path, err)
 		}
 	}
-
-	writeAtomically(dbPath, filepath.Join(configurator.WorkingDir, previousDBFile), configurator.DBModule)
-	writeAtomically(prxPath, filepath.Join(configurator.WorkingDir, previousPrxFile), configurator.ProxyModule)
 }
 
-// loadAcceptedCompliance reads previously accepted compliance modules from
-// disk and replaces the in-memory modules. Returns true if at least one
-// module was loaded from disk.
+// loadAcceptedCompliance reads the accepted moduleset of every type the cluster has from disk and
+// replaces the in-memory module. Returns true if at least one module was loaded from disk.
 func (configurator *Configurator) loadAcceptedCompliance() bool {
 	if configurator.WorkingDir == "" {
 		return false
 	}
 	loaded := false
-
-	dbPath := filepath.Join(configurator.WorkingDir, acceptedDBFile)
-	if data, err := os.ReadFile(dbPath); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil && len(module.Rulesets) > 0 {
-			configurator.DBModule = module
+	for _, t := range configurator.sortedModuleTypes() {
+		if module := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, acceptedFile(t))); module != nil {
+			m := configurator.Modules[t]
+			m.Compliance, m.Source = *module, "accepted"
+			m.Catalogue = catalogueOf(*module)
 			loaded = true
 		}
 	}
-
-	prxPath := filepath.Join(configurator.WorkingDir, acceptedPrxFile)
-	if data, err := os.ReadFile(prxPath); err == nil {
-		var module config.Compliance
-		if err := json.Unmarshal(data, &module); err == nil && len(module.Rulesets) > 0 {
-			configurator.ProxyModule = module
-			loaded = true
-		}
-	}
-
 	return loaded
 }
 
@@ -367,56 +278,47 @@ type ComplianceTagChange struct {
 	NewCnf   string `json:"new_cnf,omitempty"`
 }
 
-// ComplianceDiffResult is the structured diff between old and new compliance.
-type ComplianceDiffResult struct {
-	HasOld     bool                  `json:"has_old"`
-	HasNew     bool                  `json:"has_new"`
-	OldDBCRC   uint32                `json:"old_db_crc"`
-	NewDBCRC   uint32                `json:"new_db_crc"`
-	OldPrxCRC  uint32                `json:"old_prx_crc"`
-	NewPrxCRC  uint32                `json:"new_prx_crc"`
-	DBChanges  []ComplianceTagChange `json:"db_changes"`
-	PrxChanges []ComplianceTagChange `json:"prx_changes"`
+// ComplianceTypeDiff is the diff of one type's previous (.old) and current accepted moduleset.
+type ComplianceTypeDiff struct {
+	Type    string                `json:"type"`
+	HasOld  bool                  `json:"has_old"`
+	HasNew  bool                  `json:"has_new"`
+	OldCRC  uint32                `json:"old_crc"`
+	NewCRC  uint32                `json:"new_crc"`
+	Changes []ComplianceTagChange `json:"changes"`
 }
 
-// ComplianceDiff compares the previous (.old) and current accepted compliance
-// and returns a structured list of tag-level changes.
+// ComplianceDiffResult is the structured diff between old and new compliance, per type.
+type ComplianceDiffResult struct {
+	HasOld bool                 `json:"has_old"`
+	HasNew bool                 `json:"has_new"`
+	Types  []ComplianceTypeDiff `json:"types"`
+}
+
+// ComplianceDiff compares, for every type, the previous (.old) and current accepted moduleset and
+// returns the tag-level changes.
 func (configurator *Configurator) ComplianceDiff() ComplianceDiffResult {
-	result := ComplianceDiffResult{}
+	result := ComplianceDiffResult{Types: []ComplianceTypeDiff{}}
 	if configurator.WorkingDir == "" {
 		return result
 	}
-
-	// Load old and new DB modules
-	oldDB := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, previousDBFile))
-	newDB := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, acceptedDBFile))
-	result.HasOld = oldDB != nil
-	result.HasNew = newDB != nil
-	if oldDB != nil {
-		result.OldDBCRC = configurator.complianceCRC(*oldDB)
+	for _, t := range configurator.sortedModuleTypes() {
+		path := filepath.Join(configurator.WorkingDir, acceptedFile(t))
+		oldM, newM := configurator.loadComplianceFile(path+".old"), configurator.loadComplianceFile(path)
+		d := ComplianceTypeDiff{Type: t, HasOld: oldM != nil, HasNew: newM != nil, Changes: []ComplianceTagChange{}}
+		if oldM != nil {
+			d.OldCRC = complianceCRC(*oldM)
+		}
+		if newM != nil {
+			d.NewCRC = complianceCRC(*newM)
+		}
+		if oldM != nil && newM != nil {
+			d.Changes = configurator.diffModuleTags(oldM, newM)
+		}
+		result.HasOld = result.HasOld || d.HasOld
+		result.HasNew = result.HasNew || d.HasNew
+		result.Types = append(result.Types, d)
 	}
-	if newDB != nil {
-		result.NewDBCRC = configurator.complianceCRC(*newDB)
-	}
-
-	if oldDB != nil && newDB != nil {
-		result.DBChanges = configurator.diffModuleTags(oldDB, newDB)
-	}
-
-	// Load old and new Proxy modules
-	oldPrx := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, previousPrxFile))
-	newPrx := configurator.loadComplianceFile(filepath.Join(configurator.WorkingDir, acceptedPrxFile))
-	if oldPrx != nil {
-		result.OldPrxCRC = configurator.complianceCRC(*oldPrx)
-	}
-	if newPrx != nil {
-		result.NewPrxCRC = configurator.complianceCRC(*newPrx)
-	}
-
-	if oldPrx != nil && newPrx != nil {
-		result.PrxChanges = configurator.diffModuleTags(oldPrx, newPrx)
-	}
-
 	return result
 }
 
@@ -506,31 +408,6 @@ func extractTagCnfMap(mod *config.Compliance) map[string]string {
 	return tags
 }
 
-func (configurator *Configurator) LoadProxyModules() error {
-	var byteValue []byte
-	if configurator.ClusterConfig.Test {
-		file := configurator.ClusterConfig.ShareDir + "/opensvc/moduleset_mariadb.svc.mrm.proxy.json"
-		if configurator.ClusterConfig.ProvDBCompliance != "" {
-			file = configurator.ClusterConfig.ProvProxyCompliance
-		}
-		jsonFile, err := os.Open(file)
-		if err != nil {
-			return fmt.Errorf("Failed opened module %s %s", file, err)
-		}
-		defer jsonFile.Close()
-		byteValue, _ = io.ReadAll(jsonFile)
-	} else {
-		byteValue, _ = share.EmbededDbModuleFS.ReadFile("opensvc/moduleset_mariadb.svc.mrm.proxy.json")
-	}
-
-	err := json.Unmarshal([]byte(byteValue), &configurator.ProxyModule)
-	if err != nil {
-		//return fmt.Errorf("Failed unmarshal file %s %s", file, err)
-		return fmt.Errorf("Failed unmarshal file %s %s", "opensvc/moduleset_mariadb.svc.mrm.proxy.json", err)
-	}
-	return nil
-}
-
 func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, Plugins *dbhelper.PluginsMap) error {
 	pmap := Plugins.ToNewMap()
 	vmap := Variables.ToNewMap()
@@ -549,7 +426,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 		return err
 	}
 	if qcmem == 0 {
-		configurator.AddDBTag("noquerycache")
+		configurator.AddTag(TypeDB, "noquerycache")
 	}
 	totalmem += qcmem
 	ariamem := uint64(0)
@@ -562,7 +439,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 	}
 	tokumem := uint64(0)
 	if _, ok := Variables.CheckAndGet("TOKUDB_CACHE_SIZE"); ok {
-		configurator.AddDBTag("tokudb")
+		configurator.AddTag(TypeDB, "tokudb")
 		tokumem, err = strconv.ParseUint(Variables.Get("TOKUDB_CACHE_SIZE"), 10, 64)
 		if err != nil {
 			return err
@@ -571,7 +448,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 	}
 	s3mem := uint64(0)
 	if _, ok := Variables.CheckAndGet("S3_PAGECACHE_BUFFER_SIZE"); ok {
-		configurator.AddDBTag("s3")
+		configurator.AddTag(TypeDB, "s3")
 		s3mem, err = strconv.ParseUint(Variables.Get("S3_PAGECACHE_BUFFER_SIZE"), 10, 64)
 		if err != nil {
 			return err
@@ -581,7 +458,7 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 
 	rocksmem := uint64(0)
 	if _, ok := Variables.CheckAndGet("ROCKSDB_BLOCK_CACHE_SIZE"); ok {
-		configurator.AddDBTag("myrocks")
+		configurator.AddTag(TypeDB, "myrocks")
 		rocksmem, err = strconv.ParseUint(Variables.Get("ROCKSDB_BLOCK_CACHE_SIZE"), 10, 64)
 		if err != nil {
 			return err
@@ -589,171 +466,171 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 		totalmem += rocksmem
 	}
 
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	totalmem = totalmem + totalmem*uint64(sharedmempcts["threads"])/100
 	configurator.SetDBMemory(strconv.FormatUint((totalmem / 1024 / 1024), 10))
 	configurator.SetDBCores(Variables.Get("THREAD_POOL_SIZE"))
 
 	if Variables.Get("INNODB_DOUBLEWRITE") == "OFF" {
-		configurator.AddDBTag("nodoublewrite")
+		configurator.AddTag(TypeDB, "nodoublewrite")
 	}
 	if Variables.Get("INNODB_FLUSH_LOG_AT_TRX_COMMIT") != "1" && Variables.Get("SYNC_BINLOG") != "1" {
-		configurator.AddDBTag("nodurable")
+		configurator.AddTag(TypeDB, "nodurable")
 	}
 	if Variables.Get("INNODB_FLUSH_METHOD") != "O_DIRECT" {
-		configurator.AddDBTag("noodirect")
+		configurator.AddTag(TypeDB, "noodirect")
 	}
 	if Variables.Get("LOG_BIN_COMPRESS") == "ON" {
-		configurator.AddDBTag("compressbinlog")
+		configurator.AddTag(TypeDB, "compressbinlog")
 	}
 	if Variables.Get("INNODB_DEFRAGMENT") == "ON" {
-		configurator.AddDBTag("autodefrag")
+		configurator.AddTag(TypeDB, "autodefrag")
 	}
 	if Variables.Get("INNODB_COMPRESSION_DEFAULT") == "ON" {
-		configurator.AddDBTag("compresstable")
+		configurator.AddTag(TypeDB, "compresstable")
 	}
 
 	if configurator.HasInstallPlugin(pmap, "BLACKHOLE") {
-		configurator.AddDBTag("blackhole")
+		configurator.AddTag(TypeDB, "blackhole")
 	}
 	if configurator.HasInstallPlugin(pmap, "QUERY_RESPONSE_TIME") {
-		configurator.AddDBTag("userstats")
+		configurator.AddTag(TypeDB, "userstats")
 	}
 	if configurator.HasInstallPlugin(pmap, "SQL_ERROR_LOG") {
-		configurator.AddDBTag("sqlerror")
+		configurator.AddTag(TypeDB, "sqlerror")
 	}
 	if configurator.HasInstallPlugin(pmap, "METADATA_LOCK_INFO") {
-		configurator.AddDBTag("metadatalocks")
+		configurator.AddTag(TypeDB, "metadatalocks")
 	}
 	if configurator.HasInstallPlugin(pmap, "SERVER_AUDIT") {
-		configurator.AddDBTag("audit")
+		configurator.AddTag(TypeDB, "audit")
 	}
 	if Variables.Get("SLOW_QUERY_LOG") == "ON" {
-		configurator.AddDBTag("slow")
+		configurator.AddTag(TypeDB, "slow")
 	}
 	if Variables.Get("GENERAL_LOG") == "ON" {
-		configurator.AddDBTag("general")
+		configurator.AddTag(TypeDB, "general")
 	}
 	if Variables.Get("PERFORMANCE_SCHEMA") == "ON" {
-		configurator.AddDBTag("pfs")
+		configurator.AddTag(TypeDB, "pfs")
 	}
 	if Variables.Get("LOG_OUTPUT") == "TABLE" {
-		configurator.AddDBTag("logtotable")
+		configurator.AddTag(TypeDB, "logtotable")
 	}
 
 	if configurator.HasInstallPlugin(pmap, "CONNECT") {
-		configurator.AddDBTag("connect")
+		configurator.AddTag(TypeDB, "connect")
 	}
 	if configurator.HasInstallPlugin(pmap, "SPIDER") {
-		configurator.AddDBTag("spider")
+		configurator.AddTag(TypeDB, "spider")
 	}
 	if configurator.HasInstallPlugin(pmap, "SPHINX") {
-		configurator.AddDBTag("sphinx")
+		configurator.AddTag(TypeDB, "sphinx")
 	}
 	if configurator.HasInstallPlugin(pmap, "MROONGA") {
-		configurator.AddDBTag("mroonga")
+		configurator.AddTag(TypeDB, "mroonga")
 	}
 	if configurator.HasWsrep(vmap) {
-		configurator.AddDBTag("wsrep")
+		configurator.AddTag(TypeDB, "wsrep")
 	}
 	//missing in compliance
 	if configurator.HasInstallPlugin(pmap, "ARCHIVE") {
-		configurator.AddDBTag("archive")
+		configurator.AddTag(TypeDB, "archive")
 	}
 
 	if configurator.HasInstallPlugin(pmap, "CRACKLIB_PASSWORD_CHECK") {
-		configurator.AddDBTag("pwdcheckcracklib")
+		configurator.AddTag(TypeDB, "pwdcheckcracklib")
 	}
 	if configurator.HasInstallPlugin(pmap, "SIMPLE_PASSWORD_CHECK") {
-		configurator.AddDBTag("pwdchecksimple")
+		configurator.AddTag(TypeDB, "pwdchecksimple")
 	}
 
 	if Variables.Get("LOCAL_INFILE") == "ON" {
-		configurator.AddDBTag("localinfile")
+		configurator.AddTag(TypeDB, "localinfile")
 	}
 	if Variables.Get("SKIP_NAME_RESOLVE") == "OFF" {
-		configurator.AddDBTag("resolvdns")
+		configurator.AddTag(TypeDB, "resolvdns")
 	}
 	if Variables.Get("READ_ONLY") == "ON" {
-		configurator.AddDBTag("readonly")
+		configurator.AddTag(TypeDB, "readonly")
 	}
 	if Variables.Get("HAVE_SSL") == "YES" {
-		configurator.AddDBTag("ssl")
+		configurator.AddTag(TypeDB, "ssl")
 	}
 
 	if Variables.Get("BINLOG_FORMAT") == "STATEMENT" {
-		configurator.AddDBTag("statement")
+		configurator.AddTag(TypeDB, "statement")
 	}
 	if Variables.Get("BINLOG_FORMAT") == "ROW" {
-		configurator.AddDBTag("row")
+		configurator.AddTag(TypeDB, "row")
 	}
 	if Variables.Get("LOG_BIN") == "OFF" {
-		configurator.AddDBTag("nobinlog")
+		configurator.AddTag(TypeDB, "nobinlog")
 	}
 	if Variables.Get("LOG_BIN") == "OFF" {
-		configurator.AddDBTag("nobinlog")
+		configurator.AddTag(TypeDB, "nobinlog")
 	}
 	if Variables.Get("LOG_SLAVE_UPDATES") == "OFF" {
-		configurator.AddDBTag("nologslaveupdates")
+		configurator.AddTag(TypeDB, "nologslaveupdates")
 	}
 	if Variables.Get("RPL_SEMI_SYNC_MASTER_ENABLED") == "ON" {
-		configurator.AddDBTag("semisync")
+		configurator.AddTag(TypeDB, "semisync")
 	}
 	if Variables.Get("GTID_STRICT_MODE") == "ON" {
-		configurator.AddDBTag("gtidstrict")
+		configurator.AddTag(TypeDB, "gtidstrict")
 	}
 	if strings.Contains(Variables.Get("SLAVE_TYPE_COVERSIONS"), "ALL_NON_LOSSY") || strings.Contains(Variables.Get("SLAVE_TYPE_COVERSIONS"), "ALL_LOSSY") {
-		configurator.AddDBTag("lossyconv")
+		configurator.AddTag(TypeDB, "lossyconv")
 	}
 	if Variables.Get("SLAVE_EXEC_MODE") == "IDEMPOTENT" {
-		configurator.AddDBTag("idempotent")
+		configurator.AddTag(TypeDB, "idempotent")
 	}
 
 	//missing in compliance
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "SUBQUERY_CACHE=ON") {
-		configurator.AddDBTag("subquerycache")
+		configurator.AddTag(TypeDB, "subquerycache")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "SEMIJOIN_WITH_CACHE=ON") {
-		configurator.AddDBTag("semijoincache")
+		configurator.AddTag(TypeDB, "semijoincache")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "FIRSTMATCH=ON") {
-		configurator.AddDBTag("firstmatch")
+		configurator.AddTag(TypeDB, "firstmatch")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "EXTENDED_KEYS=ON") {
-		configurator.AddDBTag("extendedkeys")
+		configurator.AddTag(TypeDB, "extendedkeys")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "LOOSESCAN=ON") {
-		configurator.AddDBTag("loosescan")
+		configurator.AddTag(TypeDB, "loosescan")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "INDEX_CONDITION_PUSHDOWN=OFF") {
-		configurator.AddDBTag("noicp")
+		configurator.AddTag(TypeDB, "noicp")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "IN_TO_EXISTS=OFF") {
-		configurator.AddDBTag("nointoexists")
+		configurator.AddTag(TypeDB, "nointoexists")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "DERIVED_MERGE=OFF") {
-		configurator.AddDBTag("noderivedmerge")
+		configurator.AddTag(TypeDB, "noderivedmerge")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "DERIVED_WITH_KEYS=OFF") {
-		configurator.AddDBTag("noderivedwithkeys")
+		configurator.AddTag(TypeDB, "noderivedwithkeys")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "MRR=OFF") {
-		configurator.AddDBTag("nomrr")
+		configurator.AddTag(TypeDB, "nomrr")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "OUTER_JOIN_WITH_CACHE=OFF") {
-		configurator.AddDBTag("noouterjoincache")
+		configurator.AddTag(TypeDB, "noouterjoincache")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "SEMI_JOIN_WITH_CACHE=OFF") {
-		configurator.AddDBTag("nosemijoincache")
+		configurator.AddTag(TypeDB, "nosemijoincache")
 	}
 	if strings.Contains(Variables.Get("OPTIMIZER_SWITCH"), "TABLE_ELIMINATION=OFF") {
-		configurator.AddDBTag("notableelimination")
+		configurator.AddTag(TypeDB, "notableelimination")
 	}
 	if strings.Contains(Variables.Get("SQL_MODE"), "ORACLE") {
-		configurator.AddDBTag("sqlmodeoracle")
+		configurator.AddTag(TypeDB, "sqlmodeoracle")
 	}
 	if Variables.Get("SQL_MODE") == "" {
-		configurator.AddDBTag("sqlmodeunstrict")
+		configurator.AddTag(TypeDB, "sqlmodeunstrict")
 	}
 	//index_merge=on
 	//index_merge_union=on,
@@ -779,47 +656,47 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 	//condition_pushdown_from_having=on
 
 	if Variables.Get("TX_ISOLATION") == "READ-COMMITTED" {
-		configurator.AddDBTag("readcommitted")
+		configurator.AddTag(TypeDB, "readcommitted")
 	}
 	//missing
 	if Variables.Get("TX_ISOLATION") == "READ-UNCOMMITTED" {
-		configurator.AddDBTag("readuncommitted")
+		configurator.AddTag(TypeDB, "readuncommitted")
 	}
 	if Variables.Get("TX_ISOLATION") == "REPEATABLE-READ" {
-		configurator.AddDBTag("reapeatableread")
+		configurator.AddTag(TypeDB, "reapeatableread")
 	}
 	if Variables.Get("TX_ISOLATION") == "SERIALIZED" {
-		configurator.AddDBTag("serialized")
+		configurator.AddTag(TypeDB, "serialized")
 	}
 
 	if Variables.Get("JOIN_CACHE_LEVEL") == "8" {
-		configurator.AddDBTag("hashjoin")
+		configurator.AddTag(TypeDB, "hashjoin")
 	}
 	if Variables.Get("JOIN_CACHE_LEVEL") == "6" {
-		configurator.AddDBTag("mrrjoin")
+		configurator.AddTag(TypeDB, "mrrjoin")
 	}
 	if Variables.Get("JOIN_CACHE_LEVEL") == "2" {
-		configurator.AddDBTag("nestedjoin")
+		configurator.AddTag(TypeDB, "nestedjoin")
 	}
 	if Variables.Get("LOWER_CASE_TABLE_NAMES") == "1" {
-		configurator.AddDBTag("lowercasetable")
+		configurator.AddTag(TypeDB, "lowercasetable")
 	}
 	if Variables.Get("USER_STAT_TABLES") == "PREFERABLY_FOR_QUERIES" {
-		configurator.AddDBTag("eits")
+		configurator.AddTag(TypeDB, "eits")
 	}
 
 	if Variables.Get("CHARACTER_SET_SERVER") == "UTF8MB4" {
 		if strings.Contains(Variables.Get("COLLATION_SERVER"), "_ci") {
-			configurator.AddDBTag("bm4ci")
+			configurator.AddTag(TypeDB, "bm4ci")
 		} else {
-			configurator.AddDBTag("bm4cs")
+			configurator.AddTag(TypeDB, "bm4cs")
 		}
 	}
 	if Variables.Get("CHARACTER_SET_SERVER") == "UTF8" {
 		if strings.Contains(Variables.Get("COLLATION_SERVER"), "_ci") {
-			configurator.AddDBTag("utf8ci")
+			configurator.AddTag(TypeDB, "utf8ci")
 		} else {
-			configurator.AddDBTag("utf8cs")
+			configurator.AddTag(TypeDB, "utf8cs")
 		}
 	}
 
@@ -857,7 +734,7 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 
 	os.RemoveAll(Datadir + "/init")
 	// Extract files
-	for _, rule := range configurator.ProxyModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeProxy) {
 
 		if strings.Contains(rule.Name, "mariadb.svc.mrm.proxy.cnf") {
 
@@ -876,11 +753,11 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 		Symlink string `json:"symlink"`
 		Target  string `json:"target"`
 	}
-	for _, rule := range configurator.ProxyModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeProxy) {
 		if strings.Contains(rule.Name, "mariadb.svc.mrm.proxy.cnf") {
 			for _, variable := range rule.Variables {
 				if variable.Class == "symlink" {
-					if configurator.IsFilterInProxyTags(rule.Filter) || rule.Name == "mariadb.svc.mrm.proxy.cnf" {
+					if configurator.IsFilterInTags(TypeProxy, rule.Filter) || rule.Name == "mariadb.svc.mrm.proxy.cnf" {
 						var f Link
 						json.Unmarshal([]byte(variable.Value), &f)
 						fpath := strings.ReplaceAll(f.Symlink, "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%", Datadir+"/init")
@@ -913,7 +790,7 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 	misc.CopyFile(ClusterDir+"/client-cert.pem", Datadir+"/init/etc/haproxy/ssl/client-cert.pem")
 	misc.CopyFile(ClusterDir+"/client-key.pem", Datadir+"/init/etc/haproxy/ssl/client-key.pem")
 
-	/*if configurator.HaveProxyTag("docker") {
+	/*if configurator.HaveTag(TypeProxy, "docker") {
 		err := misc.ChownR(Datadir+"/init/data", 999, 999)
 		if err != nil {
 			return fmt.Errorf("Chown failed %q: %s", Datadir+"/init/data", err)
@@ -939,7 +816,9 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 	return nil
 }
 
-func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool) error {
+// unknown: the options the server's own config check found unknown (normalized names), left out of
+// the one file of the single-file mode (#1495); ignored in fragment mode, where loose_ keeps them.
+func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, unknown map[string]bool) error {
 
 	type File struct {
 		Path    string `json:"path"`
@@ -965,7 +844,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		os.RemoveAll(Datadir + "/init")
 	}
 
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf") {
 
 			for _, variable := range rule.Variables {
@@ -1009,11 +888,11 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		Symlink string `json:"symlink"`
 		Target  string `json:"target"`
 	}
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf.generic") {
 			for _, variable := range rule.Variables {
 				if variable.Class == "symlink" {
-					if configurator.IsFilterInDBTags(rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic" {
+					if configurator.IsFilterInTags(TypeDB, rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic" {
 						var f Link
 						json.Unmarshal([]byte(variable.Value), &f)
 						fpath := strings.ReplaceAll(f.Symlink, "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%", Datadir+"/init")
@@ -1028,7 +907,19 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		}
 	}
 
-	/*	if configurator.HaveDBTag("docker") {
+	// single-file mode (#1495): conf.d holds one replication-manager.cnf, the tags' settings merged
+	// in the order the server read the fragments, the server's unknown options left out
+	if configurator.SingleFile(TypeDB) {
+		dropped, err := consolidateConfD(Datadir+"/init/etc/mysql/conf.d", unknown)
+		if err != nil {
+			return fmt.Errorf("single-file configuration: %w", err)
+		}
+		for _, d := range dropped {
+			configurator.Logger.Infof("Single-file configuration of %s: %s left out, unknown to the server", Datadir, d)
+		}
+	}
+
+	/*	if configurator.HaveTag(TypeDB, "docker") {
 			err := misc.ChownR(Datadir+"/init/data", 999, 999)
 			if err != nil {
 				return fmt.Errorf("Chown failed %q: %s", Datadir+"/init/data", err)
@@ -1094,6 +985,15 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 		}
 	}
 
+	// The ColumnStore entrypoint (share/scripts/columnstore_entrypoint.sh) with the mcs tag: on
+	// the official image the engines bundle brings ColumnStore and the database container runs
+	// this script, /docker-entrypoint-initdb.d/columnstore_entrypoint (prov_engines_bundle.go). No
+	// extension: the official entrypoint runs *.sh files of that directory at the first start.
+	if configurator.HaveTag(TypeDB, "mcs") {
+		writeColumnstoreEntrypoint(filepath.Join(Datadir, "init", "init"), configurator.Logger)
+		configurator.writeColumnstoreThreads(filepath.Join(Datadir, "init", "init"))
+	}
+
 	// Ensure preserved file-path variables have their referenced files in the tarball.
 	// When a tag is removed but its variables are preserved, the config fragment stays
 	// but the files it references (e.g. encryption key files) are no longer deployed.
@@ -1136,11 +1036,11 @@ func (configurator *Configurator) GetDatabaseDynamicConfig(filter string, cmd st
 		Symlink string `json:"symlink"`
 		Target  string `json:"target"`
 	}
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf.generic") {
 			for _, variable := range rule.Variables {
 				if variable.Class == "symlink" {
-					if configurator.IsFilterInDBTags(rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic" {
+					if configurator.IsFilterInTags(TypeDB, rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic" {
 						if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
 							configurator.Logger.Debugf("content %s %s", filter, rule.Filter)
 						}
@@ -1199,7 +1099,7 @@ func (configurator *Configurator) GetTagSQL(tagName, cmdPrefix string) string {
 	}
 	commentPrefix := "# " + cmdPrefix + ":"
 	var result strings.Builder
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if !filterMatchesTag(rule.Filter, tagName) {
 			continue
 		}
@@ -1239,7 +1139,7 @@ func (configurator *Configurator) GetTagMyCnf(tagName string) string {
 	tagFlat := strings.ReplaceAll(strings.ToLower(tagName), "_", "")
 
 	// Pass 1: direct match by filter (fset_name) or flattened var_name.
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if !strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf") {
 			continue
 		}
@@ -1302,7 +1202,7 @@ func (configurator *Configurator) getFileContentByBasename(basename string) stri
 		Path string `json:"path"`
 		Fmt  string `json:"fmt"`
 	}
-	for _, rule := range configurator.DBModule.Rulesets {
+	for _, rule := range configurator.Rulesets(TypeDB) {
 		if !strings.Contains(rule.Name, "mariadb.svc.mrm.db.cnf") {
 			continue
 		}
@@ -1377,10 +1277,10 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 		}
 	}
 
-	if len(fpath) > 0 && fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInDBTags(rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic") {
+	if len(fpath) > 0 && fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInTags(TypeDB, rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic") {
 		content := misc.ExtractKey(f.Content, TemplateEnv)
 
-		if configurator.IsFilterInDBTags("docker") && configurator.ClusterConfig.ProvOrchestrator != config.ConstOrchestratorLocalhost {
+		if configurator.IsFilterInTags(TypeDB, "docker") && configurator.ClusterConfig.ProvOrchestrator != config.ConstOrchestratorLocalhost {
 			// Absolute .system paths, Galera included. Galera used to drop every file holding
 			// ./.system unless it also said "exclude" or "ignore": default_path.cnf says
 			// ignore_db_dir, so it kept its RELATIVE paths and mariadb-backup --move-back
@@ -1400,7 +1300,7 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 			content = strings.ReplaceAll(content, "./.system", RemoteBasedir+"/var/lib/mysql/.system")
 		}
 
-		if configurator.IsFilterInDBTags("wsrep") {
+		if configurator.IsFilterInTags(TypeDB, "wsrep") {
 			content = galeraISTRecvBind(content) // IST listener without resolving its own name
 		}
 		var stripped []string
@@ -1411,6 +1311,10 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 				configurator.Logger.Warnf("Config %s: root password shorter than %d characters, %d line(s) commented out (%s): check that none was a value equal to it by chance (#1960)", fpath, shortRootPasswordLen, len(stripped), strings.Join(stripped, ", "))
 			}
 			configurator.Logger.Infof("Config %s: root password removed from %s (#1960)", fpath, strings.Join(stripped, ", "))
+		}
+		var refused []string
+		if content, refused = FilterOptimizerSwitch(content, dbVersionOf(TemplateEnv)); len(refused) > 0 {
+			configurator.Logger.Infof("Config %s: optimizer_switch flags %s left out, %s refuses them", fpath, strings.Join(refused, ", "), TemplateEnv[DBVersionEnv])
 		}
 
 		outFile, err := os.Create(fpath)
@@ -1463,10 +1367,10 @@ func (configurator *Configurator) WriteProxyConfigFile(Datadir string, TemplateE
 	}
 
 	if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
-		configurator.Logger.Debugf("rule %s filter %s %t", rule.Name, rule.Filter, configurator.IsFilterInProxyTags(rule.Filter))
+		configurator.Logger.Debugf("rule %s filter %s %t", rule.Name, rule.Filter, configurator.IsFilterInTags(TypeProxy, rule.Filter))
 	}
 
-	if fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInProxyTags(rule.Filter) || rule.Filter == "") {
+	if fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInTags(TypeProxy, rule.Filter) || rule.Filter == "") {
 		content := misc.ExtractKey(f.Content, TemplateEnv)
 		outFile, err := os.Create(fpath)
 		if err != nil {

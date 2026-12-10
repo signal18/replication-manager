@@ -132,11 +132,21 @@ func (server *ServerMonitor) Tunnel() {
 		log.Fatalln(err)
 	}
 	defer local.Close()
+	server.logTailersMu.Lock()
+	if server.released.Load() {
+		server.logTailersMu.Unlock()
+		return
+	}
+	server.tunnelListener = local // Release closes it, which ends the loop below
+	server.logTailersMu.Unlock()
 
 	// Handle incoming connections
 	for {
 		client, err := local.Accept()
 		if err != nil {
+			if server.released.Load() {
+				return // the monitor left its cluster
+			}
 			log.Fatalln(err)
 		}
 

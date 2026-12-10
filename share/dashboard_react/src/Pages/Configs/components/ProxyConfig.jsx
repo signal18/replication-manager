@@ -1,21 +1,18 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import styles from '../styles.module.scss'
 import TableType2 from '../../../components/TableType2'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
 import Gauge from '../../../components/Gauge'
 import RMSwitch from '../../../components/RMSwitch'
-import { Box, Flex, HStack, Text, VStack } from '@chakra-ui/react'
-import AddRemovePill from '../../../components/AddRemovePill'
-import { addProxyTag, dropProxyTag } from '../../../redux/configSlice'
+import { Box, Flex, Text, VStack } from '@chakra-ui/react'
+import ConfigFragments from './ConfigFragments'
 import { useDispatch, useSelector } from 'react-redux'
 import { setSetting, switchSetting, changePlanUnits } from '../../../redux/settingsSlice'
 import RMSlider from '../../../components/Sliders/RMSlider'
 import { convertSize } from '../../../utility/common'
 
-// the Proxies tab's sub-tabs (#2268): part 'resources' = System Resources (every row but the config
-// fragments), 'available' / 'used' = the config fragments to add / in use; no part shows it all
-const FRAGMENT_ROWS = ['Manage Config Fragments']
-const partRows = (rows, part) => (!part ? rows : rows.filter((row) => !FRAGMENT_ROWS.includes(row.key)))
+// the Proxies tab's sub-tabs (#2268): part 'resources' = System Resources (the settings), 'fragments' =
+// the config fragments (ConfigFragments, the one view of every configurator type's fragments)
 
 function ProxyConfig({ selectedCluster, user, part }) {
   const dispatch = useDispatch()
@@ -25,20 +22,6 @@ function ProxyConfig({ selectedCluster, user, part }) {
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
   const [confirmHandler, setConfirmHandler] = useState(null)
-  const [availableTags, setAvailableTags] = useState([])
-  const [usingTags, setUsingTags] = useState([])
-  useEffect(() => {
-    if (selectedCluster?.configurator?.configPrxTags?.length > 0) {
-      setAvailableTags(selectedCluster.configurator.configPrxTags)
-    }
-  }, [selectedCluster?.configurator?.configPrxTags])
-
-  useEffect(() => {
-    if (selectedCluster?.configurator?.proxyServersTags?.length > 0) {
-      setUsingTags(selectedCluster.configurator.proxyServersTags)
-    }
-  }, [selectedCluster?.configurator?.proxyServersTags])
-
   const closeConfirmModal = () => {
     setIsConfirmModalOpen(false)
     setConfirmTitle('')
@@ -55,51 +38,6 @@ function ProxyConfig({ selectedCluster, user, part }) {
   //     }} />
   //   )
   // },
-
-  // the config fragments (proxy tags): the Proxies tab's Available / Used Fragments sub-tabs (#2268)
-  const availableFragments = (
-    <HStack className={styles.tags}>
-      {availableTags.map((tag) => {
-        const isAdded = usingTags.find((x) => x.name === tag.name)
-        if (isAdded) {
-          return null
-        }
-        return (
-          <AddRemovePill
-            isDisabled={user?.grants['proxy-config-flag'] == false}
-            text={tag.name}
-            onAdd={(title) => {
-              setConfirmTitle(title)
-              setIsConfirmModalOpen(true)
-              setConfirmHandler(
-                () => () => dispatch(addProxyTag({ clusterName: selectedCluster?.name, tag: tag.name }))
-              )
-            }}
-          />
-        )
-      })}
-    </HStack>
-  )
-  const usedFragments = (
-    <HStack className={`${styles.tags} `}>
-      {usingTags.map((tag) => {
-        return (
-          <AddRemovePill
-            isDisabled={user?.grants['proxy-config-flag'] == false}
-            text={tag}
-            onRemove={(title) => {
-              setConfirmTitle(title)
-              setIsConfirmModalOpen(true)
-              setConfirmHandler(
-                () => () => dispatch(dropProxyTag({ clusterName: selectedCluster?.name, tag: tag }))
-              )
-            }}
-            used={true}
-          />
-        )
-      })}
-    </HStack>
-  )
 
   const dataObject = [
     {
@@ -128,21 +66,6 @@ function ProxyConfig({ selectedCluster, user, part }) {
             dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-proxy-single-failover' }))
           }
         />
-      )
-    },
-    {
-      key: 'Manage Config Fragments',
-      value: (
-        <VStack className={styles.configTagContainer}>
-          <VStack className={`${styles.availableTags} ${styles.proxyTags}`}>
-            <h4 className={styles.sectionTitle}>{'Available Config Fragments'}</h4>
-            {availableFragments}
-          </VStack>
-          <VStack className={`${styles.addedTags} ${styles.proxyTags}`}>
-            <h4 className={styles.sectionTitle}>{'Used Config Fragments'}</h4>
-            {usedFragments}
-          </VStack>
-        </VStack>
       )
     },
     {
@@ -264,10 +187,10 @@ function ProxyConfig({ selectedCluster, user, part }) {
   ]
   return (
     <VStack>
-      {part === 'available' || part === 'used' ? (
-        <Box className={styles.fragmentPanel}>{part === 'available' ? availableFragments : usedFragments}</Box>
+      {part === 'fragments' ? (
+        <ConfigFragments selectedCluster={selectedCluster} user={user} type='proxy' />
       ) : (
-        <TableType2 dataArray={partRows(dataObject, part)} className={styles.table} />
+        <TableType2 dataArray={dataObject} className={styles.table} />
       )}
       {isConfirmModalOpen && (
         <ConfirmModal

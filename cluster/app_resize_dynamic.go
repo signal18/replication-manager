@@ -27,7 +27,7 @@ import (
 //     primitive of the database resize). The cap lives on the om3 slice when
 //     prov-db-docker-run-args-limit is off, as for a database; with it on, the docker
 //     --memory/--cpus of run_args binds and only a reprovision moves it;
-//   - the configuration follows: the app configurator (prov-app-configurator) renders its
+//   - the configuration follows: the app configurator (its monitor's type) renders its
 //     files again from the new plan (appConfiguratorSizing) into APP_CONFIGURATOR_SCRIPT,
 //     pushed by the update path of the app's keys (OpenSVCPushAppVariableMaps);
 //   - the app reloads: task#reload runs the template's APP_RELOAD_COMMAND in the PID
@@ -287,14 +287,15 @@ func (cluster *Cluster) openSVCResizeApp(app *App) (bool, error) {
 // rendered again and pushed with the app's keys, then task#reload on each node once the
 // node loaded the new keys.
 func (cluster *Cluster) reloadAppConfiguration(app *App) error {
-	// any configurator, not only a database engine (isDatabaseEngineApp): a php app's
+	// any configurator type, not only a database engine (isDatabaseEngineApp): a php app's
 	// files follow its plan too
-	if strings.TrimSpace(app.AppConfig.ProvAppConfigurator) == "" && appReloadCommand(app) == "" {
+	hasConfigurator := app.ConfiguratorType() != ""
+	if !hasConfigurator && appReloadCommand(app) == "" {
 		return nil // nothing in the app follows its size
 	}
 	svc := cluster.OpenSVCConnect()
 	nodes, anyNode := appInstanceNodes(app)
-	if strings.TrimSpace(app.AppConfig.ProvAppConfigurator) != "" {
+	if hasConfigurator {
 		if err := cluster.OpenSVCPushAppVariableMaps(app); err != nil {
 			return fmt.Errorf("configuration not pushed: %w", err)
 		}
@@ -306,17 +307,39 @@ func (cluster *Cluster) reloadAppConfiguration(app *App) error {
 			}
 		}
 	}
+	if err := cluster.reloadAppTask(app); err != nil {
+		if errors.Is(err, ErrAppNoReload) || errors.Is(err, ErrAppNoReloadTask) {
+			// the new configuration applies at its next start
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s: the new configuration applies at its next start", app.Name, err)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ErrAppNoReload: the app's template has no reload command (APP_RELOAD_COMMAND).
+var ErrAppNoReload = errors.New("its template has no " + appReloadCommandVariable)
+
+// ErrAppNoReloadTask: the app's service was written before its template had a reload command
+// (update-opensvc-template or a reprovision adds its task#reload).
+var ErrAppNoReloadTask = errors.New("its service has no " + appReloadTask + " yet (update-opensvc-template or a reprovision adds it)")
+
+// AppCanReload: the app's template has a reload command (the menu's Reload is offered).
+func AppCanReload(app *App) bool { return appReloadCommand(app) != "" }
+
+// reloadAppTask runs the app's task#reload (its template's APP_RELOAD_COMMAND) on each node:
+// the last step of a live resize (reloadAppConfiguration) and the operator's Reload
+// (ReloadAppService). ErrAppNoReload, ErrAppNoReloadTask: nothing to run.
+func (cluster *Cluster) reloadAppTask(app *App) error {
 	if appReloadCommand(app) == "" {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
-			"App %s: no %s in its template, the new configuration applies at its next start", app.Name, appReloadCommandVariable)
-		return nil
+		return ErrAppNoReload
 	}
+	svc := cluster.OpenSVCConnect()
 	if !cluster.openSVCAppHasSection(svc, app, appReloadTask) {
-		// a service written before its template had a reload command
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
-			"App %s: its service has no %s yet (update-opensvc-template or a reprovision adds it): the new configuration applies at its next start", app.Name, appReloadTask)
-		return nil
+		return ErrAppNoReloadTask
 	}
+	nodes, anyNode := appInstanceNodes(app)
 	return appOnNodes(nodes, anyNode, func(node string) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
 			"App %s: reloading with om %s instance run --rid %s --node %s", app.Name, app.ServiceName, appReloadTask, node)

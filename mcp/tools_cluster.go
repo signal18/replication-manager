@@ -25,6 +25,8 @@ func (s *MCPServer) registerReadOnlyTools() {
 	s.registerDatabaseReadTools()
 	s.registerBackupReadTools()
 	s.registerProxyReadTools()
+	s.registerAnalyticChildReadTools()
+	s.registerReplicationStreamReadTools()
 }
 
 // registerWriteTools registers all write/action MCP tools (Phase 2).
@@ -33,6 +35,8 @@ func (s *MCPServer) registerWriteTools() {
 	s.registerDatabaseWriteTools()
 	s.registerBackupWriteTools()
 	s.registerProxyWriteTools()
+	s.registerAnalyticChildTools()
+	s.registerReplicationStreamWriteTools()
 }
 
 // registerClusterReadTools registers read-only cluster tools.
@@ -313,6 +317,22 @@ func (s *MCPServer) registerClusterWriteTools() {
 		},
 	)
 
+	// list-cluster-s3-providers: the S3 providers of a cluster's library, never their keys
+	s.addTool(
+		mcp.NewTool("list-cluster-s3-providers",
+			mcp.WithDescription("List the S3 providers of a cluster's library (Settings, S3 providers): name, mode (custom: an S3 endpoint of its own; app: a sibling S3 app of the cluster), endpoint (or the app's host:port), bucket and region. Never the keys. A name is what cluster-create-child takes as s3_provider (from the parent's library) and what the cluster setting prov-db-s3-provider names (the backend of the databases' MariaDB S3 engine)."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			return mcp.NewToolResultText(toJSON(map[string]any{"cluster": cl.Name, "s3Providers": s3ProviderViews(cl.GetS3ProvidersSnapshot()),
+				"dbS3Provider": cl.Conf.ProvDbS3Provider})), nil
+		},
+	)
+
 	// cluster-create-staging and cluster-create-child (#1988, #1997): one creation, a
 	// staging cluster detaching a replica for the dev team, a child cluster replicating
 	// live to test a migration.
@@ -325,8 +345,12 @@ func (s *MCPServer) registerClusterWriteTools() {
 				mcp.WithString("db_image", mcp.Description("Database image of the new cluster; default the parent's (prov-db-image). A newer release is fine: the new cluster keeps its own system tables")),
 				mcp.WithNumber("db_count", mcp.Description("Number of databases, default "+dbCountDefault+", max 5")),
 				mcp.WithString("topology", mcp.Description("child only: the new cluster's topology-target, default the usual; columnstore makes a ColumnStore child, its tables converted at the seed, image signal18/mariadb-columnstore:11.8 and 1 database by default")),
-				mcp.WithString("destination", mcp.Description("child only: an analytic child, the destination plugin (replplugin-<name>) that makes and feeds the copies of tables at the seed; its manifest gives the default image")),
-				mcp.WithString("tables", mcp.Description("child only, with destination: the tables to copy, schema.table or schema.*, comma separated")),
+				mcp.WithString("destination", mcp.Description("child only: innodb makes a MariaDB child fed by CDC (the MariaDB destination), its tables or indexes each in a MariaDB engine of its choice (targetEngine of an index: InnoDB, Aria, TidesDB, RocksDB, DuckDB, S3; DuckDB and S3 written by their enterprise plugins, chosen by replication-manager), 1 database")),
+				mcp.WithString("tables", mcp.Description("child only, with destination, table mode: the tables to copy, schema.table or schema.*, comma separated; each keeps its schema and name on the child")),
+				mcp.WithString("mode", mcp.Description("child only, with destination: table (default): the tables copied as they are; index: the named indexes of indexes")),
+				mcp.WithString("indexes", mcp.Description("child only, index mode: a JSON array of indexes, each with the keys of replication-plugin-index: name (not all), sql (the denormalizing SELECT run on the parent), slaveSchema and slaveTable (its destination table), targetEngine (InnoDB when empty; Aria, TidesDB, RocksDB, DuckDB, S3: the plugin that writes it is chosen by replication-manager; MyISAM refused), and for a row-store engine the partition option: partitionColumn and partitionPeriod (none: a plain table; DuckDB takes none)")),
+				mcp.WithString("s3_provider", mcp.Description("child only: an S3 provider of the parent (list-cluster-s3-providers on the parent), copied into the child and set as the backend of its MariaDB S3 engine (prov-db-s3-provider, s3 db tag added). Required by an index in S3; the provider needs a bucket")),
+				mcp.WithNumber("dbu", mcp.Description("DBU of each database of the new cluster, default the parent's (prov-db-dbu); an analytic child (destination) has at least 4, a ColumnStore child at least 2")),
 				mcp.WithBoolean("confirm", mcp.Description("false (default): plan only; true: create")),
 			),
 			func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -341,7 +365,15 @@ func (s *MCPServer) registerClusterWriteTools() {
 					Topology:    req.GetString("topology", ""),
 					Destination: req.GetString("destination", ""),
 					Tables:      req.GetString("tables", ""),
+					S3Provider:  req.GetString("s3_provider", ""),
+					DBU:         req.GetInt("dbu", 0),
+					Mode:        req.GetString("mode", ""),
 					Confirm:     req.GetBool("confirm", false),
+				}
+				if raw := strings.TrimSpace(req.GetString("indexes", "")); raw != "" {
+					if err := json.Unmarshal([]byte(raw), &spec.Indexes); err != nil {
+						return mcp.NewToolResultErrorf("indexes: a JSON array of indexes: %s", err), nil
+					}
 				}
 				status, body, err := s.repman.CreateChildClusterAs(principalFrom(ctx), parent, kind, spec)
 				if err != nil {
@@ -724,6 +756,23 @@ func (s *MCPServer) registerClusterWriteTools() {
 	)
 
 	s.addTool(
+		mcp.NewTool("cluster-sysbench-stop",
+			mcp.WithDescription("Stop the running sysbench benchmark of the cluster: the running sysbench command is killed and no further step starts. A stop is not a failure. The benchmark tables stay; cluster-sysbench-cleanup drops them. Needs the cluster-bench or cluster-test grant."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			if !cl.StopSysbench() {
+				return mcp.NewToolResultError("no sysbench running on this cluster"), nil
+			}
+			return mcp.NewToolResultText(`{"status":"sysbench stopped"}`), nil
+		},
+	)
+
+	s.addTool(
 		mcp.NewTool("cluster-set-setting",
 			mcp.WithDescription("Set a named configuration key to a specific value for a cluster. Use get-cluster-settings first to see available keys and their current values. Common examples: failover-mode=automatic/manual, failover-max-slave-delay=30, db-servers-prefered-master=host:port. Changes take effect immediately without restart.."),
 			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
@@ -740,9 +789,12 @@ func (s *MCPServer) registerClusterWriteTools() {
 			if key == "" {
 				return mcp.NewToolResultError("setting_name is required"), nil
 			}
-			err := s.repman.SetClusterSetting(cl, key, val)
+			err := s.repman.SetClusterSettingAs(principalFrom(ctx), cl, key, val)
 			if err != nil {
 				return mcp.NewToolResultErrorf("failed to set setting: %v", err), nil
+			}
+			if secretSettingName(key) {
+				val = "****" // a secret is never echoed back (F10)
 			}
 			return mcp.NewToolResultText(toJSON(map[string]string{
 				"status": "setting updated",
@@ -767,7 +819,7 @@ func (s *MCPServer) registerClusterWriteTools() {
 			if key == "" {
 				return mcp.NewToolResultError("setting_name is required"), nil
 			}
-			err := s.repman.SwitchClusterSetting(cl, key)
+			err := s.repman.SwitchClusterSettingAs(principalFrom(ctx), cl, key)
 			if err != nil {
 				return mcp.NewToolResultErrorf("failed to switch setting: %v", err), nil
 			}
@@ -879,4 +931,38 @@ func alertsOf(sm *state.StateMachine) map[string]interface{} {
 		return map[string]interface{}{"errors": []state.StateHttp{}, "warnings": []state.StateHttp{}}
 	}
 	return map[string]interface{}{"errors": sm.GetOpenErrors(), "warnings": sm.GetOpenWarnings()}
+}
+
+// s3ProviderView is one S3 provider as the MCP lists it: never its keys.
+type s3ProviderView struct {
+	Name     string `json:"name"`
+	Mode     string `json:"mode"`               // custom or app
+	Endpoint string `json:"endpoint,omitempty"` // custom: its endpoint; app: the app's host:port
+	Bucket   string `json:"bucket,omitempty"`
+	Region   string `json:"region,omitempty"`
+	SSO      bool   `json:"cloud18Sso,omitempty"` // reached with the Cloud18 SSO
+}
+
+// s3ProviderViews lists providers without their keys.
+func s3ProviderViews(providers []config.S3Provider) []s3ProviderView {
+	out := make([]s3ProviderView, 0, len(providers))
+	for _, p := range providers {
+		v := s3ProviderView{Name: p.Name, Mode: string(p.ProviderSource), Endpoint: p.Endpoint, Bucket: p.Bucket, Region: p.Region, SSO: p.Cloud18SSO}
+		if p.ProviderSource == config.S3ProviderSourceApp {
+			v.Endpoint = p.ProviderApp
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// secretSettingName: a setting whose value is a secret (a password, a credential, a key or a
+// token), never echoed in a tool's answer.
+func secretSettingName(key string) bool {
+	for _, suffix := range []string{"-password", "-credential", "-credentials", "-secret", "-token", "-private-key", "-access-key-id", "-access-secret"} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
 }

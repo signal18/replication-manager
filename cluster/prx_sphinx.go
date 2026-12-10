@@ -12,6 +12,8 @@ package cluster
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 
@@ -136,4 +138,31 @@ func (proxy *SphinxProxy) SetMaintenance(s *ServerMonitor) {
 
 func (proxy *SphinxProxy) CertificatesReload() error {
 	return nil
+}
+
+// GetProxyConfig is the proxy's configuration tarball; with the official Manticore image, its
+// manticore.conf (manticoreConf: searchd's ports, and the plain index of prov-sphinx-index-query on
+// the cluster's master) is written into it, in place of the 2016 image's moduleset files.
+func (proxy *SphinxProxy) GetProxyConfig() error {
+	if err := proxy.Proxy.GetProxyConfig(); err != nil {
+		return err
+	}
+	cluster := proxy.ClusterGroup
+	l := sphinxLayoutOf(cluster.Conf.ProvSphinxImg)
+	if !l.manticore {
+		return nil
+	}
+	host, port := "", ""
+	if m := cluster.GetMaster(); m != nil {
+		host, port = m.Host, m.Port
+	}
+	conf := manticoreConf(cluster.Conf.ProvSphinxIndexName, cluster.Conf.ProvSphinxIndexQuery, host, port, cluster.GetDbUser(), cluster.GetDbPass(), proxy.GetPort(), cluster.Conf.SphinxPort)
+	dir := filepath.Join(proxy.Datadir, "init", l.confSub)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manticore.conf"), []byte(conf), 0640); err != nil {
+		return err
+	}
+	return cluster.Configurator.TarGz(proxy.Datadir+"/config.tar.gz", proxy.Datadir+"/init")
 }

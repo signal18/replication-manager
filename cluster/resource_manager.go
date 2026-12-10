@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -59,6 +60,11 @@ type ResourceManager struct {
 	infraCapacity *AgentCapacity
 	storagePlan   map[string]int           // cluster -> prov-db-bku (BKU plan, units)
 	borrowed      map[string]PhysicalUsage // cluster|track -> resources granted above the plan
+	// Clusters for sale (cloud18-shared, #2144): what each keeps once its plans are given back
+	// to their floors (Cluster.PlanFloorUnits). Their plan above that floor is releasable room
+	// the plan and borrow gates count when consumeForSale is on.
+	forSaleFloor   map[string]UnitPots // cluster -> DBU/APU floor (BKU stays whole)
+	consumeForSale bool                // cloud18-self-service-clusters-can-consume-for-sale
 
 	// Unit ratios per workload profile -- owned by the manager, because it is the
 	// point where native resources converge and get projected into units. A database
@@ -82,6 +88,20 @@ const (
 	ProfileCompute  WorkloadProfile = "compute"  // proxy/phpMyAdmin/stateless -- little disk, no IOPS
 	ProfileStorage  WorkloadProfile = "storage"  // BKU, backup unit: storage ONLY (disk = the DBU disk axis, zero cpu/mem/iops)
 )
+
+// Unit is the name of the unit a profile is sold in (DBU, APU, BKU): what a capacity refusal
+// names, never the profile ("1 more database" read as a database for a stateful app's DBU).
+func (p WorkloadProfile) Unit() string {
+	switch p {
+	case ProfileDatabase:
+		return "DBU"
+	case ProfileCompute:
+		return "APU"
+	case ProfileStorage:
+		return "BKU"
+	}
+	return string(p)
+}
 
 // UnitRatios is one profile's resource-per-unit lock: how much of each native axis
 // equals one unit. A zero axis means "not part of this unit" (e.g. Compute has no
@@ -138,6 +158,7 @@ func NewResourceManager() *ResourceManager {
 		capacity:         make(map[string]*AgentCapacity),
 		storagePlan:      make(map[string]int),
 		borrowed:         make(map[string]PhysicalUsage),
+		forSaleFloor:     make(map[string]UnitPots),
 		// Default per-profile ratios (the operator's rules; configurable, not locked).
 		// DB from CLOUD18_CREDIT_MODEL.md; Compute mem = 2 GB (NOT the doc's 4 GB): with
 		// refund, contractualising 4 GB for a light app/proxy is wasteful -- reserve
@@ -152,18 +173,6 @@ func NewResourceManager() *ResourceManager {
 			ProfileStorage:  mustRatio(DefaultRatioBKU),
 		},
 	}
-}
-
-// DBMemMBPerUnit is the Database-profile memory ratio (MB per DBU) -- the single source used
-// to size the DBU-aligned container memory cap. Keeps the ratio owned by the ResourceManager.
-func (m *ResourceManager) DBMemMBPerUnit() float64 {
-	return m.ratios[ProfileDatabase].MemMBPerUnit
-}
-
-// DBCoresPerUnit is the Database-profile CPU ratio (cores per DBU), the single source used
-// to size the DBU-aligned container CPU cap.
-func (m *ResourceManager) DBCoresPerUnit() float64 {
-	return m.ratios[ProfileDatabase].CoresPerUnit
 }
 
 // SetProfileRatios reconfigures one workload profile's unit ratios -- the operator's
@@ -192,6 +201,44 @@ func (m *ResourceManager) ComputeUsedDBU(start, end time.Time, memMaxBytes int64
 	m.mu.RLock()
 	ratios := m.ratios[ProfileDatabase]
 	m.mu.RUnlock()
+	return dbuReadingOf(ratios, start, end, memMaxBytes, cpuMaxCores, ioMaxIops, diskMaxBytes)
+}
+
+// DBUReservation is THE definition of a DBU reservation: what n DBU reserve on each axis, the
+// Database ratio (resource-manager-ratio-dbu, default 1 core / 4 GB / 20 GB / 1000 iops, the io
+// axis locked) times n, as the reading that records it (pivot = n). Every path that reserves,
+// checks or records DBU goes through it (RESOURCE_MANAGER.md, "One DBU definition"): the
+// database plan (RefreshDBUPlan), a stateful app's plan and its add gate (appPlanReservation),
+// the plan and borrow gates (CanPlanIncrease / CanBorrow on ProfileDatabase, which a child
+// cluster's childCapacityCheck calls), the ledger's DBU pot, the plan alignment of the DB
+// resource, the DB container caps and the dynamic resize steps. Never multiply a ratio by DBU
+// anywhere else. A nil manager uses the built-in default ratio.
+func (m *ResourceManager) DBUReservation(now time.Time, n float64) DBUReading {
+	var r UnitRatios
+	if m != nil {
+		m.mu.RLock()
+		r = m.ratios[ProfileDatabase]
+		m.mu.RUnlock()
+	}
+	return dbuReservationOf(r, now, n)
+}
+
+// dbuReservationOf is DBUReservation's arithmetic on given ratios, for the callers that already
+// hold the manager's lock (the ledger): the one place where a DBU becomes resources. An unset
+// (zero) Database ratio is the built-in default.
+func dbuReservationOf(r UnitRatios, now time.Time, n float64) DBUReading {
+	if r == (UnitRatios{}) {
+		r = mustRatio(DefaultRatioDBU)
+	}
+	return dbuReadingOf(r, now, now,
+		int64(math.Round(n*r.MemMBPerUnit*1024*1024)),
+		n*r.CoresPerUnit,
+		n*r.IopsPerUnit,
+		int64(math.Round(n*r.DiskGBPerUnit*1024*1024*1024)))
+}
+
+// dbuReadingOf builds a DBUReading from native maxima on the given Database ratios.
+func dbuReadingOf(ratios UnitRatios, start, end time.Time, memMaxBytes int64, cpuMaxCores, ioMaxIops float64, diskMaxBytes int64) DBUReading {
 	cpu, mem, io, disk, pivot, binding := ratios.project(memMaxBytes, cpuMaxCores, ioMaxIops, diskMaxBytes)
 	return DBUReading{
 		WindowStart:  start,
@@ -329,6 +376,58 @@ func (m *ResourceManager) GetAppConsumed(k AppKey) *APUReading {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.appConsumed[k]
+}
+
+// ForgetCluster drops everything the manager holds for a deleted cluster: its servers' and
+// apps' plans, readings and placements, its BKU plan and what it borrowed. A cluster clears
+// its plan from its own monitor loop (RefreshDBUPlan, an unprovisioned cluster reserves
+// nothing), and a deleted cluster's loop is stopped: without this, its plans stayed in the
+// ledger until the next restart and held their room in the pool on every instance.
+// The month statement keeps what the cluster already consumed (billing is its own state).
+func (m *ResourceManager) ForgetCluster(clusterName string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.plan {
+		if k.Cluster == clusterName {
+			delete(m.plan, k)
+		}
+	}
+	for k := range m.consumed {
+		if k.Cluster == clusterName {
+			delete(m.consumed, k)
+		}
+	}
+	for k := range m.serverAgent {
+		if k.Cluster == clusterName {
+			delete(m.serverAgent, k)
+		}
+	}
+	for _, apps := range []map[AppKey]*APUReading{m.appPlan, m.appConsumed} {
+		for k := range apps {
+			if k.Cluster == clusterName {
+				delete(apps, k)
+			}
+		}
+	}
+	for _, apps := range []map[AppKey]*DBUReading{m.statefulPlan, m.statefulConsumed} {
+		for k := range apps {
+			if k.Cluster == clusterName {
+				delete(apps, k)
+			}
+		}
+	}
+	for k := range m.appAgent {
+		if k.Cluster == clusterName {
+			delete(m.appAgent, k)
+		}
+	}
+	delete(m.storagePlan, clusterName)
+	delete(m.forSaleFloor, clusterName)
+	for k := range m.borrowed {
+		if strings.HasPrefix(k, clusterName+"|") {
+			delete(m.borrowed, k)
+		}
+	}
 }
 
 // SetAppPlan records an app's planned/allocated APU (its technical contract).

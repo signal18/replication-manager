@@ -330,6 +330,9 @@ func (cluster *Cluster) SwitchRejoinSemisync() {
 func (cluster *Cluster) SwitchRejoinFlashback() {
 	cluster.Conf.AutorejoinFlashback = !cluster.Conf.AutorejoinFlashback
 }
+func (cluster *Cluster) SwitchRejoinAsyncFlashbackDropBinlog() {
+	cluster.Conf.AutorejoinAsyncFlashbackDropBinlog = !cluster.Conf.AutorejoinAsyncFlashbackDropBinlog
+}
 
 func (cluster *Cluster) SwitchRejoinPseudoGTID() {
 	cluster.Conf.AutorejoinSlavePositionalHeartbeat = !cluster.Conf.AutorejoinSlavePositionalHeartbeat
@@ -430,6 +433,18 @@ func (cluster *Cluster) SwitchMonitoringChecksumScheduler() {
 
 func (cluster *Cluster) SwitchGraphiteEmbedded() {
 	cluster.Conf.GraphiteEmbedded = !cluster.Conf.GraphiteEmbedded
+}
+
+// SwitchMonitorAppProduct turns the product monitor plugins of the apps on or off (T14): off, an
+// app whose app-monitor-mode names a product is probed on its port.
+// SwitchProvAppIPv6Forward: the IPv6 forward sidecar of the apps (app-ipv6-forward-ports),
+// applied at each app's next reprovision.
+func (cluster *Cluster) SwitchProvAppIPv6Forward() {
+	cluster.Conf.ProvAppIPv6Forward = !cluster.Conf.ProvAppIPv6Forward
+}
+
+func (cluster *Cluster) SwitchMonitorAppProduct() {
+	cluster.Conf.MonitorAppProduct = !cluster.Conf.MonitorAppProduct
 }
 
 func (cluster *Cluster) SwitchGraphiteMetrics() {
@@ -625,7 +640,11 @@ func (cluster *Cluster) SwitchCloud18Shared() {
 	if cluster.Conf.Cloud18 {
 		cluster.Conf.Cloud18Shared = !cluster.Conf.Cloud18Shared
 	}
-
+	// An offer put on sale lends its plan above the floor; sold, it takes it back at once
+	// (the ledger's sale reclaim, resource_ledger.go).
+	if cluster.resources != nil {
+		cluster.resources.SetForSale(cluster.Name, cluster.ForSaleFloor())
+	}
 }
 func (cluster *Cluster) SwitchCloud18() {
 	cluster.Conf.Cloud18 = !cluster.Conf.Cloud18

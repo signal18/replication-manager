@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"hash/crc32"
@@ -65,22 +66,25 @@ func (cluster *Cluster) startColumnstoreChild(parent *Cluster, target *ServerMon
 		return fmt.Errorf("the GTID of the backup %s is unknown (%v): the plugin cannot know where to start", backupPath, err)
 	}
 	cfg := wire.Config{
-		Plugin:          columnstorePluginName,
-		Enabled:         true,
-		Mode:            "csv",
-		ServerID:        columnstorePluginServerID(cluster.Name),
-		Source:          wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
-		Target:          wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()},
-		BatchTimeoutMs:  cluster.replPluginCheckpointMs(),
-		Destination:     columnstorePluginName,
-		SourceCluster:   parent.Name,
-		MergeIntervalMs: cluster.Conf.ReplicationPluginMergeInterval * 1000,
-		StartGTID:       meta.GTID,
-		MaxPendingMB:    1024,
-		BatchMB:         64,
+		Plugin:             columnstorePluginName,
+		Enabled:            true,
+		Mode:               "csv",
+		ServerID:           columnstorePluginServerID(cluster.Name),
+		Source:             wire.Endpoint{Host: source.Host, Port: atoiPort(source.Port), User: cluster.GetDbUser()},
+		Target:             wire.Endpoint{Host: target.Host, Port: atoiPort(target.Port), User: cluster.GetDbUser()},
+		BatchTimeoutMs:     cluster.replPluginCheckpointMs(),
+		Destination:        columnstorePluginName,
+		SourceCluster:      parent.Name,
+		MergeIntervalMs:    cluster.Conf.ReplicationPluginMergeInterval * 1000,
+		MergeIntervalMaxMs: cluster.Conf.ReplicationPluginMergeIntervalMax * 1000,
+		StartGTID:          meta.GTID,
+		MaxPendingMB:       cluster.Conf.ReplicationPluginMaxPendingMBOf(),
+		InitWriterMemoryMB: cluster.Conf.ReplicationPluginInitWriterMemoryMBOf(),
+		RocksdbCommitRows:  cluster.Conf.ReplicationPluginRocksdbCommitRows,
+		BatchMB:            64,
 		// the seed's checkpoints at 30 s or 64 MB: bigger CSVs, fewer LOAD DATA
 		RestoreBatchTimeoutMs: 30000,
-		RestoreBatchMB:        64,
+		RestoreBatchMB:        cmp.Or(cluster.Conf.ReplicationPluginRestoreBatchMB(), 64),
 		SourceChannel:         channel,
 	}
 	path := cluster.columnstorePluginPath()
@@ -163,13 +167,26 @@ func columnstoreCarried(tables []dbhelper.EngineTable) []string {
 }
 
 func writeReplPluginConfig(path string, cfg wire.Config) error {
+	if cfg.SourceKind != "" {
+		return writeReplFeedConfig(path, cfg)
+	}
+	return writeReplPluginTOML(path, cfg, "# replication-manager: written at the seed of the child (#2015, CDC_CORE.md); its tables are in its state once the restore is done\n")
+}
+
+// writeReplPluginTOML writes a plugin's TOML at path, header first; a file that already holds the
+// same TOML is left as it is: the supervisor restarts a plugin whose TOML's time changes, and the
+// put of one index rewrote every index's TOML, restarting them all (dev4-dwh 01/12).
+func writeReplPluginTOML(path string, cfg wire.Config, header string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	var b bytes.Buffer
-	b.WriteString("# replication-manager: written at the seed of the child (#2015, CDC_CORE.md); its tables are in its state once the restore is done\n")
+	b.WriteString(header)
 	if err := toml.NewEncoder(&b).Encode(cfg); err != nil {
 		return err
+	}
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, b.Bytes()) {
+		return nil
 	}
 	return os.WriteFile(path, b.Bytes(), 0640)
 }
@@ -201,20 +218,29 @@ func (server *ServerMonitor) columnstoreReplicateIgnore() string {
 // TOML at path, its tables from its State once the restore told them; "" when there is none.
 func replPluginReplicateIgnoreLine(path string) string {
 	var cfg wire.Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil || !cfg.Enabled || cfg.SourceChannel == "" {
+	if _, err := toml.DecodeFile(path, &cfg); err != nil || !cfg.Enabled {
 		return ""
 	}
-	if len(cfg.Rules) == 0 {
-		// the tables carried are those the restore's end told the plugin
-		st, err := wire.ReadState(wire.StatePath(path))
-		if err != nil || !st.RestoreDone {
-			return ""
+	st, stErr := wire.ReadState(wire.StatePath(path))
+	var lines []string
+	if cfg.SourceChannel != "" {
+		if len(cfg.Rules) == 0 && stErr == nil && st.RestoreDone {
+			// the tables carried are those the restore's end told the plugin
+			cfg.Rules = wire.RulesOf(st.Tables)
 		}
-		cfg.Rules = wire.RulesOf(st.Tables)
+		if tables, ok := cfg.Tables(); ok && len(tables) > 0 {
+			lines = append(lines, cfg.SourceChannel+".replicate_ignore_table="+strings.Join(tables, ","))
+		}
 	}
-	tables, ok := cfg.Tables()
-	if !ok || len(tables) == 0 {
-		return ""
+	// the channel's wild ignore list the seed set (the parent's CDC tables, cdc\_%), on its own
+	// channel only: the default channel's ("") option has no prefix. A backslash is doubled: an
+	// option file reads \\ as one (the escaped _ of cdc\_% stays escaped)
+	if stErr == nil && st.SourceWildIgnore != "" {
+		prefix := ""
+		if cfg.SourceChannel != "" {
+			prefix = cfg.SourceChannel + "."
+		}
+		lines = append(lines, prefix+"replicate_wild_ignore_table="+strings.ReplaceAll(st.SourceWildIgnore, `\`, `\\`))
 	}
-	return cfg.SourceChannel + ".replicate_ignore_table=" + strings.Join(tables, ",")
+	return strings.Join(lines, "\n")
 }

@@ -4,17 +4,15 @@ import styles from './styles.module.scss'
 import CustomIcon from '../Icons/CustomIcon'
 import { HiMinus, HiPlus } from 'react-icons/hi'
 import { FiEye } from 'react-icons/fi'
-import { HStack, Text, IconButton, Tooltip } from '@chakra-ui/react'
+import { HStack, IconButton, Tooltip } from '@chakra-ui/react'
 
-function AddRemovePill({ text, used = false, onAdd, onRemove, onViewContent, category, isDisabled = false }) {
+function AddRemovePill({ text, used = false, onAdd, onRemove, onViewContent, isDisabled = false }) {
   return (
     <HStack spacing='1'>
       <RMButton
         isDisabled={isDisabled}
         className={`${styles.addRemovePill} ${used ? styles.used : styles.unused}`}
         onClick={used ? () => onRemove(`Confirm drop config fragment ${text}?`) : () => onAdd(`Confirm add config fragment ${text}?`)}>
-        {category && <Text className={styles.category}>{category}</Text>}
-
         <HStack className={styles.tagData}>
           <span className={`${used ? styles.usedConfigText : styles.unusedConfigText}`}>{text}</span>
 

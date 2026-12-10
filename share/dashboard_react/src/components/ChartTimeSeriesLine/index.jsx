@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import * as d3 from 'd3'
 import { Box, Text } from '@chakra-ui/react'
 import { useTheme } from '../../ThemeProvider'
+import { renderRaw, unnamed } from '../../utility/graphite'
 
 // Live time-series line chart (d3) matching the sysbench BenchCompareModal LineChart look,
 // fed from graphite /render?format=raw. Supports a LOG Y scale with a fixed cap (the axis
@@ -57,43 +58,26 @@ function ChartTimeSeriesLine({
       try {
         const results = await Promise.all(
           targets.map(async (t) => {
-            const params = new URLSearchParams()
-            params.set('format', 'raw')
-            params.set('from', String(from))
-            params.set('until', String(until))
             // The alias('') strips the series name from the raw response (the label comes
             // from the caller). An EXPANDED target needs the real path back to name each
             // series after a segment, so it goes bare.
-            params.set('target', t.expand ? t.target : `alias(${t.target},'')`)
-            params.set('noCache', '1')
-            const res = await fetch(`/graphite/render?${params.toString()}`)
-            if (!res.ok) return null
-            const text = await res.text()
-            if (!text.trim()) return null
-            // raw format is one "name,start,end,step|v,v,..." line per series; a wildcard
-            // target that wasn't aggregated returns several -- take the first rather than
-            // blank, or every one of them when the target asks to expand.
-            const parseLine = (rawLine) => {
-              const parts = rawLine.split('|')
-              if (parts.length !== 2) return null
-              const ti = parts[0].split(',')
-              const start = parseInt(ti[1])
-              const step = parseInt(ti[3])
-              if (!Number.isFinite(start) || !Number.isFinite(step) || step <= 0) return null
-              const data = parts[1].split(',').map((v, j) => ({
-                x: new Date((start + j * step) * 1000),
-                y: v === 'None' ? null : parseFloat(v),
-              }))
-              const segs = ti[0].split('.')
+            const raw = await renderRaw(t.expand ? t.target : unnamed(t.target), { from, until, noCache: true }).catch((e) => {
+              if (e.status) return null // this target failed: drawn empty, the others stand
+              throw e // graphite unreachable: keep the last series (below)
+            })
+            if (!raw || raw.length === 0) return null
+            const toSeries = (s) => {
+              if (!Number.isFinite(s.start) || !Number.isFinite(s.step) || s.step <= 0) return null
+              const data = s.values.map((y, j) => ({ x: new Date((s.start + j * s.step) * 1000), y }))
               // expanded series are named after the path segment alone (db1, prx1, forgejo1):
               // the unit name already tells the kind, a suffix would just repeat it.
-              const label = t.expand && Number.isFinite(t.labelNode) ? (segs[t.labelNode] ?? ti[0]) : t.label
+              const label = t.expand && Number.isFinite(t.labelNode) ? (s.name.split('.')[t.labelNode] ?? s.name) : t.label
               return { label, color: t.color, data }
             }
-            const lines = text.trim().split('\n').filter((l) => l.includes('|'))
-            if (lines.length === 0) return null
-            if (!t.expand) return parseLine(lines[0])
-            return lines.map(parseLine).filter(Boolean)
+            // a wildcard target that wasn't aggregated returns several series -- take the first
+            // rather than blank, or every one of them when the target asks to expand.
+            if (!t.expand) return toSeries(raw[0])
+            return raw.map(toSeries).filter(Boolean)
           })
         )
         if (alive) setSeries(results.flat().filter(Boolean))

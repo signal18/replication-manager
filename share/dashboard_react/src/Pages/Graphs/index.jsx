@@ -11,6 +11,8 @@ import ChartMultiMetric from '../../components/ChartMultiMetric';
 import ChartGroupedDBU from '../../components/ChartGroupedDBU';
 import ChartBarStack from '../../components/ChartBarStack'
 import ChartTimeSeriesLine from '../../components/ChartTimeSeriesLine';
+import MonitorGraphs from '../../components/MonitorGraphs'
+import { monitorTypes } from '../../utility/monitorTypes'
 import RMIconButton from '../../components/RMIconButton'
 import AccordionComponent from '../../components/AccordionComponent'
 import { HiCog } from 'react-icons/hi'
@@ -27,6 +29,7 @@ function GraphSection({ heading, children }) {
     />
   )
 }
+
 
 function Graphs({ selectedCluster, onOpenSettings }) {
   const qpsRef = useRef()
@@ -58,16 +61,20 @@ function Graphs({ selectedCluster, onOpenSettings }) {
   ])
   const [selectedHour, setSelectedHour] = useState({ name: '2 hours', value: 720 })
   const [selectedStep, setSelectedStep] = useState({ name: '10 seconds', value: 1e4 })
+  // What is drawn: the monitor type (databases, proxies, or an app product) and one member of it
+  // or all of them. 'databases' + 'all' is the page as it always was.
+  const [selectedType, setSelectedType] = useState('databases')
+  const [selectedMember, setSelectedMember] = useState('all')
   //console.log("selectedCluster:", selectedCluster);
   const [context, setContext] = useState(null)
 
-  // Scope every graphite target to the servers of the selected cluster.
-  // The carbon metric host is the DB HOSTNAME uppercased with '.' -> '-'
-  // (see cluster/srv_snd.go graphiteHostname). Without this the page used the
-  // bare 'mysql.*' wildcard, so maxSeries/sumSeries aggregated across the WHOLE
+  // Scope every graphite target to the servers of the selected cluster. carbonHost is the mirror
+  // of the back end's one graphite cleaner (cluster GraphiteToken: ` and ? dropped, . ( ) < ' " :
+  // to -, space and / to _), on the upper-cased name as the DB HOSTNAME is written. Without this
+  // the page used the bare 'mysql.*' wildcard, so maxSeries/sumSeries aggregated across the WHOLE
   // fleet and a cluster's graph showed another cluster's numbers (#1756).
   const carbonHost = (h) =>
-    (h || '').toUpperCase().replace(/[`?()'"<]/g, '-').replace(/\./g, '-').replace(/[ /]/g, '_')
+    (h || '').toUpperCase().replace(/[`?]/g, '').replace(/[.()<'":]/g, '-').replace(/[ /]/g, '_')
   // Scope a whole-fleet 'mysql.*' to THIS cluster by its NAME, which is embedded in
   // every carbon host id ('DB<n>-<CLUSTER>-SVC-CLOUD18'): match 'mysql.*-<CLUSTER>-*'.
   // ONE wildcard pattern -- NOT a '{a,b,c}' brace, which go-graphite expands into several
@@ -85,6 +92,29 @@ function Graphs({ selectedCluster, onOpenSettings }) {
   // one per server, as with the wildcard.
   const clusterServers = useSelector((state) =>
     state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterServers : null)
+  const clusterApps = useSelector((state) =>
+    state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterApps : null)
+  const clusterProxies = useSelector((state) =>
+    state?.cluster?.clusterData?.name === selectedCluster?.name ? state?.cluster?.clusterProxies : null)
+
+  // The monitor types present in the cluster (utility/monitorTypes, the list of Configs > Apps
+  // too). A proxy or an app is drawn only when its monitor declares graphs (the API's `graphs`,
+  // cluster/monitor_graphs.go): an app probed by its port alone has nothing to draw.
+  const typeMembers = {}
+  const typeOptions = []
+  monitorTypes({ servers: clusterServers, proxies: clusterProxies, apps: clusterApps }).forEach((t) => {
+    const drawn = t.kind === 'databases' ? t.members : t.members.filter((m) => m.graphs?.metrics?.length)
+    if (t.kind !== 'databases' && drawn.length === 0) return
+    typeOptions.push({ name: t.name, value: t.value })
+    typeMembers[t.value] = drawn
+  })
+  // a type gone (another cluster selected, the app deleted): back to the databases
+  const graphType = typeMembers[selectedType] ? selectedType : 'databases'
+  const members = typeMembers[graphType] || []
+  const member = members.find((m) => m.value === selectedMember) ? selectedMember : 'all'
+  const memberOptions = [{ name: 'All', value: 'all' }, ...members.map((m) => ({ name: m.name, value: m.value }))]
+  // one database server alone: its own series instead of the cluster's aggregate
+  const oneServer = graphType === 'databases' && member !== 'all' ? member : ''
   // The servers whose token is known: graphiteHost is empty until a server's variables load,
   // and stays empty for a server down since repman started, which writes no series anyway
   // (requiring every token would bring back the empty on-prem graphs for one dead server).
@@ -94,7 +124,9 @@ function Graphs({ selectedCluster, onOpenSettings }) {
   const tokensUsable = tokens.length > 0 && !tokens.some((h) => /[{}[\]*,?]/.test(h))
   const hostTokens = tokensUsable ? [...new Set(tokens)].sort().join(',') : ''
   // until then, the cluster-name wildcard: never the whole fleet (#1756)
-  const mysqlHosts = !hostTokens
+  const mysqlHosts = oneServer
+    ? `mysql.${oneServer}`
+    : !hostTokens
     ? `mysql.*-${clusterToken}-*`
     : hostTokens.includes(',') ? `mysql.{${hostTokens}}` : `mysql.${hostTokens}`
   // a PostgreSQL cluster: its own workload charts, no InnoDB/mutex/memory sections
@@ -107,7 +139,8 @@ function Graphs({ selectedCluster, onOpenSettings }) {
     typeof s === 'string' && clusterToken
       ? s
           .replaceAll('mysql.*', mysqlHosts)
-          .replaceAll('dbu.*', `dbu.${selectedCluster?.name}.*`)
+          // dbu.<cluster>.<host>: the host is the same token as mysql.<host> (graphiteHostname)
+          .replaceAll('dbu.*', `dbu.${selectedCluster?.name}.${oneServer || '*'}`)
           .replaceAll('apu.*', `apu.${selectedCluster?.name}.*`)
           // bku.<cluster>.<series>: no per-unit segment (the BKU is per cluster), so the wildcard
           // is the cluster itself, not a level under it.
@@ -194,12 +227,39 @@ function Graphs({ selectedCluster, onOpenSettings }) {
             setSelectedStep(value)
           }}
         />
+        <Dropdown
+          label={'Monitor type'}
+          options={typeOptions}
+          selectedValue={graphType}
+          onChange={(option) => {
+            setSelectedType(option.value)
+            setSelectedMember('all')
+          }}
+        />
+        <Dropdown
+          key={graphType}
+          label={'Show'}
+          options={memberOptions}
+          selectedValue={member}
+          onChange={(option) => setSelectedMember(option.value)}
+        />
       </Flex>
+      {/* An app product or the proxies: the graphs their monitor declares, nothing else. */}
+      {graphType !== 'databases' && (
+        <GraphSection heading={typeOptions.find((t) => t.value === graphType)?.name || 'Graphs'}>
+          <MonitorGraphs
+            members={member === 'all' ? members : members.filter((m) => m.value === member)}
+            windowSec={windowSec}
+            refreshMs={refreshMs}
+            className={`${styles.graph}  ${styles[`width${selectedHour.value}`]}`}
+          />
+        </GraphSection>
+      )}
       {/* Sections mirror what a DBA reads top-down: what the workload does, how replication
           keeps up, what it costs in units, what InnoDB is doing about it, and where the memory went. Each section is
           an accordion; a collapsed section still keeps its charts mounted (Chakra keeps the
           panel in the DOM), so the cubism contexts are not re-created on toggle. */}
-      { context && (
+      { context && graphType === 'databases' && (
       <>
       {isPostgres ? (
       <GraphSection heading='Workload (PostgreSQL)'>
@@ -441,8 +501,8 @@ function Graphs({ selectedCluster, onOpenSettings }) {
           windowSec={windowSec}
           refreshMs={refreshMs}
           targets={[
-            { target: scope('sumSeries(mysql.*.mysql_global_status_n_live_tup)'), label: 'Live' },
-            { target: scope('sumSeries(mysql.*.mysql_global_status_n_dead_tup)'), label: 'Dead' }
+            { target: scope('maxSeries(mysql.*.mysql_global_status_n_live_tup)'), label: 'Live' },
+            { target: scope('maxSeries(mysql.*.mysql_global_status_n_dead_tup)'), label: 'Dead' }
           ]}
           className={`${styles.graph}  ${styles[`width${selectedHour.value}`]}`}
         />
@@ -466,7 +526,7 @@ function Graphs({ selectedCluster, onOpenSettings }) {
 
       <GraphSection heading='Replication'>
         <ChartTimeSeriesLine
-          title='Replication delay'
+          title='Replication delay — the most behind replica'
           yLabel='behind master'
           logScale
           cap={518400}
@@ -474,7 +534,7 @@ function Graphs({ selectedCluster, onOpenSettings }) {
           yTickFormat={fmtDur}
           windowSec={windowSec}
           refreshMs={refreshMs}
-          targets={[{ target: scope('sumSeries(mysql.*.mysql_slave_status_seconds_behind_master)'), label: 'Delay' }]}
+          targets={[{ target: scope('maxSeries(mysql.*.mysql_slave_status_seconds_behind_master)'), label: 'Delay' }]}
           className={`${styles.graph}  ${styles[`width${selectedHour.value}`]}`}
         />
         {/* Replication parallelism: the binlog group commit size is the concurrency the master's
@@ -511,12 +571,17 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          }}
          axes={dbuAxes(ratios.database)}
          pivotPath={scope('sumSeries(dbu.*.dbu)')}
-         planDbu={planDbu}
-         configDbu={configDbu}
+         planDbu={oneServer ? 0 : planDbu}
+         configDbu={oneServer ? 0 : configDbu}
          height={300}
          className={`${styles.graph} ${styles.multiMetricGraph}`}
-         title="Consumed DBU — real → DBU per axis (plan = service plan, configured = prov-db-*)"
+         title={oneServer
+           ? 'Consumed DBU of this server — real → DBU per axis (the plan lines are the cluster\'s: not drawn)'
+           : 'Consumed DBU — real → DBU per axis (plan = service plan, configured = prov-db-*)'}
        />
+        {/* The cluster's own units (Compute, failover apps, backups, archive, gateway) belong to
+            no database server: drawn for the whole cluster only. */}
+        {!oneServer && (<>
         {/* Compute (APU) — proxies + apps. Reuses the grouped-unit chart: the apu_* series
             already carry the server-side Compute projection, so we pass them as the billed
             bars and leave servicePaths empty (the real→unit overlay uses DBU ratios, N/A here).
@@ -540,6 +605,26 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          className={`${styles.graph} ${styles.multiMetricGraph}`}
          title="Consumed APU — proxies + apps (Compute; plan = service-plan APU)"
        />
+        {/* Failover apps (stateful, app-stateful) — measured on the DBU track by their sensor
+            (apu.<cluster>.<app>.dbu, the same cgroup maxima projected with the database ratio), billed
+            on their own line of the statement (stateful_dbu) and shown on the Resources page as
+            "stateful apps": without this chart a cluster of stateful apps read 0 here (its Compute
+            APU chart excludes them) while both other views counted them. Plan line = their DBU
+            reservation (statefulUnits.plan). */}
+        {Number(selectedCluster?.statefulUnits?.plan) > 0 && (
+          <ChartGroupedDBU
+           context={context}
+           axes={[{ key: 'dbu', label: 'Failover apps', ratio: 1, light: '#8b5cf6', dark: '#a78bfa' }]}
+           unit='DBU'
+           dbuPaths={{ dbu: scope('sumSeries(apu.*.dbu)') }}
+           servicePaths={{}}
+           pivotPath=''
+           planDbu={Number(selectedCluster?.statefulUnits?.plan) || 0}
+           height={300}
+           className={`${styles.graph} ${styles.multiMetricGraph}`}
+           title="Consumed DBU — failover apps (stateful; plan = their DBU reservation)"
+         />
+        )}
         {/* Backup (BKU) — per-cluster LOCAL backup storage: the last backup of each server on
             the cluster's pool + the restic archive when its repository is a local path.
             bku.<cluster>.local is already in BKU (20 GB); local_bytes gives the real→unit
@@ -549,15 +634,19 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          context={context}
          axes={[
            { key: 'local', label: 'Local backups', ratio: storageUnitBytes, light: '#37a06f', dark: '#4dc088' },
+           // the extra physical disk replicated for failover apps: billed in the same BKU as the
+           // local backups (BackupUnits.ConsumedUnits = ceil(local) + app disk), so the graph
+           // shows what the statement bills, not the backups alone
+           { key: 'app_disk', label: 'Failover app disks', ratio: storageUnitBytes, light: '#3b7dd8', dark: '#5b9cf0' },
          ]}
          unit='BKU'
-         dbuPaths={{ local: scope('sumSeries(bku.*.local)') }}
-         servicePaths={{ local: scope('sumSeries(bku.*.local_bytes)') }}
+         dbuPaths={{ local: scope('sumSeries(bku.*.local)'), app_disk: scope('sumSeries(bku.*.app_disk)') }}
+         servicePaths={{ local: scope('sumSeries(bku.*.local_bytes)'), app_disk: scope('sumSeries(bku.*.app_disk_bytes)') }}
          pivotPath=''
          planDbu={planBku}
          height={300}
          className={`${styles.graph} ${styles.multiMetricGraph}`}
-         title="Backup storage — BKU (local backups on the cluster pool; plan = prov-db-bku)"
+         title="Backup storage — BKU (local backups + failover app disks, as billed; plan = prov-db-bku)"
        />
         {/* Backup archive (BAU) — what restic holds OFF the cluster on S3/SFTP, after
             deduplication. Same 20 GB unit, NO plan (no plan line): tracked and billed on
@@ -594,6 +683,7 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          title="Gateway network — GWU (Mb/s in + out through the Cloud18 gateways; 1 GWU = unit Mb/s; plan = gateway capacity / clusters present)"
        />
         )}
+        </>)}
         {/* Internal network: what each unit moves on its own interface, both directions, in
             Mb/s -- the pod eth0 under an orchestrator, the host NICs on premise, read by the
             same jobs scripts that push the cgroup maxima (cluster_net.go). Monitoring only:
@@ -680,7 +770,7 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          context={context}
          metricPaths={scopeAll([
            'maxSeries(mysql.*.mysql_global_status_innodb_checkpoint_age)',
-           'averageSeries(mysql.*.mysql_global_variables_innodb_log_file_size)'
+           'maxSeries(mysql.*.mysql_global_variables_innodb_log_file_size)'
          ])}
          height={300}
          className={`${styles.graph} ${styles.multiMetricGraph}`}
@@ -708,28 +798,28 @@ function Graphs({ selectedCluster, onOpenSettings }) {
        />
         <ChartLatchTracing
           context={context}
-          title={'Mutex'}
+          title={'Mutex waits per second'}
           metricPaths={scopeAll([
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_buf_pool_mutex)',
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_buf_dblwr_mutex)',
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_fil_system_mutex)',
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_flush_list_mutex)',
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_lock_wait_mutex)',
-            'maxSeries(mysql.*.mysql_global_status_wait_synch_mutex_innodb_trx_sys_mutex)'
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_buf_pool_mutex))',
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_buf_dblwr_mutex))',
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_fil_system_mutex))',
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_flush_list_mutex))',
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_lock_wait_mutex))',
+            'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_mutex_innodb_trx_sys_mutex))'
           ])}
           className={`${styles.graph} ${styles[`width${selectedHour.value}`]}`}
           isVisible={selectedCluster.config.monitoringPerformanceSchemaMutex}
         />
         <ChartLatchTracing
           context={context}
-          title={'latch'}
+          title={'Latch waits per second'}
          metricPaths={scopeAll([
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_btr_search_latch)',
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_fil_space_latch)',
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_trx_purge_latch)',
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_trx_rseg_latch)',
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_lock_latch)',
-         'sumSeries(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_log_latch)'
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_btr_search_latch))',
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_fil_space_latch))',
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_trx_purge_latch))',
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_trx_rseg_latch))',
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_lock_latch))',
+         'sumSeries(perSecond(mysql.*.mysql_global_status_wait_synch_rwlock_innodb_log_latch))'
          ])}
           className={`${styles.graph} ${styles[`width${selectedHour.value}`]}`}
           isVisible={selectedCluster.config.monitoringPerformanceSchemaLatch}

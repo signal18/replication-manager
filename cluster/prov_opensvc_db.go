@@ -52,12 +52,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 
 	// Unprovision if already in OpenSVC
 	var idsrv string
-	mysrv, err := svc.GetServiceFromName(cluster.Name + "/svc/" + s.Name)
+	mysrv, err := svc.GetServiceFromName(s.ServiceName)
 	if err == nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", cluster.Name+"/svc/"+s.Name, mysrv.Svc_id)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found opensvc database service %s service %s", s.ServiceName, mysrv.Svc_id)
 		idsrv = mysrv.Svc_id
 	} else {
-		idsrv, err = svc.CreateService(cluster.Name+"/svc/"+s.Name, "MariaDB")
+		idsrv, err = svc.CreateService(s.ServiceName, "MariaDB")
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC service %s", err)
 			return err
@@ -79,12 +79,12 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 	}
 
 	// create template && bootstrap
-	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, cluster.Name+"/svc/"+s.Name, agent.Node_name)
+	res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.ServiceName, agent.Node_name)
 	if err != nil {
 		return err
 	}
-	idtemplate, _ := svc.CreateTemplate(cluster.Name+"/svc/"+s.Name, string(res))
-	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, cluster.Name+"/svc/"+s.Name)
+	idtemplate, _ := svc.CreateTemplate(s.ServiceName, string(res))
+	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, s.ServiceName)
 	err = cluster.OpenSVCWaitDequeue(svc, idaction)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
@@ -150,7 +150,17 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc
 	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
 	time.Sleep(time.Duration(delay) * time.Second)
 
-	return svc.ProvisionServiceV3(cluster.Name, s.ServiceName)
+	if err := svc.ProvisionServiceV3(cluster.Name, s.ServiceName); err != nil {
+		return err
+	}
+	if cluster.dbFailoverPlacement() {
+		// A failover service is left stopped by its provision, and its orchestrator does not
+		// start it while the instance with the volume is in warn (the DRBD peer still
+		// syncing): started here, as an app's after its provision (pg-dwh, RapidSpace
+		// 2026-12-02: provisioned, stopped, "Timeout waiting for database to be connected")
+		return cluster.openSVCStartOrRecoverV3(svc, s.ServiceName)
+	}
+	return nil
 }
 
 // OpenSVCUpdateDatabaseTemplate regenerates the service config for a single
@@ -188,8 +198,8 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 				return fmt.Errorf("config key %s of %s: %w", appStartScriptKey, app.Name, err)
 			}
 		}
-		// any configurator, not only a database engine (isDatabaseEngineApp)
-		if app.AppConfig != nil && app.AppConfig.ProvAppConfigurator != "" {
+		// the configurator of the type its monitor declares (App.ConfiguratorType)
+		if app.ConfiguratorType() != "" {
 			script, err := cluster.AppConfiguratorScript(app)
 			if err != nil {
 				return err
@@ -229,7 +239,12 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 	// asynchronously: the rolling restart's start issued right after this PUT ran
 	// on the PREVIOUS config and recreated the containers without the pushed
 	// change (#1792, belair 2026-09-14). Return only once the node has loaded it.
-	return svc.WaitObjectConfigSettledV3(s.Agent, ns, kind, svcname, openSVCConfigSettleTimeout)
+	if err := svc.WaitObjectConfigSettledV3(s.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
+		return err
+	}
+	// its volume objects follow the sizes it declares (a ColumnStore /dev/shm made at 512m)
+	cluster.openSVCGrowDefinitionVolumes(svc, s.ServiceName, s.Agent, res, s.URL, s.URL, true)
+	return nil
 }
 
 func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {
@@ -339,7 +354,7 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseServiceConfig(s *ServerMonitor, for
 func (cluster *Cluster) OpenSVCStopDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -460,7 +475,7 @@ func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collecto
 func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
 	svc := cluster.OpenSVCConnect()
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.Name)
+		service, err := svc.GetServiceFromName(server.ServiceName)
 		if err != nil {
 			return err
 		}
@@ -636,21 +651,21 @@ func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor)
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		node, err := cluster.OpenSVCFoundDatabaseAgent(server)
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", cluster.Name+"/svc/"+server.Name, err)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", server.ServiceName, err)
 			opErr = errors.Join(opErr, err)
 		} else {
 			for _, service := range node.Svc {
-				if cluster.Name+"/svc/"+server.Name == service.Svc_name {
+				if server.ServiceName == service.Svc_name {
 					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 						continue
 					}
 
 					err = cluster.OpenSVCWaitDequeue(svc, idaction)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", cluster.Name+"/svc/"+server.Name, err)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", server.ServiceName, err)
 						opErr = errors.Join(opErr, err)
 					}
 				}
@@ -786,7 +801,7 @@ func (server *ServerMonitor) OpenSVCGetDBContainerSection() map[string]string {
 		svccontainer["#command"] = "gdb -ex r -ex thread apply all bt -frame-arguments all full --args mariadbd"
 		svccontainer["##docker_image"] = "quay.io/mariadb-foundation/mariadb-debug:10.11-mdev-33798-knielsen-pkgtest"
 		svccontainer["volume_mounts"] = `/etc/localtime:/etc/localtime:ro {name}/data:/var/lib/mysql:rw {name}/mysql-files:/var/lib/mysql-files:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw`
-		if server.ClusterGroup.HasConfigTopoColumnstore() {
+		if server.ClusterGroup.HasColumnstore() {
 			svccontainer["volume_mounts"] += " {name}/" + columnstoreVolumeDir + ":/var/lib/columnstore:rw {name}/" + columnstoreEtcVolumeDir + ":/etc/columnstore:rw {name}-shm/:/dev/shm:rw"
 			// the image's stop runs the server's shutdown, then ColumnStore's processes and
 			// the BRM save: the 10s default would kill it before the save
@@ -828,6 +843,10 @@ func (server *ServerMonitor) OpenSVCGetDBContainerEnvironment() string {
 	// a new ColumnStore server joins the primary's cluster at its first start (#2021)
 	if primary := server.ClusterGroup.columnstorePrimary(); primary != nil && primary.URL != server.URL && primary.Host != "" {
 		env += " COLUMNSTORE_PRIMARY=" + primary.Host
+	}
+	// the declared HTTP proxy of an IPv6-only infrastructure (prov-db-http-proxy)
+	if agent, err := server.ClusterGroup.GetDatabaseAgent(server); err == nil {
+		env += server.ClusterGroup.dbProxyEnvironment(agent.HostName)
 	}
 	return env
 }
@@ -876,6 +895,12 @@ func (server *ServerMonitor) openSVCGetJobsContainerSection(xtrabackupImage stri
 		if xtrabackupImage != "" {
 			// read-only: only the helper init container writes the bundle
 			svccontainer["volume_mounts"] += " {name}/xtrabackup:" + xtrabackupBundleMount + ":ro"
+		}
+		if server.ClusterGroup.HasColumnstore() {
+			// the cpimport task (a CDC version's ColumnStore load, replication-plugin-columnstore-cpimport)
+			// runs here: ColumnStore's storage and bulk directories, its configuration (Columnstore.xml,
+			// read-only) and the server's /dev/shm, where the BRM segments cpimport attaches to live
+			svccontainer["volume_mounts"] += " {name}/" + columnstoreVolumeDir + ":/var/lib/columnstore:rw {name}/" + columnstoreEtcVolumeDir + ":/etc/columnstore:ro {name}-shm/:/dev/shm:rw"
 		}
 		if server.ClusterGroup.Conf.MonitoringSystemResources {
 			// Bind ONLY this service's pg cgroup slice read-only into the jobs
@@ -1326,7 +1351,10 @@ func (cluster *Cluster) openSVCGetVolumeDataSection(xtrabackupImage string) map[
 	if xtrabackupImage != "" {
 		svcvol["directories"] += " xtrabackup"
 	}
-	if cluster.HasConfigTopoColumnstore() {
+	if len(cluster.enginesBundleEngines()) > 0 {
+		svcvol["directories"] += " " + enginesBundleVolumeDir
+	}
+	if cluster.HasColumnstore() {
 		svcvol["directories"] += " " + columnstoreVolumeDir + " " + columnstoreEtcVolumeDir
 	}
 	svcvol["user"] = strconv.Itoa(ownerUID)
@@ -1336,8 +1364,11 @@ func (cluster *Cluster) openSVCGetVolumeDataSection(xtrabackupImage string) map[
 
 // columnstoreShmSize: the /dev/shm of a ColumnStore node, which holds its BRM (extent map,
 // VSS, VBBM): Docker's 64 MB default is 87% used by a 2-node cluster and a third node's
-// load_brm fails with "No space left on device" (#2007)
-const columnstoreShmSize = "512m"
+// load_brm fails with "No space left on device" (#2007); under a CDC load 512 MB
+// was not enough either, the workernode died ("DBRM is in READ-ONLY mode", 08/12): 2 GB, a cap
+// of the tmpfs (its memory is taken as the BRM grows, never ahead). The cpimport task checks for
+// 1 GB at least (dbjobs_new.sh cpimport_preflight).
+const columnstoreShmSize = "2g"
 
 // openSVCGetColumnstoreShmSection is the /dev/shm of a ColumnStore node: a volume of the shm
 // pool, like {name}-sec, local to each node (the BRM is reloaded from the data volume at
@@ -1520,12 +1551,18 @@ func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]strin
 	if section := server.ClusterGroup.openSVCGetXtrabackupBundleContainerSection(xtrabackupImage); len(section) > 0 {
 		svcsection["container#03"] = section
 	}
+	engines := server.ClusterGroup.enginesBundleEngines()
+	if section := server.ClusterGroup.openSVCGetEnginesBundleContainerSection(engines, "{env.docker_image}"); len(section) > 0 {
+		svcsection["container#04"] = section
+	}
 	svcsection["container#db"] = server.OpenSVCGetDBContainerSection()
+	openSVCAddEnginesBundleToDBContainer(svcsection["container#db"], engines)
 	svcsection["volume#02"] = server.ClusterGroup.OpenSVCGetJobsVolumeSecret()
-	if server.ClusterGroup.HasConfigTopoColumnstore() {
+	if server.ClusterGroup.HasColumnstore() {
 		svcsection["volume#03"] = server.ClusterGroup.openSVCGetColumnstoreShmSection()
 	}
 	svcsection["container#jobs"] = server.openSVCGetJobsContainerSection(xtrabackupImage)
+	openSVCAddEnginesBundleToJobsContainer(svcsection["container#jobs"], engines)
 
 	//	svcsection["task#01"] = server.ClusterGroup.OpenSVCGetTaskJobsSection()
 	svcsection["env"] = server.OpenSVCGetDBEnvSection()

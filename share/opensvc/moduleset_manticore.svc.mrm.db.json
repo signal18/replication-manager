@@ -1,0 +1,300 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"modset_name": "manticore.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 369, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"modset_name": "manticore.svc.mrm.db", 
+			"modulesets": [
+				"manticore.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 370, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 439, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "columnar", 
+						"f_table": "v_tags", 
+						"id": 395
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.storage.columnar"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 440, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "rowwise", 
+						"f_table": "v_tags", 
+						"id": 396
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.storage.rowwise"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 441, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "notextsearch", 
+						"f_table": "v_tags", 
+						"id": 397
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.text.notextsearch"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 442, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "nofastfetch", 
+						"f_table": "v_tags", 
+						"id": 398
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.docstore.nofastfetch"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 443, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "compression", 
+						"f_table": "v_tags", 
+						"id": 399
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.docstore.compression"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 446, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "slowlog", 
+						"f_table": "v_tags", 
+						"id": 401
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "manticore.log.slowlog"
+		}
+	], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/manticoresearch/manticore.conf\",\"fmt\":\"# sized from the app plan by replication-manager (moduleset manticore.svc.mrm.db)\\n# The RAM chunks are each table's rt_mem_limit, set by replication-manager's CDC (an eighth of the\\n# memory shared by an index's partitions, as much again for a version reloading beside it). The\\n# secondary-index block cache is per attribute and per disk chunk: small, or many chunks pass the\\n# memory. One chunk merge at a time beside the loads.\\n# Every IPv4 address (the cluster network: the template has no route, Manticore has no\\n# authentication); on an IPv6-only network the app's v6fwd sidecar forwards IPv6 to 127.0.0.1.\\nsearchd {\\n    listen = 9312\\n    listen = 9306:mysql\\n    listen = 9308:http\\n    pid_file = /run/manticore/searchd.pid\\n    data_dir = /var/lib/manticore\\n    threads = %%ENV:SVC_CONF_ENV_MANTICORE_THREADS%%\\n    secondary_index_block_cache = %%ENV:SVC_CONF_ENV_MANTICORE_SI_BLOCK_CACHE_MB%%M\\n    docstore_cache_size = %%ENV:SVC_CONF_ENV_MANTICORE_DOCSTORE_CACHE_MB%%M\\n    qcache_max_bytes = %%ENV:SVC_CONF_ENV_MANTICORE_QCACHE_BYTES%%\\n    parallel_chunk_merges = %%ENV:SVC_CONF_ENV_MANTICORE_PARALLEL_CHUNK_MERGES%%\\n    max_open_files = max\\n}\\n\"}", 
+					"var_updated": "2026-12-08 16:35:51", 
+					"var_name": "manticore_searchd_conf", 
+					"id": 6390
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1195, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "manticore.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"manticore.svc.mrm.db.cnf.generic", 
+				"manticore.svc.mrm.db.cnf.ddlcolumnar", 
+				"manticore.svc.mrm.db.cnf.ddlrowwise", 
+				"manticore.svc.mrm.db.cnf.ddlnotextsearch", 
+				"manticore.svc.mrm.db.cnf.ddlnofastfetch", 
+				"manticore.svc.mrm.db.cnf.ddlcompression", 
+				"manticore.svc.mrm.db.cnf.slowlog"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1196, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.storage.columnar", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlcolumnar", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1212, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.storage.rowwise", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlrowwise", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1213, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.text.notextsearch", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlnotextsearch", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1214, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.docstore.nofastfetch", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlnofastfetch", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1215, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.docstore.compression", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.ddlcompression", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1216, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "manticore.log.slowlog", 
+			"ruleset_name": "manticore.svc.mrm.db.cnf.slowlog", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/manticoresearch/manticore.conf\",\"fmt\":\"# tag slowlog (manticore.log.slowlog): merged into manticore.conf by replication-manager (#1495)\\nsearchd {\\n    query_log = /var/log/manticore/query.log\\n    query_log_min_msec = 1000\\n    query_log_format = sphinxql\\n}\\n\"}", 
+					"var_updated": "2026-12-09 11:34:35", 
+					"var_name": "manticore_slowlog_conf", 
+					"id": 6401
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1219, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

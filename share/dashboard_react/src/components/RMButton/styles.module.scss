@@ -1,14 +1,4 @@
-@keyframes blink {
-  0% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
-  100% {
-    opacity: 1;
-  }
-}
+@include blink-keyframes;
 
 button.button {
   &.defaultColor {
@@ -39,7 +29,8 @@ button.button {
     height: rem(40);
     padding: rem(12);
   }
+  // a button's pulse, no word to keep readable: the deeper dip it always had
   &.blinking {
-    animation: blink 1s infinite;
+    @include blink(0);
   }
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Flex } from '@chakra-ui/react'
 
 import PageContainer from '../PageContainer'
@@ -13,6 +13,7 @@ import {
   getClusterMaster,
   getClusterProxies,
   getClusterServers,
+  getClusterRows,
   getJobs,
   getQueryRules,
   getShardSchema,
@@ -50,6 +51,7 @@ import PeerClusterList from '../PeerClusterList'
 import ClustersGlobalSettings from '../ClustersGlobalSettings'
 import GlobalItems, { GlobalLogsTabs } from '../GlobalItems'
 import ResourceManager from '../ResourceManager'
+import Inventory from '../Inventory'
 import TagPill from '../../components/TagPill'
 import Billing from '../Billing'
 import NewClusterModal from '../../components/Modals/NewClusterModal'
@@ -97,7 +99,21 @@ function Home() {
     }
   }, [])
 
+  // The instance tabs, computed in the render (not in an effect writing a ref, which shows only
+  // at the next re-render). While the monitor's config is not in, only Clusters Local, so the
+  // tabs do not shift right under a click when Clusters Peer and For Sale arrive; if it is still
+  // missing after a short wait, every tab but those two, never Clusters Local alone.
+  const [monitorWaitOver, setMonitorWaitOver] = useState(false)
   useEffect(() => {
+    const id = setTimeout(() => setMonitorWaitOver(true), 3000)
+    return () => clearTimeout(id)
+  }, [])
+  const hasMonitorConfig = !!monitor?.config
+  const globalTabs = useMemo(() => {
+    if (!hasMonitorConfig && !monitorWaitOver) {
+      return ['Clusters Local']
+    }
+    const tabs = ['Clusters Local']
     if (monitor?.config?.cloud18) {
       // Hide the fleet tabs when disabled, so clients who don't use peering / the
       // marketplace aren't bothered by them at all. Peers: hidden when
@@ -105,26 +121,25 @@ function Home() {
       // disable the marketplace, so its tab stays even if the flag is set.
       const plan = monitor?.config?.cloud18SubscriptionPlan
       const forSaleDisabled = monitor?.config?.cloud18DisableForSale && plan && plan !== 'free'
-      globalTabsRef.current = ['Clusters Local']
       if (!monitor?.config?.cloud18DisablePeers) {
-        globalTabsRef.current.push('Clusters Peer')
+        tabs.push('Clusters Peer')
       }
       if (!forSaleDisabled) {
-        globalTabsRef.current.push('Clusters For Sale')
+        tabs.push('Clusters For Sale')
       }
-      if (isSSOUser) {
-        globalTabsRef.current.push('Billing')
-      }
-    } else {
-      globalTabsRef.current = ['Clusters Local']
     }
-    globalTabsRef.current.push('Dashboard')
-    globalTabsRef.current.push('Resources')
+    tabs.push('Dashboard')
+    // every monitored object of the visible clusters, one row each (#1843)
+    tabs.push('Inventory')
+    tabs.push('Resources')
     // the instance's settings, named Setup like a cluster's and last (#2268)
     if (loggedUser?.User == "admin") {
-      globalTabsRef.current.push('Setup')
+      tabs.push('Setup')
     }
-  }, [monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
+    return tabs
+  }, [hasMonitorConfig, monitorWaitOver, monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
+  // the refresh ticker and the tab handlers read the list through the ref
+  globalTabsRef.current = globalTabs
 
   // A user with no local cluster stays on Clusters Local: the list says so and, when the
   // user has the Peer or For Sale tab, links to it; no automatic jump to another tab.
@@ -263,6 +278,7 @@ function Home() {
         dispatch(getClusterAlerts({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterMaster({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterServers({ clusterName: selectedClusterNameRef.current }))
+        dispatch(getClusterRows({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterProxies({ clusterName: selectedClusterNameRef.current }))
         dispatch(getClusterApps({ clusterName: selectedClusterNameRef.current }))
         if (intervalTickerRef.current % 10 === 0) { // every 10 ticks, call the monitor data to update global level options
@@ -365,14 +381,19 @@ function Home() {
   const openPluginsSettings = () => openSettingsSection(['isPluginsOpen'])
   const openGraphsSettings = () => openSettingsSection(['isGraphsOpen'])
   const openFailoverSettings = () => openSettingsSection(['isRepFailOverOpen'])
+  const openAnalyticSettings = () => openSettingsSection(['isAnalyticChildOpen'])
   // the link of an empty Clusters Local list: the first of Peer and For Sale this user has
   const sharedClustersTab = ['Clusters Peer', 'Clusters For Sale'].find((name) => globalTabsRef.current.includes(name))
-  const openSharedClusters = () => {
-    const tabIndex = globalTabsRef.current.indexOf(sharedClustersTab)
+  const openSharedClusters = () => openGlobalTab(sharedClustersTab)
+  // an instance-level tab by its name (the Inventory's peer and for-sale rows open theirs)
+  const openGlobalTab = (name) => {
+    const tabIndex = globalTabsRef.current.indexOf(name)
     if (tabIndex < 0) return
     selectedTabRef.current = tabIndex
     setSelectedTab(tabIndex)
-    dispatch(sharedClustersTab === 'Clusters Peer' ? getClusterPeers({}) : getClusterForSale({}))
+    if (name === 'Clusters Peer' || name === 'Clusters For Sale') {
+      dispatch(name === 'Clusters Peer' ? getClusterPeers({}) : getClusterForSale({}))
+    }
   }
   const openNewClusterModal = (e) => {
     e.stopPropagation()
@@ -426,7 +447,7 @@ function Home() {
             </Flex>,
             ...(isClusterOpenRef.current
               ? [
-                <Dashboard user={user} selectedCluster={selectedCluster} openSettings={{ topology: openTopologySettings, proxies: openProxiesSettings, logs: openLogsSettings, scheduler: openSchedulerSettings, monitoring: openMonitoringSettings, plugins: openPluginsSettings, graphs: openGraphsSettings, failover: openFailoverSettings }} />,
+                <Dashboard user={user} selectedCluster={selectedCluster} openSettings={{ topology: openTopologySettings, proxies: openProxiesSettings, logs: openLogsSettings, scheduler: openSchedulerSettings, monitoring: openMonitoringSettings, plugins: openPluginsSettings, graphs: openGraphsSettings, failover: openFailoverSettings, analytic: openAnalyticSettings }} />,
                 <Configs user={user} selectedCluster={selectedCluster} />,
                 ...(monitoringTabsRef.current.length > 0
                   ? [
@@ -468,6 +489,12 @@ function Home() {
                     ? [<Billing />]
                     : []),
                   <GlobalItems />,
+                  <Inventory
+                    onOpenCluster={setDashboardTab}
+                    onOpenTab={openGlobalTab}
+                    showPeers={globalTabsRef.current.includes('Clusters Peer')}
+                    showForSale={globalTabsRef.current.includes('Clusters For Sale')}
+                  />,
                   <ResourceManager />,
                   ...(globalTabsRef.current.includes('Setup')
                     ? [<ClustersGlobalSettings user={loggedUser} />]

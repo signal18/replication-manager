@@ -449,6 +449,7 @@ func TestCloud18LoginACRRefreshWalkAndErrors(t *testing.T) {
 	f, issuer := newRegisterFakes(t)
 	repman := loginRepman(t, issuer)
 	repman.Conf.Cloud18LoginACR = "mfa"
+	defer config.ForgetCloud18Logins() // its logins, signed by this test's realm, stay here
 
 	f.mu.Lock()
 	f.acr = "mfa"
@@ -509,6 +510,10 @@ func TestInstancePeerLogin(t *testing.T) {
 	repman := loginRepman(t, issuer)
 	config.ForgetCloud18InstanceLogin()
 	defer config.ForgetCloud18InstanceLogin()
+	// the logins are kept by refresh token for the process, and every fake realm gives the same
+	// one (rt-<email>): a token another test's realm signed must not be the one reused here
+	config.ForgetCloud18Logins()
+	defer config.ForgetCloud18Logins()
 
 	if bearer, _ := repman.instancePeerLogin(); bearer != "" {
 		t.Fatal("an instance not registered has no token")

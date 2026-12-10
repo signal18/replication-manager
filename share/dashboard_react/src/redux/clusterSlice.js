@@ -32,13 +32,19 @@ const shouldTrackThunk = (action) => {
   return typePrefix.startsWith('cluster/') || typePrefix.startsWith('auth/cluster')
 }
 
+const pendingThunkMaxMs = 60000
+
 const createGuardedAsyncThunk = (typePrefix, payloadCreator, options = {}) => {
   const { condition, ...restOptions } = options
   return createAsyncThunk(typePrefix, payloadCreator, {
     ...restOptions,
     condition: (arg, api) => {
       const pendingKey = getPendingKey(typePrefix, arg)
-      if (get(api.getState(), ['cluster', 'pendingThunks', pendingKey])) {
+      // one request of a kind at a time, but a request pending for more than pendingThunkMaxMs
+      // (sent while replication-manager restarted, and never answered: fetch has no deadline) no
+      // longer holds the next ones back: the page refreshed nothing again before a reload
+      const since = get(api.getState(), ['cluster', 'pendingThunks', pendingKey])
+      if (since && Date.now() - since < pendingThunkMaxMs) {
         return false
       }
       if (condition) {
@@ -55,14 +61,24 @@ const createGuardedAsyncThunk = (typePrefix, payloadCreator, options = {}) => {
 const buildClusterStateSignature = (items) =>
   Array.isArray(items) ? items.map((item) => `${item?.state}-${item?.isVirtualMaster}`).join(',') : ''
 
+// an answer that is not a list (an error's text: the API helper hands non-2xx bodies over as data)
+// is never stored where a list is read
 const buildProxyStagingList = (proxies) =>
-  proxies
-    ?.filter((proxy) => proxy.isStaging)
-    ?.map((proxy) => proxy.name)
-    ?.join(',') || ''
+  Array.isArray(proxies)
+    ? proxies
+        .filter((proxy) => proxy?.isStaging)
+        .map((proxy) => proxy.name)
+        .join(',')
+    : ''
 
 const fulfilledHandlers = {
   'cluster/getClusterData': (state, action) => {
+    // another cluster: its servers are not the previous cluster's (setCluster)
+    if (state.clusterData?.name && state.clusterData.name !== action.payload.data?.name) {
+      state.clusterServers = null
+      state.clusterRows = null
+      state.clusterRowsError = null
+    }
     state.clusterData = action.payload.data
   },
   'cluster/getClusterAlerts': (state, action) => {
@@ -220,6 +236,25 @@ export const getClusterMaster = createGuardedAsyncThunk(
       return { data, status }
     } catch (error) {
       return handleError(error, thunkAPI)
+    }
+  }
+)
+
+// the rows of the servers table (topology/rows)
+export const getClusterRows = createGuardedAsyncThunk(
+  'cluster/getClusterRows',
+  async ({ clusterName }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.getClusterRows(clusterName, baseURL)
+      // an answer that is not the list (a 404 of a replication-manager without the route, an
+      // error's text) is an error the table shows, falling back to the servers
+      if (!Array.isArray(data)) {
+        return { data: null, status, error: `${status}: ${String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 200)}` }
+      }
+      return { data, status }
+    } catch (error) {
+      return { data: null, status: 0, error: String(error?.message || error).slice(0, 200) }
     }
   }
 )
@@ -1232,6 +1267,21 @@ export const checksumAllTables = createGuardedAsyncThunk(
   }
 )
 
+export const checksumCancel = createGuardedAsyncThunk(
+  'cluster/checksumCancel',
+  async ({ clusterName }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.checksumCancel(clusterName, baseURL)
+      showSuccessBanner('Cancel sent to the running checksums!', status, thunkAPI)
+      return { data, status }
+    } catch (error) {
+      showErrorBanner('Cancel of the running checksums failed!', error, thunkAPI)
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
 export const checksumRepairAllTables = createGuardedAsyncThunk(
   'cluster/checksumRepairAllTables',
   async ({ clusterName }, thunkAPI) => {
@@ -1533,6 +1583,39 @@ export const restartDatabase = createGuardedAsyncThunk(
     } catch (error) {
       console.log('error in restartDatabase::', error)
       showErrorBanner('Restarting database failed!', error, thunkAPI)
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
+// the host (VM) of a server (proxmox orchestrator): action is stop, start or reboot
+export const hostActionDatabase = createGuardedAsyncThunk(
+  'cluster/hostActionDatabase',
+  async ({ clusterName, serverId, action }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.hostActionDatabase(clusterName, serverId, action, baseURL)
+      showSuccessBanner(`Host ${action} started`, status, thunkAPI)
+      return { data, status }
+    } catch (error) {
+      showErrorBanner(`Host ${action} failed!`, error, thunkAPI)
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
+export const getHostStatusDatabase = createGuardedAsyncThunk(
+  'cluster/getHostStatusDatabase',
+  async ({ clusterName, serverId }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.getHostStatusDatabase(clusterName, serverId, baseURL)
+      const uptime = data?.uptimeSeconds ? `, up ${Math.round(data.uptimeSeconds / 60)} min` : ''
+      const running = data?.actionRunning ? `, ${data.actionRunning} running` : ''
+      showSuccessBanner(`Host ${data?.node}/${data?.vmid}: ${data?.state}${uptime}${running}`, status, thunkAPI)
+      return { data, status }
+    } catch (error) {
+      showErrorBanner('Host status failed!', error, thunkAPI)
       return handleError(error, thunkAPI)
     }
   }
@@ -1865,6 +1948,18 @@ export const stopProxy = createGuardedAsyncThunk('cluster/stopProxy', async ({ c
   }
 })
 
+export const restartProxy = createGuardedAsyncThunk('cluster/restartProxy', async ({ clusterName, proxyId }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.restartProxy(clusterName, proxyId, baseURL)
+    showSuccessBanner('Proxy restart started (see the maintenance log)', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Restarting proxy failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
 export const abortProxy = createGuardedAsyncThunk('cluster/abortProxy', async ({ clusterName, proxyId }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
@@ -1904,10 +1999,10 @@ export const stagingProxy = createGuardedAsyncThunk(
   }
 )
 
-export const runSysBench = createGuardedAsyncThunk('cluster/runSysBench', async ({ clusterName, thread, test, time, tables }, thunkAPI) => {
+export const runSysBench = createGuardedAsyncThunk('cluster/runSysBench', async ({ clusterName, thread, test, time, tables, steps }, thunkAPI) => {
   try {
     const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-    const { data, status } = await clusterService.runSysbench(clusterName, thread, baseURL, test, time, tables)
+    const { data, status } = await clusterService.runSysbench(clusterName, thread, baseURL, test, time, tables, steps)
     showSuccessBanner('Sysbench ran successfuly!', status, thunkAPI)
     return { data, status }
   } catch (error) {
@@ -1924,6 +2019,18 @@ export const cleanupSysBench = createGuardedAsyncThunk('cluster/cleanupSysBench'
     return { data, status }
   } catch (error) {
     showErrorBanner('Sysbench cleanup failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
+export const stopSysBench = createGuardedAsyncThunk('cluster/stopSysBench', async ({ clusterName }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.stopSysbench(clusterName, baseURL)
+    showSuccessBanner('Sysbench stopped', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Sysbench stop failed!', error, thunkAPI)
     return handleError(error, thunkAPI)
   }
 })
@@ -2240,10 +2347,10 @@ export const createApiToken = createGuardedAsyncThunk(
 // is read by the modal directly. fetch does not reject on 400: the refusal text is the error.
 export const createChildCluster = createGuardedAsyncThunk(
   'cluster/createChildCluster',
-  async ({ clusterName, kind, name, dbImage, dbCount, topology, destination, tables }, thunkAPI) => {
+  async ({ clusterName, kind, name, dbImage, dbCount, dbu, topology, destination, tables, s3Provider, mode, indexes }, thunkAPI) => {
     try {
       const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
-      const { data, status } = await clusterService.createChildCluster(clusterName, kind, { name, dbImage, dbCount, topology, destination, tables, confirm: true }, baseURL)
+      const { data, status } = await clusterService.createChildCluster(clusterName, kind, { name, dbImage, dbCount, dbu, topology, destination, tables, s3Provider, mode, indexes, confirm: true }, baseURL)
       if (status !== 202 && status !== 200) {
         throw new Error(typeof data === 'string' && data.trim() ? data.trim() : `HTTP ${status}`)
       }
@@ -2623,6 +2730,19 @@ export const startApp = createGuardedAsyncThunk('cluster/startApp', async ({ clu
     return { data, status }
   } catch (error) {
     showErrorBanner('Starting app failed!', error, thunkAPI)
+    return handleError(error, thunkAPI)
+  }
+})
+
+// reloadApp: the app reloads its configuration (its template's reload command)
+export const reloadApp = createGuardedAsyncThunk('cluster/reloadApp', async ({ clusterName, appId }, thunkAPI) => {
+  try {
+    const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+    const { data, status } = await clusterService.reloadApp(clusterName, appId, baseURL)
+    showSuccessBanner('Reloading app successful!', status, thunkAPI)
+    return { data, status }
+  } catch (error) {
+    showErrorBanner('Reloading app failed!', error, thunkAPI)
     return handleError(error, thunkAPI)
   }
 })
@@ -3050,6 +3170,8 @@ const initialState = {
   },
   clusterMaster: null,
   clusterServers: null,
+  clusterRows: null,
+  clusterRowsError: null,
   clusterProxies: null,
   clusterProxiesStaging: null,
   clusterCertificates: null,
@@ -3120,6 +3242,14 @@ export const clusterSlice = createSlice({
       }
     },
     setCluster: (state, action) => {
+      // another cluster: the servers shown are the previous cluster's until this one's arrive; dropped,
+      // so that no view mixes them with this cluster's data (the servers table showed a child's links
+      // without this cluster's master)
+      if (state.clusterData?.name !== action.payload.data?.name) {
+        state.clusterServers = null
+        state.clusterRows = null
+        state.clusterRowsError = null
+      }
       state.clusterData = action.payload.data
     },
     // setClusterView is toggled by Home at the SAME two transitions that flip
@@ -3157,7 +3287,7 @@ export const clusterSlice = createSlice({
       (state, action) => {
         const typePrefix = getThunkTypePrefix(action.type)
         const pendingKey = getPendingKey(typePrefix, action.meta?.arg)
-        state.pendingThunks[pendingKey] = true
+        state.pendingThunks[pendingKey] = Date.now() // its start: the guard lets a stale one go (pendingThunkMaxMs)
       }
     )
 
@@ -3168,6 +3298,7 @@ export const clusterSlice = createSlice({
         getClusterLogs.fulfilled,
         getClusterMaster.fulfilled,
         getClusterServers.fulfilled,
+        getClusterRows.fulfilled,
         getClusterProxies.fulfilled,
         getClusterApps.fulfilled,
         getClusterCertificates.fulfilled,
@@ -3200,8 +3331,21 @@ export const clusterSlice = createSlice({
           return
         }
 
+        if (typePrefix === 'cluster/getClusterRows') {
+          if (action.meta.arg?.clusterName == state.clusterData?.name) {
+            if (Array.isArray(action.payload?.data)) {
+              state.clusterRows = action.payload.data
+              state.clusterRowsError = null
+            } else {
+              state.clusterRows = null
+              state.clusterRowsError = action.payload?.error || 'no answer'
+            }
+          }
+          return
+        }
+
         if (typePrefix === 'cluster/getClusterServers') {
-          if (action.payload?.data && action.meta.arg?.clusterName == state.clusterData?.name) {
+          if (Array.isArray(action.payload?.data) && action.meta.arg?.clusterName == state.clusterData?.name) {
             state.clusterServers = action.payload.data
             state.clusterStates = buildClusterStateSignature(action.payload?.data)
           }
@@ -3216,7 +3360,7 @@ export const clusterSlice = createSlice({
         }
 
         if (typePrefix === 'cluster/getClusterProxies') {
-          state.clusterProxies = action.payload?.data
+          state.clusterProxies = Array.isArray(action.payload?.data) ? action.payload.data : state.clusterProxies
           state.clusterProxiesStaging = buildProxyStagingList(action.payload?.data)
           return
         }
@@ -3290,6 +3434,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.pending,
         startProxy.pending,
         stopProxy.pending,
+        restartProxy.pending,
         abortProxy.pending,
         clearProxy.pending,
         provisionApp.pending,
@@ -3378,6 +3523,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.fulfilled,
         startProxy.fulfilled,
         stopProxy.fulfilled,
+        restartProxy.fulfilled,
         abortProxy.fulfilled,
         clearProxy.fulfilled,
         provisionApp.fulfilled,
@@ -3467,6 +3613,7 @@ export const clusterSlice = createSlice({
         unprovisionProxy.rejected,
         startProxy.rejected,
         stopProxy.rejected,
+        restartProxy.rejected,
         abortProxy.rejected,
         clearProxy.rejected,
         provisionApp.rejected,

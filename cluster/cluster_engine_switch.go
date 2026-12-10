@@ -23,7 +23,7 @@ import (
 
 // engineTags names the configurator tag that installs an engine, for the plan's advice.
 var engineTags = map[string]string{
-	"rocksdb": "rocksdb", "columnstore": "mcs", "s3": "s3", "connect": "connect",
+	"rocksdb": "myrocks", "columnstore": "mcs", "s3": "s3", "connect": "connect",
 	"archive": "archive", "blackhole": "blackhole", "mroonga": "mroonga", "oqgraph": "oqgraph",
 	"tidesdb": "tidesdb",
 }

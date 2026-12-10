@@ -6,6 +6,7 @@ package regtest
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"net/http"
 	"strings"
 	"time"
@@ -187,7 +188,7 @@ func (regtest *RegTest) credentialVersionsRotation(cl *cluster.Cluster, withVaul
 	// a database tag added then dropped: each rereads every credential
 	tag := ""
 	for _, t := range []string{"pfs", "localinfile", "logaudit"} {
-		if !cl.Configurator.HaveDBTag(t) {
+		if !cl.Configurator.HaveTag(configurator.TypeDB, t) {
 			tag = t
 			break
 		}
@@ -195,13 +196,13 @@ func (regtest *RegTest) credentialVersionsRotation(cl *cluster.Cluster, withVaul
 	if tag == "" {
 		return fail("no free database tag to add and drop")
 	}
-	if code, body := api("/settings/actions/add-db-tag/" + tag); code != http.StatusOK {
+	if code, body := api("/settings/actions/add-tag/db/" + tag); code != http.StatusOK {
 		return fail("adding the tag %s (%d): %s", tag, code, body)
 	}
 	if !check("tag "+tag+" added", pass2) {
 		return false
 	}
-	if code, body := api("/settings/actions/drop-db-tag/" + tag); code != http.StatusOK {
+	if code, body := api("/settings/actions/drop-tag/db/" + tag); code != http.StatusOK {
 		return fail("dropping the tag %s (%d): %s", tag, code, body)
 	}
 	if !check("tag "+tag+" dropped", pass2) {

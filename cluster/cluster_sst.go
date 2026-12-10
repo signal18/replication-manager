@@ -301,6 +301,12 @@ func (cluster *Cluster) SSTRunReceiverToGZip(server *ServerMonitor, filename str
 		return "", err
 	}
 
+	// pgzip compresses blocks in parallel only with a concurrency above 1: left at 1, the receiver
+	// of a physical backup compressed on one core (50-70 MB/s instead of the disk's speed). The
+	// restore path's parallel blocks (getSanitizedParallelBlocks), 1 MB blocks.
+	if err := gw.SetConcurrency(1<<20, cluster.getSanitizedParallelBlocks(config.ConstLogModSST)); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModSST, config.LvlWarn, "SST gzip writer stays on its default concurrency: %s", err)
+	}
 	sst.outfilegzipwriter = gw
 
 	sst.listener, err = net.Listen("tcp", cluster.Conf.BindAddr+":"+cluster.SSTGetSenderPort())
@@ -512,9 +518,8 @@ func (sst *SST) stream_copy_to_file() <-chan int {
 }
 
 func (sst *SST) stream_copy_to_gzip() <-chan int {
-	//coucou
-	//buf := make([]byte, 1024)
-	buf := make([]byte, 8192)
+	// 1 MB reads: 8 KB writes kept the parallel gzip writer on tiny calls
+	buf := make([]byte, 1<<20)
 
 	sync_channel := make(chan int)
 	go func() {

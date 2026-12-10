@@ -558,6 +558,14 @@ func (cluster *Cluster) AddS3Provider(p config.S3Provider) error {
 
 // RemoveS3Provider removes the provider whose Name equals name under a write lock.
 func (cluster *Cluster) RemoveS3Provider(name string) error {
+	if err := cluster.removeS3Provider(name); err != nil {
+		return err
+	}
+	cluster.s3EngineProviderChanged(name) // outside the provider lock: it writes cookies
+	return nil
+}
+
+func (cluster *Cluster) removeS3Provider(name string) error {
 	cluster.s3Providers.mu.Lock()
 	defer cluster.s3Providers.mu.Unlock()
 	for i, p := range cluster.s3Providers.providers {
@@ -579,13 +587,26 @@ func (cluster *Cluster) UpdateS3Provider(p config.S3Provider) error {
 	if err := p.Validate(); err != nil {
 		return fmt.Errorf("invalid S3 provider: %w", err)
 	}
+	old, err := cluster.updateS3Provider(p)
+	if err != nil {
+		return err
+	}
+	// the S3 engine reads its backend at start: a change of what engine_s3.cnf says of this
+	// provider asks for a restart (outside the provider lock: it writes cookies)
+	if s3EngineBackendOf(old) != s3EngineBackendOf(p) {
+		cluster.s3EngineProviderChanged(p.Name)
+	}
+	return nil
+}
+
+func (cluster *Cluster) updateS3Provider(p config.S3Provider) (config.S3Provider, error) {
 	cluster.s3Providers.mu.Lock()
 	defer cluster.s3Providers.mu.Unlock()
 	for i, existing := range cluster.s3Providers.providers {
 		if existing.Name == p.Name {
 			cluster.s3Providers.providers[i] = p
-			return nil
+			return existing, nil
 		}
 	}
-	return fmt.Errorf("S3 provider %q not found", p.Name)
+	return config.S3Provider{}, fmt.Errorf("S3 provider %q not found", p.Name)
 }

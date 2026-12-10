@@ -1,14 +1,4 @@
-@keyframes blink {
-  0% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
-  100% {
-    opacity: 1;
-  }
-}
+@include blink-keyframes;
 
 .badge {
   border-radius: $border-radius-sm !important;
@@ -54,7 +44,7 @@
 }
 
 .blinking {
-  animation: blink 1s infinite;
+  @include blink;
 }
 
 // the count bubble outside a header pill (CountPill): in the flow instead of on the pill's

@@ -9,6 +9,7 @@ import OrchestratorImages from './components/OrchestratorImages'
 import OrchestratorDisks from './components/OrchestratorDisks'
 import OrchestratorDbVM from './components/OrchestratorDbVM'
 import Certificates from './components/Certificates'
+import { AppTypeConfigs } from './components/ConfigFragments'
 import QueryRules from '../QueryRules'
 import { useDispatch, useSelector } from 'react-redux'
 import { getClusterCertificates } from '../../redux/clusterSlice'
@@ -36,7 +37,7 @@ function Configs({ selectedCluster, user }) {
     <VStack className={styles.configContainer}>
       <TabItems
         className={styles.fullWidthTabs}
-        options={['Databases', 'Proxies', 'Certificates']}
+        options={['Databases', 'Proxies', 'Apps', 'Certificates']}
         tabIndex={tabIndex}
         onChange={setTabIndex}
         tabContents={[
@@ -44,13 +45,12 @@ function Configs({ selectedCluster, user }) {
             className={styles.fullWidthTabs}
             key='db'
             variant='line'
-            options={['System Resources', 'Available Fragments', 'Used Fragments', 'Config Pinning', 'Scaling', 'Provisioning']}
+            options={['System Resources', 'Fragments', 'Config Pinning', 'Scaling', 'Provisioning']}
             tabIndex={dbTab}
             onChange={setDbTab}
             tabContents={[
                 <DBConfigs key='resources' selectedCluster={selectedCluster} user={user} part='resources' />,
-                <DBConfigs key='available' selectedCluster={selectedCluster} user={user} part='available' />,
-                <DBConfigs key='used' selectedCluster={selectedCluster} user={user} part='used' />,
+                <DBConfigs key='fragments' selectedCluster={selectedCluster} user={user} part='fragments' />,
                 <DBConfigs key='pinning' selectedCluster={selectedCluster} user={user} part='pinning' />,
                 <DBConfigs key='dynamic' selectedCluster={selectedCluster} user={user} part='dynamic' />,
                 <VStack key='provision' className={styles.configContainer}>
@@ -64,13 +64,12 @@ function Configs({ selectedCluster, user }) {
             className={styles.fullWidthTabs}
             key='proxy'
             variant='line'
-            options={['System Resources', 'Available Fragments', 'Used Fragments', 'Provisioning', ...(showQueryRules ? ['Query Rules'] : [])]}
+            options={['System Resources', 'Fragments', 'Provisioning', ...(showQueryRules ? ['Query Rules'] : [])]}
             tabIndex={proxyTab}
             onChange={setProxyTab}
             tabContents={[
                 <ProxyConfig key='resources' selectedCluster={selectedCluster} user={user} part='resources' />,
-                <ProxyConfig key='available' selectedCluster={selectedCluster} user={user} part='available' />,
-                <ProxyConfig key='used' selectedCluster={selectedCluster} user={user} part='used' />,
+                <ProxyConfig key='fragments' selectedCluster={selectedCluster} user={user} part='fragments' />,
                 <VStack key='provision' className={styles.configContainer}>
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Images'} body={<OrchestratorImages selectedCluster={selectedCluster} user={user} scope='proxy' />} />
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Disks'} body={<OrchestratorDisks selectedCluster={selectedCluster} user={user} scope='proxy' />} />
@@ -79,6 +78,7 @@ function Configs({ selectedCluster, user }) {
                 ...(showQueryRules ? [<QueryRules key='queryrules' selectedCluster={selectedCluster} />] : [])
             ]}
           />,
+          <AppTypeConfigs key='apps' selectedCluster={selectedCluster} user={user} />,
           <VStack key='certificates' className={styles.configContainer}>
             <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Certificates'} body={<Certificates selectedCluster={selectedCluster} user={user} />} />
           </VStack>

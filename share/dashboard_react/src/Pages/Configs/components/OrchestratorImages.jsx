@@ -7,6 +7,7 @@ import parentStyles from '../styles.module.scss'
 import { useDispatch, useSelector } from 'react-redux'
 import { setSetting } from '../../../redux/settingsSlice'
 import RMButton from '../../../components/RMButton'
+import TextForm from '../../../components/TextForm'
 
 // the configurator's Databases / Proxies tabs (#2268): scope 'proxy' keeps the proxy rows, 'db' the
 // others (the database rows and those both share); no scope keeps every row
@@ -238,6 +239,31 @@ function OrchestratorImages({ selectedCluster, scope }) {
               })
             )
           }}
+        />
+      )
+    },
+    // with the official Manticore image, replication-manager writes its manticore.conf: the plain
+    // index of this query on the master, built by the indexer at start
+    {
+      clusterSetting: 'prov-sphinx-index-name',
+      key: 'Sphinx Index Name',
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provSphinxIndexName}
+          regexPattern={'^[A-Za-z0-9_]*$'}
+          confirmTitle={'Confirm prov-sphinx-index-name to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-sphinx-index-name', value: v }))}
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-sphinx-index-query',
+      key: 'Sphinx Index Query',
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provSphinxIndexQuery}
+          confirmTitle={'Confirm prov-sphinx-index-query to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-sphinx-index-query', value: v, inBody: true }))}
         />
       )
     },

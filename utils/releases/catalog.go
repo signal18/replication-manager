@@ -29,7 +29,8 @@ type Tag struct {
 	Digest string
 }
 
-// Release is one real release of a line: 11.8.9, or 8.0.46-37 for Percona.
+// Release is one real release of a line: 11.8.9, 8.0.46-37 for Percona, 26.8.5.3 for ClickHouse
+// (its fourth number is the build).
 type Release struct {
 	Line  Line
 	Patch int
@@ -37,7 +38,7 @@ type Release struct {
 	Tag   string
 }
 
-var releaseRe = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9]+))?$`)
+var releaseRe = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-.]([0-9]+))?$`)
 var explicitTagRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]*)?$`)
 
 // IsExplicitTag says whether a tag names one release (11.8.9, 8.0.41-debian, a digest

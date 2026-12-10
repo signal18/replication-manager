@@ -48,6 +48,24 @@ norm there), on a cluster without apps, or for an invalid value (the provisionin
 stops with APPERR012). The state says what the setting is, not what each running container
 runs: a change applies at the next provisioning of each app (see above).
 
+## Database and storage products (DBU) run under the node's runtime (07/12)
+
+gVisor is for **front apps**: the client's web or application code, sized in APU. A database or
+storage product sized in DBU (`app-stateful = true` in its template: ClickHouse, Manticore,
+Elasticsearch, RustFS, PostgreSQL, Kafka, ColumnStore, OpenBao) runs under the node's default
+runtime (runc) whatever `prov-app-docker-runtime` says (`cluster.(*Cluster).appDockerRuntime`):
+its image and command are the template's, not the client's code, and gVisor intercepting every
+system call made them several times slower (a 214M-row ingest, page cache, fsyncs) or kept them
+from starting (ClickHouse's binary checksum check). An invalid `prov-app-docker-runtime` still
+stops the rendering of every app. A running app takes its new runtime at its next provisioning
+(its service re-rendered and its container recreated).
+
+Under the node's runtime such an app also gets its open files, `--ulimit nofile=N:N` on the
+sections that run its image (`prov-app-docker-nofile`, scope server, default 262144, 0 the
+node's): the node's soft limit is often 1024, and Manticore moved from gVisor to runc stopped
+accepting connections ("accept() failed ... Too many open files"), its many disk-chunk files and
+its clients past it; gVisor had its own limit, ClickHouse raises its own.
+
 ## Trusted apps: `prov-app-docker-trusted`
 
 An app of the instance itself (its own code, not exposed to the clients) can be too slow under

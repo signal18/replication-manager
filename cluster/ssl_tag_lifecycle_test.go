@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -27,9 +28,11 @@ func TestDeltaSkipsDroppedTagVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, &c.Configurator.DBModule); err != nil {
+	var module config.Compliance
+	if err := json.Unmarshal(b, &module); err != nil {
 		t.Fatal(err)
 	}
+	c.Configurator.SetModule(configurator.TypeDB, module)
 	s := &ServerMonitor{URL: "db3:3306", Datadir: dir, ClusterGroup: c, VariablesMap: config.NewVariablesMap(), State: stateSlave}
 
 	// generated config without the ssl tag; the deployed one still has it, plus an

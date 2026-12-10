@@ -381,8 +381,12 @@ func (cluster *Cluster) GetDomain() string {
 	return ""
 }
 
+// GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
+// configured prov-orchestrator, except a backend that reuses another's service operations
+// (proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
+// Conf.ProvOrchestrator; the backend itself is cluster.Orchestrator().
 func (cluster *Cluster) GetOrchestrator() string {
-	return cluster.Conf.ProvOrchestrator
+	return serviceOrchestratorType(cluster.Conf.ProvOrchestrator)
 }
 
 // GetDomainHeadCluster is GetDomain for a child cluster resolving its
@@ -1041,7 +1045,7 @@ func (cluster *Cluster) GetMasterFromReplication(slave *ServerMonitor) (*ServerM
 			//Ignoring same ServerID
 			continue
 		}
-		if len(slave.Replications) > 0 {
+		if len(slave.NativeReplications()) > 0 {
 
 			// if cluster.Conf.LogLevel > 2 {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "GetMasterFromReplication server  %d  lookup if server %s is the one : %d", slave.GetReplicationServerID(), server.URL, server.ServerID)
@@ -1254,17 +1258,32 @@ func (cluster *Cluster) GetChildClusters() map[string]*Cluster {
 		}
 		condidateclustermaster := c.GetMaster()
 		if condidateclustermaster != nil && c.Name != cluster.Name {
+			// one rule for every replication plugin (#2473): a native channel or a CDC feed of the
+			// candidate's master that takes this cluster as its source makes it a child
 			for _, rep := range condidateclustermaster.Replications {
-				// is a source name has my cluster name or is any child cluster master point to my master
-				master := cluster.GetMaster()
-				if rep.ConnectionName.String == cluster.Name || (master != nil && master.Host == rep.MasterHost.String && master.Port == rep.MasterPort.String) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Discovering of a child cluster via multi source %s replication source %s", c.Name, rep.ConnectionName.String)
+				if cluster.isSourceOf(rep) {
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Discovering of a child cluster via multi source %s replication source %s", c.Name, rep.Row().ConnectionName.String)
 					clusters[c.Name] = c
 				}
 			}
 		}
 	}
 	return clusters
+}
+
+// isSourceOf: rep, a replication of another cluster's server, takes this cluster as its source:
+// its source name is this cluster's name, or it reads this cluster's master (host and port),
+// whatever its plugin (a native channel, a CDC feed).
+func (cluster *Cluster) isSourceOf(rep Replication) bool {
+	if rep == nil {
+		return false
+	}
+	row := rep.Row()
+	if row.ConnectionName.String == cluster.Name {
+		return true
+	}
+	master := cluster.GetMaster()
+	return master != nil && master.Host == row.MasterHost.String && master.Port == row.MasterPort.String
 }
 
 func (cluster *Cluster) GetParentClusterFromReplicationSource(rep dbhelper.SlaveStatus) *Cluster {
@@ -2135,4 +2154,24 @@ func (cluster *Cluster) GetSchedule(myname string) *cron.Entry {
 	}
 
 	return nil
+}
+
+// ownsServer: the server belongs to this cluster. A child's or staging cluster's server that
+// this cluster monitors because it replicates from it (AddChildServers) has its own cluster as
+// SourceClusterName; a server with no source cluster known is this cluster's own.
+func (cluster *Cluster) ownsServer(s *ServerMonitor) bool {
+	return s != nil && (s.SourceClusterName == "" || s.SourceClusterName == cluster.Name)
+}
+
+// ownServers are the servers this cluster owns: the ones a service or link action of this
+// cluster may act on (provision, unprovision, bootstrap, resize). The others are only monitored
+// here (and repointed by a failover, which handles them on purpose).
+func (cluster *Cluster) ownServers() []*ServerMonitor {
+	own := make([]*ServerMonitor, 0, len(cluster.Servers))
+	for _, s := range cluster.Servers {
+		if cluster.ownsServer(s) {
+			own = append(own, s)
+		}
+	}
+	return own
 }

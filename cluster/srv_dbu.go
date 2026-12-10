@@ -240,6 +240,7 @@ func (server *ServerMonitor) CheckResourceConsumed() {
 	server.ResourceConsumedUnderPlanAxes = nil
 	server.BufferPoolMemGrowDue = false
 	cluster := server.ClusterGroup
+	server.checkResourceSensorSilent() // a sensor that never reports is a state, whatever the resize mode
 	if cluster == nil || cluster.Conf.ProvDBResourceAlign == config.ConstResourceAlignOff {
 		return
 	}
@@ -442,7 +443,6 @@ func (cluster *Cluster) RefreshDBUPlan() {
 	if dbu < 1 {
 		dbu = 1
 	}
-	r := cluster.resources.Ratios(ProfileDatabase)
 	for _, server := range cluster.Servers {
 		if server == nil {
 			continue
@@ -454,11 +454,7 @@ func (cluster *Cluster) RefreshDBUPlan() {
 			cluster.resources.SetPlan(ResourceKey{Cluster: cluster.Name, Server: server.URL}, nil)
 			continue
 		}
-		reading := cluster.resources.ComputeUsedDBU(now, now,
-			int64(float64(dbu)*r.MemMBPerUnit)*1024*1024,
-			float64(dbu)*r.CoresPerUnit,
-			float64(dbu)*r.IopsPerUnit,
-			int64(float64(dbu)*r.DiskGBPerUnit)*1024*1024*1024)
+		reading := cluster.resources.DBUReservation(now, float64(dbu))
 		k := ResourceKey{Cluster: cluster.Name, Server: server.URL}
 		cluster.resources.SetPlan(k, &reading)
 		// Placement: attribute this server to the agent it RUNS on (working node), falling back to
@@ -555,7 +551,7 @@ func (cluster *Cluster) GetDBContainerMemoryCapMB() int {
 	if tier <= 0 {
 		return int(provMemMB)
 	}
-	capMB := int(math.Ceil(tier * cluster.resources.DBMemMBPerUnit()))
+	capMB := int(math.Ceil(float64(cluster.resources.DBUReservation(time.Now(), tier).MemMaxBytes)/(1024*1024) - 1e-6))
 	if capMB < int(provMemMB) {
 		capMB = int(provMemMB)
 	}
@@ -574,7 +570,7 @@ func (cluster *Cluster) GetDBContainerCPUCapCores() float64 {
 	if tier <= 0 {
 		return provCores
 	}
-	capCores := tier * cluster.resources.DBCoresPerUnit()
+	capCores := cluster.resources.DBUReservation(time.Now(), tier).CpuMaxCores
 	if capCores < provCores {
 		capCores = provCores
 	}
@@ -748,4 +744,24 @@ func (server *ServerMonitor) CanScalePlan(up bool) []string {
 		return server.canScaleSustained(true, server.ResourceConsumedOverPlanAxes, cluster.Conf.ScaleUpPlanSpeed, cluster.GetPlanDBUPerNode())
 	}
 	return server.canScaleSustained(false, server.ResourceConsumedUnderPlanAxes, cluster.Conf.ScaleDownPlanSpeed, cluster.GetPlanDBUPerNode())
+}
+
+// ConsumedDBUAsGraphed is the cluster's consumed DBU as its Monitoring graph draws it: the sum
+// of its servers' ConsumedDBUForEmit (each axis floored at the 1-DBU restart minimum, a server
+// not measured yet at that minimum). The Resources page reads this same sum, so the two never
+// disagree (a cluster read "real 0" there and 2 DBU on its graph while its sensors were silent).
+func (cluster *Cluster) ConsumedDBUAsGraphed() (agg DBUAggregate) {
+	for _, s := range cluster.Servers {
+		if s == nil {
+			continue
+		}
+		dbu, cpu, mem, io, disk := s.ConsumedDBUForEmit()
+		agg.Dbu += dbu
+		agg.DbuCpu += cpu
+		agg.DbuMem += mem
+		agg.DbuIo += io
+		agg.DbuDisk += disk
+		agg.Servers++
+	}
+	return agg
 }

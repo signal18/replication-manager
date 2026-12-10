@@ -530,6 +530,9 @@ type MasterStatus struct {
 
 // SlaveStatus represents slave/replica replication status (MariaDB and older MySQL)
 type SlaveStatus struct {
+	// Kind: the backend of the link this row describes, "native" (read from the server) or
+	// "cdc" (a replication plugin's feed, cluster/replication_cdc.go); never read from SQL
+	Kind                     string         `db:"-" json:"kind"`
 	ConnectionName           sql.NullString `db:"Connection_name" json:"connectionName"`
 	ChannelName              sql.NullString `db:"Channel_Name" json:"channelName"`
 	MasterHost               sql.NullString `db:"Master_Host" json:"masterHost"`
@@ -565,12 +568,15 @@ type SlaveStatus struct {
 	ReplicateIgnoreDB        sql.NullString `db:"Replicate_Ignore_DB" json:"replicateIgnoreDb"`
 	ReplicateDoTable         sql.NullString `db:"Replicate_Do_Table" json:"replicateDoTable"`
 	ReplicateIgnoreTable     sql.NullString `db:"Replicate_Ignore_Table" json:"replicateIgnoreTable"`
-	ReplicateWildDoTable     sql.NullString `db:"Replicate_Do_Wild_Table" json:"replicateWildDoTable"`
+	ReplicateWildDoTable     sql.NullString `db:"Replicate_Wild_Do_Table" json:"replicateWildDoTable"` // was tagged Replicate_Do_Wild_Table: never read
 	ReplicateWildIgnoreTable sql.NullString `db:"Replicate_Wild_Ignore_Table" json:"replicateWildIgnoreTable"`
-	SQLDelay                 sql.NullInt64  `db:"SQL_Delay" json:"sqlDelay"`
-	SQLRemainingDelay        sql.NullInt64  `db:"SQL_Remaining_Delay" json:"sqlRemainingDelay"`
-	AutoPosition             int            `db:"Auto_Position" json:"autoPosition"`
-	MasterRetryCount         sql.NullInt64  `db:"Master_Retry_Count" json:"masterRetryCount"`
+	// ReplicateRewriteDB: MySQL's SHOW REPLICA STATUS column; MariaDB's is the replicate_rewrite_db
+	// variable (not in its slave status), "" there
+	ReplicateRewriteDB sql.NullString `db:"Replicate_Rewrite_DB" json:"replicateRewriteDb"`
+	SQLDelay           sql.NullInt64  `db:"SQL_Delay" json:"sqlDelay"`
+	SQLRemainingDelay  sql.NullInt64  `db:"SQL_Remaining_Delay" json:"sqlRemainingDelay"`
+	AutoPosition       int            `db:"Auto_Position" json:"autoPosition"`
+	MasterRetryCount   sql.NullInt64  `db:"Master_Retry_Count" json:"masterRetryCount"`
 	// Replication TLS (#1933): encrypted without a CA means any public CA is trusted.
 	MasterSSLAllowed          sql.NullString `db:"Master_SSL_Allowed" json:"masterSslAllowed"`
 	MasterSSLCAFile           sql.NullString `db:"Master_SSL_CA_File" json:"masterSslCaFile"`
@@ -617,6 +623,7 @@ func (s *SlaveStatus) ImportFromReplicaStatus(rs *ReplicaStatus) {
 	s.ReplicateIgnoreTable = rs.ReplicateIgnoreTable
 	s.ReplicateWildDoTable = rs.ReplicateWildDoTable
 	s.ReplicateWildIgnoreTable = rs.ReplicateWildIgnoreTable
+	s.ReplicateRewriteDB = rs.ReplicateRewriteDB
 	s.SQLDelay = rs.SQLDelay
 	s.SQLRemainingDelay = rs.SQLRemainingDelay
 	s.AutoPosition = rs.AutoPosition

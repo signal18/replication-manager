@@ -48,6 +48,7 @@ func (o *k8sOrchestrator) Traits() OrchestratorTraits {
 		ProvisionsNewHosts:  true,
 		HasTerminal:         false,
 		HasAtomicRestart:    true,
+		DefinitionReplaces:  true,
 	}
 }
 

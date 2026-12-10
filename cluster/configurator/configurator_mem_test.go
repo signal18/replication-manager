@@ -142,24 +142,48 @@ func TestGetConfigMaxSessionMemUsedDisabled(t *testing.T) {
 }
 
 func TestGetConfigAriaCacheSize(t *testing.T) {
-	// aria share is 8% of total memory, pow2
+	// the aria share (8% here, pow2), never below the floor of the internal temporary tables:
+	// max(2 x tmp_table_size, 1 GB) within 25% of the memory
 	tests := []struct {
-		name string
-		mem  string
-		want string
+		name   string
+		mem    string
+		shares string
+		want   string
 	}{
-		{"4G", "4G", "256"},         // pow2(4096*8/100=327)=256
-		{"1G floored", "1G", "128"}, // pow2(1024*8/100=81)=64 -> floor 128
+		{"4G floor", "4G", "", "1024"},   // share 256, tmp 256: floor 1 GB, the cap 1024
+		{"1G capped", "1G", "", "256"},   // share 64 -> 128, floor 1 GB capped at 25% = 256
+		{"16G floor", "16G", "", "2048"}, // share 1024, tmp 1024: floor 2 x tmp = 2048
+		{"64G floor", "64G", "", "8192"}, // share 4096, tmp 4096: floor 8192
+		{"16G aria 1%", "16G", "threads:10,innodb:45,aria:1,fscache:20", "2048"},
+		{"16G aria 0", "16G", "threads:10,innodb:45,aria:0,fscache:20", "2048"},    // the temporary tables are there without Aria tables
+		{"16G aria 25%", "16G", "threads:10,innodb:45,aria:25,fscache:20", "4096"}, // the share over the floor: kept
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newConfiguratorWithMem(tt.mem)
+			if tt.shares != "" {
+				c.ClusterConfig.ProvMemSharedPct = tt.shares
+			}
 			got := c.GetConfigAriaCacheSize()
 			if got != tt.want {
 				t.Errorf("GetConfigAriaCacheSize(%q) = %q, want %q", tt.mem, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAriaFloorMB(t *testing.T) {
+	for _, tc := range []struct{ usable, tmp, want int64 }{
+		{16384, 16, 1024},   // 1 GB at least
+		{16384, 1024, 2048}, // 2 x tmp_table_size
+		{16384, 4096, 4096}, // capped at 25%
+		{12000, 4096, 2048}, // the cap a power of two
+		{256, 16, 128},      // never under the engine floor
+	} {
+		if got := ariaFloorMB(tc.usable, tc.tmp); got != tc.want {
+			t.Errorf("ariaFloorMB(%d, %d) = %d, want %d", tc.usable, tc.tmp, got, tc.want)
+		}
 	}
 }
 

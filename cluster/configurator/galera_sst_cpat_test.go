@@ -7,13 +7,13 @@ import (
 )
 
 func TestGaleraSplitPathSSTCpat(t *testing.T) {
-	if !(&Configurator{DBTags: []string{"innodb", "wsrep"}}).galeraSplitPathSST() {
+	if !withDBTags([]string{"innodb", "wsrep"}).galeraSplitPathSST() {
 		t.Fatal("Galera on the split path layout needs the [sst] cpat")
 	}
-	if !(&Configurator{DBTags: []string{"wsrep", "nosplitpath"}}).galeraSplitPathSST() {
+	if !withDBTags([]string{"wsrep", "nosplitpath"}).galeraSplitPathSST() {
 		t.Fatal("nosplitpath keeps the .system mount points: the cpat is needed too")
 	}
-	if (&Configurator{DBTags: []string{"innodb"}}).galeraSplitPathSST() {
+	if withDBTags([]string{"innodb"}).galeraSplitPathSST() {
 		t.Fatal("not Galera: no cpat")
 	}
 	dir := t.TempDir()

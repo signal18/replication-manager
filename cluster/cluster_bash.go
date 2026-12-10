@@ -17,25 +17,10 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/alert"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 )
-
-func (cluster *Cluster) BashScriptAlert(alert alert.Alert) error {
-	if cluster.Conf.AlertScript != "" {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Calling alert script")
-		var out []byte
-		out, err := exec.Command(cluster.Conf.AlertScript, alert.Cluster, alert.Host, alert.PrevState, alert.State).CombinedOutput()
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "%s", err)
-		}
-
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Alert script complete: %s", string(out))
-	}
-	return nil
-}
 
 // Cloud18ManagedSuffix returns the exact FQDN suffix that marks a hostname as
 // managed by this cluster (e.g. ".mycluster.ovh-fr-2.signal18.cloud18.io").
@@ -440,4 +425,16 @@ func (cluster *Cluster) BackupPostScript(server *ServerMonitor, backtype backupm
 		}
 	}
 	return nil
+}
+
+// routeNotPublishable: a route whose name is in this instance's Cloud18 DNS zone (repman creates
+// its record) while no gateway domain is set: BashScriptProvDNS refuses, the record is never
+// created, the name never resolves. A name outside the zone is operator-managed DNS (its own load
+// balancer): checked as usual.
+func (cluster *Cluster) routeNotPublishable(route config.Route) bool {
+	if cluster == nil || cluster.Conf == nil || cluster.Conf.PrimaryGatewayDomain() != "" {
+		return false
+	}
+	_, managed := cluster.ManagedHostCNAME(normalizeRouteCNAME(route.CName))
+	return managed
 }

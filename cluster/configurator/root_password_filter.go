@@ -146,7 +146,7 @@ func SSTAuthKeepReason(galera bool, method string, mariadb bool) string {
 
 // SSTAuthFor is the filter's handling of wsrep_sst_auth for this configuration.
 func (configurator *Configurator) SSTAuthFor(method string) SSTAuth {
-	galera := configurator.IsFilterInDBTags("wsrep")
+	galera := configurator.IsFilterInTags(TypeDB, "wsrep")
 	switch {
 	case !galera:
 		return SSTAuthDrop
@@ -166,13 +166,13 @@ func (configurator *Configurator) mariaDBImage() bool {
 // account. MySQL and Percona keep their wsrep_sst_auth until xtrabackup SST over
 // auth_socket is validated.
 func (configurator *Configurator) galeraSocketSST() bool {
-	return configurator.IsFilterInDBTags("wsrep") && configurator.mariaDBImage()
+	return configurator.IsFilterInTags(TypeDB, "wsrep") && configurator.mariaDBImage()
 }
 
 // SSTAuthKeepReasonFor is SSTAuthKeepReason for this configuration: why the rendered
 // wsrep_sst_auth keeps the root password, "" when it does not.
 func (configurator *Configurator) SSTAuthKeepReasonFor(method string) string {
-	return SSTAuthKeepReason(configurator.IsFilterInDBTags("wsrep"), method, configurator.mariaDBImage())
+	return SSTAuthKeepReason(configurator.IsFilterInTags(TypeDB, "wsrep"), method, configurator.mariaDBImage())
 }
 
 // shortRootPasswordLen: below it, a root password can equal an unrelated value by chance

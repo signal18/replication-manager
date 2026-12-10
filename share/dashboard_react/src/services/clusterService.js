@@ -1,6 +1,8 @@
 import { getApi } from './apiHelper'
 
 export const clusterService = {
+  getClusterDerivedApps,
+  getReplicationPluginStream,
   // Cluster data APIs
   getClusterData,
   getClusterAlerts,
@@ -8,6 +10,10 @@ export const clusterService = {
   getClusterLogHistory,
   getClusterMaster,
   getClusterServers,
+  getClusterRows,
+  replicationLinkAction,
+  reloadReplicationPluginIndex,
+  reloadApp,
   getClusterProxies,
   getClusterCertificates,
   getTopProcess,
@@ -33,6 +39,12 @@ export const clusterService = {
   getSchemaEvents,
   getQueryRules,
   getServerLostEvents,
+  getVolumeSnapshots,
+  getVolumeSnapshotPlugins,
+  setVolumeSnapshotPluginSettings,
+  takeVolumeSnapshot,
+  deleteVolumeSnapshot,
+  snapbackVolume,
   rejoinCluster,
 
   // Restic management APIs
@@ -55,6 +67,14 @@ export const clusterService = {
   resticWipeRepo,
   getArchiveList,
   getSecretKvList,
+  getReplicationPluginIndexList,
+  putReplicationPluginIndex,
+  removeReplicationPluginIndex,
+  reinitReplicationPlugin,
+  resetReplicationStream,
+  rotateSpiderLinks,
+  cdcLinkAction,
+  dropReplicationFeedSourceObjects,
   putSecretKv,
   switchSecretKv,
   removeSecretKv,
@@ -82,6 +102,7 @@ export const clusterService = {
 
   // Cluster management APIs
   checksumAllTables,
+  checksumCancel,
   checksumRepairAllTables,
   analyzeAllTables,
   switchOverCluster,
@@ -141,6 +162,8 @@ export const clusterService = {
   startDatabase,
   restartDatabase,
   upgradeDatabase,
+  hostActionDatabase,
+  getHostStatusDatabase,
   provisionDatabase,
   unprovisionDatabase,
   updateOpensvcTemplate,
@@ -162,6 +185,7 @@ export const clusterService = {
   unprovisionProxy,
   startProxy,
   stopProxy,
+  restartProxy,
   abortProxy,
   clearProxy,
   stagingProxy,
@@ -190,6 +214,7 @@ export const clusterService = {
   // Test run APIs
   runSysbench,
   cleanupSysbench,
+  stopSysbench,
   getSysbenchHistory,
   runRegressionTests,
 
@@ -286,6 +311,26 @@ function getClusterMaster(clusterName, baseURL) {
 
 function getClusterServers(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/topology/servers`)
+}
+
+// the rows of the servers table (MONITOR_PLUGIN.md, the row of a monitored object)
+function getClusterRows(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/topology/rows`)
+}
+
+// one link of a server: stop, start, skip-event, reset-positions ("default": the unnamed channel)
+function replicationLinkAction(clusterName, serverId, link, action, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/replication-link-actions/${encodeURIComponent(link || 'default')}/${action}`)
+}
+
+// one index reloaded from its source
+function reloadReplicationPluginIndex(clusterName, indexName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-index-actions/reload/${encodeURIComponent(indexName)}`)
+}
+
+// an app reloads its configuration (its template's reload command)
+function reloadApp(clusterName, appId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/apps/${appId}/actions/reload`)
 }
 
 function getClusterProxies(clusterName, baseURL) {
@@ -396,6 +441,32 @@ function getResticStats(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/restic/stats`)
 }
 
+// Volume snapshots of a server's data volume (#2443)
+function getVolumeSnapshots(clusterName, serverId, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/servers/${serverId}/volume-snapshots`)
+}
+
+// The snapshot plugins of a cluster and the settings of the external ones (#2456)
+function getVolumeSnapshotPlugins(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/volume-snapshot-plugins`)
+}
+
+function setVolumeSnapshotPluginSettings(clusterName, plugin, body, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/volume-snapshot-plugin-actions/set/${encodeURIComponent(plugin)}`, body)
+}
+
+function takeVolumeSnapshot(clusterName, serverId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/actions/volume-snapshot-take`)
+}
+
+function deleteVolumeSnapshot(clusterName, serverId, name, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/actions/volume-snapshot-delete/${encodeURIComponent(name)}`)
+}
+
+function snapbackVolume(clusterName, serverId, name, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/actions/volume-snapback/${encodeURIComponent(name)}`)
+}
+
 function getServerLostEvents(clusterName, serverId, { file = 'forward', pos = 0, bytes = 262144, ts = 0 } = {}, baseURL) {
   const tsParam = ts ? `&ts=${ts}` : ''
   return getApi(baseURL).get(
@@ -435,6 +506,10 @@ function getQueryRules(clusterName, baseURL) {
 //#region Cluster management APIs
 function checksumAllTables(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/actions/checksum-all-tables`)
+}
+
+function checksumCancel(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/actions/checksum-cancel`)
 }
 
 function checksumRepairAllTables(clusterName, baseURL) {
@@ -533,8 +608,8 @@ function rollingAction(clusterName, action, baseURL, target) {
 
 // Staging (#1988) or child (#1997) cluster of a cluster: confirm false returns the
 // plan, true creates. kind is staging or child.
-function createChildCluster(clusterName, kind, { name, dbImage, dbCount, topology, destination, tables, confirm }, baseURL) {
-  return getApi(baseURL).post(`clusters/${clusterName}/actions/create-${kind}`, { name, dbImage, dbCount, topology, destination, tables, confirm })
+function createChildCluster(clusterName, kind, { name, dbImage, dbCount, dbu, topology, destination, tables, s3Provider, mode, indexes, confirm }, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/actions/create-${kind}`, { name, dbImage, dbCount, dbu, topology, destination, tables, s3Provider, mode, indexes, confirm })
 }
 function rollingUpgradePlan(clusterName, target, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/actions/rolling/upgrade/plan?target=${encodeURIComponent(target || 'patch')}`)
@@ -695,6 +770,15 @@ function upgradeDatabase(clusterName, serverId, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/actions/upgrade`)
 }
 
+// the host (VM) of a server, on an orchestrator that drives the hosts (proxmox)
+function hostActionDatabase(clusterName, serverId, action, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/servers/${serverId}/actions/host-${action}`)
+}
+
+function getHostStatusDatabase(clusterName, serverId, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/servers/${serverId}/host-status`)
+}
+
 function provisionDatabase(clusterName, serverId, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/servers/${serverId}/actions/provision`)
 }
@@ -772,6 +856,10 @@ function startProxy(clusterName, proxyId, baseURL) {
 
 function stopProxy(clusterName, proxyId, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/proxies/${proxyId}/actions/stop`)
+}
+
+function restartProxy(clusterName, proxyId, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/proxies/${proxyId}/actions/restart`)
 }
 
 function abortProxy(clusterName, proxyId, baseURL) {
@@ -894,8 +982,8 @@ function monitorAllSchemas(clusterName, baseURL) {
 //#endregion Database service APIs
 
 //#region Test run APIs
-function runSysbench(clusterName, threads, baseURL, test, time, tables) {
-  const params = `threads=${threads}` + (test ? `&test=${test}` : '') + (time ? `&time=${time}` : '') + (tables ? `&tables=${tables}` : '')
+function runSysbench(clusterName, threads, baseURL, test, time, tables, steps) {
+  const params = `threads=${threads}` + (test ? `&test=${test}` : '') + (time ? `&time=${time}` : '') + (tables ? `&tables=${tables}` : '') + (steps ? `&steps=${steps}` : '')
   return getApi(baseURL).get(`clusters/${clusterName}/actions/sysbench?${params}`)
 }
 
@@ -907,6 +995,10 @@ function cleanupSysbench(clusterName, test, baseURL, tables) {
 
 function runRegressionTests(clusterName, testName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/tests/actions/run/${testName}`)
+}
+
+function stopSysbench(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/actions/sysbench-stop`)
 }
 
 function getSysbenchHistory(clusterName, baseURL) {
@@ -984,6 +1076,11 @@ function addClusterShard(clusterName, shardClusterName, formdata, baseURL) {
 
 function getClusterApps(clusterName, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/topology/apps`)
+}
+
+// the database servers and proxies as apps derived from the cluster's config, read-only
+function getClusterDerivedApps(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/topology/derived-apps`)
 }
 
 //#region App management APIs
@@ -1153,6 +1250,46 @@ function resticCopyRepo(clusterName, payload, baseURL) {
 
 function resticWipeRepo(clusterName, payload, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/restic/wipe`, payload)
+}
+
+// the indexes of an analytic child's denormalize mode (CDC_CORE.md "Denormalize")
+// the S3 CDC stream ends of a cluster, read only (#2473)
+function getReplicationPluginStream(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/replication-plugin-stream`)
+}
+
+function getReplicationPluginIndexList(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/replication-plugin-index-list`)
+}
+
+function putReplicationPluginIndex(clusterName, index, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-index-actions/put`, index)
+}
+
+function removeReplicationPluginIndex(clusterName, indexName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-index-actions/remove/${encodeURIComponent(indexName)}`)
+}
+
+// the CDC feed of a source of another engine (CDC_SOURCES.md)
+// the S3 stream of this cluster's feed (all, or an index) restarted from zero (CDC_S3_STREAM.md)
+function rotateSpiderLinks(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/rotate-spider-links`)
+}
+
+function resetReplicationStream(clusterName, streamName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reset-stream/${encodeURIComponent(streamName)}`)
+}
+// an action on the other side of a CDC link, sent to its replication-manager as the user's own
+// Cloud18 identity (MONITOR_PLUGIN.md, monitor_cdc)
+function cdcLinkAction(clusterName, linkId, action, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/cdc-links/${encodeURIComponent(linkId)}/actions/${action}`)
+}
+function reinitReplicationPlugin(clusterName, pluginName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/reinit/${encodeURIComponent(pluginName)}`)
+}
+
+function dropReplicationFeedSourceObjects(clusterName, pluginName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/drop-source-objects/${encodeURIComponent(pluginName)}`)
 }
 
 // credential store entries, the vault entries (#2227): secrets go in through add and edit and

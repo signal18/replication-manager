@@ -15,7 +15,45 @@ import (
 
 // globalBufferVariables are the global memory buffers a server allocates once, whatever
 // its connection count: their sum must fit the container memory.
-var globalBufferVariables = []string{"innodb_buffer_pool_size", "key_buffer_size", "aria_pagecache_buffer_size", "query_cache_size"}
+var globalBufferVariables = []string{"innodb_buffer_pool_size", "key_buffer_size", "aria_pagecache_buffer_size", "s3_pagecache_buffer_size", "query_cache_size"}
+
+// ariaSortBufferDefaultMB: aria_sort_buffer_size when the server's config does not set it (256 MB)
+const ariaSortBufferDefaultMB = 256
+
+// packWritersMB is the memory the pack of a CDC version takes on an analytic child beside the
+// global buffers: each pack writer fills an empty Aria table, whose keys are rebuilt at the end
+// with a sort buffer of its own (aria_sort_buffer_size), replication-plugin-pack-threads of them at
+// once (0: replication-plugin-threads). 16 writers on 14 GB of caches OOM-killed a 16 GB test
+// child (07/12). 0 on a cluster that is no analytic child.
+func (server *ServerMonitor) packWritersMB() (int64, int) {
+	cluster := server.ClusterGroup
+	if !cluster.HasAnalyticChild() {
+		return 0, 0
+	}
+	writers := cluster.Conf.ReplicationPluginPackThreads
+	if writers <= 0 {
+		writers = cluster.Conf.ReplicationPluginThreads
+	}
+	if writers <= 0 {
+		return 0, 0
+	}
+	sortMB := int64(ariaSortBufferDefaultMB)
+	if v, ok := server.VariablesMap.CheckAndGet("aria_sort_buffer_size"); ok {
+		val := ""
+		switch {
+		case v.Preserved != nil:
+			val = v.Preserved.String()
+		case v.Config != nil:
+			val = v.Config.String()
+		case v.Runtime != nil:
+			val = v.Runtime.String()
+		}
+		if mb, ok := mysqlSizeMB(val); ok && mb > 0 {
+			sortMB = mb
+		}
+	}
+	return int64(writers) * sortMB, writers
+}
 
 // mysqlSizeMB reads a MySQL size value in MB: a plain number is bytes, K/M/G/T suffixes
 // are powers of 1024 (my.cnf units).
@@ -65,6 +103,22 @@ func (server *ServerMonitor) preservedGlobalBuffersOverMemory() (totalMB int64, 
 		}
 		if mb, ok := mysqlSizeMB(val); ok {
 			totalMB += mb
+		}
+	}
+	// the pack writers of an analytic child count beside the buffers
+	if mb, writers := server.packWritersMB(); mb > 0 {
+		totalMB += mb
+		if len(preserved) > 0 {
+			preserved = append(preserved, fmt.Sprintf("%d pack writers x aria_sort_buffer_size = %d MB", writers, mb))
+		}
+	}
+	// ColumnStore's block cache and join memory live outside every MariaDB buffer: counted on a
+	// server that loads it, and its absolute sizes (prov-db-columnstore-*-mb) are explicit
+	// values as a preserve is, so they can open the warning
+	if cacheMB, umMB, explicit := cluster.Configurator.ColumnstoreMemoryMB(); cacheMB+umMB > 0 {
+		totalMB += cacheMB + umMB
+		if explicit || len(preserved) > 0 {
+			preserved = append(preserved, fmt.Sprintf("ColumnStore block cache %d MB + join memory %d MB (prov-db-columnstore-block-cache-mb, prov-db-columnstore-um-mem-mb)", cacheMB, umMB))
 		}
 	}
 	return totalMB, preserved, len(preserved) > 0 && totalMB >= memMB

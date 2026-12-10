@@ -109,6 +109,10 @@ function PreservedConfigs({ selectedCluster, user }) {
         })
     }, [preservedConfigs,variablesData])
 
+    // built once per grant and cluster: a column set rebuilt is new cell components to the table,
+    // its TextForms mounted again: a poll must not remount the cells
+    const canEdit = user?.grants?.['cluster-settings'] != false
+    const clusterName = selectedCluster?.name
     const columns = useMemo(
         () => [
             columnHelper.accessor("variableName", {
@@ -120,14 +124,14 @@ function PreservedConfigs({ selectedCluster, user }) {
                 header: 'Value',
                 size: 100,
                 maxSize: 200,
-                cell: (info) => (<TextForm isDisabled={user?.grants['cluster-settings'] == false} value={info.getValue()} confirmTitle={`Variable value changed`} maxLength={1024} className={styles.textContainer} onSave={(value) => {dispatch(preserveVariable({ clusterName: selectedCluster?.name, preserve: true, variableName: info.row.original.variableName + "=" + value }))}}/>)
+                cell: (info) => (<TextForm isDisabled={!canEdit} value={info.getValue()} confirmTitle={`Variable value changed`} maxLength={1024} className={styles.textContainer} onSave={(value) => {dispatch(preserveVariable({ clusterName, preserve: true, variableName: info.row.original.variableName + "=" + value }))}}/>)
             }),
             columnHelper.display({
                 id: 'actions',
                 header: 'Actions',
                 cell: (info) => (
                     <RMIconButton
-                        isDisabled={user?.grants['cluster-settings'] == false}
+                        isDisabled={!canEdit}
                         tooltip="Preserve: False"
                         icon={TbTrash}
                         onClick={() => handleRemoveEntry(info.row.original.variableName)}
@@ -135,7 +139,7 @@ function PreservedConfigs({ selectedCluster, user }) {
                 )
             })
         ],
-        [preservedConfigs]
+        [canEdit, clusterName]
     )
     
     const dataObject = [

@@ -9,6 +9,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strconv"
 
 	"github.com/helloyi/go-sshclient"
@@ -33,10 +34,10 @@ func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, cl
 	// One script path: the rpm and package variants used to be appended to the
 	// debian command instead of replacing it.
 	path := "repository/debian/" + server.GetType()
-	if cluster.Configurator.HaveDBTag("rpm") {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
 		path = "repository/redhat/" + server.GetType()
 	}
-	if cluster.Configurator.HaveDBTag("package") {
+	if cluster.Configurator.HaveTag(configurator.TypeDB, "package") {
 		path = "package/linux/" + server.GetType()
 	}
 	cmd := envs + " && " + onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)

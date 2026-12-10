@@ -683,6 +683,12 @@ func (server *ServerMonitor) setTaskCookie(task string) error {
 	// ZFS — dbjobs runs zfs rollback on DB host
 	case config.ConstTaskZFS:
 		return server.createCookie("cookie_waitzfssnapback")
+	// packed Aria — dbjobs packs the pending CDC pack requests' tables on the DB host
+	case config.ConstTaskAriaPack:
+		return server.createCookie(ariaPackCookie)
+	// cpimport — dbjobs loads a CDC version's ColumnStore table (cluster_replplugin_cpimport.go)
+	case config.ConstTaskCpimport:
+		return server.createCookie(cpimportCookie)
 	default:
 		return fmt.Errorf("no cookie mapping for task %s", task)
 	}
@@ -733,6 +739,10 @@ func (server *ServerMonitor) delTaskCookie(task string) error {
 		return server.DelWaitSqlErrorlogCookie()
 	case config.ConstTaskZFS:
 		return server.delCookie("cookie_waitzfssnapback")
+	case config.ConstTaskAriaPack:
+		return server.delCookie(ariaPackCookie)
+	case config.ConstTaskCpimport:
+		return server.delCookie(cpimportCookie)
 	case config.ConstTaskDump:
 		return server.delCookie(postgresJobCookie(task))
 	default:
@@ -2103,9 +2113,10 @@ func (cluster *Cluster) CheckJobsCli() {
 var logicalBackupTasks = []string{config.ConstBackupLogicalTypeMysqldump, config.ConstBackupLogicalTypeMydumper, config.ConstBackupLogicalTypeDumpling, "script"}
 
 // LastFailedLogicalBackup returns the server's last logical backup job when it ended in
-// error (states 5 and 6), nil when the last one ended OK or none ran. A logical backup
-// replication-manager took itself never goes through the jobs table: a completed one in the
-// catalogue, ended after the failed job, closes it too (#2113).
+// error (states 5 and 6), nil when the last one ended OK or none ran. A backup
+// replication-manager took itself never goes through the jobs table: a completed one of this
+// server in the catalogue, logical or physical, ended after the failed job, closes it too
+// (#2113): the server has a good backup again.
 func (server *ServerMonitor) LastFailedLogicalBackup() *config.Task {
 	if server.JobResults == nil {
 		return nil
@@ -2119,24 +2130,33 @@ func (server *ServerMonitor) LastFailedLogicalBackup() *config.Task {
 	if last == nil || last.State < 5 {
 		return nil
 	}
-	if end := server.lastCompletedLogicalBackupEnd(); !end.IsZero() && end.Unix() >= last.End {
+	if b := server.LastCompletedBackup(); b != nil && b.EndTime.Unix() >= last.End {
 		return nil
 	}
 	return last
 }
 
-// lastCompletedLogicalBackupEnd is when the server's last completed logical backup in the
-// catalogue ended, zero for none.
-func (server *ServerMonitor) lastCompletedLogicalBackupEnd() time.Time {
-	var end time.Time
-	if server.ClusterGroup == nil || server.ClusterGroup.BackupMetaMap == nil {
-		return end
+// LastCompletedBackup is the server's last completed backup in the catalogue, logical or
+// physical, nil for none.
+func (server *ServerMonitor) LastCompletedBackup() *backupmgr.BackupMetadata {
+	if server.ClusterGroup == nil {
+		return nil
 	}
-	server.ClusterGroup.BackupMetaMap.Callback(func(_ int64, meta *backupmgr.BackupMetadata) bool {
-		if meta != nil && meta.Completed && meta.Source == server.URL && meta.BackupMethod == backupmgr.BackupMethodLogical && meta.EndTime.After(end) {
-			end = meta.EndTime
+	return server.ClusterGroup.lastCompletedBackup(server.URL)
+}
+
+// lastCompletedBackup is the last completed backup in the cluster's catalogue, of the server
+// source, or of any server when source is empty; nil for none.
+func (cluster *Cluster) lastCompletedBackup(source string) *backupmgr.BackupMetadata {
+	if cluster == nil || cluster.BackupMetaMap == nil {
+		return nil
+	}
+	var last *backupmgr.BackupMetadata
+	cluster.BackupMetaMap.Callback(func(_ int64, meta *backupmgr.BackupMetadata) bool {
+		if meta != nil && meta.Completed && !meta.EndTime.IsZero() && (source == "" || meta.Source == source) && (last == nil || meta.EndTime.After(last.EndTime)) {
+			last = meta
 		}
 		return true
 	})
-	return end
+	return last
 }

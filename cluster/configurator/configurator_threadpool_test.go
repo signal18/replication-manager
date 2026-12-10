@@ -27,7 +27,7 @@ func TestGetConfigThreadPoolSize(t *testing.T) {
 			c.ClusterConfig.ProvCores = tc.cores
 			c.ClusterConfig.ForceSlaveSemisync = tc.flag
 			if tc.tag {
-				c.DBTags = []string{"semisync"}
+				c.SetTags(TypeDB, []string{"semisync"})
 			}
 			if got := c.GetConfigThreadPoolSize(tc.observed); got != tc.want {
 				t.Fatalf("%s: got %s want %s", tc.name, got, tc.want)

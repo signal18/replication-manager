@@ -53,6 +53,10 @@ type ResourceResizer interface {
 	// app_resize_dynamic.go). False with no error: no live path on this backend, the
 	// caller keeps the reprovision.
 	ConfigResizeApp(app *App, grow bool) (bool, error)
+	// ResizeAppDisk moves the volumes of an app that follow its disk (prov-app-disk-size) to gb
+	// live, the app twin of ResizeDisk (app_resize_disk.go). False with no error: no live path
+	// on this backend, the caller keeps the reprovision.
+	ResizeAppDisk(app *App, gb int) (bool, error)
 }
 
 // scriptResizer is the client-overridable backend (F7): used in every
@@ -85,6 +89,10 @@ func (r scriptResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	return false, nil
 }
 
+// ResizeAppDisk: no live disk move through the change script (it resizes a server); the app
+// keeps its reprovision.
+func (r scriptResizer) ResizeAppDisk(app *App, gb int) (bool, error) { return false, nil }
+
 func (r scriptResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
 	r.cluster.LogModulePrintf(r.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 		"no live disk resize through the change script, scheduling reprovision on %s", server.URL)
@@ -112,6 +120,10 @@ func (r openSVCResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) 
 	return r.cluster.openSVCResizeDisk(server, gb)
 }
 
+func (r openSVCResizer) ResizeAppDisk(app *App, gb int) (bool, error) {
+	return r.cluster.openSVCResizeAppDisk(app, gb)
+}
+
 // restartResizer has no live resize path: it schedules a restart so the new size
 // applies on the next boot (K8s in-place not wired yet, or an orchestrator with
 // no live-resize primitive). Returns applied=false so the DB memory is not raised
@@ -135,6 +147,8 @@ func (r restartResizer) ConfigResize(server *ServerMonitor, grow bool) (bool, er
 func (r restartResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	return false, nil
 }
+
+func (r restartResizer) ResizeAppDisk(app *App, gb int) (bool, error) { return false, nil }
 
 func (r restartResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
 	r.cluster.LogModulePrintf(r.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
@@ -246,6 +260,18 @@ func (cluster *Cluster) openSVCWriteServiceKeywords(server *ServerMonitor, secti
 // openSVCWriteObjectKeywords is openSVCWriteServiceKeywords for any object path
 // (<namespace>/<kind>/<name>): a database server's service, an app's.
 func (cluster *Cluster) openSVCWriteObjectKeywords(serviceName string, section string, kv map[string]string) (ns, kind, svcname string, err error) {
+	return cluster.openSVCEditObjectConfig(serviceName, func(cfg *ini.File) bool {
+		for k, v := range kv {
+			cfg.Section(section).Key(k).SetValue(v)
+		}
+		return true
+	})
+}
+
+// openSVCEditObjectConfig reads the configuration of the object <namespace>/<kind>/<name>,
+// lets edit change it, and writes it back when edit reports a change (UpdateObjectV3, the
+// whole file): the one read-modify-write of an om3 object's configuration.
+func (cluster *Cluster) openSVCEditObjectConfig(serviceName string, edit func(cfg *ini.File) bool) (ns, kind, svcname string, err error) {
 	svc := cluster.OpenSVCConnect()
 	svcparts := strings.SplitN(serviceName, "/", 3)
 	if len(svcparts) != 3 {
@@ -260,8 +286,8 @@ func (cluster *Cluster) openSVCWriteObjectKeywords(serviceName string, section s
 	if err != nil {
 		return ns, kind, svcname, fmt.Errorf("failed to parse service config for %s: %w", serviceName, err)
 	}
-	for k, v := range kv {
-		cfg.Section(section).Key(k).SetValue(v)
+	if !edit(cfg) {
+		return ns, kind, svcname, nil
 	}
 	var buf bytes.Buffer
 	if _, err = cfg.WriteTo(&buf); err != nil {
@@ -294,55 +320,77 @@ func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, 
 	if err != nil {
 		return false, err
 	}
-	id, err := svc.ResizeVolumeV3(ns, svcname, size)
+	applied, above, err := cluster.openSVCResizeVolume(svc, ns, svcname, gb, server.URL)
 	if err != nil {
-		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize
-		// only grows": that is not a refusal of the move but the orchestrator not
-		// shrinking yet -- the declaration moved (env.size), the volume did not: tracked
-		// as WARN0221 until the om3 release that lowers a quota down to the used data.
-		if strings.Contains(err.Error(), "resize only grows") {
-			volBytes, verr := svc.GetVolumeSizeV3(ns, svcname)
-			if verr != nil {
-				volBytes = -1
-			}
-			server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: volBytes, Since: time.Now()}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, svcname, humanBytes(volBytes), gb, server.URL)
-			return false, nil
-		}
 		return false, err
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC volume resize queued on %s: %s/vol/%s -> %s (orchestration %s)", server.URL, ns, svcname, size, id)
-	// The action is a queued orchestration: read its outcome from the instance monitors
-	// so a refusal is tracked (WARN0226), not assumed applied.
-	outcome, err := svc.WaitVolumeResizeV3(ns, svcname, openSVCVolumeResizeTimeout)
+	if above != 0 {
+		// rc40 grows only: the declaration moved (env.size), the volume did not -- tracked as
+		// WARN0221 until the om3 release that lowers a quota down to the used data
+		server.DiskResizeRefused = nil
+		server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: above, Since: time.Now()}
+		return false, nil
+	}
+	if applied {
+		server.DiskQuotaAbove = nil
+	}
+	return applied, nil
+}
+
+// openSVCResizeVolume moves the om3 volume object <ns>/vol/<volname> to gb (its resize action,
+// a queued orchestration followed through the instance monitors): a database server's volume
+// (openSVCResizeDisk) or an app's (openSVCResizeAppDisk). above is the volume's size in bytes
+// when it stays above the size asked (rc40 grows only: a shrink answered "resize only grows",
+// or idle with the volume untouched; -1 when its size could not be read), 0 otherwise. A
+// refusal ("resize failed") or a resize that does not settle is an error. who names the owner
+// in the logs.
+func (cluster *Cluster) openSVCResizeVolume(svc opensvc.Collector, ns, volname string, gb int, who string) (applied bool, above int64, err error) {
+	return cluster.openSVCResizeVolumeTo(svc, ns, volname, strconv.Itoa(gb)+"g", int64(gb)*1024*1024*1024, who)
+}
+
+// openSVCResizeVolumeTo is openSVCResizeVolume for any size: size as om3 reads it ("2g",
+// "512m"), want the same in bytes (a volume of a pushed service definition, whose size is
+// not always whole GB: openSVCGrowDefinitionVolumes). svc is the caller's connection.
+func (cluster *Cluster) openSVCResizeVolumeTo(svc opensvc.Collector, ns, volname, size string, want int64, who string) (applied bool, above int64, err error) {
+	id, err := svc.ResizeVolumeV3(ns, volname, size)
 	if err != nil {
-		return false, fmt.Errorf("resize queued (%s) but its outcome could not be read: %w", id, err)
+		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize
+		// only grows": not a refusal of the move but the orchestrator not shrinking yet
+		if strings.Contains(err.Error(), "resize only grows") {
+			volBytes, verr := svc.GetVolumeSizeV3(ns, volname)
+			if verr != nil || volBytes == 0 {
+				volBytes = -1
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %s on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), size, who)
+			return false, volBytes, nil
+		}
+		return false, 0, err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC volume resize queued on %s: %s/vol/%s -> %s (orchestration %s)", who, ns, volname, size, id)
+	// The action is a queued orchestration: read its outcome from the instance monitors
+	// so a refusal is tracked (WARN0226 for a server), not assumed applied.
+	outcome, err := svc.WaitVolumeResizeV3(ns, volname, openSVCVolumeResizeTimeout)
+	if err != nil {
+		return false, 0, fmt.Errorf("resize queued (%s) but its outcome could not be read: %w", id, err)
 	}
 	switch outcome {
 	case "idle":
 		// Read the size back: rc40's action grows only ("asking for less is nothing to
-		// do"), so a shrink comes back "idle" with the volume untouched. That is a tracked
-		// state (WARN0221), cleared once a later resize brings the volume to the
-		// declared disk -- the om3 release that lowers a quota down to the used data.
-		if volBytes, verr := svc.GetVolumeSizeV3(ns, svcname); verr == nil {
-			if volBytes > int64(gb)*1024*1024*1024 {
-				server.DiskResizeRefused = nil
-				server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: volBytes, Since: time.Now()}
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"OpenSVC volume %s/vol/%s stays at %s above the declared %dGB on %s: the orchestrator does not shrink yet", ns, svcname, humanBytes(volBytes), gb, server.URL)
-				return false, nil
-			}
-			server.DiskQuotaAbove = nil
+		// do"), so a shrink comes back "idle" with the volume untouched.
+		if volBytes, verr := svc.GetVolumeSizeV3(ns, volname); verr == nil && volBytes > want {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"OpenSVC volume %s/vol/%s stays at %s above the declared %s on %s: the orchestrator does not shrink yet", ns, volname, humanBytes(volBytes), size, who)
+			return false, volBytes, nil
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"OpenSVC volume resize done on %s: %s/vol/%s is %s", server.URL, ns, svcname, size)
-		return true, nil
+			"OpenSVC volume resize done on %s: %s/vol/%s is %s", who, ns, volname, size)
+		return true, 0, nil
 	case "resize failed":
-		return false, fmt.Errorf("the orchestrator's instance resize of %s/vol/%s to %s failed (see: om %s/vol/%s logs)", ns, svcname, size, ns, svcname)
+		return false, 0, fmt.Errorf("the orchestrator's instance resize of %s/vol/%s to %s failed (see: om %s/vol/%s logs)", ns, volname, size, ns, volname)
 	default:
-		return false, fmt.Errorf("the resize of %s/vol/%s to %s did not settle within %s (orchestration %s)", ns, svcname, size, openSVCVolumeResizeTimeout, id)
+		return false, 0, fmt.Errorf("the resize of %s/vol/%s to %s did not settle within %s (orchestration %s)", ns, volname, size, openSVCVolumeResizeTimeout, id)
 	}
 }
 
@@ -355,6 +403,18 @@ const openSVCVolumeResizeTimeout = 60 * time.Second
 // on v2 it falls back to a restart. Grow safety is enforced by the caller ordering
 // (infra before the DB memory raise).
 func (cluster *Cluster) openSVCResize(server *ServerMonitor, grow bool) (bool, error) {
+	if cluster.Conf.ProvDBDockerRunArgsLimit {
+		// the container is capped at the docker scope (--memory in its run args, WARN0214): a
+		// pg_mem_limit on the om3 slice would not raise that cap, and reporting the resize applied
+		// would grow the database's buffers (innodb_buffer_pool_size) inside the unchanged cap: an
+		// OOM. Not applied: the new size takes effect at a restart (the run args rendered again),
+		// as the cpu path does (ResizeDynamicResources: OpenSVC && !ProvDBDockerRunArgsLimit).
+		cluster.CheckDynamicResourceDeploymentReady()
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Live memory resize not applied on %s: the container's memory is capped by its docker run args (prov-db-docker-run-args-limit), which a live cgroup change does not move; the database memory is kept as it is and a restart is scheduled to apply the new size", server.URL)
+		server.SetRestartCookie()
+		return false, nil
+	}
 	svc := cluster.OpenSVCConnect()
 	if !svc.IsV3() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
@@ -645,13 +705,7 @@ func (cluster *Cluster) isDynamicResizeDailyWindowNow() bool {
 // cluster's service of the same name. A server with no source cluster known is this
 // cluster's own (the rule of the PostgreSQL election, cluster_fail_postgres.go).
 func (cluster *Cluster) resizeServers() []*ServerMonitor {
-	own := make([]*ServerMonitor, 0, len(cluster.Servers))
-	for _, s := range cluster.Servers {
-		if s != nil && (s.SourceClusterName == "" || s.SourceClusterName == cluster.Name) {
-			own = append(own, s)
-		}
-	}
-	return own
+	return cluster.ownServers()
 }
 
 // anyServerRunningJobs reports whether a dbjob (backup, optimize, reseed, ...) is executing on
@@ -1295,16 +1349,24 @@ func (cluster *Cluster) raiseCPUToPlan() bool {
 	return true
 }
 
-// dbuRatioInts is the Database (DBU) ratio as whole cores / MB per unit for the dynamic
-// moves, from the ResourceManager (resource-manager-ratio-dbu), never a constant.
-func (cluster *Cluster) dbuRatioInts() (coresPerDBU, memMBPerDBU int) {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.CoresPerUnit > 0 || rr.MemMBPerUnit > 0 {
-			r = rr
-		}
+// oneDBU is what one DBU reserves (the one DBU definition, ResourceManager.DBUReservation),
+// the unit step of every dynamic move. The built-in default without a manager.
+func (cluster *Cluster) oneDBU() DBUReading {
+	var m *ResourceManager
+	if cluster != nil {
+		m = cluster.resources
 	}
-	return int(r.CoresPerUnit + 0.5), int(r.MemMBPerUnit + 0.5)
+	return m.DBUReservation(time.Now(), 1)
+}
+
+// dbuRatioInts is one DBU as whole cores / MB for the dynamic moves (oneDBU), never a constant.
+// An axis the ratio leaves at 0 keeps the built-in default step, as before.
+func (cluster *Cluster) dbuRatioInts() (coresPerDBU, memMBPerDBU int) {
+	u := cluster.oneDBU()
+	if u.CpuMaxCores <= 0 && u.MemMaxBytes <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
+	}
+	return int(u.CpuMaxCores + 0.5), int(float64(u.MemMaxBytes)/(1024*1024) + 0.5)
 }
 
 // dynamicShrinkTarget is the pure decision of the aligned move down on an axis: from the
@@ -1405,26 +1467,23 @@ func (cluster *Cluster) dynamicShrinkTarget(axis string) (from, to string, ok bo
 	return "", "", false
 }
 
-// dbuIopsPerUnit is the Database ratio's IOPS per DBU (resource-manager-ratio-dbu).
+// dbuIopsPerUnit is one DBU's IOPS (oneDBU); a ratio without iops keeps the built-in default step.
 func (cluster *Cluster) dbuIopsPerUnit() int {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.IopsPerUnit > 0 {
-			r = rr
-		}
+	u := cluster.oneDBU()
+	if u.IoMaxIops <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
 	}
-	return int(r.IopsPerUnit + 0.5)
+	return int(u.IoMaxIops + 0.5)
 }
 
-// dbuDiskGBPerUnit is the Database ratio's disk per DBU in whole GB (resource-manager-ratio-dbu).
+// dbuDiskGBPerUnit is one DBU's disk in whole GB (oneDBU); a ratio without disk keeps the
+// built-in default step.
 func (cluster *Cluster) dbuDiskGBPerUnit() int {
-	r := mustRatio(DefaultRatioDBU)
-	if cluster != nil && cluster.resources != nil {
-		if rr := cluster.resources.Ratios(ProfileDatabase); rr.DiskGBPerUnit > 0 {
-			r = rr
-		}
+	u := cluster.oneDBU()
+	if u.DiskMaxBytes <= 0 {
+		u = (*ResourceManager)(nil).DBUReservation(time.Now(), 1)
 	}
-	return int(r.DiskGBPerUnit + 0.5)
+	return int(float64(u.DiskMaxBytes)/(1024*1024*1024) + 0.5)
 }
 
 // shrinkAxisInPlan applies the aligned move down on an axis through its setter (which runs
@@ -1498,7 +1557,8 @@ func (cluster *Cluster) growAxisInPlan(axis string, qps float64) bool {
 		if cur < 0 {
 			cur = 0
 		}
-		newC := cur + 1 // +1 DBU of cpu (1 core per DBU)
+		coresPerDBU, _ := cluster.dbuRatioInts()
+		newC := cur + coresPerDBU // +1 DBU of cpu
 		target := cluster.projectConfigDBUPerNode(float64(newC), -1).Dbu
 		if ok, reason := cluster.overPlanGrowAllowed(target); !ok {
 			cluster.refuseDynamicGrow("cpu", resizeCPU, strconv.Itoa(cur), strconv.Itoa(newC), target, reason)
@@ -1514,7 +1574,7 @@ func (cluster *Cluster) growAxisInPlan(axis string, qps float64) bool {
 		if cur < 0 {
 			cur = 0
 		}
-		newI := cur + 1000 // +1 DBU of IOPS
+		newI := cur + cluster.dbuIopsPerUnit() // +1 DBU of IOPS
 		target := cluster.projectConfigDBUPerNode(-1, float64(newI)).Dbu
 		if ok, reason := cluster.overPlanGrowAllowed(target); !ok {
 			cluster.refuseDynamicGrow("io", resizeIO, strconv.Itoa(cur), strconv.Itoa(newI), target, reason)

@@ -652,6 +652,10 @@ func (cluster *Cluster) IsURLPassACL(strUser string, URL string, errorPrint bool
 		return true
 	case "/api/clusters":
 		return true
+	case "/api/global/inventory":
+		// the inventory rows of the cluster (#1843): read-only, what its page shows any of its
+		// users, so the cluster list's visibility, no grant
+		return true
 	case "/api/monitor":
 		return true
 	case "/api/health":

@@ -1424,17 +1424,17 @@ app.controller('DashboardController', function (
   };
 
   $scope.cladddbtag = function (tag) {
-    if (confirm("Confirm add tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/add-db-tag/' + tag);
+    if (confirm("Confirm add tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/add-tag/db/' + tag);
   };
   $scope.cldropdbtag = function (tag) {
-    if (confirm("Confirm drop tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/drop-db-tag/' + tag);
+    if (confirm("Confirm drop tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/drop-tag/db/' + tag);
   };
 
   $scope.claddproxytag = function (tag) {
-    if (confirm("Confirm add tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/add-proxy-tag/' + tag);
+    if (confirm("Confirm add tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/add-tag/proxy/' + tag);
   };
   $scope.cldropproxytag = function (tag) {
-    if (confirm("Confirm drop tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/drop-proxy-tag/' + tag);
+    if (confirm("Confirm drop tag " + tag)) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/drop-tag/proxy/' + tag);
   };
   $scope.configreload = function () {
     if (confirm("Confirm reload config")) httpGetWithoutResponse(getClusterUrl() + '/settings/actions/reload');

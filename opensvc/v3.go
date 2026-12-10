@@ -574,6 +574,53 @@ func (collector *Collector) GetServiceNodeFromStateV3(svc string) ([]string, err
 	return agents, nil
 }
 
+// InstanceStateV3 is one instance of an object as the daemon observes it: its node, its
+// availability (status.avail: up, down, warn, n/a, stdby up/down) and its instance monitor state
+// (monitor.state: idle, stopping, stopped, stop failed, starting...).
+type InstanceStateV3 struct {
+	Node         string
+	Avail        string
+	MonitorState string
+	// Provisioned: true, false, mixed (some resources only: a volume added to a provisioned
+	// service's definition), undef or n/a
+	Provisioned string
+}
+
+// GetInstanceStatesV3 reads the instances of namespace/kind/name from the daemon: what the
+// orchestrator observes, the state a stop or a start waits on.
+func (collector *Collector) GetInstanceStatesV3(svc string) ([]InstanceStateV3, error) {
+	if len(strings.SplitN(svc, "/", 3)) != 3 {
+		return nil, fmt.Errorf("invalid service format: %s, expected namespace/kind/name", svc)
+	}
+	client, err := collector.GetClientV3()
+	if err != nil {
+		return nil, err
+	}
+	path := apiv3.PathOptional(svc)
+	ctx, cancel := collector.requestContext(context.Background())
+	defer cancel()
+	resp, err := client.GetInstancesWithResponse(ctx, &apiv3.GetInstancesParams{Path: &path}, collector.RequestCloserV3())
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, &StatusError{StatusCode: resp.StatusCode(), Body: string(resp.Body)}
+	}
+	out := make([]InstanceStateV3, 0, len(resp.JSON200.Items))
+	for _, it := range resp.JSON200.Items {
+		st := InstanceStateV3{Node: it.Meta.Node}
+		if it.Data.Status != nil {
+			st.Avail = it.Data.Status.Avail.String()
+			st.Provisioned = it.Data.Status.Provisioned.String()
+		}
+		if it.Data.Monitor != nil {
+			st.MonitorState = it.Data.Monitor.State.String()
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
 func (collector *Collector) CreateSecretV3(namespace, service, agent string) error {
 	_, err := collector.CreateObjectV3(namespace, "sec", service, []byte{})
 	return err
@@ -869,6 +916,22 @@ func (collector *Collector) StartInstanceV3(node, svc string) error {
 	return err
 }
 
+// ProvisionInstanceResourceV3 provisions one resource (rid, "volume#03") of the instance of svc
+// on node: `om <svc> instance provision --rid <rid>`, with --leader when leader is set, which also
+// provisions what is made once for the whole cluster (a volume object, created from its pool at
+// the size the definition declares; without it om3 answers "volume ... does not exist"). The
+// action is queued: the caller checks what it made.
+func (collector *Collector) ProvisionInstanceResourceV3(node, svc, rid string, leader bool) error {
+	svcparts := strings.SplitN(svc, "/", 3)
+	if len(svcparts) != 3 {
+		return fmt.Errorf("invalid service format: %s, expected namespace/kind/name", svc)
+	}
+	r := apiv3.InQueryRid(rid)
+	l := apiv3.InQueryLeader(leader)
+	_, err := collector.handleInstanceActionV3(node, svcparts[0], svcparts[1], svcparts[2], "provision", &InstanceActionParams{Rid: &r, Leader: &l})
+	return err
+}
+
 // PGUpdateInstanceV3 re-applies the process-group (cgroup) limits of a running
 // instance live via `om instance pg update` — no restart. Use it after changing
 // the container's mem/cpu keywords in the service config to grow/shrink the live
@@ -976,6 +1039,10 @@ func ParseOpenSVCSize(s string) (int64, error) {
 // instance monitors: "resizing" while a stage runs, then "idle" when the volume converged
 // or "resize failed" when a stage refused (the reason is in the volume's om logs). Returns
 // the final monitor state, or "timeout" when nothing settled within timeout.
+// volumeResizeStaleFailure: how long a "resize failed" seen before any "resizing" is taken for
+// the previous attempt's.
+var volumeResizeStaleFailure = 12 * time.Second
+
 func (collector *Collector) WaitVolumeResizeV3(namespace, volname string, timeout time.Duration) (string, error) {
 	client, err := collector.GetClientV3()
 	if err != nil {
@@ -1005,8 +1072,17 @@ func (collector *Collector) WaitVolumeResizeV3(namespace, volname string, timeou
 				}
 			}
 		}
-		if failed {
+		// a "resize failed" read before this resize was seen running, in its first seconds, is
+		// the previous attempt's: the monitor keeps it until the new orchestration moves it
+		// (a resize asked again after one refused during a DRBD resync read the old failure
+		// at once and was reported refused while it went through, dev3 08/12)
+		elapsed := time.Since(deadline.Add(-timeout))
+		if failed && (sawResizing || elapsed > volumeResizeStaleFailure) {
 			return "resize failed", nil
+		}
+		if failed {
+			time.Sleep(2 * time.Second)
+			continue
 		}
 		if resizing {
 			sawResizing = true

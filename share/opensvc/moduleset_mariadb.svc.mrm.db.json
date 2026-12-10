@@ -2543,6 +2543,44 @@
                 }
             ],
             "fset_name": "mariadb.memory.inmemory"
+        },
+        {
+            "fset_stats": false,
+            "id": 432,
+            "filters": [
+                {
+                    "filter": {
+                        "f_op": "=",
+                        "f_field": "tag_name",
+                        "f_value": "duckdb",
+                        "f_table": "v_tags",
+                        "id": 388
+                    },
+                    "f_order": 0,
+                    "f_log_op": "AND",
+                    "filterset": null
+                }
+            ],
+            "fset_name": "mariadb.engine.duckdb"
+        },
+        {
+            "fset_stats": false,
+            "id": 433,
+            "filters": [
+                {
+                    "filter": {
+                        "f_op": "=",
+                        "f_field": "tag_name",
+                        "f_value": "analytic",
+                        "f_table": "v_tags",
+                        "id": 389
+                    },
+                    "f_order": 0,
+                    "f_log_op": "AND",
+                    "filterset": null
+                }
+            ],
+            "fset_name": "mariadb.optimizer.analytic"
         }
     ],
     "rulesets": [
@@ -3120,15 +3158,15 @@
                     "var_author": "admin Manager",
                     "var_class": "file",
                     "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_aria.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# ARIA\\n# ----\\n\\n# mariadb_command: EXECUTE IMMEDIATE IF(@@aria_pagecache_buffer_size= %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024,\\\"SELECT 'Unchanged aria_pagecache_buffer_size'\\\",  \\\"SET GLOBAL aria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024\\\");SET GLOBAL aria_group_commit = hard;EXECUTE IMMEDIATE IF(@@aria_pagecache_file_hash_size=1024,\\\"SELECT 'Unchanged aria_pagecache_file_hash_size'\\\",\\\"SET GLOBAL aria_pagecache_file_hash_size = 1024\\\");\\n\\n[mariadb]\\n\\naria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%M\\naria_group_commit = hard\\n#aria_used_for_temp_tables = 1\\naria_pagecache_file_hash_size = 1024\\n#aria_block_size=1024\"}",
-                    "var_updated": "2024-07-29 18:53:11",
+                    "var_updated": "2026-12-07 16:31:32",
                     "var_name": "db_cnf_engine_aria",
                     "id": 5936
                 },
                 {
                     "var_author": "admin Manager",
                     "var_class": "file",
-                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_myrock.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# mariadb_command: INSTALL SONAME 'ha_myrocks';\\n\\n[mariadb]\\nplugin-load-add=ha_rocksdb.so\\nloose_rocksdb_max_open_files=-1\\nloose_rocksdb_base_background_compactions=1\\nloose_rocksdb_max_background_compactions=8\\nloose_rocksdb_max_total_wal_size=4G\\nloose_rocksdb_max_background_flushes=4\\nloose_rocksdb_block_size=16384\\nloose_rocksdb_block_cache_size=%%ENV:SVC_CONF_ENV_ROCKSDB_CACHE_SIZE%%M\\nloose_rocksdb_table_cache_numshardbits=6\\n\\n# rate limiter\\nloose_rocksdb_bytes_per_sync=4194304\\nloose_rocksdb_wal_bytes_per_sync=4194304\\nloose_rocksdb_rate_limiter_bytes_per_sec=104857600 #100MB/s\\n\\n# triggering compaction if there are many sequential deletes\\nloose_rocksdb_compaction_sequential_deletes_count_sd=1\\nloose_rocksdb_compaction_sequential_deletes=199999\\nloose_rocksdb_compaction_sequential_deletes_window=200000\\n\\n# read free replication\\n#rocksdb_rpl_lookup_rows=0\\n\\n# From benchmark \\n#rocksdb_default_cf_options=\\\"write_buffer_size=256m;target_file_size_base=32m;max_bytes_for_level_base=512m;max_write_buffer_number=4;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=20;level0_stop_writes_trigger=30;max_write_buffer_number=4;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio;compression=kZSTD;bottommost_compression=kZSTD;compression_opts=-14:1:0\\\"\\n\\n\\nloose_rocksdb_default_cf_options=write_buffer_size=128m;target_file_size_base=32m;max_bytes_for_level_base=512m;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=10;level0_stop_writes_trigger=15;max_write_buffer_number=4;compression_per_level=kLZ4Compression;bottommost_compression=kZSTD;compression_opts=-14:1:0;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio\\n\\nloose_rocksdb_override_cf_options=cf_link_pk={prefix_extractor=capped:20};rev:cf_link_id1_type={prefix_extractor=capped:20}\\n \\nloose_rocksdb_allow_concurrent_memtable_write=1\\nloose_rocksdb_enable_write_thread_adaptive_yield=1\"}",
-                    "var_updated": "2024-07-29 18:54:46",
+                    "var_value": "{\"path\": \"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_myrock.cnf\", \"mode\": \"%%ENV:CNF_PERMS%%\", \"uid\": \"%%ENV:MYSQL_UID%%\", \"gid\": \"%%ENV:MYSQL_GID%%\", \"fmt\": \"# mariadb_command: INSTALL SONAME 'ha_myrocks';\\n\\n[mariadb]\\nplugin-load-add=ha_rocksdb.so\\nloose_rocksdb_max_open_files=-1\\nloose_rocksdb_base_background_compactions=1\\nloose_rocksdb_max_background_compactions=8\\nloose_rocksdb_max_total_wal_size=4G\\nloose_rocksdb_max_background_flushes=4\\n# background flushes and compactions together (the three lines above are not variables of MariaDB's MyRocks: ignored); 16 measured on a 128-core analytic child (09/12)\\nloose_rocksdb_max_background_jobs=16\\nloose_rocksdb_block_size=16384\\nloose_rocksdb_block_cache_size=%%ENV:SVC_CONF_ENV_ROCKSDB_CACHE_SIZE%%M\\nloose_rocksdb_table_cache_numshardbits=6\\n\\n# rate limiter\\nloose_rocksdb_bytes_per_sync=4194304\\nloose_rocksdb_wal_bytes_per_sync=4194304\\nloose_rocksdb_rate_limiter_bytes_per_sec=104857600 #100MB/s\\n\\n# triggering compaction if there are many sequential deletes\\nloose_rocksdb_compaction_sequential_deletes_count_sd=1\\nloose_rocksdb_compaction_sequential_deletes=199999\\nloose_rocksdb_compaction_sequential_deletes_window=200000\\n\\n# read free replication\\n#rocksdb_rpl_lookup_rows=0\\n\\n# From benchmark \\n#rocksdb_default_cf_options=\\\"write_buffer_size=256m;target_file_size_base=32m;max_bytes_for_level_base=512m;max_write_buffer_number=4;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=20;level0_stop_writes_trigger=30;max_write_buffer_number=4;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio;compression=kZSTD;bottommost_compression=kZSTD;compression_opts=-14:1:0\\\"\\n\\n\\n# level-0 slowdown/stop at 40/64 (10/15 stalled the writes of a bulk load, 09/12)\\nloose_rocksdb_default_cf_options=write_buffer_size=128m;target_file_size_base=32m;max_bytes_for_level_base=512m;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=40;level0_stop_writes_trigger=64;max_write_buffer_number=4;compression_per_level=kLZ4Compression;bottommost_compression=kZSTD;compression_opts=-14:1:0;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio\\n\\nloose_rocksdb_override_cf_options=cf_link_pk={prefix_extractor=capped:20};rev:cf_link_id1_type={prefix_extractor=capped:20}\\n \\nloose_rocksdb_allow_concurrent_memtable_write=1\\nloose_rocksdb_enable_write_thread_adaptive_yield=1\"}",
+                    "var_updated": "2026-12-10 00:37:26",
                     "var_name": "db_cnf_engine_myrocks",
                     "id": 5937
                 },
@@ -3815,8 +3853,8 @@
                 {
                     "var_author": "admin Manager",
                     "var_class": "file",
-                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_s3.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# mariadb_command: SET GLOBAL s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%*1024*1024;\\n# mariadb_version: 10.5.3 \\n# mariadb_documentation: https://mariadb.com/kb/en/s3-storage-engine/\\n\\n[mariadb]\\nplugin_load_add=ha_s3.so\\nloose_s3=on \\n#loose_s3_port=9000\\n#loose_s3_use_http=ON\\n# Primary and replica share same S3 tables.\\nloose_s3_slave_ignore_updates=1\\n#loose_s3_region=\\n#loose_s3_access_key=\\n#loose_s3_bucket=mariadb\\n#loose_s3_host_name= \\n#loose_s3_region=\\n#loose_s3_secret_key=\\nloose_s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%M\"}",
-                    "var_updated": "2024-09-22 13:18:28",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_s3.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# mariadb_version: 10.5.3\\n# mariadb_documentation: https://mariadb.com/kb/en/s3-storage-engine/\\n# The S3 variables are read at start only (no mariadb_command). The backend is the S3 provider named\\n# by the cluster setting prov-db-s3-provider; with none (or a replication-manager that does not know\\n# the placeholders), every connection line below stays commented.\\n\\n[mariadb]\\nplugin_load_add=ha_s3.so\\nloose_s3=on\\n# Primary and replica share same S3 tables.\\nloose_s3_slave_ignore_updates=1\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_host_name=%%ENV:SVC_CONF_ENV_S3_HOST_NAME%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_port=%%ENV:SVC_CONF_ENV_S3_PORT%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_use_http=%%ENV:SVC_CONF_ENV_S3_USE_HTTP%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_bucket=%%ENV:SVC_CONF_ENV_S3_BUCKET%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_region=%%ENV:SVC_CONF_ENV_S3_REGION%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_access_key=%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%\\n#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_secret_key=%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%\\n# Path-style URLs (<host>/<bucket>) for any S3 that is not Amazon's, on the MariaDB releases that know it.\\n#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path\\nloose_s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%M\"}",
+                    "var_updated": "2026-12-02 14:08:07",
                     "var_name": "db_cnf_engine_s3",
                     "id": 6166
                 },
@@ -3903,8 +3941,8 @@
                 {
                     "var_author": "admin Manager",
                     "var_class": "file",
-                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_mcs.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# 10.5.5\\n[mariadb]\\ncharacter_set_server = utf8\\nplugin-load-add=ha_columnstore.so\\nplugin-maturity=beta\\n\\n# Enable compression by default on create, set to NONE to turn off\\n#columnstore_compression_type=SNAPPY\\n\\n# ColumnStore local query flag\\n#columnstore_local_query=0\\n\\n#columnstore_diskjoin_smallsidelimit=0\\n#columnstore_diskjoin_largesidelimit=0\\n#columnstore_diskjoin_bucketsize=100\\n#columnstore_um_mem_limit=0\\n\"}",
-                    "var_updated": "2024-07-29 18:54:02",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_mcs.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# 10.5.5\\n[mariadb]\\ncharacter_set_server = utf8\\nplugin-load-add=ha_columnstore.so\\nplugin-maturity=beta\\n\\n# Enable compression by default on create, set to NONE to turn off\\n#columnstore_compression_type=SNAPPY\\n\\n# ColumnStore local query flag\\n#columnstore_local_query=0\\n\\n#columnstore_diskjoin_smallsidelimit=0\\n#columnstore_diskjoin_largesidelimit=0\\n#columnstore_diskjoin_bucketsize=100\\n# a session's join and aggregation memory before a disk join (MB): the columnstore share's join part\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%loose_columnstore_um_mem_limit=%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%\\n\"}",
+                    "var_updated": "2026-12-01 18:11:34",
                     "var_name": "db_cnf_engine_mcs",
                     "id": 6193
                 },
@@ -4392,9 +4430,33 @@
                     "var_author": "admin Manager",
                     "var_class": "file",
                     "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_mem_inmemory.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# IN MEMORY: hot data fits in the buffer pool\\n# Works around the InnoDB LRU regression of MariaDB 10.5 to 11.8.9, 12.x before 12.3.4, 13.x before 13.1.2 (MDEV-33966).\\n# Pages are no longer promoted in the LRU: do not use when the data does not fit in the buffer pool.\\n# Applied live only on those versions (elsewhere the default 1000 is kept); the line below applies at a restart on any\\n# version: remove the tag once the server runs a fixed version.\\n# mariadb_command: EXECUTE IMMEDIATE IF(INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('10.5.0') AND (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('11.8.10') OR (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('12.0.0') AND INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('12.3.4')) OR (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('13.0.0') AND INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('13.1.2'))), 'SET GLOBAL innodb_old_blocks_time=2147483647', 'SET GLOBAL innodb_old_blocks_time=1000');\\n# mariadb_default: SET GLOBAL innodb_old_blocks_time=1000;\\n\\n[mysqld]\\nloose_innodb_old_blocks_time = 2147483647\\n\"}",
-                    "var_updated": "2026-10-28 21:44:44",
+                    "var_updated": "2026-10-28 22:02:05",
                     "var_name": "db_cnf_mem_with_inmemory",
                     "id": 6379
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/columnstore/Columnstore.settings\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# Columnstore.xml settings set by the ColumnStore image at each start (mcsSetConfig <Section> <Key> <Value>)\\n# the columnstore share of prov-db-memory-shared-pct: block cache 2/3, joins and aggregations 1/3\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%DBBC NumBlocksPct %%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%M\\n#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%HashJoin TotalUmMemory %%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%M\\n\"}",
+                    "var_updated": "2026-12-01 18:11:35",
+                    "var_name": "db_cnf_columnstore_settings",
+                    "id": 6383
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/engine_duckdb.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# mariadb_version: 11.4.13\\n# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/\\n# mariadb_command: INSTALL SONAME 'ha_duckdb';\\n# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image\\n# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.\\n# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.\\n\\n[mariadb]\\nplugin_load_add=ha_duckdb.so\\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M\\n#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%\\n# Disk: DuckDB's temp directory (spills beyond the memory limit) bounded to 10% of prov-db-disk-size.\\n#%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%loose_duckdb_max_temp_directory_size=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%M\\n\"}",
+                    "var_updated": "2026-12-01 18:11:38",
+                    "var_name": "db_cnf_engine_duckdb",
+                    "id": 6384
+                },
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "file",
+                    "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_opt_analytic.cnf\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"fmt\":\"# ANALYTIC: an analytic server, a CDC index destination or an analytic child (replication-manager\\n# adds the tag to those clusters only, never to a client's own servers).\\n# A version load of an index is one LOAD DATA in one transaction (millions of rows): MyRocks' default\\n# rocksdb_max_row_locks (1M) failed it with Error 1296. The maximum keeps the load atomic; a client\\n# server's transactions keep the default.\\n# InnoDB read-ahead for full scans (data-warehouse queries read whole partitions): linear read-ahead\\n# from 8 sequential pages of an extent (default 56), random read-ahead on, 16 read I/O threads to\\n# serve it (innodb_read_io_threads is dynamic from MariaDB 10.11; before, it waits for a restart).\\n# Sequential scan and ORDER BY read buffers of a session, 8M each (default 256K): MyISAM and non-page Aria\\n# scans, LOAD DATA, rows read back after a sort; allocated only while a scan runs.\\n# Spider's background jobs read their remote results one job at a time: a sender waiting longer than\\n# net_write_timeout (60 s) is cut and Spider swallows the error, its rows lost silently: 3600 s.\\n# mariadb_command: SET GLOBAL rocksdb_max_row_locks=1073741824;SET GLOBAL innodb_read_ahead_threshold=8;SET GLOBAL innodb_random_read_ahead=ON;SET GLOBAL read_buffer_size=8*1024*1024;SET GLOBAL read_rnd_buffer_size=8*1024*1024;SET GLOBAL net_write_timeout=3600;SET GLOBAL innodb_read_io_threads=16;\\n# mariadb_default: SET GLOBAL rocksdb_max_row_locks=1048576;SET GLOBAL innodb_read_ahead_threshold=56;SET GLOBAL innodb_random_read_ahead=OFF;SET GLOBAL read_buffer_size=256*1024;SET GLOBAL read_rnd_buffer_size=256*1024;SET GLOBAL net_write_timeout=60;\\n\\n[mariadb]\\nloose_rocksdb_max_row_locks = 1073741824\\nloose_innodb_read_ahead_threshold = 8\\nloose_innodb_random_read_ahead = ON\\nloose_innodb_read_io_threads = 16\\nread_buffer_size = 8M\\nread_rnd_buffer_size = 8M\\nnet_write_timeout = 3600\\n\"}",
+                    "var_updated": "2026-12-09 14:57:06",
+                    "var_name": "db_cnf_opt_with_analytic",
+                    "id": 6386
                 }
             ],
             "ruleset_public": false,
@@ -4529,7 +4591,9 @@
                 "mariadb.svc.mrm.db.cnf.generic.test_badconfig",
                 "mariadb.svc.mrm.db.cnf.generic.rep_no128krowmaxsize",
                 "mariadb.svc.mrm.db.cnf.generic.enginetidesdb",
-                "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory"
+                "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory",
+                "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+                "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic"
             ],
             "publications": [
                 "replication-manager"
@@ -7981,6 +8045,54 @@
                 "replication-manager"
             ],
             "id": 1188,
+            "responsibles": [
+                "replication-manager"
+            ]
+        },
+        {
+            "fset_name": "mariadb.engine.duckdb",
+            "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+            "variables": [
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "symlink",
+                    "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_engine_duckdb.cnf\",\"target\":\"../replication-manager.d/engine_duckdb.cnf\"}",
+                    "var_updated": "2026-12-01 18:11:42",
+                    "var_name": "link_engine_duckdb",
+                    "id": 6385
+                }
+            ],
+            "ruleset_public": false,
+            "ruleset_type": "contextual",
+            "rulesets": [],
+            "publications": [
+                "replication-manager"
+            ],
+            "id": 1191,
+            "responsibles": [
+                "replication-manager"
+            ]
+        },
+        {
+            "fset_name": "mariadb.optimizer.analytic",
+            "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic",
+            "variables": [
+                {
+                    "var_author": "admin Manager",
+                    "var_class": "symlink",
+                    "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_with_opt_analytic.cnf\",\"target\":\"../replication-manager.d/with_opt_analytic.cnf\"}",
+                    "var_updated": "2026-12-08 08:44:04",
+                    "var_name": "db_link_withanalytic",
+                    "id": 6387
+                }
+            ],
+            "ruleset_public": false,
+            "ruleset_type": "contextual",
+            "rulesets": [],
+            "publications": [
+                "replication-manager"
+            ],
+            "id": 1192,
             "responsibles": [
                 "replication-manager"
             ]

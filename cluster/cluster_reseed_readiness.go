@@ -141,3 +141,52 @@ func (r ReseedReadiness) IssueTexts() []string {
 	}
 	return out
 }
+
+// describeCompletedBackup names a completed backup for an operator: its tool, its server
+// and when it ended.
+func describeCompletedBackup(b *backupmgr.BackupMetadata) string {
+	return fmt.Sprintf("the %s of %s that ended %s UTC", b.BackupTool, b.Source, b.EndTime.UTC().Format("2006-01-02 15:04"))
+}
+
+// failedBackupText is WARN0366 for the failed logical backup job t of srv: what stopped,
+// when, after how long, why, and the server's last completed backup.
+func failedBackupText(srv *ServerMonitor, t *config.Task) string {
+	// the head says what failed, the tail carries the tool's last words
+	reason := strings.TrimSpace(t.Result)
+	if len(reason) > 400 {
+		reason = reason[:200] + " ... " + reason[len(reason)-200:]
+	}
+	if reason == "" {
+		reason = "no reason reported"
+	}
+	started, ran := t.End, time.Duration(0)
+	if t.Start > 0 && t.Start <= t.End {
+		started, ran = t.Start, time.Duration(t.End-t.Start)*time.Second
+	}
+	last := "it has no completed backup in the catalogue"
+	if b := srv.LastCompletedBackup(); b != nil {
+		last = "its last completed backup is " + describeCompletedBackup(b)
+	}
+	return fmt.Sprintf(clusterError["WARN0366"], srv.URL, t.Task, time.Unix(started, 0).UTC().Format("2006-01-02 15:04:05"), ran, reason, last)
+}
+
+// noRestorableBackupText is WARN0367 when the cluster has no restorable backup, "" when it
+// has one. Restorable: a completed backup of any of its servers, logical or physical, newer
+// than the primary's binary log retention, so the binary logs since then still bring a
+// restore to the present (any completed backup when the primary never purges). Whatever
+// the scheduler does: a cluster backed up by hand, or by a script, counts the same.
+func (cluster *Cluster) noRestorableBackupText() string {
+	master := cluster.GetMaster()
+	if master == nil {
+		return ""
+	}
+	retention := binlogRetention(master)
+	last := cluster.lastCompletedBackup("")
+	if backupFresh(last, retention) {
+		return ""
+	}
+	if last == nil {
+		return fmt.Sprintf(clusterError["WARN0367"], "no completed backup in the catalogue")
+	}
+	return fmt.Sprintf(clusterError["WARN0367"], "the last completed backup is "+describeCompletedBackup(last)+", older than the binary log retention of the primary ("+retention.String()+")")
+}

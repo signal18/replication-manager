@@ -147,7 +147,8 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 	scale := "--scale=" + strconv.Itoa(cluster.Conf.SysbenchScale)
 	time := "--time=" + strconv.Itoa(cluster.Conf.SysbenchTime)
 	threads := "--threads=" + strconv.Itoa(cluster.Conf.SysbenchThreads)
-	tablesize := "--table-size=1000000"
+	// no --table-size: tpcc.lua has no such option, sysbench 1.1 refuses an unknown one and
+	// every TPC-C run failed (#2473); its size is --scale (warehouses)
 
 	for k, v := range override {
 		switch k {
@@ -159,8 +160,6 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 			time = "--time=" + v
 		case "threads":
 			threads = "--threads=" + v
-		case "tablesize":
-			tablesize = "--table-size=" + v
 		}
 	}
 
@@ -172,9 +171,6 @@ func (cluster *Cluster) prepareTpccParams(prx DatabaseProxy, command string, ove
 	if command == "prepare" || command == "run" {
 		params = append(params, time, threads)
 		if command == "run" {
-			if tablesize != "" {
-				params = append(params, tablesize)
-			}
 			params = append(params, "--report-interval=1")
 		}
 	}
@@ -227,15 +223,8 @@ func (cluster *Cluster) PrepareBench() error {
 		return err
 	}
 	if cluster.benchmarkType == "sysbench" {
-		// sysbench writes into replication_manager_schema (--mysql-db) and does not create
-		// it: on a MySQL cluster nothing else had, and every prepare failed with error 1049
-		// (#2228)
-		if master := cluster.GetMaster(); master != nil && master.Conn != nil {
-			logs, err := dbhelper.CreateReplicationManagerSchema(master.Conn, master.DBVersion)
-			cluster.LogSQL(logs, err, master.URL, "Benchmark", config.LvlErr, "Could not create the benchmark schema on %s: %s", master.URL, err)
-			if err != nil {
-				return fmt.Errorf("benchmark schema on %s: %w", master.URL, err)
-			}
+		if err := cluster.ensureBenchSchema(); err != nil {
+			return err
 		}
 		test := "--test=oltp"
 		threads := "--threads=" + strconv.Itoa(cluster.Conf.SysbenchThreads)
@@ -299,12 +288,30 @@ func (cluster *Cluster) ResetBench() error {
 	return cluster.PrepareBench()
 }
 
+// ensureBenchSchema creates replication_manager_schema on the master: sysbench writes into it
+// (--mysql-db) and does not create it. On a MySQL cluster nothing else had, and every prepare
+// failed with error 1049 (#2228); on a new cluster the cleanup that runs before the prepare
+// failed the same way, so no benchmark ever started there (#2473).
+func (cluster *Cluster) ensureBenchSchema() error {
+	if master := cluster.GetMaster(); master != nil && master.Conn != nil {
+		logs, err := dbhelper.CreateReplicationManagerSchema(master.Conn, master.DBVersion)
+		cluster.LogSQL(logs, err, master.URL, "Benchmark", config.LvlErr, "Could not create the benchmark schema on %s: %s", master.URL, err)
+		if err != nil {
+			return fmt.Errorf("benchmark schema on %s: %w", master.URL, err)
+		}
+	}
+	return nil
+}
+
 func (cluster *Cluster) CleanupBench() error {
 	prx, err := cluster.getFirstProxy()
 	if err != nil {
 		return err
 	}
 	if cluster.benchmarkType == "sysbench" {
+		if err := cluster.ensureBenchSchema(); err != nil {
+			return err
+		}
 		if err := cluster.ensureSysbenchVersionAvailable(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Sysbench version check failed: %s", err)
 			return err
@@ -393,7 +400,7 @@ func (cluster *Cluster) RunSysBench(myTest string, myThreads string, mySize stri
 		time = "--time=" + myTime
 		cmdrun = exec.Command(cluster.Conf.SysbenchBinaryPath, append(append([]string{test, tablesize, cluster.sysbenchTablesArg()}, cluster.sysbenchConnectionArgs(prx)...), time, threads, "--report-interval=1", "run")...)
 		if cluster.Conf.SysbenchTest == "tpcc" {
-			override := map[string]string{"time": myTime, "threads": myThreads, "tablesize": mySize}
+			override := map[string]string{"time": myTime, "threads": myThreads}
 			cmdrun = exec.Command(cluster.Conf.SysbenchBinaryPath, cluster.prepareTpccParams(prx, "run", override)...)
 			cmdrun.Dir = cluster.Conf.ShareDir + "/submodule/sysbench-tpcc"
 		}
@@ -500,20 +507,49 @@ func (cluster *Cluster) RunBench() error {
 }
 
 func (cluster *Cluster) RunSysbench() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
-	if err := cluster.CleanupBench(); err != nil {
-		return err
+	return cluster.RunSysbenchSteps(true, true)
+}
+
+// RunSysbenchSteps runs the benchmark's steps: prepare (its tables dropped then loaded again) and
+// run (the test on the tables there). A prepare only loads a large data set once (a TPC-C of
+// hundreds of warehouses takes hours); a run only measures writes on it later without loading it
+// again, so whatever depends on the loaded tables (a CDC index of a child) is kept.
+func (cluster *Cluster) RunSysbenchSteps(prepare, run bool) (err error) {
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
+	if prepare {
+		if err := cluster.CleanupBench(); err != nil {
+			return err
+		}
+		if err := cluster.PrepareBench(); err != nil {
+			return err
+		}
 	}
-	if err := cluster.PrepareBench(); err != nil {
-		return err
+	if run {
+		return cluster.RunBench()
 	}
-	return cluster.RunBench()
+	return nil
+}
+
+// SysbenchSteps reads the steps of a benchmark request: "" or "all" prepare and run, "prepare" the
+// prepare only, "run" the run only on the tables there.
+func SysbenchSteps(steps string) (prepare, run bool, err error) {
+	switch steps {
+	case "", "all":
+		return true, true, nil
+	case "prepare":
+		return true, false, nil
+	case "run":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("unknown sysbench steps %q: all, prepare or run", steps)
 }
 
 // RunSysbenchScaleThreads runs the configured test doubling threads from 1 up to 2×cores.
 // Each thread count is logged as a normal entry with IsScale=true and a shared ScaleGroup timestamp.
 func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
 	scaleGroupTime := time.Now()
 
 	prepareStart := time.Now()
@@ -542,6 +578,9 @@ func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
 	for threads <= maxThreads {
 		cluster.Conf.SysbenchThreads = threads
 		_, _, _, threadErr := cluster.RunSysBench("oltp", strconv.Itoa(threads), "1000000", strconv.Itoa(cluster.Conf.SysbenchTime), "complex", scaleGroupTime)
+		if errors.Is(threadErr, errSysbenchStopped) {
+			return threadErr // the tables stay: Cleanup drops them
+		}
 		if threadErr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Scale run at %d threads failed: %s", threads, threadErr)
 			runErr = fmt.Errorf("%d threads: %w", threads, threadErr)
@@ -559,7 +598,8 @@ func (cluster *Cluster) RunSysbenchScaleThreads() (err error) {
 }
 
 func (cluster *Cluster) RunSysbenchTPCPerMinuteIncreaseThreads() (err error) {
-	defer func() { cluster.setBenchmarkFailure(err) }()
+	cluster.sysbenchRun.begin()
+	defer func() { cluster.sysbenchRun.end(); cluster.setBenchmarkFailure(err) }()
 	if err := cluster.CleanupBench(); err != nil {
 		return err
 	}
@@ -569,7 +609,11 @@ func (cluster *Cluster) RunSysbenchTPCPerMinuteIncreaseThreads() (err error) {
 	threads := 1
 	var runErr error // a failed thread count leaves the benchmark failed (WARN0270)
 	for threads <= 256 {
-		if _, _, _, threadErr := cluster.RunSysBench("tpcc", strconv.Itoa(threads), "1000000", "60", "complex"); threadErr != nil {
+		_, _, _, threadErr := cluster.RunSysBench("tpcc", strconv.Itoa(threads), "1000000", "60", "complex")
+		if errors.Is(threadErr, errSysbenchStopped) {
+			return threadErr
+		}
+		if threadErr != nil {
 			runErr = fmt.Errorf("%d threads: %w", threads, threadErr)
 		}
 		threads = threads * 2
@@ -594,6 +638,26 @@ func (cluster *Cluster) CheckSlavesRunning() bool {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Replication is pointing to wrong master %d", cluster.master.ServerID)
 			return false
 		}
+	}
+	return true
+}
+
+// WaitSlavesRunning polls CheckSlavesRunning, the monitor's view of the replicas (their
+// threads and Master_Server_Id against the master it sees), until every replica replicates from
+// the master, timeout at most: the monitor sees a new topology a tick or two after a switchover
+// ends, so a check right after it reads the old one (F5: wait for the observed state, never a
+// blind sleep). False, logged, at the timeout.
+func (cluster *Cluster) WaitSlavesRunning(timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); !cluster.CheckSlavesRunning(); {
+		if time.Now().After(deadline) {
+			master := ""
+			if m := cluster.GetMaster(); m != nil {
+				master = m.URL
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Replicas do not replicate from the master %s %s after the switchover", master, timeout)
+			return false
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	return true
 }
@@ -805,7 +869,7 @@ func (cluster *Cluster) K8SRestartDatabaseServiceWaitRejoin(server *ServerMonito
 func (cluster *Cluster) DelayAllSlaves() error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "Stopping slaves, injecting data & long transaction")
 	for _, s := range cluster.slaves {
-		_, err := s.StopSlaveSQLThread()
+		_, err := s.ReplicationLink().StopApplyEvents(LinkByTest)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Stopping slave on %s %s", s.URL, err)
 		}
@@ -823,7 +887,7 @@ func (cluster *Cluster) DelayAllSlaves() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s %s", err.Error(), result)
 	}
 	for _, s := range cluster.slaves {
-		_, err := s.StartSlave()
+		_, err := s.ReplicationLink().Start(LinkByTest)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Staring slave on %s %s", s.URL, err)
 		}
@@ -894,32 +958,27 @@ func (cluster *Cluster) RestoreConf() {
 	cluster.Save()
 }
 
-func (cluster *Cluster) DisableSemisync() error {
+// DisableSemisync switches semi-sync off on every server (both sides), EnableSemisync on (the
+// regression tests). A server without a connection (stopped, failed, never reached) is an error
+// naming it, never a dereference of its nil connection: the API that runs a test answered with a
+// recovered panic when a previous test had left a server stopped.
+func (cluster *Cluster) DisableSemisync() error { return cluster.setSemisync(false) }
+
+func (cluster *Cluster) EnableSemisync() error { return cluster.setSemisync(true) }
+
+func (cluster *Cluster) setSemisync(on bool) error {
 	for _, s := range cluster.Servers {
-		_, err := s.Conn.Exec("set global rpl_semi_sync_master_enabled='OFF'")
-		if err != nil {
-
-			return err
+		if s == nil {
+			continue
 		}
-		_, err = s.Conn.Exec("set global rpl_semi_sync_slave_enabled='OFF'")
-		if err != nil {
-
-			return err
+		if s.Conn == nil || s.DBVersion == nil {
+			return fmt.Errorf("server %s has no connection (state %s): semi-sync not set", s.URL, s.GetState())
 		}
-	}
-	return nil
-}
-func (cluster *Cluster) EnableSemisync() error {
-	for _, s := range cluster.Servers {
-		_, err := s.Conn.Exec("set global rpl_semi_sync_master_enabled='ON'")
-		if err != nil {
-
-			return err
+		if _, err := dbhelper.SetSemiSyncMasterEnabled(s.Conn, s.DBVersion, on); err != nil {
+			return fmt.Errorf("server %s: %w", s.URL, err)
 		}
-		_, err = s.Conn.Exec("set global rpl_semi_sync_slave_enabled='ON'")
-		if err != nil {
-
-			return err
+		if _, err := dbhelper.SetSemiSyncSlaveEnabled(s.Conn, s.DBVersion, on); err != nil {
+			return fmt.Errorf("server %s: %w", s.URL, err)
 		}
 	}
 	return nil
@@ -927,7 +986,7 @@ func (cluster *Cluster) EnableSemisync() error {
 func (cluster *Cluster) StopSlaves() error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "Stopping replication")
 	for _, s := range cluster.slaves {
-		_, err := s.StopSlave()
+		_, err := s.ReplicationLink().Stop(LinkByTest)
 		if err != nil {
 			return err
 		}
@@ -938,7 +997,7 @@ func (cluster *Cluster) StopSlaves() error {
 func (cluster *Cluster) StartSlaves() error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "Sarting replication")
 	for _, s := range cluster.slaves {
-		_, err := s.StartSlave()
+		_, err := s.ReplicationLink().Start(LinkByTest)
 		if err != nil {
 			return err
 		}
@@ -1035,7 +1094,14 @@ func (cluster *Cluster) sysbenchOutput(step string, cmd *exec.Cmd) ([]byte, erro
 	if env := sysbenchTLSEnv(cmd.Args); len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	out, err := cmd.CombinedOutput()
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cluster.sysbenchRun.exec(cmd)
+	out := buf.Bytes()
+	if errors.Is(err, errSysbenchStopped) {
+		return out, fmt.Errorf("sysbench %s: %w", step, err)
+	}
 	if err == nil {
 		return out, nil
 	}
@@ -1072,6 +1138,10 @@ func sysbenchTLSEnv(args []string) []string {
 // setBenchmarkFailure records the outcome of a benchmark launched by the API: a failure is
 // WARN0270 on the cluster until a benchmark runs through (checkBenchmarkState).
 func (cluster *Cluster) setBenchmarkFailure(err error) {
+	if errors.Is(err, errSysbenchStopped) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Benchmark stopped by an operator: %s", err)
+		err = nil // a stop is not a failure
+	}
 	if err == nil {
 		cluster.benchmarkFailure.Store("")
 		return

@@ -449,13 +449,13 @@ func (repman *ReplicationManager) Cloud18CreateCluster(p *repmanmcp.Principal, s
 	}
 	add, drop := multiMasterDBTags(spec.Topology)
 	for _, tag := range drop {
-		if _, err := sess.mustOK(http.MethodGet, cpath+"/settings/actions/drop-db-tag/"+tag, nil); err != nil {
+		if _, err := sess.mustOK(http.MethodGet, cpath+"/settings/actions/drop-tag/db/"+tag, nil); err != nil {
 			return fail("drop db tag "+tag, err)
 		}
 		steps = append(steps, "db tag "+tag+" dropped")
 	}
 	for _, tag := range add {
-		if _, err := sess.mustOK(http.MethodGet, cpath+"/settings/actions/add-db-tag/"+tag, nil); err != nil {
+		if _, err := sess.mustOK(http.MethodGet, cpath+"/settings/actions/add-tag/db/"+tag, nil); err != nil {
 			return fail("add db tag "+tag, err)
 		}
 		steps = append(steps, "db tag "+tag)

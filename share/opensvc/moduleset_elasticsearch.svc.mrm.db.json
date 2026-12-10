@@ -1,0 +1,186 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"modset_name": "elasticsearch.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 371, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"modset_name": "elasticsearch.svc.mrm.db", 
+			"modulesets": [
+				"elasticsearch.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 372, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 436, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "keywordonly", 
+						"f_table": "v_tags", 
+						"id": 392
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "elasticsearch.mapping.keywordonly"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 437, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "noindexnumerics", 
+						"f_table": "v_tags", 
+						"id": 393
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "elasticsearch.mapping.noindexnumerics"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 438, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "bestcompression", 
+						"f_table": "v_tags", 
+						"id": 394
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "elasticsearch.storage.bestcompression"
+		}
+	], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/usr/share/elasticsearch/config/jvm.options.d/cloud18-heap.options\",\"fmt\":\"## sized from the app plan by replication-manager: the heap half the app memory, at most 31 GB\\n-Xms%%ENV:SVC_CONF_ENV_ES_HEAP%%m\\n-Xmx%%ENV:SVC_CONF_ENV_ES_HEAP%%m\\n\"}", 
+					"var_updated": "2026-12-08 09:09:38", 
+					"var_name": "es_jvm_heap", 
+					"id": 6391
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1197, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"elasticsearch.svc.mrm.db.cnf.generic", 
+				"elasticsearch.svc.mrm.db.cnf.ddlkeywordonly", 
+				"elasticsearch.svc.mrm.db.cnf.ddlnoindexnumerics", 
+				"elasticsearch.svc.mrm.db.cnf.ddlbestcompression"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1198, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "elasticsearch.mapping.keywordonly", 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlkeywordonly", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1209, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "elasticsearch.mapping.noindexnumerics", 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlnoindexnumerics", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1210, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "elasticsearch.storage.bestcompression", 
+			"ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlbestcompression", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1211, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

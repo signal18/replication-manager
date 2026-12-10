@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -35,9 +37,9 @@ func (server *ServerMonitor) RejoinLoop() error {
 	if child == nil {
 		return errors.New("Could not found sibling slave")
 	}
-	child.StopSlave()
-	child.SetReplicationGTIDSlavePosFromServer(server)
-	child.StartSlave()
+	child.ReplicationLink().Stop(LinkByRejoin)
+	child.SetReplicationGTIDSlavePosFromServer(server, LinkByRejoin)
+	child.ReplicationLink().Start(LinkByRejoin)
 	return nil
 }
 
@@ -51,8 +53,9 @@ func (cluster *Cluster) rejoinHeldByBootstrap(server *ServerMonitor, what string
 	return true
 }
 
-// RejoinMaster a server that just show up without slave status
-func (server *ServerMonitor) RejoinMaster() error {
+// rejoinMaster a server that just show up without slave status: the native link's Rejoin
+// (replication_native.go), what every caller goes through.
+func (server *ServerMonitor) rejoinMaster() error {
 	cluster := server.ClusterGroup
 	// Re-entrancy guard so this can be spawned async from EVERY call site (operator,
 	// armed, and the auto Failed->up edge) and never block the monitor loop — a
@@ -172,7 +175,7 @@ func (server *ServerMonitor) RejoinMaster() error {
 			server.RejoinScript()
 			if cluster.Conf.MultiMasterGrouprep {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Group replication rejoin: %s joins the group", server.URL)
-				server.StartGroupReplication()
+				server.GroupReplication().Start(LinkByRejoin)
 
 			} else {
 				if cluster.Conf.FailoverSemiSyncState {
@@ -243,7 +246,17 @@ func (server *ServerMonitor) RejoinMaster() error {
 				}
 
 				err := server.rejoinMasterIncremental(crash)
+				if errors.Is(err, errLostEventsNotSaved) {
+					// stopped before RESET MASTER (ERR00141): no reseed, which would overwrite
+					// what is not saved, and no attach; what was captured is archived
+					server.saveBinlog(crash)
+					cluster.finishRejoin(server.URL, RejoinResultFailed)
+					cluster.backendStateChangeProxies()
+					return nil
+				}
 				if err != nil {
+					// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line, which must end with the server URL, as the mark of the
+					// divergent path of the rejoin: keep its wording.
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed to autojoin incremental to master %s", server.URL)
 					sstErr := server.RejoinMasterSST()
 					if sstErr != nil {
@@ -422,6 +435,8 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	cluster := server.ClusterGroup
 	if server.HasGTIDReplication() {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads the start of this line, "Found same or lower GTID", and its
+		// end, " and new elected master was <FailoverIOGtid>", as the mark of the synchronous rejoin: keep its wording.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", server.CurrentGtid.Sprint(), crash.FailoverIOGtid.Sprint())
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower sequence %s , %s", server.BinaryLogFile, server.BinaryLogPos)
@@ -433,7 +448,7 @@ func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	}
 
 	if server.HasGTIDReplication() || (realmaster.MxsHaveGtid && realmaster.IsMaxscale) {
-		logs, err := server.SetReplicationGTIDCurrentPosFromServer(realmaster)
+		logs, err := server.SetReplicationGTIDCurrentPosFromServer(realmaster, LinkByRejoin)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed in GTID rejoin old master in sync %s, %s", server.URL, err)
 		if err != nil {
 			return err
@@ -442,7 +457,7 @@ func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 		opt := cluster.GetChangeMasterBaseOptForMxs(server, realmaster)
 		opt.Logfile = crash.FailoverMasterLogFile
 		opt.Logpos = crash.FailoverMasterLogPos
-		logs, err := server.ChangeMaster(opt)
+		logs, err := server.ReplicationLink().ChangeSource(SourceOf(opt), opt, LinkByRejoin)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Change master positional failed in Rejoin old Master in sync to maxscale %s", err)
 		if err != nil {
 			return err
@@ -454,14 +469,14 @@ func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 		opt.Mode = "POSITIONAL"
 		opt.Logfile = crash.NewMasterLogFile
 		opt.Logpos = crash.NewMasterLogPos
-		logs, err := server.ChangeMaster(opt)
+		logs, err := server.ReplicationLink().ChangeSource(SourceOf(opt), opt, LinkByRejoin)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Change master positional failed in Rejoin old Master in sync %s", err)
 		if err != nil {
 			return err
 		}
 	}
 
-	server.StartSlave()
+	server.ReplicationLink().Start(LinkByRejoin)
 	return err
 }
 
@@ -507,45 +522,151 @@ func (server *ServerMonitor) rejoinMasterFlashBack(crash *Crash) error {
 	binlogArgs = append(binlogArgs, "--flashback", "--to-last-log", cluster.Conf.WorkingDir+"/"+cluster.Name+"-server"+strconv.FormatUint(uint64(server.ServerID), 10)+"-"+crash.FailoverMasterLogFile)
 	binlogCmd := exec.Command(cluster.GetMysqlBinlogPath(), misc.RemoveEmptyString(binlogArgs)...)
 
-	cliParams := make([]string, 0)
-	cliParams = append(cliParams, "--host="+misc.Unbracket(server.Host), "--port="+server.Port, "--user="+cluster.GetDbUser(), "--password="+cluster.GetDbPass())
-	cliParams = append(cliParams, server.GetSSLClientParam("client")...)
-	clientCmd := exec.Command(cluster.GetMysqlclientPath(), misc.RemoveEmptyString(cliParams)...)
+	clientCmd := exec.Command(cluster.GetMysqlclientPath(), server.flashbackReplayArgs()...)
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "FlashBack: %s %s", cluster.GetMysqlBinlogPath(), strings.ReplaceAll(strings.Join(binlogCmd.Args, " "), cluster.GetRplPass(), "XXXX"))
+	// F11: the replay as one shell pipeline the operator can run by hand, password redacted.
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "FlashBack: %s | %s", redactedCommandLine(binlogCmd.Args), redactedCommandLine(clientCmd.Args))
 
-	clientCmd.Stdin, err = binlogCmd.StdoutPipe()
+	decoded, err := binlogCmd.StdoutPipe()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Error opening pipe: %s", err)
 		return err
 	}
+	// the transactions the replay received, counted on the way (guard "replay")
+	replayed := &flashbackTxCounter{}
+	clientCmd.Stdin = io.TeeReader(decoded, replayed)
 	if err := binlogCmd.Start(); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed mysqlbinlog command: %s at %s", err, strings.ReplaceAll(binlogCmd.Path, cluster.GetRplPass(), "XXXX"))
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed mysqlbinlog command: %s at %s", err, binlogCmd.Path)
 		return err
 	}
 	if err := clientCmd.Run(); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Error starting client: %s at %s", err, strings.ReplaceAll(clientCmd.Path, cluster.GetRplPass(), "XXXX"))
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Error starting client: %s at %s", err, clientCmd.Path)
 		return err
 	}
-	logs, err := dbhelper.SetGTIDSlavePos(server.Conn, crash.FailoverIOGtid.Sprint())
-	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlInfo, "SET GLOBAL gtid_slave_pos = \"%s\"", crash.FailoverIOGtid.Sprint())
+	// a mariadb-binlog that died half-way fed the client part of the rewind: never position it
+	if err := binlogCmd.Wait(); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed mysqlbinlog command: %s at %s", err, binlogCmd.Path)
+		return err
+	}
+	target := crash.FailoverIOGtid.Sprint()
+	plan, err := server.flashbackDropPlan(crash, binlogArgs[len(binlogArgs)-1], target, replayed.Transactions())
 	if err != nil {
+		return err // the lost transactions are not saved: no RESET MASTER, nothing else (ERR00141)
+	}
+	if plan != nil {
+		// a hard gate: the lost transactions are archived, whole, before their binary log is dropped
+		if err := server.saveLostEventsBeforeDrop(crash, plan); err != nil {
+			return err
+		}
+	}
+	if err := server.positionAfterFlashback(target, plan); err != nil {
 		return err
 	}
+	var logs string
 	var err2 error
 	if server.MxsHaveGtid || !server.IsMaxscale {
-		logs, err2 = server.SetReplicationGTIDSlavePosFromServer(realmaster)
+		logs, err2 = server.SetReplicationGTIDSlavePosFromServer(realmaster, LinkByRejoin)
 	} else {
-		logs, err2 = server.SetReplicationFromMaxscaleServer(realmaster)
+		logs, err2 = server.SetReplicationFromMaxscaleServer(realmaster, LinkByRejoin)
 	}
 	cluster.LogSQL(logs, err2, server.URL, "Rejoin", config.LvlInfo, "Failed SetReplicationGTIDSlavePosFromServer on %s: %s", server.URL, err2)
 	if err2 != nil {
 		return err2
 	}
-	logs, err = server.StartSlave()
+	logs, err = server.ReplicationLink().Start(LinkByRejoin)
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlInfo, "Failed stop slave on %s: %s", server.URL, err)
 
 	return nil
+}
+
+// flashbackReplayArgs are the mariadb client arguments of the flashback replay: the monitoring
+// user (GetDumpCredentials), the server's TLS, and sql_log_bin=0 as the session's init command.
+// The rewind is not written to the old master's binary log: written there, it took new GTIDs
+// in the master's domain (132 reversed transactions took 1204113 to 1204244 on a test cluster,
+// 2026-11-27), past the position the rejoin sets, and gtid_strict_mode refused the
+// gtid_slave_pos (1947). The rewound events are not replication: the new master never had them.
+func (server *ServerMonitor) flashbackReplayArgs() []string {
+	args := server.ClusterGroup.GetDumpCredentials(server)
+	args = append(args, server.GetSSLClientParam("client")...)
+	args = append(args, "--init-command="+dbhelper.SessionNoBinlog)
+	return misc.RemoveEmptyString(args)
+}
+
+// redactedCommandLine is a command as the operator types it again (F11): each word quoted for a
+// POSIX shell, the password replaced with XXXX (F10).
+func redactedCommandLine(args []string) string {
+	words := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.HasPrefix(a, "--password=") {
+			a = "--password=XXXX"
+		}
+		if strings.ContainsAny(a, " \t'\"$`\\;|&<>()*?") {
+			a = shellSingleQuote(a)
+		}
+		words = append(words, a)
+	}
+	return strings.Join(words, " ")
+}
+
+// positionAfterFlashback sets the rewound old master's apply position, target (what the new
+// master had received from it at the failover), once the flashback replay ended complete.
+//
+// The flashback output carries no GTID: its replay takes new ones unless sql_log_bin=0
+// (flashbackReplayArgs). The binary log still holds the lost transactions themselves, written
+// before the crash, past target in the master's domain: with gtid_strict_mode, MariaDB refuses
+// the gtid_slave_pos (error 1947; a warning only without strict mode) and then refuses to log
+// the new master's events with those sequences (1950); without strict mode gtid_current_pos
+// stays on them and a CURRENT_POS link would skip the new master's. With a plan (flashbackDropPlan:
+// every guard passed), when gtid_binlog_pos is past target in a domain, the binary log is
+// dropped and brought back to target: RESET MASTER, then SET GLOBAL gtid_binlog_state = target.
+// The lost transactions stay saved by repman with the crash; the binlog continuity of the server
+// is lost until its next backup (WARN0364, and a binlog gap in the archive when one is attached,
+// F12). Without a plan the binary log is kept (the behaviour before). No replication channel is
+// touched here: the caller repoints the link (SetReplicationGTIDSlavePosFromServer: stop,
+// CHANGE MASTER to the new master with SLAVE_POS, then start).
+func (server *ServerMonitor) positionAfterFlashback(target string, plan *flashbackDropFacts) error {
+	cluster := server.ClusterGroup
+	binlogPos, logs, err := dbhelper.GetVariableByName(server.Conn, "GTID_BINLOG_POS", server.DBVersion)
+	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Could not read gtid_binlog_pos on %s: %s", server.URL, err)
+	if err != nil {
+		return err
+	}
+	if ahead := parentBackupBehind(target, binlogPos); ahead != "" && plan == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"Rejoin flashback %s: binary log at %s past %s (%s) kept: with gtid_strict_mode the position is refused", server.URL, binlogPos, target, ahead)
+	} else if ahead != "" {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
+			"Rejoin flashback %s: binary log at %s holds the lost transactions past %s (%s), dropped and set to %s", server.URL, binlogPos, target, ahead, target)
+		oldest, newest := server.BinaryLogFileOldest, server.BinaryLogFile
+		logs, err = server.ResetMaster()
+		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to reset the binary log of %s after the flashback: %s", server.URL, err)
+		if err != nil {
+			return err
+		}
+		// the binlogs are gone from here on: the reset is recorded (WARN0364, binlog gaps) before
+		// the state is set, so a refused SET leaves the drop tracked, never silent
+		reset := &flashbackBinlogReset{GTID: target, At: time.Now(), From: oldest, To: newest, Transactions: len(plan.Saved), Copy: plan.Copy}
+		server.flashbackBinlogReset.Store(reset)
+		server.flashbackDropRefused.Store(nil)
+		server.flashbackUnsaved.Store(nil)
+		logs, err = dbhelper.SetGTIDBinlogState(server.Conn, target)
+		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed SET GLOBAL gtid_binlog_state = '%s' on %s: %s", target, server.URL, err)
+		reason := "binary log dropped by the flashback rejoin, gtid_binlog_state set to " + target
+		if err != nil {
+			failed := *reset
+			failed.GTID = fmt.Sprintf("nothing (SET GLOBAL gtid_binlog_state = '%s' failed: %s)", target, err)
+			server.flashbackBinlogReset.Store(&failed)
+			reason = "binary log dropped by the flashback rejoin, gtid_binlog_state not set: " + err.Error()
+		}
+		cluster.noteBinlogGap(server, oldest, reason)
+		cluster.noteBinlogGap(server, newest, reason)
+		if err != nil {
+			return err
+		}
+	}
+	logs, err = server.ReplicationLink().SetPosition(Position{GTID: target}, LinkByRejoin)
+	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed SET GLOBAL gtid_slave_pos = \"%s\" on %s: %s", target, server.URL, err)
+	return err
 }
 
 func (server *ServerMonitor) RejoinDirectDump() error {
@@ -593,7 +714,7 @@ func (server *ServerMonitor) RejoinDirectDump() error {
 	}
 	// done change master just to set the host and port before dump
 	if server.MxsHaveGtid || !server.IsMaxscale {
-		logs, err3 = server.SetReplicationGTIDSlavePosFromServer(realmaster)
+		logs, err3 = server.SetReplicationGTIDSlavePosFromServer(realmaster, LinkByRejoin)
 		cluster.LogSQL(logs, err3, server.URL, "Rejoin", config.LvlInfo, "Failed SetReplicationGTIDSlavePosFromServer on %s: %s", server.URL, err3)
 
 	} else {
@@ -601,7 +722,7 @@ func (server *ServerMonitor) RejoinDirectDump() error {
 		opt.Logfile = realmaster.FailoverMasterLogFile
 		opt.Logpos = realmaster.FailoverMasterLogPos
 
-		logs, err3 = server.ChangeMaster(opt)
+		logs, err3 = server.ReplicationLink().ChangeSource(SourceOf(opt), opt, LinkByRejoin)
 		cluster.LogSQL(logs, err3, server.URL, "Rejoin", config.LvlErr, "Failed change master maxscale on %s: %s", server.URL, err3)
 	}
 	if err3 != nil {
@@ -627,6 +748,10 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 		return errors.New("autorejoin-force-restore is on can't just rejoin from current pos")
 	}
 
+	// testFailoverRejoinTaggedGtidDivergence (regtest/) tells the branch a rejoin took from the general-log lines of one
+	// attempt: it reads the start line below (which must end with the server URL), the "Crash info" line and, in it, the %+v field names
+	// URL, ElectedMasterURL, UnixTimestamp, FailoverIOGtidString and ArchiveDir of Crash, and the end line of the attempt ("Rejoin of ... ended:",
+	// crash.go). It reads them from the general-log ring, which can drop lines, and not every loss is detected: keep their wording and those field names.
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoin master incremental %s", server.URL)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash info %+v", crash)
 	server.Refresh()
@@ -636,8 +761,7 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 	}
 
 	if crash.FailoverIOGtid != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID sequence  %d from server id %d", server.CurrentGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID sequence %d from server id %d", crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+		server.logRejoinGtidSequences(crash)
 	}
 	if !server.isReplicationAheadOfMasterElection(crash) || cluster.Conf.MxsBinlogOn {
 		server.rejoinMasterSync(crash)
@@ -661,13 +785,17 @@ func (server *ServerMonitor) rejoinMasterIncremental(crash *Crash) error {
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Old server GTID for flashback not found")
 	}
+	if why := crash.notFlashbackable(); why != "" {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "No flashback rejoin of %s: %s", server.URL, why)
+		return errors.New("Flashback refused: " + why)
+	}
 	if crash.FailoverIOGtid != nil && cluster.canFlashBack && cluster.Conf.AutorejoinFlashback && cluster.Conf.AutorejoinBackupBinlog {
 		err := server.rejoinMasterFlashBack(crash)
 		if err == nil {
 			return nil
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Flashback rejoin failed: %s", err)
-		return errors.New("Flashback failed")
+		return fmt.Errorf("Flashback failed: %w", err)
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No flashback rejoin can flashback %t, autorejoin-flashback %t autorejoin-backup-binlog %t", cluster.canFlashBack, cluster.Conf.AutorejoinFlashback, cluster.Conf.AutorejoinBackupBinlog)
 		return errors.New("Flashback disabled")
@@ -730,11 +858,11 @@ func (server *ServerMonitor) rejoinWithMethod(crash *Crash) {
 		logs, e := server.ResetMaster()
 		cluster.LogSQL(logs, e, server.URL, "Rejoin", config.LvlErr, "ignore-delta-force: RESET MASTER on %s failed: %s", server.URL, e)
 		if e == nil {
-			logs, e = server.SetReplicationGTIDSlavePosFromServer(cluster.master)
+			logs, e = server.SetReplicationGTIDSlavePosFromServer(cluster.master, LinkByRejoin)
 			cluster.LogSQL(logs, e, server.URL, "Rejoin", config.LvlErr, "ignore-delta-force: CHANGE MASTER on %s failed: %s", server.URL, e)
 		}
 		if e == nil {
-			logs, e = server.StartSlave()
+			logs, e = server.ReplicationLink().Start(LinkByRejoin)
 			cluster.LogSQL(logs, e, server.URL, "Rejoin", config.LvlInfo, "ignore-delta-force: START SLAVE on %s: %s", server.URL, e)
 		}
 		err = e
@@ -746,7 +874,7 @@ func (server *ServerMonitor) rejoinWithMethod(crash *Crash) {
 		// flatten a complex topology to one default channel. End here like the menu.
 		logs, rmErr := server.ResetMaster()
 		cluster.LogSQL(logs, rmErr, server.URL, "Rejoin", config.LvlErr, "reset-master-reslave: RESET MASTER on %s failed: %s", server.URL, rmErr)
-		logs, ssErr := server.StartSlave()
+		logs, ssErr := server.ReplicationLink().Start(LinkByRejoin)
 		cluster.LogSQL(logs, ssErr, server.URL, "Rejoin", config.LvlErr, "reset-master-reslave: START SLAVE on %s failed: %s", server.URL, ssErr)
 		err = rmErr
 		if err == nil {
@@ -775,6 +903,12 @@ func (server *ServerMonitor) rejoinWithMethod(crash *Crash) {
 	}
 	if cluster.Conf.AutorejoinBackupBinlog {
 		server.saveBinlog(crash)
+	}
+	if errors.Is(err, errLostEventsNotSaved) {
+		// stopped before RESET MASTER (ERR00141): the server is left as it is, no attach
+		cluster.finishRejoin(server.URL, RejoinResultFailed)
+		cluster.backendStateChangeProxies()
+		return
 	}
 	// Mirror the auto-rejoin path exactly: on SUCCESS the method has already re-slaved
 	// this server itself (its own full-config CHANGE MASTER + START SLAVE), so add NO
@@ -812,12 +946,12 @@ func (server *ServerMonitor) attachAsReadOnlySlave(master *ServerMonitor) error 
 	}
 	logs, err := server.SetReadOnly()
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to fence %s read-only before attach: %s", server.URL, err)
-	logs, err = server.SetReplicationGTIDCurrentPosFromServer(master)
+	logs, err = server.SetReplicationGTIDCurrentPosFromServer(master, LinkByRejoin)
 	if err != nil {
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed CHANGE MASTER of %s to %s: %s", server.URL, master.URL, err)
 		return err
 	}
-	logs, err = server.StartSlave()
+	logs, err = server.ReplicationLink().Start(LinkByRejoin)
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlInfo, "Started replication of %s under %s (strict mode protects a divergent tail as SlaveErr): %s", server.URL, master.URL, err)
 	return nil
 }
@@ -829,17 +963,18 @@ func (server *ServerMonitor) rejoinMasterAsSlave() error {
 		// running channel makes START GROUP_REPLICATION fail on a secondary (#2170). The
 		// same rejoin as when a master is known; no channel is created, stopped or changed.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Group replication rejoin: %s joins the group", server.URL)
-		return server.StartGroupReplication()
+		_, err := server.GroupReplication().Start(LinkByRejoin)
+		return err
 	}
 	realmaster := cluster.lastmaster
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining old master server %s to saved master %s", server.URL, realmaster.URL)
 	logs, err := server.SetReadOnly()
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to set read only on server %s, %s ", server.URL, err)
 	if err == nil {
-		logs, err = server.SetReplicationGTIDCurrentPosFromServer(realmaster)
+		logs, err = server.SetReplicationGTIDCurrentPosFromServer(realmaster, LinkByRejoin)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to autojoin indirect master server %s, stopping slave as a precaution %s ", server.URL, err)
 		if err == nil {
-			logs, err = server.StartSlave()
+			logs, err = server.ReplicationLink().Start(LinkByRejoin)
 			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to stop slave on erver %s, %s ", server.URL, err)
 		} else {
 
@@ -854,11 +989,7 @@ func (server *ServerMonitor) rejoinMasterAsSlave() error {
 
 func (server *ServerMonitor) rejoinSlaveChangePassword(ss *dbhelper.SlaveStatus) error {
 	cluster := server.ClusterGroup
-	logs, err := dbhelper.ChangeReplicationPassword(server.Conn, dbhelper.ChangeMasterOpt{
-		User:     cluster.GetRplUser(),
-		Password: cluster.GetRplPass(),
-		Channel:  cluster.Conf.MasterConn,
-	}, server.DBVersion)
+	logs, err := server.ReplicationLink().RotateCredential(LinkByRejoin)
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Change master for password rotation : %s", err)
 	if err != nil {
 		return err
@@ -933,44 +1064,47 @@ func (server *ServerMonitor) rejoinSlave(ss dbhelper.SlaveStatus) error {
 				//		master_gtid := crash.FailoverIOGtid.GetSeqServerIdNos(uint64(server.GetReplicationServerID()))
 				//	if slave_gtid < master_gtid {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining slave %s via GTID", server.URL)
-				logs, err := server.StopSlave()
+				logs, err := server.ReplicationLink().Stop(LinkByRejoin)
 				cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to stop slave server %s, stopping slave as a precaution %s", server.URL, err)
 				if err == nil {
-					logs, err := server.SetReplicationGTIDSlavePosFromServer(realmaster)
+					logs, err := server.SetReplicationGTIDSlavePosFromServer(realmaster, LinkByRejoin)
 					cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to autojoin indirect slave server %s, stopping slave as a precaution %s", server.URL, err)
 					if err == nil {
-						logs, err := server.StartSlave()
+						logs, err := server.ReplicationLink().Start(LinkByRejoin)
 						cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to start  slave server %s, stopping slave as a precaution %s", server.URL, err)
 					}
 				}
 			} else {
 				if mycurrentmaster.State != stateFailed && mycurrentmaster.IsSlave {
 					// No GTID compatible solution stop relay master wait apply relay and move to real master
-					logs, err := mycurrentmaster.StopSlave()
+					logs, err := mycurrentmaster.ReplicationLink().Stop(LinkByRejoin)
 					cluster.LogSQL(logs, err, mycurrentmaster.URL, "Rejoin", config.LvlErr, "Failed to stop slave on relay server  %s: %s", mycurrentmaster.URL, err)
 					if err == nil {
-						logs, err2 := dbhelper.MasterPosWait(server.Conn, server.DBVersion, mycurrentmaster.BinaryLogFile, mycurrentmaster.BinaryLogPos, 3600, cluster.Conf.MasterConn)
+						logs, err2 := server.ReplicationLink().WaitCaughtUp(Position{File: mycurrentmaster.BinaryLogFile, Pos: mycurrentmaster.BinaryLogPos}, 3600*time.Second)
+						if waitEndedWithoutError(err2) {
+							err2 = nil
+						}
 						cluster.LogSQL(logs, err2, server.URL, "Rejoin", config.LvlErr, "Failed positional rejoin wait pos %s %s", server.URL, err2)
 						if err2 == nil {
 							myparentss, _ := mycurrentmaster.GetSlaveStatus(mycurrentmaster.ReplicationSourceName)
 
-							logs, err := server.StopSlave()
+							logs, err := server.ReplicationLink().Stop(LinkByRejoin)
 							cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to stop slave on server %s: %s", server.URL, err)
 							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Doing Positional switch of slave %s", server.URL)
 							opt := cluster.GetChangeMasterBaseOptForSlave(server, cluster.master, server.IsDelayed)
 							opt.Mode = "POSITIONAL"
 							opt.Logfile = myparentss.MasterLogFile.String
 							opt.Logpos = myparentss.ReadMasterLogPos.String
-							logs, changeMasterErr := server.ChangeMaster(opt)
+							logs, changeMasterErr := server.ReplicationLink().ChangeSource(SourceOf(opt), opt, LinkByRejoin)
 
 							cluster.LogSQL(logs, changeMasterErr, server.URL, "Rejoin", config.LvlErr, "Rejoin Failed doing Positional switch of slave %s: %s", server.URL, changeMasterErr)
 
 						}
-						logs, err = server.StartSlave()
+						logs, err = server.ReplicationLink().Start(LinkByRejoin)
 						cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to start slave on %s: %s", server.URL, err)
 
 					}
-					mycurrentmaster.StartSlave()
+					mycurrentmaster.ReplicationLink().Start(LinkByRejoin)
 					cluster.LogSQL(logs, err, mycurrentmaster.URL, "Rejoin", config.LvlErr, "Failed to start slave on %s: %s", mycurrentmaster.URL, err)
 
 					if server.IsMaintenance {
@@ -1030,14 +1164,116 @@ func (server *ServerMonitor) setRejoinBound(ctx *ResolveContext) {
 	ctx.RejoinFailoverTs = crash.UnixTimestamp
 }
 
+// hasGtidIdentity tells whether the GTIDs of the server are identified by its UUID and their tag (MySQL and Percona 5.7 and later), as
+// GetUniversalGtidServerID gives their ServerID and as the crash record is made (FailoverIOGtid is then a gtid.NewMySQLList): one UUID
+// is several entries of a list, its untagged group and each of its tags. MariaDB (one position per domain, the real server_id) and the
+// other versions are not.
+func (server *ServerMonitor) hasGtidIdentity() bool {
+	return server.DBVersion.IsMySQLOrPerconaGreater57()
+}
+
+// gtidOfServer returns the entries of l that belong to serverID, in the order of l.
+func gtidOfServer(l gtid.List, serverID uint64) gtid.List {
+	var own gtid.List
+	for _, g := range l {
+		if g.ServerID == serverID {
+			own = append(own, g)
+		}
+	}
+	return own
+}
+
+// gtidHasSequence tells whether l holds a sequence above zero for serverID, under any of its identities.
+func gtidHasSequence(l gtid.List, serverID uint64) bool {
+	for _, g := range l {
+		if g.ServerID == serverID && g.SeqNo > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// gtidFirstAhead looks, identity by identity (ServerID and DomainID: the untagged group of a UUID and each of its tags), for an entry
+// of serverID in current that is beyond recorded: a sequence above the highest one recorded for the same identity, or above zero for an
+// identity that recorded does not hold. It returns the first such entry of current and the sequence recorded for its identity
+// (inRecorded is false when there is none). The entries of other servers do not count, a lower sequence of one identity does not offset
+// a higher one of another, and neither list is modified. It compares the upper endpoints the lists hold, not the intervals.
+func gtidFirstAhead(current, recorded gtid.List, serverID uint64) (ahead gtid.Gtid, recordedSeq uint64, inRecorded, found bool) {
+	highest := make(map[gtid.Identity]uint64, len(recorded))
+	for _, g := range recorded {
+		if s, ok := highest[g.Identity()]; g.ServerID == serverID && (!ok || g.SeqNo > s) {
+			highest[g.Identity()] = g.SeqNo
+		}
+	}
+	for _, g := range current {
+		if g.ServerID != serverID || g.SeqNo == 0 {
+			continue
+		}
+		if s, ok := highest[g.Identity()]; !ok || g.SeqNo > s {
+			return g, s, ok, true
+		}
+	}
+	return gtid.Gtid{}, 0, false, false
+}
+
+// logRejoinGtidSequences logs the GTID sequences of the rejoining server and of the crash record that the comparison reads. For GTIDs
+// identified by UUID and tag it logs every identity of the server (domain-server-seq), not the sequence of the first entry alone.
+func (server *ServerMonitor) logRejoinGtidSequences(crash *Crash) {
+	cluster := server.ClusterGroup
+	if server.hasGtidIdentity() {
+		serverID := server.GetUniversalGtidServerID()
+		identities := func(l gtid.List) string {
+			if s := gtidOfServer(l, serverID).Sprint(); s != "" {
+				return s
+			}
+			return "none"
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID identities (domain-server-seq) %s from server id %d", identities(*server.CurrentGtid), serverID)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID identities (domain-server-seq) %s from server id %d", identities(*crash.FailoverIOGtid), serverID)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoined GTID sequence  %d from server id %d", server.CurrentGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Crash Saved GTID sequence %d from server id %d", crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()), server.GetUniversalGtidServerID())
+}
+
+// isMySQLGtidAheadOfMasterElection is isReplicationAheadOfMasterElection for GTIDs identified by UUID and tag: the returning server is
+// ahead when any of its identities is beyond the executed set recorded at the election, whichever one it is.
+func (server *ServerMonitor) isMySQLGtidAheadOfMasterElection(crash *Crash) bool {
+	cluster := server.ClusterGroup
+	serverID := server.GetUniversalGtidServerID()
+	// FailoverIOGtid is fetch at failover from the executed set of the new master
+	// If the server can't be found in it, or with no sequence, can state cascading master failover
+	if !gtidHasSequence(*crash.FailoverIOGtid, serverID) {
+		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+		// gives no verdict on the attempt: keep its wording.
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
+		return true
+	}
+	ahead, recordedSeq, inRecorded, found := gtidFirstAhead(*server.CurrentGtid, *crash.FailoverIOGtid, serverID)
+	if !found {
+		return false
+	}
+	if inRecorded {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining node seq %d, master seq %d on GTID domain %d of server id %d", ahead.SeqNo, recordedSeq, ahead.DomainID, ahead.ServerID)
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoining node seq %d, master has no seq on GTID domain %d of server id %d", ahead.SeqNo, ahead.DomainID, ahead.ServerID)
+	}
+	return true
+}
+
 func (server *ServerMonitor) isReplicationAheadOfMasterElection(crash *Crash) bool {
 	cluster := server.ClusterGroup
 	if server.UsedGtidAtElection(crash) {
+		if server.hasGtidIdentity() {
+			return server.isMySQLGtidAheadOfMasterElection(crash)
+		}
 
 		// CurrentGtid fetch from show global variables GTID_CURRENT_POS
 		// FailoverIOGtid is fetch at failover from show slave status of the new master
 		// If server-id can't be found in FailoverIOGtid can state cascading master failover
 		if crash.FailoverIOGtid.GetSeqServerIdNos(server.GetUniversalGtidServerID()) == 0 {
+			// testFailoverRejoinTaggedGtidDivergence (regtest/) reads this line as a boundary without the returning server and
+			// gives no verdict on the attempt: keep its wording.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Cascading failover, found empty GTID, forcing full state transfer")
 			return true
 		}
@@ -1075,6 +1311,11 @@ func (server *ServerMonitor) saveBinlog(crash *Crash) error {
 		crash.ArchiveDir = backupdir
 	}
 	staging := cluster.Conf.WorkingDir + "/" + cluster.Name + "-server" + strconv.FormatUint(uint64(server.ServerID), 10) + "-" + crash.FailoverMasterLogFile
+	if _, err := os.Stat(staging); os.IsNotExist(err) && crash.DeltaArchive != "" {
+		if _, errArchive := os.Stat(crash.DeltaArchive); errArchive == nil {
+			return nil // already archived by this rejoin, before its binlog drop (saveLostEventsBeforeDrop)
+		}
+	}
 	if _, err := os.Stat(staging); err != nil {
 		// Nothing was captured (backupBinlog failed or produced no file):
 		// do not create an empty archive directory that looks like a backup.
@@ -1311,8 +1552,8 @@ func (cluster *Cluster) RejoinClone(source *ServerMonitor, dest *ServerMonitor) 
 		dest.ExecQueryNoBinLog("set global clone_valid_donor_list = '"+source.Host+":"+source.Port+"'", 5*time.Second)
 		dest.ExecQueryNoBinLog("CLONE INSTANCE FROM "+dest.User+"@"+source.Host+":"+source.Port+" identified by '"+dest.Pass+"'", 5*time.Second)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start slave after dump")
-		dest.SetReplicationGTIDSlavePosFromServer(source)
-		dest.StartSlave()
+		dest.SetReplicationGTIDSlavePosFromServer(source, LinkByRejoin)
+		dest.ReplicationLink().Start(LinkByRejoin)
 	} else {
 		return errors.New("Version does not support cloning Master")
 	}

@@ -7,6 +7,7 @@ import { Flex } from '@chakra-ui/react'
 import AccordionComponent from '../../components/AccordionComponent/index.jsx'
 import ClusterLogsTabs from './components/ClusterLogsTabs'
 import DBServers from './components/DBServers'
+import ErrorBoundary from '../../components/ErrorBoundary'
 import Proxies from './components/Proxies'
 import Apps from './components/Apps/index.jsx'
 import RMIconButton from '../../components/RMIconButton'
@@ -52,7 +53,11 @@ function Dashboard({ selectedCluster, user, openSettings = {} }) {
           heading={'Database servers'}
           panelSX={{ overflowX: 'auto', p: 0 }}
           headerActions={gearButton(openSettings.topology, 'Topology Settings')}
-          body={<DBServers selectedCluster={selectedCluster} user={user} />}
+          body={
+            <ErrorBoundary name='The servers table' resetKey={selectedCluster?.name}>
+              <DBServers selectedCluster={selectedCluster} user={user} onOpenAnalyticSettings={openSettings.analytic} />
+            </ErrorBoundary>
+          }
         />
       )}
 

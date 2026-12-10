@@ -9,6 +9,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
@@ -33,6 +34,7 @@ type Orchestrator interface {
 	AppOrchestrator
 	SecretOrchestrator
 	TerminalOrchestrator
+	HostOrchestrator
 }
 
 // OrchestratorInfo identifies an orchestrator and states what it can do.
@@ -65,6 +67,13 @@ type OrchestratorTraits struct {
 	ProvisionsNewHosts  bool // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
 	HasTerminal         bool // a shell into the service container: server_tty.go, api.go
 	HasAtomicRestart    bool // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
+	HasHost             bool // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
+	HostIsLocal         bool // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
+	HostBySSH           bool // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
+	UpgradesByScript    bool // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
+	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
+	AppResourceSensor   bool // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
+	MakesDiskFS         bool // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and
@@ -124,6 +133,10 @@ type DatabaseOrchestrator interface {
 	UpgradeDatabaseService(server *ServerMonitor) error
 	// DatabaseServiceDefinition is the definition as the backend holds it.
 	DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error)
+	// RenderDatabaseServiceDefinition renders the definition the backend would receive,
+	// without pushing it: the check a reprovision runs before it destroys a server.
+	// ErrOrchestratorNotSupported: the backend has no definition to render.
+	RenderDatabaseServiceDefinition(server *ServerMonitor) error
 	// DatabaseServiceImage is the image the service runs today.
 	DatabaseServiceImage(server *ServerMonitor) (string, error)
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
@@ -152,12 +165,29 @@ type AppOrchestrator interface {
 	RestartAppService(app *App, node string, rid string) error
 	// UpdateAppConfig pushes the variable maps and secrets without a restart.
 	UpdateAppConfig(app *App) error
+	// AppConfigCurrent tells whether the variable maps the orchestrator holds for the app are the
+	// ones repman renders now (appMapsDigest), read from the orchestrator, never from repman's memory.
+	AppConfigCurrent(app *App) (bool, error)
 	// RefreshAppServiceDefinition re-renders and pushes the whole definition without a restart.
 	RefreshAppServiceDefinition(app *App) error
 	ProvisionAppRoutes(app *App) error
 	WithdrawAppRoutes(app *App) error
 	AbortAppService(app *App) error
 	ClearAppInstanceState(app *App, node string) error
+	// AppInstanceNodes lists the nodes that run an instance of the app, so an action acts on
+	// one instance at a time (OpenSVC v3). ErrOrchestratorNotSupported: the app is acted on
+	// as a whole service.
+	AppInstanceNodes(app *App) ([]string, error)
+	// AppServiceStopped reads the orchestrator's observed state of the app (the instance on
+	// node, every instance when node is "", ALL or *): stopped when no instance runs and none
+	// is still in its stop. detail says what was read, for the logs and the action state. An
+	// error is a stop the orchestrator reports failed, or a read that failed;
+	// ErrOrchestratorNotSupported: the orchestrator does not tell, the app's monitor state
+	// decides.
+	AppServiceStopped(app *App, node string) (stopped bool, detail string, err error)
+	// ReloadAppService makes the running app reload its configuration (its template's
+	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
+	ReloadAppService(app *App) error
 }
 
 // SecretOrchestrator is the shared secret the services of a cluster read.
@@ -209,6 +239,28 @@ type TerminalCommand struct {
 	Username string
 	Password string
 	Key      string
+}
+
+// HostOrchestrator is the host under a database server (its VM), for a backend that drives a
+// hypervisor (design section 10.4). The other backends answer ErrOrchestratorNotSupported. The
+// service on the host stays the DatabaseOrchestrator's: a host backend owns the machine and
+// nothing inside it. Each method returns once the hypervisor reports the action done, bounded
+// by prov-db-host-reboot-timeout.
+type HostOrchestrator interface {
+	// StopHost shuts the VM down cleanly (never a hard power-off: the guest holds a database).
+	StopHost(server *ServerMonitor) error
+	StartHost(server *ServerMonitor) error
+	// RebootHost reboots the VM: a clean shutdown, then a start.
+	RebootHost(server *ServerMonitor) error
+	HostStatus(server *ServerMonitor) (HostStatus, error)
+}
+
+// HostStatus is what the hypervisor says of the VM under a server.
+type HostStatus struct {
+	Node   string        `json:"node"` // the hypervisor node the VM runs on
+	VMID   string        `json:"vmid"`
+	State  string        `json:"state"` // "running", "stopped", "paused", "unknown"
+	Uptime time.Duration `json:"-"`     // the API serves it in seconds (handlerMuxServerHostStatus)
 }
 
 // ErrOrchestratorNotSupported: the orchestrator has no such operation (a freeze on

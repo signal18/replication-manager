@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/share"
 )
 
@@ -43,13 +44,14 @@ func appStartScript(app *App) string {
 	return appEngineScript(app, "start")
 }
 
-// appEngineScript reads share/scripts/<engine>_<kind>.sh of the app's configurator engine.
+// appEngineScript reads share/scripts/<type>_<kind>.sh of the configurator type the app's monitor
+// declares (postgres_start.sh, postgres_job.sh).
 func appEngineScript(app *App, kind string) string {
 	if app == nil || app.AppConfig == nil {
 		return ""
 	}
-	engine := strings.TrimSpace(app.AppConfig.ProvAppConfigurator)
-	if !appConfiguratorEngineRe.MatchString(engine) {
+	engine := appConfiguratorTypeOf(app.AppConfig)
+	if engine == "" {
 		return ""
 	}
 	b, err := share.EmbededDbModuleFS.ReadFile("scripts/" + engine + "_" + kind + ".sh")
@@ -61,18 +63,7 @@ func appEngineScript(app *App, kind string) string {
 
 // appJobsScript returns the jobs script of the app's engine, "" when it has none.
 func appJobsScript(app *App) string {
-	if app == nil || app.AppConfig == nil {
-		return ""
-	}
-	engine := strings.TrimSpace(app.AppConfig.ProvAppConfigurator)
-	if !appConfiguratorEngineRe.MatchString(engine) {
-		return ""
-	}
-	b, err := share.EmbededDbModuleFS.ReadFile("scripts/" + engine + "_job.sh")
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return appEngineScript(app, "job")
 }
 
 // postgresWalArchiveMount is the WAL archive directory of a PostgreSQL engine app, on its
@@ -80,7 +71,7 @@ func appJobsScript(app *App) string {
 // segments there, postgres_start.sh) and in the jobs sidecar (which ships them to
 // replication-manager, task pgwalarchive); "" for other engines or without a volume.
 func postgresWalArchiveMount(app *App) string {
-	if app == nil || app.AppConfig == nil || strings.TrimSpace(app.AppConfig.ProvAppConfigurator) != "postgres" || app.AppConfig.Deployment == nil {
+	if app == nil || app.AppConfig == nil || appConfiguratorTypeOf(app.AppConfig) != configurator.TypePostgres || app.AppConfig.Deployment == nil {
 		return ""
 	}
 	vols := app.AppConfig.Deployment.Storages.Volumes

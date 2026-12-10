@@ -3,6 +3,7 @@ import { Box } from '@chakra-ui/react';
 import * as d3 from 'd3';
 import styles from '../../styles/_chartmultimetric.module.scss';
 import { useTheme } from '../../ThemeProvider';
+import { renderRaw, unnamed } from '../../utility/graphite';
 
 function ChartMultiMetric({
   context,
@@ -124,60 +125,18 @@ function ChartMultiMetric({
       // many lines labelled "<leaf label> <name>". An unnamed path is blanked as before
       // and expected to be ONE series.
       const named = /^alias/.test(metricPath);
-      const encodedTarget = encodeURIComponent(named ? metricPath : `alias(${metricPath},'')`);
-
-      // Create the API URL similar to your working examples
-      const url = `/graphite/render?format=raw&target=${encodedTarget}&from=${from}&until=${until}`;
-
-      const response = await fetch(url, {
-        signal: abortControllerRef.current.signal
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
-      }
-
-      const text = await response.text();
-
-      // Parse the response - raw format, one line per series:
-      // name,startTime,endTime,step|value1,value2,value3,...
-      const lines = text.split('\n').filter(l => l.includes('|'));
-      if (!lines.length) {
+      const raw = await renderRaw(named ? metricPath : unnamed(metricPath), { from, until, signal: abortControllerRef.current.signal });
+      if (!raw.length) {
         return [];
       }
       const series = [];
-      for (const line of lines) {
-        const parts = line.split('|');
-        if (parts.length !== 2) {
-          console.error(`Unexpected response format for ${metricPath}`);
-          continue;
-        }
-        // the name itself may hold commas only when the page aliased it; the last three
-        // fields are always start, end, step
-        const timeInfo = parts[0].split(',');
-        if (timeInfo.length < 4) {
-          console.error(`Unexpected time format for ${metricPath}`);
-          continue;
-        }
-        const name = timeInfo.slice(0, timeInfo.length - 3).join(',');
-        const startTime = parseInt(timeInfo[timeInfo.length - 3]) * 1000; // Convert to ms
-        const stepTime = parseInt(timeInfo[timeInfo.length - 1]) * 1000;  // Convert to ms
-
-        const values = parts[1].split(',');
-
-        // Create data points
-        const data = values.map((value, i) => {
-          // Graphite sends 'None' for a gap (no datapoint that period). Keep it as
-          // NaN -- NOT 0 -- so the filter below drops it and the line connects
-          // across the gap instead of dipping to 0 (the "flapping"). 0 is a real
-          // value (an idle-but-measured DB), nil means "not measured": they must
-          // not render the same.
-          const val = value === 'None' ? NaN : parseFloat(value);
-          return {
-            date: new Date(startTime + (i * stepTime)),
-            value: val
-          };
-        }).filter(d => !isNaN(d.value));
+      for (const { name, start, step: stepS, values } of raw) {
+        // A gap (None, no datapoint that period) is dropped -- NOT drawn as 0 -- so the line
+        // connects across it instead of dipping to 0 (the "flapping"). 0 is a real value (an
+        // idle-but-measured DB), a gap means "not measured": they must not render the same.
+        const data = values
+          .map((value, i) => ({ date: new Date((start + i * stepS) * 1000), value: value === null ? NaN : value }))
+          .filter((d) => !isNaN(d.value));
 
         const label = getDisplayName(metricPath);
         series.push({

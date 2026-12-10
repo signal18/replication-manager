@@ -51,7 +51,7 @@ function AppUnits({ config, appConfig }) {
     { key: 'Declared shape (per instance)', value: (<Text>{cores} cores, {memMB} MB, {diskGB} GB</Text>) },
     { key: `Units per instance`, value: (<Text>{unitsPerInstance} {unitName} (binds on {bindingAxis})</Text>) },
     { key: 'Instances', value: (<Text>{instances} ({topology === 'flex' ? `flex: one per agent, ${agentCount} agent${agentCount !== 1 ? 's' : ''}` : 'failover: one, the other agents hold a copy of the volume'})</Text>) },
-    { key: 'Planned units', value: (<Text>{unitsPerInstance * instances} {unitName} — series apu.&lt;cluster&gt;.&lt;app&gt;.{stateful ? 'plan_dbu' : 'plan_apu'}</Text>) },
+    { key: 'Planned units', value: (<Text>{unitsPerInstance * instances} {unitName}</Text>) },
   ], [stateful, unitName, baseCore, baseMem, baseDisk, cores, memMB, diskGB, unitsPerInstance, bindingAxis, instances, topology, agentCount])
 
   return (

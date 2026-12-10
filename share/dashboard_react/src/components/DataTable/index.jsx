@@ -43,6 +43,12 @@ export const DataTable = React.memo(function DataTable({
   enableExpandingNoSubRows = false,
   accordionMode = false,
   onExpandedChange: handleExpandedChange, // Function to handle expanded state changes
+  // renderDetails(row.original, close): the details of a row shown under it when expanded (a click on
+  // the row, again to close them; close() closes them too); a row it returns nothing for does not expand
+  renderDetails,
+  // rowColor(row.original): the background of a row ('red', 'orange' or ''), for a table whose rows
+  // do not carry a server's state word in row.state (the servers table's rows)
+  rowColor,
 }) {
   const [sorting, setSorting] = useState(initialSorting)
   const [grouping, setGrouping] = useState(initialGrouping)
@@ -63,40 +69,25 @@ export const DataTable = React.memo(function DataTable({
     enableExpanding: enableExpanding,
     getGroupedRowModel: getGroupedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
-    getRowCanExpand: (row) => enableExpandingNoSubRows ? true : row.subRows?.length > 0,
+    // the rows of a polled table come back as a new array at each poll: the table must not close
+    // the open details then (its default resets the expanded state on every new data)
+    autoResetExpanded: false,
+    getRowCanExpand: (row) => (renderDetails ? !!renderDetails(row.original) : false) || (enableExpandingNoSubRows ? true : row.subRows?.length > 0),
     onGroupingChange: setGrouping,
     onSortingChange: lockSorting ? undefined : setSorting,
-    onExpandedChange: (newExpanded) => {
-      if (typeof newExpanded !== 'function') {
-        return
+    // the table's updater is applied to the PREVIOUS expanded state: called without it, a row's
+    // toggle saw no row open, so a click never closed its details and opening one closed the others
+    onExpandedChange: (updater) => {
+      const next = (prev) => {
+        const n = typeof updater === 'function' ? updater(prev) : updater
+        if (!accordionMode || n === true) return n
+        const keys = Object.keys(n || {})
+        const added = keys.filter((k) => !(prev && prev[k]))
+        // accordion: the row just opened alone, or none when the open one was closed
+        return added.length > 0 ? { [added[added.length - 1]]: true } : keys.length > 0 ? { [keys[keys.length - 1]]: true } : {}
       }
-
-      newExpanded = newExpanded()
-
-      if (setExpanded) {
-        setExpanded((prevExpanded) => {
-          const keys = Object.keys(newExpanded)
-          const prevKeys = Object.keys(prevExpanded)
-          if (accordionMode) {
-            console.log('Accordion mode enabled, setting last key as expanded')
-            return keys.length > 0 ? { [keys[keys.length - 1]]: true } : prevKeys.length > 0 ? prevExpanded : {}
-          } else {
-            return newExpanded
-          }
-        })
-      }
-
-      if (handleExpandedChange) {
-        handleExpandedChange((prevExpanded) => {
-          const keys = Object.keys(newExpanded)
-          const prevKeys = Object.keys(prevExpanded)
-          if (accordionMode) {
-            return keys.length > 0 ? { [keys[keys.length - 1]]: true } : prevKeys.length > 0 ? prevExpanded : {}
-          } else {
-            return newExpanded
-          }
-        })
-      }
+      setExpanded((prev) => next(prev))
+      if (handleExpandedChange) handleExpandedChange((prev) => next(prev))
     },
     enableSortingRemoval: false,
     getSortedRowModel: getSortedRowModel(),
@@ -161,74 +152,95 @@ export const DataTable = React.memo(function DataTable({
               if (row.getIsGrouped()) {
                 return (<GroupHeaderRow key={row.id} row={row} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />)
               } else {
-                return (<DataRow key={index} row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} />)
+                const details = renderDetails && row.getIsExpanded() ? renderDetails(row.original, () => row.toggleExpanded(false)) : null
+                return (
+                  <Fragment key={index}>
+                    <DataRow row={row} index={index} table={table} fixedColumnIndex={fixedColumnIndex} cellValueAlign={cellValueAlign} rowColorOf={rowColor} />
+                    {details && (
+                      <Tr>
+                        <Td className={styles.tableColumn} colSpan={row.getVisibleCells().length}>
+                          {details}
+                        </Td>
+                      </Tr>
+                    )}
+                  </Fragment>
+                )
               }
             })
           )}
         </Tbody>
       </Table>
-      {enablePagination && (
-        <Flex className={styles.paginationContainer}>
-          <HStack>
-            <RMIconButton
-              tooltip='Go to the first page'
-              onClick={() => table.firstPage()}
-              isDisabled={!table.getCanPreviousPage()}
-              icon={HiOutlineChevronDoubleLeft}
-            />
-            <RMIconButton
-              tooltip='Go to the previous page'
-              onClick={() => table.previousPage()}
-              isDisabled={!table.getCanPreviousPage()}
-              icon={HiOutlineChevronLeft}
-            />
-            <RMIconButton
-              tooltip='Go to the next page'
-              onClick={() => table.nextPage()}
-              isDisabled={!table.getCanNextPage()}
-              icon={HiOutlineChevronRight}
-            />
-            <RMIconButton
-              tooltip='Go to the last page'
-              onClick={() => table.lastPage()}
-              isDisabled={!table.getCanNextPage()}
-              icon={HiOutlineChevronDoubleRight}
-            />
-          </HStack>
-
-          <HStack>
-            <HStack gap='1'>
-              <Text>Page</Text>
-              <strong>
-                {table.getState().pagination.pageIndex + 1} of {table.getPageCount().toLocaleString()}
-              </strong>
-            </HStack>
-            <HStack gap='1'>
-              <Text width={100}>| Go to page:</Text>
-              <Input
-                type='number'
-                width={50}
-                min='1'
-                max={table.getPageCount()}
-                defaultValue={table.getState().pagination.pageIndex + 1}
-                onChange={(e) => {
-                  const page = e.target.value ? Number(e.target.value) - 1 : 0
-                  table.setPageIndex(page)
-                }}
-              />
-            </HStack>
-          </HStack>
-          <Dropdown
-            options={pageSizeOptions}
-            selectedValue={table.getState().pagination.pageSize}
-            onChange={(e) => {
-              table.setPageSize(Number(e.value))
-            }}></Dropdown>
-        </Flex>
-      )}
+      {enablePagination && <DataTablePagination table={table} pageSizeOptions={pageSizeOptions} />}
     </>
   )
 })
+
+/**
+ * The pagination controls of a TanStack table (first, previous, next, last, page, page size), shared
+ * by DataTable and the pages that build their own table (the Inventory grid).
+ * @param {{ table: import('@tanstack/react-table').Table<any>, pageSizeOptions: { name: string, value: number }[] }} props
+ */
+export function DataTablePagination({ table, pageSizeOptions }) {
+  return (
+    <Flex className={styles.paginationContainer}>
+      <HStack>
+        <RMIconButton
+          tooltip='Go to the first page'
+          onClick={() => table.firstPage()}
+          isDisabled={!table.getCanPreviousPage()}
+          icon={HiOutlineChevronDoubleLeft}
+        />
+        <RMIconButton
+          tooltip='Go to the previous page'
+          onClick={() => table.previousPage()}
+          isDisabled={!table.getCanPreviousPage()}
+          icon={HiOutlineChevronLeft}
+        />
+        <RMIconButton
+          tooltip='Go to the next page'
+          onClick={() => table.nextPage()}
+          isDisabled={!table.getCanNextPage()}
+          icon={HiOutlineChevronRight}
+        />
+        <RMIconButton
+          tooltip='Go to the last page'
+          onClick={() => table.lastPage()}
+          isDisabled={!table.getCanNextPage()}
+          icon={HiOutlineChevronDoubleRight}
+        />
+      </HStack>
+
+      <HStack>
+        <HStack gap='1'>
+          <Text>Page</Text>
+          <strong>
+            {table.getState().pagination.pageIndex + 1} of {table.getPageCount().toLocaleString()}
+          </strong>
+        </HStack>
+        <HStack gap='1'>
+          <Text width={100}>| Go to page:</Text>
+          <Input
+            type='number'
+            width={50}
+            min='1'
+            max={table.getPageCount()}
+            defaultValue={table.getState().pagination.pageIndex + 1}
+            onChange={(e) => {
+              const page = e.target.value ? Number(e.target.value) - 1 : 0
+              table.setPageIndex(page)
+            }}
+          />
+        </HStack>
+      </HStack>
+      <Dropdown
+        options={pageSizeOptions}
+        selectedValue={table.getState().pagination.pageSize}
+        onChange={(e) => {
+          table.setPageSize(Number(e.value))
+        }}></Dropdown>
+    </Flex>
+  )
+}
 
 /**
  * @param {{ row: import('@tanstack/react-table').Row<any>, table: import('@tanstack/react-table').Table<any>, colSpan: number }} props
@@ -258,13 +270,13 @@ function GroupHeaderRow({ row, table, fixedColumnIndex = 0, cellValueAlign = 'le
 /**
  * @param {{ row: import('@tanstack/react-table').Row<any>, index: number, fixedColumnIndex?: number, cellValueAlign?: 'left' | 'center' | 'right' }} props
  */
-function DataRow({ row, index, table, fixedColumnIndex = 0, cellValueAlign = 'left' }) {
+function DataRow({ row, index, table, fixedColumnIndex = 0, cellValueAlign = 'left', rowColorOf }) {
   const expansionColumn = table?.getAllColumns().find(col => col.id === 'expansion');
   const meta = expansionColumn?.columnDef?.meta
   const renderExpansionFn = meta?.renderExpansion;
 
   //this logic is for db servers
-  let rowColor = row.original.state ? getColorFromServerStatus(row.original.state) : row.original.rowColor ? row.original.rowColor : ''
+  let rowColor = rowColorOf ? rowColorOf(row.original) : row.original.state ? getColorFromServerStatus(row.original.state) : row.original.rowColor ? row.original.rowColor : ''
 
   //This logic is for process list
   if (row.original.command?.toLowerCase() === 'query') {

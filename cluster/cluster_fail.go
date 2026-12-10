@@ -187,8 +187,7 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	crash.UnixTimestamp = time.Now().Unix()
 	crash.URL = cluster.oldMaster.URL
 	crash.ElectedMasterURL = cluster.master.URL
-	crash.FailoverMasterLogFile = ms.MasterLogFile.String
-	crash.FailoverMasterLogPos = ms.ReadMasterLogPos.String
+	crash.FailoverMasterLogFile, crash.FailoverMasterLogPos = failoverSourcePosition(ms)
 	crash.NewMasterLogFile = cluster.master.BinaryLogFile
 	crash.NewMasterLogPos = cluster.master.BinaryLogPos
 	if cluster.master.DBVersion.IsMariaDB() {
@@ -203,6 +202,7 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	}
 	cluster.master.FailoverSemiSyncSlaveStatus = cluster.master.SemiSyncSlaveStatus
 	crash.FailoverSemiSyncSlaveStatus = cluster.master.SemiSyncSlaveStatus
+	crash.FailoverSemiSyncMasterStatus = cluster.oldMaster != nil && cluster.oldMaster.SemiSyncMasterStatus
 
 	// if relay server than failover and switchover converge to a new binlog  make this happen
 	var relaymaster *ServerMonitor
@@ -243,7 +243,7 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	if !cluster.Conf.MultiMaster && !cluster.Conf.MultiMasterGrouprep {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping slave threads on new master")
 		if cluster.master.DBVersion.IsMariaDB() || cluster.master.DBVersion.Minor < 7 {
-			logs, err := cluster.master.StopSlave()
+			logs, err := cluster.master.ReplicationLink().Stop(failoverOrSwitchover(fail))
 			cluster.LogSQL(logs, err, cluster.master.URL, "MasterFailover", config.LvlErr, "Failed stopping slave on new master %s %s", cluster.master.URL, err)
 		}
 		if cluster.master.ClusterGroup.Conf.FailoverSemiSyncState {
@@ -263,20 +263,8 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 
 	if !cluster.Conf.MultiMaster && !cluster.Conf.MultiMasterGrouprep {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Resetting slave on new master and set read/write mode on")
-		if cluster.master.DBVersion.IsMySQLOrPercona() {
-			// Need to stop all threads to reset on MySQL
-			logs, err := cluster.master.StopSlave()
-			cluster.LogSQL(logs, err, cluster.master.URL, "MasterFailover", config.LvlErr, "Failed stop slave on new master %s %s", cluster.master.URL, err)
-		}
-
-		logs, err := cluster.master.ResetSlave()
-		cluster.LogSQL(logs, err, cluster.master.URL, "MasterFailover", config.LvlErr, "Failed reset slave on new master %s %s", cluster.master.URL, err)
 	}
-	if !fail {
-		// Get Fresh GTID pos before open traffic
-		cluster.master.Refresh()
-	}
-	err = cluster.master.SetReadWrite()
+	err = openNewMaster(cluster.master.ReplicationLink(), failoverOrSwitchover(fail), !cluster.Conf.MultiMaster && !cluster.Conf.MultiMasterGrouprep, !fail, cluster.master.Refresh, cluster.master.SetReadWrite)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set new master as read-write")
 	}
@@ -308,7 +296,7 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		//cluster.oldMaster.StopSlave() // This is helpful in some cases the old master can have an old replication running
 		one_shoot_slave_pos := false
 		if cluster.oldMaster.DBVersion.IsMariaDB() && !cluster.oldMaster.HaveMariaDBGTID && cluster.oldMaster.DBVersion.Major >= 10 && cluster.Conf.SwitchoverCopyOldLeaderGtid {
-			logs, err := dbhelper.SetGTIDSlavePos(cluster.oldMaster.Conn, cluster.master.GTIDBinlogPos.Sprint())
+			logs, err := cluster.oldMaster.ReplicationLink().SetPosition(Position{GTID: cluster.master.GTIDBinlogPos.Sprint()}, failoverOrSwitchover(fail))
 			cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not set old master gtid_slave_pos , reason: %s", err)
 			one_shoot_slave_pos = true
 		}
@@ -364,11 +352,11 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 				changemasteropt.Logpos = crash.FailoverMasterLogPos
 			}
 		}
-		logs, changeMasterErr = cluster.oldMaster.ChangeMaster(changemasteropt)
+		logs, changeMasterErr = cluster.oldMaster.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, failoverOrSwitchover(fail))
 		cluster.LogSQL(logs, changeMasterErr, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Change master failed on old master, reason:%s ", changeMasterErr)
 		startSlaveErr := error(nil)
 		if oldmasterneedslavestart {
-			logs, startSlaveErr = cluster.oldMaster.StartSlave()
+			logs, startSlaveErr = cluster.oldMaster.ReplicationLink().Start(failoverOrSwitchover(fail))
 			cluster.LogSQL(logs, startSlaveErr, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Start slave failed on old master,%s reason:  %s ", cluster.oldMaster.URL, startSlaveErr)
 			err = startSlaveErr
 		}
@@ -445,11 +433,11 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	return true
 }
 
-func (cluster *Cluster) pointSlaveToMasterWithMode(sl *ServerMonitor, mode string) (string, error) {
+func (cluster *Cluster) pointSlaveToMasterWithMode(sl *ServerMonitor, mode string, reason string) (string, error) {
 	changemasteropt := cluster.GetChangeMasterBaseOptForSlave(sl, cluster.master, sl.IsDelayed)
 	changemasteropt.Mode = mode
 
-	return sl.ChangeMaster(changemasteropt)
+	return sl.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, reason)
 }
 
 // pointSlaveToMasterAutoDetect picks the GTID mode for CHANGE MASTER/CHANGE
@@ -460,14 +448,14 @@ func (cluster *Cluster) pointSlaveToMasterWithMode(sl *ServerMonitor, mode strin
 // CHANGE MASTER step on a MySQL/Percona target before a physical
 // reseed/flashback ever starts streaming. Mirrors the mode selection already
 // used for logical reseed/flashback below in this file.
-func (cluster *Cluster) pointSlaveToMasterAutoDetect(sl *ServerMonitor) (string, error) {
+func (cluster *Cluster) pointSlaveToMasterAutoDetect(sl *ServerMonitor, reason string) (string, error) {
 	switch changeMasterStrategyFor(sl.DBVersion, sl.HasMySQLGTID()) {
 	case changeMasterAutoPosition:
-		return cluster.pointSlaveToMasterWithMode(sl, "MASTER_AUTO_POSITION")
+		return cluster.pointSlaveToMasterWithMode(sl, "MASTER_AUTO_POSITION", reason)
 	case changeMasterPositional:
-		return cluster.pointSlaveToMasterPositional(sl)
+		return cluster.pointSlaveToMasterPositional(sl, reason)
 	default:
-		return cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS")
+		return cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS", reason)
 	}
 }
 
@@ -493,7 +481,7 @@ func changeMasterStrategyFor(v *version.Version, hasGTID bool) changeMasterStrat
 	return changeMasterSlavePos
 }
 
-func (cluster *Cluster) pointSlaveToMasterPositional(sl *ServerMonitor) (string, error) {
+func (cluster *Cluster) pointSlaveToMasterPositional(sl *ServerMonitor, reason string) (string, error) {
 	changemasteropt := cluster.GetChangeMasterBaseOptForSlave(sl, cluster.master, sl.IsDelayed)
 
 	pseudoGTID, logs, err := sl.GetLastPseudoGTID()
@@ -518,11 +506,12 @@ func (cluster *Cluster) pointSlaveToMasterPositional(sl *ServerMonitor) (string,
 	changemasteropt.Logpos = mPos
 	changemasteropt.Mode = "POSITIONAL"
 
-	return sl.ChangeMaster(changemasteropt)
+	return sl.ReplicationLink().ChangeSource(SourceOf(changemasteropt), changemasteropt, reason)
 }
 
-func (cluster *Cluster) pointSlaveToMasterMxsNoGtid(sl *ServerMonitor) (string, error) {
-	return sl.ChangeMaster(cluster.GetChangeMasterBaseOptForMxs(sl, cluster.master))
+func (cluster *Cluster) pointSlaveToMasterMxsNoGtid(sl *ServerMonitor, reason string) (string, error) {
+	opt := cluster.GetChangeMasterBaseOptForMxs(sl, cluster.master)
+	return sl.ReplicationLink().ChangeSource(SourceOf(opt), opt, reason)
 }
 
 func (cluster *Cluster) SwitchSlavesToMaster(fail bool) {
@@ -542,11 +531,11 @@ func (cluster *Cluster) SwitchSlavesToMaster(fail bool) {
 			sl.WaitSyncToMaster(cluster.oldMaster)
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Change master on slave %s", sl.URL)
-		logs, err = sl.StopSlave()
+		logs, err = sl.ReplicationLink().Stop(failoverOrSwitchover(fail))
 		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not stop slave on server %s, %s", sl.URL, err)
 		if !fail && !cluster.Conf.MxsBinlogOn && cluster.Conf.SwitchSlaveWaitCatch {
 			if cluster.Conf.SwitchoverCopyOldLeaderGtid && sl.DBVersion.IsMariaDB() {
-				logs, err := dbhelper.SetGTIDSlavePos(sl.Conn, cluster.oldMaster.GTIDBinlogPos.Sprint())
+				logs, err := sl.ReplicationLink().SetPosition(Position{GTID: cluster.oldMaster.GTIDBinlogPos.Sprint()}, failoverOrSwitchover(fail))
 				cluster.LogSQL(logs, err, sl.URL, "MasterFailover", config.LvlErr, "Could not set gtid_slave_pos on slave %s, %s", sl.URL, err)
 			}
 		}
@@ -556,32 +545,32 @@ func (cluster *Cluster) SwitchSlavesToMaster(fail bool) {
 		// Not MariaDB and not using MySQL GTID, 2.0 stop doing any thing until pseudo GTID
 		if !sl.HasMariaDBGTID() && !cluster.master.HasMySQLGTID() {
 			if cluster.Conf.AutorejoinSlavePositionalHeartbeat {
-				logs, changeMasterErr = cluster.pointSlaveToMasterPositional(sl)
+				logs, changeMasterErr = cluster.pointSlaveToMasterPositional(sl, failoverOrSwitchover(fail))
 			} else {
 				sl.SetMaintenance()
 			}
 			// do nothing stay connected to dead master proceed with relay fix later
 
 		} else if cluster.oldMaster.DBVersion.IsMySQLOrPerconaGreater57() && cluster.master.HasMySQLGTID() {
-			logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "MASTER_AUTO_POSITION")
+			logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "MASTER_AUTO_POSITION", failoverOrSwitchover(fail))
 		} else if !cluster.Conf.MxsBinlogOn {
-			logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS")
+			logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS", failoverOrSwitchover(fail))
 		} else { // We deduct we are in maxscale binlog server , but can have support for GTID or not
 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Pointing relay to the new master: %s:%s", cluster.master.Host, cluster.master.Port)
 			if sl.MxsHaveGtid {
-				logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS")
+				logs, changeMasterErr = cluster.pointSlaveToMasterWithMode(sl, "SLAVE_POS", failoverOrSwitchover(fail))
 			} else {
-				logs, changeMasterErr = cluster.pointSlaveToMasterMxsNoGtid(sl)
+				logs, changeMasterErr = cluster.pointSlaveToMasterMxsNoGtid(sl, failoverOrSwitchover(fail))
 			}
 		}
 		cluster.LogSQL(logs, changeMasterErr, sl.URL, "MasterFailover", config.LvlErr, "Change master failed on slave %s, %s", sl.URL, changeMasterErr)
-		logs, err = sl.StartSlave()
+		logs, err = sl.ReplicationLink().Start(failoverOrSwitchover(fail))
 		cluster.LogSQL(logs, err, sl.URL, "MasterFailover", config.LvlErr, "Could not start slave on server %s, %s", sl.URL, err)
 		// now start the old master as relay is ready
 		if cluster.Conf.MxsBinlogOn && !fail {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Restarting old master replication relay server ready")
-			cluster.oldMaster.StartSlave()
+			cluster.oldMaster.ReplicationLink().Start(failoverOrSwitchover(fail))
 		}
 		if !cluster.Conf.ActivePassive && cluster.Conf.ReadOnly && !cluster.Conf.MxsBinlogOn && !sl.IsIgnoredReadonly() {
 			logs, err = sl.SetReadOnly()
@@ -707,9 +696,11 @@ func (cluster *Cluster) failoverEnableEventScheduler() {
 // FailoverExtraMultiSource care of master extra muti source replications
 func (cluster *Cluster) FailoverExtraMultiSource(oldMaster *ServerMonitor, NewMaster *ServerMonitor, fail bool) error {
 
-	for _, rep := range oldMaster.Replications {
-
-		if rep.ConnectionName.String != cluster.Conf.MasterConn {
+	// the replications the failover may move: a plugin that can promote and change the source
+	// (never a CDC feed)
+	for _, link := range oldMaster.Replications {
+		rep := link.Row()
+		if CanFailover(link) && link.Name() != cluster.Conf.MasterConn {
 			myparentrplpassword := ""
 			parentCluster := cluster.GetParentClusterFromReplicationSource(rep)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Failover replication source %s ", rep.ConnectionName.String)
@@ -750,13 +741,13 @@ func (cluster *Cluster) FailoverExtraMultiSource(oldMaster *ServerMonitor, NewMa
 					changemasteropt.Mode = "MASTER_AUTO_POSITION"
 				}
 			}
-			logs, err := NewMaster.ChangeMaster(changemasteropt)
+			logs, err := NewMaster.ReplicationChannelLink(rep.ConnectionName.String).ChangeSource(SourceOf(changemasteropt), changemasteropt, failoverOrSwitchover(fail))
 			cluster.LogSQL(logs, err, NewMaster.URL, "MasterFailover", config.LvlErr, "Change master failed on slave %s, %s", NewMaster.URL, err)
 			if !fail && err == nil {
-				logs, err := dbhelper.ResetSlave(oldMaster.Conn, true, rep.ConnectionName.String, oldMaster.DBVersion)
+				logs, err := link.Remove(failoverOrSwitchover(fail))
 				cluster.LogSQL(logs, err, oldMaster.URL, "MasterFailover", config.LvlErr, "Reset replication source %s failed on %s, %s", rep.ConnectionName.String, oldMaster.URL, err)
 			}
-			logs, err = dbhelper.StartSlave(NewMaster.Conn, rep.ConnectionName.String, NewMaster.DBVersion)
+			logs, err = NewMaster.ReplicationChannelLink(rep.ConnectionName.String).Start(failoverOrSwitchover(fail))
 			cluster.LogSQL(logs, err, NewMaster.URL, "MasterFailover", config.LvlErr, "Start replication source %s failed on %s, %s", rep.ConnectionName.String, NewMaster.URL, err)
 
 		}
@@ -800,6 +791,220 @@ func (cluster *Cluster) electSwitchoverGroupReplicationCandidate(l []*ServerMoni
 	return -1
 }
 
+// receivedGtid is the GTID position a replica received from its source: the position both elections rank by while the master
+// is down. The parser follows the GTID format of the engine: MariaDB's Gtid_IO_Pos is a domain-server-seq list (gtid.NewList);
+// MySQL's and Percona's Retrieved_Gtid_Set is a UUID set (gtid.NewMySQLList, #2451).
+// A replica without GTID replication has no retrieved set and scores 0: the binlog position decides only when the highest
+// election score is 0.
+func (cluster *Cluster) receivedGtid(sl *ServerMonitor, ss *dbhelper.SlaveStatus) *gtid.List {
+	if sl.DBVersion.IsMySQLOrPerconaGreater57() && sl.HasGTIDReplication() {
+		return gtid.NewMySQLList(ss.RetrievedGtidSet.String, cluster.GetCrcTable())
+	}
+	return gtid.NewList(ss.GtidIOPos.String)
+}
+
+// failedPrimaryGTID is the set of identities (gtid.Identity: a UUID and, for a tagged GTID, its tag) whose progress counts when the
+// failed master's replicas are ranked. A replica that restarted with relay_log_recovery=ON, or was reset, applied everything but has
+// an empty Retrieved_Gtid_Set: its progress is in its executed set, which is server-wide, so only the identities that belong to the
+// failed master's history are read from it. The identity is the origin of a transaction; which server delivered it does not change it.
+type failedPrimaryGTID map[gtid.Identity]struct{}
+
+// buildFailedPrimaryGTID selects the relevant identities: those of the master's last-known executed set (ref, nil when no
+// refresh of the master ever completed), those of the Retrieved sets of the replicas attributed to the master (retrieved, the
+// managed channel only) and the master's own untagged UUID (own, its HashUUID, 0 when unknown). A nil or empty reference adds
+// nothing. It returns nil when no identity is established at all: the failed master's replicas are then ranked as before
+// (receivedGtid), a compatibility fallback that does not resolve the case of a replica whose Retrieved_Gtid_Set was cleared.
+// The reference is only read: it is the monitored list and is neither sorted nor modified.
+func buildFailedPrimaryGTID(ref *gtid.List, own uint64, retrieved []*gtid.List) failedPrimaryGTID {
+	r := failedPrimaryGTID{}
+	for _, l := range retrieved {
+		if l == nil {
+			continue
+		}
+		for _, g := range *l {
+			r[g.Identity()] = struct{}{}
+		}
+	}
+	if ref != nil {
+		for _, g := range *ref {
+			r[g.Identity()] = struct{}{}
+		}
+	}
+	if own != 0 {
+		r[gtid.Identity{ServerID: own}] = struct{}{}
+	}
+	if len(r) == 0 {
+		return nil
+	}
+	return r
+}
+
+// progress is the replica's progress on the failed master's history: for each relevant identity the higher of its executed
+// and its received sequence (retrieved is the managed channel's Retrieved set), through the identity-wise merge of utils/gtid. An
+// identity that is not relevant contributes nothing, whichever set holds it. The reference decides which identities count, never
+// how far they went: a replica may hold more than the master's last snapshot. The sequences are the upper endpoints of
+// gtid.NewMySQLList, as for any other election score.
+func (r failedPrimaryGTID) progress(executed, retrieved *gtid.List) []uint64 {
+	var e, t gtid.List
+	if executed != nil {
+		e = *executed
+	}
+	if retrieved != nil {
+		t = *retrieved
+	}
+	var relevant gtid.List
+	for _, g := range e.MergeByIdentity(t) {
+		if _, ok := r[g.Identity()]; ok {
+			relevant = append(relevant, g)
+		}
+	}
+	return relevant.GetSeqNos()
+}
+
+// isReplicatingFromFailedMaster tells whether the managed channel of the replica has the failed master as its source, as the
+// topology resolves it (GetMasterFromReplication). It decides only which replicas add identities to the relevant ones: a
+// replica below a relay, or on an external source, is not attributed and adds none.
+func (cluster *Cluster) isReplicatingFromFailedMaster(sl *ServerMonitor) bool {
+	src, _ := cluster.GetMasterFromReplication(sl)
+	return src != nil && cluster.master != nil && src.URL == cluster.master.URL
+}
+
+// failedPrimaryGTIDSources says what established the relevant identities of one election, as counts only: never a GTID set, the
+// master's UUID or its executed set. It is what the election diagnostic logs.
+type failedPrimaryGTIDSources struct {
+	master    string // the failed master's URL
+	applies   bool   // the master is failed and a replica of the cluster that the election does not exclude is on the MySQL or Percona GTID path: the failed-master reading above is used
+	reference int    // entries of the master's last-known executed set (0: no refresh of the master ever completed, or the set it read is empty)
+	replicas  int    // replicas whose managed channel has the failed master as its source
+	retrieved int    // entries in their Retrieved sets, counted per replica: an identity held by several replicas counts once for each
+	own       bool   // the master's own UUID is known
+	relevant  int    // distinct identities established, however many sources gave them: 0 is the compatibility fallback (receivedGtid)
+}
+
+// diagnostic is the line an election logs about its relevant identities, once per election and never per replica; no level and no
+// text when the failed-master reading of the MySQL or Percona GTID path does not apply (the master is alive, or no replica the
+// election keeps is on that path). The level follows forcingLog as elecSkipLevel does, because electFailoverCandidate also runs on every monitoring tick while
+// the master is failed: the compatibility fallback, a degraded ranking, is a WARNING in a real failover attempt and DEBUG on a poll;
+// the sources of an established set are INFO in an attempt and DEBUG on a poll. A missing last-known executed set alone is not the
+// fallback while a replica's Retrieved set or the master's own UUID gives an identity.
+func (s failedPrimaryGTIDSources) diagnostic(forcingLog bool) (level, msg string) {
+	if !s.applies {
+		return "", ""
+	}
+	own := "unknown"
+	if s.own {
+		own = "known"
+	}
+	from := fmt.Sprintf("last-known executed set %d, %d attributed replicas with %d in their retrieved sets, own UUID %s", s.reference, s.replicas, s.retrieved, own)
+	if s.relevant == 0 {
+		return elecSkipLevel(forcingLog), fmt.Sprintf("Election GTID origins of failed master %s: none established (%s); falling back to retrieved GTID progress; replicas with an empty retrieved set may have their progress understated", s.master, from)
+	}
+	level = config.LvlDbg
+	if forcingLog {
+		level = config.LvlInfo
+	}
+	return level, fmt.Sprintf("Election GTID origins of failed master %s: %d relevant (%s)", s.master, s.relevant, from)
+}
+
+// logFailedPrimaryGTID writes the diagnostic of an election that has just read its relevant identities.
+func (cluster *Cluster) logFailedPrimaryGTID(forcingLog bool, src failedPrimaryGTIDSources) {
+	if level, msg := src.diagnostic(forcingLog); level != "" {
+		cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, level, "%s", msg)
+	}
+}
+
+// newFailedPrimaryGTID is the relevant identities alone (see failedPrimaryGTIDFor).
+func (cluster *Cluster) newFailedPrimaryGTID(l []*ServerMonitor) failedPrimaryGTID {
+	rel, _ := cluster.failedPrimaryGTIDFor(l)
+	return rel
+}
+
+// failedPrimaryGTIDFor is read once by each election, before its loop, so that every replica is ranked against the same
+// identities; nil while the master is not failed, and when no identity is established (see buildFailedPrimaryGTID). The
+// replicas on the MySQL or Percona GTID path are the ones it concerns, the master only gives its state, last-known executed
+// set and UUID. The sources say where the identities came from, for the election diagnostic.
+func (cluster *Cluster) failedPrimaryGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, failedPrimaryGTIDSources) {
+	m := cluster.master
+	if m == nil || m.State != stateFailed {
+		return nil, failedPrimaryGTIDSources{}
+	}
+	return cluster.masterGTIDFor(l)
+}
+
+// liveMasterGTIDFor is the same set of identities while the master is ALIVE (read once by each election, before its loop); nil
+// when the master is failed (failedPrimaryGTIDFor reads that case), when the master is not on the MySQL or Percona GTID path (a
+// MariaDB, PostgreSQL, unsupported or unknown version: the domain filter ranks, and a Retrieved identity of an attributed replica must
+// not establish a reference there; the master itself needs no replication channel) and when no identity is established. The master's reference is
+// its cached executed set, which is the last snapshot the monitor acquired: a failed read keeps the previous one, so it can be older
+// than a tick, and an identity born since is missing from it; the Retrieved identities of the attributed replicas add the ones they
+// already received. The reference is therefore not claimed complete, and it carries no provenance of a transaction.
+func (cluster *Cluster) liveMasterGTIDFor(l []*ServerMonitor) failedPrimaryGTID {
+	if m := cluster.master; m == nil || m.State == stateFailed || !m.DBVersion.IsMySQLOrPerconaGreater57() {
+		return nil
+	}
+	rel, _ := cluster.masterGTIDFor(l)
+	return rel
+}
+
+// masterGTIDFor reads the identities of the master's history, whatever its state: the reading of failedPrimaryGTIDFor.
+func (cluster *Cluster) masterGTIDFor(l []*ServerMonitor) (failedPrimaryGTID, failedPrimaryGTIDSources) {
+	m := cluster.master
+	src := failedPrimaryGTIDSources{master: m.URL, own: m.HashUUID != 0}
+	var retrieved []*gtid.List
+	for _, sl := range l {
+		// A server the election excludes takes no part in it at any step (4845bb091): it is no donor of the reference either, skipped
+		// before its managed channel is read, counted or an identity added, by the predicate of electFailoverCandidate (Ignoredconf) and
+		// electSwitchoverCandidate. Not isSlaveElectable: that decides who may be elected, not whose history is the master's.
+		if sl.IsIgnored() || sl.SourceClusterName != cluster.Name || !isFailoverCandidate(sl) ||
+			!sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+			continue
+		}
+		src.applies = true
+		ss, err := sl.GetSlaveStatus(sl.ReplicationSourceName)
+		if err != nil || !cluster.isReplicatingFromFailedMaster(sl) {
+			continue
+		}
+		list := gtid.NewMySQLList(ss.RetrievedGtidSet.String, cluster.GetCrcTable())
+		retrieved = append(retrieved, list)
+		src.replicas++
+		src.retrieved += len(*list)
+	}
+	var ref *gtid.List
+	if m.DBVersion == nil || !m.DBVersion.IsMariaDB() {
+		ref = m.GTIDBinlogPos
+	}
+	if ref != nil {
+		src.reference = len(*ref)
+	}
+	rel := buildFailedPrimaryGTID(ref, m.HashUUID, retrieved)
+	src.relevant = len(rel)
+	return rel, src
+}
+
+// failedMasterSeqnos are the sequences a replica is ranked by while the master is down. A replica on the MySQL or Percona GTID
+// path is ranked by its progress on the relevant identities (progress), from its executed set and the Retrieved set of its
+// managed channel, whichever server delivers it. Any other replica, and every replica when no identity is established, keeps
+// receivedGtid on the domain of the master.
+func (cluster *Cluster) failedMasterSeqnos(sl *ServerMonitor, ss *dbhelper.SlaveStatus, rel failedPrimaryGTID) []uint64 {
+	if rel == nil || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		return cluster.receivedGtid(sl, ss).GetSeqDomainIdNos(cluster.master.DomainID)
+	}
+	crc := cluster.GetCrcTable()
+	return rel.progress(gtid.NewMySQLList(ss.ExecutedGtidSet.String, crc), gtid.NewMySQLList(ss.RetrievedGtidSet.String, crc))
+}
+
+// liveMasterSeqnos are the sequences a replica is ranked by while the master is alive. A replica on the MySQL or Percona GTID path is
+// ranked by its EXECUTED progress on the identities of the master's history (rel, liveMasterGTIDFor): an identity is a UUID and, for a
+// tagged GTID, its tag, so a tag is a namespace inside its UUID and the same tag under another UUID is another sequence. Received
+// (Retrieved) progress does not count while the master is alive. Any other replica, and every replica when no identity is established,
+// keeps the domain filter of the master: the domain is a MariaDB replication stream, and it is 0 for a MySQL or Percona master.
+func (cluster *Cluster) liveMasterSeqnos(sl *ServerMonitor, rel failedPrimaryGTID) []uint64 {
+	if rel == nil || !sl.DBVersion.IsMySQLOrPerconaGreater57() || !sl.HasGTIDReplication() {
+		return sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+	}
+	return rel.progress(sl.SlaveGtid, nil)
+}
+
 // Returns a candidate from a list of slaves. If there's only one slave it will be the de facto candidate.
 func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog bool) int {
 	ll := len(l)
@@ -809,10 +1014,18 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 	hiseq := 0
 	var max uint64
 	var maxpos uint64
+	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
+	rel, src := cluster.failedPrimaryGTIDFor(l)
+	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 
 	for i, sl := range l {
 		/* If server is in child cluster, do not elect it in switchover */
 		if sl.SourceClusterName != cluster.Name {
+			continue
+		}
+		/* a monitored object whose monitor plugin does not declare the failover capability is never elected */
+		if !isFailoverCandidate(sl) {
 			continue
 		}
 		/* If server is in the ignore list, do not elect it in switchover */
@@ -895,9 +1108,9 @@ func (cluster *Cluster) electSwitchoverCandidate(l []*ServerMonitor, forcingLog 
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				//	seqnos = sl.SlaveGtid.GetSeqNos()
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
 		}
 
@@ -958,17 +1171,28 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 	HaveOneValidReader := false
 
 	trackposList := make([]Trackpos, ll)
+	// identities ranked while the master is down, read once for every replica, and the diagnostic of where they came from
+	rel, src := cluster.failedPrimaryGTIDFor(l)
+	cluster.logFailedPrimaryGTID(forcingLog, src)
+	live := cluster.liveMasterGTIDFor(l)
 	for i, sl := range l {
 		trackposList[i].URL = sl.URL
 		trackposList[i].Indice = i
 		trackposList[i].Prefered = sl.IsPrefered() && sl.SourceClusterName == cluster.Name   //Never set child cluster as prefered
-		trackposList[i].Ignoredconf = sl.IsIgnored() || sl.SourceClusterName != cluster.Name //Always ignore if child cluster
+		trackposList[i].Ignoredconf = sl.IsIgnored() || sl.SourceClusterName != cluster.Name || !isFailoverCandidate(sl) //Always ignore if child cluster, or not a failover candidate by its monitor plugin
 		trackposList[i].Ignoredrelay = sl.IsRelay
 		trackposList[i].DelayStat = sl.DelayStat.Total
 		trackposList[i].IgnoredErrantTrx = sl.HasErrantTransactions()
 		trackposList[i].IgnoredBlocker = sl.HasBlockerIssue()
 		trackposList[i].IgnoredDataDivergence = sl.IsDataDiverge
-		//Need comment//
+		// An ignored server (the ignore list, a child cluster's server added to this one,
+		// a server its monitor plugin rules out) takes no part in the election at any step:
+		// its position is not read, so it never sets the highest position the cluster's own
+		// replicas are compared with. A child's master ahead of the parent's replicas made
+		// every own replica "behind" and the failover found no candidate (ERR00032).
+		if trackposList[i].Ignoredconf {
+			continue
+		}
 		if sl.IsRelay {
 			cluster.SetState("ERR00036", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00036"], sl.URL), ErrFrom: "CHECK", ServerUrl: sl.URL})
 			continue
@@ -1042,9 +1266,9 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		if errss == nil {
 			if cluster.master.State != stateFailed {
 				// Need MySQL GTID support
-				seqnos = sl.SlaveGtid.GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.liveMasterSeqnos(sl, live)
 			} else {
-				seqnos = gtid.NewList(ss.GtidIOPos.String).GetSeqDomainIdNos(cluster.master.DomainID)
+				seqnos = cluster.failedMasterSeqnos(sl, ss, rel)
 			}
 		}
 
@@ -1108,16 +1332,6 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 				return p.Indice
 			}
 		}
-		//send one with maxseq but also ignored
-		for _, p := range trackposList {
-			if p.Seq == maxseq && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && p.Ignoredconf {
-				if forcingLog {
-					cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlInfo, "Ignored server is the most up to date ")
-				}
-				return p.Indice
-			}
-
-		}
 
 		data, _ := json.MarshalIndent(trackposList, "", "\t")
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModWriterElection, config.LvlDbg, "Election matrice maxseq >0: %s ", data)
@@ -1156,15 +1370,6 @@ func (cluster *Cluster) electFailoverCandidate(l []*ServerMonitor, forcingLog bo
 		//send one with maxpos
 		for _, p := range trackposList {
 			if p.Pos == maxpos && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && !p.Ignoredconf {
-				return p.Indice
-			}
-		}
-		//send one with maxpos and ignored
-		for _, p := range trackposList {
-			if p.Pos == maxpos && !p.Ignoredrelay && !p.Ignoredmultimaster && !p.Ignoredreplication && p.Ignoredconf {
-				if forcingLog {
-					cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlInfo, "Ignored server is the most up to date ")
-				}
 				return p.Indice
 			}
 		}
@@ -1430,7 +1635,7 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		cluster.oldMaster.freeze()
 	}
 	if !fail && cluster.Conf.MultiMasterGrouprep {
-		logs, errswitch := cluster.slaves[key].SetGroupReplicationPrimary()
+		logs, errswitch := cluster.slaves[key].GroupReplication().Promote(LinkBySwitchover)
 		if errswitch != nil {
 			// the group kept its PRIMARY: so does replication-manager
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Server %s could not be made the group's PRIMARY (%s): %s; switchover canceled", cluster.slaves[key].URL, logs, errswitch)
@@ -1472,8 +1677,7 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		//		cluster.master.FailoverMasterLogPos = cluster.master.MasterLogPos
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO ", "Save crash information")
 
-		crash.FailoverMasterLogFile = ms.MasterLogFile.String
-		crash.FailoverMasterLogPos = ms.ReadMasterLogPos.String
+		crash.FailoverMasterLogFile, crash.FailoverMasterLogPos = failoverSourcePosition(ms)
 		if cluster.master.DBVersion.IsMariaDB() {
 			if cluster.Conf.MxsBinlogOn {
 				//	cluster.master.FailoverIOGtid = cluster.master.CurrentGtid
@@ -1487,6 +1691,7 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		}
 		cluster.master.FailoverSemiSyncSlaveStatus = cluster.master.SemiSyncSlaveStatus
 		crash.FailoverSemiSyncSlaveStatus = cluster.master.SemiSyncSlaveStatus
+		crash.FailoverSemiSyncMasterStatus = cluster.oldMaster != nil && cluster.oldMaster.SemiSyncMasterStatus
 		cluster.Crashes = append(cluster.Crashes, crash)
 		// Same as the failover path: write the crash to its own crash-bin dir now
 		// (option B) so disk + history stay synchronized; delta filled at rejoin.
@@ -1608,7 +1813,7 @@ func (cluster *Cluster) CloseRing(oldMaster *ServerMonitor) error {
 		return errors.New("Can't find parent in ring")
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Parent is %s", parent.URL)
-	logs, err := child.StopSlave()
+	logs, err := child.ReplicationLink().Stop(LinkByFailover)
 	cluster.LogSQL(logs, err, child.URL, "MasterFailover", config.LvlErr, "Could not stop slave on server %s, %s", child.URL, err)
 
 	hasMyGTID := parent.HasMySQLGTID()
@@ -1634,17 +1839,52 @@ func (cluster *Cluster) CloseRing(oldMaster *ServerMonitor) error {
 		} else {
 			changeMasterOpt.Mode = ""
 		}
-		logs, changeMasterErr = child.ChangeMaster(changeMasterOpt)
+		logs, changeMasterErr = child.ReplicationLink().ChangeSource(SourceOf(changeMasterOpt), changeMasterOpt, LinkByFailover)
 	} else {
 		//MariaDB all cases use GTID
 		changeMasterOpt.Mode = "SLAVE_POS"
-		logs, changeMasterErr = child.ChangeMaster(changeMasterOpt)
+		logs, changeMasterErr = child.ReplicationLink().ChangeSource(SourceOf(changeMasterOpt), changeMasterOpt, LinkByFailover)
 	}
 
 	cluster.LogSQL(logs, changeMasterErr, child.URL, "MasterFailover", config.LvlErr, "Could not change masteron server %s, %s", child.URL, changeMasterErr)
 
-	logs, err = child.StartSlave()
+	logs, err = child.ReplicationLink().Start(LinkByFailover)
 	cluster.LogSQL(logs, err, child.URL, "MasterFailover", config.LvlErr, "Could not start slave on server %s, %s", child.URL, err)
 
 	return nil
+}
+
+// openNewMaster is the order the promotion of a MariaDB/MySQL candidate keeps, on purpose: the
+// link ends first (Promote: RESET SLAVE ALL, when promote), then on a switchover (refresh) the new
+// master's position is read, then read_only goes off. The position read is the one the other
+// replicas are repointed to: read after read_only off, a write of an application connected
+// directly could slip in before it, and positional replicas would skip it (F5: nothing proves no
+// traffic reaches the new master before the proxies switch). Returns SetReadWrite's error;
+// Promote logs its own.
+func openNewMaster(link Replication, reason string, promote, refresh bool, refreshServer func() error, setReadWrite func() error) error {
+	if promote {
+		link.Promote(reason)
+	}
+	if refresh {
+		// Get Fresh GTID pos before open traffic
+		refreshServer()
+	}
+	return setReadWrite()
+}
+
+// failoverSourcePosition is where, in the old master's binary log, the elected replica stopped:
+// the end of the last transaction it applied (Relay_Master_Log_File, Exec_Master_Log_Pos), read
+// once its relay log is applied (ReadAllRelayLogs). Not what it received (Master_Log_File,
+// Read_Master_Log_Pos): that can be inside a transaction it received in part and never applied,
+// and the lost events captured from there missed that transaction's start (its GTID event):
+// on a test failover 4 transactions saved for 5 past the rejoin GTID, the first one rewound in
+// part only. The received position is the fallback when the executed one is not reported.
+func failoverSourcePosition(ms *dbhelper.SlaveStatus) (string, string) {
+	if ms == nil {
+		return "", ""
+	}
+	if ms.RelayMasterLogFile.String != "" && ms.ExecMasterLogPos.String != "" {
+		return ms.RelayMasterLogFile.String, ms.ExecMasterLogPos.String
+	}
+	return ms.MasterLogFile.String, ms.ReadMasterLogPos.String
 }

@@ -247,13 +247,13 @@ func TestResetSlave_CommandGeneration(t *testing.T) {
 		{"MySQL positions, named channel", false, "belair", mysql80, "RESET SLAVE FOR CHANNEL 'belair'"},
 		{"MySQL link deleted", true, "belair", mysql80, "RESET SLAVE ALL FOR CHANNEL 'belair'"},
 		{"MySQL 8.4 positions, named channel", false, "belair", mysql84, "RESET REPLICA FOR CHANNEL 'belair'"},
-		{"MySQL default channel", false, "", mysql80, "RESET SLAVE"},
+		{"MySQL default channel", false, "", mysql80, "RESET SLAVE FOR CHANNEL ''"},
 		{"PostgreSQL drops the subscription", false, "", pg, "DROP SUBSCRIPTION alltables"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// #2093: a named channel is always named, ALL or not (MySQL's RESET without
-			// FOR CHANNEL resets every channel)
+			// #2093: a channel is always named, ALL or not, the default one ("") too (MySQL's
+			// RESET without FOR CHANNEL resets every channel)
 			if got := ResetSlaveStatement(tt.all, tt.channel, tt.ver); got != tt.want {
 				t.Errorf("ResetSlaveStatement(%v, %q) = %q, want %q", tt.all, tt.channel, got, tt.want)
 			}
@@ -993,5 +993,55 @@ func TestRelayLogSpaceNullUint64Scan(t *testing.T) {
 				t.Errorf("Scan(%v) V = %v, want %v", tt.input, rs.RelayLogSpace.V, tt.wantVal)
 			}
 		})
+	}
+}
+
+// TestStartSlaveThreads: the statement of each engine for the IO and SQL threads, sent once;
+// PostgreSQL sends nothing and answers ErrNoReplicationThread (T23).
+func TestStartSlaveThreads(t *testing.T) {
+	mariadb, _ := version.NewVersion("MariaDB", 11, 8, 9)
+	mysql80, _ := version.NewVersion("MySQL", 8, 0, 36)
+	mysql84, _ := version.NewVersion("MySQL", 8, 4, 2)
+	pg, _ := version.NewVersion("PostgreSQL", 16, 4)
+	start := map[string]func(*sqlx.DB, string, *version.Version) (string, error){
+		"IO_THREAD":  StartSlaveIOThread,
+		"SQL_THREAD": StartSlaveSQLThread,
+	}
+	for thread, fn := range start {
+		for _, tc := range []struct {
+			ver     *version.Version
+			channel string
+			want    string
+		}{
+			{mariadb, "", "START SLAVE " + thread},
+			{mariadb, "c1", "START SLAVE 'c1' " + thread},
+			{mysql80, "", "START SLAVE " + thread + " FOR CHANNEL ''"},
+			{mysql80, "c1", "START SLAVE " + thread + " FOR CHANNEL 'c1'"},
+			{mysql84, "", "START REPLICA " + thread + " FOR CHANNEL ''"},
+			{mysql84, "c1", "START REPLICA " + thread + " FOR CHANNEL 'c1'"},
+		} {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mock.ExpectExec(regexp.QuoteMeta(tc.want)).WillReturnResult(sqlmock.NewResult(0, 0))
+			got, err := fn(sqlx.NewDb(db, "sqlmock"), tc.channel, tc.ver)
+			if err != nil || got != tc.want {
+				t.Errorf("%s %s %q: got %q, %v; want %q", thread, tc.ver.Flavor, tc.channel, got, err, tc.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Error(err)
+			}
+			db.Close()
+		}
+		db, mock, _ := sqlmock.New()
+		got, err := fn(sqlx.NewDb(db, "sqlmock"), "alltables", pg)
+		if got != "" || err != ErrNoReplicationThread {
+			t.Errorf("%s PostgreSQL: got %q, %v; want no statement and ErrNoReplicationThread", thread, got, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+		db.Close()
 	}
 }

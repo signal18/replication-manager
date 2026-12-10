@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"hash/crc64"
 	"io"
 	"os"
@@ -303,7 +304,7 @@ func (server *ServerMonitor) GetSibling() *ServerMonitor {
 
 func (server *ServerMonitor) GetSlaveStatus(name string) (*dbhelper.SlaveStatus, error) {
 	if server.Replications != nil {
-		for _, ss := range server.Replications {
+		for _, ss := range server.NativeReplications().Rows() {
 			if ss.ConnectionName.String == name {
 				return &ss, nil
 			}
@@ -314,7 +315,7 @@ func (server *ServerMonitor) GetSlaveStatus(name string) (*dbhelper.SlaveStatus,
 
 func (server *ServerMonitor) GetSlaveStatusLastSeen(name string) (*dbhelper.SlaveStatus, error) {
 	if server.LastSeenReplications != nil {
-		for _, ss := range server.LastSeenReplications {
+		for _, ss := range server.LastSeenReplications.OfKind(ReplicationKindNative).Rows() {
 			if ss.ConnectionName.String == name {
 				return &ss, nil
 			}
@@ -326,7 +327,7 @@ func (server *ServerMonitor) GetSlaveStatusLastSeen(name string) (*dbhelper.Slav
 }
 
 func (server *ServerMonitor) GetAllSlavesStatus() []dbhelper.SlaveStatus {
-	return server.Replications
+	return server.NativeReplications().Rows()
 }
 
 func (server *ServerMonitor) GetMasterStatus() dbhelper.MasterStatus {
@@ -1459,11 +1460,36 @@ func (server *ServerMonitor) GetSlowLogTable(wg *sync.WaitGroup) error {
 	return nil
 }
 
+// GetTables returns the server's table list: the last schema scan's. The list lives in memory
+// only; a scan runs once after the topology is known at start, then on the scheduler's cron
+// (monitoring-schema-scheduler-cron, once a day by default) and on demand (actions/
+// monitor-schemas). Between the start and the end of the first scan (or when that scan failed),
+// the list is the dictionary restored from dicttables.json, and a scan is requested (WARN0163,
+// run when the state closes). Without that, the server's Tables page, checksum all and analyze
+// all saw no table until the cron. Empty only when neither a scan nor the dictionary knows a
+// table: a server never scanned, or one without a table.
 func (server *ServerMonitor) GetTables() []dbhelper.Table {
-	if server.Tables == nil {
-		server.Tables = make([]dbhelper.Table, 0)
+	if len(server.Tables) > 0 {
+		return server.Tables
 	}
-	return server.Tables
+	tables := make([]dbhelper.Table, 0)
+	if server.DictTables != nil {
+		for _, t := range server.DictTables.ToNewMap() {
+			if t != nil {
+				tables = append(tables, *t)
+			}
+		}
+	}
+	if len(tables) == 0 {
+		return tables
+	}
+	sort.Slice(tables, func(i, j int) bool {
+		return tables[i].DataLength+tables[i].IndexLength > tables[j].DataLength+tables[j].IndexLength
+	})
+	if cluster := server.ClusterGroup; cluster != nil && cluster.Conf != nil && cluster.Conf.MonitorSchemaChange {
+		cluster.SetWaitMonitorSchema()
+	}
+	return tables
 }
 
 func (server *ServerMonitor) GetVTables() map[string]*dbhelper.Table {
@@ -1544,7 +1570,14 @@ func (server *ServerMonitor) GetTablePK(schema string, table string) (string, er
 }
 
 func (server *ServerMonitor) GetTableColumDef(schema string, table string, column string) string {
+	if server.DictTables == nil {
+		return ""
+	}
 	t := server.DictTables.Get(schema + "." + table)
+	if t == nil {
+		// Not in the dictionary (#2465): no type known.
+		return ""
+	}
 	for _, c := range t.TableColumns {
 		if c.Name == column {
 			return c.Type
@@ -1637,16 +1670,16 @@ func (server *ServerMonitor) GetSSLClientParam(tool string) []string {
 
 		// If any of the SSL files are empty, we need to use the generated certs (or use Zero Config SSL MariaDB 11.3+)
 		if cluster.Conf.HostsTLSCA == "" || cluster.Conf.HostsTlsCliCert == "" || cluster.Conf.HostsTlsCliKey == "" {
-			if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveDBTag("ssl") || server.HasSSL() {
+			if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") || server.HasSSL() {
 				// Use generated certificate, add skipVerify
 				skipVerify = true
 
 				// Use Zero Config SSL certificate
-				if server.DBVersion.IsMariaDBGreater113() && !cluster.Configurator.HaveDBTag("ssl") {
+				if server.DBVersion.IsMariaDBGreater113() && !cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 					noSSLParams = true // Auto SSL Zero Config SSL MariaDB 11.3+
 				}
 
-				if cluster.Configurator.HaveDBTag("ssl") {
+				if cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 					cacertfile = path + "/ca-cert.pem"
 					clicertfile = path + "/client-cert.pem"
 					clikeyfile = path + "/client-key.pem"

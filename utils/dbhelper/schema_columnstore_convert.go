@@ -122,10 +122,13 @@ func GetTableOptions(db *sqlx.DB, myver *version.Version, schema, table string) 
 		return o, "", ErrNoStorageEngine
 	}
 	query := "SELECT COALESCE(t.ENGINE,''), COALESCE(c.CHARACTER_SET_NAME,''), COALESCE(t.TABLE_COLLATION,''), COALESCE(t.TABLE_COMMENT,''), " +
-		"EXISTS (SELECT 1 FROM information_schema.PARTITIONS p WHERE p.TABLE_SCHEMA = t.TABLE_SCHEMA AND p.TABLE_NAME = t.TABLE_NAME AND p.PARTITION_NAME IS NOT NULL) " +
+		"EXISTS (SELECT 1 FROM information_schema.PARTITIONS p WHERE p.TABLE_SCHEMA = ? AND p.TABLE_NAME = ? AND p.PARTITION_NAME IS NOT NULL) " +
 		"FROM information_schema.TABLES t LEFT JOIN information_schema.COLLATIONS c ON c.COLLATION_NAME = t.TABLE_COLLATION " +
 		"WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?"
-	err := db.QueryRowx(query, schema, table).Scan(&o.Engine, &o.Charset, &o.Collation, &o.Comment, &o.Partitioned)
+	// the partitions read with the schema and the name bound, never correlated to t: information_schema
+	// then opens this table only, not every table of the schema (a Spider table's status can crash
+	// MariaDB 12.3.4, GetTablesByEngine)
+	err := db.QueryRowx(query, schema, table, schema, table).Scan(&o.Engine, &o.Charset, &o.Collation, &o.Comment, &o.Partitioned)
 	return o, query, err
 }
 
@@ -154,6 +157,9 @@ func GetTableForeignKeyNames(db *sqlx.DB, myver *version.Version, schema, table 
 // DropTableConn drops schema.table on a pinned connection (its session settings apply:
 // FOREIGN_KEY_CHECKS=0 during a restore).
 func DropTableConn(ctx context.Context, conn *sqlx.Conn, schema, table string) (string, error) {
+	if IsPostgresConn(conn) {
+		return pgSimpleTableStatement(ctx, conn, "DROP TABLE", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
@@ -199,9 +205,71 @@ func SetChannelReplicateIgnoreTable(ctx context.Context, db *sqlx.DB, myver *ver
 	return q1 + "; " + q2, err
 }
 
-// DeleteRowsByKey deletes, in one statement, the rows of schema.table whose key columns
-// hold one of keys (a NULL key part matched with IS NULL): the deletes of a replication
-// plugin's checkpoint (#2015).
+// MergeIgnoreList appends add to a comma-separated replication filter list, once: an
+// existing entry (whatever its case) is kept as it is, the order of the list too.
+func MergeIgnoreList(current, add string) string {
+	var out []string
+	seen := false
+	for _, e := range strings.Split(current, ",") {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if strings.EqualFold(e, add) {
+			seen = true
+		}
+		out = append(out, e)
+	}
+	if !seen {
+		out = append(out, add)
+	}
+	return strings.Join(out, ",")
+}
+
+// AddChannelReplicateWildIgnoreTable appends pattern to channel's replicate_wild_ignore_table
+// (MariaDB multi-source: the channel's own filter, never another channel's), keeping the rules
+// already there, once; it returns the list now set. MariaDB only: a PostgreSQL or MySQL server
+// is refused with an error, as SetChannelReplicateIgnoreTable. The channel's replication must be
+// stopped (a seed's).
+func AddChannelReplicateWildIgnoreTable(ctx context.Context, db *sqlx.DB, myver *version.Version, channel, pattern string) (string, string, error) {
+	if myver != nil && !myver.IsMariaDB() {
+		return "", "", fmt.Errorf("per-channel replicate_wild_ignore_table needs MariaDB")
+	}
+	conn, err := db.Connx(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer conn.Close()
+	q1 := "SET @@default_master_connection = " + QuoteMySQLString(channel)
+	if _, err := conn.ExecContext(ctx, q1); err != nil {
+		return "", q1, err
+	}
+	var current string
+	q2 := "SELECT @@GLOBAL.replicate_wild_ignore_table"
+	if err := conn.QueryRowxContext(ctx, q2).Scan(&current); err != nil {
+		return "", q1 + "; " + q2, err
+	}
+	merged := MergeIgnoreList(current, pattern)
+	if merged == current {
+		return merged, q1 + "; " + q2, nil
+	}
+	q3 := "SET GLOBAL replicate_wild_ignore_table = " + QuoteMySQLString(merged)
+	_, err = conn.ExecContext(ctx, q3)
+	return merged, q1 + "; " + q2 + "; " + q3, err
+}
+
+// DeleteRowsByKeyOrMax is the most keys one DELETE of DeleteRowsByKey names. Its WHERE is an OR
+// of one conjunction per key, a tree as deep as the keys: DuckDB's optimizer recurses on it
+// (ConstantOrNullSimplification), on the server's connection thread and its thread_stack (292 KB
+// by default): an OR of 1000 keys overflowed that stack and killed the server without even its
+// "got signal" trace (a test child 03/12, MariaDB 12.3.4 with ha_duckdb; 400 keys passed). The
+// bound is the statement's, whatever the caller's batch: more keys are more statements.
+const DeleteRowsByKeyOrMax = 100
+
+// DeleteRowsByKey deletes the rows of schema.table whose key columns hold one of keys (a NULL key
+// part matched with IS NULL): the deletes of a replication plugin's checkpoint (#2015). One
+// statement per DeleteRowsByKeyOrMax keys, on conn (in its transaction when one is open); the
+// query returned is the last one sent. MariaDB and MySQL only: a CDC destination is one of them
+// (PostgreSQL has no CDC destination).
 func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
 	if len(keys) == 0 || len(keyColumns) == 0 {
 		return "", nil
@@ -210,26 +278,32 @@ func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string,
 	if err != nil {
 		return "", err
 	}
-	var ors []string
-	var args []interface{}
-	for _, k := range keys {
-		if len(k) != len(keyColumns) {
-			return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
-		}
-		parts := make([]string, len(keyColumns))
-		for i, c := range keyColumns {
-			if k[i] == nil {
-				parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
-				continue
+	var query string
+	for start := 0; start < len(keys); start += DeleteRowsByKeyOrMax {
+		end := min(start+DeleteRowsByKeyOrMax, len(keys))
+		var ors []string
+		var args []interface{}
+		for _, k := range keys[start:end] {
+			if len(k) != len(keyColumns) {
+				return "", fmt.Errorf("a key of %d values for %d key columns", len(k), len(keyColumns))
 			}
-			parts[i] = QuoteMySQLIdentifier(c) + " = ?"
-			args = append(args, k[i])
+			parts := make([]string, len(keyColumns))
+			for i, c := range keyColumns {
+				if k[i] == nil {
+					parts[i] = QuoteMySQLIdentifier(c) + " IS NULL"
+					continue
+				}
+				parts[i] = QuoteMySQLIdentifier(c) + " = ?"
+				args = append(args, k[i])
+			}
+			ors = append(ors, "("+strings.Join(parts, " AND ")+")")
 		}
-		ors = append(ors, "("+strings.Join(parts, " AND ")+")")
+		query = "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			return query, err
+		}
 	}
-	query := "DELETE FROM " + quoted + " WHERE " + strings.Join(ors, " OR ")
-	_, err = conn.ExecContext(ctx, query, args...)
-	return query, err
+	return query, nil
 }
 
 // LoadDataLocal loads rows in LOAD DATA's default format (tab-separated, \N for NULL,
@@ -237,13 +311,202 @@ func DeleteRowsByKey(ctx context.Context, conn *sqlx.Conn, schema, table string,
 // nothing is written on the server's disk. CHARACTER SET binary: the bytes are the
 // source's, in the column's charset already.
 func LoadDataLocal(ctx context.Context, conn *sqlx.Conn, schema, table, name string, data []byte) (string, error) {
+	return LoadDataLocalPartition(ctx, conn, schema, table, "", name, data)
+}
+
+// LoadDataLocalPartition is LoadDataLocal into one partition of schema.table (INTO TABLE ...
+// PARTITION (p): a row outside it is refused), the whole table when partition is "". MariaDB and
+// MySQL (LOAD DATA LOCAL); PostgreSQL has no LOAD DATA: an error, nothing run.
+func LoadDataLocalPartition(ctx context.Context, conn *sqlx.Conn, schema, table, partition, name string, data []byte) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("LOAD DATA into %s.%s: MariaDB's and MySQL's, not PostgreSQL's", schema, table)
+	}
 	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
 	if err != nil {
 		return "", err
 	}
+	into := quoted
+	if partition != "" {
+		into += " PARTITION (" + QuoteMySQLIdentifier(partition) + ")"
+	}
 	mysql.RegisterReaderHandler(name, func() io.Reader { return bytes.NewReader(data) })
 	defer mysql.DeregisterReaderHandler(name)
-	query := "LOAD DATA LOCAL INFILE 'Reader::" + name + "' INTO TABLE " + quoted + " CHARACTER SET binary"
+	query := "LOAD DATA LOCAL INFILE 'Reader::" + name + "' INTO TABLE " + into + " CHARACTER SET binary"
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// SetRocksdbLoadCommitRows sets the implicit commits of a MyRocks load on the session of conn:
+// rows > 0, rocksdb_commit_in_the_middle on and a commit every rows rows (rocksdb_bulk_load_size),
+// so the load never holds its whole transaction in one write batch; rows <= 0, both given back to
+// the server's values (SET SESSION ... = DEFAULT: the global value, the session's own before).
+// Session only, never the server's (SET GLOBAL). MariaDB and Percona with MyRocks; PostgreSQL has
+// no MyRocks: an error, nothing sent.
+func SetRocksdbLoadCommitRows(ctx context.Context, conn *sqlx.Conn, rows int) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("rocksdb_commit_in_the_middle: MyRocks's (MariaDB, Percona), not PostgreSQL's")
+	}
+	query := "SET SESSION rocksdb_commit_in_the_middle = DEFAULT, rocksdb_bulk_load_size = DEFAULT"
+	if rows > 0 {
+		query = fmt.Sprintf("SET SESSION rocksdb_commit_in_the_middle = 1, rocksdb_bulk_load_size = %d", rows)
+	}
+	_, err := conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// LoadDataLocalWithSeq is LoadDataLocal into an index-mode rows-to-put table (CreateIndexDeltaTables):
+// the rows hold the columns cols, the order column SeqColumn is set to seq. MariaDB and MySQL (LOAD
+// DATA LOCAL); a PostgreSQL target has no such table (the S3 destination is MariaDB's): an error.
+func LoadDataLocalWithSeq(ctx context.Context, conn *sqlx.Conn, schema, table, name string, data []byte, cols []string, seq int64) (string, error) {
+	if IsPostgresConn(conn) {
+		return "", fmt.Errorf("LOAD DATA: MariaDB's")
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	if len(cols) == 0 {
+		return "", fmt.Errorf("%s.%s: no column to load", schema, table)
+	}
+	mysql.RegisterReaderHandler(name, func() io.Reader { return bytes.NewReader(data) })
+	defer mysql.DeregisterReaderHandler(name)
+	query := fmt.Sprintf("LOAD DATA LOCAL INFILE 'Reader::%s' INTO TABLE %s CHARACTER SET binary (%s) SET `%s` = %d", name, quoted, quoteColumns(cols), SeqColumn, seq)
+	_, err = conn.ExecContext(ctx, query)
+	return query, err
+}
+
+// SessionWarnings are the warnings and notes of the last statement run on conn (MariaDB and MySQL:
+// SHOW WARNINGS, at most limit of them, "Level Code: Message"), so a LOAD DATA LOCAL that turned a
+// value into another (a value the column refuses becomes its zero, a warning only) is seen. The
+// statement run is returned (F11). PostgreSQL: none, an early return: its COPY and INSERT fail on a
+// value the column refuses, they never convert it with a warning.
+func SessionWarnings(ctx context.Context, conn *sqlx.Conn, limit int) ([]string, string, error) {
+	if IsPostgresConn(conn) {
+		return nil, "", nil
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	query := fmt.Sprintf("SHOW WARNINGS LIMIT %d", limit)
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var level, message string
+		var code int64
+		if err := rows.Scan(&level, &code, &message); err != nil {
+			return out, query, err
+		}
+		out = append(out, fmt.Sprintf("%s %d: %s", level, code, message))
+	}
+	return out, query, rows.Err()
+}
+
+// deleteByKeyJoinMin: from this many keys, DeleteRowsByKeyJoin deletes through a join rather than an
+// OR list (whose planning estimates every range on every index: seconds on an Aria table with a
+// long key and secondary indexes, dev4-dwh 30/11).
+const deleteByKeyJoinMin = 20
+
+// deleteByKeyFallbackBatch: the keys of one OR list when DeleteRowsByKeyJoin has no temporary table
+const deleteByKeyFallbackBatch = 500
+
+// DeleteRowsByKeyJoin deletes the rows of schema.table whose key columns equal one of keys, like
+// DeleteRowsByKey, through a join with a session temporary table of the keys (InnoDB, keyed on the
+// key columns, their types copied from the table, in its schema, dropped at the end, filled by
+// InsertKeys under the placeholder limit): one statement for any number of keys, the plan one
+// lookup per key, with no per-range estimate, whatever the engine. Fewer than deleteByKeyJoinMin
+// keys, or a temporary table the server refuses, go through DeleteRowsByKey. conn is one session:
+// the temporary table is its own. MariaDB and MySQL only: a CDC destination is one of them
+// (PostgreSQL has no CDC destination).
+func DeleteRowsByKeyJoin(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
+	if len(keys) < deleteByKeyJoinMin || len(keyColumns) == 0 {
+		return DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys)
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	cols := quoteColumns(keyColumns)
+	// in the table's schema: a session may have no default database
+	tmp := QuoteMySQLIdentifier(schema) + ".`replication_manager_delete_keys`"
+	// its own primary key: a hardened server refuses a table without one (innodb_force_primary_key,
+	// error 1173), and a key part may be NULL (a LEFT JOIN's), which a primary key cannot hold
+	create := "CREATE TEMPORARY TABLE " + tmp + " (`replication_manager_seq` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, KEY (" + cols + ")) ENGINE=InnoDB SELECT " + cols + " FROM " + quoted + " WHERE 1=0"
+	if _, err := conn.ExecContext(ctx, create); err != nil {
+		// no temporary table: explicit keys, deleteByKeyFallbackBatch at a time (one OR list of
+		// every key took minutes per statement)
+		var q string
+		for start := 0; start < len(keys); start += deleteByKeyFallbackBatch {
+			end := start + deleteByKeyFallbackBatch
+			if end > len(keys) {
+				end = len(keys)
+			}
+			if q, err = DeleteRowsByKey(ctx, conn, schema, table, keyColumns, keys[start:end]); err != nil {
+				return q, err
+			}
+		}
+		return q, nil
+	}
+	defer conn.ExecContext(context.Background(), "DROP TEMPORARY TABLE IF EXISTS "+tmp)
+	if q, err := InsertKeys(ctx, conn, schema, "replication_manager_delete_keys", keyColumns, keys, false); err != nil {
+		return q, err
+	}
+	return DeleteRowsJoinTable(ctx, conn, schema, table, schema, "replication_manager_delete_keys", keyColumns, true)
+}
+
+// DeleteRowsByKeyIn deletes, in one statement, the rows of schema.table whose key columns equal
+// one of keys, as one IN list of tuples (`(c1, c2) IN ((?, ?), ...)`; a NULL key part never
+// matches): the delete of an engine that deletes row by row through a join or an OR list but takes
+// an IN list in one pass (DuckDB: 5000 keys in 0.4 s, where a join with a keys table ran for
+// minutes). The caller keeps the list under the server's in_predicate_conversion_threshold, past
+// which the IN list becomes a join again. MariaDB and MySQL only (a CDC destination).
+func DeleteRowsByKeyIn(ctx context.Context, conn *sqlx.Conn, schema, table string, keyColumns []string, keys [][]interface{}) (string, error) {
+	if len(keys) == 0 || len(keyColumns) == 0 {
+		return "", nil
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	where, args, err := keysIn(quoted, keyColumns, keys)
+	if err != nil {
+		return "", err
+	}
+	query := "DELETE FROM " + quoted + " WHERE " + where
+	_, err = conn.ExecContext(ctx, query, args...)
+	return query, err
+}
+
+// DeleteRowsJoinTable deletes, in one statement, the rows of schema.table whose cols equal a row of
+// the keys table keysSchema.keysTable (the same column names): `DELETE t FROM t JOIN k ON t.c = k.c`,
+// <=> when nullSafe (a NULL key part matching a NULL). The set-based delete of the CDC apply: a
+// checkpoint's keys loaded once in a keyed table, never an IN list on the destination. MariaDB and
+// MySQL only (a CDC destination; PostgreSQL has none).
+func DeleteRowsJoinTable(ctx context.Context, conn *sqlx.Conn, schema, table, keysSchema, keysTable string, cols []string, nullSafe bool) (string, error) {
+	if len(cols) == 0 {
+		return "", fmt.Errorf("no key column for the delete of %s.%s", schema, table)
+	}
+	quoted, err := QuoteMySQLTableIdentifier(schema + "." + table)
+	if err != nil {
+		return "", err
+	}
+	keys, err := QuoteMySQLTableIdentifier(keysSchema + "." + keysTable)
+	if err != nil {
+		return "", err
+	}
+	op := " = "
+	if nullSafe {
+		op = " <=> "
+	}
+	on := make([]string, len(cols))
+	for i, c := range cols {
+		on[i] = quoted + "." + QuoteMySQLIdentifier(c) + op + "k." + QuoteMySQLIdentifier(c)
+	}
+	// the target named in full, not by an alias: an alias needs a default database (error 1046)
+	query := "DELETE " + quoted + " FROM " + quoted + " JOIN " + keys + " AS k ON " + strings.Join(on, " AND ")
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }

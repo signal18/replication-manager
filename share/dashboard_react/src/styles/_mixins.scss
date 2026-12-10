@@ -52,3 +52,27 @@ $breakpoints: (
   align-items: center;
   justify-content: center;
 }
+
+// The one blink of the GUI (badges, alert counters, a blinking button, the stopped replication
+// signal): blink-keyframes once at the top of a module that blinks, blink($low) where it blinks.
+// Same timing everywhere; $low is the opacity of its low point: 0.5 for a badge, so one caught
+// mid-blink still reads, deeper only for what has no word to read (an icon, a button's pulse).
+// No blinking for a viewer who asked for less motion.
+@mixin blink-keyframes {
+  @keyframes blink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: var(--blink-low, 0.5);
+    }
+  }
+}
+@mixin blink($low: 0.5) {
+  --blink-low: #{$low};
+  animation: blink 1s infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}

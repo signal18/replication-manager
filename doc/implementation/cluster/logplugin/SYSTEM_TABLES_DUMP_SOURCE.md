@@ -16,14 +16,24 @@ log. A reseed of a replica dumps its **source** but is recorded on the **replica
   and treats any job naming this server as a dump of it. Same "last observation decides"
   rule: a later dump ended OK or a `mariadbupgrade` ended OK closes ERR00116.
 
-## ERR00118: the last logical backup failed
+## WARN0366: the last logical backup attempt failed (a warning, never a blocker)
 
-Config domain, server level, error. `ServerMonitor.LastFailedLogicalBackup()` takes the
+Config domain, server level, warning. `ServerMonitor.LastFailedLogicalBackup()` takes the
 most recent ended job among the logical backup tasks (`mysqldump`, `mydumper`, `dumpling`,
-`script`); state 5 or 6 opens ERR00118 with the tool, the end time and the last 300
-characters of the error. Asserted every tick in `assertDomainObservabilityStates` (runs
-with log plugins off too), so the next logical backup ended OK closes it. Reseeds and
-other jobs do not count.
+`script`); state 5 or 6 opens WARN0366 in plain words: the tool, when it started, how long
+it ran, the head and tail of its error, and the server's last completed backup. Asserted
+every tick in `assertDomainObservabilityStates` (scheduler on or off), so the next completed
+backup of that server, logical or physical, closes it. Reseeds and other jobs do not count.
+It replaces WARN0366, an error that read as "your backups fail" for one aborted attempt.
+
+## WARN0367: no restorable backup in the cluster
+
+Config domain, cluster level, warning, asserted every tick whatever the scheduler does.
+Restorable: a completed backup of any server of the cluster, logical or physical, newer than
+the primary's binary log retention (any completed one when the primary never purges), so
+the binary logs since then bring a restore to the present. Same freshness rule as the
+rolling-reprov gate (`backupFresh`, `binlogRetention`). The text names the last completed
+backup and the retention; the next completed backup closes it.
 
 ## Tests
 
@@ -48,7 +58,7 @@ curepipe db2: `'forgejo1'@'repman.s18.svc.cloud18'`).
 - `logicalBackupAccountsBlocker`: a logical backup that dumps the accounts (MariaDB
   mysqldump with `--system=` in its options, or the users sidecar of
   `backup-split-mysql-user`) is refused before anything runs; the job result names the
-  accounts, so ERR00118 says why. ERR00118 keeps the head and the tail of a long result.
+  accounts, so WARN0366 says why. WARN0366 keeps the head and the tail of a long result.
 - SEC0118 says the accounts also stop every logical backup and dump reseed, and that an
   app account goes to `'%'` (decision 2026-10-14: app deployment accounts use `%`).
 

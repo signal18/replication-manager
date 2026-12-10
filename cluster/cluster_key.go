@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"math/big"
 	"os"
@@ -32,7 +33,7 @@ func (cluster *Cluster) loadDBCertificates(path string) error {
 	var cacertfile, clicertfile, clikeyfile string
 
 	if cluster.Conf.HostsTLSCA == "" || cluster.Conf.HostsTlsCliCert == "" || cluster.Conf.HostsTlsCliKey == "" {
-		if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveDBTag("ssl") {
+		if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 			cacertfile = path + "/ca-cert.pem"
 			clicertfile = path + "/client-cert.pem"
 			clikeyfile = path + "/client-key.pem"
@@ -72,7 +73,7 @@ func (cluster *Cluster) loadDBOldCertificates(path string) error {
 	var cacertfile, clicertfile, clikeyfile string
 
 	if cluster.Conf.HostsTLSCA == "" || cluster.Conf.HostsTlsCliCert == "" || cluster.Conf.HostsTlsCliKey == "" {
-		if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveDBTag("ssl") {
+		if cluster.Conf.DBServersTLSUseGeneratedCertificate || cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 			cacertfile = path + "/ca-cert.pem"
 			clicertfile = path + "/client-cert.pem"
 			clikeyfile = path + "/client-key.pem"

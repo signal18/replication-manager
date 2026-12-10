@@ -5,6 +5,8 @@
 package cluster
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"runtime"
 	"runtime/pprof"
@@ -21,6 +23,25 @@ import (
 // count by N, which dwarfs this slack.
 const goroutineSlack = 3
 
+// schedulerGoroutines counts the goroutines running this cluster's scheduler loop (cron's run,
+// by its receiver): the whole-process count moved with the goroutines and schedulers other
+// tests of the package left ending in the background, and a scheduler starting while another
+// ended read as no start at all.
+func schedulerGoroutines(c *Cluster) int {
+	if c.scheduler == nil {
+		return 0
+	}
+	frame := []byte(fmt.Sprintf("utils/cron.(*Cron).run(%p)", c.scheduler))
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return bytes.Count(buf[:n], frame)
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
 // newSchedulerTestCluster builds a minimal Cluster sufficient to exercise
 // SetActiveStatus's scheduler start/stop side effects, without the rest of
 // cluster init (no servers, no state machine).
@@ -33,32 +54,32 @@ func newSchedulerTestCluster() *Cluster {
 	}
 }
 
-// waitForGoroutineAtLeast polls runtime.NumGoroutine() until it reaches at
+// waitForGoroutineAtLeast polls schedulerGoroutines(c) until it reaches at
 // least min or the timeout elapses, returning the last observed count.
 // cron.Cron.Start() spawns its run loop in a separate goroutine, so the
 // count only settles after that goroutine has actually been scheduled.
-func waitForGoroutineAtLeast(t *testing.T, min int, timeout time.Duration) int {
+func waitForGoroutineAtLeast(t *testing.T, c *Cluster, min int, timeout time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	got := runtime.NumGoroutine()
+	got := schedulerGoroutines(c)
 	for got < min && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
-		got = runtime.NumGoroutine()
+		got = schedulerGoroutines(c)
 	}
 	return got
 }
 
-// waitForGoroutineAtMost polls until runtime.NumGoroutine() settles at or
+// waitForGoroutineAtMost polls until schedulerGoroutines(c) settles at or
 // below max, or the timeout elapses, returning the last observed count.
 // Callers must assert on the returned value: a timeout without convergence
 // means teardown didn't happen, not that the assertion passed.
-func waitForGoroutineAtMost(t *testing.T, max int, timeout time.Duration) int {
+func waitForGoroutineAtMost(t *testing.T, c *Cluster, max int, timeout time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	got := runtime.NumGoroutine()
+	got := schedulerGoroutines(c)
 	for got > max && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
-		got = runtime.NumGoroutine()
+		got = schedulerGoroutines(c)
 	}
 	return got
 }
@@ -76,10 +97,10 @@ func TestSetActiveStatusRedundantCallsDoNotLeakGoroutines(t *testing.T) {
 	// t.Fatalf below skips the explicit Stop() further down.
 	t.Cleanup(func() { cluster.scheduler.Stop() })
 
-	before := runtime.NumGoroutine()
+	before := schedulerGoroutines(cluster)
 
 	cluster.SetActiveStatus(ConstMonitorActif)
-	afterFirst := waitForGoroutineAtLeast(t, before+1, time.Second)
+	afterFirst := waitForGoroutineAtLeast(t, cluster, before+1, time.Second)
 	if afterFirst < before+1 {
 		t.Fatalf("expected scheduler goroutine to start on activation: before=%d after=%d", before, afterFirst)
 	}
@@ -91,7 +112,7 @@ func TestSetActiveStatusRedundantCallsDoNotLeakGoroutines(t *testing.T) {
 	// Give any (buggy) extra goroutines time to actually spawn before sampling.
 	time.Sleep(50 * time.Millisecond)
 
-	afterRedundant := runtime.NumGoroutine()
+	afterRedundant := schedulerGoroutines(cluster)
 	if delta := afterRedundant - afterFirst; delta > goroutineSlack {
 		pprof.Lookup("goroutine").WriteTo(os.Stdout, 1)
 		t.Fatalf("redundant SetActiveStatus calls leaked goroutines: afterFirst=%d afterRedundant=%d (delta=%d exceeds slack=%d)",
@@ -99,7 +120,7 @@ func TestSetActiveStatusRedundantCallsDoNotLeakGoroutines(t *testing.T) {
 	}
 
 	cluster.scheduler.Stop()
-	afterStop := waitForGoroutineAtMost(t, before+goroutineSlack, time.Second)
+	afterStop := waitForGoroutineAtMost(t, cluster, before+goroutineSlack, time.Second)
 	if delta := afterStop - before; delta > goroutineSlack {
 		t.Fatalf("teardown left scheduler goroutine(s) running: before=%d afterStop=%d (delta=%d exceeds slack=%d)",
 			before, afterStop, delta, goroutineSlack)
@@ -115,16 +136,16 @@ func TestSetActiveStatusRealTransitionStartsAndStopsScheduler(t *testing.T) {
 	// standby transition stops the scheduler, this still tears it down.
 	t.Cleanup(func() { cluster.scheduler.Stop() })
 
-	before := runtime.NumGoroutine()
+	before := schedulerGoroutines(cluster)
 
 	cluster.SetActiveStatus(ConstMonitorActif)
-	afterStart := waitForGoroutineAtLeast(t, before+1, time.Second)
+	afterStart := waitForGoroutineAtLeast(t, cluster, before+1, time.Second)
 	if afterStart < before+1 {
 		t.Fatalf("expected scheduler goroutine to start: before=%d after=%d", before, afterStart)
 	}
 
 	cluster.SetActiveStatus(ConstMonitorStandby)
-	afterStop := waitForGoroutineAtMost(t, before+goroutineSlack, time.Second)
+	afterStop := waitForGoroutineAtMost(t, cluster, before+goroutineSlack, time.Second)
 	if delta := afterStop - before; delta > goroutineSlack {
 		t.Fatalf("expected scheduler goroutine to stop: before=%d afterStop=%d (delta=%d exceeds slack=%d)",
 			before, afterStop, delta, goroutineSlack)
@@ -148,7 +169,7 @@ func newSchedulerOffTestCluster(status string) *Cluster {
 // starts it when the monitor is active.
 func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 	cluster := newSchedulerOffTestCluster(ConstMonitorActif)
-	before := runtime.NumGoroutine()
+	before := schedulerGoroutines(cluster)
 
 	cluster.SetMonitoringScheduler(true)
 	if cluster.scheduler == nil {
@@ -161,7 +182,7 @@ func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 	if cluster.GetSchedule("slarotate") == nil {
 		t.Fatal("expected the scheduler's jobs to be registered")
 	}
-	if after := waitForGoroutineAtLeast(t, before+1, time.Second); after < before+1 {
+	if after := waitForGoroutineAtLeast(t, cluster, before+1, time.Second); after < before+1 {
 		t.Fatalf("expected the scheduler to start on an active monitor: before=%d after=%d", before, after)
 	}
 }
@@ -170,7 +191,7 @@ func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 // created, not started; SetActiveStatus starts it on activation.
 func TestSetMonitoringSchedulerOnStandbyDoesNotStart(t *testing.T) {
 	cluster := newSchedulerOffTestCluster(ConstMonitorStandby)
-	before := runtime.NumGoroutine()
+	before := schedulerGoroutines(cluster)
 
 	cluster.SetMonitoringScheduler(true)
 	if cluster.scheduler == nil {
@@ -178,12 +199,12 @@ func TestSetMonitoringSchedulerOnStandbyDoesNotStart(t *testing.T) {
 	}
 	t.Cleanup(func() { cluster.scheduler.Stop() })
 	time.Sleep(20 * time.Millisecond)
-	if after := runtime.NumGoroutine(); after > before+goroutineSlack {
+	if after := schedulerGoroutines(cluster); after > before+goroutineSlack {
 		t.Fatalf("expected no scheduler goroutine on a standby monitor: before=%d after=%d", before, after)
 	}
 
 	cluster.SetActiveStatus(ConstMonitorActif)
-	if after := waitForGoroutineAtLeast(t, before+1, time.Second); after < before+1 {
+	if after := waitForGoroutineAtLeast(t, cluster, before+1, time.Second); after < before+1 {
 		t.Fatalf("expected the scheduler to start on activation: before=%d after=%d", before, after)
 	}
 }

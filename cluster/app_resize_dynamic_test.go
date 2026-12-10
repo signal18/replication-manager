@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 type appResizer struct {
 	calls   *[]string
 	applied bool
+	diskErr error
 }
 
 func (f appResizer) CanConfigResize(*ServerMonitor, bool) (ResizeFeasibility, error) {
@@ -19,6 +21,10 @@ func (f appResizer) CanConfigResize(*ServerMonitor, bool) (ResizeFeasibility, er
 }
 func (f appResizer) ConfigResize(*ServerMonitor, bool) (bool, error) { return true, nil }
 func (f appResizer) ResizeDisk(*ServerMonitor, int) (bool, error)    { return true, nil }
+func (f appResizer) ResizeAppDisk(app *App, gb int) (bool, error) {
+	*f.calls = append(*f.calls, "disk:"+app.Name+":"+strconv.Itoa(gb))
+	return f.applied, f.diskErr
+}
 func (f appResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
 	dir := "shrink"
 	if grow {

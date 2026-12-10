@@ -104,9 +104,7 @@ func (cluster *Cluster) CheckComplianceUpdate() {
 	}
 
 	// Always raise the warning so the change is visible in cluster alerts/logs.
-	desc := fmt.Sprintf(clusterError["WARN0168"],
-		cluster.Configurator.ActiveDBCRC, cluster.Configurator.PendingDBCRC,
-		cluster.Configurator.ActivePrxCRC, cluster.Configurator.PendingPrxCRC)
+	desc := fmt.Sprintf(clusterError["WARN0168"], cluster.Configurator.ComplianceCRCSummary(true))
 	cluster.ConfigStateMachine.AddState("WARN0168", state.State{
 		ErrType: "WARNING",
 		ErrKey:  "WARN0168",
@@ -123,17 +121,21 @@ func (cluster *Cluster) CheckComplianceUpdate() {
 	}
 }
 
-// AcceptComplianceUpdate loads the pending compliance from PluginDataDir,
-// replaces the active modules, clears the pending state and WARN0168.
-func (cluster *Cluster) AcceptComplianceUpdate() error {
+// AcceptComplianceUpdate loads the pending compliance of the types given (every type when none) from
+// PluginDataDir or the binary, replaces their active modules and clears their pending state;
+// WARN0168 is cleared when no type is left pending, else it lists the others.
+func (cluster *Cluster) AcceptComplianceUpdate(types ...string) error {
 	pluginDataDir := cluster.Conf.ShareDir + "/plugins/data"
-	if err := cluster.Configurator.AcceptComplianceUpdate(pluginDataDir); err != nil {
+	if err := cluster.Configurator.AcceptComplianceUpdate(pluginDataDir, types...); err != nil {
 		return err
 	}
-	cluster.ConfigStateMachine.DeleteState("WARN0168")
+	if cluster.Configurator.HasPendingComplianceUpdate() {
+		cluster.ConfigStateMachine.AddState("WARN0168", state.State{ErrType: "WARNING", ErrKey: "WARN0168", ErrDesc: fmt.Sprintf(clusterError["WARN0168"], cluster.Configurator.ComplianceCRCSummary(true)), ErrFrom: "CLUSTER"})
+	} else {
+		cluster.ConfigStateMachine.DeleteState("WARN0168")
+	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Compliance update accepted — configurator reloaded with new modules (DB CRC: %08x, Proxy CRC: %08x)",
-		cluster.Configurator.ActiveDBCRC, cluster.Configurator.ActivePrxCRC)
+		"Compliance update accepted — configurator reloaded with new modules (%s)", cluster.Configurator.ComplianceCRCSummary(false))
 
 	cluster.SetConfigRefreshCookie() // Flag for config refresh
 	return nil

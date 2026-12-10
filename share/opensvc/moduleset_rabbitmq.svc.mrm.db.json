@@ -1,0 +1,169 @@
+{
+	"modulesets": [
+		{
+			"modules": [], 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"modset_name": "rabbitmq.svc.mrm.db.cnf", 
+			"modulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 379, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"modules": [], 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"modset_name": "rabbitmq.svc.mrm.db", 
+			"modulesets": [
+				"rabbitmq.svc.mrm.db.cnf"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 380, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	], 
+	"filtersets": [
+		{
+			"fset_stats": false, 
+			"id": 456, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "diskguard", 
+						"f_table": "v_tags", 
+						"id": 408
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "rabbitmq.disk.diskguard"
+		}, 
+		{
+			"fset_stats": false, 
+			"id": 457, 
+			"filters": [
+				{
+					"filter": {
+						"f_op": "=", 
+						"f_field": "tag_name", 
+						"f_value": "quorum", 
+						"f_table": "v_tags", 
+						"id": 409
+					}, 
+					"f_order": 0, 
+					"f_log_op": "AND", 
+					"filterset": null
+				}
+			], 
+			"fset_name": "rabbitmq.queues.quorum"
+		}
+	], 
+	"rulesets": [
+		{
+			"fset_name": null, 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf.generic", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/90-cloud18-sizing.conf\",\"fmt\":\"# sized from the app plan by replication-manager: the memory alarm at 60% of the app memory, absolute\\nvm_memory_high_watermark.absolute = %%ENV:SVC_CONF_ENV_RABBITMQ_MEMORY%%MB\\n\"}", 
+					"var_updated": "2026-12-08 09:10:39", 
+					"var_name": "rabbitmq_sizing_conf", 
+					"id": 6395
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1205, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": null, 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf", 
+			"variables": [], 
+			"ruleset_public": false, 
+			"ruleset_type": "explicit", 
+			"rulesets": [
+				"rabbitmq.svc.mrm.db.cnf.generic", 
+				"rabbitmq.svc.mrm.db.cnf.diskguard", 
+				"rabbitmq.svc.mrm.db.cnf.quorum"
+			], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1206, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "rabbitmq.disk.diskguard", 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf.diskguard", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/92-cloud18-diskguard.conf\",\"fmt\":\"# tag diskguard (rabbitmq.disk.diskguard): the disk alarm blocks publishers while the free disk is under the memory limit (default 50 MB)\\ndisk_free_limit.relative = 1.0\\n\"}", 
+					"var_updated": "2026-12-09 16:30:09", 
+					"var_name": "rabbitmq_diskguard_conf", 
+					"id": 6412
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1229, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}, 
+		{
+			"fset_name": "rabbitmq.queues.quorum", 
+			"ruleset_name": "rabbitmq.svc.mrm.db.cnf.quorum", 
+			"variables": [
+				{
+					"var_author": "admin Manager", 
+					"var_class": "file", 
+					"var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/91-cloud18-quorum.conf\",\"fmt\":\"# tag quorum (rabbitmq.queues.quorum): a queue declared without x-queue-type is a quorum queue (replicated, durable)\\ndefault_queue_type = quorum\\n\"}", 
+					"var_updated": "2026-12-09 16:30:14", 
+					"var_name": "rabbitmq_quorum_conf", 
+					"id": 6413
+				}
+			], 
+			"ruleset_public": false, 
+			"ruleset_type": "contextual", 
+			"rulesets": [], 
+			"publications": [
+				"replication-manager"
+			], 
+			"id": 1230, 
+			"responsibles": [
+				"replication-manager"
+			]
+		}
+	]
+}

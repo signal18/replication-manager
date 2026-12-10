@@ -3,6 +3,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func (cluster *Cluster) AddShardProxy(proxysql *ProxySQLProxy, shardproxy *Maria
 }
 
 func (proxy *ProxySQLProxy) UseSSL() string {
-	if proxy.ClusterGroup.Configurator.HaveDBTag("ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
+	if proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
 		return "1"
 	}
 	return "0"

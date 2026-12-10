@@ -9,6 +9,7 @@ import { useTheme } from '../../../ThemeProvider'
 import { clusterService } from '../../../services/clusterService'
 import RMButton from '../../RMButton'
 import parentStyles from '../styles.module.scss'
+import { renderRaw, unnamed } from '../../../utility/graphite'
 
 const GRAPHITE_METRICS = [
   { value: 'mysql_global_status_queries', label: 'Queries (QPS)', rate: true },
@@ -274,28 +275,15 @@ function BenchCompareModal({ isOpen, closeModal, clusterName }) {
           target = `timeShift(${wrapped},'${shift}s')`
         }
 
-        const params = new URLSearchParams()
-        params.set('format', 'raw')
-        params.set('from', newestStart.toString())
-        params.set('until', newestEnd.toString())
-        params.set('target', `alias(${target},'')`)
-        params.set('noCache', '1')
-
-        const res = await fetch(`/graphite/render?${params.toString()}`)
-        if (!res.ok) throw new Error(`Graphite returned ${res.status}`)
-        const text = await res.text()
-        if (!text.trim()) return null
-
-        const parts = text.split('|')
-        if (parts.length !== 2) return null
-        const timeInfo = parts[0].split(',')
-        const step = parseInt(timeInfo[3])
-        const values = parts[1].split(',')
+        const [series] = await renderRaw(unnamed(target), { from: newestStart, until: newestEnd, noCache: true })
+        if (!series) return null
+        const step = series.step
+        const values = series.values
 
         const runDuration = Math.floor(new Date(run.endedAt).getTime() / 1000) - Math.floor(new Date(run.startedAt).getTime() / 1000)
         const data = values.map((v, j) => ({
           x: j * step,
-          y: v === 'None' ? null : parseFloat(v)
+          y: v
         })).filter(d => d.x <= runDuration + step)
 
         return {

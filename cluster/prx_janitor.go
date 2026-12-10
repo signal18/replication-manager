@@ -3,6 +3,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strconv"
 	"strings"
 
@@ -77,7 +78,7 @@ func (proxy *ProxyJanitor) Connect() (proxysql.ProxySQL, error) {
 }
 
 func (proxy *ProxyJanitor) UseSSL() string {
-	if proxy.ClusterGroup.Configurator.HaveDBTag("ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
+	if proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
 		return "1"
 	}
 	return "0"

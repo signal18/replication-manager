@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"fmt"
+	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -50,6 +52,16 @@ func replSourceRefusal(server *ServerMonitor, replica bool) string {
 	return strings.Join(why, ", ")
 }
 
+// replSourceLost: the source server is gone for the plugin (none, failed, or refusing its
+// credentials). A suspect one is not: the failure detection still counts its retries (one DNS
+// lookup that timed out made the master of a test cluster suspect for 2 s, 08/12), and pausing the
+// plugin then stopped every index of the child and dropped the versions they were building, 15
+// minutes of load each, built again from scratch; the plugin's binlog reader rides out a short
+// loss of its source by itself.
+func replSourceLost(srv *ServerMonitor) bool {
+	return srv == nil || srv.IsFailed()
+}
+
 // resolveReplPluginSource is the server the plugin of cfg must read now, from its source
 // cluster and replication-plugin-source; nil with the state raised when there is none.
 func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor {
@@ -66,7 +78,7 @@ func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor 
 	var srv *ServerMonitor
 	replica := false
 	if want == "" || strings.EqualFold(want, replPluginSourceMaster) {
-		if srv = parent.GetMaster(); srv == nil || srv.IsDown() {
+		if srv = parent.GetMaster(); replSourceLost(srv) {
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, "the master of "+parent.Name, "is down or unknown", parent.Name), ErrFrom: "REPL"})
 			return nil
 		}
@@ -76,11 +88,14 @@ func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor 
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, want, "is not a server of "+parent.Name, parent.Name), ErrFrom: "REPL"})
 			return nil
 		}
-		if srv.IsDown() {
+		if replSourceLost(srv) {
 			cluster.SetState("ERR00131", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00131"], name, cluster.Name, want, "is down", parent.Name), ErrFrom: "REPL"})
 			return nil
 		}
 		replica = !srv.IsMaster()
+	}
+	if cfg.SourceKind != "" {
+		return srv // a capture source checks its own engine's settings, its status says them
 	}
 	if why := replSourceRefusal(srv, replica); why != "" {
 		cluster.SetState("ERR00130", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00130"], name, cluster.Name, srv.URL, why), ErrFrom: "REPL"})
@@ -110,6 +125,27 @@ func (cluster *Cluster) followReplPluginSource(path string, cfg *wire.Config) bo
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Replication plugin %s of %s: source %s not written to %s: %s", cfg.Plugin, cluster.Name, srv.URL, path, err)
 		return false
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s: source moved from %s to %s, the plugin restarts from its GTID there", cfg.Plugin, cluster.Name, from, srv.URL)
+	why := cluster.replSourceMoveReason(*cfg)
+	// T27: the link is moved by repman: a state on its target names it, its old and new source and
+	// why, until it runs again (WARN0352); its stop meanwhile is that move, not a WARN0368
+	if target := cluster.GetServerFromURL(net.JoinHostPort(cfg.Target.Host, strconv.Itoa(cfg.Target.Port))); target != nil {
+		target.recordLinkChange(cdcLinkPrefix+strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), fmt.Sprintf("%s from %s to %s", linkOpChangeSource, from, srv.URL), why)
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s: source moved from %s to %s by %s, the plugin restarts from its GTID there", cfg.Plugin, cluster.Name, from, srv.URL, why)
 	return false // the new TOML is read next tick
+}
+
+// replSourceMoveReason is why the source of the plugin of cfg moved: the failover or the switchover
+// of its source cluster when it reads that cluster's master (the last master change was a failover
+// when it is also the last failover), else the operator (replication-plugin-source changed).
+func (cluster *Cluster) replSourceMoveReason(cfg wire.Config) string {
+	want := strings.TrimSpace(cluster.Conf.ReplicationPluginSource)
+	if want != "" && !strings.EqualFold(want, replPluginSourceMaster) {
+		return LinkByOperator
+	}
+	parent, err := cluster.GetClusterFromName(cfg.SourceCluster)
+	if err != nil || parent == nil {
+		return LinkBySwitchover
+	}
+	return failoverOrSwitchover(parent.FailoverTs > 0 && parent.FailoverTs >= parent.MasterChangeTs) + " of " + parent.Name
 }

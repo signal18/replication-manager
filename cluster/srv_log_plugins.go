@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,16 +28,12 @@ import (
 
 // graphiteHostname returns the metric-safe hostname for the server: the <host> of its
 // mysql.<host>.* graphite series (srv_snd.go), published to the dashboard as
-// graphiteHost (#2063). The only place it is computed.
+// graphiteHost (#2063). The only place it is computed, through the one cleaner (GraphiteToken).
 func (server *ServerMonitor) graphiteHostname() string {
 	if server.Variables == nil {
 		return ""
 	}
-	replacer := strings.NewReplacer(
-		"`", "", "?", "", " ", "_", ".", "-",
-		"(", "-", ")", "-", "/", "_", "<", "-", "'", "-", `"`, "-",
-	)
-	return replacer.Replace(server.Variables.Get("HOSTNAME"))
+	return GraphiteToken(server.Variables.Get("HOSTNAME"))
 }
 
 // graphiteAPIURL returns the base URL of the carbon API, or "" when disabled.
@@ -633,23 +630,21 @@ func (cluster *Cluster) assertDomainObservabilityStates() {
 			cluster.ConfigStateMachine.AddState("WARN0177", state.State{ErrType: "WARNING", ErrKey: "WARN0177", ErrDesc: fmt.Sprintf(clusterError["WARN0177"], len(pending), strings.Join(pending, ", ")), ErrFrom: "CONFIG"})
 		}
 	}
-	// Config domain: servers whose last logical backup failed (the scheduler showed the
-	// job in error and nothing else said so). Asserted every tick, so a later logical
-	// backup ended OK closes it.
+	// Config domain, warnings (never a blocker): a server whose last logical backup attempt
+	// failed, and a cluster with no restorable backup. Asserted every tick, scheduler on or
+	// off, so the next completed backup closes them.
 	if cluster.ConfigStateMachine != nil {
 		for _, srv := range cluster.Servers {
 			if srv == nil {
 				continue
 			}
 			if t := srv.LastFailedLogicalBackup(); t != nil {
-				// the head says what failed, the tail carries the tool's last words
-				reason := strings.TrimSpace(t.Result)
-				if len(reason) > 400 {
-					reason = reason[:200] + " ... " + reason[len(reason)-200:]
-				}
-				cluster.ConfigStateMachine.AddState(state.BuildStateKey("ERR00118", srv.URL), state.State{ErrType: "ERROR", ErrKey: "ERR00118",
-					ErrDesc: fmt.Sprintf(clusterError["ERR00118"], srv.URL, t.Task, time.Unix(t.End, 0).UTC().Format("2006-01-02 15:04:05"), reason), ErrFrom: "CONFIG", ServerUrl: srv.URL})
+				cluster.ConfigStateMachine.AddState(state.BuildStateKey("WARN0366", srv.URL), state.State{ErrType: "WARNING", ErrKey: "WARN0366",
+					ErrDesc: failedBackupText(srv, t), ErrFrom: "CONFIG", ServerUrl: srv.URL})
 			}
+		}
+		if text := cluster.noRestorableBackupText(); text != "" {
+			cluster.ConfigStateMachine.AddState("WARN0367", state.State{ErrType: "WARNING", ErrKey: "WARN0367", ErrDesc: text, ErrFrom: "CONFIG"})
 		}
 	}
 	// Schema monitor lifecycle tags: next scheduled run and in-progress runs.
@@ -742,6 +737,7 @@ func (cluster *Cluster) checkResourceScaleWorkloadStates() {
 
 func (cluster *Cluster) CheckLogPlugins() {
 	cluster.assertDomainObservabilityStates()
+	cluster.assertChecksumFailureStates()      // WARN0342: tables whose last checksum failed (#2465)
 	cluster.checkResourceScaleWorkloadStates() // surface resource scale decisions in the Workload pill
 	if !cluster.Conf.LogPlugin {
 		// WARN0314 — plugins are present on disk but log-plugin is disabled.
@@ -813,6 +809,8 @@ func (cluster *Cluster) CheckLogPlugins() {
 		}
 		server.RunLogPlugins(cluster.pluginSpikeCache, &newScore)
 	}
+	// the apps run releases too: their LTS line counts as a server's (monitor_support.go)
+	cluster.applyAppsLTSScore(&newScore)
 	// Compute final score from all servers' aggregated checks, then publish atomically.
 	newScore.Compute()
 	cluster.SecurityScore = newScore
@@ -1411,7 +1409,7 @@ func buildClusterContext(cluster *Cluster, server *ServerMonitor) logplugin.Clus
 		BackupEncrypted:  cluster.Conf.BackupRestic && cluster.Conf.BackupResticPassword != "",
 		ConfigClearPwd:   cluster.SecurityClearPwdConfig,
 		HistoryClearPwd:  cluster.SecurityClearPwdHistory,
-		DockerDeployment: cluster.Configurator.IsFilterInDBTags("docker"),
+		DockerDeployment: cluster.Configurator.IsFilterInTags(configurator.TypeDB, "docker"),
 		ToolVersions:     toolVersions,
 	}
 }

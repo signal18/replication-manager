@@ -2,7 +2,8 @@
   background-color: transparent !important;
   svg {
     //fill: isBlocking ? 'white' : colorMode === 'light' ? `blue.900` : `blue.100`,
-    font-size: rem(32);
+    // an icon mark with its own size (index.jsx size: 24 px) is drawn at it, centred in the 32 px box
+    font-size: var(--product-mark-size, #{rem(32)});
   }
   &.whiteIcon {
     svg {
@@ -11,7 +12,8 @@
   }
   &.primaryIcon {
     svg {
-      fill: var(--primary-color) !important;
+      // productMarkColor (index.jsx), the one colour of every product mark
+      fill: var(--product-mark-color) !important;
     }
   }
   &.hover {

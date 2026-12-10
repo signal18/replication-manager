@@ -41,6 +41,7 @@ import { clearClusters, getMonitoredData, setServerActiveStatus } from '../../re
 import { globalClustersService } from '../../services/globalClustersService'
 import { crashRejoinNeedsAttention } from '../../utility/crashPill'
 import { hasActiveReseed, getActiveReseeds } from '../../utility/reseedProgress'
+import { formatBytes } from '../../utility/formatBytes'
 
 // Go zero-time serialises as 0001-01-01 → render as "—".
 const fmtTs = (t) => (!t || String(t).startsWith('0001-01-01')) ? '—' : new Date(t).toLocaleString()
@@ -482,12 +483,11 @@ function Navbar({ username, user }) {
                 // since when, bytes = against the previous backup's size, schema = per
                 // table from the dump's verbose stream. A report, it gates nothing.
                 const rows = clusterData.backupsInProgress
-                const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? (b / 1e3).toFixed(0) + ' KB' : b + ' B')
                 const fmtDur = (sec) => (sec >= 3600 ? Math.floor(sec / 3600) + 'h' + Math.floor((sec % 3600) / 60) + 'm' : sec >= 60 ? Math.floor(sec / 60) + 'm' + (sec % 60) + 's' : sec + 's')
                 const line = (r) => {
                   const who = r.server ? `${r.kind} ${r.server}` : `${r.kind} ${r.task}`
-                  const pct = r.percent >= 0 ? `${Math.round(r.percent)}%` : fmtBytes(r.bytesDone || 0)
-                  const rate = r.rateBytesPerS > 0 ? ` at ${fmtBytes(r.rateBytesPerS)}/s` : ''
+                  const pct = r.percent >= 0 ? `${Math.round(r.percent)}%` : formatBytes(r.bytesDone || 0, 1)
+                  const rate = r.rateBytesPerS > 0 ? ` at ${formatBytes(r.rateBytesPerS, 1)}/s` : ''
                   const eta = r.etaSeconds >= 0 ? `, ETA ${fmtDur(r.etaSeconds)}` : ''
                   const tbl = r.currentTable ? `, table ${r.currentTable} (${r.tablesDone}/${r.tablesTotal})` : ''
                   const since = r.started ? `, since ${new Date(r.started).toLocaleTimeString()}` : ''

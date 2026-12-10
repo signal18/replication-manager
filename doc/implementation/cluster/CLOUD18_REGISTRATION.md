@@ -133,7 +133,7 @@ itself. Smallest design that makes it possible: a back-office endpoint "re-issue
 URI" that takes the instance's realm access token as bearer, verifies it (issuer, audience, verified
 email), checks with its own GitLab token that the account is Maintainer of the URI's project, creates one
 project token per project under the instance's token name (revoking the previous ones of that name), and
-returns them over TLS. That design was rejected (a replication-manager never talks to
+returns them over TLS. Design: `CLOUD18_GIT_TOKEN_REISSUE.md` (rejected: a replication-manager never talks to
 the back-office tools); the kept password and the automatic re-registration below replace it.
 
 **Registration state in the clusters.** A cluster's checks of the registration (CINF0001, the Cloud18

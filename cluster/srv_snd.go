@@ -24,7 +24,6 @@ func (server *ServerMonitor) GetDatabaseMetrics() []graphite.Metric {
 	cluster := server.GetCluster()
 	cg := cluster.ClusterGraphite
 
-	replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-")
 	hostname := server.graphiteHostname()
 	var metrics []graphite.Metric
 	// SlaveStatus is nil once a reset (unprovision, rejoin) cleared the server's tracked
@@ -144,7 +143,7 @@ func (server *ServerMonitor) GetDatabaseMetrics() []graphite.Metric {
 
 	for _, v := range server.PFSQueries.ToNewMap() {
 		if isNumeric(v.Value) {
-			label := replacer.Replace(v.Digest)
+			label := GraphiteToken(v.Digest)
 			if len(label) > 198 {
 				label = label[0:198]
 			}
@@ -217,7 +216,7 @@ func (server *ServerMonitor) GetDatabaseMetrics() []graphite.Metric {
 	// GUI. A display, never a billing ledger: over-plan accounting comes from the
 	// ResourceManager states (ResourceConsumedOverPlanAxes, WARN0213, ERR00112).
 	metrics = append(metrics, graphite.NewMetric(
-		fmt.Sprintf("resourcemanager.%s.plan_dbu", strings.ToUpper(replacer.Replace(cluster.Name))),
+		fmt.Sprintf("resourcemanager.%s.plan_dbu", strings.ToUpper(GraphiteToken(cluster.Name))),
 		strconv.FormatFloat(float64(cluster.GetPlanDbu()), 'f', 4, 64), time.Now().Unix()))
 	return metrics
 }

@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react'
 import styles from '../../styles.module.scss'
-import { Flex, HStack, Input, Tooltip, VStack, Text, Box } from '@chakra-ui/react'
+import { Flex, VStack, Box } from '@chakra-ui/react'
 import { createColumnHelper } from '@tanstack/react-table'
 import { useDispatch, useSelector } from 'react-redux'
-import { DataTable } from '../../../../components/DataTable'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
 import { isEqual } from 'lodash'
 import { getDatabaseService } from '../../../../redux/clusterSlice'
 import Toolbar from '../Toolbar'
@@ -11,14 +11,11 @@ import ShowMoreText from '../../../../components/ShowMoreText'
 
 function SlowQueries({ clusterName, dbId, selectedDBServer }) {
   const dispatch = useDispatch()
-  const [search, setSearch] = useState('')
-
   const {
     cluster: {
       database: { slowQueries }
     }
   } = useSelector((state) => state)
-  const [data, setData] = useState(slowQueries || [])
   const [allData, setAllData] = useState(slowQueries || [])
   const prevSlowQueries = useRef(slowQueries)
 
@@ -30,31 +27,11 @@ function SlowQueries({ clusterName, dbId, selectedDBServer }) {
     if (slowQueries?.length > 0) {
       if (!isEqual(slowQueries, prevSlowQueries.current)) {
         setAllData(slowQueries)
-        setData(searchData(slowQueries))
-
         // Update the previous slowQueries value
         prevSlowQueries.current = slowQueries
       }
     }
   }, [slowQueries])
-
-  useEffect(() => {
-    setData(searchData(allData))
-  }, [search])
-
-  const searchData = (serverData) => {
-    const searchedData = serverData.filter((x) => {
-      const searchValue = search.toLowerCase()
-      if (x.query.toLowerCase().includes(searchValue)) {
-        return x
-      }
-    })
-    return searchedData
-  }
-
-  const handleSearch = (e) => {
-    setSearch(e.target.value)
-  }
 
   const columnHelper = createColumnHelper()
 
@@ -69,8 +46,7 @@ function SlowQueries({ clusterName, dbId, selectedDBServer }) {
         enableSorting: true
       }),
       columnHelper.accessor((row) => row.shemaName || '-', {
-        header: 'Schema',
-        enableSorting: false
+        header: 'Schema'
       }),
       columnHelper.accessor((row) => row.query, {
         header: 'Query',
@@ -80,15 +56,15 @@ function SlowQueries({ clusterName, dbId, selectedDBServer }) {
       }),
       columnHelper.accessor((row) => row.execTimeTotal, {
         header: 'Exec Total time',
-        enableSorting: false
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.rowsScanned, {
         header: 'Rows examined',
-        enableSorting: false
+        sortingFn: numericSort
       }),
       columnHelper.accessor((row) => row.rowsSent, {
         header: 'Rows sent',
-        enableSorting: false
+        sortingFn: numericSort
       })
     ],
     []
@@ -97,23 +73,10 @@ function SlowQueries({ clusterName, dbId, selectedDBServer }) {
   return (
     <VStack className={styles.contentContainer}>
       <Flex className={styles.actions}>
-        <HStack gap='4'>
-          <HStack className={styles.search}>
-            <label htmlFor='search'>Search</label>
-            <Input id='search' type='search' onChange={handleSearch} />
-          </HStack>
-        </HStack>
         <Toolbar clusterName={clusterName} tab='slowQueries' dbId={dbId} selectedDBServer={selectedDBServer} />
       </Flex>
       <Box className={styles.tableContainer}>
-        <DataTable
-          key='slowQueries'
-          data={data}
-          columns={columns}
-          className={styles.table}
-          enablePagination={true}
-          enableSorting={true}
-        />
+        <DataGrid key='slowQueries' heading='Slow queries' data={allData} columns={columns} storageKey='serverSlowQueriesColumns' countLabel='queries' />
       </Box>
     </VStack>
   )

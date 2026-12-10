@@ -28,7 +28,7 @@ monitored clusters. Library `github.com/mark3labs/mcp-go`. Package `mcp/`
 - Tools call repman **in process** through the `RepmanProvider` interface (implemented by
   `*server.ReplicationManager` in `server/server_get.go`), not through the REST API.
 - 66 tools: 26 cluster, 22 database, 12 backup, 6 proxy, all registered (added 2026-09-25:
-  `cluster-sysbench-run`, `cluster-sysbench-cleanup`,
+  `cluster-sysbench-run`, `cluster-sysbench-cleanup`, `cluster-sysbench-stop`,
   `get-cluster-last-crash-lost-event`, `database-backup-logical`, `database-logical-backup-splitdump`,
   `database-restore-logical-backup`, `database-restore-physical-backup`). There is no global
   read-only switch (removed 2026-09-25): read-only versus read-write is a property of the
@@ -185,7 +185,7 @@ Three MCP tools take the same request (`db_image`, `db_count`, `dbu` per databas
   fallback) before the status read: one retired instance still listed for sale held every
   quote past the proxy's 30 s, and no quote at all reached the assistant. Sorted creatable
   first, cheapest first.
-- `cloud18-create-cluster`: the plan with its quote, and with `confirm=true` the creation.
+- `cloud18-create-cluster`: the plan with its quote, and with `confirm=true` the creation. A cluster created on OpenSVC with the ZFS storage template (`prov-db-disk-fs` zfs) gets the split path layout: an inherited `nosplitpath` db tag is dropped at its creation (`Cluster.SplitPathAtCreation`, an INFO event says why), never on an existing cluster.
 
 **APU quoted = APU applied.** `prov-proxy-apu` is per proxy: each app holds 1 APU, the
 proxies share the rest equally, rounded down, at least 1 each (`proxyAPUOf`).
@@ -439,3 +439,28 @@ the app names against the infrastructure's `appTemplates` (the self-service stat
 carries them with the identity `domain` / `subDomain` / `zone` / `gatewayDomain`), refuses
 a template the infrastructure does not have, and answers `apps: [{name, template, url}]`,
 the URL the template's primary route gives once provisioned.
+
+## The DuckDB analytic child (2026-11-27)
+
+A DuckDB child is an analytic child (`doc/implementation/cluster/CDC_CORE.md`, "The DuckDB
+child") of destination `duckdb`. No tool of its own creates it: `cluster-create-child`
+(`/actions/create-child`) with `destination=duckdb` and `tables` is the route, its plan
+(`confirm=false`) gives the image `ghcr.io/mariadb/duckdb:<parent release>` and one database.
+The three routes of the denormalize mode's indexes get one tool each (rule 6):
+
+| tool | route | grant |
+|---|---|---|
+| `list-cluster-analytic-indexes` | `GET /replication-plugin-index-list` | cluster-settings |
+| `cluster-set-analytic-index` | `POST /replication-plugin-index-actions/put` | cluster-settings |
+| `cluster-remove-analytic-index` | `POST /replication-plugin-index-actions/remove/{index}` (`index_name`) | cluster-settings |
+
+They call the cluster methods the REST handlers call (`PutReplicationPluginIndex`,
+`DeleteReplicationPluginIndex`, the pinned list refused). The object is `analytic-index`, the
+product's word (the GUI's Analytic Child settings), not the implementation's
+`replication-plugin`. The instructions carry the flow in a few lines, and the prompt
+`deploy-duckdb-child` (parent, tables) walks it: logical backup, plan, yes, create, states.
+
+No read tool for the feed (lag, GTID, last merge): the feed is shown as a replication link by
+the replication interface's CDC backend, which reads `Cluster.AnalyticFeedStatus()`; its tool
+will be that interface's. Until then the states CINF0017 and CINF0030 (`get-cluster-alerts`)
+carry it.

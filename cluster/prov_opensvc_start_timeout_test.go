@@ -86,7 +86,7 @@ func TestOpenSVCPauseContainerTimeoutAndPriority(t *testing.T) {
 	if got := cluster.OpenSVCGetAppDefaultSection(app)["priority"]; got != openSVCPriorityApp {
 		t.Fatalf("app priority: want %s, got %q", openSVCPriorityApp, got)
 	}
-	app.AppConfig.ProvAppConfigurator = "postgres"
+	app.AppConfig.AppMonitorMode = AppMonitorModePostgres
 	if got := cluster.OpenSVCGetAppDefaultSection(app)["priority"]; got != openSVCPriorityDatabase {
 		t.Fatalf("engine server priority: want %s, got %q", openSVCPriorityDatabase, got)
 	}

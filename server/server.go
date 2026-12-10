@@ -690,11 +690,58 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.TopologyStaging, "topology-staging", false, "Use topology staging")
 	flags.StringVar(&conf.TopologyStagingRefreshScript, "topology-staging-refresh-script", "", "Topology staging refresh script path. Empty will use copy of embedded template in working directory")
 	flags.StringVar(&conf.TopologyStagingPostDetachScript, "topology-staging-post-detach-script", "", "Topology staging post detach script path. Empty will not execute anything")
-	flags.StringVar(&conf.ReplicationPluginDestination, "replication-plugin-destination", "", "Analytic child: the destination plugin (replplugin-<name>) that makes and feeds the copies of replication-plugin-tables at the seed from the parent; empty: none")
+	flags.StringVar(&conf.ReplicationPluginDestination, "replication-plugin-destination", "", "Analytic child: the destination plugin (repl-mariadb-duckdb-cdc, or its short name duckdb; the binary repl-<source>-<target>-cdc, or replplugin-<name>) that makes and feeds the copies of replication-plugin-tables at the seed from the parent; empty: none")
 	flags.StringVar(&conf.ReplicationPluginTables, "replication-plugin-tables", "", "Analytic child: the tables the destination plugin copies, comma separated schema.table or schema.* (empty: none)")
 	flags.StringVar(&conf.ReplicationPluginSource, "replication-plugin-source", "master", "ColumnStore or analytic child: the parent server whose binlog the replication plugin reads, master (followed after a failover) or host:port of a dedicated replica")
 	flags.IntVar(&conf.ReplicationPluginCheckpointInterval, "replication-plugin-checkpoint-interval", 10, "ColumnStore or analytic child: seconds of binlog per checkpoint of the replication plugin")
-	flags.IntVar(&conf.ReplicationPluginMergeInterval, "replication-plugin-merge-interval", 0, "ColumnStore or analytic child: seconds between two merges of the InnoDB staging into the destination; 0 applies each checkpoint to the destination")
+	flags.IntVar(&conf.ReplicationPluginStallTimeout, "replication-plugin-stall-timeout", 600, "CDC feed: seconds of a window after which a feed that has work (an init, checkpoints waiting) and applied and read nothing, or whose backlog would take more than 6 windows at its pace, opens WARN0372 naming its indexes and pace; 0 never")
+	flags.IntVar(&conf.ReplicationPluginSubscriberTimeout, "replication-plugin-subscriber-timeout", 300, "S3 publish: seconds without news from a reader of the stream (its subscriber object's last-seen time) before its external replica is SlaveErr; 0 never")
+	flags.Float64Var(&conf.ReplicationPluginRestoreBatchGB, "replication-plugin-restore-batch-gb", 1, "Analytic child: the size of one part of an index's init, a build or a reload, in GB (its rows' encoded bytes, whatever their width; spooled to disk, never held in memory; 0.01 to 4); a seed's restore checkpoint takes it up to 256 MB")
+	flags.IntVar(&conf.ReplicationPluginSortKeyMemoryMB, "replication-plugin-sort-key-memory-mb", 256, "Analytic child: the memory, in MB, the sort of one version part by its index's sort-key may take in the plugin (32 bytes a row: 256 MB holds about 8M rows); a part with more rows is sorted in runs of what it holds, each sorted alone, and WARN0385 says so. 0: 256")
+	flags.IntVar(&conf.ReplicationPluginInitWriterMemoryMB, "replication-plugin-init-writer-memory-mb", 0, "Analytic child: the memory, in MB, an index init's writers may take on the target at once: the plugin runs at most this over the engine's per-writer cost writers (a MyRocks load session 160 MB in one transaction, 64 MB committing every replication-plugin-rocksdb-commit-rows rows), never more than replication-plugin-threads. 0: an eighth of prov-db-memory")
+	flags.IntVar(&conf.ReplicationPluginRocksdbCommitRows, "replication-plugin-rocksdb-commit-rows", 1000, "Analytic child: a version's init part loaded into a MyRocks table commits every this many rows (rocksdb_commit_in_the_middle and rocksdb_bulk_load_size on the load's session only, given back after; never the live stream, never another engine): small commits group, one writer costs less memory. 0: one transaction per part")
+	flags.IntVar(&conf.ReplicationPluginMaxPendingMB, "replication-plugin-max-pending-mb", 0, "Analytic child: the most compressed checkpoints, in MB, a CDC plugin's publisher holds in its local queue before its reader applies them; past it the publisher waits (the index status says so). 0: max(1024, replication-plugin-threads x 512), room for two load windows of one gigabyte parts")
+	flags.Float64Var(&conf.ReplicationPluginSpoolMaxGB, "replication-plugin-spool-max-gb", 64, "Analytic child: the most a build's spool may hold on disk, in GB, while an init read by one source session (no BACKUP privilege, or one thread) streams its one SELECT ahead of the uploads; past it, or under 10% free on its filesystem, the build fails with the reason. 0 reads that source by ranges, pausing between them")
+	flags.IntVar(&conf.ReplicationPluginPackThreads, "replication-plugin-pack-threads", 0, "Analytic child: the partitions of a new version packed (packed Aria) or published (S3) at once at its init-end, each written by one session into an Aria table of its own (0: replication-plugin-threads; 0 to 64)")
+	flags.IntVar(&conf.ReplicationPluginRebuildThreads, "replication-plugin-rebuild-threads", 1, "Analytic child: the partitions a destination rebuilds at once (the S3 archive), independent of replication-plugin-threads (1 to 64; MariaDB 12.3's S3 engine is safe with 1)")
+	flags.IntVar(&conf.ReplicationPluginDdlTimeout, "replication-plugin-ddl-timeout", 0, "CDC: seconds one long statement on the target may run, a pack or convert ALTER, a partition's rebuild, a load table's rebuild (0: each statement's default, 30 min a rebuild, 10 min a load table's preparation)")
+	flags.BoolVar(&conf.ReplicationPluginManticorePerPartition, "replication-plugin-manticore-per-partition", true, "CDC Manticore index with a partitioning: one real-time table per partition under a distributed table of the index's name that the queries read (off: one real-time table); applied at the index's next init or reload")
+	flags.IntVar(&conf.ReplicationPluginManticoreRtMemLimit, "replication-plugin-manticore-rt-mem-limit", 0, "CDC Manticore index: each real-time table's rt_mem_limit in MB (0: a quarter of the app's memory over its partitions, one table 1/32 of it, 128 to 2048); applied at the index's next init or reload")
+	flags.IntVar(&conf.ReplicationPluginSwitchTimeout, "replication-plugin-switch-timeout", 0, "CDC: seconds a version's switch (its RENAME or EXCHANGE, waiting for the readers' metadata locks) may wait on the target (0: 600)")
+	flags.IntVar(&conf.ReplicationPluginThreadsMax, "replication-plugin-threads-max", 0, "CDC: the most micro checkpoints in flight a reader's self-tuning reaches (from replication-plugin-threads, raised while the applied rows/s rise; its publisher cuts no more ahead), and the most checkpoint uploads its publisher runs at once (raised while the uploaded bytes/s rise; 1: one at a time); 0: 4 x replication-plugin-threads")
+	flags.BoolVar(&conf.ReplicationPluginReloadShadow, "replication-plugin-reload-shadow", true, "Analytic child: every build of an index (its first, a reload, a reseed) loads a new version (<table>_<uuid>, a table per partition exchanged into it) while the live version keeps serving, then switches it in by one RENAME TABLE; false empties the live table and loads it in place")
+	flags.BoolVar(&conf.ReplicationPluginLoadPkOrder, "replication-plugin-load-pk-order", true, "Analytic child: each partition's load table of a version has one writer at a time (the load's parallelism is the partitions'), so its rows land on contiguous pages and a cold scan reads them with InnoDB's read-ahead; false loads a large part's rows of one partition in slices at once, which interleaves their pages")
+	flags.BoolVar(&conf.ReplicationPluginInitLanes, "replication-plugin-init-lanes", true, "Analytic child: an init read by several source sessions reads lanes of its driving key at once (one per destination partition when it partitions by that key's leading column, else equal spans), each in key order: its parts hold several partitions and the build writes them at once; false reads the whole key in order, the parts of one partition after the other")
+	flags.BoolVar(&conf.ReplicationPluginLoadPkRebuild, "replication-plugin-load-pk-rebuild", false, "Analytic child: each InnoDB load table of a version is also rebuilt in primary-key order before it joins the version (ALTER TABLE ... FORCE, replication-plugin-threads at once): a second write of the whole version, off by default")
+	flags.BoolVar(&conf.ReplicationPluginIndexPkOnly, "replication-plugin-index-pk-only", true, "Denormalized CDC index: its target table gets its primary key only, the rows a change of a joined table reaches resolved on the source through the leading table (needs an index of the source on its foreign key columns, else refused for that index with the reason in its status); off, one lookup key per joined source table, as before. A table keeps its keys until its next reload")
+	flags.BoolVar(&conf.ReplicationPluginColumnstoreVersions, "replication-plugin-columnstore-versions", true, "Analytic child: a ColumnStore index builds its reloads as versions (a new table beside the live one, switched in by one RENAME TABLE, the live table serving until then); off, it empties the live table and builds in place")
+	flags.BoolVar(&conf.ReplicationPluginColumnstoreCpimport, "replication-plugin-columnstore-cpimport", false, "Analytic child: a ColumnStore index's version is loaded by cpimport on the database node (the jobs task cpimport, its rows streamed by the plugin over TCP: about 10 times LOAD DATA's speed), LOAD DATA when the node's preflight fails (/dev/shm, the ColumnStore ports, cpimport); needs scheduler-jobs-mode api")
+	flags.StringVar(&conf.ReplicationPluginS3Compression, "replication-plugin-s3-compression", "zlib", "Analytic child: the COMPRESSION_ALGORITHM of every table the CDC moves to the S3 engine (zlib, or none)")
+	flags.IntVar(&conf.ReplicationPluginThreads, "replication-plugin-threads", 2, "Analytic child: the workers that load an index's init, one partition each at a time (1 to 64)")
+	flags.IntVar(&conf.ReplicationPluginMergeInterval, "replication-plugin-merge-interval", 0, "ColumnStore or analytic child: seconds between two merges of the InnoDB staging into the destination; 0 applies each checkpoint to the destination, except an index on a column store (ColumnStore, DuckDB, S3), which then merges every 60 s")
+	flags.IntVar(&conf.ReplicationPluginMergeIntervalMax, "replication-plugin-merge-interval-max", 3600, "Analytic child: the longest merge period, in seconds, of an index that merges its staging (a column store): the period self-tunes to twice the average merge duration when that is longer than its merge interval, up to this (at most 86400); 0 gives 3600; equal to the merge interval turns the self-tuning off")
+	flags.BoolVar(&conf.ReplicationPluginFeedEnabled, "replication-plugin-feed-enabled", true, "CDC feed: the feed runs (its start and stop, from the GUI or the replication interface); off keeps its position and what it created on the source")
+	flags.StringVar(&conf.ReplicationPluginFeedSourceCluster, "replication-plugin-feed-source-cluster", "", "CDC feed into this cluster: the source cluster of another engine (PostgreSQL) whose changes the feed carries; empty: no feed")
+	flags.StringVar(&conf.ReplicationPluginFeedSchemaMap, "replication-plugin-feed-schema-map", "", "S3 CDC feed: the source schemas written into other databases of this cluster, source:destination comma separated (replication_manager_schema:tpcc); a change takes effect on a stream reset (the rows already applied stay where they are)")
+	flags.StringVar(&conf.ReplicationPluginFeedDatabase, "replication-plugin-feed-database", "", "CDC feed: the database of the source the feed reads (PostgreSQL streams one database)")
+	flags.StringVar(&conf.ReplicationPluginFeedTables, "replication-plugin-feed-tables", "", "CDC feed: the source tables carried, comma separated schema.table or schema.*")
+	flags.BoolVar(&conf.ReplicationPluginFeedCreateSourceObjects, "replication-plugin-feed-create-source-objects", false, "CDC feed: allow the feed to create its publication and replication slot on the source (a change of the source database: off by default)")
+	flags.IntVar(&conf.ReplicationPluginFeedRetainedMax, "replication-plugin-feed-retained-max", 10240, "CDC feed: MB of WAL the feed's replication slot may keep on the source; above, the feed drops its own slot, stops, and needs a new initial load")
+	flags.BoolVar(&conf.ReplicationPluginPublishEnabled, "replication-plugin-publish-enabled", false, "S3 CDC stream, source side: publish the tables of replication-plugin-publish-tables into the bucket")
+	flags.StringVar(&conf.ReplicationPluginPublishTables, "replication-plugin-publish-tables", "", "S3 CDC stream, source side: the tables published, comma separated schema.table or schema.* (table mode, init by select on a consistent snapshot)")
+	flags.StringVar(&conf.ReplicationPluginPublishS3Provider, "replication-plugin-publish-s3-provider", "", "S3 CDC stream, source side: the S3 provider of the cluster the stream goes to; empty: no stream (the off switch)")
+	flags.StringVar(&conf.ReplicationPluginPublishS3Bucket, "replication-plugin-publish-s3-bucket", "", "S3 CDC stream, source side: the bucket; empty: the provider's own bucket. The stream's path in it is publishers/<plugin>/<instance uri>/<cluster>, under the Cloud18 account's folder with the Cloud18 SSO")
+	flags.StringVar(&conf.ReplicationPluginPublishCloud18User, "replication-plugin-publish-cloud18-user", "", "S3 CDC stream, source side, Cloud18 SSO provider: the Cloud18 account the stream runs as, recorded when a Cloud18 user starts it (its folder in the bucket); cleared to change it")
+	flags.StringVar(&conf.ReplicationPluginPublishCloud18Password, "replication-plugin-publish-cloud18-password", "", "S3 CDC stream, source side, Cloud18 SSO provider: the password of replication-plugin-publish-cloud18-user when it is not the account this replication-manager is registered with (encrypted in the credential store)")
+	flags.StringVar(&conf.ReplicationPluginPublishStartedBy, "replication-plugin-publish-started-by", "", "S3 CDC stream, source side, Cloud18 SSO provider: who started the link, recorded with the account it runs as (an instance admin starts it as the registered account); cleared with it")
+	flags.StringVar(&conf.ReplicationPluginFeedS3Provider, "replication-plugin-feed-s3-provider", "", "S3 CDC stream, destination side: the S3 provider of the cluster the stream is read from; empty: no S3 feed (the off switch)")
+	flags.StringVar(&conf.ReplicationPluginFeedS3Bucket, "replication-plugin-feed-s3-bucket", "", "S3 CDC stream, destination side: the bucket; empty: the provider's own bucket")
+	flags.StringVar(&conf.ReplicationPluginFeedS3SourceUri, "replication-plugin-feed-s3-source-uri", "", "S3 CDC stream, destination side: the URI of the source replication-manager (domain.subdomain.zone), the first part of the stream's path in the bucket")
+	flags.StringVar(&conf.ReplicationPluginFeedS3SourceCluster, "replication-plugin-feed-s3-source-cluster", "", "S3 CDC stream, destination side: the source cluster, in the stream's path")
+	flags.StringVar(&conf.ReplicationPluginFeedS3Plugin, "replication-plugin-feed-s3-plugin", "repl-mariadb-mariadb-cdc", "S3 CDC stream, destination side: the replication plugin of the stream, in its path and the plugin that applies it")
+	flags.StringVar(&conf.ReplicationPluginFeedCloud18User, "replication-plugin-feed-cloud18-user", "", "S3 CDC stream, destination side, Cloud18 SSO provider: the Cloud18 account the feed runs as, recorded when a Cloud18 user starts it (the source's account: the same folder); cleared to change it")
+	flags.StringVar(&conf.ReplicationPluginFeedCloud18Password, "replication-plugin-feed-cloud18-password", "", "S3 CDC stream, destination side, Cloud18 SSO provider: the password of replication-plugin-feed-cloud18-user when it is not the account this replication-manager is registered with (encrypted in the credential store)")
+	flags.StringVar(&conf.ReplicationPluginFeedStartedBy, "replication-plugin-feed-started-by", "", "S3 CDC stream, destination side, Cloud18 SSO provider: who started the link, recorded with the account it runs as (an instance admin starts it as the registered account); cleared with it")
 	flags.StringVar(&conf.StagingProxyHosts, "staging-proxy-hosts", "", "Staging proxy hosts list to monitor separated by commas")
 	flags.StringVar(&conf.StagingServerHost, "staging-server-host", "", "Staging database host")
 
@@ -735,6 +782,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.AutorejoinSemisync, "autorejoin-flashback-on-sync", true, "Automatic rejoin failed leader via flashback if semisync SYNC ")
 	flags.BoolVar(&conf.AutorejoinNoSemisync, "autorejoin-flashback-on-unsync", false, "Automatic rejoin failed leader flashback if semisync NOT SYNC ")
 	flags.BoolVar(&conf.AutorejoinFlashback, "autorejoin-flashback", false, "Automatic rejoin ahead failed leader via binlog flashback")
+	flags.BoolVar(&conf.AutorejoinAsyncFlashbackDropBinlog, "autorejoin-async-flashback-drop-binlog", true, "After the flashback of an asynchronous failed leader, drop its binary log (its lost events copied first) and set its gtid_binlog_state to the rejoin position; false keeps it, and with gtid_strict_mode the rejoin position is then refused (error 1947)")
+	flags.IntVar(&conf.AutorejoinAsyncFlashbackDropBinlogMaxTransactions, "autorejoin-async-flashback-drop-binlog-max-transactions", 10000, "Most lost transactions the flashback rejoin drops the binary log for; above it the binary log is kept and the rejoin falls back to a reseed (0 = the default, 10000)")
 	flags.BoolVar(&conf.AutorejoinZFSFlashback, "autorejoin-zfs-flashback", false, "Automatic rejoin ahead failed leader via previous ZFS snapshot")
 	flags.BoolVar(&conf.AutorejoinMysqldump, "autorejoin-mysqldump", false, "Automatic rejoin ahead failed leader via direct current master dump")
 	flags.BoolVar(&conf.AutorejoinPhysicalBackup, "autorejoin-physical-backup", false, "Automatic rejoin ahead failed leader via reseed previous phyiscal backup")
@@ -757,6 +806,24 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.TeamsUrl, "alert-teams-url", "", "Teams url channel for alerts")
 	flags.StringVar(&conf.TeamsProxyUrl, "alert-teams-proxy-url", "", "Proxy url for Teams Webhook")
 	flags.StringVar(&conf.TeamsAlertState, "alert-teams-state", "", "State Code for Teams Alert : ERR|WARN|INFO")
+
+	flags.IntVar(&conf.AlertQueueLimit, "alert-queue-limit", 1000, "Max alerts waiting to be sent, per alert channel. When a channel does not keep up (down, slow), the oldest waiting alert is dropped and counted (WARN0360). <= 0 falls back to this default, never unbounded")
+	flags.IntVar(&conf.AlertSendTimeout, "alert-send-timeout", 10, "Timeout in seconds of one alert send to Teams or Pushover")
+	flags.IntVar(&conf.AlertScriptTimeout, "alert-script-timeout", 300, "Timeout in seconds of one run of alert-script, killed after it")
+	flags.BoolVar(&conf.AlertAlertmanager, "alert-alertmanager", false, "Send the alerts of monitoring-alert-trigger to Prometheus Alertmanager")
+	flags.StringVar(&conf.AlertAlertmanagerURL, "alert-alertmanager-url", "", "Prometheus Alertmanager URLs, comma separated (http://am1:9093,http://am2:9093): every peer gets the alerts")
+	flags.StringVar(&conf.AlertAlertmanagerUser, "alert-alertmanager-user", "", "Prometheus Alertmanager basic auth user")
+	flags.StringVar(&conf.AlertAlertmanagerPassword, "alert-alertmanager-password", "", "Prometheus Alertmanager basic auth password (a secret: encrypted in the config, never logged)")
+	flags.StringVar(&conf.AlertAlertmanagerBearerToken, "alert-alertmanager-bearer-token", "", "Prometheus Alertmanager bearer token, wins over basic auth (a secret: encrypted in the config, never logged)")
+	flags.BoolVar(&conf.AlertAlertmanagerTLSSkipVerify, "alert-alertmanager-tls-skip-verify", false, "Do not verify the TLS certificate of Prometheus Alertmanager")
+	flags.IntVar(&conf.AlertAlertmanagerTimeout, "alert-alertmanager-timeout", 10, "Timeout in seconds of one post to Prometheus Alertmanager")
+	flags.IntVar(&conf.AlertAlertmanagerResendInterval, "alert-alertmanager-resend-interval", 60, "Interval in seconds at which the firing alerts are posted again to Prometheus Alertmanager, shorter than its resolve_timeout (default 5m)")
+	flags.BoolVar(&conf.AlertTelegram, "alert-telegram", false, "Send the alerts of monitoring-alert-trigger and the server state changes to Telegram")
+	flags.StringVar(&conf.AlertTelegramBotToken, "alert-telegram-bot-token", "", "Telegram bot token (a secret: encrypted in the config, never logged)")
+	flags.StringVar(&conf.AlertTelegramChatID, "alert-telegram-chat-id", "", "Telegram chat ids, comma separated (a user or group id, -100... for a channel, or @channelname)")
+	flags.StringVar(&conf.AlertTelegramParseMode, "alert-telegram-parse-mode", "", "Telegram message format: empty for plain text, or MarkdownV2")
+	flags.StringVar(&conf.AlertTelegramAPIURL, "alert-telegram-api-url", "https://api.telegram.org", "Telegram Bot API base URL")
+	flags.IntVar(&conf.AlertTelegramTimeout, "alert-telegram-timeout", 10, "Timeout in seconds of one Telegram send")
 
 	conf.CheckType = "tcp"
 	flags.BoolVar(&conf.CheckReplFilter, "check-replication-filters", true, "Check that possible master have equal replication filters")
@@ -830,35 +897,33 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	conf.Daemon = true
 	flags.IntVar(&conf.CacheStaticMaxAge, "cache-static-max-age", 18000, "Cache Max Age Duration for static files")
 
-	if WithEnforce == "ON" {
-		flags.BoolVar(&conf.ForceSlaveReadOnly, "force-slave-readonly", true, "Automatically activate read only on slave")
-		flags.BoolVar(&conf.ForceSlaveHeartbeat, "force-slave-heartbeat", false, "Automatically activate heartbeat on slave")
-		flags.IntVar(&conf.ForceSlaveHeartbeatRetry, "force-slave-heartbeat-retry", 5, "Replication heartbeat retry on slave")
-		flags.IntVar(&conf.ForceSlaveHeartbeatTime, "force-slave-heartbeat-time", 3, "Replication heartbeat time")
-		flags.BoolVar(&conf.ForceSlaveGtid, "force-slave-gtid-mode", false, "Automatically activate gtid mode on slave")
-		flags.BoolVar(&conf.ForceSlaveGtidStrict, "force-slave-gtid-mode-strict", false, "Automatically activate GTID strict mode")
-		flags.BoolVar(&conf.ForceSlaveNoGtid, "force-slave-no-gtid-mode", false, "Automatically activate no gtid mode on slave")
-		flags.BoolVar(&conf.ForceSlaveSemisync, "force-slave-semisync", false, "Automatically activate semisync on slave")
-		flags.BoolVar(&conf.ForceBinlogRow, "force-binlog-row", false, "Automatically activate binlog row format on master")
-		flags.BoolVar(&conf.ForceBinlogAnnotate, "force-binlog-annotate", false, "Automatically activate annotate event")
-		flags.BoolVar(&conf.ForceBinlogSlowqueries, "force-binlog-slowqueries", false, "Automatically activate long replication statement in slow log")
-		flags.BoolVar(&conf.ForceBinlogChecksum, "force-binlog-checksum", false, "Automatically force  binlog checksum")
-		flags.BoolVar(&conf.ForceBinlogCompress, "force-binlog-compress", false, "Automatically force binlog compression")
-		flags.BoolVar(&conf.ForceBinlogPurge, "force-binlog-purge", false, "Automatically force binlog purge")
-		flags.BoolVar(&conf.ForceBinlogPurgeReplicas, "force-binlog-purge-replicas", false, "Automatically force binlog purge replicas based on oldest master binlog when master purged")
-		flags.BoolVar(&conf.ForceBinlogPurgeOnRestore, "force-binlog-purge-on-restore", false, "Automatically force binlog purge on restore")
-		flags.IntVar(&conf.ForceBinlogPurgeTotalSize, "force-binlog-purge-total-size", 0, "With force-binlog-purge, the binlog budget in GB: the primary's binlogs beyond it are purged (max_binlog_total_size on MariaDB 11.4+); 0 follows the disk: (plan disk - data) / 2 on a provisioned cluster, the binlogs plus half the free space of the measured data disk, else 30; never below two binlog files")
-		flags.IntVar(&conf.ForceBinlogPurgeMinReplica, "force-binlog-purge-min-replica", 1, "Minimum of replica(s) needed for purging binary log")
-		flags.BoolVar(&conf.ForceDiskRelayLogSizeLimit, "force-disk-relaylog-size-limit", false, "Automatically limit the size of relay log on disk ")
-		flags.Uint64Var(&conf.ForceDiskRelayLogSizeLimitSize, "force-disk-relaylog-size-limit-size", 1000000000, "Automatically limit the size of relay log on disk to 1G")
-		flags.BoolVar(&conf.ForceInmemoryBinlogCacheSize, "force-inmemory-binlog-cache-size", false, "Automatically adapt binlog cache size based on monitoring")
-		flags.BoolVar(&conf.ForceSlaveStrict, "force-slave-strict", false, "Slave mode to error when replica diverge")
-		flags.BoolVar(&conf.ForceSlaveIdempotent, "force-slave-idempotent", false, "Slave mode to repair when replica diverge using full master row event")
-		flags.StringVar(&conf.ForceSlaveParallelMode, "force-slave-parallel-mode", "", "serialized|minimal|conservative|optimistic|aggressive| empty for no enforcement")
-		flags.BoolVar(&conf.ForceSyncBinlog, "force-sync-binlog", false, "Automatically force master crash safe")
-		flags.BoolVar(&conf.ForceSyncInnoDB, "force-sync-innodb", false, "Automatically force master innodb crash safe")
-		flags.BoolVar(&conf.ForceNoslaveBehind, "force-noslave-behind", false, "Automatically force no slave behing")
-	}
+	flags.BoolVar(&conf.ForceSlaveReadOnly, "force-slave-readonly", true, "Automatically activate read only on slave")
+	flags.BoolVar(&conf.ForceSlaveHeartbeat, "force-slave-heartbeat", false, "Automatically activate heartbeat on slave")
+	flags.IntVar(&conf.ForceSlaveHeartbeatRetry, "force-slave-heartbeat-retry", 5, "Replication heartbeat retry on slave")
+	flags.IntVar(&conf.ForceSlaveHeartbeatTime, "force-slave-heartbeat-time", 3, "Replication heartbeat time")
+	flags.BoolVar(&conf.ForceSlaveGtid, "force-slave-gtid-mode", false, "Automatically activate gtid mode on slave")
+	flags.BoolVar(&conf.ForceSlaveGtidStrict, "force-slave-gtid-mode-strict", false, "Automatically activate GTID strict mode")
+	flags.BoolVar(&conf.ForceSlaveNoGtid, "force-slave-no-gtid-mode", false, "Automatically activate no gtid mode on slave")
+	flags.BoolVar(&conf.ForceSlaveSemisync, "force-slave-semisync", false, "Automatically activate semisync on slave")
+	flags.BoolVar(&conf.ForceBinlogRow, "force-binlog-row", false, "Automatically activate binlog row format on master")
+	flags.BoolVar(&conf.ForceBinlogAnnotate, "force-binlog-annotate", false, "Automatically activate annotate event")
+	flags.BoolVar(&conf.ForceBinlogSlowqueries, "force-binlog-slowqueries", false, "Automatically activate long replication statement in slow log")
+	flags.BoolVar(&conf.ForceBinlogChecksum, "force-binlog-checksum", false, "Automatically force  binlog checksum")
+	flags.BoolVar(&conf.ForceBinlogCompress, "force-binlog-compress", false, "Automatically force binlog compression")
+	flags.BoolVar(&conf.ForceBinlogPurge, "force-binlog-purge", false, "Automatically force binlog purge")
+	flags.BoolVar(&conf.ForceBinlogPurgeReplicas, "force-binlog-purge-replicas", false, "Automatically force binlog purge replicas based on oldest master binlog when master purged")
+	flags.BoolVar(&conf.ForceBinlogPurgeOnRestore, "force-binlog-purge-on-restore", false, "Automatically force binlog purge on restore")
+	flags.IntVar(&conf.ForceBinlogPurgeTotalSize, "force-binlog-purge-total-size", 0, "With force-binlog-purge, the binlog budget in GB: the primary's binlogs beyond it are purged (max_binlog_total_size on MariaDB 11.4+); 0 follows the disk: (plan disk - data) / 2 on a provisioned cluster, the binlogs plus half the free space of the measured data disk, else 30; never below two binlog files")
+	flags.IntVar(&conf.ForceBinlogPurgeMinReplica, "force-binlog-purge-min-replica", 1, "Minimum of replica(s) needed for purging binary log")
+	flags.BoolVar(&conf.ForceDiskRelayLogSizeLimit, "force-disk-relaylog-size-limit", false, "Automatically limit the size of relay log on disk ")
+	flags.Uint64Var(&conf.ForceDiskRelayLogSizeLimitSize, "force-disk-relaylog-size-limit-size", 1000000000, "Automatically limit the size of relay log on disk to 1G")
+	flags.BoolVar(&conf.ForceInmemoryBinlogCacheSize, "force-inmemory-binlog-cache-size", false, "Automatically adapt binlog cache size based on monitoring")
+	flags.BoolVar(&conf.ForceSlaveStrict, "force-slave-strict", false, "Slave mode to error when replica diverge")
+	flags.BoolVar(&conf.ForceSlaveIdempotent, "force-slave-idempotent", false, "Slave mode to repair when replica diverge using full master row event")
+	flags.StringVar(&conf.ForceSlaveParallelMode, "force-slave-parallel-mode", "", "serialized|minimal|conservative|optimistic|aggressive| empty for no enforcement")
+	flags.BoolVar(&conf.ForceSyncBinlog, "force-sync-binlog", false, "Automatically force master crash safe")
+	flags.BoolVar(&conf.ForceSyncInnoDB, "force-sync-innodb", false, "Automatically force master innodb crash safe")
+	flags.BoolVar(&conf.ForceNoslaveBehind, "force-noslave-behind", false, "Automatically force no slave behing")
 
 	flags.BoolVar(&conf.HttpServ, "http-server", true, "Start the HTTP server")
 	flags.BoolVar(&conf.ApiServ, "api-server", true, "Start the API HTTPS server")
@@ -885,16 +950,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.HttpRefreshInterval, "http-refresh-interval", 4000, "Http refresh interval in ms")
 	flags.IntVar(&conf.SessionLifeTime, "http-session-lifetime", 3600, "Http Session life time ")
 
-	if WithMail == "ON" {
-		flags.StringVar(&conf.MailFrom, "mail-from", "mrm@localhost", "Alert email sender")
-		flags.StringVar(&conf.MailTo, "mail-to", "", "Alert email recipients, separated by commas")
-		flags.StringVar(&conf.MailSMTPAddr, "mail-smtp-addr", "localhost:25", "Alert email SMTP server address, in host:[port] format")
-		flags.StringVar(&conf.MailSMTPUser, "mail-smtp-user", "", "SMTP user")
-		flags.StringVar(&conf.MailSMTPPassword, "mail-smtp-password", "", "SMTP password")
-		flags.BoolVar(&conf.MailSMTPTLSSkipVerify, "mail-smtp-tls-skip-verify", false, "Use TLS with skip verify")
-		flags.IntVar(&conf.MailMaxPool, "mail-max-pool", 0, "Max pool of SMTP connection. 0 means no pool")
-		flags.IntVar(&conf.MailTimeout, "mail-timeout", 5, "Mail timeout in seconds when using pool. 0 means no timeout, default 5")
-	}
+	flags.StringVar(&conf.MailFrom, "mail-from", "mrm@localhost", "Alert email sender")
+	flags.StringVar(&conf.MailTo, "mail-to", "", "Alert email recipients, separated by commas")
+	flags.StringVar(&conf.MailSMTPAddr, "mail-smtp-addr", "localhost:25", "Alert email SMTP server address, in host:[port] format")
+	flags.StringVar(&conf.MailSMTPUser, "mail-smtp-user", "", "SMTP user")
+	flags.StringVar(&conf.MailSMTPPassword, "mail-smtp-password", "", "SMTP password")
+	flags.BoolVar(&conf.MailSMTPTLSSkipVerify, "mail-smtp-tls-skip-verify", false, "Use TLS with skip verify")
+	flags.IntVar(&conf.MailMaxPool, "mail-max-pool", 0, "Max pool of SMTP connection. 0 means no pool")
+	flags.IntVar(&conf.MailTimeout, "mail-timeout", 5, "Mail timeout in seconds when using pool. 0 means no timeout, default 5")
 
 	flags.BoolVar(&conf.PRXServersReadOnMaster, "proxy-servers-read-on-master", false, "Should RO route via proxies point to master")
 	flags.BoolVar(&conf.PRXServersReadOnMasterNoSlave, "proxy-servers-read-on-master-no-slave", true, "Should RO route via proxies point to master when no more replicats")
@@ -906,46 +969,27 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	externalprx := new(cluster.ExternalProxy)
 	externalprx.AddFlags(flags, conf)
 
-	if WithMaxscale == "ON" {
-		maxscaleprx := new(cluster.MaxscaleProxy)
-		maxscaleprx.AddFlags(flags, conf)
-	}
+	maxscaleprx := new(cluster.MaxscaleProxy)
+	maxscaleprx.AddFlags(flags, conf)
 
 	proxyjanitorprx := new(cluster.ProxyJanitor)
 	proxyjanitorprx.AddFlags(flags, conf)
 
 	// TODO: this seems dead code / unimplemented
 	// start
-	if WithMySQLRouter == "ON" {
-		flags.BoolVar(&conf.MysqlRouterOn, "mysqlrouter", false, "MySQLRouter proxy server is query for backend status")
-		flags.BoolVar(&conf.MysqlRouterDebug, "mysqlrouter-debug", true, "MySQLRouter log debug")
-		flags.IntVar(&conf.MysqlRouterLogLevel, "log-level-mysqlrouter", 1, "MySQLRouter log debug level")
-		flags.StringVar(&conf.MysqlRouterHosts, "mysqlrouter-servers", "127.0.0.1", "MaxScale hosts ")
-		flags.StringVar(&conf.MysqlRouterPort, "mysqlrouter-port", "6603", "MySQLRouter admin port")
-		flags.StringVar(&conf.MysqlRouterUser, "mysqlrouter-user", "admin", "MySQLRouter admin user")
-		flags.StringVar(&conf.MysqlRouterPass, "mysqlrouter-pass", "mariadb", "MySQLRouter admin password")
-		flags.IntVar(&conf.MysqlRouterWritePort, "mysqlrouter-write-port", 3306, "MySQLRouter read-write port to leader")
-		flags.IntVar(&conf.MysqlRouterReadPort, "mysqlrouter-read-port", 3307, "MySQLRouter load balance read port to all nodes")
-		flags.IntVar(&conf.MysqlRouterReadWritePort, "mysqlrouter-read-write-port", 3308, "MySQLRouter load balance read port to all nodes")
-	}
+	// The mysqlrouter-* flags were registered by no build (WithMySQLRouter was never set):
+	// they stay unregistered in the one build (#2444), so no default secret
+	// (mysqlrouter-pass) appears in any instance. The config fields remain.
 	// end of dead code
 
-	if WithMariadbshardproxy == "ON" {
-		mdbsprx := new(cluster.MariadbShardProxy)
-		mdbsprx.AddFlags(flags, conf)
-	}
-	if WithHaproxy == "ON" {
-		haprx := new(cluster.HaproxyProxy)
-		haprx.AddFlags(flags, conf)
-	}
-	if WithProxysql == "ON" {
-		proxysqlprx := new(cluster.ProxySQLProxy)
-		proxysqlprx.AddFlags(flags, conf)
-	}
-	if WithSphinx == "ON" {
-		sphinxprx := new(cluster.SphinxProxy)
-		sphinxprx.AddFlags(flags, conf)
-	}
+	mdbsprx := new(cluster.MariadbShardProxy)
+	mdbsprx.AddFlags(flags, conf)
+	haprx := new(cluster.HaproxyProxy)
+	haprx.AddFlags(flags, conf)
+	proxysqlprx := new(cluster.ProxySQLProxy)
+	proxysqlprx.AddFlags(flags, conf)
+	sphinxprx := new(cluster.SphinxProxy)
+	sphinxprx.AddFlags(flags, conf)
 
 	myproxyprx := new(cluster.MyProxyProxy)
 	myproxyprx.AddFlags(flags, conf)
@@ -953,38 +997,32 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	consulprx := new(cluster.ConsulProxy)
 	consulprx.AddFlags(flags, conf)
 
-	if WithSpider == "ON" {
-		flags.BoolVar(&conf.Spider, "spider", false, "Turn on spider detection")
-	}
+	flags.BoolVar(&conf.Spider, "spider", false, "Turn on spider detection")
 
-	if WithMonitoring == "ON" {
-		flags.IntVar(&conf.GraphiteCarbonPort, "graphite-carbon-port", 2003, "Graphite Carbon Metrics TCP & UDP port")
-		flags.IntVar(&conf.GraphiteCarbonApiPort, "graphite-carbon-api-port", 10002, "Graphite Carbon API port")
-		flags.IntVar(&conf.GraphiteCarbonServerPort, "graphite-carbon-server-port", 10003, "Graphite Carbon HTTP port")
-		flags.IntVar(&conf.GraphiteCarbonLinkPort, "graphite-carbon-link-port", 7002, "Graphite Carbon Link port")
-		flags.IntVar(&conf.GraphiteCarbonPicklePort, "graphite-carbon-pickle-port", 2004, "Graphite Carbon Pickle port")
-		flags.IntVar(&conf.GraphiteCarbonPprofPort, "graphite-carbon-pprof-port", 7007, "Graphite Carbon Pickle port")
-		flags.StringVar(&conf.GraphiteCarbonHost, "graphite-carbon-host", "127.0.0.1", "Graphite monitoring host")
-		flags.BoolVar(&conf.GraphiteMetrics, "graphite-metrics", true, "Enable Graphite monitoring")
-		flags.IntVar(&conf.GraphiteMetricsQueueLimit, "graphite-metrics-queue-limit", 100000, "Max metrics buffered in memory awaiting flush to the carbon sink. Oldest are dropped once exceeded (protects against unbounded growth when the sink is slow/unreachable). <= 0 falls back to this default, never unbounded")
-		flags.BoolVar(&conf.GraphiteEmbedded, "graphite-embedded", true, "Enable Internal Graphite Carbon Server")
-		flags.BoolVar(&conf.GraphiteWhitelist, "graphite-whitelist", true, "Enable Whitelist")
-		flags.BoolVar(&conf.GraphiteBlacklist, "graphite-blacklist", false, "Enable Blacklist")
-		flags.StringVar(&conf.GraphiteWhitelistTemplate, "graphite-whitelist-template", "minimal", "Graphite default template for whitelist (none | minimal | grafana | all)")
-	}
+	flags.IntVar(&conf.GraphiteCarbonPort, "graphite-carbon-port", 2003, "Graphite Carbon Metrics TCP & UDP port")
+	flags.IntVar(&conf.GraphiteCarbonApiPort, "graphite-carbon-api-port", 10002, "Graphite Carbon API port")
+	flags.IntVar(&conf.GraphiteCarbonServerPort, "graphite-carbon-server-port", 10003, "Graphite Carbon HTTP port")
+	flags.IntVar(&conf.GraphiteCarbonLinkPort, "graphite-carbon-link-port", 7002, "Graphite Carbon Link port")
+	flags.IntVar(&conf.GraphiteCarbonPicklePort, "graphite-carbon-pickle-port", 2004, "Graphite Carbon Pickle port")
+	flags.IntVar(&conf.GraphiteCarbonPprofPort, "graphite-carbon-pprof-port", 7007, "Graphite Carbon Pickle port")
+	flags.StringVar(&conf.GraphiteCarbonHost, "graphite-carbon-host", "127.0.0.1", "Graphite monitoring host")
+	flags.BoolVar(&conf.GraphiteMetrics, "graphite-metrics", true, "Enable Graphite monitoring")
+	flags.IntVar(&conf.GraphiteMetricsQueueLimit, "graphite-metrics-queue-limit", 100000, "Max metrics buffered in memory awaiting flush to the carbon sink. Oldest are dropped once exceeded (protects against unbounded growth when the sink is slow/unreachable). <= 0 falls back to this default, never unbounded")
+	flags.BoolVar(&conf.GraphiteEmbedded, "graphite-embedded", true, "Enable Internal Graphite Carbon Server")
+	flags.BoolVar(&conf.GraphiteWhitelist, "graphite-whitelist", true, "Enable Whitelist")
+	flags.BoolVar(&conf.GraphiteBlacklist, "graphite-blacklist", false, "Enable Blacklist")
+	flags.StringVar(&conf.GraphiteWhitelistTemplate, "graphite-whitelist-template", "minimal", "Graphite default template for whitelist (none | minimal | grafana | all)")
 	//	flags.BoolVar(&conf.Heartbeat, "heartbeat-table", false, "Heartbeat for active/passive or multi mrm setup")
-	if WithArbitrationClient == "ON" {
-		flags.BoolVar(&conf.Arbitration, "arbitration-external", false, "Multi moninitor sas arbitration")
-		flags.StringVar(&conf.ArbitrationSasSecret, "arbitration-external-secret", "", "Secret for arbitration")
-		flags.StringVar(&conf.ArbitrationSasHosts, "arbitration-external-hosts", "https://arbitrator.cloud18.io", "Arbitrator address")
-		flags.IntVar(&conf.ArbitrationSasUniqueId, "arbitration-external-unique-id", 0, "Unique replication-manager instance idententifier")
-		flags.StringVar(&conf.ArbitrationPeerHosts, "arbitration-peer-hosts", "127.0.0.1:10001", "Peer replication-manager hosts http port")
-		flags.BoolVar(&conf.ArbitrationMinorityFreeze, "arbitration-minority-freeze", false, "Hold FLUSH TABLES WITH READ LOCK on a minority master during split brain (blocks even SUPER writes; released when the split resolves) — true protection read_only cannot give on MariaDB")
-		flags.StringVar(&conf.DBServersLocality, "db-servers-locality", "127.0.0.1", "List database servers that are in same network locality")
-		flags.StringVar(&conf.ArbitrationFailedMasterScript, "arbitration-failed-master-script", "", "External script when a master lost arbitration during split brain")
-		flags.IntVar(&conf.ArbitrationReadTimout, "arbitration-read-timeout", 800, "Read timeout for arbotration response in millisec don't woveload monitoring ticker in second")
-		flags.IntVar(&conf.ArbitrationVerdictStreak, "arbitration-verdict-streak", 3, "Consecutive arbitrator answers of one kind, in monitoring ticks, before a cluster changes status (looser) or the minority fail-safe fires (unreachable, or an arbitrator without its store); a winner resets the count; 1 = act on every answer, as before; the default of 3 delays a real loss by that many ticks in exchange for immunity to one bad answer")
-	}
+	flags.BoolVar(&conf.Arbitration, "arbitration-external", false, "Multi moninitor sas arbitration")
+	flags.StringVar(&conf.ArbitrationSasSecret, "arbitration-external-secret", "", "Secret for arbitration")
+	flags.StringVar(&conf.ArbitrationSasHosts, "arbitration-external-hosts", "https://arbitrator.cloud18.io", "Arbitrator address")
+	flags.IntVar(&conf.ArbitrationSasUniqueId, "arbitration-external-unique-id", 0, "Unique replication-manager instance idententifier")
+	flags.StringVar(&conf.ArbitrationPeerHosts, "arbitration-peer-hosts", "127.0.0.1:10001", "Peer replication-manager hosts http port")
+	flags.BoolVar(&conf.ArbitrationMinorityFreeze, "arbitration-minority-freeze", false, "Hold FLUSH TABLES WITH READ LOCK on a minority master during split brain (blocks even SUPER writes; released when the split resolves) — true protection read_only cannot give on MariaDB")
+	flags.StringVar(&conf.DBServersLocality, "db-servers-locality", "127.0.0.1", "List database servers that are in same network locality")
+	flags.StringVar(&conf.ArbitrationFailedMasterScript, "arbitration-failed-master-script", "", "External script when a master lost arbitration during split brain")
+	flags.IntVar(&conf.ArbitrationReadTimout, "arbitration-read-timeout", 800, "Read timeout for arbotration response in millisec don't woveload monitoring ticker in second")
+	flags.IntVar(&conf.ArbitrationVerdictStreak, "arbitration-verdict-streak", 3, "Consecutive arbitrator answers of one kind, in monitoring ticks, before a cluster changes status (looser) or the minority fail-safe fires (unreachable, or an arbitrator without its store); a winner resets the count; 1 = act on every answer, as before; the default of 3 delays a real loss by that many ticks in exchange for immunity to one bad answer")
 
 	flags.StringVar(&conf.SchedulerReceiverPorts, "scheduler-db-servers-receiver-ports", "4444", "Scheduler TCP port to send data to db node, if list port affection is modulo db nodes")
 	flags.StringVar(&conf.SchedulerSenderPorts, "scheduler-db-servers-sender-ports", "", "Scheduler TCP port to receive data from db node, consume one port per transfert if not set, pick one available port")
@@ -1149,6 +1187,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.BackupEstimateSizePercentage, "backup-estimate-size-percentage", 150, "Size ratio estimation for backup using information schema data and index size. Default 150 (50 percent bigger than size from query)")
 	flags.BoolVar(&conf.BackupEncryption, "backup-encryption", false, "Encrypt newly created local backup artifacts (OpenSSL AES-256-CBC format) with the database root password (db-servers-credential)")
 	flags.BoolVar(&conf.BackupKeepUntilValid, "backup-keep-until-valid", false, "Backup will rename previous backup to .old before removing after new backup valid")
+	flags.BoolVar(&conf.BackupSnapshot, "backup-snapshot", false, "Volume snapshots of the database servers' data volume: take, list, delete, snapback (off-switch)")
+	flags.StringVar(&conf.BackupSnapshotPlugin, "backup-snapshot-plugin", config.ConstSnapshotPluginZFS, "Volume snapshot plugin: zfs, lvm, or an external plugin (backup-snapshot-script, when set, replaces it)")
+	flags.StringVar(&conf.BackupSnapshotTarget, "backup-snapshot-target", "", "The volume to snapshot: a ZFS dataset (pool/dataset) or an LVM volume (vg/lv); empty finds the one holding the server's files")
+	flags.IntVar(&conf.BackupSnapshotKeep, "backup-snapshot-keep", config.ConstSnapshotKeepDefault, "Volume snapshots taken by replication-manager kept per server, the oldest pruned after each snapshot (1 to 64)")
+	flags.StringVar(&conf.BackupSnapshotLVMSize, "backup-snapshot-lvm-size", "20%ORIGIN", "Copy-on-write space of an LVM snapshot of a thick volume: a size (10G) or extents (20%ORIGIN); a thin volume takes none")
+	flags.StringVar(&conf.BackupSnapshotScript, "backup-snapshot-script", "", "Client script run on the replication-manager host for every volume snapshot action, in place of the plugin: action as first argument, context in REPMAN_SNAPSHOT_* variables")
+	flags.IntVar(&conf.BackupSnapshotTimeout, "backup-snapshot-timeout", 1800, "Seconds a volume snapshot action may run before it is stopped")
+	flags.BoolVar(&conf.BackupSnapshotUnmount, "backup-snapshot-unmount", true, "Unmount the server's file systems on the database host around the snapback of an external snapshot plugin (off: the plugin or a client handles them)")
 	flags.StringVar(&conf.BackupMyDumperPath, "backup-mydumper-path", "", "Path to mydumper binary")
 	flags.StringVar(&conf.BackupMyLoaderPath, "backup-myloader-path", "", "Path to myloader binary")
 	flags.StringVar(&conf.BackupMyLoaderOptions, "backup-myloader-options", config.DefaultBackupMyLoaderOptions, "Extra options")
@@ -1204,6 +1250,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.ProvOrchestratorDeploymentUpgradeOnStart, "prov-orchestrator-deployment-upgrade-on-start", true, "On each node (re)start during a rolling restart/upgrade, re-render and push the full deployment (service config: image, resources/cgroup cap, run_args, env) to the orchestrator BEFORE start, so the recreated container/pod comes up on the current config instead of the last-provisioned one. Covers the resource cap; also lets an unpinned image tag roll forward on restart (intended). On by default; set false to keep rolling restart deployment-neutral.")
 	flags.BoolVar(&conf.ProvDBApplyDynamicConfig, "prov-db-apply-dynamic-config", false, "Dynamic database config change")
 	flags.BoolVar(&conf.ProvAppDynamicResource, "prov-app-dynamic-resource", false, "Apply an app resize (prov-app-memory/cpu-cores/units) live instead of a reprovision: the container cgroup moves on the orchestrator (OpenSVC v3 pg update, cap on the slice when prov-db-docker-run-args-limit is off), the app configurator re-renders and the app's reload task runs; off by default")
+	flags.BoolVar(&conf.AppConfigInSection, "app-config-in-section", true, "Save each app as a [[saved-<cluster>.apps]] entry of the cluster's config, through the config save (the config repo, the event log replayed by the peers); an apps/<app>.toml file is migrated into it at the start and kept as <app>.toml.migrated. Off: one apps/<app>.toml file per app, as before")
 	flags.BoolVar(&conf.ProvDBDynamicResource, "prov-db-dynamic-resource", false, "Apply system-resource resizes (prov-db-memory/cpu/io) live via SET GLOBAL instead of a restart, for the dynamically-settable variables (buffer pool, max_session_mem_used, io capacity, ...); off by default")
 	flags.StringVar(&conf.ProvDBResourceAlign, "prov-db-resource-align", "plan", "Align the DB container memory CAP (cgroup --memory) to the DBU tier, ABOVE the MySQL config memory (prov-db-memory drives my.cnf) so mariadbd has headroom and is not OOM-killed. 'plan' (default): cap from prov-service-plan-dbu; 'up': cap from the max-axis DBU (coherence/debug); 'off': cap = prov-db-memory (legacy). prov-db-memory itself is never changed.")
 	flags.StringVar(&conf.ProvDBDynamicResizePolicy, "prov-db-dynamic-resize-policy", "scale-speed", "WHEN a live memory resize (prov-db-dynamic-resource) is applied: 'scale-speed' (default) applies as saturation dictates, throttled by the prov-db-scale-*-speed timeframe; 'daily-time' defers the live memory resize to the fixed daily clock time prov-db-dynamic-resize-daily-time, so any InnoDB buffer-pool-resize stall is contained to an off-peak hour. CPU/IO tuning is unaffected (no stall).")
@@ -1222,12 +1269,16 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvPlanIncreaseScript, "prov-plan-increase-script", "", "Client-overridable hook fired PER CLUSTER when the client RAISES a unit's plan/contract (ChangePlanUnits, DBU or APU). Non-zero exit REFUSES the increase; empty = always allowed. Args: unit from to cluster; also via env REPMAN_PLAN_UNIT/FROM/TO.")
 	flags.StringVar(&conf.ProvDBResourceRaisedOverPlanScript, "prov-db-resource-raised-over-plan-script", "", "Client-overridable hook fired PER SERVICE when the dynamic resize raises a server's resource PAST its plan (the borrow: cgroup cap = plan + borrow). Non-zero exit VETOES the over-plan grow; empty = allowed. Args: host port cluster; plan/target/borrow DBU-per-node via env REPMAN_PLAN_DBU/TARGET_DBU/BORROW_DBU.")
 	flags.BoolVar(&conf.ProvDBForceWriteConfig, "prov-db-force-write-config", false, "Force write to config files without Signal18 header on provision")
+	flags.BoolVar(&conf.ProvDBConfigSingleFile, "prov-db-config-single-file", false, "Database configuration in one file: the configurator's tags merged into conf.d/replication-manager.cnf (their fragments kept in replication-manager.d), the options the server's config check found unknown left out; off: one conf.d fragment per tag (#1495). Taken at the next configuration push and restart")
 	flags.BoolVar(&conf.ProvDBConfigPreserve, "prov-db-config-preserve", true, "Preserve values in config files. If set to false, the 99_preserved.cnf will not be copied to the config.tar.gz")
+	flags.StringVar(&conf.ProvDBHttpProxy, "prov-db-http-proxy", "", "HTTP(S) proxy the database containers use for HTTP and HTTPS (the S3 engine, ColumnStore and DuckDB storage), for an infrastructure whose containers cannot reach IPv4 directly (IPv6 only): one URL (http://[2001:db8::1]:3128), or node=URL pairs separated by commas, one per orchestrator node (each database uses its node's proxy). Written as http_proxy/https_proxy in the database container's environment at the next service definition push and restart. Empty: no proxy")
+	flags.StringVar(&conf.ProvDBNoProxy, "prov-db-no-proxy", "", "With prov-db-http-proxy: more names, domains (.example.com) and ranges (2001:db8::/32) the database containers reach without the proxy, comma separated; localhost, 127.0.0.1, ::1 and the orchestrator's service names (.svc.<cluster>) are always excluded")
+	flags.StringVar(&conf.ProvDbS3Provider, "prov-db-s3-provider", "", "S3 provider of the cluster (its S3 providers) that backs the MariaDB S3 storage engine (db tag s3) of the database nodes: its endpoint, region, bucket and keys are written in engine_s3.cnf. The S3 variables are read at start only: a change asks for a restart of the databases. Empty: no backend, the connection lines stay commented")
 	flags.StringVar(&conf.ProvDBConfigPreserveVars, "prov-db-config-preserve-vars", "", "List of preserved options separated by semicolon (opt1;opt2=val2;opt3). Allow hard code by adding value e.g. innodb_data_home_dir=/var/lib/mysql")
 	flags.StringVar(&conf.ProvTags, "prov-db-tags", "semisync,row,innodb,noquerycache,threadpool,slow,pfs,docker,linux,readonly,diskmonitor,sqlerror,compressbinlog", "playbook configuration tags")
 	flags.StringVar(&conf.ProvDomain, "prov-db-domain", "0", "Config domain id for the cluster")
 	flags.StringVar(&conf.ProvMem, "prov-db-memory", "4G", "Database container memory, value with unit e.g. 256M, 1G")
-	flags.StringVar(&conf.ProvMemSharedPct, "prov-db-memory-shared-pct", "threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20", "% memory shared per buffer")
+	flags.StringVar(&conf.ProvMemSharedPct, "prov-db-memory-shared-pct", "threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,tidesdb:1,pfs:4,fscache:20,columnstore:20,duckdb:10", "% of prov-db-memory per buffer; columnstore and duckdb count only when their db tag (mcs, duckdb) loads the engine, and are taken from innodb (kept at 10 at least)")
 	flags.StringVar(&conf.ProvMemThreadedPct, "prov-db-memory-threaded-pct", "tmp:70,join:20,sort:10", "% memory allocted per threads")
 	flags.StringVar(&conf.ProvDisk, "prov-db-disk-size", config.DefaultProvDiskSize, "Database container disk size, value with unit e.g. 20G, 100G")
 	flags.IntVar(&conf.ProvExpireLogDays, "prov-db-expire-log-days", 5, "Keep binlogs that nunmber of days")
@@ -1236,6 +1287,16 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.ProvReplicationDomainParallelThreads, "prov-db-replication-domain-parallel-threads", 0, "slave_domain_parallel_threads written by the configurator (template env SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS): max workers one replication domain may take from the pool. 0 (default, MariaDB's default) = no per-domain cap -- the right value for a single-master cluster; set it only on multi-source/multi-domain topologies (pool / number of domains).")
 	flags.IntVar(&conf.ProvMaxConnections, "prov-db-max-connections", 1000, "Max database connections")
 	flags.StringVar(&conf.ProvProxTags, "prov-proxy-tags", "masterslave,docker,linux,noreadwritesplit", "playbook configuration tags wsrep,multimaster,masterslave")
+	// the configurator tags of the app types: the filtersets of each type's moduleset
+	flags.StringVar(&conf.ProvPostgresTags, "prov-postgres-tags", "", "Configurator tags of the PostgreSQL apps")
+	flags.StringVar(&conf.ProvPhpTags, "prov-php-tags", "", "Configurator tags of the PHP apps")
+	flags.StringVar(&conf.ProvManticoreTags, "prov-manticore-tags", "", "Configurator tags of the Manticore apps (columnar, rowwise, notextsearch...)")
+	flags.StringVar(&conf.ProvClickhouseTags, "prov-clickhouse-tags", "", "Configurator tags of the ClickHouse apps")
+	flags.StringVar(&conf.ProvElasticsearchTags, "prov-elasticsearch-tags", "", "Configurator tags of the Elasticsearch apps (nosource, keywordonly, bestcompression...)")
+	flags.StringVar(&conf.ProvKafkaTags, "prov-kafka-tags", "", "Configurator tags of the Kafka apps")
+	flags.StringVar(&conf.ProvValkeyTags, "prov-valkey-tags", "", "Configurator tags of the Valkey apps")
+	flags.StringVar(&conf.ProvMemcachedTags, "prov-memcached-tags", "", "Configurator tags of the Memcached apps")
+	flags.StringVar(&conf.ProvRabbitmqTags, "prov-rabbitmq-tags", "", "Configurator tags of the RabbitMQ apps")
 	flags.StringVar(&conf.ProvProxDisk, "prov-proxy-disk-size", config.DefaultProvDiskSize, "Proxy container disk size, value with unit e.g. 20G, 100G")
 	flags.StringVar(&conf.ProvProxCores, "prov-proxy-cpu-cores", "1", "Cpu cores ")
 	flags.StringVar(&conf.ProvProxMem, "prov-proxy-memory", "1G", "Proxy container memory, value with unit e.g. 256M, 1G")
@@ -1281,6 +1342,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.SysbenchForcePK, "sysbench-force-pk", true, "Force primary key in sysbench tables")
 	flags.StringVar(&conf.SysbenchBinaryPath, "sysbench-binary-path", "/usr/bin/sysbench", "Sysbench Wrapper in test mode")
 
+	// The orchestrator defaults of the install profile (one build, #2444): opensvc with pro,
+	// onpremise otherwise; prov-orchestrator-cluster empty outside pro, as when it was not registered.
 	if WithOpenSVC == "ON" {
 		flags.StringVar(&conf.ProvOrchestratorEnable, "prov-orchestrator-enable", "opensvc,kube,onpremise,local", "seprated list of orchestrator ")
 		flags.StringVar(&conf.ProvOrchestrator, "prov-orchestrator", "opensvc", "onpremise|opensvc|kube|slapos|local")
@@ -1288,6 +1351,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	} else {
 		flags.StringVar(&conf.ProvOrchestrator, "prov-orchestrator", "onpremise", "onpremise|opensvc|kube|slapos|local")
 		flags.StringVar(&conf.ProvOrchestratorEnable, "prov-orchestrator-enable", "onpremise,local", "seprated list of orchestrator ")
+		flags.StringVar(&conf.ProvOrchestratorCluster, "prov-orchestrator-cluster", "", "The orchestrated cluster used in FQDNS")
 	}
 
 	flags.StringVar(&conf.SlapOSDBPartitions, "slapos-db-partitions", "", "List databases slapos partitions path")
@@ -1304,6 +1368,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvProxyStartScript, "prov-proxy-start-script", "", "Proxy start script")
 	flags.StringVar(&conf.ProvDbStopScript, "prov-db-stop-script", "", "Database stop script")
 	flags.StringVar(&conf.ProvProxyStopScript, "prov-proxy-stop-script", "", "Proxy stop script")
+	flags.StringVar(&conf.ProvDbActionScript, "prov-db-action-script", "", "Client script that replaces the action step (restart, upgrade, reprovision, apply-config) of a database in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvProxyActionScript, "prov-proxy-action-script", "", "Client script that replaces the action step of a proxy in the cluster action workflow; args: action member host port cluster, credentials in the environment")
+	flags.StringVar(&conf.ProvAppActionScript, "prov-app-action-script", "", "Client script that replaces the action step of an app in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.BoolVar(&conf.ProvDbStartFetchConfig, "prov-db-start-fetch-config", true, "Fetch configuration from configurator on DB start")
 	flags.BoolVar(&conf.ProvProxyStartFetchConfig, "prov-proxy-start-fetch-config", true, "Fetch configuration from configurator on Proxy start")
 	flags.BoolVar(&conf.ProvProxySingleFailover, "prov-proxy-single-failover", true, "A cluster's only proxy is placed for failover on its agent then the other proxy and database agents, restarted on another node when its node is lost (#2289)")
@@ -1317,6 +1384,16 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.OnPremiseSSHStopProxyScript, "onpremise-ssh-stop-proxy-script", "", "Run via ssh a custom script to stop Proxy")
 	flags.StringVar(&conf.OnPremiseSSHDbJobScript, "onpremise-ssh-db-job-script", "", "Run via ssh a custom script to execute database jobs")
 	flags.StringVar(&conf.OnPremiseSSHUpgradeDbScript, "onpremise-ssh-upgrade-db-script", "", "Run via ssh a custom script to upgrade database version")
+
+	// Proxmox VE orchestrator (prov-orchestrator = "proxmox", listed in prov-orchestrator-enable):
+	// the on-premise SSH service operations plus the VM of each database server (design 10.4)
+	flags.StringVar(&conf.ProxmoxAPIURL, "proxmox-api-url", "", "Proxmox VE API endpoint, https://host:8006")
+	flags.StringVar(&conf.ProxmoxAPIToken, "proxmox-api-token", "", "Proxmox VE API token user@realm!tokenid=secret (a secret: encrypted in the config, never logged)")
+	flags.BoolVar(&conf.ProxmoxAPIInsecure, "proxmox-api-insecure", false, "Accept the Proxmox VE API certificate without verification (a lab only)")
+	flags.StringVar(&conf.ProvDbHostVmids, "prov-db-host-vmids", "", "The VM under each database server, host=node/vmid pairs comma separated (db1=pve1/101,db2=pve2/102)")
+	flags.BoolVar(&conf.ProvDbRollingUpgradeHost, "prov-db-rolling-upgrade-host", false, "Rolling upgrade reboots the host (VM) of each server between the database stop and its upgrade, on an orchestrator that drives the hosts")
+	flags.StringVar(&conf.ProvDbHostUpgradeScript, "prov-db-host-upgrade-script", "", "Local script run over ssh in the guest before its reboot in the rolling upgrade host step (kernel and packages); empty: reboot only")
+	flags.IntVar(&conf.ProvDbHostRebootTimeout, "prov-db-host-reboot-timeout", 600, "Seconds for a host action (shutdown, start, reboot) and for the rebooted VM to run and answer on ssh")
 
 	flags.BoolVar(&conf.Cloud18, "cloud18", false, "Enable Cloud 18 DBAAS")
 	flags.StringVar(&conf.Cloud18Domain, "cloud18-domain", "", "DNS sub domain per organisation")
@@ -1389,7 +1466,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.Cloud18SelfServiceCacheSeconds, "cloud18-self-service-cache-seconds", 10, "Seconds the self-service status (pool, templates, enabled-script verdict) is served from a snapshot: one computation per interval whatever the request rate on /api/cloud18/self-service; 0 computes at every request")
 	flags.StringVar(&conf.Cloud18SelfServiceClustersEnabledScript, "cloud18-self-service-clusters-enabled-script", "", "Script run before a self-service cluster creation (argv: identity, orchestrator; env REPMAN_IDENTITY, REPMAN_SPONSORED_CLUSTERS, REPMAN_NEEDED_DBU/APU, REPMAN_FREE_DBU/APU, REPMAN_BORROW_DBU/APU); a non-zero exit vetoes it, its first output line is the reason")
 	flags.BoolVar(&conf.Cloud18SelfServiceClustersCanBorrow, "cloud18-self-service-clusters-can-borrow", false, "Let a self-service cluster be created on borrowed capacity (the over-commit pot) when the plan pot cannot guarantee its default units")
-	flags.BoolVar(&conf.Cloud18SelfServiceClustersCanConsumeForSale, "cloud18-self-service-clusters-can-consume-for-sale", true, "Let a self-service cluster take the plans the clusters for sale (cloud18-shared) hold above their floors, in the creation check and in the Cloud18 quote; off, only the free pool counts")
+	flags.BoolVar(&conf.Cloud18SelfServiceClustersCanConsumeForSale, "cloud18-self-service-clusters-can-consume-for-sale", true, "Count the plans the clusters for sale (cloud18-shared) hold above their floors as room: in the self-service creation check, the Cloud18 quote, and the physical ledger's plan gate (plan increase, app add, create-child/staging) and borrow gate; off, only the free pots count")
 	flags.StringVar(&conf.Cloud18GatewayDomainName, "cloud18-gateway-domain-name", "", "Cloud18 gateway VIP domain(s), comma-separated and aligned with cloud18-gateway-service; the first one is where the app CNAMEs point (the DNS round-robins the VIPs)")
 	flags.StringVar(&conf.Cloud18SubscriptionPlan, "cloud18-subscription-plan", "free", "Cloud18 subscription plan code (validated by CRM)")
 	flags.StringVar(&conf.Cloud18LicenseFile, "cloud18-license-file", "", "Path to a signed offline license (license.json; detached signature license.sig alongside). When set, the instance sources its Cloud18 plan from this file instead of the CRM — for air-gapped/PCI instances. Verified with plugin-signing-public-key. Empty = normal online CRM path")
@@ -1408,7 +1485,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.BoolVar(&conf.Measurement, "measurement", false, "Enable measurement")
 	}
 
-	if WithProvisioning == "ON" {
+	// The provisioning keys: their defaults with the provisioning profiles (tst, pro), their
+	// zero value with osc, registered either way (one build, #2444).
+	addFlagsWithDefaults(flags, WithProvisioning == "ON", func(flags *pflag.FlagSet) {
 		flags.StringVar(&conf.Cloud18GatewayService, "cloud18-gateway-service", "", "Cloud18 OpenSVC HAProxy gateway service(s) namespace/svc/name, comma-separated: route fragments are published on every one of them")
 		flags.StringVar(&conf.ProvDatadirVersion, "prov-db-datadir-version", "10.2", "Empty datadir to deploy for localtest")
 		flags.StringVar(&conf.ProvDiskSystemSize, "prov-db-disk-system-size", "2", "Disk in g for micro service VM")
@@ -1417,6 +1496,12 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.StringVar(&conf.ProvDbImgResolved, "prov-db-docker-img-resolved", "", "Written by replication-manager: the release prov-db-docker-img resolved to at the last provision or rolling upgrade, as \"declared=explicit\" (mariadb:latest=mariadb:13.0.2); the service definition always carries the explicit release, so only an upgrade moves it (#1862)")
 		flags.StringVar(&conf.ProvDbImg, "prov-db-docker-img", "mariadb:latest", "Docker image for database")
 		flags.StringVar(&conf.ProvDbDockerXtrabackupImg, "prov-db-docker-xtrabackup-img", "", "Advanced setting. Official xtrabackup image (for example percona/percona-xtrabackup:8.4, or auto to derive it from the database image) whose xtrabackup, xbstream and socat are injected into the database jobs container; for the official MySQL (mysql) and Percona Server (percona/percona-server) images only, which do not ship them (OpenSVC, Kubernetes), ignored for any other image; the tag must match the server major version; empty = off, the database image must ship them")
+		flags.BoolVar(&conf.ProvDbDockerEnginesBundle, "prov-db-docker-engines-bundle", true, "Official MariaDB images: the engines the db tags s3 and duckdb load (ha_s3.so, ha_duckdb.so) are fetched once per server release from MariaDB's own packages (mariadb-plugin-s3, mariadb-plugin-duckdb, with the libraries the image lacks) by an init container of the database's own image into the service volume, and the server's plugin directory points there (OpenSVC, Kubernetes); off = the image must ship them")
+		flags.BoolVar(&conf.ProvDbColumnstoreThreads, "prov-db-columnstore-threads", false, "ColumnStore's threads sized from prov-db-cpu-cores (DBBC NumThreads, RowAggregation RowAggrThreads and RowAggrBuckets in Columnstore.xml, set by the ColumnStore entrypoint at each start): ColumnStore sizes them from the cores it sees, the host's in a container; off = ColumnStore's own defaults")
+		flags.BoolVar(&conf.ProvDbColumnstoreDiskAggregation, "prov-db-columnstore-disk-aggregation", false, "ColumnStore aggregations beyond its join and aggregation memory go on in temporary files on the ColumnStore volume (RowAggregation AllowDiskBasedAggregation, SystemTempFileDir) instead of failing; off by default: a large GROUP BY that spills can return wrong totals with no error")
+		flags.BoolVar(&conf.ProvDbColumnstoreDiskJoin, "prov-db-columnstore-disk-join", true, "ColumnStore joins whose small side exceeds its join and aggregation memory go on in temporary files on the ColumnStore volume (HashJoin AllowDiskBasedJoin, SystemTempFileDir) instead of failing (MCS-2001)")
+		flags.IntVar(&conf.ProvDbColumnstoreBlockCacheMb, "prov-db-columnstore-block-cache-mb", 0, "ColumnStore block cache in MB (DBBC NumBlocksPct in Columnstore.xml), 0: a third of the columnstore share of prov-db-memory-shared-pct")
+		flags.IntVar(&conf.ProvDbColumnstoreUmMemMb, "prov-db-columnstore-um-mem-mb", 0, "ColumnStore join and aggregation memory in MB (HashJoin TotalUmMemory in Columnstore.xml and columnstore_um_mem_limit), 0: two thirds of the columnstore share of prov-db-memory-shared-pct")
 		flags.StringVar(&conf.ProvDBDockerTmpfsSize, "prov-db-docker-tmpfs-size", "256", "Docker tmpfs size in megabytes. If 0 or not set, no tmpfs will be used. Please note that tmpfs is a memory filesystem and will use memory from the host.")
 		flags.StringVar(&conf.ProvDBDockerRunArgs, "prov-db-docker-run-args", "--ulimit nofile=262144:262144 --sysctl net.ipv4.tcp_tw_reuse=1 --sysctl net.core.somaxconn=1024  --sysctl net.ipv4.tcp_fin_timeout=10", "Additional docker run arguments for db")
 		flags.BoolVar(&conf.ProvDBDockerRunArgsLimit, "prov-db-docker-run-args-limit", true, "Limit Cores and Memory according to configurator")
@@ -1462,7 +1547,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.StringVar(&conf.ProvProxMaxscaleImg, "prov-proxy-docker-maxscale-img", "mariadb/maxscale:2.4.10-1", "Docker image for maxscale proxy (2.4.10-1 is the oldest tag still published on Docker Hub -- 2.2/2.3 have been removed)")
 		flags.StringVar(&conf.ProvProxHaproxyImg, "prov-proxy-docker-haproxy-img", "haproxytech/haproxy-alpine:2.4", "Docker image for haproxy")
 		flags.StringVar(&conf.ProvProxMysqlRouterImg, "prov-proxy-docker-mysqlrouter-img", "pulsepointinc/mysql-router", "Docker image for MySQLRouter")
-		flags.StringVar(&conf.ProvProxShardingImg, "prov-proxy-docker-shardproxy-img", "signal18/mariadb104-spider", "Docker image for sharding proxy")
+		flags.StringVar(&conf.ProvProxShardingImg, "prov-proxy-docker-shardproxy-img", "mariadb:13.0.2", "Docker image of the Spider sharding proxy: an official MariaDB image, whose Spider engine (mariadb-plugin-spider of its exact release) the engines bundle fetches (prov-db-docker-engines-bundle, proxy data on a volume); an image that ships Spider itself is used as it is")
 		flags.StringVar(&conf.ProvSphinxImg, "prov-sphinx-docker-img", "leodido/sphinxsearch", "Docker image for SphinxSearch")
 		flags.StringVar(&conf.ProvSphinxTags, "prov-sphinx-tags", "masterslave", "playbook configuration tags wsrep,multimaster,masterslave")
 		flags.StringVar(&conf.ProvSphinxType, "prov-sphinx-service-type", "package", "[package|docker]")
@@ -1475,6 +1560,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.StringVar(&conf.ProvSphinxDisk, "prov-sphinx-disk-size", "20G", "Sphinx container disk size, value with unit e.g. 20G, 100G")
 		flags.StringVar(&conf.ProvSphinxCores, "prov-sphinx-cpu-cores", "1", "Number of cpu cores for the micro service VM")
 		flags.StringVar(&conf.ProvSphinxCron, "prov-sphinx-reindex-schedule", "@5", "task time to 5 minutes for index rotation")
+		flags.StringVar(&conf.ProvSphinxIndexName, "prov-sphinx-index-name", "repman", "With the Manticore image: the name of the plain index its configuration declares (manticore.conf, written by replication-manager)")
+		flags.StringVar(&conf.ProvSphinxIndexQuery, "prov-sphinx-index-query", "", "With the Manticore image: the sql_query of that index, run on the cluster's master by the indexer at start (its first column the document id); empty: no index declared")
 		flags.StringVar(&conf.ProvSSLCa, "prov-tls-server-ca", "", "server TLS ca")
 		flags.StringVar(&conf.ProvSSLCert, "prov-tls-server-cert", "", "server TLS cert")
 		flags.StringVar(&conf.ProvSSLKey, "prov-tls-server-key", "", "server TLS key")
@@ -1494,8 +1581,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 		flags.BoolVar(&conf.MeasurementAutoClampLimit, "measurement-auto-clamp-limit", false, "Auto clamp to allowed value for measurement if exceed the min-max boundaries")
 		flags.BoolVar(&conf.ProvObjectAllowOverwrite, "prov-object-allow-overwrite", true, "Allow overwriting config/secret keys when objects already exist")
 
-		if WithOpenSVC == "ON" {
-
+		// The OpenSVC keys: their defaults with the pro profile, their zero value otherwise.
+		addFlagsWithDefaults(flags, WithOpenSVC == "ON", func(flags *pflag.FlagSet) {
 			flags.BoolVar(&conf.Enterprise, "opensvc", true, "Provisioning via opensvc")
 			flags.IntVar(&conf.ProvEventTimeout, "prov-timeout", 600, "Timeout in seconds for provisionning operations")
 			flags.StringVar(&conf.ProvHost, "opensvc-host", "collector.signal18.io:443", "OpenSVC collector API")
@@ -1522,13 +1609,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 				crcTable := crc64.MakeTable(crc64.ECMA)
 				conf.ProvCodeApp = "ns" + strconv.FormatUint(crc64.Checksum([]byte(dbConfig.Get("email").(string)), crcTable), 10)
 			}
-		}
-	}
+		})
+	})
 
 	flags.StringVar(&conf.ProvDockerRegistryCredentials, "prov-docker-registry-credentials", "", "Docker registry credentials for private registry. Format: url:port:user:password")
 
 	flags.BoolVar(&conf.AppOn, "app-on", false, "Enable application mode")
 	flags.IntVar(&conf.AppErrorDebounceThreshold, "app-error-debounce-threshold", 3, "Consecutive app route failures before emitting runtime app errors")
+	flags.BoolVar(&conf.MonitorAppProduct, "monitor-app-product", true, "Monitor the apps whose app-monitor-mode names a product (redis, memcached...) with its product monitor plugin; off: they are probed on their port")
 	flags.IntVar(&conf.AppRefreshConcurrency, "app-refresh-concurrency", 2, "Deprecated, ignored: each app is checked in its own goroutine (#2209)")
 	flags.IntVar(&conf.LogAppLevel, "app-log-level", 3, "Log level for application")
 	flags.StringVar(&conf.ProvAppAgents, "prov-app-agents", "", "App agents for micro services provisionning.")
@@ -1541,13 +1629,15 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvAppHATopology, "prov-app-ha-topology", "failover", "High availability mode for application. [failover|flex]")
 	flags.StringVar(&conf.ProvAppSizingMode, "prov-app-sizing-mode", "", "Cluster-level app sizing policy: 'unit' (App Unit credit-based) or 'manual' (direct resource edit). Empty means legacy mode.")
 	flags.StringVar(&conf.ProvAppTemplateRepo, "prov-app-template-repo", "https://github.com/signal18/cloud18-templates", "Git repository for application templates (cluster-scoped)")
-	flags.StringVar(&conf.ProvAppTemplateRepoBranch, "prov-app-template-repo-branch", "main", "Git repository branch for application templates (cluster-scoped)")
+	flags.StringVar(&conf.ProvAppTemplateRepoBranch, "prov-app-template-repo-branch", config.DefaultAppTemplateRepoBranch, "Git repository branch for application templates (cluster-scoped)")
 	flags.StringVar(&conf.ProvAppTemplateRepoUser, "prov-app-template-repo-user", "", "Git repository user for application templates (cluster-scoped)")
 	flags.StringVar(&conf.ProvAppTemplateRepoPassword, "prov-app-template-repo-password", "", "Git repository password for application templates (cluster-scoped)")
 	flags.IntVar(&conf.ProvAppTemplateRepoTimeout, "prov-app-template-repo-timeout", 30, "Git repository timeout for application templates (cluster-scoped)")
 	flags.BoolVar(&conf.ProvAppTemplateRepoAllowOverride, "prov-app-template-repo-allow-override", true, "Allow clusters to override inherited prov-app-template-repo* defaults")
 	flags.StringVar(&conf.ProvAppDockerRuntime, "prov-app-docker-runtime", config.ConstAppDockerRuntimeAuto, "Docker runtime of the containers that run a client app image (the app, its jobs sidecar, its reload task): auto (runsc-hostnet, the gVisor sandbox, on a Cloud18 instance; none otherwise), none or empty (the node's default runtime), or the name of a runtime registered in the docker daemon of every node that runs apps. Global, admin only")
+	flags.IntVar(&conf.ProvAppDockerNofile, "prov-app-docker-nofile", 262144, "Open files (soft and hard limit, docker --ulimit nofile) of the containers of a database or storage app (app-stateful: ClickHouse, Manticore, Elasticsearch, RustFS...) under the node's runtime; 0: the node's (often a soft limit of 1024: Manticore stopped accepting connections). Global, admin only")
 	flags.StringVar(&conf.ProvAppDockerTrusted, "prov-app-docker-trusted", "", "Comma-separated list of app ids (ap<n>, as the API names an app) whose containers run under the node's default runtime instead of prov-app-docker-runtime: an app of the instance's own, trusted by its admin. Each one opens WARN0329 while the sandbox is on. Global, admin only")
+	flags.BoolVar(&conf.ProvAppIPv6Forward, "prov-app-ipv6-forward", true, "Add the IPv6 forward sidecar to the apps that set app-ipv6-forward-ports (an image listening on IPv4 only, on an IPv6-only network); off: no app of the cluster gets it. Applied at the app's next reprovision")
 	flags.BoolVar(&conf.TerminalSessionResume, "terminal-session-resume", false, "Enable terminal session resume")
 	flags.StringVar(&conf.TerminalSessionManager, "terminal-session-manager", "tmux", "Terminal session manager: tmux|screen")
 	flags.BoolVar(&conf.TerminalSessionEnabled, "terminal-session-enabled", false, "Enable terminal session")
@@ -1639,7 +1729,7 @@ func (repman *ReplicationManager) discoverClustersFromEnv() []string {
 		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		if strings.HasPrefix(name, prefix+"DEFAULT_") {
+		if strings.HasPrefix(name, prefix+"DEFAULT_") || isInstallProfileEnv(name) {
 			continue
 		}
 		for _, suffix := range suffixes {
@@ -2969,6 +3059,13 @@ func (repman *ReplicationManager) Run() error {
 	}
 	repman.termlength = 40
 	repman.Logrus.WithField("version", repman.Version).Info("Replication-Manager started in daemon mode")
+	if installProfile.ProfileSource == "default" {
+		// Neither the environment nor the program name chose: a renamed binary gets the pro
+		// defaults and the embedded layout, say it so an operator can set REPLICATION_MANAGER_INSTALL_PROFILE.
+		repman.Logrus.WithField("version", repman.Version).Warnf("Install profile %s, layout %s: chosen by default (program name %q names no flavour); set %s / %s to choose", installProfile.Profile, installProfile.Layout, filepath.Base(os.Args[0]), EnvInstallProfile, EnvInstallLayout)
+	} else {
+		repman.Logrus.WithField("version", repman.Version).Infof("Install profile %s (%s), layout %s (%s)", installProfile.Profile, installProfile.ProfileSource, installProfile.Layout, installProfile.LayoutSource)
+	}
 	loglen := repman.termlength - 9 - (len(strings.Split(repman.Conf.Hosts, ",")) * 3)
 	repman.tlog = s18log.NewTermLog(loglen)
 	repman.Logs = s18log.NewHttpLog(200)
@@ -3778,6 +3875,7 @@ func (repman *ReplicationManager) initCluster(clusterName string) (*cluster.Clus
 	// Report the full git-describe version (nightly detection) and repman's own
 	// process start time to the BO via clusterstate.json — RepMgrVersion stays the base tag.
 	repman.currentCluster.RepMgrFullVersion = repman.Fullversion
+	repman.currentCluster.RepMgrReleaseLine = ReleaseLine
 	repman.currentCluster.RepMgrRestartTime = repman.StartTime.Unix()
 	repman.Lock()
 	repman.Clusters[clusterName] = repman.currentCluster
@@ -4910,6 +5008,8 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string
 		return repman.Conf.GetStableEncryptedValue("alert-pushover-user-token", repman.Conf.GetDecryptedValue("alert-pushover-user-token"))
 	case "alert-pushover-app-token":
 		return repman.Conf.GetStableEncryptedValue("alert-pushover-app-token", repman.Conf.GetDecryptedValue("alert-pushover-app-token"))
+	case "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token":
+		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return repman.Conf.GetStableEncryptedValue("mail-smtp-password", repman.Conf.GetDecryptedValue("mail-smtp-password"))
 	case "api-oauth-client-secret":
@@ -5261,7 +5361,20 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 }
 
 func (repman *ReplicationManager) GetAppTemplates() error {
-	return repman.GetAppTemplatesForCluster("")
+	err := repman.GetAppTemplatesForCluster("")
+	repman.CheckAllAppTemplateDrift()
+	return err
+}
+
+// CheckAllAppTemplateDrift checks every cluster's apps against their templates (APPERR019,
+// APP_CONFIG_SECTION.md): on the template refresh and after a template is changed from the API,
+// never per tick (T17).
+func (repman *ReplicationManager) CheckAllAppTemplateDrift() {
+	for _, name := range repman.ClusterList {
+		if cl := repman.getClusterByName(name); cl != nil {
+			cl.CheckAppTemplateDrift()
+		}
+	}
 }
 
 func (repman *ReplicationManager) GetAppTemplatesForCluster(clusterName string) error {

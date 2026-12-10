@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -22,7 +23,9 @@ func TestGaleraUnsupportedMariaDBVersion(t *testing.T) {
 		}
 		return c
 	}
-	has := func(c *Cluster, url string) bool { return c.StateMachine.CurState.Search(state.BuildStateKey("ERR00115", url)) }
+	has := func(c *Cluster, url string) bool {
+		return c.StateMachine.CurState.Search(state.BuildStateKey("ERR00115", url))
+	}
 
 	c := newCluster(config.ConstOrchestratorOpenSVC, "10.3.39", "10.11.9")
 	c.CheckGaleraSSTAccount()
@@ -59,7 +62,7 @@ func TestGaleraSSTAuthKeptState(t *testing.T) {
 			StateMachine: new(state.StateMachine), SecurityStateMachine: new(state.StateMachine)}
 		c.StateMachine.Init()
 		c.SecurityStateMachine.Init()
-		c.Configurator.AddDBTag("wsrep")
+		c.Configurator.AddTag(configurator.TypeDB, "wsrep")
 		c.Configurator.ClusterConfig.ProvDbImg = image
 		return c
 	}

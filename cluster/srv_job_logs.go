@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hpcloud/tail"
 	"github.com/signal18/replication-manager/utils/sqlmask"
 
 	"github.com/signal18/replication-manager/config"
@@ -647,13 +648,10 @@ func (server *ServerMonitor) JobBackupSlowQueryLog() (int64, error) {
 	return server.JobInsertTask(task, port, cluster.Conf.MonitorAddress)
 }
 
-// ErrorLogWatcher monitor the tail of the log and populate ring buffer
-func (server *ServerMonitor) ErrorLogWatcher() {
-	if server.ErrorLogTailer == nil {
-		return
-	}
+// errorLogWatch reads the error log tailer t into the ring buffer until t stops.
+func (server *ServerMonitor) errorLogWatch(t *tail.Tail) {
 	cluster := server.ClusterGroup
-	for line := range server.ErrorLogTailer.Lines {
+	for line := range t.Lines {
 		var log s18log.HttpMessage
 		itext := strings.Index(line.Text, "]")
 		if itext != -1 && len(line.Text) > itext+2 {
@@ -689,13 +687,10 @@ var (
 	err2002Regex = regexp.MustCompile(`Database query failed`)
 )
 
-// ErrorLogWatcher monitor the tail of the log and populate ring buffer
-func (server *ServerMonitor) AuditLogWatcher() {
-	if server.AuditLogTailer == nil {
-		return
-	}
+// auditLogWatch reads the audit log tailer t into the ring buffer until t stops.
+func (server *ServerMonitor) auditLogWatch(t *tail.Tail) {
 	cluster := server.ClusterGroup
-	for line := range server.AuditLogTailer.Lines {
+	for line := range t.Lines {
 		var log s18log.HttpMessage
 		cleanline := spacesRe.ReplaceAllString(line.Text, " ")
 		if cleanline == " " {
@@ -714,13 +709,10 @@ func (server *ServerMonitor) AuditLogWatcher() {
 	}
 }
 
-// ErrorLogWatcher monitor the tail of the log and populate ring buffer
-func (server *ServerMonitor) SqlErrorLogWatcher() {
-	if server.SqlErrorLogTailer == nil {
-		return
-	}
+// sqlErrorLogWatch reads the SQL error log tailer t into the ring buffer until t stops.
+func (server *ServerMonitor) sqlErrorLogWatch(t *tail.Tail) {
 	cluster := server.ClusterGroup
-	for line := range server.SqlErrorLogTailer.Lines {
+	for line := range t.Lines {
 		var log s18log.HttpMessage
 		cleanline := spacesRe.ReplaceAllString(line.Text, " ")
 		if cleanline == " " {
@@ -739,15 +731,13 @@ func (server *ServerMonitor) SqlErrorLogWatcher() {
 	}
 }
 
-func (server *ServerMonitor) SlowLogWatcher() {
-	if server.SlowLogTailer == nil {
-		return
-	}
+// slowLogWatch reads the slow query log tailer t into the ring buffer until t stops.
+func (server *ServerMonitor) slowLogWatch(t *tail.Tail) {
 	cluster := server.ClusterGroup
 	log := s18log.NewSlowMessage()
 	preline := ""
 	var headerRe = regexp.MustCompile(`^#\s+[A-Z]`)
-	for line := range server.SlowLogTailer.Lines {
+	for line := range t.Lines {
 		newlog := s18log.NewSlowMessage()
 		if cluster.Conf.LogSST {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "New line %s", line.Text)

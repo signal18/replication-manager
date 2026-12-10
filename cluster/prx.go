@@ -70,7 +70,9 @@ type Proxy struct {
 	IsStaging       bool                 `json:"isStaging"`
 	TemplateMD5Prov string               `json:"templateMD5Prov"`
 	TemplateMD5     string               `json:"templateMD5"`
-	Lock            sync.Mutex
+	// Graphs: what the Graphs page draws of the proxy (monitor_graphs.go), set by the API only
+	Graphs *MonitorGraphs `json:"graphs,omitempty"`
+	Lock   sync.Mutex
 }
 
 type DatabaseProxy interface {
@@ -511,52 +513,105 @@ func (cluster *Cluster) backendStateChangeProxies() {
 	}
 }
 
-// Used to monitor proxies call by main monitor loop
-func (cluster *Cluster) refreshProxies(wcg *sync.WaitGroup) {
-	defer wcg.Done()
-	// if cluster.Conf.LogLevel > 2 {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Refresh proxy start")
-	// }
-	for _, pr := range cluster.Proxies {
-		if pr != nil {
-			//	pr.SetLock()
+// proxyChecker is a proxy's subscription to the cluster monitor (monitor_subscription.go): its
+// check is the proxy's Refresh, each proxy in its own goroutine with its deadline (they were
+// refreshed one after the other, one slow proxy holding back the others and the tick).
+type proxyChecker struct {
+	cluster *Cluster
+	proxy   DatabaseProxy
+	// applyMu serializes the application of an observation (the Refresh's result, or CheckLate's
+	// failed check) to the proxy's fail count and state.
+	applyMu sync.Mutex
+}
 
-			if err := pr.Refresh(); err == nil {
-				pr.SetFailCount(0)
-				pr.SetState(stateProxyRunning)
-				if pr.HasWaitStartCookie() {
-					pr.DelWaitStartCookie()
-				}
-			} else {
-				pr.SetFailCount(pr.GetFailCount() + 1)
-				// TODO: Can pr.ClusterGroup be different from cluster *Cluster? code doesn't imply it. if not change to
-				// cl, err := pr.GetClusterConnection()
-				// cl.Conf.MaxFail
-				if pr.GetFailCount() >= cluster.Conf.MaxFail {
-					if pr.GetFailCount() == cluster.Conf.MaxFail {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "INFO", "Declaring %s proxy as failed %s:%s %s", pr.GetType(), pr.GetHost(), pr.GetPort(), err)
-					}
-					pr.SetState(stateFailed)
-					pr.DelWaitStopCookie()
-					pr.DelRestartCookie()
-					pr.DelUnprovisionCookie()
-				} else {
-					pr.SetState(stateSuspect)
-				}
+var _ Checker = (*proxyChecker)(nil)
+
+func (pc *proxyChecker) GetId() string { return pc.proxy.GetId() }
+
+// Check refreshes the proxy and applies the result.
+func (pc *proxyChecker) Check(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
+	err := pc.proxy.Refresh()
+	pc.applyMu.Lock()
+	pc.cluster.applyProxyRefresh(pc.proxy, err)
+	pc.applyMu.Unlock()
+	if pc.cluster.CanSendGraphiteMetrics() {
+		pc.proxy.FetchStats()
+	}
+}
+
+// CheckLate: the proxy's Refresh is still running after its deadline: a failed check.
+func (pc *proxyChecker) CheckLate(running time.Duration) {
+	// never wait here (called from the tick): a check applying its result holds the lock, maybe
+	// across the change-state script; its result stands for this tick
+	if !pc.applyMu.TryLock() {
+		return
+	}
+	defer pc.applyMu.Unlock()
+	pc.cluster.applyProxyRefresh(pc.proxy, fmt.Errorf("refresh still running after %s", running.Round(time.Second)))
+}
+
+// proxyCheckerOf: the one checker of a proxy, kept across ticks (its applyMu must be the same
+// for the check in flight and CheckLate).
+func (cluster *Cluster) proxyCheckerOf(pr DatabaseProxy) *proxyChecker {
+	cluster.proxyCheckersMu.Lock()
+	defer cluster.proxyCheckersMu.Unlock()
+	if cluster.proxyCheckers == nil {
+		cluster.proxyCheckers = make(map[string]*proxyChecker)
+	}
+	pc, ok := cluster.proxyCheckers[pr.GetId()]
+	if !ok || pc.proxy != pr {
+		pc = &proxyChecker{cluster: cluster, proxy: pr}
+		cluster.proxyCheckers[pr.GetId()] = pc
+	}
+	return pc
+}
+
+func (cluster *Cluster) dropProxyChecker(id string) {
+	cluster.proxyCheckersMu.Lock()
+	delete(cluster.proxyCheckers, id)
+	cluster.proxyCheckersMu.Unlock()
+}
+
+// applyProxyRefresh applies one observation of a proxy: running, or one more failure, Suspect
+// then Failed at MaxFail; a state change runs the proxy change-state script.
+func (cluster *Cluster) applyProxyRefresh(pr DatabaseProxy, err error) {
+	if err == nil {
+		pr.SetFailCount(0)
+		pr.SetState(stateProxyRunning)
+		if pr.HasWaitStartCookie() {
+			pr.DelWaitStartCookie()
+		}
+	} else {
+		pr.SetFailCount(pr.GetFailCount() + 1)
+		if pr.GetFailCount() >= cluster.Conf.MaxFail {
+			if pr.GetFailCount() == cluster.Conf.MaxFail {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "INFO", "Declaring %s proxy as failed %s:%s %s", pr.GetType(), pr.GetHost(), pr.GetPort(), err)
 			}
-			if pr.GetPrevState() != pr.GetState() {
-				cluster.BashScriptPrxServersChangeState(pr, pr.GetState(), pr.GetPrevState())
-				pr.SetPrevState(pr.GetState())
-			}
-			if cluster.CanSendGraphiteMetrics() {
-				pr.FetchStats()
-			}
-			//	pr.DelLock()
+			pr.SetState(stateFailed)
+			pr.DelWaitStopCookie()
+			pr.DelRestartCookie()
+			pr.DelUnprovisionCookie()
+		} else {
+			pr.SetState(stateSuspect)
 		}
 	}
-	// if cluster.Conf.LogLevel > 2 {
+	if pr.GetPrevState() != pr.GetState() {
+		cluster.BashScriptPrxServersChangeState(pr, pr.GetState(), pr.GetPrevState())
+		pr.SetPrevState(pr.GetState())
+	}
+}
+
+// refreshProxies starts the proxies' checks, in parallel, and waits for each at most its
+// deadline (monitor_subscription.go).
+func (cluster *Cluster) refreshProxies(wcg *sync.WaitGroup) {
+	defer wcg.Done()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Refresh proxy start")
+	subs := cluster.subscriptionsSnapshot(subscriptionHasPrefix(subscriptionProxyPrefix))
+	waitSubscriptionRuns(cluster.startDueSubscriptions(subs, time.Now(), nil))
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Refresh proxy end")
-	// }
 }
 
 func (cluster *Cluster) failoverProxies() {
@@ -576,33 +631,37 @@ func (cluster *Cluster) initProxies() {
 	}
 }
 
+// proxyBackend: one backend row of a proxy with its side, rw (a writer) or ro (a reader).
+type proxyBackend struct {
+	side string
+	Backend
+}
+
+// backends: the proxy's backend rows, writers then readers, the one walk of FetchStats (the proxy.*
+// series) and ingestNetFromBackends (the network units).
+func (proxy *Proxy) backends() []proxyBackend {
+	out := make([]proxyBackend, 0, len(proxy.BackendsWrite)+len(proxy.BackendsRead))
+	for _, b := range proxy.BackendsWrite {
+		out = append(out, proxyBackend{"rw", b})
+	}
+	for _, b := range proxy.BackendsRead {
+		out = append(out, proxyBackend{"ro", b})
+	}
+	return out
+}
+
 func (proxy *Proxy) FetchStats() {
 	metrics := make([]graphite.Metric, 0)
-
-	for _, wbackend := range proxy.BackendsWrite {
-		/*
-			This replacer is for graphite metric title, and will replace unwanted string from hostname.
-			Replace [`?] with empty string
-			Replace spaces and / with underscore _
-			Replace [.()<'":] with dash -
-			Result will be clean hostname ie from 172.18.0.2:3306 to 172-18-0-2-3306
-		*/
-		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
-		server := "rw-" + replacer.Replace(wbackend.PrxName)
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
+	now := time.Now().Unix()
+	for _, b := range proxy.backends() {
+		// the backend as a graphite segment: rw-172-18-0-2-3306
+		path := fmt.Sprintf("proxy.%s%s.%s-%s.", proxy.Type, proxy.Id, b.side, GraphiteToken(b.PrxName))
+		metrics = append(metrics,
+			graphite.NewMetric(path+"bytes_send", b.PrxByteOut, now),
+			graphite.NewMetric(path+"bytes_received", b.PrxByteIn, now),
+			graphite.NewMetric(path+"connections", b.PrxConnections, now),
+			graphite.NewMetric(path+"latency", b.PrxLatency, now))
 	}
-	for _, wbackend := range proxy.BackendsRead {
-		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
-		server := "ro-" + replacer.Replace(wbackend.PrxName)
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
-	}
-
 	proxy.GetCluster().AddMetrics(metrics)
 }
 

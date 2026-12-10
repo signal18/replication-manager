@@ -16,20 +16,23 @@ import (
 
 func (configurator *Configurator) SetConfig(conf config.Config) {
 	configurator.ClusterConfig = conf
-	configurator.DBTags = strings.Split(conf.ProvTags, ",")
-	configurator.ProxyTags = strings.Split(conf.ProvProxTags, ",")
+	// the tags of every type from its key (prov-db-tags, prov-proxy-tags, prov-<type>-tags); the db
+	// and proxy lists keep their split as before (an empty key is one empty tag)
+	for _, t := range Types() {
+		v, _ := conf.TypeTags(t)
+		if v == nil {
+			continue
+		}
+		if t == TypeDB || t == TypeProxy {
+			configurator.SetTags(t, strings.Split(*v, ","))
+		} else if *v != "" {
+			configurator.SetTags(t, strings.Split(*v, ","))
+		}
+	}
 }
 
 func (configurator *Configurator) SetLogger(logger *logrus.Logger) {
 	configurator.Logger = logger
-}
-
-func (configurator *Configurator) SetDBTags(newtags []string) {
-	configurator.DBTags = newtags
-}
-
-func (configurator *Configurator) SetProxyTags(newtags []string) {
-	configurator.ProxyTags = newtags
 }
 
 func (configurator *Configurator) SetDBCores(value string) {

@@ -8,6 +8,7 @@ wired to any build server; everything it did (and more) now runs as GitHub Actio
 
 | Workflow | Trigger | Produces |
 |---|---|---|
+| `ci.yml` | push to `develop` or `release/**`, a pull request into them, or manual dispatch | Nothing published: the server, client and arbitrator build, `go test` of the module and of the CDC core module, the dashboard build (`npm ci`, `npm run build`). The check a head needs before it is called ready (T28) |
 | `build-packages.yml` | tag push `v*`, or manual dispatch with a `tag` input | DEB + RPM packages (amd64 + arm64), published to the apt/yum repos; **sole publisher of the signed log-plugin set** |
 | `docker-build-push.yml` | push to `develop`, tag push `v*`, or manual dispatch | All Docker Hub images (release, nightly, dev, arb, slim + rootless variants) |
 | `columnstore-image.yml` | pull request or push to `develop` touching `docker/columnstore/**`, or manual dispatch with a `mariadb_version` input | `signal18/mariadb-columnstore:<version>` and `:<major.minor>` (#2002): the official `mariadb` image + ColumnStore + CMAPI, smoke-tested (plugin ACTIVE); a pull request builds and tests only, never pushes |
@@ -32,7 +33,10 @@ Two jobs on two self-hosted runners:
 2. `package_linux.sh` runs **twice, sequentially, in the same job**: amd64 then
    `architecture=arm64`. Each run does `make`, then builds `deb`+`rpm` for the four nfpm
    configs (`client`, `osc`, `prov`, `arbitrator`) into `build/release/`, moved to
-   `/builds/<tag>/` on the runner.
+   `/builds/<tag>/` on the runner. Since 4.0 (#2444) `osc` and `prov` pack the same one
+   server binary (`build/binaries/replication-manager`) as `/usr/bin/replication-manager`,
+   plus a symlink `/usr/bin/replication-manager-osc` or `-pro` to it; the name the unit
+   starts it by selects the install profile (`doc/implementation/build/ONE_BUILD.md`).
 3. The packages are uploaded as the artifact `packages-<tag>` (kept 3 days).
 
 **`publish`** (runner label `repo-publish`: a runner inside the package repository
@@ -97,6 +101,12 @@ changed; the arbitrator nightly has its own narrower filter.
 | `{tag}-slim` / `{tag}-slim-rootless` | slim variants |
 | `{tag}-arb`, `arb` / `{tag}-arb-rootless`, `arb-rootless` | arbitrator |
 
+Every server image carries the same one server binary (#2444); its Dockerfile sets
+`REPLICATION_MANAGER_INSTALL_PROFILE` (`osc` for `latest`/`{tag}`/slim, `pro` for `-pro`
+and `nightly`) and `REPLICATION_MANAGER_INSTALL_LAYOUT=package`, and adds the symlink
+`/usr/bin/replication-manager-osc` or `-pro` next to `/usr/bin/replication-manager`. The dev images set the
+layout only: the dev tree's `./replication-manager-pro` / `-osc` names select the profile.
+
 **Branch jobs** (push to `develop`): `nightly`, `nightly-rootless`, `nightly-arb`, `dev`,
 `dev-rootless` (dev images also get `{tag}-dev*` on tag builds).
 
@@ -119,3 +129,22 @@ depend on the last tag build having published a plugin set for the current wire 
   `X.Y.Z` as the release tag) on the release commit, next to `vX.Y.Z`:
   `git tag cluster/replplugin/cdc/vX.Y.Z <commit> && git push origin cluster/replplugin/cdc/vX.Y.Z`.
   No workflow creates it.
+
+## The CI workflow (`ci.yml`)
+
+Two jobs on GitHub-hosted runners, no secret: `go` (the three builds by their tags, `go test` of the
+module, `go test` of `cluster/replplugin/cdc`) and `dashboard` (`npm ci` and `npm run build` in
+`share/dashboard_react`). Until 4.0.1 no workflow built or tested a branch or a pull request: only the
+CLA check ran on them.
+
+Not in it yet:
+- `graphite/carbon`, `graphite/expr`, `graphite/logging`, `graphite/persister` and
+  `graphite/receiver`: the in-tree copy of go-carbon and carbonapi. Their upstream tests fail since the
+  copy logs through logrus (2021: the log-capturing tests see nothing), `TestEvalExpression` keeps
+  upstream's ewma expectation, `TestThrottleChan` measures a rate on a shared machine, and the carbon
+  tests listen on the fixed port 2003 (taken on any host running replication-manager). Same failures
+  on develop. Run by hand: `go test ./graphite/...`.
+- `go vet ./...`: 26 findings, all older than 4.0 (unkeyed struct literals, json tags on unexported
+  fields, two malformed struct tags in `cluster/prx.go` and `cluster/srv.go`, locks copied by value in
+  `utils/s18log` and `server/api_app.go`). A gate once they are fixed.
+

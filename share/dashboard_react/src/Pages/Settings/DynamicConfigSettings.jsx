@@ -83,6 +83,18 @@ function DynamicConfigSettings({ selectedCluster, user }) {
       value: (<RMSwitch confirmTitle={'Confirm switch settings for prov-app-dynamic-resource?'} onChange={() => dispatch(switchSetting({ clusterName, setting: 'prov-app-dynamic-resource' }))} isDisabled={disabled} isChecked={cfg.provAppDynamicResource} />)
     },
     {
+      clusterSetting: 'prov-app-ipv6-forward',
+      key: 'App IPv6 Forward',
+      help: h(`**App IPv6 Forward**\n\nWhen on (default), an app that sets \`app-ipv6-forward-ports\` (an image that listens on IPv4 only, such as Manticore) gets a small sidecar in its network namespace that accepts on the app's IPv6 addresses and relays to 127.0.0.1 on the same ports, so it answers on an IPv6-only network. Off: no app of the cluster gets it. Applied at each app's next reprovision.\n\nConfig: \`prov-app-ipv6-forward\``, 'App IPv6 Forward'),
+      value: (<RMSwitch confirmTitle={'Confirm switch settings for prov-app-ipv6-forward?'} onChange={() => dispatch(switchSetting({ clusterName, setting: 'prov-app-ipv6-forward' }))} isDisabled={disabled} isChecked={cfg.provAppIpv6Forward} />)
+    },
+    {
+      clusterSetting: 'app-config-in-section',
+      key: 'Apps In Cluster Config',
+      help: h(`**Apps In Cluster Config**\n\nWhen on (default), each app is an entry of the cluster's config (\`[[saved-<cluster>.apps]]\`), written by the config save, pushed to the config repo and replayed by the peers like any setting. An \`apps/<app>.toml\` file is migrated into it at the start and kept as \`<app>.toml.migrated\`. Off: each app keeps its own \`apps/<app>.toml\` file, as before.\n\nConfig: \`app-config-in-section\``, 'Apps In Cluster Config'),
+      value: (<RMSwitch confirmTitle={'Confirm switch settings for app-config-in-section?'} onChange={() => dispatch(switchSetting({ clusterName, setting: 'app-config-in-section' }))} isDisabled={disabled} isChecked={cfg.appConfigInSection} />)
+    },
+    {
       clusterSetting: 'prov-orchestrator-deployment-upgrade-on-start',
       key: 'Reapply Deployment On Start',
       help: h(`**Reapply Deployment On Start**\n\nOn each node (re)start during a rolling restart/upgrade, re-render and push the full deployment (service config: the plan-driven container memory cap, image, run_args, env) to the orchestrator BEFORE start, so the recreated container comes up on the CURRENT config instead of the one written at the last provision. This is how a plan/cap change actually lands on restart. The IMAGE is never changed by a restart: the service keeps the image it runs, only the rolling upgrade moves it to prov-db-image. The live in-plan resize (pg_mem_limit + MySQL SET GLOBAL) is separate and unaffected; this only raises the outer ceiling. On by default.\n\nConfig: \`prov-orchestrator-deployment-upgrade-on-start\``, 'Reapply Deployment On Start'),

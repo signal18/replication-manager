@@ -5,11 +5,11 @@ import {
   getActiveReseeds,
   reseedHasBar,
   reseedHasBytes,
-  formatBytes,
   formatElapsed,
   formatRateLine,
   formatReseedPhase,
 } from '../../../utility/reseedProgress'
+import { formatBytes } from '../../../utility/formatBytes'
 
 // ReseedProgressModal shows every server currently being reseeded/rejoined with a
 // live progress bar (byte-instrumented methods) or an indeterminate timer + the
@@ -50,7 +50,7 @@ function ReseedProgressModal({ isOpen, closeModal, servers }) {
                 />
                 <Text fontSize='sm' mt={1}>
                   {phaseLabel && `${phaseLabel} · `}
-                  {formatBytes(rp.bytes)} / {formatBytes(rp.total)} ({rp.percent}%)
+                  {formatBytes(rp.bytes, 0)} / {formatBytes(rp.total, 0)} ({rp.percent}%)
                   {` · ${formatRateLine(rp)}`}
                   {` · ${formatElapsed(rp.elapsedSecs)}`}
                 </Text>
@@ -62,7 +62,7 @@ function ReseedProgressModal({ isOpen, closeModal, servers }) {
                   {hasBytes ? (
                     <>
                       {phaseLabel && `${phaseLabel} · `}
-                      {formatBytes(rp.bytes)} streamed
+                      {formatBytes(rp.bytes, 0)} streamed
                       {` · ${formatRateLine(rp)}`}
                       {` · ${formatElapsed(rp.elapsedSecs)}`}
                     </>

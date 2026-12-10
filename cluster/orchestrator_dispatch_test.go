@@ -34,15 +34,16 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       18,
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   32,
-	"cluster/orchestrator_registry.go":  5,
+	"cluster/orchestrator_opensvc.go":   36, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent
+	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
+	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
-	"cluster/app_resize_dynamic.go":      7, // develop at the 2026-11-23 merge (app live resize, #2417)
+	"cluster/app_resize_dynamic.go":      8, // develop at the 2026-11-23 merge (app live resize, #2417); +1 reloadAppTask, the resize's reload split out for ReloadAppService
 	"cluster/cluster_resize_k8s.go":      10,
 	"cluster/prov_image.go":              1,
 	"cluster/prov_k8s.go":                2,
-	"cluster/prov_k8s_db.go":             64, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1)
+	"cluster/prov_k8s_db.go":             65, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1); +1 the engines bundle's Kubernetes counterpart, called by the deployment builder itself (no switch on the type)
 	"cluster/prov_k8s_jobs_key.go":       3,  // develop at the 2026-11-23 merge
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
@@ -55,7 +56,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_onpremise_prx.go":      12,
 	"cluster/prov_onpremise_proxysql.go": 4,
 	"cluster/prov_opensvc.go":            7,
-	"cluster/prov_opensvc_app.go":        45,
+	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         49,
 	"cluster/prov_opensvc_haproxy.go":    1,
 	"cluster/prov_opensvc_prx.go":        46,
@@ -73,7 +74,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_get.go":               6,
 	"cluster/cluster_has.go":               1,
 	"cluster/cluster_resize_dynamic.go":    14,
-	"cluster/cluster_roll.go":              2,
+	"cluster/cluster_roll.go":              1, // the action workflow took the other one, as a trait (UpgradesByScript)
 	"cluster/cluster_roll_plan.go":         5,
 	"cluster/cluster_sec_galera_sst.go":    1,
 	"cluster/cluster_sec_job_login.go":     2,
@@ -97,6 +98,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/srv_job.go":                   1,
 	"cluster/srv_job_backup.go":            1,
 	"cluster/srv_job_postgres.go":          3,
+	"cluster/srv_volume_snapshot.go":       1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
 	"cluster/srv_set.go":                   1,
 	"cluster/srv_wal_archive.go":           2,
 	"mcp/tools_app.go":                     6,

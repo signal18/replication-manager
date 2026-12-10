@@ -840,6 +840,8 @@ func TestClusterACLRules(t *testing.T) {
 		{"Global - switch", "global_settings_user", "/api/clusters/settings/actions/switch", true},
 		{"Global - set", "global_settings_user", "/api/clusters/settings/actions/set", true},
 		{"Global - denied without grant", "settings_user", "/api/clusters/settings/actions/switch", false},
+		{"Global - IOPS calibration", "global_settings_user", "/api/clusters/settings/actions/calibrate-iops", true},
+		{"Global - IOPS calibration denied without grant", "settings_user", "/api/clusters/settings/actions/calibrate-iops", false},
 	}
 
 	for _, tt := range tests {
@@ -1164,10 +1166,10 @@ func TestIsURLPassACLComprehensiveCoverage(t *testing.T) {
 		{"Security", "/api/clusters/test/actions/rotate-passwords", true},
 
 		// Configuration
-		{"Config", "/api/clusters/test/settings/actions/drop-db-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/add-db-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/drop-proxy-tag", true},
-		{"Config", "/api/clusters/test/settings/actions/add-proxy-tag", true},
+		{"Config", "/api/clusters/test/settings/actions/drop-tag/db/x", true},
+		{"Config", "/api/clusters/test/settings/actions/add-tag/manticore/columnar", true},
+		{"Config", "/api/clusters/test/settings/actions/drop-tag/proxy/x", true},
+		{"Config", "/api/clusters/test/settings/actions/add-tag/proxy/x", true},
 
 		// Provisioning
 		{"Provisioning", "/api/clusters/test/services/actions/provision", true},

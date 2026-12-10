@@ -667,6 +667,30 @@ func (conf *Config) HasCloud18Login() bool {
 	return registered && s.refused != cloud18AccountFingerprint(user, password)
 }
 
+// Cloud18LoginRevoked says why the instance can no longer sign in as its registered account, ""
+// when it can: its kept login ended (the realm refused its refresh) and the credential it keeps for
+// the account (cloud18-gitlab-password, read through the versioned secret store at each call, so a
+// rotated version is used at once) is absent or was refused. Never the credential itself.
+func (conf *Config) Cloud18LoginRevoked() string {
+	user, password, registered := conf.cloud18Registered()
+	cloud18Sessions.Lock()
+	defer cloud18Sessions.Unlock()
+	s := conf.cloud18SessionLocked()
+	if s.login.RefreshToken != "" && s.ended == "" && s.login.Issuer == strings.TrimRight(conf.Cloud18IdentityURL, "/") {
+		return ""
+	}
+	if registered && s.refused != cloud18AccountFingerprint(user, password) {
+		return ""
+	}
+	switch {
+	case registered:
+		return "the realm refused the credential kept for " + user + ": " + s.refusedWhy
+	case s.ended != "":
+		return "its kept login ended (" + s.ended + ") and no credential is kept for the registered account"
+	}
+	return "no credential is kept for the registered account"
+}
+
 // KeepCloud18LoginFile returns a function writing the identity file back as it is now, for a
 // caller about to empty the working directory (a restore of the config from git); nil when there
 // is no file.
@@ -742,4 +766,74 @@ func tokenClaim(token, claim string) string {
 	}
 	v, _ := claims[claim].(string)
 	return v
+}
+
+// Cloud18AccountToken signs in to the Cloud18 realm with user and password (the realm's
+// password grant, no offline login kept) and returns an access token and its sub claim (the
+// account's folder on the S3 SSO storages). It is the identity of a link given another
+// account's login (the destination of an S3 CDC stream, #2473), never the instance's own: the
+// token is cached in memory until it nears its end, nothing is written. The password is never
+// logged (F10).
+func (conf *Config) Cloud18AccountToken(user, password string) (string, string, error) {
+	user = strings.TrimSpace(user)
+	if user == "" || password == "" {
+		return "", "", cloud18Refused("Cloud18 identity: no user or no password for the link's account")
+	}
+	issuer, err := conf.cloud18Issuer()
+	if err != nil {
+		return "", "", err
+	}
+	key := "account:" + issuer + ":" + cloud18AccountFingerprint(user, password)
+	if t, ok := cachedCloud18IdentityToken(key); ok {
+		return t.token, t.sub, nil
+	}
+	fetch := cloud18FetchLock(key)
+	fetch.Lock()
+	defer fetch.Unlock()
+	if t, ok := cachedCloud18IdentityToken(key); ok {
+		return t.token, t.sub, nil
+	}
+	code, body, err := postCloud18Realm(issuer+"/protocol/openid-connect/token", url.Values{
+		"grant_type": {"password"},
+		"client_id":  {ConstCloud18IdentityClientID},
+		"username":   {user},
+		"password":   {password},
+		"scope":      {"openid"},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if code != http.StatusOK {
+		return "", "", fmt.Errorf("Cloud18 identity: the realm refused the account %s: %w", user, cloud18Status("the realm", code, ": "+cloud18RealmError(body)))
+	}
+	var a cloud18TokenAnswer
+	if err := json.Unmarshal(body, &a); err != nil {
+		return "", "", errors.New("Cloud18 identity: the realm gave no token")
+	}
+	lifetime, err := a.lifetime()
+	if err != nil {
+		return "", "", err
+	}
+	sub, err := TokenSubject(a.AccessToken)
+	if err != nil {
+		return "", "", err
+	}
+	cacheCloud18IdentityToken(key, cloud18IdentityToken{token: a.AccessToken, sub: sub, expires: time.Now().Add(lifetime)})
+	return a.AccessToken, sub, nil
+}
+
+// Cloud18InstanceURI is this instance's URI, domain.subdomain.zone, "" when not fully set.
+func (conf *Config) Cloud18InstanceURI() string {
+	if conf.Cloud18Domain == "" || conf.Cloud18SubDomain == "" || conf.Cloud18SubDomainZone == "" {
+		return ""
+	}
+	return conf.Cloud18Domain + "." + conf.Cloud18SubDomain + "." + conf.Cloud18SubDomainZone
+}
+
+// Cloud18RegisteredUser is the account this instance is registered to Cloud18 with, "" when none.
+func (conf *Config) Cloud18RegisteredUser() string {
+	if !conf.Cloud18 {
+		return ""
+	}
+	return conf.Cloud18GitUser
 }

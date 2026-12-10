@@ -76,11 +76,20 @@ func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[stri
 		"CREATE TABLE " + cdcRegtestSchema + ".orders (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, customer INT NOT NULL, status VARCHAR(16) NOT NULL, amount DECIMAL(12,2), note VARCHAR(120), created DATETIME NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 		"CREATE TABLE " + cdcRegtestSchema + ".lines (id BIGINT NOT NULL PRIMARY KEY, order_id BIGINT NOT NULL, qty INT NOT NULL, label VARCHAR(60)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 	}
+	// the tables the destination must refuse: a latin1 one, and one without primary key unless
+	// the parent forces primary keys (innodb_force_primary_key, set by the configurator: such a
+	// table cannot exist there)
+	refused := []string{}
 	if refusals {
+		if !strings.EqualFold(tlsLiveVariable(master, "INNODB_FORCE_PRIMARY_KEY"), "ON") {
+			refused = append(refused, "nopk")
+			stmts = append(stmts,
+				"CREATE TABLE "+cdcRegtestSchema+".nopk (a INT, b VARCHAR(10)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+				"INSERT INTO "+cdcRegtestSchema+".nopk VALUES (1,'a'),(2,'b')")
+		}
+		refused = append(refused, "latin")
 		stmts = append(stmts,
-			"CREATE TABLE "+cdcRegtestSchema+".nopk (a INT, b VARCHAR(10)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 			"CREATE TABLE "+cdcRegtestSchema+".latin (id INT PRIMARY KEY, name VARCHAR(40)) ENGINE=InnoDB DEFAULT CHARSET=latin1",
-			"INSERT INTO "+cdcRegtestSchema+".nopk VALUES (1,'a'),(2,'b')",
 			"INSERT INTO "+cdcRegtestSchema+".latin VALUES (1,'a'),(2,'b')")
 	}
 	stmts = append(stmts,
@@ -127,7 +136,7 @@ func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[stri
 	}
 	if refusals {
 		// the two tables the destination cannot hold, each with its schema state
-		for _, tbl := range []string{"nopk", "latin"} {
+		for _, tbl := range refused {
 			found := false
 			for _, s := range child.SchemaStateMachine.GetOpenStates() {
 				if strings.Contains(s.ErrDesc, cdcRegtestSchema+"."+tbl) && strings.HasPrefix(s.ErrKey, "WARN0340") {
@@ -138,6 +147,33 @@ func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[stri
 				return fail("no WARN0340 for %s.%s: %v", cdcRegtestSchema, tbl, child.SchemaStateMachine.GetOpenStates())
 			}
 		}
+	}
+
+	// the feed is a replication of its plugin (repl-<source>-<target>-cdc) in the child
+	// master's server.Replications, beside its channel from the parent, and the analytic
+	// child's status reads it through that object (REPLICATION_INTERFACE.md, step 4)
+	want := cluster.CanonicalReplicationPluginName(plugin)
+	if err := tlsWait(time.Minute, func() error {
+		cm := child.GetMaster()
+		if cm == nil {
+			return fmt.Errorf("no child master")
+		}
+		var seen []string
+		for _, r := range cm.Replications {
+			seen = append(seen, r.Name()+"="+r.Plugin().Name+"/"+string(cluster.KindOf(r))+"/"+r.Row().SlaveIORunning.String)
+			if cluster.KindOf(r) == cluster.ReplicationKindCDC && r.Plugin().Name == want && r.Row().SlaveIORunning.String == "Yes" && !cluster.CanFailover(r) && r.TargetServer() == cm {
+				return nil
+			}
+		}
+		return fmt.Errorf("no running replication of %s in %s's replications: %v", want, cm.URL, seen)
+	}); err != nil {
+		return fail("%s", err)
+	}
+	if refusals {
+		if f, ok := child.AnalyticFeedStatus(); !ok || !f.Running || f.Replication != want || f.Status == nil {
+			return fail("the analytic feed through its replication: %+v", f)
+		}
+		tlsLogf(cl, "%s: the feed is a replication of %s in %s's replications", name, want, child.GetMaster().URL)
 	}
 
 	// REPMAN_REGTEST_MERGE_INTERVAL (seconds): the copies fed through the InnoDB staging,
@@ -258,7 +294,7 @@ func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[stri
 	if moved {
 		return fail("the plugin moved away from its lost replica source %s", replica.URL)
 	}
-	tlsLogf(cl, "PASS %s: %s fed by %s through a switchover and a restart of the child, then from the replica %s, rows identical to %s; the replica lost: paused with ERR00131%s", name, run.name, plugin, replica.URL, cl.Name, map[bool]string{true: "; nopk and latin left InnoDB with WARN0340", false: ""}[refusals])
+	tlsLogf(cl, "PASS %s: %s fed by %s through a switchover and a restart of the child, then from the replica %s, rows identical to %s; the replica lost: paused with ERR00131%s", name, run.name, plugin, replica.URL, cl.Name, map[bool]string{true: "; " + strings.Join(refused, " and ") + " left InnoDB with WARN0340", false: ""}[refusals])
 	return true
 }
 
@@ -310,27 +346,10 @@ func cdcPluginSource(child *cluster.Cluster, plugin string) string {
 // cdcRegtestSame waits until the plugin applied the parent's GTID, then compares the rows of
 // each table, parent master against child master.
 func cdcRegtestSame(cl, child *cluster.Cluster, plugin string, tables []string) error {
-	m := cl.GetMaster()
-	if m == nil {
-		return fmt.Errorf("no master on %s", cl.Name)
-	}
-	var target string
-	if err := m.Conn.Get(&target, "SELECT @@gtid_binlog_pos"); err != nil {
+	if err := cdcWaitApplied(cl, child, plugin); err != nil {
 		return err
 	}
-	if err := tlsWait(cdcRegtestCatch, func() error {
-		st, ok := child.ReplicationPluginStatuses()[plugin]
-		if !ok {
-			return fmt.Errorf("plugin %s not running", plugin)
-		}
-		if !gtidCovers(st.AppliedGTID, target) || (st.NextMergeAt != "" && !gtidCovers(st.MergedGTID, target)) {
-			return fmt.Errorf("applied %q merged %q, parent at %q", st.AppliedGTID, st.MergedGTID, target)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	cm := child.GetMaster()
+	m, cm := cl.GetMaster(), child.GetMaster()
 	for _, t := range tables {
 		a, na, err := cdcTableHash(m.Conn.DB, t)
 		if err != nil {
@@ -345,6 +364,29 @@ func cdcRegtestSame(cl, child *cluster.Cluster, plugin string, tables []string) 
 		}
 	}
 	return nil
+}
+
+// cdcWaitApplied waits until the plugin applied the parent's GTID, and merged it when it
+// feeds an accumulation.
+func cdcWaitApplied(cl, child *cluster.Cluster, plugin string) error {
+	m := cl.GetMaster()
+	if m == nil {
+		return fmt.Errorf("no master on %s", cl.Name)
+	}
+	var target string
+	if err := m.Conn.Get(&target, "SELECT @@gtid_binlog_pos"); err != nil {
+		return err
+	}
+	return tlsWait(cdcRegtestCatch, func() error {
+		st, ok := child.ReplicationPluginStatuses()[plugin]
+		if !ok {
+			return fmt.Errorf("plugin %s not running", plugin)
+		}
+		if !gtidCovers(st.AppliedGTID, target) || (st.NextMergeAt != "" && !gtidCovers(st.MergedGTID, target)) {
+			return fmt.Errorf("applied %q merged %q, parent at %q", st.AppliedGTID, st.MergedGTID, target)
+		}
+		return nil
+	})
 }
 
 // gtidCovers: every domain of want is at least at its sequence in have.

@@ -3,11 +3,9 @@ FULLVERSION = $(shell git describe --tags)
 BUILD = $(shell date +%FT%T%z)
 OS = $(shell uname -s | tr '[A-Z]' '[a-z]')
 ARCH ?= amd64
-TAR = -X github.com/signal18/replication-manager/server.WithTarball=ON
 BIN = replication-manager
 BINDIR = build/binaries
 BIN-OSC = $(BIN)-osc
-BIN-OSC-CGO = $(BIN)-osc-cgo
 BIN-TST = $(BIN)-tst
 BIN-PRO = $(BIN)-pro
 BIN-CLI = $(BIN)-cli
@@ -15,23 +13,28 @@ BIN-ARB = $(BIN)-arb
 BIN-EMBED = $(BIN)
 
 PROTO_DIR = signal18/replication-manager/v3
-EMBED = -X github.com/signal18/replication-manager/server.WithEmbed=ON
 WITH_REACT = ON
 
-.PHONY: all bin non-cgo tar react osc osc-bin osc-basedir osc-cgo osc-cgo-basedir \
+# One build (#2444, doc/implementation/build/ONE_BUILD.md): the server is linked ONCE, as
+# $(BINDIR)/$(BIN), with everything compiled in. The old flavour targets (osc, tst, pro,
+# emb, *-basedir) are symlinks to that binary, named after the install profile they select
+# at run time (replication-manager-osc -> osc defaults, -pro -> pro defaults, -emb -> pro
+# defaults + embedded layout, -basedir -> tarball layout; the program name is the symlink's).
+# No -X server.With... linker flag exists any more.
+SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) $(if $(PLUGIN_RELEASE_LINE),-X github.com/signal18/replication-manager/server.ReleaseLine=$(PLUGIN_RELEASE_LINE))
+
+.PHONY: all bin server non-cgo tar react osc osc-bin osc-basedir \
         tst tst-basedir pro pro-bin pro-basedir cli arb emb \
-        plugins plugin-keys plugin-sigs plugin-push plugin-repo-init plugins-clean \
+        plugins plugin-keys plugin-sigs plugins-enterprise plugin-push plugin-repo-init plugins-clean \
         clean proto repos
 
-all: cli bin tar arb
+all: cli bin arb
 
-bin: osc tst pro osc-cgo emb
+bin: osc tst pro emb
 
-non-cgo: cli osc tst pro arb emb plugins
+non-cgo: cli bin arb plugins
 
-tar: osc-basedir tst-basedir pro-basedir osc-cgo-basedir
-
-pro osc emb pro-basedir : react
+tar: osc-basedir tst-basedir pro-basedir
 
 react:
 	$(Building react frontend $(REACT))
@@ -44,48 +47,44 @@ react:
 repos:
 	./scripts/updaterepo.sh
 
+# The one server binary. The dashboard is embedded, so react comes first.
+server: react
+	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) go build -v --tags "server" --ldflags "-extldflags '-static' -w -s $(SERVER_LDFLAGS)" $(LDFLAGS) -o $(BINDIR)/$(BIN)
+
+# The flavour names: relative symlinks to the one binary in the same directory. A process
+# started through one carries the symlink's name in its argv[0] (the profile) and in ps.
+emb: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN)-emb
+
 osc: osc-bin plugins
 
-osc-bin:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) go build -v --tags "server" --ldflags "-extldflags '-static' -w -s -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) -X github.com/signal18/replication-manager/server.WithProvisioning=OFF "  $(LDFLAGS) -o $(BINDIR)/$(BIN-OSC)
+osc-bin: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-OSC)
 
-osc-basedir:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server"  --ldflags "-extldflags '-static' -w -s $(TAR) -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) -X github.com/signal18/replication-manager/server.WithProvisioning=OFF "  $(LDFLAGS) -o $(BINDIR)/$(BIN-OSC)-basedir
+osc-basedir: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-OSC)-basedir
 
-osc-cgo:
-ifeq ($(ARCH),amd64)
-	env CGO_ENABLED=1 GOOS=$(OS) GOARCH=$(ARCH) go build -v --tags "server" --ldflags "-extldflags '-static' -w -s -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) -X github.com/signal18/replication-manager/server.WithProvisioning=OFF "  $(LDFLAGS) -o $(BINDIR)/$(BIN-OSC-CGO)
-endif
+tst: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-TST)
 
-osc-cgo-basedir:
-ifeq ($(ARCH),amd64)
-	env CGO_ENABLED=1 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server" --ldflags "-extldflags '-static' -w -s $(TAR) -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) -X github.com/signal18/replication-manager/server.WithProvisioning=OFF "  $(LDFLAGS) -o $(BINDIR)/$(BIN-OSC-CGO)-basedir
-endif
-
-tst:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server" --ldflags "-w -s -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD)   -X github.com/signal18/replication-manager/server.WithDeprecate=OFF"  $(LDFLAGS) -o $(BINDIR)/$(BIN-TST)
-
-tst-basedir:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server"  --ldflags "-w -s $(TAR) -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD)   -X github.com/signal18/replication-manager/server.WithDeprecate=OFF"  $(LDFLAGS) -o $(BINDIR)/$(BIN-TST)-basedir
+tst-basedir: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-TST)-basedir
 
 pro: pro-bin plugins
 
-pro-bin:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server" --ldflags " -w -s -X 'github.com/signal18/replication-manager/server.Version=$(VERSION)' -X 'github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION)' -X 'github.com/signal18/replication-manager/server.Build=$(BUILD)' -X github.com/signal18/replication-manager/server.WithOpenSVC=ON  "  $(LDFLAGS) -o $(BINDIR)/$(BIN-PRO)
+pro-bin: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-PRO)
 
-pro-basedir:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server" --ldflags "-w -s $(TAR) -X github.com/signal18/replication-manager/server.Version=$(VERSION) -X github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/server.Build=$(BUILD) -X github.com/signal18/replication-manager/server.WithOpenSVC=ON  "  $(LDFLAGS) -o $(BINDIR)/$(BIN-PRO)-basedir
+pro-basedir: server
+	ln -sfn $(BIN) $(BINDIR)/$(BIN-PRO)-basedir
 
 cli:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "clients" --ldflags "-w -s $(EMBED) -X github.com/signal18/replication-manager/clients.Version=$(VERSION) -X github.com/signal18/replication-manager/clients.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/clients.Build=$(BUILD)"  $(LDFLAGS) -o $(BINDIR)/$(BIN-CLI)
+	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "clients" --ldflags "-w -s -X github.com/signal18/replication-manager/clients.Version=$(VERSION) -X github.com/signal18/replication-manager/clients.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/clients.Build=$(BUILD)"  $(LDFLAGS) -o $(BINDIR)/$(BIN-CLI)
 	mkdir -p ./share/dashboard/static/configurator/bin
 	cp $(BINDIR)/$(BIN-CLI) ./share/dashboard/static/configurator/bin/$(BIN-CLI)
 
 arb:
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "arbitrator" --ldflags "-w -s -X github.com/signal18/replication-manager/arbitrator.Version=$(VERSION) -X github.com/signal18/replication-manager/arbitrator.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/arbitrator.Build=$(BUILD)"   $(LDFLAGS) -o $(BINDIR)/$(BIN-ARB)
-
-emb:
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "server" --ldflags "-w -s $(EMBED) -X 'github.com/signal18/replication-manager/server.Version=$(VERSION)' -X 'github.com/signal18/replication-manager/server.FullVersion=$(FULLVERSION)' -X 'github.com/signal18/replication-manager/server.Build=$(BUILD)' -X github.com/signal18/replication-manager/server.WithOpenSVC=ON  "  $(LDFLAGS) -o $(BINDIR)/$(BIN)
 
 # ---- External log-tailer plugins --------------------------------------------
 # Each subdirectory under cluster/logplugin/plugins/ that contains a main.go
@@ -164,9 +163,9 @@ PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 
 # ---- Publishing channel -----------------------------------------------------
-# release (default): binaries → plugins/<platform>/wire-v<N>/, version symlink
+# release (default): binaries → plugins/<platform>/<line>/wire-v<N>/, version symlink
 #                    keyed by the base tag (VERSION). Cut on tagged release builds.
-# nightly          : binaries → plugins/<platform>/nightly/wire-v<N>/, OVERWRITTEN
+# nightly          : binaries → plugins/<platform>/<line>/nightly/wire-v<N>/, OVERWRITTEN
 #                    every develop build — one "latest" set per wire version. No
 #                    per-commit dirs and no version symlink. The back office delivers
 #                    a nightly image exactly like a release, but instead of resolving
@@ -174,12 +173,21 @@ PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 #                    nightly/wire-v<N>/). The :nightly image is a moving tag, so a
 #                    nightly container is expected to run the latest image; its
 #                    embedded .sig matches this latest set. Never clobbers release wire-v<N>/.
+#
+# Release line: each line publishes under its own directory, plugins/<platform>/<line>/, so a
+# build of one line never overwrites (rm -rf) the set another line's instances receive, even
+# at the same wire version (3.1.53 and 4.0.1 both publish log-plugin wire 4). The 3.1 line
+# (develop) keeps the original paths, plugins/<platform>/[nightly/]wire-v<N>/; this branch is
+# the 4.0 line. The release symlink and the signer's release-lines.json point at the line's dir,
+# which the back office follows. Change it with the branch, never per build.
+PLUGIN_RELEASE_LINE  ?= 4.0
+PLUGIN_LINE_PREFIX   := $(if $(PLUGIN_RELEASE_LINE),$(PLUGIN_RELEASE_LINE)/)
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
-  PLUGIN_PUBLISH_SUBDIR  := nightly/wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 
@@ -213,7 +221,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		    --ldflags "-extldflags '-static' -w -s" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
-	$(MAKE) plugin-sigs
+	$(MAKE) plugin-sigs plugins-enterprise
 	@if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
 		$(MAKE) plugin-push || echo "WARNING: plugin-push failed (non-fatal)"; \
 	else \
@@ -336,12 +344,130 @@ plugin-sigs: plugin-keys
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"
 	@echo "Public key → $(PLUGIN_SIG_DIR)/plugin-signing.pub"
 
+# ---- Enterprise plugins, built from the signer repo source (#2475) ------------
+# The enterprise plugins are closed source: each one is a Go module of the private signer
+# repo, source/<name>/ (main.go, <name>.manifest.json, go.mod). With PLUGIN_ENTERPRISE=ON and
+# the signer credentials set, plugin-keys has cloned that repo into PLUGIN_SIGNER_CLONE, and
+# every source/<name>/ holding a go.mod and a main.go is built as build/plugins/<name> against
+# THIS checkout, signed with the same key as the public plugins (.sig in share/plugins), its
+# <name>.manifest.json copied next to the binary (where repman reads it).
+#
+# Opt-in, like PLUGIN_PUSH: the release, nightly and package builds also hold the credentials
+# and stay as they are; the dev image and the dev scripts (docker/dev) set it. Without the
+# switch or without credentials: public plugins only, one line says so.
+#
+# A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
+# and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
+# directory without main.go, built into the plugins that import it, never as a plugin);
+# a copy of it under build/plugins-enterprise/ (go build -modfile) points at $(CURDIR) instead,
+# and -mod=mod lets Go resolve the dependencies of this checkout. Nothing is ever written in the
+# clone: plugin-push commits it with git add -A.
+# -mod=mod may download modules: an offline build fails that plugin only.
+# A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
+# the other enterprise plugins and the public set are unaffected. A source/<name>/ named like a
+# public plugin is refused (ERROR), so it can never overwrite or remove the public one, and so is
+# a module that requires replication-manager without a replace the rewrite turns into this
+# checkout. An enterprise plugin removed from the signer source stays in build/plugins and
+# share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
+PLUGIN_ENTERPRISE         ?= OFF
+PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
+PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
+# The signer branch the enterprise source comes from: the release line (release/X) this checkout
+# contains, by ancestry (a detached HEAD or a local merge on top of it included), when the signer
+# has that branch, else main (share/scripts/signer_source_branch.sh; plugins-enterprise prints the
+# branch and why). A release
+# line builds against the plugin source of its own cdc API; develop, 3.1 and the nightly keep
+# main. The clone itself stays on main (its keys, plugin-push); the branch's source/ is extracted
+# apart, under build/plugins-enterprise-src.*.
+PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 2>/dev/null || echo main)
+PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
+PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
+
+# The keys (and the clone) only when the switch is on: off, the target prints its line only.
+ifeq ($(PLUGIN_ENTERPRISE),ON)
+plugins-enterprise: plugin-keys
+endif
+plugins-enterprise:
+	@if [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
+		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
+	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
+		echo "No signer credentials (PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN) -- enterprise plugins skipped, public plugins only"; \
+	elif [ ! -d "$(PLUGIN_ENTERPRISE_SRC_DIR)" ]; then \
+		echo "ERROR: the signer repo clone has no source/ directory -- enterprise plugins skipped"; \
+	else \
+		if [ "$(origin PLUGIN_SIGNER_SOURCE_BRANCH)" = "file" ]; then \
+			echo "Signer source branch $$(sh share/scripts/signer_source_branch.sh --why)"; \
+		else \
+			echo "Signer source branch $(PLUGIN_SIGNER_SOURCE_BRANCH): set by PLUGIN_SIGNER_SOURCE_BRANCH ($(origin PLUGIN_SIGNER_SOURCE_BRANCH))"; \
+		fi; \
+		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR) $(PLUGIN_ENTERPRISE_MODDIR); \
+		src="$(PLUGIN_ENTERPRISE_SRC_DIR)"; \
+		if [ "$(PLUGIN_SIGNER_SOURCE_BRANCH)" != "main" ]; then \
+			AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
+			if (cd "$(PLUGIN_SIGNER_CLONE)" && git fetch --quiet --depth 1 "$$AUTH_URL" "$(PLUGIN_SIGNER_SOURCE_BRANCH)" 2>/dev/null); then \
+				bdir=$$(mktemp -d "$(CURDIR)/$(PLUGIN_ENTERPRISE_BRANCH_DIR).XXXXXX") && \
+				(cd "$(PLUGIN_SIGNER_CLONE)" && git archive FETCH_HEAD source) | tar -x -C "$$bdir" && \
+				src="$$bdir/source" && \
+				echo "Enterprise plugin source: signer branch $(PLUGIN_SIGNER_SOURCE_BRANCH)"; \
+			else \
+				echo "Enterprise plugin source: signer main (it has no branch $(PLUGIN_SIGNER_SOURCE_BRANCH))"; \
+			fi; \
+		else \
+			echo "Enterprise plugin source: signer main"; \
+		fi; \
+		built=""; failed=""; \
+		for dir in "$$src"/*/; do \
+			dir=$${dir%/}; name=$$(basename "$$dir"); \
+			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
+			case " $(PLUGIN_PUBLIC_NAMES) " in *" $$name "*) \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
+				continue;; esac; \
+			echo "Building enterprise plugin: $$name"; \
+			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
+			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' \
+			       -e 's#=>[[:space:]]+\.\./([A-Za-z0-9._-]+)[[:space:]]*$$#=> '"$$(cd "$$src" && pwd)"'/\1#' "$$dir/go.mod" > "$$mod"; \
+			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
+				continue; fi; \
+			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
+			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
+			      go build -tags enterprise -modfile="$$mod" -mod=mod \
+			        --ldflags "-extldflags '-static' -w -s" \
+			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
+			   && $(PLUGIN_SIGNER_BIN) sign \
+			        --private-key "$(PLUGIN_SIGNING_KEY)" \
+			        --sig-dir     "$(PLUGIN_SIG_DIR)" \
+			        "$(PLUGIN_BINDIR)/$$name"; then \
+				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				if [ -f "$$dir/$$name.manifest.json" ]; then \
+					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				fi; \
+				built="$$built $$name"; echo "  signed $$name"; \
+			else \
+				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json" "$(PLUGIN_SIG_DIR)/$$name.sig"; \
+				failed="$$failed $$name"; \
+				echo "ERROR: enterprise plugin $$name failed to build or sign -- skipped"; \
+			fi; \
+		done; \
+		echo "Enterprise plugins built and signed:$${built:- none}"; \
+		if [ -n "$$failed" ]; then echo "ERROR: enterprise plugins NOT built:$$failed"; fi; \
+	fi
+
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/wire-v$(WIRE_VERSION)/          + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink — one latest set per wire)
-# The .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
+#   enterprise plugins: the same dir + enterprise/
+# The public .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
 # delivers binaries only and the instance verifies against the package .sig. Binary and
 # .sig come from this same build, so they match.
+#
+# Enterprise plugins go to their own directory, enterprise/ under the same wire dir, each with
+# its .sig and its manifest: the BO copies wire-v<N>/ to every instance and wire-v<N>/enterprise/
+# only to the instances whose plan includes the enterprise plugins; on the instance both land in
+# the same plugins/ dir. Enterprise = built from the signer repo's source/<name>/
+# (plugins-enterprise), or a plugin whose <name>.manifest.json carries "tier": "enterprise".
 #
 # Only runs when PLUGIN_SIGNER_USER + TOKEN are set (i.e. CI builds).
 # Skipped silently for dev/source builds.
@@ -350,12 +476,24 @@ plugin-push:
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \
 		rm -rf "$$WIREDIR"; mkdir -p "$$WIREDIR"; \
+		is_enterprise() { [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
+			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$(PLUGIN_BINDIR)/$$1.manifest.json" 2>/dev/null; }; \
 		for name in $(PLUGIN_NAMES); do \
 			bin=$(PLUGIN_BINDIR)/$$name; \
-			if [ -f $$bin ]; then \
+			if [ -f $$bin ] && ! is_enterprise $$name; then \
 				cp $$bin "$$WIREDIR/$$name"; \
 				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
 			fi; \
+		done; \
+		for bin in $(PLUGIN_BINDIR)/*; do \
+			name=$$(basename $$bin); \
+			case "$$name" in *.*) continue;; esac; \
+			[ -f "$$bin" ] && is_enterprise $$name || continue; \
+			mkdir -p "$$WIREDIR/enterprise"; \
+			cp $$bin "$$WIREDIR/enterprise/$$name"; \
+			[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
+			[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+			echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 		done; \
 		cd "$(PLUGIN_SIGNER_CLONE)" && \
 		if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \
@@ -377,7 +515,7 @@ plugin-push:
 	fi
 
 plugins-clean:
-	rm -rf $(PLUGIN_BINDIR)
+	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_MODDIR)
 	rm -f $(PLUGIN_SIGNER_BIN)
 	rm -f $(PLUGIN_SIG_DIR)/plugin-*.sig
 	rm -rf $(PLUGIN_SIGNER_CLONE)

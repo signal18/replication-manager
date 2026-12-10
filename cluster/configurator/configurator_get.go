@@ -12,53 +12,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
-	v3 "github.com/signal18/replication-manager/repmanv3"
 )
-
-func (configurator *Configurator) GetDBModuleTags() []*v3.Tag {
-	tags := make([]*v3.Tag, 0, len(configurator.DBModule.Filtersets))
-	for _, value := range configurator.DBModule.Filtersets {
-		s := strings.Split(value.Name, ".")
-		tags = append(tags, &v3.Tag{
-			Id:       uint64(value.ID),
-			Name:     s[len(s)-1],
-			Category: s[len(s)-2],
-		})
-	}
-	return tags
-}
-
-func (configurator *Configurator) GetDBModuleCategories() map[string]string {
-	cats := make(map[string]string)
-	for _, value := range configurator.DBModule.Filtersets {
-		var t v3.Tag
-		t.Id = uint64(value.ID)
-		s := strings.Split(value.Name, ".")
-		t.Name = s[len(s)-1]
-		t.Category = s[len(s)-2]
-		cats[t.Category] = t.Name
-	}
-	return cats
-}
-
-func (configurator *Configurator) GetDBTags() []string {
-	return configurator.DBTags
-}
-func (configurator *Configurator) GetProxyTags() []string {
-	return configurator.ProxyTags
-}
-
-func (configurator *Configurator) GetProxyModuleTags() []*v3.Tag {
-	tags := make([]*v3.Tag, 0, len(configurator.ProxyModule.Filtersets))
-	for _, value := range configurator.ProxyModule.Filtersets {
-		s := strings.SplitAfter(value.Name, ".")
-		tags = append(tags, &v3.Tag{
-			Id:   uint64(value.ID),
-			Name: s[len(s)-1],
-		})
-	}
-	return tags
-}
 
 func (configurator *Configurator) GetConfigMaxConnections() string {
 	return strconv.Itoa(configurator.ClusterConfig.ProvMaxConnections)
@@ -82,6 +36,19 @@ func (configurator *Configurator) GetConfigMaxBinlogTotalSize() string {
 		size = MinBinlogTotalSize
 	}
 	return strconv.FormatInt(size, 10)
+}
+
+// PGMaxWalSizeMB is PostgreSQL's max_wal_size, in MB, for a disk of diskGB (the postgres tag
+// walsizing, CONFIGURATOR_TYPES.md): 5% of the disk within [4 GB, 64 GB], bounded both ways (F3):
+// a 1 GB max_wal_size forced a checkpoint every 30 s under a load, 64 GB bounds a large disk.
+func PGMaxWalSizeMB(diskGB int64) int64 {
+	return min(max(diskGB*1024*5/100, 4096), 65536)
+}
+
+// GetConfigPGMaxWalSize is PGMaxWalSizeMB of prov-db-disk-size (4 GB when unknown).
+func (configurator *Configurator) GetConfigPGMaxWalSize() string {
+	diskGB, _ := config.ParseUnitMeasurementToInt("G,bytes,required", configurator.ClusterConfig.ProvDisk, true)
+	return strconv.FormatInt(PGMaxWalSizeMB(int64(diskGB)), 10)
 }
 
 func (configurator *Configurator) GetConfigRelaySpaceLimit() string {
@@ -173,6 +140,13 @@ const innodbChunkMB int64 = 128
 // lost for InnoDB, while a chunk multiple keeps the plan's share (-> 7296). Floor and
 // disabled engine as engineMemMB.
 func innodbBufferPoolMB(usableMB, pct int64) int64 {
+	return chunkMemMB(usableMB, pct)
+}
+
+// chunkMemMB is a share of the usable memory rounded down to a multiple of innodbChunkMB:
+// InnoDB's buffer pool, and the analytic engines' memories (ColumnStore, DuckDB), which a
+// power-of-two round-down would cut by up to half. Floor and disabled engine as engineMemMB.
+func chunkMemMB(usableMB, pct int64) int64 {
 	if pct <= 0 {
 		return 0
 	}
@@ -188,7 +162,7 @@ func (configurator *Configurator) GetConfigInnoDBBPSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(innodbBufferPoolMB(usable, int64(sharedmempcts["innodb"])), 10)
 }
 
@@ -197,7 +171,7 @@ func (configurator *Configurator) GetConfigMyISAMKeyBufferSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["myisam"])), 10)
 }
 
@@ -206,7 +180,7 @@ func (configurator *Configurator) GetConfigTokuDBBufferSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["tokudb"])), 10)
 }
 
@@ -215,17 +189,39 @@ func (configurator *Configurator) GetConfigQueryCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["querycache"])), 10)
 }
 
+// GetConfigAriaCacheSize is aria_pagecache_buffer_size in MB: the "aria" share, never below the
+// floor of the internal temporary tables (ariaPagecacheMB).
 func (configurator *Configurator) GetConfigAriaCacheSize() string {
 	usable, err := configurator.getUsableMemoryMB()
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
-	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["aria"])), 10)
+	return strconv.FormatInt(configurator.ariaPagecacheMB(usable), 10)
+}
+
+// GetConfigAriaCacheSegments is aria_pagecache_segments: one segment per core of the database
+// (prov-db-cpu-cores), at most 64 and never under 128 MB of the Aria page cache per segment, 1 at the
+// least. One segment (the default) is one mutex for every Aria writer: 16 writers filling their
+// tables at once spun on it with the whole 4 GB cache dirty, 97k rows/s in all (a test host, 07/12).
+func (configurator *Configurator) GetConfigAriaCacheSegments() string {
+	cache, err := strconv.ParseInt(configurator.GetConfigAriaCacheSize(), 10, 64)
+	if err != nil || cache <= 0 {
+		return "1"
+	}
+	return strconv.FormatInt(ariaCacheSegments(cache, configurator.ClusterConfig.ProvCores), 10)
+}
+
+// ariaCacheSegments is GetConfigAriaCacheSegments for an Aria page cache of cacheMB and cores.
+func ariaCacheSegments(cacheMB int64, cores string) int64 {
+	n := int64(1)
+	if c, err := strconv.ParseFloat(strings.TrimSpace(cores), 64); err == nil && c >= 1 {
+		n = int64(c)
+	}
+	return max(1, min(n, 64, cacheMB/128))
 }
 
 func (configurator *Configurator) GetConfigS3CacheSize() string {
@@ -233,7 +229,7 @@ func (configurator *Configurator) GetConfigS3CacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["s3"])), 10)
 }
 
@@ -242,8 +238,13 @@ func (configurator *Configurator) GetConfigRocksDBCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
-	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["rocksdb"])), 10)
+	sharedmempcts, _ := configurator.memoryPctShared()
+	mb := engineMemMB(usable, int64(sharedmempcts["rocksdb"]))
+	if configurator.HaveTag(TypeDB, "myrocks") {
+		// a MyRocks that can hold an index never under its floor (configurator_engine_mem.go)
+		mb = configurator.indexEngineFloor("MyRocks block cache", usable, mb, rocksdbFloorMB, indexEngineFloorMaxPct)
+	}
+	return strconv.FormatInt(mb, 10)
 }
 
 // TidesDB (enginetidesdb ruleset, #2001). The block cache is the "tidesdb" share of
@@ -261,7 +262,7 @@ func (configurator *Configurator) GetConfigTidesDBCacheSize() string {
 	if err != nil {
 		return strconv.FormatInt(minEngineMemMB, 10)
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return strconv.FormatInt(engineMemMB(usable, int64(sharedmempcts["tidesdb"])), 10)
 }
 
@@ -320,7 +321,7 @@ func (configurator *Configurator) GetConfigMaxSessionMemUsedMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	pct := int64(sharedmempcts["threads"])
 	if pct <= 0 {
 		return 0 // disabled -> unlimited
@@ -339,7 +340,7 @@ func (configurator *Configurator) getThreadBudgetMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	return usable * int64(sharedmempcts["threads"]) / 100
 }
 
@@ -390,7 +391,7 @@ func (configurator *Configurator) GetConfigPFSMemoryMB() int64 {
 	if err != nil {
 		return 0
 	}
-	sharedmempcts, _ := configurator.ClusterConfig.GetMemoryPctShared()
+	sharedmempcts, _ := configurator.memoryPctShared()
 	pct, ok := sharedmempcts["pfs"]
 	if !ok {
 		pct = 5
@@ -493,7 +494,7 @@ func redoPow2MB(n int64) int64 {
 // floor.
 func (configurator *Configurator) GetConfigInnoDBLogFileSize() string {
 	//result in MB
-	if configurator.HaveDBTag("smallredolog") {
+	if configurator.HaveTag(TypeDB, "smallredolog") {
 		return strconv.FormatInt(redoFloorMB, 10)
 	}
 	bp, err := strconv.ParseInt(configurator.GetConfigInnoDBBPSize(), 10, 64)
@@ -580,7 +581,7 @@ func (configurator *Configurator) GetConfigInnoDBPurgeThreads() string {
 // belair ran semi-sync from its compliance configuration with the flag off and got a pool
 // sized for asynchronous replication (2026-10-07, #1902).
 func (configurator *Configurator) IsSemiSync(observed bool) bool {
-	return configurator.ClusterConfig.ForceSlaveSemisync || configurator.HaveDBTag("semisync") || observed
+	return configurator.ClusterConfig.ForceSlaveSemisync || configurator.HaveTag(TypeDB, "semisync") || observed
 }
 
 // GetConfigThreadPoolSize is thread_pool_size for pool-of-threads: one group per core,
@@ -626,14 +627,6 @@ func (configurator *Configurator) GetConfigDBMaxConnections() int {
 	return configurator.ClusterConfig.ProvMaxConnections
 }
 
-func (configurator *Configurator) GetConfigProxyTags() string {
-	return strings.Join(configurator.ProxyTags, ",")
-}
-
-func (configurator *Configurator) GetConfigDBTags() string {
-	return strings.Join(configurator.DBTags, ",")
-}
-
 // GetConfigDBReplicationParallelThreads is slave_parallel_threads for the templates
 // (SVC_CONF_ENV_SLAVE_PARALLEL_THREADS): concurrency, never derived from the cores.
 func (configurator *Configurator) GetConfigDBReplicationParallelThreads() int {
@@ -674,10 +667,10 @@ func (configurator *Configurator) GetSshStartDBScript() string {
 	if configurator.ClusterConfig.OnPremiseSSHStartDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHStartDbScript
 	}
-	if configurator.HaveDBTag("rpm") {
+	if configurator.HaveTag(TypeDB, "rpm") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/start"
 	}
-	if configurator.HaveDBTag("package") {
+	if configurator.HaveTag(TypeDB, "package") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/start"
 	}
 	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/start"
@@ -688,7 +681,7 @@ func (configurator *Configurator) GetActiveDBOsFamily() *DBOsFamily {
 	if configurator.DBDistributions == nil {
 		return nil
 	}
-	return configurator.DBDistributions.GetOsFamily(configurator.HaveDBTag)
+	return configurator.DBDistributions.GetOsFamily(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 }
 
 // GetActiveDBDeployMethod returns the deploy method (docker/tarball/repository) matching the cluster's active DB tags.
@@ -697,7 +690,7 @@ func (configurator *Configurator) GetActiveDBDeployMethod() *DBDeployMethod {
 	if configurator.DBDistributions == nil {
 		return nil
 	}
-	dm := configurator.DBDistributions.GetDeployMethod(configurator.HaveDBTag)
+	dm := configurator.DBDistributions.GetDeployMethod(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 	// If no explicit deploy tag matched and the orchestrator is container-based,
 	// the default should be docker, not repository.
 	if dm != nil && dm.Filter == "" && isContainerOrchestrator(configurator.ClusterConfig.ProvOrchestrator) {
@@ -713,10 +706,10 @@ func (configurator *Configurator) GetSshUpgradeDBScript() string {
 	if configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript
 	}
-	if configurator.HaveDBTag("rpm") {
+	if configurator.HaveTag(TypeDB, "rpm") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/upgrade"
 	}
-	if configurator.HaveDBTag("package") {
+	if configurator.HaveTag(TypeDB, "package") {
 		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/upgrade"
 	}
 	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/upgrade"

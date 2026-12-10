@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,6 +63,16 @@ var tests = []string{
 	"testFailoverSemisyncAutoRejoinMSSXMSXXMSXMSSM",
 	"testFailoverSemisyncAutoRejoinMSSXMSXXMXSMSSM",
 	"testFailoverSemisyncSlavekilledAutoRejoin",
+	"testElectionGTIDPositionalFailover",
+	"testElectionGTIDPositionalRefusal",
+	"testElectionGTIDPositionalSwitchover",
+	"testElectionGTIDPositionalErrant",
+	// testElectionMMSwitchSingleWriter, testElectionMMSwitchConcurrent, testElectionMMFailover, testElectionRingSwitch, testElectionRingFailover and
+	// testElectionMultiTier (#2451) are not in this list either: they switch over, stop and rejoin servers of a
+	// multi-master pair, a multi-master ring or a multi-tier cluster (the last one deliberately builds a state that can
+	// expose an unresolved limit). They check their own applicability (topology-target, servers, engine) and a healthy
+	// start, and are SKIP otherwise. Run them by name:
+	// /api/clusters/<cluster>/tests/actions/run/<testName>
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
@@ -82,6 +93,9 @@ var tests = []string{
 	// container next to each database, a physical backup tool and restic, and it
 	// reseeds a replica. Run it by name:
 	// /api/clusters/<cluster>/tests/actions/run/testBackupArchiveRemoveOriginal
+	// testTableChecksum is not in this list either: it writes on a replica on
+	// purpose (a divergence the checksum must find, then repair), MariaDB only. Run it
+	// by name: /api/clusters/<cluster>/tests/actions/run/testTableChecksum
 	// testSchemaEventsDrift is not in this list either: it writes on a replica
 	// and switches monitoring-schema-events off and on while it runs. Run it by
 	// name: /api/clusters/<cluster>/tests/actions/run/testSchemaEventsDrift
@@ -106,6 +120,15 @@ var tests = []string{
 	// testFailoverRejoinLogicalBackupOfNewPrimary is not in this list either: the same failover,
 	// then the rejoin must restore the new primary's backup taken after it (MariaDB, #2365).
 	// Run it by name: /api/clusters/<cluster>/tests/actions/run/testFailoverRejoinLogicalBackupOfNewPrimary
+	// testFailoverRejoinTaggedGtidDivergence is not in this list either: it commits transactions under a GTID tag
+	// on the primary that no replica has, stops the primary, fails it over and rejoins it (#2498). The former primary
+	// comes back holding rows the new primary lacks, which the test never repairs (the rejoin methods that could are
+	// disabled for it), on a build with the fix as on one without: the cluster is left diverged. For a dedicated,
+	// disposable MySQL or Percona cluster of three servers only. It checks its own applicability (SKIP, before anything
+	// is changed) and runs only on a cluster the operator declared: REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment
+	// of the replication-manager server process, lists the exact cluster names (comma-separated, no wildcard). The
+	// declaration records that an operator said so: the test cannot tell that the cluster is isolated or disposable. Run it by name:
+	// /api/clusters/<cluster>/tests/actions/run/testFailoverRejoinTaggedGtidDivergence
 	// testBackupRegisterArchive is not in this list either: it registers copies of a backup,
 	// archives them to restic, reseeds the first replica and needs backup-restic and
 	// backup-verification-host. Run it by name:
@@ -115,6 +138,12 @@ var tests = []string{
 	// for a dedicated test cluster only. Run them by name.
 	// testBackupVerification is not in this list either: it cuts the last backup short on
 	// purpose, for a dedicated test cluster only. Run it by name.
+	// testCDCFeedPostgres is not in this list either: it needs a PostgreSQL source cluster
+	// (REPMAN_REGTEST_CDC_SOURCE_CLUSTER) and the capture plugin. Run it by name on the MariaDB
+	// cluster: /api/clusters/<cluster>/tests/actions/run/testCDCFeedPostgres
+	// testAnalyticChildPostgres is not in this list either: it provisions a PostgreSQL child (one
+	// server, active-passive) fed by repl-mariadb-postgresql-cdc. Run it by name on the MariaDB
+	// cluster: /api/clusters/<cluster>/tests/actions/run/testAnalyticChildPostgres
 	// testProxySQLPostgresRouting is not in this list either: it needs a
 	// PostgreSQL cluster behind a ProxySQL and switches the master over twice.
 	// Run it by name: /api/clusters/<cluster>/tests/actions/run/testProxySQLPostgresRouting
@@ -142,6 +171,7 @@ var tests = []string{
 	"testAPIUserRotatePassword",
 	"testCredentialStoreSaveOnly",
 	"testAppSecretVersions",
+	"testVolumeSnapshotExternalPlugin",
 	"testCredentialConfigRotationScheduled",
 	"testConfigCookiePushBasic",
 	"testConfigCookiePushLifecycle",
@@ -194,6 +224,7 @@ var tests = []string{
 	"testMaintenancePersistReload",
 	"testAppWarningDebounceAndRecovery",
 	"testAppMonitorHTTP",
+	"testAppMonitorProduct",
 	"testAppCheckInterval",
 	"testAppConditionalVariablesOpenSVC",
 	"testAppConditionalProxiesOpenSVC",
@@ -210,6 +241,9 @@ var tests = []string{
 	"testAlterEngine",
 	"testColumnstoreChildCDC",
 	"testAnalyticChildCDC",
+	"testAnalyticChildDenormalize",
+	"testAnalyticChildTableMode",
+	"testAnalyticChildIndexFollowsMaster",
 	"testProvisionReplicationUser",
 }
 
@@ -282,83 +316,90 @@ var testTargets = map[string][]TestTarget{
 	"testFailoverAllSlavesDelayNoRplChecksNoSemiSync":              anyCluster,
 	"testFailoverAllSlavesDelayRplChecksNoSemiSync":                anyCluster,
 	"testFailoverNoRplChecksNoSemiSync":                            anyCluster,
+	"testElectionGTIDPositionalFailover":                           {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}, ConfigVariableMustSet: map[string]string{"check-replication-state": "true"}}},
+	"testElectionGTIDPositionalRefusal":                            {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}, ConfigVariableMustSet: map[string]string{"check-replication-state": "true"}}},
+	"testElectionGTIDPositionalSwitchover":                         {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}, ConfigVariableMustSet: map[string]string{"check-replication-state": "false"}}},
+	"testElectionGTIDPositionalErrant":                             {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}, ConfigVariableMustHave: map[string]string{"check-replication-errant-trx": "true"}, ConfigVariableMustSet: map[string]string{"check-replication-state": "true"}}},
 	"testFailoverNoRplChecksNoSemiSyncMasterHeartbeat":             anyCluster,
 	// #2438: master-slave from 2 nodes; each test sets its own semi-sync state and restores it (the fifth, ReplicasOutOfSyncBlocked, is named-only)
-	"testFailoverSemisyncOutOfSyncAtSyncOff":                       {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
-	"testFailoverSemisyncOutOfSyncNoRplChecks":                     {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
-	"testFailoverSemisyncInSyncAllowed":                            {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
-	"testFailoverSemisyncDisabledAllowed":                          {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
-	"testFailoverNumberFailureLimitReach":                          anyCluster,
-	"testFailoverTimeNotReach":                                     anyCluster,
+	"testFailoverSemisyncOutOfSyncAtSyncOff":   {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
+	"testFailoverSemisyncOutOfSyncNoRplChecks": {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
+	"testFailoverSemisyncInSyncAllowed":        {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
+	"testFailoverSemisyncDisabledAllowed":      {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
+	"testFailoverNumberFailureLimitReach":      anyCluster,
+	"testFailoverTimeNotReach":                 anyCluster,
 	// a direct replica receives from the master: the check reads it on master-slave only
 	"testCancelFailoverReplicationHeartbeatDetection": {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2, ConfigVariableMustSet: map[string]string{"failover-falsepositive-heartbeat": "true"}}},
-	"testFailoverAssyncAutoRejoinFlashback":                        anyCluster,
-	"testFailoverSemisyncAutoRejoinFlashback":                      anyCluster,
-	"testFailoverAssyncAutoRejoinNowrites":                         anyCluster,
-	"testFailoverSemisyncAutoRejoinMSSXMSXXMSXMSSM":                anyCluster,
-	"testFailoverSemisyncAutoRejoinMSSXMSXXMXSMSSM":                anyCluster,
-	"testFailoverSemisyncSlavekilledAutoRejoin":                    anyCluster,
-	"testSlaReplAllSlavesStopNoSemiSync":                           anyCluster,
-	"testSlaReplAllSlavesDelayNoSemiSync":                          anyCluster,
-	"testMasterSuspect":                                            anyCluster,
-	"testSetMinorityWithMaster":                                    arbitrationRequired,
-	"testSetMinorityWithMasterSysbench":                            arbitrationRequired,
-	"testSetMinorityWithoutMaster":                                 arbitrationRequired,
-	"testSetDualActive":                                            arbitrationRequired,
-	"testSplitBrainNoWinner":                                       arbitrationRequired,
+	"testFailoverAssyncAutoRejoinFlashback":           anyCluster,
+	"testFailoverSemisyncAutoRejoinFlashback":         anyCluster,
+	"testFailoverAssyncAutoRejoinNowrites":            anyCluster,
+	"testFailoverSemisyncAutoRejoinMSSXMSXXMSXMSSM":   anyCluster,
+	"testFailoverSemisyncAutoRejoinMSSXMSXXMXSMSSM":   anyCluster,
+	"testFailoverSemisyncSlavekilledAutoRejoin":       anyCluster,
+	"testSlaReplAllSlavesStopNoSemiSync":              anyCluster,
+	"testSlaReplAllSlavesDelayNoSemiSync":             anyCluster,
+	"testMasterSuspect":                               anyCluster,
+	"testSetMinorityWithMaster":                       arbitrationRequired,
+	"testSetMinorityWithMasterSysbench":               arbitrationRequired,
+	"testSetMinorityWithoutMaster":                    arbitrationRequired,
+	"testSetDualActive":                               arbitrationRequired,
+	"testSplitBrainNoWinner":                          arbitrationRequired,
 
 	// the active detects the master loss later than its standby (higher failcount): #2040
 	"testStandbyNeverFailsOverWithLiveActive": {{ConfigVariableMustHave: map[string]string{"arbitration-external": "true"}}},
 
-	"testMasterNil":                                                anyCluster,
-	"testStagingRecoverNoReadOnly":                                 {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},
-	"testRunSysbenchTPCPerMinuteIncreaseThreads":                   anyCluster,
-	"testConfigPersistBackupOption":                                anyCluster,
-	"testCredentialPersistTagReload":                               anyCluster,
-	"testConfigCookiePushBasic":                                    anyCluster,
-	"testConfigCookiePushLifecycle":                                anyCluster,
-	"testConfigCookiePushMultipleServers":                          anyCluster,
-	"testConfigCookiePushTiming":                                   anyCluster,
-	"testConfigCookiePushCookieDir":                                anyCluster,
-	"testConfigCookiePushNoConfigFetchCookie":                      anyCluster,
-	"testRestartCookieBasic":                                       anyCluster,
-	"testRestartCookieLifecycle":                                   anyCluster,
-	"testRestartCookieMultipleServers":                             anyCluster,
-	"testRestartCookieParameters":                                  anyCluster,
-	"testRestartCookieCleanup":                                     anyCluster,
-	"testRestartCookieTiming":                                      anyCluster,
-	"testRestartCookieConcurrent":                                  anyCluster,
-	"testResticReseedRestore":                                      anyCluster,
-	"testResticReseedDump":                                         anyCluster,
-	"testResticReseedMount":                                        anyCluster,
-	"testResticReseedFallback":                                     anyCluster,
-	"testResticReseedMysqldump":                                    anyCluster,
-	"testResticReseedMydumper":                                     anyCluster,
-	"testResticReseedXtrabackup":                                   anyCluster,
-	"testResticReseedMariabackup":                                  anyCluster,
-	"testOpenSVCUpgradeWarnRecovery":                               {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}, NumberNodesTarget: 2, ConfigVariableMustHave: map[string]string{"prov-db-start-fetch-config": "true"}}},
-	"testRejoinStaleCrashKeepsMaster":                              anyCluster,
-	"testMisplacedReplicaNotRelay":                                 anyCluster,
-	"testRollingRestart":                                           anyCluster,
-	"testRollingUpgrade":                                           anyCluster,
-	"testRollingReprovReseed":                                      anyCluster,
-	"testProvisionReplicationUser":                                 {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2, ConfigVariableMustSet: map[string]string{"prov-db-create-replication-user": "true"}}},
-	"testGaleraBootstrap":                                          {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 2, FlavorTarget: []string{"mariadb"}}},
-	"testGaleraSwitchover":                                         {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 2, FlavorTarget: []string{"mariadb"}}},
+	"testMasterNil":                              anyCluster,
+	"testStagingRecoverNoReadOnly":               {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},
+	"testRunSysbenchTPCPerMinuteIncreaseThreads": anyCluster,
+	"testConfigPersistBackupOption":              anyCluster,
+	"testCredentialPersistTagReload":             anyCluster,
+	"testConfigCookiePushBasic":                  anyCluster,
+	"testConfigCookiePushLifecycle":              anyCluster,
+	"testConfigCookiePushMultipleServers":        anyCluster,
+	"testConfigCookiePushTiming":                 anyCluster,
+	"testConfigCookiePushCookieDir":              anyCluster,
+	"testConfigCookiePushNoConfigFetchCookie":    anyCluster,
+	"testRestartCookieBasic":                     anyCluster,
+	"testRestartCookieLifecycle":                 anyCluster,
+	"testRestartCookieMultipleServers":           anyCluster,
+	"testRestartCookieParameters":                anyCluster,
+	"testRestartCookieCleanup":                   anyCluster,
+	"testRestartCookieTiming":                    anyCluster,
+	"testRestartCookieConcurrent":                anyCluster,
+	"testResticReseedRestore":                    anyCluster,
+	"testResticReseedDump":                       anyCluster,
+	"testResticReseedMount":                      anyCluster,
+	"testResticReseedFallback":                   anyCluster,
+	"testResticReseedMysqldump":                  anyCluster,
+	"testResticReseedMydumper":                   anyCluster,
+	"testResticReseedXtrabackup":                 anyCluster,
+	"testResticReseedMariabackup":                anyCluster,
+	"testOpenSVCUpgradeWarnRecovery":             {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}, NumberNodesTarget: 2, ConfigVariableMustHave: map[string]string{"prov-db-start-fetch-config": "true"}}},
+	"testRejoinStaleCrashKeepsMaster":            anyCluster,
+	"testMisplacedReplicaNotRelay":               anyCluster,
+	"testRollingRestart":                         anyCluster,
+	"testRollingUpgrade":                         anyCluster,
+	"testRollingReprovReseed":                    anyCluster,
+	"testProvisionReplicationUser":               {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2, ConfigVariableMustSet: map[string]string{"prov-db-create-replication-user": "true"}}},
+	"testGaleraBootstrap":                        {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 2, FlavorTarget: []string{"mariadb"}}},
+	"testGaleraSwitchover":                       {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 2, FlavorTarget: []string{"mariadb"}}},
 	// the Primary component keeps a majority after losing the write node only from 3 nodes
-	"testGaleraMasterLoss":                                         {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
-	"testGaleraFullRestartNotLastFirst":                            {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
-	"testGroupReplicationBootstrap":                                {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
-	"testGroupReplicationSwitchover":                               {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	"testGaleraMasterLoss":              {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	"testGaleraFullRestartNotLastFirst": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	"testGroupReplicationBootstrap":     {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	"testGroupReplicationSwitchover":    {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
 	// the group keeps a majority after losing its PRIMARY only from 3 members
-	"testGroupReplicationPrimaryLoss":                                          {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}}},
-	"testK8SProvisionSchedulerVolumeBinding":                                   {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},
-	"testK8SStopStartDatabaseService":                                          {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},
-	"testSchemaPlugin":                                                         anyCluster,
-	"testJobsRoundTrip":                                                        {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes}}},
+	"testGroupReplicationPrimaryLoss":        {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}}},
+	"testK8SProvisionSchedulerVolumeBinding": {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},
+	"testK8SStopStartDatabaseService":        {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},
+	"testSchemaPlugin":                       anyCluster,
+	// a fake external snapshot plugin on a replica (#2456): a master and a replica
+	"testVolumeSnapshotExternalPlugin": {{TopologyTarget: []string{config.TopoMasterSlave}, NumberNodesTarget: 2}},
+	"testJobsRoundTrip":                {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes}}},
 	// its own local web service: any cluster
-	"testAppMonitorHTTP": anyCluster,
-	"testAppCheckInterval": anyCluster,
+	"testAppMonitorHTTP":    anyCluster,
+	"testAppMonitorProduct": anyCluster,
+	"testAppCheckInterval":  anyCluster,
 	// #2282: provision a two-agent app (OpenSVC v3); the proxies one also needs two proxies on two app agents
 	"testAppConditionalVariablesOpenSVC":                                       {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
 	"testAppConditionalProxiesOpenSVC":                                         {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
@@ -386,6 +427,9 @@ var testTargets = map[string][]TestTarget{
 	"testAlterEngine":                                                          anyCluster,
 	"testColumnstoreChildCDC":                                                  anyCluster,
 	"testAnalyticChildCDC":                                                     anyCluster,
+	"testAnalyticChildDenormalize":                                             anyCluster,
+	"testAnalyticChildTableMode":                                               anyCluster,
+	"testAnalyticChildIndexFollowsMaster":                                      anyCluster,
 
 	// #2227: a real rotation on MariaDB and MySQL, the versioned file on. Its variant with a vault
 	// entry, testCredentialVersionsRotationVault, is run by name on a cluster whose config enables
@@ -494,7 +538,7 @@ func mysqlGTIDMiss(cl *cluster.Cluster) string {
 	if v := server.GetVersion(); v == nil || !v.IsMySQLOrPercona() {
 		return ""
 	}
-	if !cl.Configurator.HaveDBTag(cluster.ProvisionMySQLGTIDTag) {
+	if !cl.Configurator.HaveTag(configurator.TypeDB, cluster.ProvisionMySQLGTIDTag) {
 		return fmt.Sprintf("a MySQL cluster declares the %s tag (prov-db-tags), cluster has %s", cluster.ProvisionMySQLGTIDTag, cl.Conf.ProvTags)
 	}
 	return ""

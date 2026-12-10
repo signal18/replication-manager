@@ -35,6 +35,7 @@ import (
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -246,6 +247,50 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxResticCheckConfig)),
 	))
 
+	// the indexes of an analytic child's denormalize mode (CDC_CORE.md "Denormalize")
+	// the S3 CDC stream ends of the cluster, read only (#2473)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-stream", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginStream)),
+	))
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-index-list", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginIndexList)),
+	))
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-index-actions/put", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginIndexPut)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-index-actions/remove/{indexName}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginIndexRemove)),
+	)).Methods(http.MethodPost)
+	// the CDC feed of a source of another engine (CDC_SOURCES.md)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/reinit/{pluginName}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginReinit)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/settings/actions/cloud18-s3-engine", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCloud18S3Engine)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/cdc-links/{linkId}/actions/{action}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCDCLinkAction)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/rotate-spider-links", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxRotateSpiderLinks)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/reset-stream/{streamName}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationStreamReset)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/replication-plugin-actions/drop-source-objects/{pluginName}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxReplicationPluginDropSourceObjects)),
+	)).Methods(http.MethodPost)
+
 	// credential store entries: the vault entries (#2227)
 	router.Handle("/api/clusters/{clusterName}/secret-kv-list", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -450,6 +495,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAcceptCompliance)),
 	)).Methods("POST")
+	router.Handle("/api/clusters/{clusterName}/settings/actions/accept-compliance/{type}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAcceptCompliance)),
+	)).Methods("POST")
 	router.Handle("/api/clusters/{clusterName}/settings/actions/git-push", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterGitPush)),
@@ -557,13 +606,13 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxSetCron)),
 	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue}", negroni.New(
+	router.Handle("/api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddTag)),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddTypeTag)),
 	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue}", negroni.New(
+	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropTag)),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropTypeTag)),
 	))
 	router.Handle("/api/clusters/{clusterName}/settings/preserved-variables-cnf", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -576,14 +625,6 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	router.Handle("/api/clusters/{clusterName}/configurator/tags/{tagName}/content", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxGetTagContent)),
-	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue}", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAddProxyTag)),
-	))
-	router.Handle("/api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue}", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDropProxyTag)),
 	))
 	router.Handle("/api/clusters/{clusterName}/actions/reset-failover-control", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -736,6 +777,11 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbench)),
 	))
 
+	router.Handle("/api/clusters/{clusterName}/actions/sysbench-stop", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbenchStop)),
+	)).Methods("POST")
+
 	router.Handle("/api/clusters/{clusterName}/actions/sysbench-cleanup", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSysbenchCleanup)),
@@ -844,6 +890,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	router.Handle("/api/clusters/{clusterName}/actions/checksum-all-tables", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSchemaChecksumAllTable)),
+	))
+	router.Handle("/api/clusters/{clusterName}/actions/checksum-cancel", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxClusterSchemaChecksumCancel)),
 	))
 	router.Handle("/api/clusters/{clusterName}/actions/checksum-repair-all-tables", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -980,6 +1030,10 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 	router.Handle("/api/clusters/{clusterName}/topology/apps", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxApps)),
+	))
+	router.Handle("/api/clusters/{clusterName}/topology/derived-apps", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxDerivedApps)),
 	))
 	router.Handle("/api/clusters/{clusterName}/users/route-viewers", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -1682,6 +1736,11 @@ func (repman *ReplicationManager) handlerMuxProxies(w http.ResponseWriter, r *ht
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %v", err)
 			http.Error(w, "Encoding error", http.StatusInternalServerError)
 			return
+		}
+		for _, p := range prxs {
+			if p != nil {
+				p.Graphs = p.GraphsOf() // what the Graphs page draws of it
+			}
 		}
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
@@ -2587,7 +2646,7 @@ func (repman *ReplicationManager) handlerMuxClusterTags(w http.ResponseWriter, r
 	if mycluster != nil {
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
-		err := e.Encode(mycluster.Configurator.GetDBModuleTags())
+		err := e.Encode(mycluster.Configurator.Catalogue(configurator.TypeDB))
 		if err != nil {
 			http.Error(w, "Encoding error", http.StatusInternalServerError)
 			return
@@ -3511,6 +3570,10 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 		valid, _ := repman.IsValidClusterACL(r, mycluster)
 		if valid {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "API receive switch setting %s", setting)
+			if err := repman.recordReplStreamAccount(mycluster, setting, value, true, repman.requestCloud18Account(r)); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			if value == "" {
 				err := repman.switchClusterSettings(mycluster, setting)
 				if err != nil {
@@ -3525,7 +3588,7 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 				err := repman.setClusterSetting(mycluster, setting, value)
 				if err != nil {
 					code := http.StatusBadRequest
-					if errors.Is(err, cluster.ErrCredentialChangeRefused) {
+					if errors.Is(err, cluster.ErrCredentialChangeRefused) || errors.Is(err, errImmutableGlobalSetting) {
 						code = http.StatusConflict
 					}
 					http.Error(w, fmt.Sprintf("Failed to set value for %s: %s", setting, err.Error()), code)
@@ -3545,6 +3608,9 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 }
 
 func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Cluster, setting string) error {
+	if err := immutableClusterSetting(mycluster, setting); err != nil {
+		return err
+	}
 	switch setting {
 	case "verbose":
 		mycluster.SwitchVerbosity()
@@ -3582,6 +3648,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchRejoinBackupBinlog()
 	case "autorejoin-flashback":
 		mycluster.SwitchRejoinFlashback()
+	case "autorejoin-async-flashback-drop-binlog":
+		mycluster.SwitchRejoinAsyncFlashbackDropBinlog()
 	case "autorejoin-flashback-on-sync":
 		mycluster.SwitchRejoinSemisync()
 	case "autorejoin-flashback-on-unsync": //?????
@@ -3629,6 +3697,10 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerAlertDisable()
 	case "scheduler-rotate-passwords":
 		mycluster.SwitchSchedulerRotatePasswords()
+	case "monitor-app-product":
+		mycluster.SwitchMonitorAppProduct()
+	case "prov-app-ipv6-forward":
+		mycluster.SwitchProvAppIPv6Forward()
 	case "graphite-metrics":
 		mycluster.SwitchGraphiteMetrics()
 	case "graphite-embedded":
@@ -3703,6 +3775,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDBConfig = !mycluster.Conf.ProvDBConfig
 	case "prov-db-config-preserve":
 		mycluster.Conf.ProvDBConfigPreserve = !mycluster.Conf.ProvDBConfigPreserve
+	case "prov-db-config-single-file":
+		mycluster.Conf.ProvDBConfigSingleFile = !mycluster.Conf.ProvDBConfigSingleFile
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = !mycluster.Conf.ProvDbStartFetchConfig
 		mycluster.CheckNeedConfigFetch()
@@ -3727,10 +3801,20 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		}
 	case "prov-app-dynamic-resource":
 		mycluster.Conf.ProvAppDynamicResource = !mycluster.Conf.ProvAppDynamicResource
+	case "app-config-in-section":
+		mycluster.Conf.AppConfigInSection = !mycluster.Conf.AppConfigInSection
 	case "replication-use-ssl":
 		mycluster.Conf.ReplicationSSL = !mycluster.Conf.ReplicationSSL
 	case "prov-db-docker-run-args-limit":
 		mycluster.Conf.ProvDBDockerRunArgsLimit = !mycluster.Conf.ProvDBDockerRunArgsLimit
+	case "prov-db-docker-engines-bundle":
+		mycluster.Conf.ProvDbDockerEnginesBundle = !mycluster.Conf.ProvDbDockerEnginesBundle
+	case "prov-db-columnstore-threads":
+		mycluster.Conf.ProvDbColumnstoreThreads = !mycluster.Conf.ProvDbColumnstoreThreads
+	case "prov-db-columnstore-disk-aggregation":
+		mycluster.Conf.ProvDbColumnstoreDiskAggregation = !mycluster.Conf.ProvDbColumnstoreDiskAggregation
+	case "prov-db-columnstore-disk-join":
+		mycluster.Conf.ProvDbColumnstoreDiskJoin = !mycluster.Conf.ProvDbColumnstoreDiskJoin
 	case "prov-orchestrator-deployment-upgrade-on-start":
 		mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart = !mycluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart
 	case "prov-db-upgrade-major-reprov":
@@ -3786,6 +3870,10 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.BackupRestoreDefinerStrict = !mycluster.Conf.BackupRestoreDefinerStrict
 	case "backup-check-free-space":
 		mycluster.Conf.BackupCheckFreeSpace = !mycluster.Conf.BackupCheckFreeSpace
+	case "backup-snapshot":
+		mycluster.Conf.BackupSnapshot = !mycluster.Conf.BackupSnapshot
+	case "backup-snapshot-unmount":
+		mycluster.Conf.BackupSnapshotUnmount = !mycluster.Conf.BackupSnapshotUnmount
 	case "backup-estimate-size":
 		mycluster.Conf.BackupEstimateSize = !mycluster.Conf.BackupEstimateSize
 	case "backup-restic-purge-oldest-on-disk-space":
@@ -3809,6 +3897,45 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchMonitoringScheduler()
 	case "monitoring-schema-change":
 		mycluster.SwitchMonitoringSchemaChange()
+	case "replication-plugin-feed-enabled":
+		// the feed's start and stop: the single switch, its TOML follows it (syncReplicationFeed)
+		mycluster.Conf.ReplicationPluginFeedEnabled = !mycluster.Conf.ReplicationPluginFeedEnabled
+	case "replication-plugin-publish-enabled":
+		// the S3 stream's capture start and stop, its TOML follows it (syncReplicationPublish)
+		mycluster.Conf.ReplicationPluginPublishEnabled = !mycluster.Conf.ReplicationPluginPublishEnabled
+	case "replication-plugin-load-pk-order":
+		// one writer at a time per load table of a version; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkOrder(); err != nil {
+			return err
+		}
+	case "replication-plugin-columnstore-cpimport":
+		// a ColumnStore index's versions loaded by cpimport on the database node; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginColumnstoreCpimport(); err != nil {
+			return err
+		}
+	case "replication-plugin-init-lanes":
+		// an init's source read in lanes of its driving key at once; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginInitLanes(); err != nil {
+			return err
+		}
+	case "replication-plugin-manticore-per-partition":
+		// a partitioned Manticore index: one real-time table per partition; the plugin TOMLs follow
+		if err := mycluster.SetReplicationPluginManticorePerPartition(!mycluster.Conf.ReplicationPluginManticorePerPartition); err != nil {
+			return err
+		}
+	case "replication-plugin-index-pk-only":
+		// a denormalized index's target with its primary key only (at its next build); the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginIndexPkOnly(); err != nil {
+			return err
+		}
+	case "replication-plugin-load-pk-rebuild":
+		// a version's InnoDB load tables rebuilt in primary-key order before their exchange; the plugin TOMLs follow
+		if err := mycluster.SwitchReplicationPluginLoadPkRebuild(); err != nil {
+			return err
+		}
+	case "replication-plugin-feed-create-source-objects":
+		// the feed may create its publication and slot on the source: a change of the client's database (F1)
+		mycluster.Conf.ReplicationPluginFeedCreateSourceObjects = !mycluster.Conf.ReplicationPluginFeedCreateSourceObjects
 	case "monitoring-schema-columns":
 		mycluster.SwitchMonitoringSchemaColumns()
 	case "monitoring-schema-indexes":
@@ -3933,6 +4060,12 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchBackupVerificationRegisteredProven()
 	case "mail-smtp-tls-skip-verify":
 		mycluster.Conf.SwitchMailSmtpTlsSkipVerify()
+	case "alert-alertmanager":
+		mycluster.Conf.AlertAlertmanager = !mycluster.Conf.AlertAlertmanager
+	case "alert-alertmanager-tls-skip-verify":
+		mycluster.Conf.AlertAlertmanagerTLSSkipVerify = !mycluster.Conf.AlertAlertmanagerTLSSkipVerify
+	case "alert-telegram":
+		mycluster.Conf.AlertTelegram = !mycluster.Conf.AlertTelegram
 	case "cloud18-shared":
 		mycluster.Conf.SwitchCloud18Shared()
 	case "cloud18-marketplace-bau-client-storage":
@@ -3962,6 +4095,10 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.LogArbitration = !mycluster.Conf.LogArbitration
 	case "onpremise-ssh":
 		mycluster.Conf.OnPremiseSSH = !mycluster.Conf.OnPremiseSSH
+	case "proxmox-api-insecure":
+		mycluster.Conf.ProxmoxAPIInsecure = !mycluster.Conf.ProxmoxAPIInsecure
+	case "prov-db-rolling-upgrade-host":
+		mycluster.Conf.ProvDbRollingUpgradeHost = !mycluster.Conf.ProvDbRollingUpgradeHost
 	case "db-log-rotate":
 		mycluster.Conf.DBLogRotate = !mycluster.Conf.DBLogRotate
 		// Nothing else notices this flag turning off -- close any writers
@@ -3980,14 +4117,35 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 	default:
 		return errors.New("setting not found")
 	}
+	// the configurator renders the servers' config files from its own copy of the settings
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
+}
+
+// maxSettingBodyBytes bounds a setting value sent as the request body (a private key is a few KiB).
+const maxSettingBodyBytes = 64 << 10
+
+// settingValueFromBody returns the value of a set-setting request: the path's value, or, when it
+// is empty and the request a POST, the request body (maxSettingBodyBytes at most). A private key
+// or a long secret then never sits in a URL, which proxies and the panic recovery log (F10).
+func settingValueFromBody(w http.ResponseWriter, r *http.Request, value string) (string, error) {
+	if value != "" || r.Method != http.MethodPost || r.Body == nil {
+		return value, nil
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSettingBodyBytes))
+	if err != nil {
+		return "", errors.New("setting value in the body: too large or unreadable")
+	}
+	return strings.TrimSpace(string(body)), nil
 }
 
 // handlerMuxSetSettings handles the setting of settings for a given cluster.
 // @Summary Set settings for a specific cluster
 // @Description This endpoint sets the settings for the specified cluster.
 // @Description A credential setting is user:password, with a user and a password: in clear for db-servers-credential, replication-credential, proxysql-servers-credential, maxscale-servers-credential and shardproxy-servers-credential; encoded in base64 for backup-verification-credential, cloud18-dba-user-credentials and cloud18-sponsor-user-credentials (an empty value clears the verification and sponsor credentials). Any other value is refused with 400, the value never echoed.
+// @Description With an empty settingValue (the path ending in a slash), a POST takes the value from the request body (64 KiB at most), for a value that must not sit in a URL.
+// @Description On-premise SSH: onpremise-ssh-credential is user:password in base64, the password may be empty to connect with the private key; onpremise-ssh-private-key is in base64 either the absolute path of the key on the replication-manager host or the key itself (PEM / OpenSSH, no passphrase), which is written 0600 under the cluster's working directory, never in the config git, the setting then holding that path (send it as the POST body to .../set/onpremise-ssh-private-key/ so the key never sits in a URL); onpremise-ssh-port is the port; the onpremise-ssh-*-script settings are in base64 the absolute path of a local script. An on-premise SSH setting set in the configuration file under /etc, on the command line or in the environment is refused with 409.
 // @Tags ClusterSettings
 // @Accept json
 // @Produce json
@@ -3998,7 +4156,7 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 // @Success 200 {string} string "Successfully set setting"
 // @Failure 400 {string} string "A credential setting that is not user:password"
 // @Failure 403 {string} string "No valid ACL"
-// @Failure 409 {string} string "A credential change refused (no store keeps versions)"
+// @Failure 409 {string} string "A credential change refused (no store keeps versions), or an on-premise SSH setting set in the immutable configuration"
 // @Failure 500 {string} string "No cluster"
 // @Router /api/clusters/{clusterName}/settings/actions/set/{settingName}/{settingValue} [post]
 func (repman *ReplicationManager) handlerMuxSetSettings(w http.ResponseWriter, r *http.Request) {
@@ -4013,6 +4171,11 @@ func (repman *ReplicationManager) handlerMuxSetSettings(w http.ResponseWriter, r
 			settingValue = ""
 		}
 		value = settingValue
+	}
+	value, err := settingValueFromBody(w, r, value)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	// Should be handled with global settings
@@ -4041,6 +4204,10 @@ func (repman *ReplicationManager) handlerMuxSetSettings(w http.ResponseWriter, r
 				fmt.Sprintf("%s on cluster %s: %q -> %q", setting, mycluster.Name, old, strings.TrimSpace(value)))
 		}
 		if valid {
+			if err := repman.recordReplStreamAccount(mycluster, setting, value, false, repman.requestCloud18Account(r)); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			err := repman.setClusterSetting(mycluster, setting, value)
 			if err != nil {
 				http.Error(w, "Failed to set cluster setting: "+err.Error(), setSettingErrorCode(err))
@@ -4313,19 +4480,28 @@ var base64LogValueSettings = map[string]struct{}{
 	"backup-restic-password":              {},
 	"backup-restic-repository":            {},
 	"backup-save-script":                  {},
+	"backup-snapshot-script":              {},
 	"backup-verification-host":            {},
 	"cloud18-alert-slack-url":             {},
 	"cloud18-dba-user-credentials":        {},
 	"cloud18-gitlab-password":             {},
 	"cloud18-sponsor-user-credentials":    {},
 	"mail-smtp-password":                  {},
+	"onpremise-ssh-db-job-script":         {},
+	"onpremise-ssh-start-db-script":       {},
+	"onpremise-ssh-start-proxy-script":    {},
+	"onpremise-ssh-stop-proxy-script":     {},
+	"onpremise-ssh-upgrade-db-script":     {},
+	"prov-db-host-upgrade-script":         {},
+	"prov-db-host-vmids":                  {},
+	"proxmox-api-url":                     {},
 	"topology-staging-post-detach-script": {},
 	"topology-staging-refresh-script":     {},
 }
 
 func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
 	switch name {
-	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url":
+	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
 		return "API receive set setting %s to ****", []interface{}{name}
 	default:
 		logValue := value
@@ -4378,7 +4554,8 @@ var ErrInvalidCredentialFormat = errors.New("invalid credential format")
 // it (SetCredentialsModal): base64 for the three keys decoded by their setter, the value in
 // clear for the others. clearable: an empty value clears the credential (the Cloud18 sponsor
 // user is cleared that way, the verification server is optional).
-var credentialSettings = map[string]struct{ base64, clearable bool }{
+// passwordOptional: the password may be empty (the on-premise SSH user, with the private key).
+var credentialSettings = map[string]struct{ base64, clearable, passwordOptional bool }{
 	"db-servers-credential":            {},
 	"replication-credential":           {},
 	"proxysql-servers-credential":      {},
@@ -4387,6 +4564,7 @@ var credentialSettings = map[string]struct{ base64, clearable bool }{
 	"backup-verification-credential":   {base64: true, clearable: true},
 	"cloud18-dba-user-credentials":     {base64: true},
 	"cloud18-sponsor-user-credentials": {base64: true, clearable: true},
+	"onpremise-ssh-credential":         {base64: true, passwordOptional: true},
 }
 
 // checkCredentialSetting refuses a credential setting that is not user:password with a user
@@ -4411,12 +4589,39 @@ func checkCredentialSetting(name, value string) error {
 		return nil
 	}
 	user, password, found := strings.Cut(pair, ":")
-	if !found || user == "" || password == "" {
+	if !found || user == "" || (password == "" && !spec.passwordOptional) {
 		encoding := "in clear"
 		if spec.base64 {
 			encoding = "encoded in base64"
 		}
 		return fmt.Errorf("%w: %s must be user:password %s, with a user and a password", ErrInvalidCredentialFormat, name, encoding)
+	}
+	// the SSH user is refused by its setter with spaces around it: refuse it here too, so the answer is a 400
+	if name == "onpremise-ssh-credential" && user != strings.TrimSpace(user) {
+		return fmt.Errorf("%w: %s: the user has spaces around it", ErrInvalidCredentialFormat, name)
+	}
+	return nil
+}
+
+// onPremiseSSHSettings are the on-premise orchestrator's SSH settings other than its credential
+// (which follows the credential chain, T16's credential exception): set in the configuration
+// file under /etc, on the command line or in the environment, they are refused by the API.
+var onPremiseSSHSettings = map[string]bool{
+	"onpremise-ssh":                    true,
+	"onpremise-ssh-port":               true,
+	"onpremise-ssh-private-key":        true,
+	"onpremise-ssh-start-db-script":    true,
+	"onpremise-ssh-start-proxy-script": true,
+	"onpremise-ssh-stop-proxy-script":  true,
+	"onpremise-ssh-db-job-script":      true,
+	"onpremise-ssh-upgrade-db-script":  true,
+}
+
+// immutableClusterSetting refuses a change of an on-premise SSH setting the immutable
+// configuration sets (T16): the operator's, on the host, changed there.
+func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
+	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
+		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
 	}
 	return nil
 }
@@ -4426,7 +4631,7 @@ func setSettingErrorCode(err error) int {
 	switch {
 	case errors.Is(err, ErrInvalidCredentialFormat):
 		return http.StatusBadRequest
-	case errors.Is(err, cluster.ErrCredentialChangeRefused):
+	case errors.Is(err, cluster.ErrCredentialChangeRefused), errors.Is(err, errImmutableGlobalSetting):
 		return http.StatusConflict
 	case err.Error() == "Setting not found":
 		return http.StatusNotImplemented
@@ -4436,6 +4641,9 @@ func setSettingErrorCode(err error) int {
 
 func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, name string, value string) error {
 	if err := checkCredentialSetting(name, value); err != nil {
+		return err
+	}
+	if err := immutableClusterSetting(mycluster, name); err != nil {
 		return err
 	}
 	var isactive = setIsActive(value)
@@ -4492,11 +4700,54 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	case "failover-limit":
 		val, _ := strconv.Atoi(value)
 		mycluster.SetFailLimit(val)
+	case "autorejoin-async-flashback-drop-binlog-max-transactions":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 {
+			return fmt.Errorf("autorejoin-async-flashback-drop-binlog-max-transactions: %q is not a count of transactions", value)
+		}
+		mycluster.Conf.AutorejoinAsyncFlashbackDropBinlogMaxTransactions = val
 	case "backup-keep-last":
 		err = mycluster.SetBackupKeepLastN(value)
 		if err != nil {
 			return err
 		}
+	case "backup-snapshot-plugin":
+		if _, ok := config.SnapshotPlugin(value); !ok || value == config.ConstSnapshotPluginScript {
+			return fmt.Errorf("unknown snapshot plugin %q: zfs, lvm or an external plugin (the script is set by backup-snapshot-script)", value)
+		}
+		mycluster.Conf.BackupSnapshotPlugin = value
+	case "backup-snapshot-target":
+		if err := config.ValidSnapshotTarget(value); err != nil {
+			return err
+		}
+		mycluster.Conf.BackupSnapshotTarget = value
+	case "backup-snapshot-keep":
+		keep, err := strconv.Atoi(value)
+		if err != nil || keep < 1 || keep > config.ConstSnapshotKeepMax {
+			return fmt.Errorf("backup-snapshot-keep must be 1 to %d", config.ConstSnapshotKeepMax)
+		}
+		mycluster.Conf.BackupSnapshotKeep = keep
+	case "backup-snapshot-lvm-size":
+		if err := config.ValidSnapshotLVMSize(value); err != nil {
+			return err
+		}
+		mycluster.Conf.BackupSnapshotLVMSize = value
+	case "backup-snapshot-timeout":
+		timeout, err := strconv.Atoi(value)
+		if err != nil || timeout < 10 {
+			return errors.New("backup-snapshot-timeout must be 10 seconds or more")
+		}
+		mycluster.Conf.BackupSnapshotTimeout = timeout
+	case "backup-snapshot-script":
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		_, storeValue, err := resolveExecutablePath(string(val), "backup-snapshot-script")
+		if err != nil {
+			return err
+		}
+		mycluster.Conf.BackupSnapshotScript = storeValue
 	case "backup-logical-remote-pickup-timeout":
 		if err = mycluster.SetBackupLogicalRemotePickupTimeout(value); err != nil {
 			return err
@@ -4633,6 +4884,12 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.CompressBackupsDecompressBufferSize = val
 	case "backup-reseed-remote-decompress":
 		mycluster.Conf.BackupReseedRemoteDecompress = applyIsActive(mycluster.Conf.BackupReseedRemoteDecompress, isactive)
+	case "onpremise-ssh":
+		mycluster.Conf.OnPremiseSSH = applyIsActive(mycluster.Conf.OnPremiseSSH, isactive)
+	case "proxmox-api-insecure":
+		mycluster.Conf.ProxmoxAPIInsecure = applyIsActive(mycluster.Conf.ProxmoxAPIInsecure, isactive)
+	case "prov-db-rolling-upgrade-host":
+		mycluster.Conf.ProvDbRollingUpgradeHost = applyIsActive(mycluster.Conf.ProvDbRollingUpgradeHost, isactive)
 	case "compress-backups-logical":
 		normalized, err := normalizeCompressionOverride(value)
 		if err != nil {
@@ -4900,6 +5157,11 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			return fmt.Errorf("prov-app-dynamic-resource must be true or false")
 		}
 		mycluster.Conf.ProvAppDynamicResource = *isactive
+	case "app-config-in-section":
+		if isactive == nil {
+			return fmt.Errorf("app-config-in-section must be true or false")
+		}
+		mycluster.Conf.AppConfigInSection = *isactive
 	case "prov-db-dynamic-resource":
 		if isactive == nil {
 			return fmt.Errorf("prov-db-dynamic-resource must be true or false")
@@ -4911,6 +5173,18 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ProvMemSharedPct = value
 	case "prov-db-memory-threaded-pct":
 		mycluster.Conf.ProvMemThreadedPct = value
+	case "prov-db-columnstore-block-cache-mb":
+		mb, err := strconv.Atoi(value)
+		if err != nil || mb < 0 {
+			return fmt.Errorf("prov-db-columnstore-block-cache-mb must be a number of MB, 0 for a third of the columnstore share")
+		}
+		mycluster.Conf.ProvDbColumnstoreBlockCacheMb = mb
+	case "prov-db-columnstore-um-mem-mb":
+		mb, err := strconv.Atoi(value)
+		if err != nil || mb < 0 {
+			return fmt.Errorf("prov-db-columnstore-um-mem-mb must be a number of MB, 0 for two thirds of the columnstore share")
+		}
+		mycluster.Conf.ProvDbColumnstoreUmMemMb = mb
 	case "prov-db-disk-iops":
 		mycluster.SetDBDiskIOPS(value)
 	case "prov-db-max-connections":
@@ -4931,6 +5205,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvOrchestrator(value)
 	case "prov-sphinx-img":
 		mycluster.SetProvSphinxImage(value)
+	case "prov-sphinx-index-name":
+		err = mycluster.SetProvSphinxIndexName(value)
+	case "prov-sphinx-index-query":
+		err = mycluster.SetProvSphinxIndexQuery(value)
 	case "prov-db-image":
 		err = mycluster.SetProvDBImage(value)
 	case "prov-db-docker-xtrabackup-img":
@@ -4951,6 +5229,58 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
+	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-upgrade-script":
+		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetProxmoxSetting(name, string(val)); err != nil {
+			return err
+		}
+	case "proxmox-api-token":
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetProxmoxAPIToken(string(val)); err != nil {
+			return err
+		}
+	case "onpremise-ssh-credential":
+		// user:password in base64, checked above; the password may be empty (the private key)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetOnPremiseSSHCredential(string(val)); err != nil {
+			return err
+		}
+	case "onpremise-ssh-private-key":
+		// base64 of a path on the replication-manager host, or of the key itself
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetOnPremiseSSHPrivateKey(string(val)); err != nil {
+			return err
+		}
+	case "onpremise-ssh-start-db-script", "onpremise-ssh-start-proxy-script", "onpremise-ssh-stop-proxy-script", "onpremise-ssh-db-job-script", "onpremise-ssh-upgrade-db-script":
+		// base64 like every value that holds a path
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetOnPremiseSSHSetting(name, string(val)); err != nil {
+			return err
+		}
+	case "onpremise-ssh-port":
+		if err := mycluster.SetOnPremiseSSHSetting(name, value); err != nil {
+			return err
+		}
+	case "prov-db-host-reboot-timeout":
+		if err := mycluster.SetProvDbHostRebootTimeout(value); err != nil {
+			return err
+		}
 	case "prov-db-start-timeout":
 		if err := mycluster.SetProvDbStartTimeout(value); err != nil {
 			return err
@@ -5035,6 +5365,18 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		}
 	case "backup-streaming-bucket":
 		mycluster.SetBackupStreamingBucket(value)
+	case "prov-db-http-proxy":
+		if err := mycluster.SetProvDBHttpProxy(value); err != nil {
+			return err
+		}
+	case "prov-db-no-proxy":
+		if err := mycluster.SetProvDBNoProxy(value); err != nil {
+			return err
+		}
+	case "prov-db-s3-provider":
+		if err := mycluster.SetProvDbS3Provider(value); err != nil {
+			return err
+		}
 	case "scheduler-archive-purge-cron":
 		mycluster.SetSchedulerArchivePurgeCron(value)
 	case "backup-archive-purge-trigger":
@@ -5096,27 +5438,207 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		}
 	case "replication-plugin-tables":
 		mycluster.Conf.ReplicationPluginTables = strings.TrimSpace(value)
+	case "replication-plugin-feed-source-cluster":
+		v := strings.TrimSpace(value)
+		if v != "" && v == mycluster.Name {
+			// a feed from the cluster into itself would apply its own changes again, without end
+			return fmt.Errorf("invalid value for %s: %q is this cluster, a feed reads another cluster", name, v)
+		}
+		mycluster.Conf.ReplicationPluginFeedSourceCluster = v
+	case "replication-plugin-feed-database":
+		mycluster.Conf.ReplicationPluginFeedDatabase = strings.TrimSpace(value)
+	case "replication-plugin-feed-schema-map":
+		if _, err := wire.ParseSchemaMap(value); err != nil {
+			return fmt.Errorf("invalid value for %s: %w", name, err)
+		}
+		mycluster.Conf.ReplicationPluginFeedSchemaMap = strings.TrimSpace(value)
+	case "replication-plugin-feed-tables":
+		mycluster.Conf.ReplicationPluginFeedTables = strings.TrimSpace(value)
+	case "replication-plugin-publish-tables":
+		if err := cluster.CheckReplicationTablePatterns(value); err != nil {
+			return fmt.Errorf("invalid value for %s: %w", name, err)
+		}
+		mycluster.Conf.ReplicationPluginPublishTables = strings.TrimSpace(value)
+	case "replication-plugin-publish-s3-provider", "replication-plugin-feed-s3-provider":
+		if err := mycluster.SetReplicationStreamS3Provider(name, value); err != nil {
+			return err
+		}
+	case "replication-plugin-publish-s3-bucket":
+		mycluster.Conf.ReplicationPluginPublishS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
+	case "replication-plugin-feed-s3-bucket":
+		mycluster.Conf.ReplicationPluginFeedS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
+	case "replication-plugin-feed-s3-source-uri", "replication-plugin-feed-s3-source-cluster", "replication-plugin-feed-s3-plugin":
+		v := strings.TrimSpace(value)
+		if err := cluster.CheckReplicationStreamName(v); err != nil {
+			return fmt.Errorf("invalid value for %s: %w", name, err)
+		}
+		switch name {
+		case "replication-plugin-feed-s3-source-uri":
+			mycluster.Conf.ReplicationPluginFeedS3SourceUri = v
+		case "replication-plugin-feed-s3-source-cluster":
+			mycluster.Conf.ReplicationPluginFeedS3SourceCluster = v
+		default:
+			mycluster.Conf.ReplicationPluginFeedS3Plugin = v
+		}
+	case "replication-plugin-publish-cloud18-user", "replication-plugin-feed-cloud18-user":
+		// recorded when a Cloud18 user starts the link (recordReplStreamAccount), never chosen:
+		// only cleared, to let another account start it (its folder changes)
+		if strings.TrimSpace(value) != "" {
+			return fmt.Errorf("%s is the account the link runs as, recorded when a Cloud18 user starts it: it can only be cleared", name)
+		}
+		if name == "replication-plugin-publish-cloud18-user" {
+			mycluster.Conf.ReplicationPluginPublishCloud18User, mycluster.Conf.ReplicationPluginPublishStartedBy = "", ""
+		} else {
+			mycluster.Conf.ReplicationPluginFeedCloud18User, mycluster.Conf.ReplicationPluginFeedStartedBy = "", ""
+		}
+	case "replication-plugin-publish-cloud18-password":
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetCredential(name, string(val)); err != nil {
+			return err
+		}
+		mycluster.Conf.ReplicationPluginPublishCloud18Password = string(val)
+	case "replication-plugin-feed-cloud18-password":
+		// base64 in the URL as every secret setting; kept encrypted in the credential store (F9), never logged (F10)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetCredential(name, string(val)); err != nil {
+			return err
+		}
+		mycluster.Conf.ReplicationPluginFeedCloud18Password = string(val)
+	case "replication-plugin-feed-retained-max":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 1 {
+			return fmt.Errorf("invalid value for %s: %q, expected a number of MB, 1 or more", name, value)
+		}
+		mycluster.Conf.ReplicationPluginFeedRetainedMax = val
 	case "replication-plugin-source":
 		v := strings.TrimSpace(value)
 		if v == "" {
 			v = "master"
 		}
 		mycluster.Conf.ReplicationPluginSource = v
-	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval":
+	case "replication-plugin-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 1 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 1 to 64 workers", name, value)
+		}
+		if err := mycluster.SetReplicationPluginThreads(val); err != nil {
+			return err
+		}
+	case "replication-plugin-restore-batch-gb":
+		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || val < 0.01 || val > 4 {
+			return fmt.Errorf("invalid value for %s: %q, expected a size in GB from 0.01 to 4", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRestoreBatchGB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-init-writer-memory-mb":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || val > 1048576 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (an eighth of prov-db-memory) to 1048576 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginInitWriterMemoryMB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-sort-key-memory-mb":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || val > 65536 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (256) to 65536 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginSortKeyMemoryMB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-rocksdb-commit-rows":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || val > 10000000 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (one transaction per part) to 10000000 rows", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRocksdbCommitRows(val); err != nil {
+			return err
+		}
+	case "replication-plugin-max-pending-mb":
+		val, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || val < 0 || (val > 0 && val < 64) || val > 1048576 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (max(1024, threads x 512)) or 64 to 1048576 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginMaxPendingMB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-spool-max-gb":
+		val, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || val < 0 || val > 100000 {
+			return fmt.Errorf("invalid value for %s: %q, expected a size in GB, 0 to read one source session by ranges", name, value)
+		}
+		if err := mycluster.SetReplicationPluginSpoolMaxGB(val); err != nil {
+			return err
+		}
+	case "replication-plugin-pack-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (replication-plugin-threads) to 64 partitions at once", name, value)
+		}
+		if err := mycluster.SetReplicationPluginPackThreads(val); err != nil {
+			return err
+		}
+	case "replication-plugin-rebuild-threads":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 1 || val > 64 {
+			return fmt.Errorf("invalid value for %s: %q, expected 1 to 64 partitions at once", name, value)
+		}
+		if err := mycluster.SetReplicationPluginRebuildThreads(val); err != nil {
+			return err
+		}
+	case "replication-plugin-manticore-rt-mem-limit":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 65536 {
+			return fmt.Errorf("invalid value for %s: %q, expected 0 (the default) to 65536 MB", name, value)
+		}
+		if err := mycluster.SetReplicationPluginStatementTimeouts(name, val); err != nil {
+			return err
+		}
+	case "replication-plugin-ddl-timeout", "replication-plugin-switch-timeout":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 || val > 86400 {
+			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 (the default) to 86400", name, value)
+		}
+		if err := mycluster.SetReplicationPluginStatementTimeouts(name, val); err != nil {
+			return err
+		}
+	case "replication-plugin-subscriber-timeout", "replication-plugin-stall-timeout":
+		val, err := strconv.Atoi(value)
+		if err != nil || val < 0 {
+			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 (never) or more", name, value)
+		}
+		if name == "replication-plugin-stall-timeout" {
+			mycluster.Conf.ReplicationPluginStallTimeout = val
+		} else {
+			mycluster.Conf.ReplicationPluginSubscriberTimeout = val
+		}
+	case "replication-plugin-checkpoint-interval", "replication-plugin-merge-interval", "replication-plugin-merge-interval-max":
 		val, err := strconv.Atoi(value)
 		if err != nil || val < 0 {
 			return fmt.Errorf("invalid value for %s: %q, expected a number of seconds, 0 or more", name, value)
 		}
-		checkpoint, merge := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval
-		if name == "replication-plugin-checkpoint-interval" {
+		checkpoint, merge, mergeMax := mycluster.Conf.ReplicationPluginCheckpointInterval, mycluster.Conf.ReplicationPluginMergeInterval, mycluster.Conf.ReplicationPluginMergeIntervalMax
+		switch name {
+		case "replication-plugin-checkpoint-interval":
 			if val == 0 {
 				return fmt.Errorf("invalid value for %s: a checkpoint lasts 1 second or more", name)
 			}
 			checkpoint = val
-		} else {
+		case "replication-plugin-merge-interval":
 			merge = val
+		default:
+			// 0: the default maximum (3600 s); equal to the merge interval: the self-tuning off
+			mergeMax = val
 		}
-		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge); err != nil {
+		if err := mycluster.SetReplicationPluginIntervals(checkpoint, merge, mergeMax); err != nil {
 			return err
 		}
 	case "delay-stat-rotate":
@@ -5324,6 +5846,31 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetAlertTeamsUrl(string(val))
 	case "monitoring-alert-trigger":
 		mycluster.SetMonitoringAlertTriggerl(value)
+	case "alert-queue-limit", "alert-send-timeout", "alert-script-timeout", "alert-alertmanager-timeout", "alert-alertmanager-resend-interval", "alert-telegram-timeout":
+		if err := mycluster.SetAlertChannelInt(name, value); err != nil {
+			return err
+		}
+	case "alert-alertmanager-user", "alert-telegram-chat-id", "alert-telegram-parse-mode":
+		if err := mycluster.SetAlertChannelSetting(name, value); err != nil {
+			return err
+		}
+	case "alert-alertmanager-url", "alert-telegram-api-url":
+		// base64 like every value that may hold a slash
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetAlertChannelSetting(name, string(val)); err != nil {
+			return err
+		}
+	case "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token":
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := mycluster.SetAlertChannelSecret(name, string(val)); err != nil {
+			return err
+		}
 	case "mail-smtp-addr":
 		mycluster.Conf.SetMailSmtpAddr(value)
 	case "mail-smtp-password":
@@ -5865,6 +6412,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.AutorejoinBackupBinlog = applyIsActive(mycluster.Conf.AutorejoinBackupBinlog, isactive)
 	case "autorejoin-flashback":
 		mycluster.Conf.AutorejoinFlashback = applyIsActive(mycluster.Conf.AutorejoinFlashback, isactive)
+	case "autorejoin-async-flashback-drop-binlog":
+		mycluster.Conf.AutorejoinAsyncFlashbackDropBinlog = applyIsActive(mycluster.Conf.AutorejoinAsyncFlashbackDropBinlog, isactive)
 	case "autorejoin-flashback-on-sync":
 		mycluster.Conf.AutorejoinSemisync = applyIsActive(mycluster.Conf.AutorejoinSemisync, isactive)
 	case "autorejoin-slave-positional-heartbeat":
@@ -5969,6 +6518,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if applyIsActive(mycluster.Conf.SchedulerRotatePasswords, isactive) != mycluster.Conf.SchedulerRotatePasswords {
 			mycluster.SwitchSchedulerRotatePasswords()
 		}
+	case "monitor-app-product":
+		mycluster.Conf.MonitorAppProduct = applyIsActive(mycluster.Conf.MonitorAppProduct, isactive)
+	case "prov-app-ipv6-forward":
+		mycluster.Conf.ProvAppIPv6Forward = applyIsActive(mycluster.Conf.ProvAppIPv6Forward, isactive)
 	case "graphite-metrics":
 		mycluster.Conf.GraphiteMetrics = applyIsActive(mycluster.Conf.GraphiteMetrics, isactive)
 	case "graphite-embedded":
@@ -6022,6 +6575,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ProvDBConfig = applyIsActive(mycluster.Conf.ProvDBConfig, isactive)
 	case "prov-db-config-preserve":
 		mycluster.Conf.ProvDBConfigPreserve = applyIsActive(mycluster.Conf.ProvDBConfigPreserve, isactive)
+	case "prov-db-config-single-file":
+		mycluster.Conf.ProvDBConfigSingleFile = applyIsActive(mycluster.Conf.ProvDBConfigSingleFile, isactive)
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = applyIsActive(mycluster.Conf.ProvDbStartFetchConfig, isactive)
 		mycluster.CheckNeedConfigFetch()
@@ -6093,6 +6648,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.BackupMysqldumpSplitDump = applyIsActive(mycluster.Conf.BackupMysqldumpSplitDump, isactive)
 	case "backup-check-free-space":
 		mycluster.Conf.BackupCheckFreeSpace = applyIsActive(mycluster.Conf.BackupCheckFreeSpace, isactive)
+	case "backup-snapshot":
+		mycluster.Conf.BackupSnapshot = applyIsActive(mycluster.Conf.BackupSnapshot, isactive)
+	case "backup-snapshot-unmount":
+		mycluster.Conf.BackupSnapshotUnmount = applyIsActive(mycluster.Conf.BackupSnapshotUnmount, isactive)
 	case "backup-estimate-size":
 		mycluster.Conf.BackupEstimateSize = applyIsActive(mycluster.Conf.BackupEstimateSize, isactive)
 	case "backup-encryption":
@@ -6421,6 +6980,12 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.BackupVerificationRegisteredProven = applyIsActive(mycluster.Conf.BackupVerificationRegisteredProven, isactive)
 	case "mail-smtp-tls-skip-verify":
 		mycluster.Conf.MailSMTPTLSSkipVerify = applyIsActive(mycluster.Conf.MailSMTPTLSSkipVerify, isactive)
+	case "alert-alertmanager":
+		mycluster.Conf.AlertAlertmanager = applyIsActive(mycluster.Conf.AlertAlertmanager, isactive)
+	case "alert-alertmanager-tls-skip-verify":
+		mycluster.Conf.AlertAlertmanagerTLSSkipVerify = applyIsActive(mycluster.Conf.AlertAlertmanagerTLSSkipVerify, isactive)
+	case "alert-telegram":
+		mycluster.Conf.AlertTelegram = applyIsActive(mycluster.Conf.AlertTelegram, isactive)
 	case "cloud18-shared":
 		mycluster.Conf.Cloud18Shared = applyIsActive(mycluster.Conf.Cloud18Shared, isactive)
 	case "cloud18-marketplace-bau-client-storage":
@@ -6504,7 +7069,10 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	if trackedSecretSnapshotChanged(trackedSecretsBefore, mycluster.TrackedSecretCompareSnapshot()) {
 		mycluster.MarkSecretVersionStoreDirty()
 	}
-
+	// the configurator renders the servers' config files from its own copy of the settings
+	// (prov-db-memory-shared-pct, prov-db-memory-threaded-pct, every prov-db-* it reads): a
+	// change reaches the next rendered cnf, not only the next start of replication-manager
+	mycluster.RefreshConfigurator()
 	mycluster.ConfigManager.SaveConfig(mycluster, false)
 	return nil
 }
@@ -6701,31 +7269,70 @@ func (repman *ReplicationManager) handlerMuxReloadPlanInfo(w http.ResponseWriter
 	}
 }
 
-// handlerMuxAddTag handles the addition of a tag to a given cluster.
-// @Summary Add a tag to a specific cluster
-// @Description This endpoint adds a tag to the specified cluster.
+// handlerMuxAddTypeTag puts a configurator tag of a type in force for the user.
+// @Summary Add a configurator tag of a type to a cluster
+// @Description Puts a tag of a configurator type (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq) in force for the cluster (prov-<type>-tags), claimed by the user. The db tags are applied live or by restart as before, the proxy tags restart the proxies, the other types' apps are marked for a reprovision (their files render the tag). A tag that excludes one in force held by another consumer (an analytic index) is refused with 409 and the config state WARN0382.
 // @Tags ClusterTags
-// @Accept json
-// @Produce json
+// @Produce plain
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
+// @Param type path string true "Configurator type (db, proxy, manticore...)"
 // @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag added successfully"
+// @Success 200 {string} string "Tag added"
+// @Failure 400 {string} string "Unknown type or empty tag"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 409 {string} string "Conflicts with a tag held by another consumer"
 // @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/add-db-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxAddTag(w http.ResponseWriter, r *http.Request) {
+// @Router /api/clusters/{clusterName}/settings/actions/add-tag/{type}/{tagValue} [post]
+func (repman *ReplicationManager) handlerMuxAddTypeTag(w http.ResponseWriter, r *http.Request) {
+	repman.handleTypeTag(w, r, true)
+}
+
+// handlerMuxDropTypeTag removes a configurator tag of a type for the user.
+// @Summary Drop a configurator tag of a type from a cluster
+// @Description Removes a tag of a configurator type from the cluster (prov-<type>-tags), with the effects of its type (see add-tag). Refused with 409 while another consumer (an analytic index) claims it.
+// @Tags ClusterTags
+// @Produce plain
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param type path string true "Configurator type (db, proxy, manticore...)"
+// @Param tagValue path string true "Tag Value"
+// @Success 200 {string} string "Tag dropped"
+// @Failure 400 {string} string "Unknown type"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 409 {string} string "Claimed by another consumer"
+// @Failure 500 {string} string "Cluster Not Found"
+// @Router /api/clusters/{clusterName}/settings/actions/drop-tag/{type}/{tagValue} [post]
+func (repman *ReplicationManager) handlerMuxDropTypeTag(w http.ResponseWriter, r *http.Request) {
+	repman.handleTypeTag(w, r, false)
+}
+
+// handleTypeTag is the add (add true) or the drop of a type's tag by the user.
+func (repman *ReplicationManager) handleTypeTag(w http.ResponseWriter, r *http.Request, add bool) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.AddDBTag(vars["tagValue"], false)
-	} else {
+	if mycluster == nil {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	t, tag := vars["type"], vars["tagValue"]
+	if !configurator.IsType(t) || strings.TrimSpace(tag) == "" {
+		http.Error(w, fmt.Sprintf("configurator type %q and a tag expected (%s)", t, strings.Join(configurator.Types(), ", ")), http.StatusBadRequest)
+		return
+	}
+	var err error
+	if add {
+		err = mycluster.AddTypeTag(t, tag, configurator.ClaimUser)
+	} else {
+		err = mycluster.DropTypeTag(t, tag, configurator.ClaimUser)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 }
@@ -6741,6 +7348,18 @@ func (repman *ReplicationManager) handlerMuxAddTag(w http.ResponseWriter, r *htt
 //	  "content": "[mysqld]\nrpl_semi_sync_master_enabled=ON\n...",
 //	  "doc_help": { "variables": [...], "unknown_variables": [...] }  // only on paid plans
 //	}
+//
+// @Summary Get the content of a configurator tag
+// @Description What a configurator tag writes. Without type (or type db): the database tag's cnf content and the documentation links of its variables. With type (an app configurator type: clickhouse, valkey, manticore...): each file the tag's rulesets write in that type's moduleset, under a "# <path>" line, its tokens unrendered; 404 for a tag that writes no file (a DDL tag of a CDC destination).
+// @Tags ClusterTags
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Param tagName path string true "Tag Name"
+// @Param type query string false "Configurator type (db when empty)"
+// @Success 200 {object} map[string]interface{} "tag, content, doc_help"
+// @Failure 404 {string} string "Cluster Not Found or no content for the tag"
+// @Router /api/clusters/{clusterName}/configurator/tags/{tagName}/content [get]
 func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
@@ -6751,6 +7370,22 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 	}
 
 	tagName := vars["tagName"]
+
+	// an app configurator type: the files its tag writes in that type's moduleset
+	if t := strings.TrimSpace(r.URL.Query().Get("type")); t != "" && t != configurator.TypeDB {
+		if !configurator.IsType(t) {
+			http.Error(w, fmt.Sprintf(`{"error":"unknown configurator type %q"}`, t), http.StatusBadRequest)
+			return
+		}
+		content := mycluster.Configurator.TypeTagContent(t, tagName)
+		if content == "" {
+			http.Error(w, fmt.Sprintf(`{"error":"tag %q of %s writes no file (a DDL tag sets the tables of a CDC destination)"}`, tagName, t), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"tag": tagName, "type": t, "content": content})
+		return
+	}
 
 	// Extract the tag's cnf content from the compliance module.
 	// GetTagMyCnf matches by filter (fset_name) or by variable name (var_name)
@@ -6787,98 +7422,6 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
-}
-
-// handlerMuxAddProxyTag handles the addition of a proxy tag to a given cluster.
-// @Summary Add a proxy tag to a specific cluster
-// @Description This endpoint adds a proxy tag to the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag added successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/add-proxy-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxAddProxyTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-
-		if vars["tagValue"] == "" {
-			http.Error(w, "Empty tag value", http.StatusInternalServerError)
-			return
-		}
-		mycluster.AddProxyTag(vars["tagValue"])
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
-}
-
-// handlerMuxDropTag handles the removal of a tag from a given cluster.
-// @Summary Remove a tag from a specific cluster
-// @Description This endpoint removes a tag from the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag removed successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/drop-db-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxDropTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.DropDBTag(vars["tagValue"], false)
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
-}
-
-// handlerMuxDropProxyTag handles the removal of a proxy tag from a given cluster.
-// @Summary Remove a proxy tag from a specific cluster
-// @Description This endpoint removes a proxy tag from the specified cluster.
-// @Tags ClusterTags
-// @Accept json
-// @Produce json
-// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
-// @Param clusterName path string true "Cluster Name"
-// @Param tagValue path string true "Tag Value"
-// @Success 200 {string} string "Tag removed successfully"
-// @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
-// @Router /api/clusters/{clusterName}/settings/actions/drop-proxy-tag/{tagValue} [post]
-func (repman *ReplicationManager) handlerMuxDropProxyTag(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	vars := mux.Vars(r)
-	mycluster := repman.getClusterByName(vars["clusterName"])
-	if mycluster != nil {
-		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
-			http.Error(w, "No valid ACL", http.StatusForbidden)
-			return
-		}
-		mycluster.DropProxyTag(vars["tagValue"])
-	} else {
-		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
-		return
-	}
 }
 
 // handlerMuxLog handles the retrieval of logs for a given cluster.
@@ -7154,7 +7697,22 @@ func (repman *ReplicationManager) handlerMuxSettingsReload(w http.ResponseWriter
 
 }
 
-// handlerMuxAcceptCompliance accepts a pending compliance update for a cluster.
+// handlerMuxAcceptCompliance accepts a pending compliance update for a cluster: every type, or the
+// one type of the path.
+// @Summary Accept a pending configurator moduleset
+// @Description Accepts the new moduleset (the back office's pull copy, or the one a binary upgrade carries) of every configurator type waiting for its accept (WARN0168), or of the one type given (db, proxy, postgres, php, manticore, clickhouse, elasticsearch, kafka, valkey, memcached, rabbitmq). WARN0168 stays open while another type waits.
+// @Tags ClusterSettings
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {string} string "compliance update accepted"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "Cluster Not Found"
+// @Failure 409 {string} string "No pending compliance update"
+// @Failure 500 {string} string "Accept failed"
+// @Param type path string false "Configurator type (the accept-compliance/{type} route)"
+// @Router /api/clusters/{clusterName}/settings/actions/accept-compliance [post]
+// @Router /api/clusters/{clusterName}/settings/actions/accept-compliance/{type} [post]
 func (repman *ReplicationManager) handlerMuxAcceptCompliance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
@@ -7167,11 +7725,19 @@ func (repman *ReplicationManager) handlerMuxAcceptCompliance(w http.ResponseWrit
 		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
-	if !mycluster.Configurator.HasPendingComplianceUpdate() {
+	var types []string
+	if t := vars["type"]; t != "" {
+		m := mycluster.Configurator.Module(t)
+		if m == nil || m.PendingCRC == 0 {
+			http.Error(w, `{"error":"No pending compliance update for this type"}`, http.StatusConflict)
+			return
+		}
+		types = []string{t}
+	} else if !mycluster.Configurator.HasPendingComplianceUpdate() {
 		http.Error(w, `{"error":"No pending compliance update"}`, http.StatusConflict)
 		return
 	}
-	if err := mycluster.AcceptComplianceUpdate(); err != nil {
+	if err := mycluster.AcceptComplianceUpdate(types...); err != nil {
 		errJSON, _ := json.Marshal(map[string]string{"error": err.Error()})
 		http.Error(w, string(errJSON), http.StatusInternalServerError)
 		return
@@ -7676,7 +8242,7 @@ func (repman *ReplicationManager) handlerMuxClusterOptimize(w http.ResponseWrite
 
 // handlerMuxClusterSysbench handles the execution of sysbench for a given cluster.
 // @Summary Run sysbench for a specific cluster
-// @Description This endpoint runs sysbench for the specified cluster.
+// @Description This endpoint runs sysbench for the specified cluster. Each sysbench command reads the settings when it starts: a setting changed while a command runs (sysbench-time during a run) applies to the next command, not to the running one. The stop action ends a run.
 // @Tags ClusterTest
 // @Accept json
 // @Produce json
@@ -7686,6 +8252,7 @@ func (repman *ReplicationManager) handlerMuxClusterOptimize(w http.ResponseWrite
 // @Param time query string false "Duration in seconds (sysbench-time)"
 // @Param threads query string false "Number of threads, 0 = scale from 1 to 2×cores (sysbench-threads)"
 // @Param tables query string false "Number of tables (sysbench-tables)"
+// @Param steps query string false "all (default: prepare then run), prepare (load the tables only), run (the test on the tables there, nothing dropped or loaded)"
 // @Success 200 {string} string "Successfully triggered sysbench"
 // @Failure 400 {string} string "Unknown test or invalid number: nothing is changed or started"
 // @Failure 403 {string} string "No valid ACL"
@@ -7707,6 +8274,15 @@ func (repman *ReplicationManager) handlerMuxClusterSysbench(w http.ResponseWrite
 			return
 		}
 		q := r.URL.Query()
+		prepare, run, err := cluster.SysbenchSteps(q.Get("steps"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if q.Get("threads") == "0" && !(prepare && run) {
+			http.Error(w, "threads=0 (the scale from 1 to 2×cores) prepares and runs: steps all only", http.StatusBadRequest)
+			return
+		}
 		if err := mycluster.SetSysbenchRunParams(q.Get("test"), q.Get("time"), q.Get("threads"), q.Get("tables")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -7715,7 +8291,7 @@ func (repman *ReplicationManager) handlerMuxClusterSysbench(w http.ResponseWrite
 			// threads=0 means scale from 1 to 2×cores
 			go mycluster.RunSysbenchScaleThreads()
 		} else {
-			go mycluster.RunSysbench()
+			go mycluster.RunSysbenchSteps(prepare, run)
 		}
 	}
 }
@@ -7743,6 +8319,37 @@ func (repman *ReplicationManager) handlerMuxClusterSysbenchCleanup(w http.Respon
 	} else {
 		http.Error(w, "No cluster found:"+vars["clusterName"], http.StatusNotFound)
 	}
+}
+
+// handlerMuxClusterSysbenchStop stops the running benchmark of a cluster.
+// @Summary Stop the running sysbench of a specific cluster
+// @Description Kills the running sysbench command and starts no further step of the benchmark (prepare, run, next thread count). A stop is not a failure (no WARN0270). The tables stay: the cleanup action drops them.
+// @Tags ClusterTest
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {string} string "Sysbench stopped"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No cluster found"
+// @Failure 409 {string} string "No sysbench running"
+// @Router /api/clusters/{clusterName}/actions/sysbench-stop [post]
+func (repman *ReplicationManager) handlerMuxClusterSysbenchStop(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster found:"+vars["clusterName"], http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
+	if !mycluster.StopSysbench() {
+		http.Error(w, "No sysbench running", http.StatusConflict)
+		return
+	}
+	io.WriteString(w, "Sysbench stopped")
 }
 
 // handlerMuxClusterApplyDynamicConfig handles the application of dynamic configuration for a given cluster.
@@ -8185,6 +8792,28 @@ func (repman *ReplicationManager) handlerMuxClusterChecksumSchema(w http.Respons
 	}
 }
 
+// writeChecksumTableUnavailable answers the request and returns true when a
+// checksum or a repair of schema.table cannot start: 503 when the cluster has
+// no known master, 404 when the table is missing from the master's table
+// dictionary (a schema refresh is then requested, so a retry can succeed).
+// It returns false, writing nothing, when the checksum can start (#2465).
+func writeChecksumTableUnavailable(w http.ResponseWriter, mycluster *cluster.Cluster, schema string, table string) bool {
+	_, _, err := mycluster.ChecksumTableEntry(schema, table)
+	if err == nil {
+		return false
+	}
+	code := http.StatusServiceUnavailable
+	if errors.Is(err, cluster.ErrChecksumTableUnknown) {
+		code = http.StatusNotFound
+		mycluster.SetWaitMonitorSchema()
+	}
+	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Checksum of table %s.%s refused: %s", schema, table, err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"message": fmt.Sprintf("checksum of %s.%s not started: %s", schema, table, err)})
+	return true
+}
+
 // handlerMuxClusterSchemaChecksumTable handles the checksum calculation for a specific table in a given cluster.
 // @Summary Calculate checksum for a specific table in a specific cluster
 // @Description This endpoint triggers the checksum calculation for a specific table in the specified cluster.
@@ -8197,7 +8826,9 @@ func (repman *ReplicationManager) handlerMuxClusterChecksumSchema(w http.Respons
 // @Param tableName path string true "Table Name"
 // @Success 200 {string} string "Successfully triggered checksum calculation for the table"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {object} map[string]string "Table not in the master's table dictionary; schema monitoring triggered; retry after the next schema refresh"
 // @Failure 500 {string} string "No cluster"
+// @Failure 503 {object} map[string]string "Master not discovered"
 // @Router /api/clusters/{clusterName}/schema/{schemaName}/{tableName}/actions/checksum-table [post]
 func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumTable(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -8209,7 +8840,37 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumTable(w http.Re
 			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
-		go mycluster.CheckTableChecksum(vars["schemaName"], vars["tableName"])
+		if !writeChecksumTableUnavailable(w, mycluster, vars["schemaName"], vars["tableName"]) {
+			go mycluster.CheckTableChecksum(vars["schemaName"], vars["tableName"])
+		}
+	} else {
+		http.Error(w, "No cluster", http.StatusInternalServerError)
+	}
+}
+
+// handlerMuxClusterSchemaChecksumCancel cancels the table checksums running in a given cluster.
+// @Summary Cancel the running table checksums of a specific cluster
+// @Description Each running table checksum ends NA before its next chunk or at its next wait turn for a replica (30 s at most); a checksum of all tables or of a schema stops its loop. A checksum started after the cancel runs.
+// @Tags ClusterSchema
+// @Accept json
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {string} string "Cancel sent to the running table checksums"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 500 {string} string "No cluster"
+// @Router /api/clusters/{clusterName}/actions/checksum-cancel [post]
+func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumCancel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+
+	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
+		mycluster.CancelTableChecksum()
 	} else {
 		http.Error(w, "No cluster", http.StatusInternalServerError)
 	}
@@ -8267,7 +8928,9 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumRepairAllTable(
 // @Param tableName path string true "Table Name"
 // @Success 200 {string} string "Successfully triggered checksum calculation for the table"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {object} map[string]string "Table not in the master's table dictionary; schema monitoring triggered; retry after the next schema refresh"
 // @Failure 500 {string} string "No cluster"
+// @Failure 503 {object} map[string]string "Master not discovered"
 // @Router /api/clusters/{clusterName}/schema/{schemaName}/{tableName}/actions/checksum-repair-table [post]
 func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumRepairTable(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -8279,7 +8942,9 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaChecksumRepairTable(w h
 			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
-		go mycluster.RepairOneTableChecksum(vars["schemaName"], vars["tableName"])
+		if !writeChecksumTableUnavailable(w, mycluster, vars["schemaName"], vars["tableName"]) {
+			go mycluster.RepairOneTableChecksum(vars["schemaName"], vars["tableName"])
+		}
 	} else {
 		http.Error(w, "No cluster", http.StatusInternalServerError)
 	}
@@ -10525,9 +11190,7 @@ func (repman *ReplicationManager) handlerMuxSendAlert(w http.ResponseWriter, r *
 			return
 		}
 
-		if mycluster.LogSlack.IsHookActive(hooktype) {
-			mycluster.LogSlack.WithFields(post.Fields).Warn(post.Message)
-		} else {
+		if !mycluster.SendAlertHookMessage(hooktype, post.Fields, post.Message) {
 			http.Error(w, "No slack hook", http.StatusInternalServerError)
 			return
 		}
@@ -12275,7 +12938,7 @@ func (repman *ReplicationManager) handlerMuxClusterRejoin(w http.ResponseWriter,
 	status := "armed"
 	if mycluster.IsActive() {
 		if srv := mycluster.GetServerFromURL(target); srv != nil {
-			go srv.RejoinMaster()
+			go srv.ReplicationLink().Rejoin()
 			status = "running"
 		}
 	}

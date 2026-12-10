@@ -106,17 +106,25 @@ type cloud18SSOCredentials struct {
 	endpoint string
 	region   string
 	roleArn  string // "": computed from the storages' audience (minioRoleArn)
-	mu       sync.Mutex
-	user     string
+	// token: the identity the keys are for; nil, the account this instance is registered with
+	token func() (string, string, error)
+	mu    sync.Mutex
+	user  string
 }
 
 func (p *cloud18SSOCredentials) Retrieve() (credentials.Value, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.cluster.Cloud18SSOReady(); err != nil {
-		return credentials.Value{}, err
+	var idToken, user string
+	var err error
+	if p.token != nil {
+		idToken, user, err = p.token()
+	} else {
+		if err := p.cluster.Cloud18SSOReady(); err != nil {
+			return credentials.Value{}, err
+		}
+		idToken, user, err = p.cluster.Conf.Cloud18IdentityToken()
 	}
-	idToken, user, err := p.cluster.Conf.Cloud18IdentityToken()
 	if err != nil {
 		return credentials.Value{}, err
 	}
@@ -143,7 +151,14 @@ func (p *cloud18SSOCredentials) User() string {
 // newCloud18SSOCredentials gets the first keys at once, so a refused identity is a state of
 // the caller and not a failure inside a running mount.
 func (cluster *Cluster) newCloud18SSOCredentials(endpoint, region, roleArn string) (*credentials.Credentials, *cloud18SSOCredentials, error) {
-	src := &cloud18SSOCredentials{cluster: cluster, endpoint: endpoint, region: region, roleArn: roleArn}
+	return cluster.newCloud18SSOCredentialsFor(endpoint, region, roleArn, nil)
+}
+
+// newCloud18SSOCredentialsFor is newCloud18SSOCredentials for the identity token gives (nil: the
+// instance's registered account): the destination of an S3 CDC stream signs in with the link's
+// own account.
+func (cluster *Cluster) newCloud18SSOCredentialsFor(endpoint, region, roleArn string, token func() (string, string, error)) (*credentials.Credentials, *cloud18SSOCredentials, error) {
+	src := &cloud18SSOCredentials{cluster: cluster, endpoint: endpoint, region: region, roleArn: roleArn, token: token}
 	creds := credentials.NewCredentials(src)
 	if _, err := creds.Get(); err != nil {
 		return nil, nil, err

@@ -112,7 +112,7 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 			return err
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "[STAGING] Stopping slave %s replication", STG.Name)
-		STG.StopSlave()
+		STG.ReplicationLink().Stop(LinkByStaging)
 
 		// Wait until the slave is stopped
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "[STAGING] Waiting for slave %s to stop replication", STG.URL)
@@ -135,7 +135,7 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 			defer fileio.Close()
 			encoder := json.NewEncoder(fileio)
 			encoder.SetIndent("", "\t")
-			err = encoder.Encode(STG.Replications)
+			err = encoder.Encode(STG.NativeReplications().Rows())
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error encoding replication info: %s", err)
 			} else {
@@ -143,7 +143,7 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 			}
 		}
 
-		_, err = STG.ResetSlave()
+		_, err = STG.ReplicationLink().Remove(LinkByStaging)
 		if err != nil {
 			return err
 		}
@@ -194,7 +194,7 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "[STAGING] Stopping slave %s replication", SL.URL)
 
-		SL.StopSlave()
+		SL.ReplicationLink().Stop(LinkByStaging)
 
 		// Wait until the slave is stopped
 		waitstart := time.Now()
@@ -215,7 +215,7 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 			defer fileio.Close()
 			encoder := json.NewEncoder(fileio)
 			encoder.SetIndent("", "\t")
-			err = encoder.Encode(SL.Replications)
+			err = encoder.Encode(SL.NativeReplications().Rows())
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error encoding replication info: %s", err)
 			} else {
@@ -224,8 +224,8 @@ func (cluster *Cluster) RefreshStaging(source *Cluster, masterGTIDList string) e
 		}
 
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "[STAGING] Resetting master position on slave %s", SL.URL)
-		SL.StopSlave()
-		_, err = SL.ResetSlave()
+		SL.ReplicationLink().Stop(LinkByStaging)
+		_, err = SL.ReplicationLink().Remove(LinkByStaging)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error resetting slave: %s", err)
 			return err
@@ -479,7 +479,7 @@ func (server *ServerMonitor) setSeedGTIDSlavePos(pos string) (string, string, er
 		return "", logs, err
 	}
 	value := reseedGTIDSlavePos(pos, gtid.NewList(current))
-	logs, err = dbhelper.SetGTIDSlavePos(server.Conn, value)
+	logs, err = server.ReplicationLink().SetPosition(Position{GTID: value}, LinkByReseed)
 	return value, logs, err
 }
 
@@ -563,7 +563,7 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 	channel := parent.Conf.MasterConn
 	if target.IsMaster() {
 		// Set replication master to current master if not PITR
-		logs, err = target.StopSlaveChannel(channel)
+		logs, err = target.ReplicationChannelLink(channel).Stop(LinkByReseed)
 		if err != nil {
 			cluster.LogSQL(logs, err, target.URL, "Rejoin", config.LvlErr, "Failed stop slave on server: %s %s", target.URL, err)
 		}
@@ -580,7 +580,7 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 			}
 		}
 
-		target.ChangeMaster(changeOpt) // Ignore error
+		target.ReplicationLink().ChangeSource(SourceOf(changeOpt), changeOpt, LinkByReseed) // Ignore error
 	}
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Receive reseed logical backup %s request for server: %s", backtype, target.URL)
@@ -709,7 +709,7 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 	target.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
 
 	if target.IsMaster() {
-		_, err2 := target.StartSlaveChannel(channel)
+		_, err2 := target.ReplicationChannelLink(channel).Start(LinkByReseed)
 		if err2 != nil {
 			cluster.LogSQL(logs, err, target.URL, "Rejoin", config.LvlErr, "Failed start slave on server: %s %s", target.URL, err)
 		} else {
@@ -752,16 +752,15 @@ func (cluster *Cluster) waitReseedEnd(url string, started int64) error {
 }
 
 // waitStagingReplicaInSync waits for the replica at url to reach its master's position, read
-// once when the wait starts, before the staging refresh detaches it (WaitSyncToTarget, the copy
-// of WaitSyncToMaster with a fixed target and a result). The state Slave was not enough:
-// db3.belair-staging-test, Slave at 2 s, was detached 660 MB short. It replays the restore
-// through the master's binlog for as long as that takes, no timer (a restore can take days;
-// 2 minutes stopped the creation of a staging cluster seeded from an 858 MB backup, preprod
-// belair). Its progress is the creation's step; it stops when the replica's replication breaks
-// (any state but Slave or SlaveLate), on an SQL error of the wait, or when its applied position
-// (AppliedPosition) did not move for replicaNoProgressFor: it is not catching up, the
-// wait would never end. Read by URL each time: a configuration reload
-// rebuilds the ServerMonitor.
+// once when the wait starts, before the staging refresh detaches it (waitReplicaReachTarget,
+// WaitSyncToTarget turns: a fixed target and a result). The state Slave was not enough: a
+// replica at Slave, 2 s behind, was detached 660 MB short. It replays the restore through the
+// master's binlog for as long as that takes, no timer (a restore can take days; 2 minutes
+// stopped the creation of a staging cluster seeded from an 858 MB backup). Its progress is the
+// creation's step; it stops when the replica's state is not Slave or SlaveLate any more, when
+// its replication threads are stopped or in error (replicaWaitStopped), when the replica is
+// gone, or on an SQL error of the wait. Never on a position that does not move: one long
+// transaction, a delayed replica or parallel retries keep it still for good reasons.
 func (cluster *Cluster) waitStagingReplicaInSync(url string) error {
 	master := cluster.GetMaster()
 	if master == nil {
@@ -772,36 +771,31 @@ func (cluster *Cluster) waitStagingReplicaInSync(url string) error {
 		return fmt.Errorf("position of %s before replica %s is detached: %w", master.URL, url, err)
 	}
 	logged := false
-	var progress replicaProgress
-	for {
-		slave := cluster.GetServerFromURL(url)
-		if slave == nil {
-			return fmt.Errorf("replica %s is no longer in %s", url, cluster.Name)
+	broken := ""
+	reached, err := cluster.waitReplicaReachTarget(url, target, func(slave *ServerMonitor) bool {
+		if slave.State != stateSlave && slave.State != stateSlaveLate {
+			broken = slave.State
+			return false
 		}
-		switch slave.State {
-		case stateSlave, stateSlaveLate:
-			reached, err := slave.WaitSyncToTarget(target, 30)
-			if err != nil {
-				return fmt.Errorf("replica %s cannot be checked before it is detached: %w", url, err)
-			}
-			if reached {
-				return nil
-			}
-			if stalled, still := progress.stalled(slave.AppliedPosition()); stalled {
-				return fmt.Errorf("replica %s makes no progress (still at %s for %s): it cannot be detached as the staging server", url, progress.applied, still.Round(time.Second))
-			}
-			step := fmt.Sprintf("replica %s catching up before it is detached", url)
-			if sc := cluster.GetStagingCreation(); sc != nil && !sc.Done && sc.Error == "" && sc.Step != step {
-				cluster.SetStagingCreation(StagingCreation{Kind: sc.Kind, Parent: sc.Parent, Step: step})
-			}
-			if !logged {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Staging seed of %s: waiting for replica %s to reach %s before it is detached", cluster.Name, url, target)
-				logged = true
-			}
-		default:
-			return fmt.Errorf("replica %s is %s, its replication broken: it cannot be detached as the staging server", url, slave.State)
+		step := fmt.Sprintf("replica %s catching up before it is detached", url)
+		if sc := cluster.GetStagingCreation(); sc != nil && !sc.Done && sc.Error == "" && sc.Step != step {
+			cluster.SetStagingCreation(StagingCreation{Kind: sc.Kind, Parent: sc.Parent, Step: step})
 		}
-		time.Sleep(time.Second)
+		if !logged {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Staging seed of %s: waiting for replica %s to reach %s before it is detached", cluster.Name, url, target)
+			logged = true
+		}
+		return true
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("replica %s cannot be checked before it is detached: %w", url, err)
+	case reached:
+		return nil
+	case broken != "":
+		return fmt.Errorf("replica %s is %s, its replication broken: it cannot be detached as the staging server", url, broken)
+	default:
+		return fmt.Errorf("replica %s is no longer in %s", url, cluster.Name)
 	}
 }
 
@@ -825,12 +819,12 @@ func (cluster *Cluster) freshenParentBackup(parent *Cluster, cmaster *ServerMoni
 		return false, nil // ReseedFromParentCluster refuses with its own reason
 	}
 	channel := parent.Conf.MasterConn
-	if logs, err := cmaster.StopSlaveChannel(channel); err != nil {
+	if logs, err := cmaster.ReplicationChannelLink(channel).Stop(LinkByStaging); err != nil {
 		cluster.LogSQL(logs, err, cmaster.URL, "Reseed", config.LvlErr, "Failed stop slave %s on %s: %s", channel, cmaster.URL, err)
 	}
 	stopped = true
 	restart := func() {
-		if logs, err := cmaster.StartSlaveChannel(channel); err != nil {
+		if logs, err := cmaster.ReplicationChannelLink(channel).Start(LinkByStaging); err != nil {
 			cluster.LogSQL(logs, err, cmaster.URL, "Reseed", config.LvlErr, "Failed start slave %s on %s: %s", channel, cmaster.URL, err)
 		}
 	}
@@ -931,6 +925,15 @@ func (cluster *Cluster) seedFromParent(parent *Cluster, staging bool) error {
 	if cmaster == nil {
 		return fmt.Errorf("no master on %s", cluster.Name)
 	}
+	// an analytic child of index mode holds its indexes only: no backup of the parent restored,
+	// no channel from it, each index filled by its own init (seedAnalyticIndexChild)
+	if !staging && cluster.analyticIndexMode() {
+		if err := cluster.seedAnalyticIndexChild(parent, cmaster); err != nil {
+			return fmt.Errorf("index-mode seed of %s from %s: %w", cmaster.URL, parent.Name, err)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Seed of index-mode child %s from %s: no backup restored, no channel, its %d indexes fill themselves", cluster.Name, parent.Name, len(cluster.Conf.ReplicationPluginIndexList()))
+		return nil
+	}
 	parentStopped, err := cluster.freshenParentBackup(parent, cmaster)
 	if err != nil {
 		return fmt.Errorf("reseed of %s from %s: %w", cmaster.URL, parent.Name, err)
@@ -938,7 +941,7 @@ func (cluster *Cluster) seedFromParent(parent *Cluster, staging bool) error {
 	masterGTIDList, err := cluster.ReseedFromParentCluster(parent, cmaster, "") // the master combines its GTID list with the parent's
 	if refused := (parentReseedRefused{}); parentStopped && errors.As(err, &refused) {
 		// nothing was loaded: the parent channel freshenParentBackup stopped runs again
-		if logs, serr := cmaster.StartSlaveChannel(parent.Conf.MasterConn); serr != nil {
+		if logs, serr := cmaster.ReplicationChannelLink(parent.Conf.MasterConn).Start(LinkByReseed); serr != nil {
 			cluster.LogSQL(logs, serr, cmaster.URL, "Reseed", config.LvlErr, "Failed start slave %s on %s: %s", parent.Conf.MasterConn, cmaster.URL, serr)
 		}
 	}

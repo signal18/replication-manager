@@ -12,11 +12,11 @@ import (
 // keeps the MySQL one.
 func TestProxySQLConfigPgsqlTags(t *testing.T) {
 	c := &Configurator{}
-	if err := c.LoadProxyModules(); err != nil {
+	if err := c.loadModule(TypeProxy); err != nil {
 		t.Fatal(err)
 	}
 	render := func(tags ...string) string {
-		c.ProxyTags = tags
+		c.SetTags(TypeProxy, tags)
 		dir := t.TempDir()
 		if err := c.GenerateProxyConfig(dir, t.TempDir(), map[string]string{}, "test"); err != nil {
 			t.Fatal(err)

@@ -107,6 +107,7 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 | drop app: gateway routes, DNS | `cluster/cluster_del.go:228` | yes | **no** | Kubernetes apps keep their routes |
 | layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | by name |
 | compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | by name |
+| IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | Kubernetes: a sidecar of the pod, when it provisions apps | - |
 
 ### 1.5 Cluster level and bootstrap
 
@@ -233,6 +234,10 @@ type OrchestratorTraits struct {
 	ProvisionsNewHosts  bool // server_child_cluster.go, server_selfservice.go
 	HasTerminal         bool // server_tty.go, api.go: a shell in the service container
 	HasAtomicRestart    bool // restartSupportedForOrchestrator
+	UpgradesByScript    bool // on-premise (and proxmox): the upgrade is the backend's script, no image passes (cluster action workflow)
+	DefinitionReplaces  bool // Kubernetes: a pushed definition change replaces the running pod, so an upgrade's image goes after the stop (cluster action workflow)
+	AppResourceSensor   bool // OpenSVC: an app's service carries the resource sensor sidecar (resource_sensor_state.go appHasResourceSensor)
+	MakesDiskFS         bool // OpenSVC: the database's filesystem is made from prov-db-disk-fs (zfs datasets, split path at creation: cluster_split_path.go)
 }
 
 // ServiceLayout replaces the path switches of srv_cnf.go, srv_get.go, prx_get.go and
@@ -260,6 +265,7 @@ type DatabaseOrchestrator interface {
 	RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error // #1775: the whole definition
 	UpgradeDatabaseService(server *ServerMonitor) error // the backend's own upgrade (on-premise script); ErrOrchestratorNotSupported: the caller runs the two-phase pull
 	DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) // the definition as the backend holds it
+	RenderDatabaseServiceDefinition(server *ServerMonitor) error     // the definition rendered, not pushed: the check before a reprovision (cluster action workflow)
 	DatabaseServiceImage(server *ServerMonitor) (string, error)      // the image the service runs
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
 	AbortDatabaseService(server *ServerMonitor) error
@@ -291,6 +297,8 @@ type AppOrchestrator interface {
 	WithdrawAppRoutes(app *App) error           // cluster_del.go
 	AbortAppService(app *App) error
 	ClearAppInstanceState(app *App, node string) error
+	AppInstanceNodes(app *App) ([]string, error) // the nodes running an instance, so an action acts on one instance at a time (cluster action workflow)
+	AppServiceStopped(app *App, node string) (bool, string, error) // the orchestrator observes the app (or its instance on node) stopped: the stop step of a restart / apply-config waits on it before the start
 }
 
 type SecretOrchestrator interface {
@@ -439,6 +447,7 @@ terminal, 6 the configuration model (section 5).
 | `RefreshDatabaseServiceDefinition` | today (`OpenSVCUpdateDatabaseTemplate`) | step 4: the full Deployment spec, not only the image (#1775) | step 4: the configurator's bundle (`config.tar.gz`) pushed to the host over the session, the service reloaded by the start script | step 4: the bundle written locally, the process reloaded | step 3: the bundle into the partition | hook `refresh-service-definition` |
 | `UpgradeDatabaseService` | step 2: the backend runs the two-phase pull itself (`UpdateDatabaseServiceConfig(forcePull)`, restart, clean), so the caller has no fallback | step 2: the same | today (`onpremise-ssh-upgrade-db-script`) | step 2: the upgrade script run locally, same contract | step 3: the partition's software release changed and the service restarted | hook `upgrade` |
 | `DatabaseServiceDefinition` | today (`GetDatabaseServiceConfig`) | today (`K8SGetDatabaseManifests`) | step 4: the rendered bundle | step 4 | step 3 | hook `service-definition` |
+| `RenderDatabaseServiceDefinition` (added with the cluster action workflow) | today (`GenerateDBTemplateV3`/`V2`) | not supported | not supported | not supported | not supported | hook |
 | `DatabaseServiceImage` | today | step 4: the pod spec's image (`k8sFindDatabasePod`) | step 2: `server.DBVersion` when up, `mysqld --version` over the session when down | step 2: the same locally | step 3: the partition's binary version | hook `service-image` |
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
@@ -455,6 +464,8 @@ terminal, 6 the configuration model (section 5).
 | `UpdateAppConfig`, `RefreshAppServiceDefinition` | today | step 3: the Deployment patched | step 3: the container recreated with the new environment and definition | step 3 | step 3 | hook |
 | `ProvisionAppRoutes`, `WithdrawAppRoutes` | today (the gateway's HAProxy fragments) | step 3: an Ingress | step 3: the fragment on the cluster's own HAProxy on the host (`withdrawGatewayRoutes` generalized to that gateway) | step 3: the local HAProxy | step 3 | hook |
 | `AbortAppService`, `ClearAppInstanceState` | today (v3) | step 3 | step 3 | step 3 | step 3 | hook |
+| `AppInstanceNodes` (added with the cluster action workflow) | today (v3 daemon state; v2: not supported, the service acted on as a whole) | not supported | not supported | not supported | not supported | hook |
+| `AppServiceStopped` (the stop step waits on the orchestrator, not on the app's check) | today (v3 daemon instances: avail and monitor state; v2: not supported, the app's monitor state decides) | not supported | not supported | not supported | not supported | hook |
 | `SecretStore` | today (`openSVCStore`) | today (`k8sStore`) | step 2: `hostCredentialStore`, the credentials directory on each database host (11.2) | step 2: `localCredentialStore` (11.3) | step 2: the host store over the SlapOS channel (11.3) | hook `secret-write`, value on fd 3 (11.3) |
 | `ServerSecretStore` | today | today | step 2: the same directory, prefixed keys | step 2 | step 2 | hook `secret-write` with the server prefix |
 | `InitCredentials` | today | today | step 2: `REPLICATION_MANAGER_PASSWORD`, `JOBS_API_KEY` in the directory | step 2 | step 2 | hook `init-credentials` |
@@ -1320,6 +1331,99 @@ to four actions, `host-stop`, `host-start`, `host-reboot`, `host-status` (stdout
 `HostStatus` JSON), so a client without a Proxmox backend yet gets the same rolling
 sequence with the host step: their script answers `host-reboot` with the playbook that
 reboots the VM, and `upgrade` no longer has to do it.
+
+### 10.5 Step 3b as implemented (#2442)
+
+The Proxmox backend landed before steps 2, 2b and 3, because the paying client of 10.1 needs
+it and its service side is the on-premise one, already behind the interface. What was built,
+and where it differs from 10.4:
+
+- **The facet.** `HostOrchestrator` and `HostStatus` in `cluster/orchestrator.go`, embedded
+  in `Orchestrator`; `OrchestratorTraits.HasHost`; `unsupportedOrchestrator` answers the four
+  methods with the sentinel, so every existing backend is unchanged. The matrix test has the
+  four rows and a `proxmox` column, derived from the on-premise one (it embeds the on-premise
+  adapter) plus the host rows implemented; `matrixFiles` lists both files of the backend.
+- **The backend.** `cluster/orchestrator_proxmox.go`: `proxmoxOrchestrator` embeds
+  `*onPremiseOrchestrator` (its `unsupportedOrchestrator.orch` repointed so a not-supported
+  error names proxmox), overrides `Name`, `Type`, `Traits` (on-premise plus `HasHost`) and
+  `Check` (`GET /version` with the token). `Nodes()` stays the on-premise one (the database
+  hosts, what `cluster.Agents` shows); listing the hypervisor nodes (`/nodes`) is in the
+  client and not wired into the inventory yet. `StopHost` uses `/status/shutdown`, the clean
+  shutdown, not the `/status/stop` of 10.4: a hard power-off of a guest that holds a database
+  is never what an operator wants from this button. `RebootHost` of a stopped VM starts it.
+  Each action waits for its Proxmox task (`/nodes/{node}/tasks/{upid}/status`) until
+  `hostActionDeadline(server)`, and logs the `pvesh` command that reproduces it (F11). A
+  failed status read before a reboot is logged (WARNING) and the reboot asked anyway.
+- **The API client.** `utils/proxmox`: seven calls, token in the `Authorization` header
+  only, every request bounded (30 s), answers capped at 1 MB, no error carries the token. The
+  PBS client of the archive plugin is another product's API and internal to that plugin, so
+  nothing is shared with it.
+- **The dispatch bridge.** Until step 2 routes the callers through the interface, ~120 call
+  sites switch on `cluster.GetOrchestrator()`. `GetOrchestrator()` now returns
+  `serviceOrchestratorType(prov-orchestrator)` (registry file): `onpremise` for `proxmox`, the
+  type itself otherwise, so every switch treats a proxmox cluster as an on-premise one, with
+  no new case anywhere (the dispatch lock counts only the registry's three lines and the
+  backend's `Type()`). The configured value stays `Conf.ProvOrchestrator` (the GUI reads it),
+  and `cluster.Orchestrator()` resolves it to the proxmox backend, so the host facet is
+  reached through the interface only. The direct comparisons of `Conf.ProvOrchestrator` in
+  `server/` test `opensvc` or `kube` only and are unaffected.
+- **The rolling upgrade.** `cluster/cluster_roll_host.go`, `rollingUpgradeHostStep(server)`,
+  called by `rollingUpgradeOnPremise` between `WaitDatabaseFailed` and
+  `UpgradeDatabaseService`, for the replicas and the old master; an error restores the
+  server's maintenance flag and stops the run, as the other steps of that function, and names
+  the VM (`node/vmid`) as possibly stopped or mid-reboot. It runs
+  `prov-db-host-upgrade-script` through `runGuestScript` (the SSH script runner the on-premise
+  upgrade now shares, `prov_onpremise_db.go`), `RebootHost`, then waits for `HostStatus`
+  `running` and a TCP answer on the guest's SSH port. The reboot and the wait share one
+  deadline (`prov-db-host-reboot-timeout` from the reboot): the step stores it per server in
+  `cluster.hostStepDeadlines`, the backend's task wait reads it through
+  `hostActionDeadline`, and the wait gets what the reboot left, never a second timeout.
+  The wait accepts only a new boot (the reboot race of the second review): the step reads
+  the VM's uptime before asking the reboot (`hostBootBefore`), and `hostBoot.rebooted` takes
+  the VM back only when its uptime is lower than before or no longer than the time since the
+  request (plus 2 s of rounding), with the state `running` and the SSH port answering. The old
+  guest's uptime only grows from before, so it never passes; a VM whose status could not be
+  read before is judged on the time since the request alone. The Proxmox uptime is used
+  rather than the guest's `boot_id` over SSH: it comes from the same API call as the state,
+  and needs no session into a guest that is going down. Two limits, both failing closed (the step times out, the
+  database is never upgraded on a guest that did not reboot): the rule needs the Proxmox
+  uptime to restart on an API reboot (the QEMU process is restarted, so it should: the T13
+  run checks it, with and without the guest agent); and a VM booted less than 2 s before the
+  request is taken back only by a poll that lands while its new uptime is still lower than
+  that, which the 2 s poll can miss (the upgrade script runs in the guest just before, so a
+  guest that young does not happen in practice). A status the hypervisor refuses (4xx: the
+  token, a privilege, no such VM) ends the wait at once; a network error, a 5xx, a 408 or a
+  429 (a proxy under load) is retried until the deadline. The full `rollingServer` sequence of
+  10.2 is still step 2's.
+- **States.** `CheckRollingUpgradeHost`, each tick, config domain, WARNING, no I/O:
+  `WARN0350` (host step on, backend without hosts; the design's WARN0342), `WARN0351` (servers
+  without a VM; the design's WARN0327, a code taken since). A failed host step is a log line
+  at ERROR and the rolling stops at the server: the per-server failure state of 2.4 is step
+  2's (ERR00122 is used by the licence plugin today, the design's code needs a new number).
+- **Settings and API.** The seven keys of 10.4 (`config.go`, `AddFlags`), settable by the
+  settings API (the three free-text values in base64 like the other paths; the token through
+  the credential chain, `SetProxmoxAPIToken`, masked in the change log; the two switches
+  also by value for an idempotent Ansible call). Four endpoints in
+  `server/api_database_host.go` (`actions/host-stop`, `host-start`, `host-reboot`, `GET
+  host-status`), ACL rules reusing `db-stop`, `db-start`, both, and `db-show-status`; the
+  actions run in the background (one per server at a time, 409 otherwise) and answer 202.
+  The shutdown and the reboot are refused (409) by `HostActionRefusal` while the database on
+  the VM runs, unless the server is in maintenance, and always on a running master; no
+  override in this version. The rolling step does not ask it: it stopped the database. GUI:
+  the server menu entries and the settings rows on a proxmox cluster. User doc:
+  `doc/proxmox_orchestrator.md`.
+- **Off-switch (T14).** `proxmox` is not in the default `prov-orchestrator-enable`; the host
+  step has `prov-db-rolling-upgrade-host`, default false.
+- **Follow-ups (review of #2447).** A cluster-scoped context for the background host
+  actions and the host wait, so they end with the cluster instead of their timeout (they are
+  bounded today); a `proxmox-api-ca` setting so a self-signed Proxmox certificate is trusted
+  without `proxmox-api-insecure`.
+- **Tests.** `TestProxmoxHostFacet` against a fake Proxmox API (`httptest`, the four VM
+  endpoints, the task status, `/version`, token checked), `TestRollingSequenceHostStep` on a
+  recording backend (off, on, server without a VM, reboot error, host not back within the
+  timeout), `TestCheckRollingUpgradeHost`, `TestProxmoxServiceDispatchIsOnPremise`, the
+  client's own tests in `utils/proxmox`. The T13 column (a Proxmox lab or the client's
+  cluster) is open: no Proxmox VE host is reachable from the project's infrastructure today.
 
 ---
 

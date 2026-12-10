@@ -29,15 +29,23 @@ import (
 const appImageReference = "{env.app_img}"
 
 // appDockerRuntime returns the docker runtime the containers of this app run under, "" for
-// the node's default runtime: prov-app-docker-runtime, except for an app the instance admin
-// trusts (prov-app-docker-trusted), which runs under the node's runtime. An invalid runtime
-// is an error for every app, trusted or not: the setting is wrong whatever the app.
+// the node's default runtime: prov-app-docker-runtime for a front app (APU: the client's web or
+// application code), the node's runtime for a database or storage product sized in DBU
+// (app-stateful: ClickHouse, Manticore, Elasticsearch, RustFS, PostgreSQL, Kafka...) and for an
+// app the instance admin trusts (prov-app-docker-trusted). gVisor intercepts every system call:
+// a database product under it (an ingest of 214M rows, its page cache, its fsyncs) runs several
+// times slower and some refuse to start (ClickHouse's binary check), for no isolation gain, since
+// its image and command are the template's, not the client's code. An invalid runtime is an
+// error for every app, whatever it is: the setting is wrong whatever the app.
 func (cluster *Cluster) appDockerRuntime(app *App) (string, error) {
 	runtime, err := cluster.Conf.GetAppDockerRuntime()
 	if err != nil {
 		return "", err
 	}
 	if app != nil && cluster.Conf.IsAppDockerTrusted(app.Id) {
+		return "", nil
+	}
+	if app != nil && app.AppConfig != nil && app.AppConfig.AppStateful {
 		return "", nil
 	}
 	return runtime, nil
@@ -54,6 +62,7 @@ func (cluster *Cluster) applyAppDockerRuntime(svcsection map[string]map[string]s
 		return err
 	}
 	if runtime == "" {
+		cluster.applyAppDockerNofile(svcsection, app)
 		return nil
 	}
 	for _, section := range svcsection {
@@ -66,6 +75,27 @@ func (cluster *Cluster) applyAppDockerRuntime(svcsection map[string]map[string]s
 		section["run_args"] = strings.TrimSpace(section["run_args"] + " --runtime=" + runtime)
 	}
 	return nil
+}
+
+// applyAppDockerNofile adds --ulimit nofile=N:N (prov-app-docker-nofile) to the sections that run
+// a database or storage app's image (app-stateful) under the node's runtime: the node's soft
+// limit is often 1024, which a database product's files and connections pass (Manticore under
+// runc: "accept() failed ... Too many open files", every client refused, 07/12); gVisor gave
+// its own. 0: the node's limits.
+func (cluster *Cluster) applyAppDockerNofile(svcsection map[string]map[string]string, app *App) {
+	n := cluster.Conf.ProvAppDockerNofile
+	if n <= 0 || app == nil || app.AppConfig == nil || !app.AppConfig.AppStateful {
+		return
+	}
+	for _, section := range svcsection {
+		if section["image"] != appImageReference {
+			continue
+		}
+		if t := section["type"]; t != "docker" && t != "podman" {
+			continue
+		}
+		section["run_args"] = strings.TrimSpace(section["run_args"] + fmt.Sprintf(" --ulimit nofile=%d:%d", n, n))
+	}
 }
 
 // appCoresRe: a number of cores as docker --cpus takes it, whole or decimal (0.5, 1.5, 2).

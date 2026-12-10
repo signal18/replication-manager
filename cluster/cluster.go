@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -103,6 +104,13 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	// ReplicationPlugins are the cluster's replication plugins by name
+	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
+	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
+	replicationPluginsMutex sync.RWMutex                 `json:"-"`
+	// hostStepDeadlines: server URL -> the one deadline of a rolling host step (the reboot
+	// and the wait for the host share it, cluster_roll_host.go)
+	hostStepDeadlines sync.Map `json:"-"`
 	// MasterChangeTs is when the CURRENT master was designated in this process (failover,
 	// switchover, or first discovery). Anchors the rejoin staleness guards (#1793): a crash
 	// record older than this names a loser that is no longer relevant to the live master.
@@ -225,6 +233,7 @@ type Cluster struct {
 	backupMount    backupMount                // the backups folder mount (#2091)
 	snapbackMu     sync.Mutex                 // guards snapbacks
 	snapbacks      map[string]*SnapbackState  // server URL -> its backup directory's snapback (#2091), nil until read
+	vsnap          volumeSnapshots            // the last volume snapshot action of each server (#2443)
 	binlogGapMu    sync.Mutex                 // guards binlogGaps and binlogInSnapshotFile
 	binlogGaps     map[string]*BinlogGap      // server URL -> its lost binlog continuity in the archive (#2091), nil until read
 	catalogueMu    sync.Mutex                 // guards catalogueSaved
@@ -307,6 +316,11 @@ type Cluster struct {
 	// ConfigStateMachine tracks configuration findings: deprecated variables
 	// (WARN0159/0160) and pending compliance modulesets (WARN0168).
 	ConfigStateMachine *state.StateMachine `json:"configStateMachine" groups:"web"`
+	// tagRefusals: the tags refused to a consumer while another holds a conflicting one (WARN0382)
+	tagRefusals tagRefusals
+	// volumeResizeRefusals: the volumes the orchestrator refused to grow to the size of their
+	// pushed service definition (WARN0384, prov_opensvc_volume_push.go)
+	volumeResizeRefusals volumeResizeRefusals
 	// SecurityStates is a snapshot of all open security findings from the current monitoring
 	// tick, serialised into the cluster JSON for the dashboard (SecurityStateMachine.CurState
 	// has json:"-" so it cannot be read directly). Updated by CheckLogPlugins.
@@ -356,10 +370,15 @@ type Cluster struct {
 	cfgGroupDisplay             string               `json:"-"`
 	RepMgrVersion               string               `json:"-"`
 	RepMgrFullVersion           string               `json:"-"`
+	RepMgrReleaseLine           string               `json:"-"`
 	RepMgrRestartTime           int64                `json:"-"`
 	RepMgrHostname              string               `json:"-"`
 	exitMsg                     string               `json:"-"`
 	exit                        atomic.Bool          `json:"-"`
+	replPluginTomlsRendered     atomic.Bool          `json:"-"` // the plugin TOMLs rendered from the settings once since this process started (CheckReplicationPlugins)
+	checksumCancel              atomic.Uint64        `json:"-"` // bumped by CancelTableChecksum: a running table checksum started before ends NA (#2465)
+	checksumFailures            sync.Map             `json:"-"` // schema.table -> why its last checksum failed, WARN0342 while set (#2465)
+	checksumRunning             atomic.Int32         `json:"-"` // table checksums and loops over the tables running (ChecksumIsRunning)
 	backupSlotsHeld             atomic.Int32         `json:"-"` // global backup slots taken by this cluster's backups
 	stopOnce                    sync.Once            `json:"-"`
 	backupEncryptionCleanupOnce sync.Once            `json:"-"`
@@ -450,6 +469,7 @@ type Cluster struct {
 	CanInitNodes                        bool                        `json:"canInitNodes" groups:"web"`
 	errorInitNodes                      error                       `json:"-"`
 	benchmarkFailure                    atomic.Value                `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
+	sysbenchRun                         sysbenchRun                 `json:"-"` // the running benchmark and its sysbench process, for the stop action
 	CanConnectVault                     bool                        `json:"canConnectVault"`
 	errorConnectVault                   error                       `json:"-"`
 	SqlErrorLog                         *logsql.Logger              `json:"-"`
@@ -475,6 +495,8 @@ type Cluster struct {
 	rollingReprovMutex     sync.Mutex               `json:"-"`
 	openSVCCert            openSVCCertState         `json:"-"`
 	Mailer                 *mailer.Mailer           `json:"-"`
+	alertChannelsOnce      sync.Once                // alertChannels(): the registry, built at first use
+	alertChannelReg        *alertChannelRegistry    // the alert channels and their queues (alert_channel_registry.go)
 	ResticManager          *backupmgr.ResticManager `json:"-"`
 	resolvedS3Mode         string                   // probe-resolved S3 mode during auto startup; "" if not yet probed
 	MessageChan            chan sharedlog.Message   `json:"-"`
@@ -482,7 +504,7 @@ type Cluster struct {
 	Partner                *config.Partner          `json:"partner" groups:"web"`
 	ServerGlobals          *ServerGlobals           `json:"-"`
 	ConfigManager          *manager.ConfigManager   `json:"-"`
-	failSendCount          int                      `json:"-"`
+	failSendCount          atomic.Int32             `json:"-"` // written by the mail worker, read by the tick
 	MeetUserID             string                   `json:"-"` //To store meet user id
 	ServiceTemplates       []string                 `json:"-"` //To store application templates
 	DiskStatManager        *misc.DiskStatManager    `json:"diskStat" groups:"web"`
@@ -539,34 +561,35 @@ type Cluster struct {
 	appListEpoch                uint64                     `json:"-"`
 	// appListRebuildMu serializes newAppList() (held internally, see app.go).
 	appListRebuildMu sync.Mutex `json:"-"`
-	// App refresh is decoupled from the tick's critical path (see
-	// maybeRefreshAppsAsync in cluster_app.go): appRefreshInProgress is a
-	// single-flight guard so a slow batch is never overlapped by the next
-	// tick's launch attempt, appRefreshEpoch mirrors appListEpoch as a
-	// monotonic counter bumped once per completed batch, and
-	// publishedAppErrStates is the whole-batch aggregate that
-	// EmitAppErrors() reads -- it is only ever replaced wholesale after a
-	// batch fully completes, so readers never observe a half-old/half-new
-	// mix of app error state.
-	appRefreshInProgress  atomic.Bool                            `json:"-"`
+	// appSectionMu guards the app files the section's load left (APP_CONFIG_SECTION.md):
+	// appFilesMigrating, apps/<app>.toml files the next save renames <app>.toml.migrated once
+	// their app is in the section; appFileConflicts, why a file is not read (APPERR020).
+	appSectionMu      sync.Mutex        `json:"-"`
+	appFilesMigrating map[string]string `json:"-"`
+	appFileConflicts  map[string]string `json:"-"`
+	// The cluster monitor's subscriptions (monitor_subscription.go): the tick is the only
+	// scheduler of the servers', proxies' and apps' checks.
+	subscriptions   monitorSubscriptions     `json:"-"`
+	proxyCheckers   map[string]*proxyChecker `json:"-"`
+	proxyCheckersMu sync.Mutex               `json:"-"`
+	// The apps' findings, by app, each replaced when that app's check ends (publishAppCheck),
+	// and their aggregate, replaced wholesale, that EmitAppErrors reads: never a half-written
+	// app. appRefreshEpoch is bumped once per published check.
+	appErrStatesMu        sync.Mutex                             `json:"-"`
+	appErrStatesByApp     map[string]map[string]state.State      `json:"-"`
 	appRefreshEpoch       uint64                                 `json:"-"`
 	publishedAppErrStates atomic.Pointer[map[string]state.State] `json:"-"`
 
+	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
+	// latest end, the longest last duration, the number of apps.
 	AppRefreshLastStart      time.Time `json:"appRefreshLastStart" groups:"web"`
 	AppRefreshLastEnd        time.Time `json:"appRefreshLastEnd" groups:"web"`
 	AppRefreshLastSuccess    bool      `json:"appRefreshLastSuccess" groups:"web"`
 	AppRefreshLastDurationMs int64     `json:"appRefreshLastDurationMs" groups:"web"`
 	AppRefreshLastError      string    `json:"appRefreshLastError" groups:"web"`
 	AppRefreshLastAppCount   int       `json:"appRefreshLastAppCount" groups:"web"`
-	// AppRefreshSkippedCount counts single-flight rejections (a previous
-	// batch still running when the tick tries to launch the next one)
-	// since the current/most recent batch started -- a rising count means
-	// the app fleet has outgrown current refresh capacity
-	// (AppRefreshConcurrency/Conf.Timeout), a visibility signal that's
-	// otherwise only a DBG log line. Reset to 0 when a new batch starts
-	// (not when one finishes -- see maybeRefreshAppsAsync for why), so it
-	// stays visible for inspection after a batch completes until the next
-	// one begins.
+	// AppRefreshSkippedCount: the apps whose check was still running at this tick (skipped,
+	// single-flight per app).
 	AppRefreshSkippedCount int `json:"appRefreshSkippedCount" groups:"web"`
 	// credChain is the cluster's credential store chain (#2075): CredentialChain
 	credChain               *credstore.Chain `json:"-"`
@@ -656,8 +679,62 @@ type Cluster struct {
 	replPlugins          map[string]*replPluginRunner         `json:"-"` // replication plugins by TOML path (#2015)
 	columnstoreFeed      atomic.Pointer[replFeed]             `json:"-"` // the seed's restore feeding replplugin-columnstore (#2015)
 	replPluginsMu        sync.Mutex                           `json:"-"`
-	analyticCreating     atomic.Pointer[time.Time]            `json:"-"` // the analytic child's -create running since (CINF0031)
-	replManifests        sync.Map                             `json:"-"` // replication plugin manifests read, by binary path, with its modification time
+	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
+	replPluginLostReload map[string]time.Time                 `json:"-"` // the last reload of each index its store lost (reloadLostStoreIndex), under replPluginsMu
+	// sharedFrontAt, sharedFrontWhy: the last check of the shared fronts (cluster_replplugin_front.go)
+	// and why each front it could not make was not made (WARN0379), by schema.table
+	sharedFrontAt  time.Time         `json:"-"`
+	sharedFrontWhy map[string]string `json:"-"`
+	// the cpimport loads armed for the plugins' versions (cluster_replplugin_cpimport.go), by request
+	// id, and the servers whose last cpimport preflight failed (WARN0383), under cpimportMu
+	cpimportMu        sync.Mutex              `json:"-"`
+	cpimportArms      map[string]*cpimportArm `json:"-"`
+	cpimportPreflight map[string]string       `json:"-"`
+	// parallelViewAt, parallelViewRunning, parallelViewWhy: the last check of the indexes' parallel
+	// views (cluster_replplugin_views.go), one at a time, and why each view failed (WARN0380)
+	parallelViewAt      time.Time                         `json:"-"`
+	ariaPackAt          time.Time                         `json:"-"` // the last look for pending packs (cluster_replplugin_pack.go)
+	ariaPackRunning     atomic.Bool                       `json:"-"`
+	targetSpaceAt       time.Time                         `json:"-"` // the last write of the plugins' target space (cluster_replplugin_pack.go)
+	spiderGlobalsAt     time.Time                         `json:"-"` // the last check of the Spider fronts' globals (cluster_replplugin_pack.go)
+	parallelViewRunning atomic.Bool                       `json:"-"`
+	parallelViewWhy     atomic.Pointer[map[string]string] `json:"-"`
+	replStreamKeys      sync.Map                          `json:"-"` // the keys of each S3 stream TOML (replStreamKeys), by path (cluster_replplugin_s3.go)
+	// ReplicationStreamsStatus: the S3 CDC stream ends of the cluster (ReplicationStreams), refreshed
+	// each tick: the GUI shows the publish as a replica of the master
+	ReplicationStreamsStatus []ReplicationStreamStatus `json:"replicationStreams"`
+	// ExternalReplicas: the replicas of the master that are servers of other clusters (child
+	// clusters' masters, CDC feeds) and the S3 publish, refreshed each tick (cluster_external_replica.go)
+	ExternalReplicas []ExternalReplica `json:"externalReplicas"`
+	// ChildServers: the masters of this cluster's child clusters of this instance, the real
+	// monitor_rdbms objects of their clusters (their link from this master in their replication row)
+	ChildServers []*ServerMonitor `json:"childServers"`
+	// CDCLinks: the CDC links of this master to destinations of other instances and its publish
+	// no one reads yet, monitor_cdc objects (MONITOR_PLUGIN.md)
+	CDCLinks []*CDCLink `json:"cdcLinks"`
+	// MonitoredApps: the apps with the Replicator capability (a Valkey and its replicas), shown
+	// with the servers by their role (monitor_app_replication.go), rebuilt each tick
+	MonitoredApps []*AppMonitorRow `json:"monitoredApps"`
+	// Parents: the cluster's parent clusters, of this instance (cluster head) or of another one
+	// (the source of its S3 feed, "<cluster> on <uri>"); refreshed with ExternalReplicas
+	Parents []RemoteCluster `json:"parents"`
+	// the subscribers of the S3 publish, last listed (GetRemoteChildClusters), and its listing running
+	replSubscribers        atomic.Value `json:"-"`
+	replSubscribersRunning atomic.Bool  `json:"-"`
+	// replPublishRoot: the bucket and prefix of the publish's all stream, whose parent holds every
+	// index stream of the cluster (and their subscribers)
+	replPublishRoot atomic.Pointer[replwire.S3Stream] `json:"-"`
+	// the S3 feed's subscriber object: when last written, and its write running
+	replSubscriberWritten atomic.Value `json:"-"`
+	replSubscriberWriting atomic.Bool  `json:"-"`
+	// replStreamResetReading: the stream resets being read or carried out, by TOML path
+	replStreamResetReading sync.Map `json:"-"`
+	// replStreamUsage: the last count of each stream in its bucket, by TOML path (bounded: one per stream)
+	replStreamUsage sync.Map `json:"-"`
+	// cdcRemotes: the last read of each CDC link's remote replication-manager (bounded: cdcRemoteMaxEntries)
+	cdcRemotes       sync.Map                  `json:"-"`
+	analyticCreating atomic.Pointer[time.Time] `json:"-"` // the analytic child's -create running since (CINF0031)
+	replManifests    sync.Map                  `json:"-"` // replication plugin manifests read, by binary path, with its modification time
 	// backupVerifying holds the backups being verified (#2023): backup id -> level.
 	backupVerificationMu sync.Mutex `json:"-"`
 	backupVerifying      sync.Map   `json:"-"`
@@ -904,6 +981,7 @@ func (cluster *Cluster) InitFromConf() {
 	}
 	cluster.ensureCloud18Provider() // registered to Cloud18: the Cloud18 storage, SSO (#2091)
 	cluster.LoadArchivePlugins()    // the external archive plugins' manifests, once per process (#2091)
+	cluster.LoadSnapshotPlugins()   // the external snapshot plugins' manifests, once per process (#2443)
 
 	// the newest version the vault entries hold, read once before monitoring begins, for
 	// the secrets the local file does not version (#2227 rule 1b, bounded); first, a
@@ -1074,6 +1152,10 @@ func (cluster *Cluster) InitFromConf() {
 	err = cluster.newOrchestratorList()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set orchestrator list %s", err)
+	}
+	err = cluster.newReplicationPluginList()
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set replication plugin list %s", err)
 	}
 	// Proxies were just rebuilt with no knowledge of maintenance restored onto
 	// Servers above (see newServerMonitor) -- replay the notification so
@@ -1353,10 +1435,13 @@ func (cluster *Cluster) tickBody() {
 			cluster.CleanupRestartCookies()
 			cluster.ReloadLogPlugins()
 			if master := cluster.GetMaster(); master != nil {
+				// The dictionary restored from dicttables.json gives the totals at once, but it
+				// is only the last scan before the restart: tables dropped or created since are
+				// not in it, and the per-server table lists are empty until a scan. The scan
+				// runs once here, cache or not (it used to be skipped when a cache existed,
+				// leaving both stale until the scheduler's cron, 02:17 by default, #1843).
 				cachedTables := master.DictTables.ToNewMap()
-				if len(cachedTables) == 0 {
-					cluster.trackTickGoroutine(cluster.MonitorSchema)
-				} else {
+				if len(cachedTables) > 0 {
 					var tottablesize, totindexsize int64
 					for _, t := range cachedTables {
 						tottablesize += t.DataLength
@@ -1365,6 +1450,7 @@ func (cluster *Cluster) tickBody() {
 					cluster.WorkLoad.DBTableSize = tottablesize
 					cluster.WorkLoad.DBIndexSize = totindexsize
 				}
+				cluster.trackTickGoroutine(cluster.MonitorSchema)
 			}
 			cluster.runOnceAfterTopology = false
 		} else {
@@ -1399,14 +1485,10 @@ func (cluster *Cluster) tickBody() {
 				goRun(cluster.ArbitratorHandler)
 				wg.Add(1)
 				go cluster.refreshProxies(wg)
-				// App refresh is not part of this waited group: topology
-				// discovery and failover detection never wait on it. The tick
-				// waits for it after its own work, at most appRefreshTickWait.
-				appsDone := make(chan struct{})
-				cluster.trackTickGoroutine(func() {
-					defer close(appsDone)
-					cluster.maybeRefreshAppsAsync()
-				})
+				// The apps' checks are not waited for: topology discovery and failover
+				// detection never wait on an app. Each is bounded by its deadline
+				// (monitor_subscription.go) and publishes its findings when it ends.
+				cluster.startAppChecks()
 				if heartbeats%10 == 0 {
 					goRun(cluster.MonitorTableSchemaDiff)
 					cluster.trackTickGoroutine(cluster.ScrapeComputeSensors) // APU sensor: om3 per-service cgroup metrics of the apps + proxies (cluster_compute_sensor.go); HTTP to the agents, never waited by the tick
@@ -1480,15 +1562,6 @@ func (cluster *Cluster) tickBody() {
 				}
 				cluster.CheckReseedReadiness() // WARN0222/0223/0224 gate the rolling reprov across a major
 				wg.Wait()
-				// the apps' checks ran meanwhile, one goroutine per app, each bounded by
-				// its timeout: wait for them so this tick emits fresh app states, never
-				// longer than appRefreshTickWait (#2209)
-				appsWait := time.NewTimer(appRefreshTickWait(cluster.Conf.Timeout))
-				select {
-				case <-appsDone:
-				case <-appsWait.C:
-				}
-				appsWait.Stop()
 
 				// PreserveState for non-running ticks (fast, no I/O)
 				if heartbeats%10 != 0 {
@@ -1499,6 +1572,11 @@ func (cluster *Cluster) tickBody() {
 					cluster.StateMachine.PreserveState(pstates30...)
 					cluster.ConfigStateMachine.PreserveState("WARN0159", "WARN0160", "WARN0178", "WARN0279")
 				}
+				if heartbeats%60 != 0 {
+					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
+				}
+				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
+				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {
 					cluster.StateMachine.PreserveState(pstates3600...)
 					cluster.ConfigStateMachine.PreserveState("WARN0168")
@@ -1521,15 +1599,9 @@ func (cluster *Cluster) tickBody() {
 				if !cluster.CanConnectVault {
 					cluster.SetState("ERR00089", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00089"], cluster.errorConnectVault), ErrFrom: "OPENSVC"})
 				}
-				// App refresh now runs off the tick's critical path (see
-				// maybeRefreshAppsAsync); warn only if it's genuinely stale or
-				// stuck, not merely because it's async. No warning before the
-				// first batch has ever run. appCount is read under the same
-				// lock as the freshness fields: cluster.Apps is reassigned
-				// wholesale under cluster.Lock() elsewhere (newAppList,
-				// cluster_del.go), so reading its length unlocked would race
-				// on the slice header itself, same as the bug already fixed
-				// in maybeRefreshAppsAsync's fan-out loop.
+				// APPERR007: an app's check stuck in flight well past its deadline (each
+				// app's own check counts its failure, CheckLate; this is the pipeline view).
+				// Stale has no meaning any more: an app is checked on its interval.
 				cluster.Lock()
 				appCount := len(cluster.Apps)
 				lastStart := cluster.AppRefreshLastStart
@@ -1538,9 +1610,8 @@ func (cluster *Cluster) tickBody() {
 				cluster.Unlock()
 				if appCount > 0 {
 					threshold := appRefreshStaleThreshold(cluster.Conf.MonitoringTicker, appCount, appCount, cluster.Conf.Timeout, lastDurationMs)
-					inProgress := cluster.appRefreshInProgress.Load()
-					stale, stuck := appRefreshStaleness(inProgress, lastStart, lastEnd, time.Now(), threshold)
-					if stale || stuck {
+					_, stuck := appRefreshStaleness(!lastStart.IsZero(), lastStart, lastEnd, time.Now(), threshold)
+					if stuck {
 						cluster.SetState("APPERR007", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["APPERR007"], cluster.Name, threshold, lastEnd.Format(time.RFC3339)), ErrFrom: "APP"})
 					}
 				}
@@ -1550,17 +1621,20 @@ func (cluster *Cluster) tickBody() {
 		}
 
 		cluster.EmitAppErrors()
+		cluster.refreshMonitoredApps()
 
 		if cluster.HasDiscoverTopologyMismatchTarget() {
 			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 		}
 
-		// AddChildServers can't be done before TopologyDiscover but need a refresh aquiring more fresh gtid vs current cluster so election win but server is ignored see electFailoverCandidate
+		// AddChildServers can't be done before TopologyDiscover. The child servers it adds are ignored here: they take no part in this cluster's election (electFailoverCandidate)
 		err := cluster.AddChildServers()
 
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Fail of AddChildServers %s", err)
 		}
+		// the master's replicas in other clusters, found as the child clusters are (#2473)
+		cluster.refreshExternalReplicas()
 
 		cluster.IsFailable = cluster.GetStatus()
 		cluster.IsMasterDown = cluster.GetMaster() == nil || cluster.GetMaster().IsFailed()
@@ -1585,10 +1659,15 @@ func (cluster *Cluster) tickBody() {
 		cluster.CheckAppSandboxRuntime()
 		// the apps the instance admin trusts run without the sandbox runtime
 		cluster.CheckAppDockerTrusted()
+		// the host step of the rolling upgrade without effect: no host backend, servers without a VM
+		cluster.CheckRollingUpgradeHost()
+		// Replication plugins: supervised on the active monitor only (#2015). Before CheckLogPlugins:
+		// the workload states they raise (WARN0353, WARN0375, WARN0378, WARN0385, WARN0386, WARN0387, WARN0388) are in the
+		// workload machine when CheckLogPlugins copies it into WorkloadStates for the API; run after
+		// it, they were cleared at the end of the tick without ever being shown
+		cluster.CheckReplicationPlugins()
 		// Run generic log-tailer plugin checks (errorlog / sqlerrorlog / slowlog 24h)
 		cluster.CheckLogPlugins()
-		// Replication plugins: supervised on the active monitor only (#2015)
-		cluster.CheckReplicationPlugins()
 		// CheckFailed trigger failover code if passing all false positiv and constraints
 		cluster.CheckFailed()
 		// Run any operator-armed rejoin (GUI delta viewer) — independent of
@@ -1788,6 +1867,7 @@ func (cluster *Cluster) StateProcessing() {
 	}
 
 	cluster.CheckSendMail()
+	cluster.CheckAlertChannels()
 }
 
 // dispatchPhysicalJob streams the backup of a physical reseed or flashback, once per reseed, off
@@ -1913,6 +1993,9 @@ func (cluster *Cluster) Stop() {
 		cluster.releaseBackupSlots()
 
 		phase("replicationPlugins", cluster.StopReplicationPlugins)
+		// the goroutines each server and proxy monitor runs (log tailers and watchers, tunnel,
+		// internal proxy): a deleted cluster left them running forever (T18)
+		phase("monitors", cluster.releaseMonitors)
 		phase("scheduler", func() {
 			if cluster.scheduler != nil {
 				cluster.scheduler.Stop()
@@ -1937,6 +2020,8 @@ func (cluster *Cluster) Stop() {
 		phase("saveConfig", func() {
 			cluster.ConfigManager.SaveConfig(cluster, true)
 		})
+		// last: the phases above may still alert
+		phase("alertChannels", cluster.stopAlertChannels)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stop[%s] done, total %s", cluster.Name, time.Since(stopStart))
 	})
 }
@@ -2128,6 +2213,9 @@ type ClusterState struct {
 	// RepmgrVersion above stays the base tag for backward compat; the BO reads this
 	// to distinguish a nightly (has a -N-g<hash> suffix) from a release.
 	RepmgrFullVersion string `json:"repmgrFullVersion"`
+	// RepmgrReleaseLine is the release line of this build (e.g. 4.0, server.ReleaseLine): the
+	// BO picks the plugin set of this line first, before reading it from the version string.
+	RepmgrReleaseLine string `json:"repmgrReleaseLine"`
 	// RepmgrRestartTime is when THIS repman process started (Unix seconds) — repman's
 	// own restart time, distinct from the database-side SLA/uptime.
 	RepmgrRestartTime int64  `json:"repmgrRestartTime"`
@@ -2153,9 +2241,7 @@ func (cluster *Cluster) ClearAppProvisioned(app *App) {
 	}
 	app.DelProvisionCookie()
 	app.SetUnprovisionCookie()
-	if _, err := cluster.SaveApp(app, ""); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr, "Failed to persist unprovision of %s: %s", app.Name, err)
-	}
+	cluster.Save() // the config save writes the app (T25)
 }
 
 type ClusterSLAState struct {
@@ -2201,6 +2287,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.IsAllDbUp = cluster.IsAllDbUp
 	clsave.RepmgrVersion = cluster.RepMgrVersion
 	clsave.RepmgrFullVersion = cluster.RepMgrFullVersion
+	clsave.RepmgrReleaseLine = cluster.RepMgrReleaseLine
 	clsave.RepmgrRestartTime = cluster.RepMgrRestartTime
 	clsave.RepmgrArch = cluster.Conf.GoArch
 	clsave.RepmgrOS = cluster.Conf.GoOS
@@ -2294,6 +2381,10 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during save cluster config: %s", err)
 			return err
 		}
+		if cluster.appConfigInSection() {
+			// the apps are in the file just written: the files they came from become backups
+			cluster.retireMigratedAppFiles()
+		}
 
 		if changed {
 			has_changed = true
@@ -2345,9 +2436,12 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during Overwriting: %s", err)
 		}
 
-		changed, _ = cluster.SaveAppConfigs()
-		if changed {
-			has_changed = true
+		if !cluster.appConfigInSection() {
+			// app-config-in-section off: each app keeps its apps/<app>.toml file
+			changed, _ = cluster.SaveAppConfigs()
+			if changed {
+				has_changed = true
+			}
 		}
 	}
 
@@ -2482,6 +2576,26 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 		buf.WriteString(archives)
 	}
 
+	// the indexes of an analytic child's denormalize mode, unless a config file pins them
+	if !cluster.ReplicationPluginIndexesPinned() {
+		indexes, err := cluster.Conf.ReplicationPluginIndexesToml("saved-" + cluster.Name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the index list: %s", err)
+			return false, err
+		}
+		buf.WriteString(indexes)
+	}
+
+	// the apps, one entry each, unless they keep their own files (APP_CONFIG_SECTION.md)
+	if cluster.appConfigInSection() {
+		apps, err := cluster.AppsToml("saved-" + cluster.Name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the app list: %s", err)
+			return false, err
+		}
+		buf.WriteString(apps)
+	}
+
 	// the credential store entries, unless a config file pins them (#2227)
 	if _, pinned := cluster.Conf.GetImmuableFlag("secret-kv"); !pinned {
 		stores, err := cluster.Conf.SecretKvsToml("saved-" + cluster.Name)
@@ -2490,6 +2604,26 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			return false, err
 		}
 		buf.WriteString(stores)
+	}
+
+	// the settings of the external snapshot plugins, unless a config file pins them (#2456)
+	if _, pinned := cluster.Conf.GetImmuableFlag("snapshot-plugin"); !pinned {
+		entries, err := cluster.Conf.SnapshotPluginEntriesToml("saved-" + cluster.Name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the snapshot plugin settings: %s", err)
+			return false, err
+		}
+		buf.WriteString(entries)
+	}
+
+	// the settings of the external replication plugins, unless a config file pins them
+	if _, pinned := cluster.Conf.GetImmuableFlag("repl-plugin"); !pinned {
+		entries, err := cluster.Conf.ReplPluginEntriesToml("saved-" + cluster.Name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the replication plugin settings: %s", err)
+			return false, err
+		}
+		buf.WriteString(entries)
 	}
 
 	// the S3 provider list, unless the config does not keep it (#2155)
@@ -2658,10 +2792,14 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetShardUser()+":"+cluster.GetShardPass())
 	case "backup-restic-password":
 		return cluster.Conf.GetStableEncryptedValue("backup-restic-password", cluster.Conf.GetDecryptedValue("backup-restic-password"))
+	case "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
+		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	case "backup-verification-credential":
 		return cluster.Conf.GetStableEncryptedValue("backup-verification-credential", cluster.Conf.GetDecryptedValue("backup-verification-credential"))
 	case "haproxy-password":
 		return cluster.Conf.GetStableEncryptedValue("haproxy-password", cluster.Conf.GetDecryptedValue("haproxy-password"))
+	case "proxmox-api-token":
+		return cluster.Conf.GetStableEncryptedValue("proxmox-api-token", cluster.Conf.GetDecryptedValue("proxmox-api-token"))
 	case "maxscale-pass":
 		return cluster.Conf.GetStableEncryptedValue("maxscale-pass", cluster.Conf.GetDecryptedValue("maxscale-pass"))
 	case "myproxy-password":
@@ -2687,6 +2825,8 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue("alert-pushover-user-token", cluster.Conf.GetDecryptedValue("alert-pushover-user-token"))
 	case "alert-pushover-app-token":
 		return cluster.Conf.GetStableEncryptedValue("alert-pushover-app-token", cluster.Conf.GetDecryptedValue("alert-pushover-app-token"))
+	case "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token":
+		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return cluster.Conf.GetStableEncryptedValue("mail-smtp-password", cluster.Conf.GetDecryptedValue("mail-smtp-password"))
 	case "api-oauth-client-secret":
@@ -2847,6 +2987,9 @@ func (cluster *Cluster) ReloadConfig(conf config.Config) {
 	}
 
 	cluster.Lock()
+	// the app list is the loaded one and what changed it since (APP_CONFIG_SECTION.md): a reload
+	// decodes the saved entries again without their checks, and the running apps hold these
+	conf.Apps = cluster.Conf.Apps
 	*cluster.Conf = conf
 	cluster.Conf.MigrateArchives()
 	cluster.Conf.MigrateSecretKvs()
@@ -3759,7 +3902,7 @@ func (cluster *Cluster) LostArbitration(realmasterurl string) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Arbitration failed master script complete: %s", string(out))
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Arbitration failed attaching failed master %s to electected master :%s", master.URL, realmaster.URL)
-		logs, err := master.SetReplicationGTIDCurrentPosFromServer(realmaster)
+		logs, err := master.SetReplicationGTIDCurrentPosFromServer(realmaster, LinkByArbitration)
 		cluster.LogSQL(logs, err, realmaster.URL, "Arbitration", config.LvlErr, "Failed in GTID rejoin lost master to winner master %s", err)
 
 	}

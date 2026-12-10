@@ -2,17 +2,19 @@ import { Alert, AlertIcon, Box, Button, Flex, HStack, Text, VStack, Slider, Slid
 import React, { useEffect, useState, useCallback } from 'react'
 import RMSwitch from '../../../components/RMSwitch'
 import TableType2 from '../../../components/TableType2'
+import TextForm from '../../../components/TextForm'
 import styles from '../styles.module.scss'
 import { useDispatch, useSelector } from 'react-redux'
 import { getUnitRatios } from '../../../utility/unitRatios'
 import { setSetting, switchSetting, changePlanUnits } from '../../../redux/settingsSlice'
 import AccordionComponent from '../../../components/AccordionComponent'
-import AddRemovePill from '../../../components/AddRemovePill'
 import ConfirmModal from '../../../components/Modals/ConfirmModal'
-import TagContentModal from '../../../components/Modals/TagContentModal'
+import ConfigFragments from './ConfigFragments'
 import ComplianceDiffModal from '../../../components/Modals/ComplianceDiffModal'
 import CommonModal from '../../../components/Modals/CommonModal'
-import { addDBTag, dropDBTag, generateAllConfig } from '../../../redux/configSlice'
+import { generateAllConfig } from '../../../redux/configSlice'
+import { selectClusterS3Providers } from '../../../redux/clusterSlice'
+import Dropdown from '../../../components/Dropdown'
 import { configService } from '../../../services/configService'
 import Gauge from '../../../components/Gauge'
 import RMIconButton from '../../../components/RMIconButton'
@@ -91,31 +93,20 @@ function DBUSlider({ value, isDisabled, onChange, nbNodes = 1 }) {
 }
 
 // part (#2268), the Databases tab's sub-tabs: 'resources' = System Resources (the settings);
-// 'available' / 'used' = the config fragments to add / in use; 'pinning' = Config Pinning (the
-// override files, the preserved variables); 'dynamic' = Dynamic Config. No part shows them all.
-const FRAGMENT_PARTS = ['available', 'used', 'pinning']
+// 'fragments' = the config fragments, available and used side by side (ConfigFragments, the one view
+// of every configurator type's fragments); 'pinning' = Config Pinning (the
+// override files, the preserved variables); 'dynamic' = Dynamic Config.
 function DBConfigs({ selectedCluster, user, part }) {
   const showResources = !part || part === 'resources'
-  const showFragments = !part || FRAGMENT_PARTS.includes(part)
-  const [replicationTags, setReplicationTags] = useState([])
-  const [logTags, setLogsTags] = useState([])
-  const [engineTags, setEngineTags] = useState([])
-  const [optimizerTags, setOptimizerTags] = useState([])
-  const [diskTags, setDiskTags] = useState([])
-  const [networkTags, setNetworkTags] = useState([])
-  const [securityTags, setSecurityTags] = useState([])
-  const [charsetTags, setCharsetTags] = useState([])
-  const [systemTags, setSystemTags] = useState([])
-  const [usingDBServerTags, setUsingDBServerTags] = useState([])
-
-  const [configTagData, setConfigTagData] = useState([])
-
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
+  const [s3EngineResult, setS3EngineResult] = useState('')
+  const openConfirm = (title, run) => {
+    setConfirmTitle(title)
+    setIsConfirmModalOpen(true)
+    setConfirmHandler(() => run)
+  }
   const [confirmHandler, setConfirmHandler] = useState(null)
-
-  // Tag content modal state (includes doc help section from the same API response)
-  const [tagContentModal, setTagContentModal] = useState({ open: false, tagName: '', data: null })
 
   // Compliance diff modal state
   const [complianceDiffModal, setComplianceDiffModal] = useState({ open: false, data: null, loading: false })
@@ -168,105 +159,7 @@ function DBConfigs({ selectedCluster, user, part }) {
   const baseURL = useSelector((state) => state?.auth?.baseURL || '')
 
   const dispatch = useDispatch()
-
-  const handleViewContent = async (tagName) => {
-    try {
-      const { data } = await configService.getTagContent(selectedCluster?.name, tagName, baseURL)
-      setTagContentModal({ open: true, tagName, data })
-    } catch {
-      setTagContentModal({ open: true, tagName, data: null })
-    }
-  }
-
-  useEffect(() => {
-    if (selectedCluster?.configurator?.configTags?.length > 0) {
-      const allTags = selectedCluster.configurator.configTags
-      setReplicationTags(allTags.filter((tag) => tag.category === 'replication'))
-      setLogsTags(allTags.filter((tag) => tag.category === 'log'))
-      setEngineTags(allTags.filter((tag) => tag.category === 'engine'))
-      setOptimizerTags(allTags.filter((tag) => tag.category === 'optimizer'))
-      setDiskTags(allTags.filter((tag) => tag.category === 'disk'))
-      setNetworkTags(allTags.filter((tag) => tag.category === 'network'))
-      setSecurityTags(allTags.filter((tag) => tag.category === 'security'))
-      setCharsetTags(allTags.filter((tag) => tag.category === 'charset'))
-      setSystemTags(allTags.filter((tag) => tag.category === 'system'))
-    }
-  }, [selectedCluster?.configurator?.configTags])
-
-  useEffect(() => {
-    if (selectedCluster?.configurator?.dbServersTags?.length > 0) {
-      const dbServersTagsWithName = selectedCluster.configurator.dbServersTags.map((tag) => {
-        const repTag = replicationTags.length > 0 ? replicationTags.find((x) => x.name === tag) : null
-        if (repTag) {
-          return repTag
-        }
-        const logTag = logTags.length > 0 ? logTags.find((x) => x.name === tag) : null
-        if (logTag) {
-          return logTag
-        }
-
-        const engineTag = engineTags.length > 0 ? engineTags.find((x) => x.name === tag) : null
-        if (engineTag) {
-          return engineTag
-        }
-
-        const optTag = optimizerTags.length > 0 ? optimizerTags.find((x) => x.name === tag) : null
-        if (optTag) {
-          return optTag
-        }
-
-        const diskTag = diskTags.length > 0 ? diskTags.find((x) => x.name === tag) : null
-        if (diskTag) {
-          return diskTag
-        }
-
-        const networkTag = networkTags.length > 0 ? networkTags.find((x) => x.name === tag) : null
-        if (networkTag) {
-          return networkTag
-        }
-
-        const secTag = securityTags.length > 0 ? securityTags.find((x) => x.name === tag) : null
-        if (secTag) {
-          return secTag
-        }
-
-        const charTag = charsetTags.length > 0 ? charsetTags.find((x) => x.name === tag) : null
-        if (charTag) {
-          return charTag
-        }
-
-        const systemTag = systemTags.length > 0 ? systemTags.find((x) => x.name === tag) : null
-        if (systemTag) {
-          return systemTag
-        }
-      })
-
-      setUsingDBServerTags(dbServersTagsWithName)
-
-      setConfigTagData([
-        { key: 'Replication', value: replicationTags },
-        { key: 'Logs', value: logTags },
-        { key: 'Engines', value: engineTags },
-        { key: 'Optimizer', value: optimizerTags },
-        { key: 'Disk', value: diskTags },
-        { key: 'Network', value: networkTags },
-        { key: 'Security', value: securityTags },
-        { key: 'Charsets', value: charsetTags },
-        { key: 'System', value: systemTags }
-      ])
-    }
-  }, [
-    replicationTags,
-    logTags,
-    engineTags,
-    optimizerTags,
-    diskTags,
-    networkTags,
-    securityTags,
-    charsetTags,
-    systemTags,
-    selectedCluster?.configurator?.dbServersTags
-  ])
+  const s3Providers = useSelector(selectClusterS3Providers)
 
   const hFetchConfig = `**Pull Config On Start**\n\nWhen enabled (default), a database server fetches fresh configuration from replication-manager on startup.\n\nOn Kubernetes, disabling this skips that fetch entirely and starts from whatever configuration was already persisted on the server's own volume from a previous boot — nothing is re-fetched as a fallback. On other orchestrators, disabling it skips the on-start refresh the same way.\n\nThis is checked live on every startup, not baked into the server's spec at provision time — toggling it takes effect on the server's next restart.\n\nConfig: \`prov-db-start-fetch-config\``
   const hDynamicConfig = `**Apply Dynamic Config**\n\nWhen enabled, replication-manager applies configuration changes dynamically using \`SET GLOBAL\` statements without requiring a database restart.\n\nOnly variables that support dynamic changes are applied this way. Variables requiring a restart are written to the config file for the next restart.\n\nConfig: \`prov-db-apply-dynamic-config\``
@@ -277,6 +170,10 @@ function DBConfigs({ selectedCluster, user, part }) {
   const hDynamicResource = `**Dynamic Resource Resize**\n\nWhen enabled, a change to the provisioned memory (\`prov-db-memory\`, e.g. from a DBU/plan resize) is applied to the **running** database live instead of a full restart: the buffer pool and other dynamically-settable variables via \`SET GLOBAL\`, and the container cgroup via the orchestrator (OpenSVC \`pg update\`) or a client hook. Restart-only variables still schedule a restart. \`max_connections\` is never touched (client workload).\n\nTwo optional client hooks refine it: \`prov-db-dynamic-resource-can-change-script\` (feasibility — prints yes / no / migration) runs first, and \`prov-db-dynamic-resource-change-script\` (does the infra resize, overrides the native path in every orchestrator case).\n\nOff by default.\n\nConfig: \`prov-db-dynamic-resource\``
 
   const hEnableConfigurator = `**Enable Configurator**\n\nWhen enabled, replication-manager generates each database's configuration from the cluster's config fragments and deploys it to the servers.\n\nWhen disabled, no configuration is deployed to the databases; the tracking (preserved variables, override files, compliance) stays visible.\n\nConfig: \`prov-db-config\``
+
+  const hS3Provider = `**S3 Engine Provider**\n\nThe S3 provider of the cluster (Settings, S3 providers) that backs the MariaDB S3 storage engine (the \`s3\` engine fragment): replication-manager writes its endpoint, region, bucket and keys in \`engine_s3.cnf\` on each database node.\n\nThe provider needs a bucket. A provider reached with the Cloud18 SSO cannot be used (its keys are short-lived); an app provider gives no keys.\n\nThe S3 variables are read at start only: a change marks the databases as needing a restart, nothing restarts on its own.\n\n**none** (default): no backend, the connection lines stay commented.\n\nConfig: \`prov-db-s3-provider\``
+  const hSingleFile = `**Config In One File**\n\nOff (default): each configurator tag is a fragment in \`replication-manager.d\`, linked into \`conf.d\`, which the server reads in name order.\n\nOn: the tags' settings are merged into one \`conf.d/replication-manager.cnf\`, in the same order (a later tag's value replaces an earlier one; plugins to load and replication filters add up), and the options the server's own config check found unknown are left out, said in a comment at the top of the file. The fragments stay in \`replication-manager.d\` (the tags' sources). The preserved, delta and agreed files of \`custom.d\` still override it.\n\nTaken at the next configuration push and restart of each server.\n\nConfig: \`prov-db-config-single-file\` (#1495)`
+  const s3EngineProvider = s3Providers.find((p) => p.name === selectedCluster?.config?.provDbS3Provider)
 
   const dataObject = [
     {
@@ -290,6 +187,21 @@ function DBConfigs({ selectedCluster, user, part }) {
           confirmTitle={'Confirm switch settings for prov-db-config? When disabled, no config is deployed to databases but tracking remains visible.'}
           onChange={() =>
             dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-config' }))
+          }
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-config-single-file',
+      key: 'Config In One File',
+      help: h(hSingleFile, 'Config In One File'),
+      value: (
+        <RMSwitch
+          isChecked={selectedCluster?.config?.provDbConfigSingleFile}
+          isDisabled={user?.grants['cluster-settings'] == false}
+          confirmTitle={'Confirm switch settings for prov-db-config-single-file? The servers take it at their next configuration push and restart.'}
+          onChange={() =>
+            dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-config-single-file' }))
           }
         />
       )
@@ -645,6 +557,83 @@ function DBConfigs({ selectedCluster, user, part }) {
           />
         </Flex>
       )
+    },
+    {
+      // the declared proxy of an IPv6-only infrastructure: the database containers reach IPv4-only
+      // HTTP(S) services (an S3 storage) through it; written at the next service definition push + restart
+      clusterSetting: 'prov-db-http-proxy',
+      key: 'Database HTTP Proxy',
+      help: h(
+        '**Database HTTP Proxy**\n\nThe HTTP(S) proxy the database containers use for what they fetch over HTTP(S): the S3 engine, ColumnStore and DuckDB storage. For an infrastructure whose containers have IPv6 addresses only and must reach an IPv4-only storage. One URL (`http://[2001:db8::1]:3128`), or `node=URL` pairs separated by commas (each database uses its node\'s proxy). Replication, CDC and monitoring do not use it. Applied at the next push of the service definition and restart of each database. Empty: no proxy.',
+        'Database HTTP Proxy'
+      ),
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provDbHttpProxy}
+          confirmTitle={'Confirm prov-db-http-proxy to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-http-proxy', value: v }))}
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-no-proxy',
+      key: 'Database No Proxy',
+      help: h(
+        '**Database No Proxy**\n\nWith a database HTTP proxy: more names, domains (`.example.com`) and ranges (`2001:db8::/32`) reached without it, separated by commas. localhost, 127.0.0.1, ::1 and the orchestrator service names (`.svc.<cluster>`) are always excluded.',
+        'Database No Proxy'
+      ),
+      value: (
+        <TextForm
+          value={selectedCluster?.config?.provDbNoProxy}
+          confirmTitle={'Confirm prov-db-no-proxy to '}
+          onSave={(v) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-no-proxy', value: v }))}
+        />
+      )
+    },
+    {
+      clusterSetting: 'prov-db-s3-provider',
+      key: 'S3 Engine Provider',
+      help: h(hS3Provider, 'S3 Engine Provider'),
+      value: (
+        <Flex direction='column' gap={1}>
+          <Dropdown
+            options={[{ name: 'none', value: '__none__' }, ...s3Providers.map((p) => ({ name: p.name, value: p.name }))]}
+            selectedValue={selectedCluster?.config?.provDbS3Provider || '__none__'}
+            isDisabled={user?.grants['cluster-settings'] == false}
+            confirmTitle='Change the S3 provider of the database S3 engine? The databases will need a restart.'
+            onChange={(value) =>
+              dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-s3-provider', value: value === '__none__' ? '' : value }))
+            }
+          />
+          {s3EngineProvider && (
+            <Text fontSize='sm' opacity='0.7'>
+              {s3EngineProvider.providerSource === 'app' ? `app ${s3EngineProvider.providerApp}` : s3EngineProvider.endpoint}
+              {s3EngineProvider.bucket ? ` / ${s3EngineProvider.bucket}` : ' (no bucket)'}
+            </Text>
+          )}
+          {s3Providers.some((p) => p.cloud18Sso) && (
+            <Button
+              size='xs'
+              alignSelf='flex-start'
+              isDisabled={user?.grants['cluster-settings'] == false}
+              onClick={() =>
+                openConfirm('Create a bucket of this cluster in your Cloud18 storage area, and a key limited to it, for the S3 engine? The databases then need a rolling restart.', async () => {
+                  try {
+                    const { data } = await configService.cloud18S3Engine(selectedCluster?.name)
+                    setS3EngineResult(`bucket ${data.bucket}${data.bucketMade ? ' (made)' : ''}, provider ${data.provider}${data.keyMade ? ' (key made)' : ''}: ${data.restart}`)
+                  } catch (e) {
+                    setS3EngineResult(String(e?.response?.data || e?.message || e))
+                  }
+                })
+              }>
+              Use a bucket on the Cloud18 storage
+            </Button>
+          )}
+          {s3EngineResult && (
+            <Text fontSize='sm'>{s3EngineResult}</Text>
+          )}
+        </Flex>
+      )
     }
   ]
 
@@ -690,135 +679,19 @@ function DBConfigs({ selectedCluster, user, part }) {
         )}
         </>
       )}
-      {showFragments && user?.grants['db-config-flag'] && (
+      {part === 'fragments' && <ConfigFragments selectedCluster={selectedCluster} user={user} type='db' />}
+      {part === 'pinning' && user?.grants['db-config-flag'] && (
         <Box className={styles.configTagContainer}>
-          {part === 'used' ? (
-              <HStack key='used' className={`${styles.tags} ${styles.usedFragments}`}>
-                  {usingDBServerTags
-                    .filter((tag) => tag?.name)
-                    .map((tag) => (
-                      <AddRemovePill
-                        key={tag?.name}
-                        text={tag?.name}
-                        onViewContent={handleViewContent}
-                        onRemove={(title) => {
-                          setConfirmTitle(title)
-                          setIsConfirmModalOpen(true)
-                          setConfirmHandler(
-                            () => () => dispatch(dropDBTag({ clusterName: selectedCluster?.name, tag: tag?.name }))
-                          )
-                        }}
-                        used={true}
-                        category={tag?.category}
-                      />
-                    ))}
-                </HStack>
-          ) : part === 'pinning' ? (
-              <VStack key='pinning' className={styles.fragmentCategories}>
-                <ConfigFilesPanel selectedCluster={selectedCluster} accordionClassName={styles.accordion} headerClassName={styles.accordionHeader} panelClassName={styles.accordionBody} />
-                <AccordionComponent
-                  heading={'Cluster Preserved Variables (Table & Editor)'}
-                  className={styles.accordion}
-                  headerClassName={styles.accordionHeader}
-                  panelClassName={styles.accordionBody}
-                  body={<PreservedVariablesEditor clusterName={selectedCluster?.name} user={user} />}
-                    />
-              </VStack>
-          ) : part === 'available' ? (
-              <VStack key='available' className={styles.fragmentCategories}>
-                {configTagData.map((tagData) => (
-                  <Box key={tagData.key} className={styles.fragmentCategory}>
-                    <Box as='h5' className={styles.fragmentCategoryTitle}>{tagData.key}</Box>
-                        <HStack className={styles.tags}>
-                          {tagData.value.map((tag) => {
-                            const isAdded = usingDBServerTags?.find((x) => x?.name === tag.name)
-                            if (isAdded) {
-                              return null
-                            }
-                            return (
-                              <AddRemovePill
-                                isDisabled={user?.grants['proxy-config-flag'] == false}
-                                key={tag.name}
-                                text={tag.name}
-                                onAdd={(title) => {
-                                  setConfirmTitle(title)
-                                  setIsConfirmModalOpen(true)
-                                  setConfirmHandler(
-                                    () => () => dispatch(addDBTag({ clusterName: selectedCluster?.name, tag: tag.name }))
-                                  )
-                                }}
-                                onViewContent={handleViewContent}
-                              />
-                            )
-                          })}
-                        </HStack>
-                  </Box>
-                ))}
-              </VStack>
-          ) : (
-            <>
-              <VStack key='available' className={styles.fragmentCategories}>
-                {configTagData.map((tagData) => (
-                  <Box key={tagData.key} className={styles.fragmentCategory}>
-                    <Box as='h5' className={styles.fragmentCategoryTitle}>{tagData.key}</Box>
-                        <HStack className={styles.tags}>
-                          {tagData.value.map((tag) => {
-                            const isAdded = usingDBServerTags?.find((x) => x?.name === tag.name)
-                            if (isAdded) {
-                              return null
-                            }
-                            return (
-                              <AddRemovePill
-                                isDisabled={user?.grants['proxy-config-flag'] == false}
-                                key={tag.name}
-                                text={tag.name}
-                                onAdd={(title) => {
-                                  setConfirmTitle(title)
-                                  setIsConfirmModalOpen(true)
-                                  setConfirmHandler(
-                                    () => () => dispatch(addDBTag({ clusterName: selectedCluster?.name, tag: tag.name }))
-                                  )
-                                }}
-                                onViewContent={handleViewContent}
-                              />
-                            )
-                          })}
-                        </HStack>
-                  </Box>
-                ))}
-              </VStack>
-              <HStack key='used' className={`${styles.tags} ${styles.usedFragments}`}>
-                  {usingDBServerTags
-                    .filter((tag) => tag?.name)
-                    .map((tag) => (
-                      <AddRemovePill
-                        key={tag?.name}
-                        text={tag?.name}
-                        onViewContent={handleViewContent}
-                        onRemove={(title) => {
-                          setConfirmTitle(title)
-                          setIsConfirmModalOpen(true)
-                          setConfirmHandler(
-                            () => () => dispatch(dropDBTag({ clusterName: selectedCluster?.name, tag: tag?.name }))
-                          )
-                        }}
-                        used={true}
-                        category={tag?.category}
-                      />
-                    ))}
-                </HStack>
-              <VStack key='pinning' className={styles.fragmentCategories}>
-                <ConfigFilesPanel selectedCluster={selectedCluster} accordionClassName={styles.accordion} headerClassName={styles.accordionHeader} panelClassName={styles.accordionBody} />
-                <AccordionComponent
-                  heading={'Cluster Preserved Variables (Table & Editor)'}
-                  className={styles.accordion}
-                  headerClassName={styles.accordionHeader}
-                  panelClassName={styles.accordionBody}
-                  body={<PreservedVariablesEditor clusterName={selectedCluster?.name} user={user} />}
-                    />
-              </VStack>
-            </>
-          )}
+          <VStack key='pinning' className={styles.fragmentCategories}>
+            <ConfigFilesPanel selectedCluster={selectedCluster} accordionClassName={styles.accordion} headerClassName={styles.accordionHeader} panelClassName={styles.accordionBody} />
+            <AccordionComponent
+              heading={'Cluster Preserved Variables (Table & Editor)'}
+              className={styles.accordion}
+              headerClassName={styles.accordionHeader}
+              panelClassName={styles.accordionBody}
+              body={<PreservedVariablesEditor clusterName={selectedCluster?.name} user={user} />}
+                />
+          </VStack>
         </Box>
       )}
 
@@ -834,12 +707,7 @@ function DBConfigs({ selectedCluster, user, part }) {
         />
       )}
 
-      <TagContentModal
-        isOpen={tagContentModal.open}
-        closeModal={() => setTagContentModal({ open: false, tagName: '', data: null })}
-        tagName={tagContentModal.tagName}
-        data={tagContentModal.data}
-      />
+
 
       <CommonModal
         isOpen={isHelpModalOpen}

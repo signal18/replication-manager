@@ -45,13 +45,23 @@ func (repman *ReplicationManager) regtestAPIToken(cl *cluster.Cluster, grants ..
 		if !hasAll {
 			continue
 		}
-		return repman.issueJWT(struct {
-			Name     string
-			Role     string
-			Password string
-		}{u.User, "Member", repman.Conf.GetEncryptedString(u.Password)}, "")
+		return repman.regtestAPITokenOf(cl, name)
 	}
 	return "", errors.New("no local API user holds the grants the test needs")
+}
+
+// regtestAPITokenOf issues a token as /api/login does for local auth, for the
+// named local API user of the cluster.
+func (repman *ReplicationManager) regtestAPITokenOf(cl *cluster.Cluster, name string) (string, error) {
+	u, ok := cl.GetACLUser(name)
+	if !ok || u.IsExternal || u.Password == "" {
+		return "", errors.New("no local API user " + name + " with a password")
+	}
+	return repman.issueJWT(struct {
+		Name     string
+		Role     string
+		Password string
+	}{u.User, "Member", repman.Conf.GetEncryptedString(u.Password)}, "")
 }
 
 // regtestAPIAddress is the host:port the regtest reaches the API on: the bind

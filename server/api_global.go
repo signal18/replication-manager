@@ -546,7 +546,9 @@ func (repman *ReplicationManager) handlerMuxGlobalResources(w http.ResponseWrite
 		if !cl.IsProvision {
 			continue // an unprovisioned cluster reserves and consumes nothing: not in the infra view
 		}
-		a := rm.ConsumedByCluster(cl.Name)
+		// the consumed DBU as the cluster's Monitoring graph draws it (each server floored at the
+		// 1-DBU restart minimum): one number for the two views
+		a := cl.ConsumedDBUAsGraphed()
 		plan := float64(cl.GetPlanDbu()) // explicit prov-service-plan-dbu, else auto (per-node × nodes)
 		apuPlan := rm.AppPlanByCluster(cl.Name)
 		apuCons := rm.AppConsumedByCluster(cl.Name)
@@ -572,7 +574,7 @@ func (repman *ReplicationManager) handlerMuxGlobalResources(w http.ResponseWrite
 	// Agent list + the exact graphite token each per-agent series is keyed on (one sanitiser).
 	agentList := make([]globalResourcesAgent, 0)
 	for _, a := range rm.Agents() {
-		agentList = append(agentList, globalResourcesAgent{Name: a, Token: cluster.GraphiteComputeToken(a), Cores: agentCores[a]})
+		agentList = append(agentList, globalResourcesAgent{Name: a, Token: cluster.GraphiteToken(a), Cores: agentCores[a]})
 	}
 
 	resp := globalResourcesResponse{

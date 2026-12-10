@@ -529,6 +529,9 @@ func (repman *ReplicationManager) apiserver() {
 	repman.apiDatabaseProtectedHandler(router)
 	repman.apiClusterUnprotectedHandler(router)
 	repman.apiClusterProtectedHandler(router)
+	repman.apiMonitorRowHandlers(router)
+	// the volume snapshot routes (#2443) on the HTTPS API too, as in http.go
+	repman.apiVolumeSnapshotProtectedHandler(router)
 	// User-issued API tokens (issue #1835): the HTTPS API router is built here,
 	// separately from the dashboard router in http.go.
 	repman.apiTokenRoutes(router)
@@ -2126,6 +2129,10 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ProvOrchestrator {
 		cl.SetProvOrchestrator(cForm.Orchestrator)
 	}
+	// on OpenSVC with the ZFS storage template, the split path layout (never on an existing cluster)
+	if cl.SplitPathAtCreation() {
+		cl.Save()
+	}
 
 	// Cluster will auto set service when plan is not empty
 	if cForm.Plan != "" && !selfService {
@@ -2156,6 +2163,7 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {string} string "Cluster deleted successfully"
+// @Failure 409 {string} string "The cluster is defined in /etc: remove its file first"
 // @Failure 500 {string} string "Invalid cluster name" or "No Valid ACL"
 // @Router /api/clusters/actions/delete/{clusterName} [delete]
 func (repman *ReplicationManager) handlerMuxClusterDelete(w http.ResponseWriter, r *http.Request) {
@@ -2171,6 +2179,13 @@ func (repman *ReplicationManager) handlerMuxClusterDelete(w http.ResponseWriter,
 	valid, _ := repman.IsValidClusterACL(r, mycluster)
 	if !valid {
 		http.Error(w, "No Valid ACL", http.StatusInternalServerError)
+		return
+	}
+
+	// a cluster defined in /etc comes back at the next start: repman never writes /etc (T16),
+	// so the delete is refused until the operator removes its definition there
+	if path := repman.clusterDefinedInEtc(vars["clusterName"]); path != "" {
+		http.Error(w, fmt.Sprintf("Cluster %s is defined in %s, which replication-manager never writes: remove the file first (or its [%s] section), then delete the cluster", vars["clusterName"], path, vars["clusterName"]), http.StatusConflict)
 		return
 	}
 

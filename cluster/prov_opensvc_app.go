@@ -8,6 +8,8 @@ package cluster
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +140,19 @@ func (cluster *Cluster) OpenSVCStopAppService(app *App, node string) error {
 			svc.StopService(agent.Node_id, service.Svc_id)
 		}
 	} else if svc.IsV3() {
+		if !AppRestartAllNodes(node) {
+			// a node given: that instance only, like the restart (#2223), frozen first so the
+			// orchestrator does not start it again or move it while it is stopped; its start
+			// on the node unfreezes it
+			if err := svc.FreezeInstanceV3(node, app.GetServiceName()); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not freeze app %s on %s: %s (stopping it unfrozen)", app.Name, node, err)
+			}
+			if err := svc.StopInstanceV3(node, app.GetServiceName()); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app %s on %s: %s", app.Name, node, err)
+				return err
+			}
+			return nil
+		}
 		err := svc.StopServiceV3(cluster.Name, app.GetServiceName())
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app:  %s ", err)
@@ -170,8 +185,20 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 		return err
 	}
 	svc := cluster.OpenSVCConnect()
+	if svc.IsV3() && !AppRestartAllNodes(node) {
+		// a node given: that instance only, then unfrozen (its stop on the node froze it)
+		if err := startWhenStopped(func() error { return svc.StartInstanceV3(node, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app %s on %s: %s", app.Name, node, err)
+			return err
+		}
+		if err := svc.UnfreezeInstanceV3(node, app.GetServiceName()); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not unfreeze app %s on %s: %s", app.Name, node, err)
+		}
+		app.ArmOpenSVCPGCap()
+		return nil
+	}
 	if svc.IsV3() {
-		err := cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName())
+		err := startWhenStopped(func() error { return cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app:  %s ", err)
 			return err
@@ -201,6 +228,59 @@ func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 		return nil
 	}
 	return nil
+}
+
+// appStartStoppingTimeout bounds how long an app start is sent again while the orchestrator
+// answers that the instance is still stopping; appStartStoppingPause is the pause between two
+// sends (variables for the tests).
+var (
+	appStartStoppingTimeout = 3 * time.Minute
+	appStartStoppingPause   = 5 * time.Second
+)
+
+// startWhenStopped sends a start and, while the orchestrator refuses it because the instance is
+// still in its stop (408 "<svc> is stopping on <node>: the instance monitor reads the request
+// when the action ends, and may refuse it then"), sends it again every pause until it is
+// accepted or the deadline passes. The restart's stop step waits on the orchestrator's stopped
+// state first; this covers a start sent by hand, or one that races a stop asked elsewhere. Any
+// other answer is returned as is.
+func startWhenStopped(start func() error, deadline, pause time.Duration) error {
+	until := time.Now().Add(deadline)
+	for {
+		err := start()
+		if err == nil || !isStopStillRunning(err) || time.Now().After(until) {
+			return err
+		}
+		time.Sleep(pause)
+	}
+}
+
+// openSVCInstancesStopped judges the daemon's instances of an app (the one on node, every one
+// when node is "", ALL or *): stopped when none is available (avail up, warn or stdby up) and
+// none is in an action (a monitor state ending in "ing": stopping, shutting, starting...). An
+// instance whose stop failed is not stopped: the wait reports it at its deadline. No instance
+// (none on that node) is stopped. detail lists what was read.
+func openSVCInstancesStopped(states []opensvc.InstanceStateV3, node string) (bool, string, error) {
+	all := AppRestartAllNodes(node)
+	stopped := true
+	parts := []string{}
+	for _, st := range states {
+		if !all && !strings.EqualFold(st.Node, node) {
+			continue
+		}
+		avail, mon := st.Avail, st.MonitorState
+		parts = append(parts, fmt.Sprintf("%s avail %q monitor %q", st.Node, avail, mon))
+		switch {
+		case strings.HasSuffix(mon, "ing"), strings.HasSuffix(mon, "failed"):
+			stopped = false
+		case avail == "up", avail == "warn", avail == "stdby up":
+			stopped = false
+		}
+	}
+	if len(parts) == 0 {
+		return true, "no instance", nil
+	}
+	return stopped, strings.Join(parts, ", "), nil
 }
 
 // openSVCStartOrRecoverV3 starts a service by orchestration and, when the orchestrator
@@ -321,7 +401,12 @@ func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
 		return err
 	}
 	app.TemplateMD5 = misc.GetMD5HashFromBytes(res)
-	return svc.WaitObjectConfigSettledV3(app.Agent, ns, kind, svcname, openSVCConfigSettleTimeout)
+	if err := svc.WaitObjectConfigSettledV3(app.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
+		return err
+	}
+	// its volume objects follow the sizes it declares (prov_opensvc_volume_push.go)
+	cluster.openSVCGrowDefinitionVolumes(svc, app.ServiceName, app.Agent, res, app.Name, app.GetId(), false)
+	return nil
 }
 
 // AppRestartAllNodes: no node, ALL or * restarts every instance.
@@ -695,6 +780,10 @@ func (cluster *Cluster) openSVCAppTemplateSectionMap(app *App) (map[string]map[s
 		// APU sensor, the service is counted once
 		svcsection["container#sensor"] = cluster.OpenSVCGetAppSensorContainerSection(app, appJobScriptKey())
 	}
+	// an image listening on IPv4 only, on an IPv6-only network (app-ipv6-forward-ports)
+	if fwd := cluster.openSVCAppIPv6ForwardSection(app); fwd != nil {
+		svcsection["container#v6fwd"] = fwd
+	}
 	svcsection["env"] = cluster.OpenSVCGetAppEnvSection(app)
 	// the sandbox runtime on every container of the client's image (prov-app-docker-runtime)
 	// unless the instance admin trusts the app (prov-app-docker-trusted)
@@ -1032,7 +1121,77 @@ func (cluster *Cluster) OpenSVCPushAppVariableMaps(app *App) error {
 	} else {
 		agentName = agent.Node_name
 	}
-	return cluster.OpenSVCCreateAppVariableMaps(agentName, app)
+	if err := cluster.OpenSVCCreateAppVariableMaps(agentName, app); err != nil {
+		return err
+	}
+	return cluster.openSVCMarkAppMaps(app)
+}
+
+// appMapsMarkerPrefix names the key of an app's config object that records which rendering of its
+// variable maps it holds: <prefix><appMapsDigest>. The state lives in the orchestrator, so a
+// repman killed between a plan change and a restart, or a change made while it was down, is still
+// seen (F5: what the orchestrator holds, not what repman remembers).
+const appMapsMarkerPrefix = "repman-maps-"
+
+// appMapsDigest is a digest of what repman renders into the app's variable maps now: its plan
+// (memory, cores), its configurator's script (heap, caches) and its deployment variables as stored.
+func (cluster *Cluster) appMapsDigest(app *App) string {
+	h := sha256.New()
+	if app.AppConfig != nil {
+		fmt.Fprintf(h, "mem=%s\ncores=%s\n", cluster.GetAppMemory(app.AppConfig), cluster.GetAppCores(app.AppConfig))
+		if app.AppConfig.Deployment != nil {
+			vars := make([]string, 0, len(app.AppConfig.Deployment.Variables))
+			for _, v := range app.AppConfig.Deployment.Variables {
+				vars = append(vars, v.Type+"|"+v.Name+"|"+v.Value)
+			}
+			sort.Strings(vars)
+			fmt.Fprintf(h, "%s\n", strings.Join(vars, "\n"))
+		}
+	}
+	if app.ConfiguratorType() != "" {
+		script, err := cluster.AppConfiguratorScript(app)
+		fmt.Fprintf(h, "script=%s err=%v\n", script, err)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// openSVCMarkAppMaps records in the app's config object the rendering its maps were just pushed
+// from, and drops the markers of former ones.
+func (cluster *Cluster) openSVCMarkAppMaps(app *App) error {
+	svc := cluster.OpenSVCConnect()
+	marker := appMapsMarkerPrefix + cluster.appMapsDigest(app)
+	if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, marker, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return fmt.Errorf("maps pushed, their marker not written: %w", err)
+	}
+	keys, err := svc.ListConfigKeys(cluster.Name, app.Name)
+	if err != nil {
+		return nil // the new marker is there; an old one left is harmless (it names another rendering)
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(k, appMapsMarkerPrefix) && k != marker {
+			_ = svc.DeleteConfigKeyValue(cluster.Name, app.Name, k)
+		}
+	}
+	return nil
+}
+
+// OpenSVCAppConfigCurrent: the app's config object holds the marker of what repman renders now.
+func (cluster *Cluster) OpenSVCAppConfigCurrent(app *App) (bool, error) {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return false, ErrOrchestratorNotSupported
+	}
+	svc := cluster.OpenSVCConnect()
+	keys, err := svc.ListConfigKeys(cluster.Name, app.Name)
+	if err != nil {
+		return false, err
+	}
+	marker := appMapsMarkerPrefix + cluster.appMapsDigest(app)
+	for _, k := range keys {
+		if k == marker {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // OpenSVCUpdateAppConfig is update-opensvc-config: it pushes the app's config/secret maps,
@@ -1706,12 +1865,12 @@ func (cluster *Cluster) OpenSVCCreateAppVariableMaps(agent string, app *App) err
 		}
 	}
 
-	// App configurator (app_configurator.go): the engine's moduleset files, rendered from
-	// the database plan (initialized from the app plan the first time), travel as one config
-	// key the container start command writes out. Any configurator, not only a database
-	// engine (isDatabaseEngineApp): initDBSizingFromEngineApp is a no-op for an app that is
-	// not a server, and a php app renders from its own plan.
-	if app.AppConfig.ProvAppConfigurator != "" {
+	// App configurator (app_configurator.go): the files of the configurator type the app's
+	// monitor declares, rendered from the database plan for an engine server (initialized from
+	// the app plan the first time) or from the app's own plan, travel as one config key the
+	// container start command writes out. initDBSizingFromEngineApp is a no-op for an app that
+	// is not a server.
+	if app.ConfiguratorType() != "" {
 		cluster.initDBSizingFromEngineApp(app)
 		script, err := cluster.AppConfiguratorScript(app)
 		if err != nil {
@@ -2387,4 +2546,48 @@ func appSecretsEnvironment(app *App) string {
 		s = strings.TrimSpace(s + " env/MYSQL_ROOT_PASSWORD")
 	}
 	return s
+}
+
+// openSVCResizeAppDisk moves each volume of the app that follows its disk to gb: env.size on the
+// app's service (what volume#N declares, so a later provision agrees), then the om3 resize action
+// on each volume object (openSVCResizeVolume, the database server path). A volume not made yet
+// (the app not provisioned) is left to its provision. v3 only, not through the collector API.
+func (cluster *Cluster) openSVCResizeAppDisk(app *App, gb int) (bool, error) {
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() || cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return false, nil
+	}
+	ns, _, _ := strings.Cut(app.ServiceName, "/")
+	// the volumes made already: an app not provisioned yet (no service, no volume) takes its
+	// declared disk at its provision, nothing to move
+	var vols []string
+	for _, v := range appDiskVolumes(app) {
+		if _, err := svc.GetVolumeSizeV3(ns, v); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+				"App %s: volume %s/vol/%s not readable (%s): left to its provision at the declared disk", app.Name, ns, v, err)
+			continue
+		}
+		vols = append(vols, v)
+	}
+	if len(vols) == 0 {
+		return false, nil
+	}
+	if _, _, _, err := cluster.openSVCWriteObjectKeywords(app.ServiceName, "env", map[string]string{"size": strconv.Itoa(gb) + "g"}); err != nil {
+		return false, err
+	}
+	applied, above := true, false
+	for _, v := range vols {
+		ok, over, err := cluster.openSVCResizeVolume(svc, ns, v, gb, app.Name)
+		if err != nil {
+			return false, err
+		}
+		if over != 0 {
+			above = true
+		}
+		applied = applied && ok
+	}
+	if above {
+		return false, errAppDiskStaysAbove
+	}
+	return applied, nil
 }

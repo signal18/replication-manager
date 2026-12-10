@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"time"
 
@@ -276,7 +277,7 @@ func (cluster *Cluster) GetRemediationPlan() RemediationPlan {
 		} else if tmpl, ok := secCnfTemplates[baseKey]; ok {
 			// SEC0106 (skip_name_resolve) must not be applied in Docker:
 			// containers use DNS for discovery and IPs are reassigned on restart.
-			if baseKey == "SEC0106" && cluster.Configurator.IsFilterInDBTags("docker") {
+			if baseKey == "SEC0106" && cluster.Configurator.IsFilterInTags(configurator.TypeDB, "docker") {
 				fixes = append(fixes, RemediationFix{
 					Type: "informational",
 					Description: "skip_name_resolve=ON is not recommended in Docker deployments — " +
@@ -485,7 +486,7 @@ func (cluster *Cluster) FixSecState(errKey string, preferredTag ...string) error
 	}
 }
 
-// fixAnonUsers drops all anonymous (user='') database accounts on every server.
+// fixAnonUsers drops all anonymous (user=”) database accounts on every server.
 // Anonymous accounts allow any client to connect without a username.
 func (cluster *Cluster) fixAnonUsers() error {
 	var errs []string
@@ -550,9 +551,10 @@ func (cluster *Cluster) fixNoPasswordUsers() error {
 // per-server version gate in installPasswordPlugin.
 //
 // MySQL version gates:
-//   pwdchecksimple  → MySQL 5.6+ (validate_password plugin/component)
-//   pwdcheckreuse   → MySQL 8.0+ (password_history / password_reuse_interval built-in)
-//   pwdcheckcracklib → MariaDB only (no MySQL equivalent)
+//
+//	pwdchecksimple  → MySQL 5.6+ (validate_password plugin/component)
+//	pwdcheckreuse   → MySQL 8.0+ (password_history / password_reuse_interval built-in)
+//	pwdcheckcracklib → MariaDB only (no MySQL equivalent)
 var pwdPluginSpec = map[string]struct {
 	mariaMinMajor, mariaMinMinor int // MariaDB minimum (0 = not supported)
 	mysqlMinMajor, mysqlMinMinor int // MySQL minimum   (0 = not supported)
@@ -614,4 +616,3 @@ func (cluster *Cluster) installPasswordPlugin(tag string) error {
 	cluster.AddDBTag(tag, true)
 	return nil
 }
-

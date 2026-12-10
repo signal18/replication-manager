@@ -125,6 +125,29 @@ preserved (deploying it would **crash the DB on restart**) and routed to
 `03_agreed` as `# agreed:unknown-variable` for review, with `Preserved` set and
 `PreservedSource == "unknown-variable"`.
 
+**A variable the running server reports is never unknown** (`Runtime != nil`). The
+dbjobs check (`send_mariadb_defaults` in `share/scripts/dbjobs_new.sh`) runs
+`mariadbd --help --verbose` on the configuration; it used to run without the
+server's plugin directory, so on a server with the engines bundle every variable of a
+bundle engine (`rocksdb_*`, `spider_*`, `s3_*`, `duckdb_*`, `columnstore_*`) was reported
+unknown while the engines were active (about 70 on an analytic child, 08/12). Now:
+
+- the check takes the server's plugin directory (`server_plugin_dir`: the
+  `--plugin-dir` of the running server's command line, else the bundle's
+  `/usr/lib/mysql/plugin-bundle/plugin` when mounted) and the bundle's libraries for
+  that one command; the jobs container mounts the bundle read-only
+  (`openSVCAddEnginesBundleToJobsContainer`, and the Kubernetes `-dbjobs` container);
+- a marker on a variable the server reports is ignored when read, and a marker read
+  before the first runtime values is dropped when `WritePreservedVariables` writes the
+  files: no `# agreed:unknown-variable` line, so no UNKNOWN label in the GUI
+  (`TestUnknownMarkerOfAReportedVariable`).
+
+**Secrets.** The config files the API serves (`config-files`: preserved, delta,
+agreed) and the variables' JSON (`VariableState.MarshalJSON`) show a secret variable's
+value as `<redacted>` (`config.IsSecretVariableName`, `config.RedactCnfContent`: s3
+keys, passwords, TLS key paths, `*_auth`); the files on disk keep the value, the
+database needs it (F10).
+
 Because that detection runs **before** auto-agree in the cycle, unknowns already
 have `Preserved != nil` when `AutoAgreeValueDeltas` runs → they are skipped. They
 are likewise skipped by `DropReconciledAgreed` (`PreservedSource != ""`) so they
