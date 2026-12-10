@@ -77,6 +77,7 @@ type Monitor interface {
 	Version() *version.Version   // version and flavor (its logo)
 	Role() string                // primary, replica, standalone, or "" for a kind without one
 	StatusValues() map[string]string   // status and variables as key/values (the server page, the graphs)
+	StatusSummary() (string, string)   // its product's status in one word and its level, "" for a server or a link
 	VariableValues() map[string]string
 	GetServiceName() string      // placement: its orchestrator service, its agent
 	GetAgent() string
@@ -542,6 +543,40 @@ app's no-route probe, so the app keeps a single state.
   of the same table (no new column; the expanded row shows the Monitor panel; the name links to
   the app page; no server menu). The app keeps its one state: the row is a view of it.
   `cluster.Topology` is not derived from apps (it drives the database failover).
+
+#### Version, status and tags of an app, as a database's (coded 10/12)
+
+- **Version.** `GetVersion()` of an app is its product's, read from the live service by its
+  monitor at each check (ClickHouse `version()`, Elasticsearch `GET /`, Manticore its status,
+  Memcached `stats`, Valkey `INFO server`, RustFS `/health/ready`). The inventory reads every row
+  through the interface (`inventoryMonitorFields`): ENGINE and VERSION of an app are its product's,
+  as a server's are its flavor and version. The release catalogue (`utils/releases`, the image tag
+  lists `share/repo/repos.json` the back office refreshes and the LTS table) has no entry for these
+  products yet: the LTS score and the rolling-upgrade targets stay database-only until the back
+  office harvests their tag lists and their LTS lines are written in the table.
+- **Status: key/values, one word derived.** `StatusValues()` is the product's status as key/values
+  (Valkey INFO fields, Memcached stats, Elasticsearch health and indices, ClickHouse metrics and
+  parts, Manticore status, RustFS health), a fixed list of keys per product, per-table keys capped
+  (F4). The app page shows it in the generic grid of the database Status tab (search, sort), no
+  screen per product. `StatusSummary()` is one word and a level derived from chosen keys: the
+  plugin's own word when its product has one (Elasticsearch GREEN/YELLOW/RED, Valkey LOADING,
+  ClickHouse READONLY when a replicated table is read only, RustFS READY/DEGRADED/NOT READY), else
+  OK/WARNING/ERROR from its findings; a failed check is DOWN. The level is the gravest finding's.
+  A bad status is a finding, so a state of the app (APPERR0xx, debounced, its domain by
+  `appProductStateDomain`, HA ones making the app warn): it alerts as a database state does. The
+  word is the badge of a running app's row (instead of a fixed MASTER), its card, and the
+  inventory STATE column.
+- **Tags.** The inventory TAGS of every row are the tags its configurator type selected
+  (`Conf.TypeTags(m.ConfiguratorType())`): prov-db-tags for a MariaDB server, prov-postgres-tags for
+  a PostgreSQL one, prov-valkey-tags for a Valkey app, none for a type without tags. (A PostgreSQL
+  server listed the MariaDB tags before: every server read prov-db-tags.)
+- **An engine app is listed once.** An app that runs a database server of the cluster
+  (`engineServerOfApp`: a PostgreSQL or MariaDB server provisioned as an app) is its database row in
+  the inventory, never a second "app" row.
+- **RustFS** (`monitor_app_rustfs.go`, app-monitor-mode `rustfs`): its unauthenticated
+  `/health/ready` on the app's port: version, ready, read and write quorum, missing and unavailable
+  drives, degraded reasons. Not ready or a quorum lost: APPERR021 ERROR; a drive missing: WARNING.
+  No moduleset (configurator type none).
 
 #### Future work: a Redis cluster, a cluster of memcache, and their CDC destinations
 

@@ -110,6 +110,9 @@ func (l *CDCLink) GetVersion() *version.Version {
 // Role: a link is always a replica of this cluster's master.
 func (l *CDCLink) Role() string { return MonitorRoleReplica }
 
+// StatusSummary: none, a link's state is its status.
+func (l *CDCLink) StatusSummary() (string, string) { return "", "" }
+
 // StatusValues are the CDC info's numbers as key/values.
 func (l *CDCLink) StatusValues() map[string]string {
 	out := map[string]string{}

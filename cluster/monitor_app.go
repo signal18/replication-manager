@@ -136,7 +136,12 @@ type AppProductStatus struct {
 	Links     []AppProductLink    `json:"links,omitempty"`
 	Findings  []AppProductFinding `json:"findings,omitempty"`
 	Error     string              `json:"error,omitempty"`
-	CheckedAt time.Time           `json:"checkedAt"`
+	// Status, StatusLevel: the product's own status in one word and its level (StatusSummary),
+	// set by the plugin when its product has a word of its own (an Elasticsearch health, a Valkey
+	// loading its dataset, a ClickHouse read only), else derived from the findings (appStatusWord)
+	Status      string    `json:"status,omitempty"`
+	StatusLevel string    `json:"statusLevel,omitempty"`
+	CheckedAt   time.Time `json:"checkedAt"`
 	// LastOK: the last check that read the product, carried over by a failed one
 	LastOK time.Time `json:"lastOk,omitempty"`
 }
@@ -282,7 +287,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	now := time.Now()
 	if err != nil {
 		msg := maskSecret(err.Error(), password)
-		failed := &AppProductStatus{Kind: MonitorKindApp, Product: m.Product(), Error: msg, CheckedAt: now}
+		failed := &AppProductStatus{Kind: MonitorKindApp, Product: m.Product(), Error: msg, Status: "DOWN", StatusLevel: MonitorStatusError, CheckedAt: now}
 		if prev != nil {
 			failed.LastOK = prev.LastOK
 		}
@@ -299,6 +304,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	for i := range st.Findings {
 		st.Findings[i].Text = maskSecret(st.Findings[i].Text, password)
 	}
+	appStatusWord(st)
 	app.setProductStatus(st)
 	app.sendProductMetrics(st)
 	return nil
@@ -530,6 +536,52 @@ func (app *App) subscriptionInterval() time.Duration {
 		}
 	}
 	return iv
+}
+
+// appStatusWord completes the one-word status of a product check: the level follows the findings
+// (an ERROR finding: error, a WARN one: warn), and a plugin that set no word of its own gets the
+// level's (OK, WARNING, ERROR). The word is also a key of the status values (the generic view).
+func appStatusWord(st *AppProductStatus) {
+	if st == nil {
+		return
+	}
+	level := MonitorStatusOK
+	for _, f := range st.Findings {
+		if f.Severity == "ERROR" {
+			level = MonitorStatusError
+			break
+		}
+		level = MonitorStatusWarn
+	}
+	if st.StatusLevel == "" || appStatusLevelRank(level) > appStatusLevelRank(st.StatusLevel) {
+		st.StatusLevel = level
+	}
+	if st.Status == "" {
+		st.Status = map[string]string{MonitorStatusOK: "OK", MonitorStatusWarn: "WARNING", MonitorStatusError: "ERROR"}[st.StatusLevel]
+	}
+	if st.Values != nil {
+		st.Values["status"] = st.Status
+	}
+}
+
+func appStatusLevelRank(level string) int {
+	switch level {
+	case MonitorStatusError:
+		return 2
+	case MonitorStatusWarn:
+		return 1
+	}
+	return 0
+}
+
+// StatusSummary: the product's status in one word and its level from its last check; "" for an
+// app no product monitor checks (its state says it).
+func (app *App) StatusSummary() (string, string) {
+	st := app.GetProductStatus()
+	if st == nil {
+		return "", ""
+	}
+	return st.Status, st.StatusLevel
 }
 
 // GetVersion: the product's version, nil when unknown.

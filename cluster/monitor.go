@@ -48,6 +48,10 @@ type Monitor interface {
 	Role() string
 	// StatusValues and VariableValues: its status and variables as key/values
 	StatusValues() map[string]string
+	// StatusSummary: its product's own status in one word (GREEN, YELLOW, LOADING, READONLY, OK...)
+	// and its level (MonitorStatusOK, MonitorStatusWarn, MonitorStatusError), derived from chosen keys
+	// of StatusValues; "" for a monitor whose state already says it (a database server, a link)
+	StatusSummary() (string, string)
 	VariableValues() map[string]string
 	GetServiceName() string
 	GetAgent() string
@@ -60,6 +64,13 @@ type Monitor interface {
 	// "db" (one moduleset, its version filters), a PostgreSQL monitor "postgres"
 	ConfiguratorType() string
 }
+
+// The levels of a monitor's status summary (StatusSummary).
+const (
+	MonitorStatusOK    = "ok"
+	MonitorStatusWarn  = "warn"
+	MonitorStatusError = "error"
+)
 
 // The roles of a monitored object.
 const (
@@ -180,6 +191,9 @@ func (server *ServerMonitor) Role() string {
 	}
 	return MonitorRoleStandalone
 }
+
+// StatusSummary: none, a database server's state is its status (the servers' words).
+func (server *ServerMonitor) StatusSummary() (string, string) { return "", "" }
 
 // StatusValues is the server's last status as key/values (a copy).
 func (server *ServerMonitor) StatusValues() map[string]string {

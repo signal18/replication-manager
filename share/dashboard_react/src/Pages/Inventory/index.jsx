@@ -206,6 +206,7 @@ function Inventory({ onOpenCluster, onOpenTab, showPeers = false, showForSale = 
             ) : info.getValue() ? (
               <TagPill text={info.getValue()} colorScheme={info.row.original.stateColor} />
             ) : null}
+            {info.row.original.status && <TagPill text={info.row.original.status} colorScheme={info.row.original.statusLevel === 'error' ? 'red' : info.row.original.statusLevel === 'warn' ? 'orange' : 'green'} />}
             {info.row.original.isMaintenance && <TagPill text='MAINTENANCE' colorScheme='orange' />}
           </Flex>
         )

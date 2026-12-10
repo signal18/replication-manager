@@ -1,11 +1,11 @@
-import { Box, Flex, Progress, Table, Tbody, Td, Text, Th, Thead, Tr } from '@chakra-ui/react'
+import { Box, Flex, Table, Tbody, Td, Text, Th, Thead, Tr } from '@chakra-ui/react'
+import { createColumnHelper } from '@tanstack/react-table'
+import DataGrid, { numericSort } from '../../../../components/DataGrid'
+import { statusBadge } from '../../../Dashboard/components/DBServers/RowCells'
 import PropTypes from 'prop-types'
 import { useMemo } from 'react'
 import TableType2 from '../../../../components/TableType2'
 import styles from './styles.module.scss'
-
-// The monitor panel of an app watched by a product monitor plugin (app-monitor-mode redis,
-// memcached...): what the plugin read at its last check. Read only.
 
 const bytes = (v) => {
   const n = Number(v)
@@ -18,37 +18,37 @@ const bytes = (v) => {
   return `${x.toFixed(i ? 1 : 0)} ${u[i]}`
 }
 
+const columnHelper = createColumnHelper()
+
+// The monitor panel of an app watched by a product monitor plugin (app-monitor-mode redis,
+// elasticsearch, clickhouse, rustfs...): its product, its one-word status, and what the plugin read
+// at its last check as key/values, the same for every product (the database Status tab's grid:
+// search, sort, numbers as numbers), never a screen per product. Read only.
 function MonitorPanel({ monitor }) {
   const values = useMemo(() => monitor?.values || {}, [monitor])
   const rows = useMemo(() => {
     if (!monitor) return []
-    const v = values
-    const memPct = Number(v.memory_pct)
-    const out = [
+    return [
       { key: 'Product', value: `${monitor.flavor || monitor.product}${monitor.version ? ' ' + monitor.version : ''}` },
+      { key: 'Status', value: monitor.status ? statusBadge(monitor.status, monitor.statusLevel) : '-' },
       { key: 'Role', value: monitor.role || '-' },
-      {
-        key: 'Memory',
-        value: (
-          <Box w='100%'>
-            <Text fontSize='sm'>{bytes(v.used_memory)}{Number(v.maxmemory) > 0 ? ` of ${bytes(v.maxmemory)} (${v.memory_pct}%)` : ' (no limit)'}{v.maxmemory_policy ? `, policy ${v.maxmemory_policy}` : ''}</Text>
-            {Number.isFinite(memPct) && <Progress value={memPct} size='sm' colorScheme={memPct >= 90 ? 'red' : memPct >= 75 ? 'orange' : 'green'} />}
-          </Box>
-        )
-      },
-      { key: 'Hit ratio', value: v.hit_ratio ? `${v.hit_ratio}%` : '-' },
-      { key: 'Evictions', value: v.evicted_keys ?? '-' },
-      { key: 'Clients', value: `${v.connected_clients ?? '-'}${v.max_connections ? ' of ' + v.max_connections : ''}` },
-      { key: 'Ops/s', value: v.ops_per_sec ?? '-' }
+      { key: 'Last check', value: monitor.checkedAt ? new Date(monitor.checkedAt).toLocaleString() : '-' }
     ]
-    if (v.keys !== undefined) out.push({ key: 'Keys', value: v.keys })
-    if (v.curr_items !== undefined) out.push({ key: 'Items', value: v.curr_items })
-    if (v.rdb_last_bgsave_status !== undefined) {
-      out.push({ key: 'Persistence', value: `RDB last save ${v.rdb_last_save || '-'} (${v.rdb_last_bgsave_status}, ${v.rdb_changes_since_last_save ?? 0} changes since), AOF ${v.aof_enabled === '1' ? `on (write ${v.aof_last_write_status})` : 'off'}` })
-    }
-    out.push({ key: 'Last check', value: monitor.checkedAt ? new Date(monitor.checkedAt).toLocaleString() : '-' })
-    return out
-  }, [monitor, values])
+  }, [monitor])
+  const valueRows = useMemo(
+    () =>
+      Object.keys(values)
+        .sort()
+        .map((k) => ({ variableName: k, value: /bytes$|_memory$|^maxmemory$/.test(k) && bytes(values[k]) ? `${values[k]} (${bytes(values[k])})` : values[k] })),
+    [values]
+  )
+  const columns = useMemo(
+    () => [
+      columnHelper.accessor((row) => row.variableName, { id: 'status', header: 'Key', width: '50%' }),
+      columnHelper.accessor((row) => row.value, { id: 'value', header: 'Value', sortingFn: numericSort })
+    ],
+    []
+  )
 
   if (!monitor) return null
   if (monitor.error) {
@@ -80,6 +80,7 @@ function MonitorPanel({ monitor }) {
           </Tbody>
         </Table>
       )}
+      {valueRows.length > 0 && <DataGrid heading='Status' data={valueRows} columns={columns} storageKey='appMonitorStatusColumns' />}
     </Flex>
   )
 }
@@ -90,6 +91,8 @@ MonitorPanel.propTypes = {
     flavor: PropTypes.string,
     version: PropTypes.string,
     role: PropTypes.string,
+    status: PropTypes.string,
+    statusLevel: PropTypes.string,
     values: PropTypes.object,
     links: PropTypes.array,
     findings: PropTypes.array,

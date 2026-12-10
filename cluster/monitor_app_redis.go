@@ -147,7 +147,7 @@ func redisStatusFromInfo(info map[string]string, prev *AppProductStatus) *AppPro
 		"evicted_keys", "expired_keys", "rejected_connections", "keyspace_hits", "keyspace_misses",
 		"rdb_last_bgsave_status", "rdb_changes_since_last_save", "aof_enabled", "aof_last_write_status", "aof_last_bgrewrite_status",
 		"master_link_status", "connected_slaves", "master_repl_offset", "slave_repl_offset", "slave_read_only", "replica_read_only",
-		"master_last_io_seconds_ago", "master_sync_in_progress"} {
+		"master_last_io_seconds_ago", "master_sync_in_progress", "loading", "async_loading", "loading_loaded_perc", "loading_eta_seconds"} {
 		put(k, info[k])
 	}
 	put("version", st.Version)
@@ -212,6 +212,13 @@ func redisStatusFromInfo(info map[string]string, prev *AppProductStatus) *AppPro
 			st.Role = MonitorRolePrimary
 			put("replication_offset_lag", strconv.FormatInt(maxLag, 10))
 		}
+	}
+
+	// loading its dataset (RDB or AOF at start, a full sync): it answers but serves no data yet
+	if info["loading"] == "1" || info["async_loading"] == "1" {
+		st.Status, st.StatusLevel = "LOADING", MonitorStatusWarn
+		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "WARN",
+			Text: fmt.Sprintf("loading its dataset (%s%% loaded, about %s s left): reads and writes wait until it is loaded", info["loading_loaded_perc"], info["loading_eta_seconds"])})
 	}
 
 	// persistence: a failing save leaves the dataset unsaved

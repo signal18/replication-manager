@@ -15,11 +15,24 @@ export const rowSuffix = (row) => (row?.kind === 'replication' ? '' : row?.roleS
 export const rowBadge = (row) =>
   row.loading ? (
     loadingBadge(row.loading)
+  ) : row.status && row.role === 'Master' ? (
+    statusBadge(row.status, row.statusLevel)
   ) : (
     <span title={row.ownRole ? `replica of this cluster master; in its own cluster: ${row.ownRole}` : row.title}>
       <ServerStatus state={stateWordOf(row.role, row.state)} suffix={rowSuffix(row)} isBlinking={true} />
     </span>
   )
+
+// statusBadge: a running product-monitored app's own status in one word (GREEN, LOADING, READONLY,
+// OK...), coloured by its level (MonitorRow.status, statusLevel), in place of a fixed MASTER
+export const statusColor = (level) => (level === 'error' ? 'red' : level === 'warn' ? 'orange' : 'green')
+export const statusBadge = (word, level) => (
+  <span title={`its product's own status: ${word}`}>
+    <Badge colorScheme={statusColor(level)} variant='solid' fontSize='0.65rem' whiteSpace='normal' lineHeight='1.2' textAlign='center'>
+      {word}
+    </Badge>
+  </span>
+)
 
 // loadingBadge: an index link whose index is reloading (a version built beside the live one) or
 // loading (its init in place), at a glance in the status cell: RELOADING 42%, its phase in the title

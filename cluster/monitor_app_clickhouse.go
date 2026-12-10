@@ -50,7 +50,7 @@ const (
 
 // The queries of a check: each answers one row (TabSeparatedWithNames).
 var clickhouseCheckQueries = []string{
-	"SELECT version() AS version, uptime() AS uptime, (SELECT value FROM system.metrics WHERE metric = 'MemoryTracking') AS memory_used, (SELECT count() FROM system.merges) AS merges, (SELECT value FROM system.metrics WHERE metric = 'Query') AS queries",
+	"SELECT version() AS version, uptime() AS uptime, (SELECT value FROM system.metrics WHERE metric = 'MemoryTracking') AS memory_used, (SELECT count() FROM system.merges) AS merges, (SELECT value FROM system.metrics WHERE metric = 'Query') AS queries, (SELECT countIf(is_readonly) FROM system.replicas) AS readonly_replicas, (SELECT sum(queue_size) FROM system.replicas) AS replication_queue",
 	"SELECT count() AS parts, sum(rows) AS rows, sum(bytes_on_disk) AS bytes, uniqExact(database, table) AS tables FROM system.parts WHERE active AND " + clickhouseUserTablesSQL,
 	"SELECT concat(database, '.', table) AS max_parts_table, partition AS max_parts_partition, count() AS max_parts FROM system.parts WHERE active AND " + clickhouseUserTablesSQL + " GROUP BY database, table, partition ORDER BY max_parts DESC LIMIT 1",
 }
@@ -148,7 +148,7 @@ func clickhouseStatusFrom(row map[string]string) *AppProductStatus {
 	}
 	put("version", st.Version)
 	put("flavor", st.Flavor)
-	for _, k := range []string{"uptime", "merges", "queries", "parts", "rows", "tables", "max_parts", "max_parts_table", "max_parts_partition"} {
+	for _, k := range []string{"uptime", "merges", "queries", "parts", "rows", "tables", "max_parts", "max_parts_table", "max_parts_partition", "readonly_replicas", "replication_queue"} {
 		put(k, row[k])
 	}
 	used, limit := num("memory_used"), num("memory_limit")
@@ -169,6 +169,13 @@ func clickhouseStatusFrom(row map[string]string) *AppProductStatus {
 		}
 		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: sev,
 			Text: fmt.Sprintf("%d active parts in partition %s of %s, %d merges running: %s", parts, row["max_parts_partition"], row["max_parts_table"], num("merges"), what)})
+	}
+	// last: one finding per key, the read only one is the graver
+	if ro := num("readonly_replicas"); ro > 0 {
+		// a replicated table read only (its coordination lost): its inserts are refused
+		st.Status = "READONLY"
+		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
+			Text: fmt.Sprintf("%d replicated table(s) read only (Keeper unreachable or metadata lost): their inserts are refused", ro)})
 	}
 	return st
 }

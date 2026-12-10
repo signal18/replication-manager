@@ -40,6 +40,10 @@ type InventoryItem struct {
 	Version       string  `json:"version"`
 	State         string  `json:"state"`
 	PrevState     string  `json:"prevState"`
+	// Status, StatusLevel: the monitor's own status in one word and its level (Monitor
+	// StatusSummary: a product-monitored app's GREEN, LOADING, READONLY...), "" for a server or a link
+	Status      string `json:"status,omitempty"`
+	StatusLevel string `json:"statusLevel,omitempty"`
 	IsMaintenance bool    `json:"isMaintenance"`
 	CpuCores      float64 `json:"cpuCores"`
 	MemoryGB      float64 `json:"memoryGb"`
@@ -124,10 +128,7 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			State: m.GetState(), PrevState: m.GetPrevState(), ServiceName: m.GetServiceName(),
 			Agent: m.GetAgent(), Tags: []string{},
 		}
-		if v := m.GetVersion(); v != nil {
-			it.Engine = v.Flavor
-			it.Version = v.ToString()
-		}
+		cluster.inventoryMonitorFields(&it, m)
 		switch o := m.(type) {
 		case *ServerMonitor:
 			it.Kind = InventoryKindDatabase
@@ -139,7 +140,6 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 			it.Orchestrator = orchestrator
 			if conf != nil {
 				it.CpuCores, it.MemoryGB, it.DiskGB = inventorySizing(conf.ProvCores, conf.ProvMem, conf.ProvDisk)
-				it.Tags = inventoryTags(conf.ProvTags)
 			}
 		case *CDCLink:
 			it.Kind = InventoryKindCDC
@@ -173,10 +173,14 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 	}
 
 	for _, a := range cluster.GetAppsCopy() {
-		if a == nil {
+		// an engine app (a PostgreSQL or MariaDB server the cluster runs as an app) is its
+		// database row already: listed once, as the server
+		if a == nil || cluster.engineServerOfApp(a) != nil {
 			continue
 		}
-		items = append(items, a.inventoryItem(cluster.Name, orchestrator))
+		it := a.inventoryItem(cluster.Name, orchestrator)
+		cluster.inventoryMonitorFields(&it, a)
+		items = append(items, it)
 	}
 	topology, uri := cluster.GetTopology(), ""
 	if conf != nil {
@@ -187,6 +191,24 @@ func (cluster *Cluster) GetInventory() []InventoryItem {
 		cluster.describeInventoryAgent(&items[i])
 	}
 	return items
+}
+
+// inventoryMonitorFields fills what every monitor answers the same way (the Monitor interface):
+// its engine and version as its monitor reads them from the live service (a server's flavor and
+// version, a product-monitored app's product and version), its status summary, and the tags its
+// configurator type selected (prov-db-tags for a MariaDB server, prov-postgres-tags for a
+// PostgreSQL one, prov-valkey-tags for a Valkey app...; none for a type without tags).
+func (cluster *Cluster) inventoryMonitorFields(it *InventoryItem, m Monitor) {
+	if v := m.GetVersion(); v != nil && (v.Major > 0 || v.Flavor != "") {
+		it.Engine = v.Flavor
+		it.Version = v.ToString()
+	}
+	it.Status, it.StatusLevel = m.StatusSummary()
+	if cluster.Conf != nil {
+		if p, _ := cluster.Conf.TypeTags(m.ConfiguratorType()); p != nil {
+			it.Tags = inventoryTags(*p)
+		}
+	}
 }
 
 // describeInventoryAgent fills the row's agent description from the cluster's agent list

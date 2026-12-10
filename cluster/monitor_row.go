@@ -93,6 +93,10 @@ type MonitorRow struct {
 	RoleSuffix string `json:"roleSuffix,omitempty"`
 	State      string `json:"state"`
 	OwnRole    string `json:"ownRole,omitempty"`
+	// Status, StatusLevel: its monitor's own status in one word and its level (StatusSummary), the
+	// badge of a running product-monitored app instead of its role; "" for a server or a link
+	Status      string `json:"status,omitempty"`
+	StatusLevel string `json:"statusLevel,omitempty"`
 	// ParentId: the row it hangs from (a link's target, a child master's or CDC link's source master)
 	ParentId string `json:"parentId,omitempty"`
 	Source   string `json:"source,omitempty"`
@@ -512,6 +516,7 @@ func (app *App) Row(c *Cluster) MonitorRow {
 		row.Product, row.Flavor = rowProduct(r.Monitor.Product), rowProduct(r.Monitor.Flavor)
 	}
 	row.Role, row.State = rowRoleState(r.State)
+	row.Status, row.StatusLevel = app.StatusSummary()
 	row.Position = r.BinaryLogPos
 	return row
 }

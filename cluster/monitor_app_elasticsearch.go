@@ -165,5 +165,7 @@ func elasticsearchStatusFrom(root esRoot, h esHealth, indices []esCatIndex) *App
 		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "WARN",
 			Text: fmt.Sprintf("cluster yellow: %d replica shard(s) unassigned (no copy if this node is lost)", h.UnassignedShards)})
 	}
+	// its one-word status: the cluster health (GREEN, YELLOW, RED), its level from the findings
+	st.Status = strings.ToUpper(h.Status)
 	return st
 }
