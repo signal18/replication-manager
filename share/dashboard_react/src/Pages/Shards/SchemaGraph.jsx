@@ -29,6 +29,7 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useTheme } from '../../ThemeProvider'
+import { formatBytes } from '../../utility/formatBytes'
 
 // ─── Layout constants ─────────────────────────────────────────────────────────
 const CANVAS_W    = 2400   // wider canvas gives the force layout more room
@@ -157,13 +158,8 @@ function typeBadge(t = '', dark) {
   return dark ? { bg:'#222220', fg:'#9a9890' } : { bg:'#F1EFE8', fg:'#444441' }
 }
 
-function fmtBytes(b) {
-  if (!b) return '0 B'
-  const u = ['B','KB','MB','GB','TB']
-  let i = 0, v = b
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++ }
-  return `${v.toFixed(1)} ${u[i]}`
-}
+// the GUI's one byte formatter, one decimal
+const fmtBytes = (b) => formatBytes(b || 0, 1)
 function fmtRows(n) {
   if (!n) return '0'
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`

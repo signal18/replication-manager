@@ -101,15 +101,8 @@ export const padWithZero = (number) => {
   return res
 }
 
-export const formatBytes = (bytes, decimals = 2) => {
-  if (bytes == null || isNaN(bytes)) return '—'
-  if (bytes === 0) return '0 Bytes'
-
-  const k = 1024
-  const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(decimals))} ${sizes[i]}`
-}
+// the one byte formatter of the GUI (formatBytes.js, dependency free for the node tests)
+export { formatBytes } from './formatBytes.js'
 
 export const compareTimes = (startTime, endTime) => {
   // Assuming the times are in the format "HH:MM:SS"

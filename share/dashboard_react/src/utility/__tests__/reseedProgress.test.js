@@ -10,12 +10,12 @@ import {
   hasActiveReseed,
   reseedHasBar,
   reseedHasBytes,
-  formatBytes,
   formatElapsed,
   formatRate,
   formatRateLine,
   formatReseedPhase,
 } from '../reseedProgress.js'
+import { formatBytes } from '../formatBytes.js'
 
 let passed = 0
 let failed = 0
@@ -72,12 +72,14 @@ function assert(condition, description) {
   assert(reseedHasBytes(null) === false, 'null → no hasBytes')
 }
 
-// ─── formatBytes (mirrors backend humanBytes) ────────────────────────────────
+// ─── formatBytes (the GUI's one byte formatter) ──────────────────────────────
 {
-  assert(formatBytes(0) === '0B', '0 → 0B')
-  assert(formatBytes(512) === '512B', '512 → 512B')
-  assert(formatBytes(1024) === '1K', '1024 → 1K')
-  assert(formatBytes(100 * 1024 * 1024 * 1024) === '100G', '100 GiB → 100G')
+  assert(formatBytes(0) === '0 Bytes', '0 → 0 Bytes')
+  assert(formatBytes(512) === '512 Bytes', '512 → 512 Bytes')
+  assert(formatBytes(1024, 0) === '1 KB', '1024 → 1 KB')
+  assert(formatBytes(100 * 1024 * 1024 * 1024, 0) === '100 GB', '100 GiB → 100 GB')
+  assert(formatBytes(1536, 1) === '1.5 KB', '1536 → 1.5 KB')
+  assert(formatBytes(undefined) === '—', 'unknown → —')
 }
 
 // ─── formatRate ("measuring…" for the sub-1s window, real rate/0B/s after) ────
@@ -87,11 +89,11 @@ function assert(condition, description) {
     'elapsedSecs 0 (just started) → measuring placeholder, even though rate is also 0'
   )
   assert(
-    formatRate(3 * 1024 * 1024, 10) === '3M/s',
+    formatRate(3 * 1024 * 1024, 10) === '3 MB/s',
     'elapsed + nonzero rate → formatted rate'
   )
   assert(
-    formatRate(0, 5) === '0B/s',
+    formatRate(0, 5) === '0 Bytes/s',
     'elapsed has passed but rate is genuinely 0 → real 0B/s shown, not hidden'
   )
 }
@@ -103,7 +105,7 @@ function assert(condition, description) {
     'not enough ticks for recent, and avg not ready either → measuring placeholder'
   )
   assert(
-    formatRateLine({ rateBytesSec: 5 * 1024 * 1024, elapsedSecs: 20, recentRateReady: false }) === '5M/s',
+    formatRateLine({ rateBytesSec: 5 * 1024 * 1024, elapsedSecs: 20, recentRateReady: false }) === '5 MB/s',
     'recent not ready yet → falls back to plain avg (same as formatRate alone)'
   )
   assert(
@@ -112,7 +114,7 @@ function assert(condition, description) {
       elapsedSecs: 20,
       recentRateBytesSec: 3 * 1024 * 1024,
       recentRateReady: true,
-    }) === '3M/s now · 18M/s avg',
+    }) === '3 MB/s now · 18 MB/s avg',
     'both ready → "recent now · avg avg"'
   )
   assert(
@@ -121,7 +123,7 @@ function assert(condition, description) {
       elapsedSecs: 0,
       recentRateBytesSec: 2 * 1024 * 1024,
       recentRateReady: true,
-    }) === '2M/s now · measuring…',
+    }) === '2 MB/s now · measuring…',
     'recent ready before avg is (edge case) → "recent now · measuring…", no "avg" suffix on a placeholder'
   )
   assert(formatRateLine(null) === 'measuring…', 'null row → measuring placeholder, no throw')

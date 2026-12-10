@@ -1,3 +1,4 @@
+import { formatBytes } from './formatBytes.js'
 // Reseed / rejoin progress signal — zero dependencies (unit-testable with `node`).
 //
 // The dashboard shows a live "reseed in progress" panel driven by the per-server
@@ -46,19 +47,6 @@ export const reseedHasBar = (rp) =>
 // reseedHasBar already implies total>0 which implies byte instrumentation).
 export const reseedHasBytes = (rp) => !!rp && typeof rp.bytes === 'number' && rp.bytes > 0
 
-// formatBytes → "223M" / "100G" (mirror of the backend humanBytes).
-export const formatBytes = (b) => {
-  if (!b || b < 1024) return `${b || 0}B`
-  const units = ['K', 'M', 'G', 'T', 'P', 'E']
-  let n = b / 1024
-  let i = 0
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024
-    i++
-  }
-  return `${Math.round(n)}${units[i]}`
-}
-
 // formatRate → "<rate>/s", or a "measuring…" placeholder for the sub-1s window right
 // after a reseed starts (backend elapsedSecs is truncated to whole seconds, so
 // rateBytesSec reads 0 for that window regardless of how fast bytes are actually
@@ -68,7 +56,7 @@ export const formatBytes = (b) => {
 // on a stall; real staleness is caught server-side by the reseed stall watchdog, which
 // aborts the task instead of leaving a misleading rate on screen).
 export const formatRate = (rateBytesSec, elapsedSecs) =>
-  elapsedSecs > 0 ? `${formatBytes(rateBytesSec)}/s` : 'measuring…'
+  elapsedSecs > 0 ? `${formatBytes(rateBytesSec, 0)}/s` : 'measuring…'
 
 // formatRateLine combines the windowed "recent" rate (current throughput) with the
 // lifetime "average" rate into one display string, e.g. "3M/s now · 18M/s avg". The
@@ -80,7 +68,7 @@ export const formatRate = (rateBytesSec, elapsedSecs) =>
 export const formatRateLine = (rp) => {
   const avg = formatRate(rp && rp.rateBytesSec, rp && rp.elapsedSecs)
   if (!rp || !rp.recentRateReady) return avg
-  const recent = `${formatBytes(rp.recentRateBytesSec)}/s now`
+  const recent = `${formatBytes(rp.recentRateBytesSec, 0)}/s now`
   return avg === 'measuring…' ? `${recent} · ${avg}` : `${recent} · ${avg} avg`
 }
 
