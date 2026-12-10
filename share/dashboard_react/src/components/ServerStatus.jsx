@@ -51,6 +51,9 @@ export function statusColor(state) {
 // badgeWord: the word a badge shows for a state (SLAVE_ERROR for SlaveErr)
 export const badgeWord = (state) => (state ? getStatus(state).stateValue : '')
 
+// badgeScheme: the colour scheme a badge takes for a state (SlaveLate's for a link reloading)
+export const badgeScheme = (state) => (state ? getStatus(state).colorScheme : 'gray')
+
 // suffix: a row's role suffix (VMaster, Idx, Cdc), in the form of -VMaster
 function ServerStatus({ state, isVirtualMaster, suffix = '', isBlinking = false }) {
   const { stateValue, colorScheme } = state ? getStatus(state) : { stateValue: '', colorScheme: 'gray' }

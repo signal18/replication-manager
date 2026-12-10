@@ -2,7 +2,7 @@ import ChildMark from './ChildMark'
 import TagPill from '../../../../components/TagPill'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
-import ServerStatus, { stateWordOf } from '../../../../components/ServerStatus'
+import ServerStatus, { badgeScheme, stateWordOf } from '../../../../components/ServerStatus'
 import { getColorFromServerStatus } from '../../../../utility/common'
 
 // The cells a row of the servers table shows in the table and in its card, from the row alone
@@ -25,8 +25,9 @@ export const rowBadge = (row) =>
 
 // loadingBadge: an index link whose index is reloading (a version built beside the live one) or
 // loading (its init in place), at a glance in the status cell: RELOADING then 42% under it, its
-// phase in the title. The badge of every row (TagPill, as MASTER and SLAVE), blinking while it runs
-// (TagPill's blink, none under prefers-reduced-motion); the row's own badge comes back when it ends.
+// phase in the title. The badge of every row (TagPill, as MASTER and SLAVE) in the colour of a
+// late replica's (SLAVE_LATE: badgeScheme('SlaveLate')), blinking while it runs (TagPill's blink, none
+// under prefers-reduced-motion); the row's own badge comes back when it ends.
 export const loadingBadge = (l) => {
   const word = l.kind === 'reload' ? 'RELOADING' : 'LOADING'
   const pct = l.percent >= 0 ? `${l.percent}%` : ''
@@ -39,7 +40,7 @@ export const loadingBadge = (l) => {
   )
   return (
     <span title={`${word.toLowerCase()}: ${l.phase}${l.note ? ` (${l.note})` : ''}`}>
-      <TagPill colorScheme='blue' text={text} isBlinking={true} />
+      <TagPill colorScheme={badgeScheme('SlaveLate')} text={text} isBlinking={true} />
     </span>
   )
 }
