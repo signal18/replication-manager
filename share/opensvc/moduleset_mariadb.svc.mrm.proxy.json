@@ -162,7 +162,7 @@
                     "filterset": null
                 }
             ],
-            "fset_name": "mariadb.replicaion.masterslave"
+            "fset_name": "mariadb.replication.masterslave"
         },
         {
             "fset_stats": false,
@@ -680,7 +680,7 @@
             ]
         },
         {
-            "fset_name": "mariadb.replicaion.masterslave",
+            "fset_name": "mariadb.replication.masterslave",
             "ruleset_name": "mariadb.svc.mrm.proxy.cnf.masterslave",
             "variables": [
                 {
@@ -954,7 +954,7 @@
             ]
         },
         {
-            "fset_name": "mariadb.replicaion.masterslave",
+            "fset_name": "mariadb.replication.masterslave",
             "ruleset_name": "mariadb.svc.mrm.proxy.cnf.masterslave.pinloki",
             "variables": [
                 {
