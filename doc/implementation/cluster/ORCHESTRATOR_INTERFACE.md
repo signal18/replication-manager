@@ -236,6 +236,8 @@ type OrchestratorTraits struct {
 	HasAtomicRestart    bool // restartSupportedForOrchestrator
 	UpgradesByScript    bool // on-premise (and proxmox): the upgrade is the backend's script, no image passes (cluster action workflow)
 	DefinitionReplaces  bool // Kubernetes: a pushed definition change replaces the running pod, so an upgrade's image goes after the stop (cluster action workflow)
+	AppResourceSensor   bool // OpenSVC: an app's service carries the resource sensor sidecar (resource_sensor_state.go appHasResourceSensor)
+	MakesDiskFS         bool // OpenSVC: the database's filesystem is made from prov-db-disk-fs (zfs datasets, split path at creation: cluster_split_path.go)
 }
 
 // ServiceLayout replaces the path switches of srv_cnf.go, srv_get.go, prx_get.go and

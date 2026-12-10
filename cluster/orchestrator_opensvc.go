@@ -47,6 +47,8 @@ func (o *openSVCOrchestrator) Traits() OrchestratorTraits {
 		ProvisionsNewHosts:  true,
 		HasTerminal:         true,
 		HasAtomicRestart:    true,
+		AppResourceSensor:   true,
+		MakesDiskFS:         true,
 	}
 }
 

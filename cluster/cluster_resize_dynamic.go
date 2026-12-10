@@ -320,7 +320,7 @@ func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, 
 	if err != nil {
 		return false, err
 	}
-	applied, above, err := cluster.openSVCResizeVolume(ns, svcname, gb, server.URL)
+	applied, above, err := cluster.openSVCResizeVolume(svc, ns, svcname, gb, server.URL)
 	if err != nil {
 		return false, err
 	}
@@ -344,15 +344,14 @@ func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, 
 // or idle with the volume untouched; -1 when its size could not be read), 0 otherwise. A
 // refusal ("resize failed") or a resize that does not settle is an error. who names the owner
 // in the logs.
-func (cluster *Cluster) openSVCResizeVolume(ns, volname string, gb int, who string) (applied bool, above int64, err error) {
-	return cluster.openSVCResizeVolumeTo(ns, volname, strconv.Itoa(gb)+"g", int64(gb)*1024*1024*1024, who)
+func (cluster *Cluster) openSVCResizeVolume(svc opensvc.Collector, ns, volname string, gb int, who string) (applied bool, above int64, err error) {
+	return cluster.openSVCResizeVolumeTo(svc, ns, volname, strconv.Itoa(gb)+"g", int64(gb)*1024*1024*1024, who)
 }
 
 // openSVCResizeVolumeTo is openSVCResizeVolume for any size: size as om3 reads it ("2g",
 // "512m"), want the same in bytes (a volume of a pushed service definition, whose size is
-// not always whole GB: openSVCGrowDefinitionVolumes).
-func (cluster *Cluster) openSVCResizeVolumeTo(ns, volname, size string, want int64, who string) (applied bool, above int64, err error) {
-	svc := cluster.OpenSVCConnect()
+// not always whole GB: openSVCGrowDefinitionVolumes). svc is the caller's connection.
+func (cluster *Cluster) openSVCResizeVolumeTo(svc opensvc.Collector, ns, volname, size string, want int64, who string) (applied bool, above int64, err error) {
 	id, err := svc.ResizeVolumeV3(ns, volname, size)
 	if err != nil {
 		// rc40 answers a shrink with 400 "<vol> is configured to hold Xgi, and a resize

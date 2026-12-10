@@ -81,8 +81,8 @@ func TestChildTypesListed(t *testing.T) {
 		enabled bool
 		reason  string
 	}{
-		cluster.ReplicationPluginMariaDBNative:      {true, ""},
-		cluster.ReplicationPluginMariaDBMariaDBCDC:  {true, ""},
+		cluster.ReplicationPluginMariaDBNative:     {true, ""},
+		cluster.ReplicationPluginMariaDBMariaDBCDC: {true, ""},
 		cluster.ReplicationPluginColumnStoreNative: {false, "plugin not installed on this instance"},
 		// the PostgreSQL child: its plugin (either edition) not delivered on this instance
 		cluster.ReplicationPluginMariaDBPostgreSQLCDC: {false, "plugin not installed on this instance"},
@@ -124,7 +124,8 @@ func TestChildTypesListed(t *testing.T) {
 		"columnstore": {false, "engine not loadable: the engines bundle is off (prov-db-docker-engines-bundle) or the image is not an official MariaDB one, and the parent's image does not carry it (ENGINES_BUNDLE.md)"},
 		"duckdb":      {false, "requires the enterprise plan (repl-mariadb-duckdb-cdc)"},
 		"s3":          {false, "plugin not installed on this instance (repl-mariadb-s3-cdc)"},
-		"aria-packed": {false, "not available yet: its rebuild path is designed (CDC_CORE.md)"},
+		// the S3 destination's per-partition path (aria_pack behind a Spider front): its plugin
+		"aria-packed": {false, "plugin not installed on this instance (repl-mariadb-s3-cdc)"},
 	} {
 		if e := engines[value]; e.Enabled != want.enabled || e.Reason != want.reason {
 			t.Errorf("engine %s: %+v, want enabled %v reason %q", value, e, want.enabled, want.reason)
@@ -147,7 +148,7 @@ func TestChildTypesListed(t *testing.T) {
 	if tags := childEngineTags(parent.Conf, "example.org/custom:1", []config.ReplicationPluginIndex{{Name: "a", TargetEngine: "RocksDB"}}); strings.Join(tags, ",") != "analytic" {
 		t.Errorf("no bundle on a custom image: %v", tags)
 	}
-	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "columnstore": false, "duckdb": false, "aria-packed": false} {
+	for value, part := range map[string]bool{"innodb": true, "aria": true, "tidesdb": true, "rocksdb": true, "s3": true, "columnstore": false, "duckdb": false, "aria-packed": true} {
 		if engines[value].Partitionable != part {
 			t.Errorf("engine %s: partition option %v, want %v", value, engines[value].Partitionable, part)
 		}

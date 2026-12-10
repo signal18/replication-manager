@@ -19,7 +19,8 @@ import (
 // existing cluster's layout is never changed (its files are where its tags put them). true when
 // the tag was dropped.
 func (cluster *Cluster) SplitPathAtCreation() bool {
-	if cluster.Conf.ProvOrchestrator != config.ConstOrchestratorOpenSVC || !strings.EqualFold(strings.TrimSpace(cluster.Conf.ProvDiskFS), "zfs") {
+	// the orchestrator that makes the filesystem from prov-db-disk-fs (OpenSVC's storage template)
+	if !cluster.Orchestrator().Traits().MakesDiskFS || !strings.EqualFold(strings.TrimSpace(cluster.Conf.ProvDiskFS), "zfs") {
 		return false
 	}
 	if !cluster.Configurator.HaveTag(configurator.TypeDB, "nosplitpath") {

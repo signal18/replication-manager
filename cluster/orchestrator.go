@@ -72,6 +72,8 @@ type OrchestratorTraits struct {
 	HostBySSH           bool // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
 	UpgradesByScript    bool // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
 	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
+	AppResourceSensor   bool // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
+	MakesDiskFS         bool // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and

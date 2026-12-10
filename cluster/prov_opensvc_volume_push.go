@@ -278,7 +278,7 @@ func (cluster *Cluster) openSVCGrowDefinitionVolume(svc opensvc.Collector, servi
 				"Volume %s of %s: its tmpfs mounts take the volume's size (size = {DEFAULT.size}, no size in mnt_opt)", path, owner)
 		}
 	}
-	_, _, err = cluster.openSVCResizeVolumeTo(ns, v.Name, v.Size, v.Bytes, owner)
+	_, _, err = cluster.openSVCResizeVolumeTo(svc, ns, v.Name, v.Size, v.Bytes, owner)
 	if err != nil && tmpfs {
 		// a tmpfs not mounted (its service stopped) is not remounted, but om3 recorded the size:
 		// its next start mounts it

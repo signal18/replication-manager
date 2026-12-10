@@ -52,7 +52,7 @@ func (server *ServerMonitor) checkResourceSensorSilent() {
 // appHasResourceSensor: the app's service carries a resource sensor sidecar (prov_opensvc_app.go:
 // an OpenSVC app, monitoring-system-resources on, not an engine that is a monitored server).
 func (cluster *Cluster) appHasResourceSensor(app *App) bool {
-	return cluster.Conf != nil && cluster.Conf.MonitoringSystemResources && cluster.Conf.ProvOrchestrator == config.ConstOrchestratorOpenSVC &&
+	return cluster.Conf != nil && cluster.Conf.MonitoringSystemResources && cluster.Orchestrator().Traits().AppResourceSensor &&
 		app != nil && app.AppConfig != nil && !app.AppConfig.IsMonitorOnly() && cluster.engineServerOfApp(app) == nil
 }
 

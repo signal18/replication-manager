@@ -24,16 +24,25 @@ func readSource(t *testing.T, name string) string {
 	return string(b)
 }
 
-// OpenSVC writes stop_timeout for ColumnStore only (prov_opensvc_db.go) and Kubernetes provisioning has no
-// ColumnStore support: so no database Pod, new or patched, carries a termination grace period
+// OpenSVC writes stop_timeout for ColumnStore only (prov_opensvc_db.go: HasColumnstore, the columnstore
+// topology or the engines bundle's mcs tag) and Kubernetes provisioning has no ColumnStore support (the
+// Kubernetes engines bundle leaves ColumnStore out): so no database Pod, new or patched, carries a
+// termination grace period
 func TestK8SParity_NoExplicitStopTimeoutWhereOpenSVCHasNone(t *testing.T) {
 	osvc := readSource(t, "prov_opensvc_db.go")
 	if strings.Count(osvc, `"stop_timeout"`) != 1 {
 		t.Fatal("OpenSVC writes another stop_timeout: Kubernetes must be reviewed against it")
 	}
 	i := strings.Index(osvc, `svccontainer["stop_timeout"]`)
-	if !strings.Contains(osvc[max(0, i-400):i], "HasConfigTopoColumnstore()") {
+	if !strings.Contains(osvc[max(0, i-400):i], "HasColumnstore()") {
 		t.Fatal("OpenSVC's stop_timeout is no longer ColumnStore-only: Kubernetes must be reviewed against it")
+	}
+	// HasColumnstore is true with the engines bundle's mcs tag on any topology: the Kubernetes side of
+	// the bundle must keep ColumnStore out, or its Pod needs OpenSVC's explicit stop timeout
+	bundle := readSource(t, "prov_engines_bundle.go")
+	j := strings.Index(bundle, "func (cluster *Cluster) k8sAddEnginesBundle(")
+	if j < 0 || !strings.Contains(bundle[j:min(len(bundle), j+600)], `e != "columnstore"`) {
+		t.Error("the Kubernetes engines bundle may load ColumnStore now: apply OpenSVC's explicit stop_timeout for it")
 	}
 	k8s := readSource(t, "prov_k8s_db.go")
 	if strings.Contains(strings.ToLower(k8s), "columnstore") {
