@@ -293,6 +293,9 @@ type ServerMonitor struct {
 	MaxSlowQueryTimestamp    int64                       `json:"maxSlowQueryTimestamp"`
 	WorkLoad                 *config.WorkLoadsMap        `json:"workLoad"`
 	DBUConsumed              *DBUReading                 `json:"dbuConsumed"`
+	// resourceSilentSince: since when the server is up without any sensor reading
+	// (checkResourceSensorSilent)
+	resourceSilentSince time.Time
 	// Per-server consumed-vs-reference axis states (set by CheckResourceConsumed, checkState only,
 	// no action). Over = consumed_axis >= ref x (1 - cap-safety-pct/100); under = consumed_axis <=
 	// ref x (cap-shrink-pct/100); dead-band between = status quo. Config ref = THIS server's

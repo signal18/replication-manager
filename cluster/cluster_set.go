@@ -54,6 +54,7 @@ func (cluster *Cluster) SetStatus() {
 			srv.CheckResourceConsumed()
 		}
 	}
+	cluster.checkAppSensors() // APPERR026: an app's resource sensor that does not report
 	cluster.checkFreshNodeStates()                // CINF0013 on a StandAlone server proven fresh (#1979)
 	cluster.checkStagingCreationStates()          // CINF0014 while create-staging/child runs, WARN0239 when it stopped (#1988)
 	cluster.checkActionStates()                   // CINF0043 while a cluster action runs, ERR00143 a step that stopped it (cluster_action.go)

@@ -67,7 +67,7 @@ func appProductStateDomain(key string) string {
 	switch key {
 	case ErrAppProductMemory, ErrAppProductConnections:
 		return AppProductDomainWorkload
-	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppProductStatus, ErrAppRouteNotPublished:
+	case ErrAppProductNoMaxMemory, ErrAppTemplateDrift, ErrAppConfigFileConflict, ErrAppProductStatus, ErrAppRouteNotPublished, ErrAppSensorSilent:
 		return AppProductDomainConfig
 	}
 	return AppProductDomainHA

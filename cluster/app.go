@@ -111,6 +111,8 @@ type App struct {
 	// per finding key, how many consecutive product checks reported it, and the check last counted
 	findingChecks map[string]int
 	findingSeenAt map[string]time.Time
+	// sensorSilentSince: since when its resource sensor has not reported (checkAppSensors)
+	sensorSilentSince time.Time
 
 	// TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019),
 	// "" when not; set by the drift check on the template refresh (APP_CONFIG_SECTION.md).

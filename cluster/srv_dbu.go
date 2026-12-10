@@ -240,6 +240,7 @@ func (server *ServerMonitor) CheckResourceConsumed() {
 	server.ResourceConsumedUnderPlanAxes = nil
 	server.BufferPoolMemGrowDue = false
 	cluster := server.ClusterGroup
+	server.checkResourceSensorSilent() // a sensor that never reports is a state, whatever the resize mode
 	if cluster == nil || cluster.Conf.ProvDBResourceAlign == config.ConstResourceAlignOff {
 		return
 	}

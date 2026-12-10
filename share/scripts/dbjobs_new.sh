@@ -434,8 +434,15 @@ resolve_dbu_cgroup() {
     fi
     # the OpenSVC cgroup tree bound at /svc-cgroup-root (a namespace or service name systemd
     # escapes, a dash is \x2d, cannot be bound as the exact slice): the slice by decoded name
-    if [[ -d /svc-cgroup-root && -n "${REPLICATION_MANAGER_CLUSTER_NAME:-}" ]]; then
-        local ns="$REPLICATION_MANAGER_CLUSTER_NAME" svc="${REPLICATION_MANAGER_HOST_NAME%%.*}" d s
+    # the namespace and service: the jobs environment's when it has them (an engine app),
+    # else the script's own rendered cluster and server (a database service's jobs container
+    # gets no REPLICATION_MANAGER_* environment: without this fallback its sensor never found
+    # its slice and never pushed a reading)
+    local cg_ns="${REPLICATION_MANAGER_CLUSTER_NAME:-$CLUSTER_NAME}" cg_host="${REPLICATION_MANAGER_HOST_NAME:-$MYSQL_SERVER}"
+    [[ "$cg_ns" == *%%* ]] && cg_ns=""
+    [[ "$cg_host" == *%%* ]] && cg_host=""
+    if [[ -d /svc-cgroup-root && -n "$cg_ns" && -n "$cg_host" ]]; then
+        local ns="$cg_ns" svc="${cg_host%%.*}" d s
         # The REAL slice is the systemd-escaped spelling (a dash is \x2d, kept literally in
         # the directory name). Next to it the tree may hold EMPTY look-alikes -- the plain
         # dashed name and the backslash-less one (om3 drops the backslash of a bind it

@@ -75,14 +75,62 @@ if [ -z "$URL" ] || [ -z "$KEY" ] || [ -z "$CLUSTER" ] || [ -z "$NAME" ]; then
     exit 0
 fi
 
-# Log in as the system service account with the injected API key; echoes the JWT or "".
-# busybox wget: -O- to stdout, --post-data for POST, --header repeatable.
-system_login() {
-    wget -q --no-check-certificate -O- \
+# BASE: the repman base URL that answers, found by system_login. busybox wget tries only the
+# FIRST address of a name: repman's name may carry an IPv4 address (an egress network for
+# its own git) and an IPv6 one while this sidecar has a route for one family only (an
+# IPv6-only pod: 2026-10-26 to 2026-12-10 every push failed with "network is unreachable").
+# So the name is tried as is, then each address it resolves to, any family, and the one
+# that answers is kept until it fails.
+BASE=""
+url_scheme="${URL%%://*}"
+url_rest="${URL#*://}"
+url_hostport="${url_rest%%/*}"
+url_path="${url_rest#"$url_hostport"}"
+case "$url_hostport" in
+    \[*) url_host="${url_hostport%%]*}"; url_host="${url_host#[}"; url_port="${url_hostport##*]:}" ;;
+    *:*) url_host="${url_hostport%:*}"; url_port="${url_hostport##*:}" ;;
+    *) url_host="$url_hostport"; url_port="" ;;
+esac
+[ "$url_port" = "$url_hostport" ] && url_port=""
+
+# candidate_urls: the configured URL, then one per resolved address (IPv6 in brackets).
+candidate_urls() {
+    echo "$URL"
+    nslookup "$url_host" 2>/dev/null | awk '/^Name:/{n=1; next} n && /^Address/{print $NF}' | while read -r a; do
+        case "$a" in *:*) h="[$a]" ;; *) h="$a" ;; esac
+        echo "${url_scheme}://${h}${url_port:+:$url_port}${url_path}"
+    done
+}
+
+# login_at <base>: log in as the system service account with the injected API key at
+# base; echoes the JWT or "". busybox wget: -O- to stdout, --post-data, --header.
+login_at() {
+    wget -q -T 10 --no-check-certificate -O- \
         --header "Content-Type:application/json" \
         --post-data "{\"username\":\"system\",\"password\":\"$KEY\"}" \
-        "$URL/api/login" 2>/dev/null \
+        "$1/api/login" 2>/dev/null \
         | grep -o '"token":"[^"]*"' | head -1 | cut -d'"' -f4
+}
+
+# system_login sets TOK to the JWT from the kept BASE, else from the first candidate that
+# answers (kept as BASE); TOK="" when none does. Never called in a $(...) subshell: BASE
+# must survive it.
+system_login() {
+    TOK=""
+    if [ -n "$BASE" ]; then
+        TOK=$(login_at "$BASE")
+        [ -n "$TOK" ] && return 0
+    fi
+    for b in $(candidate_urls); do
+        TOK=$(login_at "$b")
+        if [ -n "$TOK" ]; then
+            [ "$b" != "$BASE" ] && log "repman answers at $b"
+            BASE="$b"
+            return 0
+        fi
+    done
+    BASE=""
+    return 0
 }
 
 # One sample: read the cgroup, compute the cpu rate from the checkpoint, push /apu.
@@ -107,8 +155,9 @@ collect_apu() {
 
     cores=$(awk -v c="$cpu" -v p="$pc" -v dt="$dt" 'BEGIN{printf "%.4f", (c-p)/(dt*1000000)}')
 
-    tok=$(system_login)
-    [ -z "$tok" ] && { log "login failed; skip push"; return 0; }
+    system_login
+    tok="$TOK"
+    [ -z "$tok" ] && { log "login failed at every address of $url_host; skip push"; return 0; }
 
     # busybox date may not support -d @epoch; fall back to current time (window is
     # approximate -- repman uses the values, not the exact boundaries).
@@ -126,7 +175,7 @@ EOF2
         --header "Authorization: Bearer $tok" \
         --header "Content-Type:application/json" \
         --post-data "$data" \
-        "$URL/api/clusters/$CLUSTER/apu/$KIND/$NAME" >/dev/null 2>&1 || log "push failed (non-fatal)"
+        "$BASE/api/clusters/$CLUSTER/apu/$KIND/$NAME" >/dev/null 2>&1 || { log "push failed (non-fatal)"; BASE=""; }
 }
 
 log "APU sensor starting: $KIND/$NAME -> $URL (cluster $CLUSTER), every ${INTERVAL}s"

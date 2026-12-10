@@ -549,15 +549,19 @@ function Graphs({ selectedCluster, onOpenSettings }) {
          context={context}
          axes={[
            { key: 'local', label: 'Local backups', ratio: storageUnitBytes, light: '#37a06f', dark: '#4dc088' },
+           // the extra physical disk replicated for failover apps: billed in the same BKU as the
+           // local backups (BackupUnits.ConsumedUnits = ceil(local) + app disk), so the graph
+           // shows what the statement bills, not the backups alone
+           { key: 'app_disk', label: 'Failover app disks', ratio: storageUnitBytes, light: '#3b7dd8', dark: '#5b9cf0' },
          ]}
          unit='BKU'
-         dbuPaths={{ local: scope('sumSeries(bku.*.local)') }}
-         servicePaths={{ local: scope('sumSeries(bku.*.local_bytes)') }}
+         dbuPaths={{ local: scope('sumSeries(bku.*.local)'), app_disk: scope('sumSeries(bku.*.app_disk)') }}
+         servicePaths={{ local: scope('sumSeries(bku.*.local_bytes)'), app_disk: scope('sumSeries(bku.*.app_disk_bytes)') }}
          pivotPath=''
          planDbu={planBku}
          height={300}
          className={`${styles.graph} ${styles.multiMetricGraph}`}
-         title="Backup storage — BKU (local backups on the cluster pool; plan = prov-db-bku)"
+         title="Backup storage — BKU (local backups + failover app disks, as billed; plan = prov-db-bku)"
        />
         {/* Backup archive (BAU) — what restic holds OFF the cluster on S3/SFTP, after
             deduplication. Same 20 GB unit, NO plan (no plan line): tracked and billed on
