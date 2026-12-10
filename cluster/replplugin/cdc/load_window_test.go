@@ -27,6 +27,7 @@ type windowDest struct {
 	running, maxRunning int
 	rows                map[int64]int64
 	deletes             map[int64]int
+	writes              map[int64]int
 	failOnce            map[int64]bool
 	concurrent          bool
 }
@@ -55,6 +56,7 @@ func (d *windowDest) Apply(_ context.Context, _ *sqlx.Conn, _, _ string, t wire.
 	if fail {
 		return "", errors.New("write refused")
 	}
+	d.writes[seq]++
 	if t.Deletes != "" {
 		d.deletes[seq]++
 	}
@@ -102,7 +104,7 @@ func windowStream(t *testing.T, q Transport, idx wire.Index, from int64, parts, 
 
 func newWindowApplier(t *testing.T, threads int) (*applier, *windowDest, wire.Index) {
 	idx := wire.Index{Name: "logs", Mode: wire.IndexModeTable, Schema: "s", Table: "t"}
-	d := &windowDest{rows: map[int64]int64{}, deletes: map[int64]int{}, failOnce: map[int64]bool{}, concurrent: true}
+	d := &windowDest{rows: map[int64]int64{}, deletes: map[int64]int{}, writes: map[int64]int{}, failOnce: map[int64]bool{}, concurrent: true}
 	dir := t.TempDir()
 	a := &applier{dest: d, cfg: wire.Config{Threads: threads, Indexes: []wire.Index{idx}}, path: filepath.Join(dir, "p.toml"), tr: &diskQueue{dir: filepath.Join(dir, "q"), maxPending: mbBytes(0)}}
 	return a, d, idx
@@ -186,8 +188,10 @@ func TestLoadWindowFailure(t *testing.T) {
 	if done.Seq != last || done.Paused[indexID(idx)] != "" {
 		t.Fatalf("applied to %d, paused %v", done.Seq, done.Paused)
 	}
-	if d.deletes[4] != 1 || d.deletes[5] != 2 || d.deletes[8] != 0 {
-		t.Fatalf("the parts applied again delete their keys first, the next window does not: %v", d.deletes)
+	// part 5 ran beside the failing 4 or had not started when 4 failed: written once or twice,
+	// each write after its keys deleted
+	if d.deletes[4] != 1 || d.writes[5] < 1 || d.deletes[5] != d.writes[5] || d.deletes[8] != 0 {
+		t.Fatalf("the parts applied again delete their keys first, the next window does not: deletes %v, writes %v", d.deletes, d.writes)
 	}
 }
 
