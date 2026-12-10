@@ -69,6 +69,9 @@ export const DataTable = React.memo(function DataTable({
     enableExpanding: enableExpanding,
     getGroupedRowModel: getGroupedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
+    // the rows of a polled table come back as a new array at each poll: the table must not close
+    // the open details then (its default resets the expanded state on every new data)
+    autoResetExpanded: false,
     getRowCanExpand: (row) => (renderDetails ? !!renderDetails(row.original) : false) || (enableExpandingNoSubRows ? true : row.subRows?.length > 0),
     onGroupingChange: setGrouping,
     onSortingChange: lockSorting ? undefined : setSorting,

@@ -28,8 +28,9 @@ export const loadingBadge = (l) => {
   const pct = l.percent >= 0 ? ` ${l.percent}%` : ''
   return (
     <span title={`${word.toLowerCase()}: ${l.phase}${l.note ? ` (${l.note})` : ''}`}>
-      <Badge colorScheme='blue' variant='solid' fontSize='0.65rem'>
+      <Badge colorScheme='blue' variant='solid' fontSize='0.65rem' whiteSpace='normal' lineHeight='1.2' textAlign='center'>
         {word}
+        {pct && <br />}
         {pct}
       </Badge>
     </span>
