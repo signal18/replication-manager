@@ -32,9 +32,6 @@ func (cluster *Cluster) RemoveServerFromIndex(index int) {
 }
 
 func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
-	if cluster.InImmutableServerList(host, port) {
-		return fmt.Errorf("server %s:%s: %w", host, port, ErrServerListImmutable) // nothing removed, in memory either
-	}
 	newServers := make([]*ServerMonitor, 0)
 	newList := make([]string, 0)
 	index := -1
@@ -53,9 +50,14 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		newList = append(newList, srv.HostCnf)
 	}
 
+	if index >= 0 && cluster.inImmutableServerList(dropped) {
+		// the entry it was made from is in the system config list (a short name there, the
+		// server's FQDN here): refused, nothing removed, in memory either
+		return fmt.Errorf("server %s:%s: %w", host, port, ErrServerListImmutable)
+	}
 	if index >= 0 {
 		cluster.Conf.Hosts = strings.Join(newList, ",")
-		cluster.recordServerRemoved(host+":"+port, cluster.Conf.Hosts)
+		cluster.recordServerRemoved(dropped.HostCnf, cluster.Conf.Hosts)
 		cluster.StateMachine.SetFailoverState()
 		cluster.Lock()
 		cluster.Servers = newServers

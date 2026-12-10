@@ -41,7 +41,7 @@ func TestServerListDynamic(t *testing.T) {
 // a server of the system list cannot, and nothing is removed.
 func TestServerListImmutable(t *testing.T) {
 	c := serverListCluster("db1:3306,db2")
-	if !c.ServerListImmutable() || !c.InImmutableServerList("db2", "3306") || c.InImmutableServerList("db3", "3306") {
+	if !c.ServerListImmutable() || !c.inImmutableServerList(&ServerMonitor{HostCnf: "db2:3306"}) || c.inImmutableServerList(&ServerMonitor{HostCnf: "db3:3306"}) {
 		t.Fatal("the system config list")
 	}
 	c.Conf.Hosts = "db1:3306,db2,db3:3306"
@@ -64,13 +64,16 @@ func TestServerListImmutable(t *testing.T) {
 	if got := c.hostsWithAdded(); got != "db1:3306,db2,db3:3306" {
 		t.Fatalf("an added server listed twice: %q", got)
 	}
-	// a server of the system list: refused, the in-memory list untouched
+	// a server of the system list, monitored by its FQDN (made from the short entry "db2"):
+	// refused, the in-memory list and servers untouched
+	db2 := &ServerMonitor{Host: "db2.c1.svc.cloud18", Port: "3306", HostCnf: "db2"}
+	c.Servers = []*ServerMonitor{db2}
 	before := c.Conf.Hosts
-	if err := c.RemoveServerMonitor("db2", "3306"); !errors.Is(err, ErrServerListImmutable) {
+	if err := c.RemoveServerMonitor("db2.c1.svc.cloud18", "3306"); !errors.Is(err, ErrServerListImmutable) {
 		t.Fatalf("removal of a system config server: %v", err)
 	}
-	if c.Conf.Hosts != before {
-		t.Fatalf("list changed by a refused removal: %q", c.Conf.Hosts)
+	if c.Conf.Hosts != before || len(c.Servers) != 1 {
+		t.Fatalf("changed by a refused removal: %q, %d servers", c.Conf.Hosts, len(c.Servers))
 	}
 	// an added server: removed from the added list
 	c.recordServerRemoved("db3:3306", "db1:3306,db2")

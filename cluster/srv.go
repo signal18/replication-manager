@@ -82,7 +82,7 @@ type ServerMonitor struct {
 	poolPort                    string                   `json:"-"`           // port the global pool Conn was opened on, written by Ping (#2150)
 	MonitorPort                 string                   `json:"monitorPort"` // port of repman's last monitoring connection: the extra port, or Port when unset or in fallback (#2150)
 	Host                        string                   `json:"host" groups:"apps"`
-	HostCnf                     string                   `json:"-"` // used to store host from config file
+	HostCnf                     string                   `json:"hostCnf"` // the entry of db-servers-hosts this server was made from (the GUI tells a system config server by it)
 	Port                        string                   `json:"port" groups:"apps"`
 	TunnelPort                  string                   `json:"tunnelPort"`
 	IP                          string                   `json:"ip"`
