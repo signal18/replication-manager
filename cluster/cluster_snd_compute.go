@@ -20,14 +20,15 @@ import (
 // Proxies and apps are the two Compute kinds; both read their APUReading from the
 // ResourceManager (survives ServerMonitor/Cluster recreation) and emit every tick.
 
-// computeTokenReplacer sanitises a unit name into a graphite path token, matching the
-// DB hostname sanitiser in GetDatabaseMetrics so the two metric trees are consistent.
-var computeTokenReplacer = strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
+// graphiteTokenReplacer: what a name may not carry in a graphite path segment, and what replaces it.
+var graphiteTokenReplacer = strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
 
-// GraphiteComputeToken sanitises a name into the graphite path token used by the Compute/APU and
-// per-agent series (apu.<cluster>.<unit>, resourcemanager.agent.<AGENT>). Exported so the API can
-// hand the GUI the EXACT token the emission keys on (one sanitiser, no Go/JS or cross-pkg drift).
-func GraphiteComputeToken(s string) string { return computeTokenReplacer.Replace(s) }
+// GraphiteToken: a name as one segment of a graphite path, the ONE cleaner of every series repman
+// writes: a database server's host (mysql.<host>, dbu.<cluster>.<host>: graphiteHostname), a
+// proxy's backend (proxy.<type><id>.<rw|ro>-<backend>), a Compute unit (apu.<cluster>.<unit>), an
+// app (app.<cluster>.<app>), a network unit, an agent, a backup's table. Exported so the API hands
+// the GUI the exact token a series keys on; the GUI's carbonHost (Pages/Graphs) is its mirror.
+func GraphiteToken(s string) string { return graphiteTokenReplacer.Replace(s) }
 
 // consumedAPUForEmit mirrors ConsumedDBUForEmit on the Compute track: floor each axis at
 // 1 (the reserved restart minimum) so a unit that is down or has not yet pushed still
@@ -64,7 +65,7 @@ func (cluster *Cluster) computeUnitMetrics(name string, r *APUReading, down bool
 	// splice the identical string and always match (no Go/JS sanitiser, robust even to a dot in
 	// the name). Only the unit segment is sanitised (it is matched by the scope wildcard). Applied
 	// to APU only for now; migrating mysql.* to this shape is a separate change.
-	token := cluster.Name + "." + computeTokenReplacer.Replace(name)
+	token := cluster.Name + "." + GraphiteToken(name)
 	apu, cpu, mem, disk := consumedAPUForEmit(r, down)
 	cores, memBytes, diskBytes := rawResourceAPUForEmit(r, down)
 
@@ -87,7 +88,7 @@ func (cluster *Cluster) computeUnitMetrics(name string, r *APUReading, down bool
 // Compute unit, or plan_dbu / dbu for a stateful app on the DBU track. No field on the
 // app: the unit count is tracked here, never stored (Stéphane 2026-09-29).
 func (cluster *Cluster) computeUnitPlanMetrics(name string, k AppKey, ts int64) []graphite.Metric {
-	token := cluster.Name + "." + computeTokenReplacer.Replace(name)
+	token := cluster.Name + "." + GraphiteToken(name)
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
 	var out []graphite.Metric
 	if r := cluster.resources.GetAppPlan(k); r != nil {
@@ -136,7 +137,7 @@ func (cluster *Cluster) CollectComputeMetrics() {
 	// is sumSeries(resourcemanager.*.plan_apu) and overcommit is DERIVED at query time (plan vs
 	// sumSeries(apu.*.apu)) -- no server-side aggregation. Uppercased token, scoped like the DBU
 	// plan + apu.<name> series.
-	ctoken := strings.ToUpper(computeTokenReplacer.Replace(cluster.Name))
+	ctoken := strings.ToUpper(GraphiteToken(cluster.Name))
 	planAPU := 0.0
 	if cluster.resources != nil {
 		planAPU = cluster.resources.AppPlanByCluster(cluster.Name).Apu
@@ -209,7 +210,7 @@ func (cluster *Cluster) CollectPerAgentMetrics() {
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
 	var metrics []graphite.Metric
 	for agent := range agents {
-		tok := computeTokenReplacer.Replace(agent)
+		tok := GraphiteToken(agent)
 		metrics = append(metrics,
 			graphite.NewMetric(fmt.Sprintf("resourcemanager.agent.%s.dbu", tok), f(cluster.resources.ConsumedByAgent(agent).Dbu), ts),
 			graphite.NewMetric(fmt.Sprintf("resourcemanager.agent.%s.apu", tok), f(cluster.resources.AppConsumedByAgent(agent).Apu), ts),

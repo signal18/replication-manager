@@ -457,7 +457,7 @@ func (cluster *Cluster) emitBackupTableRates(server *ServerMonitor, p *BackupPro
 		if r.BytesPerS <= 0 {
 			continue
 		}
-		path := fmt.Sprintf("backup.%s.%s.%s.bytes_per_s", cluster.Name, computeTokenReplacer.Replace(server.Name), computeTokenReplacer.Replace(r.Table))
+		path := fmt.Sprintf("backup.%s.%s.%s.bytes_per_s", cluster.Name, GraphiteToken(server.Name), GraphiteToken(r.Table))
 		metrics = append(metrics, graphite.NewMetric(path, strconv.FormatFloat(r.BytesPerS, 'f', 0, 64), ts))
 	}
 	if len(metrics) > 0 {

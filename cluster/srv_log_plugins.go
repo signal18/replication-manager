@@ -28,16 +28,12 @@ import (
 
 // graphiteHostname returns the metric-safe hostname for the server: the <host> of its
 // mysql.<host>.* graphite series (srv_snd.go), published to the dashboard as
-// graphiteHost (#2063). The only place it is computed.
+// graphiteHost (#2063). The only place it is computed, through the one cleaner (GraphiteToken).
 func (server *ServerMonitor) graphiteHostname() string {
 	if server.Variables == nil {
 		return ""
 	}
-	replacer := strings.NewReplacer(
-		"`", "", "?", "", " ", "_", ".", "-",
-		"(", "-", ")", "-", "/", "_", "<", "-", "'", "-", `"`, "-",
-	)
-	return replacer.Replace(server.Variables.Get("HOSTNAME"))
+	return GraphiteToken(server.Variables.Get("HOSTNAME"))
 }
 
 // graphiteAPIURL returns the base URL of the carbon API, or "" when disabled.

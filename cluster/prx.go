@@ -631,33 +631,37 @@ func (cluster *Cluster) initProxies() {
 	}
 }
 
+// proxyBackend: one backend row of a proxy with its side, rw (a writer) or ro (a reader).
+type proxyBackend struct {
+	side string
+	Backend
+}
+
+// backends: the proxy's backend rows, writers then readers, the one walk of FetchStats (the proxy.*
+// series) and ingestNetFromBackends (the network units).
+func (proxy *Proxy) backends() []proxyBackend {
+	out := make([]proxyBackend, 0, len(proxy.BackendsWrite)+len(proxy.BackendsRead))
+	for _, b := range proxy.BackendsWrite {
+		out = append(out, proxyBackend{"rw", b})
+	}
+	for _, b := range proxy.BackendsRead {
+		out = append(out, proxyBackend{"ro", b})
+	}
+	return out
+}
+
 func (proxy *Proxy) FetchStats() {
 	metrics := make([]graphite.Metric, 0)
-
-	for _, wbackend := range proxy.BackendsWrite {
-		/*
-			This replacer is for graphite metric title, and will replace unwanted string from hostname.
-			Replace [`?] with empty string
-			Replace spaces and / with underscore _
-			Replace [.()<'":] with dash -
-			Result will be clean hostname ie from 172.18.0.2:3306 to 172-18-0-2-3306
-		*/
-		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
-		server := "rw-" + replacer.Replace(wbackend.PrxName)
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteIn, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
+	now := time.Now().Unix()
+	for _, b := range proxy.backends() {
+		// the backend as a graphite segment: rw-172-18-0-2-3306
+		path := fmt.Sprintf("proxy.%s%s.%s-%s.", proxy.Type, proxy.Id, b.side, GraphiteToken(b.PrxName))
+		metrics = append(metrics,
+			graphite.NewMetric(path+"bytes_send", b.PrxByteOut, now),
+			graphite.NewMetric(path+"bytes_received", b.PrxByteIn, now),
+			graphite.NewMetric(path+"connections", b.PrxConnections, now),
+			graphite.NewMetric(path+"latency", b.PrxLatency, now))
 	}
-	for _, wbackend := range proxy.BackendsRead {
-		replacer := strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
-		server := "ro-" + replacer.Replace(wbackend.PrxName)
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_send", proxy.Type, proxy.Id, server), wbackend.PrxByteOut, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.bytes_received", proxy.Type, proxy.Id, server), wbackend.PrxByteIn, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.connections", proxy.Type, proxy.Id, server), wbackend.PrxConnections, time.Now().Unix()))
-		metrics = append(metrics, graphite.NewMetric(fmt.Sprintf("proxy.%s%s.%s.latency", proxy.Type, proxy.Id, server), wbackend.PrxLatency, time.Now().Unix()))
-	}
-
 	proxy.GetCluster().AddMetrics(metrics)
 }
 

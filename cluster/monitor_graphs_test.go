@@ -162,3 +162,18 @@ func TestProxyGraphs(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+// The one graphite cleaner: a backend, a host, a unit name each become one path segment; a proxy's
+// backends are walked writers then readers, each with its side (FetchStats and the network units).
+func TestGraphiteTokenAndProxyBackends(t *testing.T) {
+	for in, want := range map[string]string{"172.18.0.2:3306": "172-18-0-2-3306", "db1.dm-dwh.svc.rs1": "db1-dm-dwh-svc-rs1", "a b/c(d)`?": "a_b_c-d-"} {
+		if got := GraphiteToken(in); got != want {
+			t.Errorf("GraphiteToken(%q) = %q, want %q", in, got, want)
+		}
+	}
+	p := &Proxy{BackendsWrite: []Backend{{PrxName: "w1"}}, BackendsRead: []Backend{{PrxName: "r1"}, {PrxName: "r2"}}}
+	b := p.backends()
+	if len(b) != 3 || b[0].side != "rw" || b[0].PrxName != "w1" || b[1].side != "ro" || b[2].PrxName != "r2" {
+		t.Fatalf("%+v", b)
+	}
+}

@@ -81,13 +81,13 @@ function Graphs({ selectedCluster, onOpenSettings }) {
   //console.log("selectedCluster:", selectedCluster);
   const [context, setContext] = useState(null)
 
-  // Scope every graphite target to the servers of the selected cluster.
-  // The carbon metric host is the DB HOSTNAME uppercased with '.' -> '-'
-  // (see cluster/srv_snd.go graphiteHostname). Without this the page used the
-  // bare 'mysql.*' wildcard, so maxSeries/sumSeries aggregated across the WHOLE
+  // Scope every graphite target to the servers of the selected cluster. carbonHost is the mirror
+  // of the back end's one graphite cleaner (cluster GraphiteToken: ` and ? dropped, . ( ) < ' " :
+  // to -, space and / to _), on the upper-cased name as the DB HOSTNAME is written. Without this
+  // the page used the bare 'mysql.*' wildcard, so maxSeries/sumSeries aggregated across the WHOLE
   // fleet and a cluster's graph showed another cluster's numbers (#1756).
   const carbonHost = (h) =>
-    (h || '').toUpperCase().replace(/[`?()'"<]/g, '-').replace(/\./g, '-').replace(/[ /]/g, '_')
+    (h || '').toUpperCase().replace(/[`?]/g, '').replace(/[.()<'":]/g, '-').replace(/[ /]/g, '_')
   // Scope a whole-fleet 'mysql.*' to THIS cluster by its NAME, which is embedded in
   // every carbon host id ('DB<n>-<CLUSTER>-SVC-CLOUD18'): match 'mysql.*-<CLUSTER>-*'.
   // ONE wildcard pattern -- NOT a '{a,b,c}' brace, which go-graphite expands into several

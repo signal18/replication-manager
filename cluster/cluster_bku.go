@@ -208,7 +208,7 @@ func (cluster *Cluster) CollectBackupUnitMetrics() {
 	ts := time.Now().Unix()
 	f := func(v float64, prec int) string { return strconv.FormatFloat(v, 'f', prec, 64) }
 	if r := cluster.BackupUnits; r != nil {
-		ctoken := strings.ToUpper(computeTokenReplacer.Replace(cluster.Name))
+		ctoken := strings.ToUpper(GraphiteToken(cluster.Name))
 		cluster.AddMetrics([]graphite.Metric{
 			graphite.NewMetric(fmt.Sprintf("resourcemanager.%s.plan_bku", ctoken), strconv.Itoa(r.Plan), ts),
 			graphite.NewMetric(fmt.Sprintf("bku.%s.local", cluster.Name), f(r.BkuLocal, 4), ts),

@@ -574,7 +574,7 @@ func (repman *ReplicationManager) handlerMuxGlobalResources(w http.ResponseWrite
 	// Agent list + the exact graphite token each per-agent series is keyed on (one sanitiser).
 	agentList := make([]globalResourcesAgent, 0)
 	for _, a := range rm.Agents() {
-		agentList = append(agentList, globalResourcesAgent{Name: a, Token: cluster.GraphiteComputeToken(a), Cores: agentCores[a]})
+		agentList = append(agentList, globalResourcesAgent{Name: a, Token: cluster.GraphiteToken(a), Cores: agentCores[a]})
 	}
 
 	resp := globalResourcesResponse{

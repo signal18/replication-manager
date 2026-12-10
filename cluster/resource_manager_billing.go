@@ -467,7 +467,7 @@ func unitRate(plan, billable, price float64, overPct, underPct int) float64 {
 }
 
 func billingToken(name string) string {
-	return strings.ToUpper(computeTokenReplacer.Replace(name))
+	return strings.ToUpper(GraphiteToken(name))
 }
 
 // RecordUsage is the per-tick push of one cluster: prices the families, accrues the

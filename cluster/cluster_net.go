@@ -214,7 +214,7 @@ func (cluster *Cluster) emitNetMetrics(r *NetReading) {
 	}
 	ts := r.WindowEnd.Unix()
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
-	unit := fmt.Sprintf("net.%s.%s.%s", cluster.Name, r.Kind, computeTokenReplacer.Replace(r.Name))
+	unit := fmt.Sprintf("net.%s.%s.%s", cluster.Name, r.Kind, GraphiteToken(r.Name))
 	rx, tx := cluster.NetClusterMbps(r.ReceivedAt)
 	cluster.AddMetrics([]graphite.Metric{
 		graphite.NewMetric(unit+".rx_mbps", f(r.RxMbps), ts),
@@ -234,7 +234,7 @@ func (proxy *Proxy) ingestNetFromBackends() {
 		return
 	}
 	var rx, tx uint64
-	for _, b := range append(append([]Backend{}, proxy.BackendsWrite...), proxy.BackendsRead...) {
+	for _, b := range proxy.backends() {
 		in, _ := strconv.ParseUint(strings.TrimSpace(b.PrxByteIn), 10, 64)
 		out, _ := strconv.ParseUint(strings.TrimSpace(b.PrxByteOut), 10, 64)
 		rx += in

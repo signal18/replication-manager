@@ -65,7 +65,7 @@ const maxMonitorGraphs = 24
 // raw as in apu.<cluster>.<app> (the page splices the same string), the app name sanitised by the
 // one compute token replacer.
 func appGraphitePath(clusterName, appName string) string {
-	return "app." + clusterName + "." + GraphiteComputeToken(appName)
+	return "app." + clusterName + "." + GraphiteToken(appName)
 }
 
 // productGraphs: the graphs the product monitor declares, capped (F4).
