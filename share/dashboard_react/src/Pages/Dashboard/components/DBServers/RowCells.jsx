@@ -1,5 +1,5 @@
-import { Badge } from '@chakra-ui/react'
 import ChildMark from './ChildMark'
+import TagPill from '../../../../components/TagPill'
 import RepmanSignal from '../../../../components/Icons/RepmanSignal'
 import DBFlavourIcon from '../../../../components/Icons/DBFlavourIcon'
 import ServerStatus, { stateWordOf } from '../../../../components/ServerStatus'
@@ -24,17 +24,22 @@ export const rowBadge = (row) =>
   )
 
 // loadingBadge: an index link whose index is reloading (a version built beside the live one) or
-// loading (its init in place), at a glance in the status cell: RELOADING 42%, its phase in the title
+// loading (its init in place), at a glance in the status cell: RELOADING then 42% under it, its
+// phase in the title. The badge of every row (TagPill, as MASTER and SLAVE), blinking while it runs
+// (TagPill's blink, none under prefers-reduced-motion); the row's own badge comes back when it ends.
 export const loadingBadge = (l) => {
   const word = l.kind === 'reload' ? 'RELOADING' : 'LOADING'
-  const pct = l.percent >= 0 ? ` ${l.percent}%` : ''
+  const pct = l.percent >= 0 ? `${l.percent}%` : ''
+  const text = (
+    <span className='tagpill-text'>
+      <span className='tagpill-text' style={{ whiteSpace: 'nowrap' }}>{word}</span>
+      {pct && <br />}
+      {pct && <span className='tagpill-text'>{pct}</span>}
+    </span>
+  )
   return (
     <span title={`${word.toLowerCase()}: ${l.phase}${l.note ? ` (${l.note})` : ''}`}>
-      <Badge colorScheme='blue' variant='solid' fontSize='0.65rem' whiteSpace='normal' lineHeight='1.2' textAlign='center'>
-        {word}
-        {pct && <br />}
-        {pct}
-      </Badge>
+      <TagPill colorScheme='blue' text={text} isBlinking={true} />
     </span>
   )
 }

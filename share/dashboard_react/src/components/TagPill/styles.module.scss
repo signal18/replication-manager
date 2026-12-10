@@ -15,4 +15,10 @@ span.tag {
   &.blinking {
     animation: blink 1s infinite;
   }
+  // no blinking for a viewer who asked for less motion
+  @media (prefers-reduced-motion: reduce) {
+    &.blinking {
+      animation: none;
+    }
+  }
 }
