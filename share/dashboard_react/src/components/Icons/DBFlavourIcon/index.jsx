@@ -3,7 +3,7 @@ import { Box, Tooltip } from '@chakra-ui/react'
 import { GrMysql } from 'react-icons/gr'
 import { SiApachekafka, SiClickhouse, SiElasticsearch, SiMariadbfoundation, SiPostgresql, SiRabbitmq, SiRedis } from 'react-icons/si'
 import RMIconButton from '../../RMIconButton'
-import { manticoreMark, memcachedMark, valkeyMark } from '../ProductMarks'
+import { manticoreMark, memcachedMark, rustfsMark, valkeyMark } from '../ProductMarks'
 import styles from './styles.module.scss'
 import { useTheme } from '../../../ThemeProvider'
 
@@ -31,6 +31,7 @@ const productMarks = {
   valkey: { image: valkeyMark, name: 'Valkey' },
   memcached: { image: memcachedMark, name: 'Memcached', size: 22 },
   manticore: { image: manticoreMark, name: 'Manticore Search' },
+  rustfs: { image: rustfsMark, name: 'RustFS' },
   // Simple Icons' marks (react-icons/si), filled at 24 px in the seal's box like the image marks
   elasticsearch: { icon: SiElasticsearch, name: 'Elasticsearch', size: 24 },
   kafka: { icon: SiApachekafka, name: 'Apache Kafka', size: 24 },
