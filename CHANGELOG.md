@@ -93,6 +93,10 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- Memcached keeps its data in memory only: after a Memcached restart, the CDC index is filled again as rows
+  change; reload the index to make it complete. Deletes of rows indexed before the restart can be missed: set a
+  TTL, available as an option of the Memcached CDC plugin (`target_ttl`) and in the Memcached moduleset.
+- The second Memcached copy stays empty (writes go through the app's single service address).
 - Some regression tests are still unclassified (they run on every cluster); the MariaDB/MySQL switchover,
   failover, semi-sync, cookie, restic and direct-reseed tests are now limited to MariaDB/MySQL clusters.
 
