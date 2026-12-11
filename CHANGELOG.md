@@ -47,6 +47,8 @@ published.
 - Login follows the stored password of the person's account, never a grant.
 
 ### Fixed
+- CDC to an analytic child: the source's variables map is refilled in place, so a reader in the middle of a
+  refresh no longer sees `log_bin` missing and raises a false ERR00130 that stopped and restarted the CDC links.
 - Failover on a named replication channel applies the candidate's whole relay log before promotion.
 - A rejoin whose crash record has no election GTID, and a configuration push of a tag running beside a server
   list rebuild, no longer stop replication-manager: both panics are recovered and the server list is rebuilt
