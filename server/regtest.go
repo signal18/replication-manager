@@ -181,6 +181,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testFailoverSemisyncAutoRejoinUnsafeMSMXXXRXMSM" {
 				res = regtest.TestFailoverSemisyncAutoRejoinUnsafeMSMXXXRXMSM(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testFailoverForgetTopologyDuringPromotion" {
+				res = regtest.TestFailoverForgetTopologyDuringPromotion(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testFailoverAssyncAutoRejoinNoGtid" {
 				res = regtest.TestFailoverAssyncAutoRejoinNoGtid(cl, test.ConfigFile, &test)
 			}
