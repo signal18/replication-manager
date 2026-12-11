@@ -685,6 +685,9 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	defer cluster.replPluginInitCopyMu.Unlock()
 	dst := cluster.replPluginInitCopyDir(parent, encInfo.ModTime())
 	if ok, err := splitdump.Detect(dst); err == nil && ok {
+		// the copy serves one more init: its age starts again (cleanReplPluginInitCopies)
+		now := time.Now()
+		os.Chtimes(dst, now, now)
 		return dst
 	}
 	tmp, cleanup, err := p.resolveRestoreArtifactPath(enc)
@@ -698,13 +701,20 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	}
 	os.RemoveAll(dst)
 	if err := os.Rename(tmp, dst); err != nil {
-		// the backup folder on another filesystem than the working directory: copied instead
-		if cerr := misc.CopyDir(tmp, dst); cerr != nil {
-			os.RemoveAll(dst)
+		// the backup folder on another filesystem than the working directory: copied beside dst,
+		// then renamed, so a copy cut by a stop is never taken for a whole dump
+		part := dst + ".copying"
+		os.RemoveAll(part)
+		cerr := misc.CopyDir(tmp, part)
+		if cerr == nil {
+			os.Chmod(part, 0700)
+			cerr = os.Rename(part, dst)
+		}
+		if cerr != nil {
+			os.RemoveAll(part)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "The encrypted split dump of %s not kept for the index init: %s", parent, cerr)
 			return ""
 		}
-		os.Chmod(dst, 0700)
 	}
 	if ok, err := splitdump.Detect(dst); err != nil || !ok {
 		return ""
