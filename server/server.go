@@ -3453,7 +3453,9 @@ func (repman *ReplicationManager) Run() error {
 			go repman.ReloadOpenSVCStats()
 		}
 
-		if counter%60 != 0 && repman.Status == ConstMonitorActif && repman.clusterWaitsConfigSave() {
+		// at most every 5 ticks: a cycle that does not complete a waiter's save (a save error)
+		// is retried at that pace until the waiter gives up, never on every tick
+		if counter%60 != 0 && counter%5 == 0 && repman.Status == ConstMonitorActif && repman.clusterWaitsConfigSave() {
 			repman.configSyncGate(false, false)
 		}
 

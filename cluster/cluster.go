@@ -464,6 +464,7 @@ type Cluster struct {
 	inBootstrapReplication              atomic.Int32                `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
 	inPasswordRotation                  atomic.Bool                 `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
 	configSaveWaiters                   atomic.Int32                `json:"-"` // WaitConfigSaved callers waiting for the config-sync gate
+	configSaveAskedAt                   atomic.Int64                `json:"-"` // unix nanoseconds: the last WaitConfigSaved ask
 	configSavedAsOf                     atomic.Int64                `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
 	inOptimizeTables                    bool                        `json:"inOptimizeTables" groups:"web"`
 	inAnalyzeTables                     bool                        `json:"inAnalyzeTables" groups:"web"`
@@ -2472,9 +2473,14 @@ func (cluster *Cluster) ConfigSavedAsOf() time.Time {
 	return time.Time{}
 }
 
-// WaitsConfigSave tells whether a WaitConfigSaved is waiting for the config-sync gate.
+// WaitsConfigSave tells whether a WaitConfigSaved is waiting for the config-sync gate and no save
+// completed since it asked: one early gate cycle per request, never a cycle every tick for a
+// waiter already served.
 func (cluster *Cluster) WaitsConfigSave() bool {
-	return cluster.configSaveWaiters.Load() > 0
+	if cluster.configSaveWaiters.Load() <= 0 {
+		return false
+	}
+	return cluster.configSavedAsOf.Load() <= cluster.configSaveAskedAt.Load()
 }
 
 // configSaveWaitFloor is the shortest wait of WaitConfigSaved (a variable for the tests).
@@ -2487,9 +2493,10 @@ var configSaveWaitFloor = 30 * time.Second
 // standby repman never saves.
 func (cluster *Cluster) WaitConfigSaved() error {
 	// the gate runs its next cycle a tick later instead of at its period while someone waits
+	asked := time.Now()
+	cluster.configSaveAskedAt.Store(asked.UnixNano())
 	cluster.configSaveWaiters.Add(1)
 	defer cluster.configSaveWaiters.Add(-1)
-	asked := time.Now()
 	cluster.Save()
 	wait := 2 * time.Duration(cluster.Conf.MonitoringTicker) * 60 * time.Second
 	if wait < configSaveWaitFloor {

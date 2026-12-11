@@ -71,3 +71,24 @@ func TestSaveTestConfOwnsItsFlagMaps(t *testing.T) {
 		t.Fatalf("restored dynamic flag: %v", got)
 	}
 }
+
+// A waiter asks one early gate cycle: once a save completed after its ask, it asks no more.
+func TestWaitsConfigSaveOncePerAsk(t *testing.T) {
+	c := &Cluster{Name: "a", Conf: &config.Config{}}
+	if c.WaitsConfigSave() {
+		t.Fatal("no waiter")
+	}
+	c.configSaveAskedAt.Store(100)
+	c.configSaveWaiters.Add(1)
+	if !c.WaitsConfigSave() {
+		t.Fatal("a waiter with no save since its ask")
+	}
+	c.configSavedAsOf.Store(200)
+	if c.WaitsConfigSave() {
+		t.Fatal("a save completed after the ask: served")
+	}
+	c.configSaveWaiters.Add(-1)
+	if c.WaitsConfigSave() {
+		t.Fatal("the waiter left")
+	}
+}
