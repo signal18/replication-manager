@@ -143,7 +143,9 @@ func (regtest *RegTest) TestAppMonitorProduct(cl *cluster.Cluster, conf string, 
 		logf(config.LvlErr, "TEST app-monitor-product: FAIL product status: kind %s role %s %+v", app.Kind(), app.Role(), st)
 		return false
 	}
-	if !hasErr(cluster.ErrAppProductNoMaxMemory) {
+	// the finding becomes a state after the debounce (appErrorDebounceThreshold consecutive checks):
+	// wait for it as for the status
+	if !waitFor(func() bool { return hasErr(cluster.ErrAppProductNoMaxMemory) }) {
 		logf(config.LvlErr, "TEST app-monitor-product: FAIL no maxmemory did not open %s", cluster.ErrAppProductNoMaxMemory)
 		return false
 	}
