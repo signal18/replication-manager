@@ -676,8 +676,9 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 		cluster.Topology = cluster.GetTopologyFromConf()
 	}
 
-	// Check if topology match target and don't allow failover if not matching
-	// This will prevent unwanted failover in case of missconfiguration
+	// The discovered topology differs from the declared target: an ERROR state until the
+	// operator bootstraps replication, rejoins a server or changes the target (the state
+	// itself gates nothing)
 	if cluster.HasDiscoverTopologyMismatchTarget() {
 		cluster.SetState("ERR00092", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 	}

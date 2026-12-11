@@ -1624,8 +1624,11 @@ func (cluster *Cluster) tickBody() {
 		cluster.EmitAppErrors()
 		cluster.refreshMonitoredApps()
 
+		// ERR00092 is ERROR, as discovery raises it: the cluster does not run the topology it is
+		// declared with, and stays so until the operator bootstraps replication, rejoins a server
+		// or changes the target (one code, one severity)
 		if cluster.HasDiscoverTopologyMismatchTarget() {
-			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
+			cluster.SetState("ERR00092", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 		}
 
 		// AddChildServers can't be done before TopologyDiscover. The child servers it adds are ignored here: they take no part in this cluster's election (electFailoverCandidate)

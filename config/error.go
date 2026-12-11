@@ -45,7 +45,7 @@ var ClusterError = map[string]string{
 	"ERR00007":  "User must have REPLICATION SLAVE privilege on %s",
 	"ERR00008":  "User must have SUPER privilege on %s",
 	"ERR00009":  "User must have RELOAD privilege on %s",
-	"ERR00010":  "Could not find a slave in topology",
+	"ERR00010":  "Could not find a slave in topology: bootstrap replication or rejoin a server",
 	"ERR00011":  "Found multiple masters in topology but not explicitly setup",
 	"ERR00012":  "Could not find a master in topology",
 	"ERR00013":  "Binary log disabled on slave: %s",
