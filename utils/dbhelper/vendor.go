@@ -395,36 +395,9 @@ func (v *PostgreSQLVendor) GetReplicationStatusQuery(channel string) string {
 	if channel == "" {
 		channel = "alltables"
 	}
-	// Complex PostgreSQL query - the one you selected
-	return `SELECT
-		ss.subname as "Connection_name",
-		ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[2],'host=') as "Master_Host",
-		ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[4],'port=') as "Master_Port",
-		ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[3],'user=') as "Master_User",
-		'master.' || pg_walfile_name(ss.received_lsn) as "Master_Log_File",
-		(SELECT file_offset FROM pg_walfile_name_offset(ss.received_lsn)) as "Read_Master_Log_Pos",
-		'master.' || pg_walfile_name(ss.latest_end_lsn) as "Relay_Master_Log_File",
-		CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_IO_Running",
-		CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_SQL_Running",
-		(SELECT file_offset FROM pg_walfile_name_offset(ss.latest_end_lsn)) as "Exec_Master_Log_Pos",
-		CASE WHEN latest_end_lsn = received_lsn THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master",
-		'' as "Last_IO_Errno",
-		'' as "Last_SQL_Errno",
-		'' as "Last_SQL_Error",
-		0 "Master_Server_Id",
-		'Slave_Pos' as "Using_Gtid",
-		'0-0-' || ('x'|| replace(text(ss.received_lsn), '/' ,''))::bit(64)::bigint as "Gtid_IO_Pos",
-		'0-0-' || ('x'|| replace(text(ss.latest_end_lsn), '/' ,''))::bit(64)::bigint as "Gtid_Slave_Pos",
-		1 as "Slave_heartbeat_period",
-		'' as "Slave_SQL_Running_State",
-		ros.external_id
-	FROM pg_replication_origin_status ros
-		LEFT JOIN (
-			pg_catalog.pg_stat_subscription ss
-				INNER JOIN pg_catalog.pg_subscription s
-				ON ss.subname = s.subname
-		) ON ros.external_id='pg_' || ss.subid::text,
-		(SELECT count(*) as nbrep FROM pg_stat_subscription) AS sqt
+	// the rows need postgresSubscriptionSource: the source host, port and user are read from the
+	// subscription's connection string
+	return postgresSubscriptionStatusQuery + `
 	WHERE ss.subname = '` + channel + `'`
 }
 

@@ -524,35 +524,7 @@ func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (Sla
 						CASE WHEN latest_end_lsn = received_lsn   THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master"
 					from pg_catalog.pg_stat_subscription`
 			*/
-			query = `SELECT
-								ss.subname as "Connection_name",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[2],'host=') as "Master_Host",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[4],'port=') as "Master_Port",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[3],'user=') as "Master_User",
-								'master.' || pg_walfile_name(ss.received_lsn) as "Master_Log_File",
-								(SELECT file_offset  FROM pg_walfile_name_offset(ss.received_lsn)) as "Read_Master_Log_Pos" ,
-								'master.' || pg_walfile_name(ss.latest_end_lsn) as "Relay_Master_Log_File",
-								CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_IO_Running"  ,
-								CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_SQL_Running",
-									(SELECT file_offset  FROM pg_walfile_name_offset(ss.latest_end_lsn)) as "Exec_Master_Log_Pos",
-								CASE WHEN latest_end_lsn = received_lsn  THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master",
-								'' as  "Last_IO_Errno",
-								'' as "Last_SQL_Errno",
-								'' as "Last_SQL_Error" ,
-								0 "Master_Server_Id",
-								'Slave_Pos' as  "Using_Gtid" ,
-								'0-0-' || ('x'|| replace(text(ss.received_lsn), '/' ,''))::bit(64)::bigint  as  "Gtid_IO_Pos" ,
-								'0-0-' || ('x'|| replace(text(ss.latest_end_lsn), '/' ,''))::bit(64)::bigint as "Gtid_Slave_Pos" ,
-								1 as "Slave_heartbeat_period" ,
-								'' as "Slave_SQL_Running_State",
-								ros.external_id
-							FROM pg_replication_origin_status ros
-								LEFT JOIN (
-									pg_catalog.pg_stat_subscription ss
-										INNER JOIN  pg_catalog.pg_subscription s
-										ON ss.subname =s.subname
-								) ON ros.external_id='pg_' || ss.subid::text ,
-								(SELECT count(*) as nbrep FROM pg_stat_subscription) AS sqt `
+			query = postgresSubscriptionStatusQuery
 			if postgresInRecovery(db) {
 				// a physical standby: WAL receiver, not subscriptions
 				query = postgresStandbyStatusQuery
@@ -560,6 +532,7 @@ func getSlaveStatusRaw(db *sqlx.DB, Channel string, myver *version.Version) (Sla
 		}
 
 		err = udb.Get(&ss, query)
+		postgresSubscriptionSource(&ss)
 
 	} else {
 		// Validate channel name before using in SHOW commands (cannot be parameterized)
@@ -717,41 +690,16 @@ func getAllSlavesStatusRaw(db *sqlx.DB, myver *version.Version) ([]SlaveStatus, 
 	query := "SHOW ALL SLAVES STATUS"
 	//		CASE WHEN sqt.nbrep=1 THEN	 ss.subname ELSE '' END as "Connection_name",
 	if myver.IsPostgreSQL() {
-		query = `SELECT
-								ss.subname as "Connection_name",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[2],'host=') as "Master_Host",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[4],'port=') as "Master_Port",
-								ltrim((regexp_split_to_array(s.subconninfo, '\s+'))[3],'user=') as "Master_User",
-								'master.' || pg_walfile_name(ss.received_lsn) as "Master_Log_File",
-								(SELECT file_offset  FROM pg_walfile_name_offset(ss.received_lsn)) as "Read_Master_Log_Pos" ,
-								'master.' || pg_walfile_name(ss.latest_end_lsn) as "Relay_Master_Log_File",
-								CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_IO_Running"  ,
-								CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_SQL_Running",
-									(SELECT file_offset  FROM pg_walfile_name_offset(ss.latest_end_lsn)) as "Exec_Master_Log_Pos",
-								CASE WHEN latest_end_lsn = received_lsn  THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time -last_msg_send_time) END AS "Seconds_Behind_Master",
-								'' as  "Last_IO_Errno",
-							  '' as "Last_SQL_Errno",
-								'' as "Last_SQL_Error" ,
-								0 "Master_Server_Id",
-							  'Slave_Pos' as  "Using_Gtid" ,
-								'0-0-' || ('x'|| replace(text(ss.received_lsn), '/' ,''))::bit(64)::bigint  as  "Gtid_IO_Pos" ,
-								'0-0-' || ('x'|| replace(text(ss.latest_end_lsn), '/' ,''))::bit(64)::bigint as "Gtid_Slave_Pos" ,
-								1 as "Slave_heartbeat_period" ,
-								'' as "Slave_SQL_Running_State",
-								ros.external_id
-							FROM pg_replication_origin_status ros
-							  LEFT JOIN (
-									pg_catalog.pg_stat_subscription ss
-								  	INNER JOIN  pg_catalog.pg_subscription s
-									  ON ss.subname =s.subname
-								) ON ros.external_id='pg_' || ss.subid::text ,
-							  (SELECT count(*) as nbrep FROM pg_stat_subscription) AS sqt `
+		query = postgresSubscriptionStatusQuery
 		if postgresInRecovery(db) {
 			// a physical standby: WAL receiver, not subscriptions
 			query = postgresStandbyStatusQuery
 		}
 	}
 	err = udb.Select(&ss, query)
+	for i := range ss {
+		postgresSubscriptionSource(&ss[i])
+	}
 	return ss, query, err
 }
 
@@ -1237,10 +1185,11 @@ func GetBinlogDumpThreads(db *sqlx.DB, myver *version.Version) (int, string, err
 	var i int
 	query := "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.PROCESSLIST WHERE command LIKE 'binlog dump%'"
 	if myver.IsPostgreSQL() {
-		// the replicas of this server: the attached WAL senders (standbys, subscribers)
-		// plus the replication slots no sender holds right now -- a subscriber whose apply
-		// worker is down (a DDL it misses, a restart) keeps its slot and comes back; the
-		// primary must stay designated meanwhile
+		// the attached WAL senders (standbys, subscribers, and any pg_receivewal or
+		// pg_recvlogical) plus the replication slots no sender holds right now (a subscriber
+		// whose apply worker is down keeps its slot). A count shown and a hint: none of these
+		// sessions proves a standby of the cluster, the topology discovery arms a primary from
+		// its standbys' and subscribers' own status (#2508)
 		query = "SELECT (SELECT COUNT(*) FROM pg_stat_replication) + (SELECT COUNT(*) FROM pg_replication_slots WHERE NOT active) AS n"
 	}
 	err := db.Get(&i, query)

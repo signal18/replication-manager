@@ -65,6 +65,10 @@ type ServerMonitor struct {
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
 	jobLoginRefused  atomic.Value        // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
 
+	// the binlog dump threads last logged as not arming this server, no master being known (#2508);
+	// written by the topology discovery under the cluster lock
+	hintedBinlogDumpThreads int
+
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
 	Domain                      string                   `json:"domain" groups:"apps""` // Use to store orchestrator CNI domain .<cluster_name>.svc.<cluster_name>
@@ -1732,8 +1736,9 @@ func (server *ServerMonitor) Refresh() error {
 	} // End not PG
 
 	if server.DBVersion.IsPostgreSQL() {
-		// the replicas attached to this server (WAL senders): what designates a primary in
-		// topology discovery, as the binlog dump threads do on MariaDB/MySQL
+		// the WAL senders and the unused replication slots of this server, its binlog dump
+		// threads as on MariaDB/MySQL: shown, and a hint only for the topology discovery, which
+		// arms a primary from its standbys' and subscribers' own status (#2508)
 		server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get WAL senders %s %s", server.URL, err)
 		// a logical subscriber that received a replicated DDL may have a new table to subscribe

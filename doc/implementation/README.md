@@ -22,6 +22,7 @@ Cluster monitoring, backup, and resilience.
 - **BACKUP_DEAD_VOLUME_STALL.md** - Why a lost backup volume must not stall the monitor: the write-stall watchdog (`backup-write-stall-timeout`), the monitoring-hot-path sleep fix, and the controllable-mount reproduction
 - **HEARTBEAT_AND_ARBITRATION.md** - Peer heartbeat and arbitration; peer transport (http-port, scheme fallback) and failure states GWARN018-020 (#1940)
 - **CONFIGURATOR_BUFFER_ROUNDING.md** - Engine buffer sizing: power of two for every buffer, 128 MB chunks for the InnoDB buffer pool, page cache left for the redo log (#1950, #1951)
+- **FIRST_MASTER_ARMING.md** - With no master known, the master is the server every replica replicates from (relay tiers followed, PostgreSQL standbys and subscribers read); a binlog dump thread or WAL sender count arms nothing (#2508)
 
 ### `/restart-cookie/`
 Documentation related to the restart cookie mechanism and database restart functionality.

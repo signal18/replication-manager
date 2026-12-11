@@ -327,7 +327,14 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				}
 			} else if sv.BinlogDumpThreads == 0 && sv.State != stateMaster {
 				// No slave and no binlog dump threads
+				sv.hintedBinlogDumpThreads = 0
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Server %s has no slaves ", sv.URL)
+			} else if cluster.GetMaster() == nil && sv.State != stateMaster {
+				// No master known and this server was never armed: its binlog dump threads are no
+				// replica (replication-manager's own binlog readers, a CDC, a backup tool open them
+				// on any server, #2508). The master is the server every replica of the cluster
+				// replicates from (masterFromReplicas, after this loop); the count is a hint.
+				cluster.hintDumpThreadsWithoutMaster(sv)
 			} else {
 				// Server has binlog dump threads or is master
 				master := cluster.GetMaster()
@@ -429,29 +436,23 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// If no cluster.slaves are detected, generate an error
 	if len(cluster.slaves) == 0 && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep && !cluster.IsTopologyActivePassive() {
 		cluster.SetState("ERR00010", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00010"], ErrFrom: "TOPO"})
-	} else {
-		for _, sv := range cluster.Servers {
-			// If there is no master, and all slaves are replicating from the same host, set this host as master.
-			// NOT on the isolated MINORITY (gate on !IsFailedArbitrator, NOT !IsSplitBrain which is true on both
-			// sides and would block the majority too): on the minority cluster.master is nil (the minority
-			// fail-safe detached it), and the surviving slave may already have been re-pointed to the majority's
-			// promoted master over an app-level cut — inferring a master from that here re-promotes it on the
-			// minority (it has no authority to). Hold master=nil until it can confirm authority again.
-			if !cluster.runOnceAfterTopology && cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.IsTopologyTargetMasterSlave(cluster.Conf.TopologyTarget) && !cluster.IsFailedArbitrator {
-				numSlaves := 0
-				for _, sl := range cluster.slaves {
-					// if the slave is replicating from this server
-					if sl.GetReplicationMasterHost() == sv.Host && sl.GetReplicationMasterPort() == sv.Port {
-						numSlaves++
-					}
-				}
-
-				// If all slaves are replicating from this server, set it as master
-				if numSlaves == len(cluster.slaves) {
-					cluster.master = sv
-					cluster.master.SetMaster()
-				}
-			}
+	} else if cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.armsMasterFromReplicas() && !cluster.IsFailedArbitrator &&
+		(!cluster.runOnceAfterTopology || !cluster.serverCheckInFlight()) {
+		// No master known: the master is the server every replica of the cluster replicates from,
+		// directly or through an intermediate replica, never a server for its binlog dump threads
+		// (#2508, cluster_topo_arming.go). It runs from the first pass after a start once every
+		// server's check of that pass is done: a check still running leaves its server's replication
+		// unread, and a replica read as a standalone server would leave a subset of the replicas to
+		// designate their intermediate replica.
+		// NOT on the isolated MINORITY (gate on !IsFailedArbitrator, NOT !IsSplitBrain which is true on both
+		// sides and would block the majority too): on the minority cluster.master is nil (the minority
+		// fail-safe detached it), and the surviving slave may already have been re-pointed to the majority's
+		// promoted master over an app-level cut — inferring a master from that here re-promotes it on the
+		// minority (it has no authority to). Hold master=nil until it can confirm authority again.
+		if m := cluster.masterFromReplicas(); m != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master: every replica of the cluster replicates from it", m.URL)
+			cluster.master = m
+			cluster.master.SetMaster()
 		}
 	}
 
