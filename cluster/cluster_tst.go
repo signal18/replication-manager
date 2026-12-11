@@ -1038,10 +1038,27 @@ func (cluster *Cluster) StartSlaves() error {
 	return nil
 }
 
+// ForgetTopology drops the master, the virtual master and the replicas the monitoring knows, as a
+// restart of the monitoring would: the next topology discovery finds them again (regtests). It
+// waits for the monitoring tick in progress (reloadMu): a failover or a switchover run by the tick
+// (CheckFailed, the switchover channel) reads cluster.master from its election to its end, and a
+// forget landing in it left the promotion without a master (nil dereference in MasterFailover,
+// testFailoverSemisyncAutoRejoinSafeMSMXXXRMXMS on dev3, #2508). Under the cluster lock, as the
+// discovery writes the same fields. A failover or switchover run outside the tick (API, MCP), or
+// any other change holding the failover state, refuses it.
 func (cluster *Cluster) ForgetTopology() error {
+	cluster.reloadMu.Lock()
+	defer cluster.reloadMu.Unlock()
+	cluster.Lock()
+	defer cluster.Unlock()
+	if cluster.StateMachine.IsInFailover() {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Forget topology refused: a failover, a switchover or a topology change is in progress")
+		return errors.New("forget topology refused: a failover, a switchover or a topology change is in progress")
+	}
 	cluster.master = nil
 	cluster.vmaster = nil
 	cluster.slaves = nil
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Topology forgotten: the next discovery finds the master and the replicas again")
 	return nil
 }
 

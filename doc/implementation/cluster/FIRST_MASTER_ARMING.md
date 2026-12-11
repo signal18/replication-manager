@@ -107,3 +107,25 @@ with each server.
   before the fix, passes after) and `testFirstArmingReplicaProof` (passes before and after: a master armed
   again within three ticks of a fresh start, replication running and with the replicas' IO threads
   stopped).
+
+## A topology forgotten during a failover (regtests)
+
+Four failover regtests (`testFailoverSemisyncAutoRejoin{Safe,Unsafe}MSMXXXR*`) simulate a restart of the
+monitoring with `ForgetTopology` (master, virtual master and replicas set to nil, found again by the next
+discovery). They called it a fixed 15 s after stopping the master, from the test goroutine, with no lock.
+The failover usually started after it and found the master again through the replicas; on the regtest run
+of this issue (dev3, 2026-12-11) the failover started in that same second: the forget landed between the
+election and `openNewMaster`, `cluster.master` was nil there, and the panic ended the cluster's monitoring
+(before the per-tick recovery). The topology discovery did not take part: it runs in the tick, before
+`CheckFailed`, never during a failover of the tick.
+
+- `ForgetTopology` takes `reloadMu` (the tick's lock, held from discovery to `CheckFailed` and the switchover
+  channel), so it waits for a failover or switchover the tick runs and takes effect after it; then the
+  cluster lock, as the discovery writes the same fields. A failover, switchover or other change holding the
+  failover state outside the tick (API, MCP, provisioning) refuses it, logged. During a failover the election
+  decides; nothing outside it moves the master pointer.
+- The four tests wait for the failover to end (`WaitFailover`) before forgetting.
+- Regtest `testFailoverForgetTopologyDuringPromotion` asks the forget the moment the failover has set the
+  master pointer on its elected replica: the forget must take effect once that failover has ended and been
+  counted, and the monitoring find the elected master again, writable, with no second failover. Unit tests:
+  `cluster/cluster_forget_topology_test.go`.

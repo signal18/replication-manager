@@ -622,8 +622,10 @@ type Cluster struct {
 	// Unlock() used throughout this file for short field accesses -- those
 	// are called from within a tick's own work, so reusing the embedded
 	// mutex here (held for a whole tick) would self-deadlock on the first
-	// nested Lock() call. Held only in Run() and ReloadConfig(); do not
-	// acquire it anywhere else.
+	// nested Lock() call. Held only in Run() (runTick), ReloadConfig() and
+	// ForgetTopology() (regtests: it waits for the tick in progress, which may
+	// be running a failover, #2508); do not acquire it anywhere else, and
+	// never from code a tick runs.
 	reloadMu sync.Mutex `json:"-"`
 	// autoTLSMu guards the HaveAutoTLS write only. Never the cluster mutex: the
 	// write happens inside GetNewDBConn, which TopologyDiscover's server Pings
