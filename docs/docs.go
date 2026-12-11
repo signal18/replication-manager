@@ -2674,6 +2674,18 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Cluster Not Found",
                         "schema": {
@@ -2746,6 +2758,18 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Cluster Not Found",
                         "schema": {
@@ -2801,6 +2825,18 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
                         "schema": {
                             "type": "string"
                         }
@@ -30514,6 +30550,14 @@ const docTemplate = `{
                     "description": "primary, replica, standalone",
                     "type": "string"
                 },
+                "support": {
+                    "description": "Support: the release support of the version read (monitor_support.go), nil when unknown",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/releases.Support"
+                        }
+                    ]
+                },
                 "values": {
                     "description": "a fixed list of keys per product (bounded, F4)",
                     "type": "object",
@@ -32127,6 +32171,14 @@ const docTemplate = `{
                 "state": {
                     "type": "string"
                 },
+                "support": {
+                    "description": "Support: the release support of its version (LTS, end of support, newest of its line, next\nLTS) from the release table and the image list, nil when they say nothing of its flavor",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/releases.Support"
+                        }
+                    ]
+                },
                 "tags": {
                     "type": "array",
                     "items": {
@@ -32232,6 +32284,14 @@ const docTemplate = `{
                 "link": {
                     "description": "Link: a link row's channel (its name on its target); Engine: what it writes into (its name's\nparentheses: InnoDB, ColumnStore, DuckDB, S3, PostgreSQL, Memcached..., replication)",
                     "type": "string"
+                },
+                "loading": {
+                    "description": "Loading: an index link whose index is being loaded (its first init in place) or reloaded (a\nversion built beside the live one), the badge its row shows instead of its role; nil none",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.RowLoading"
+                        }
+                    ]
                 },
                 "maintenance": {
                     "type": "boolean"
@@ -32877,6 +32937,14 @@ const docTemplate = `{
                 "applied": {
                     "type": "string"
                 },
+                "build": {
+                    "description": "Build, Init: an index link's version being built beside the live one (its phase, rows,\npartitions, rate, its UUID) and its init's read (rows read, the source's estimate, the wait for\nthe source query), as the index card of the analytic child's settings shows them; nil none",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.IndexBuild"
+                        }
+                    ]
+                },
                 "engine": {
                     "type": "string"
                 },
@@ -32885,6 +32953,9 @@ const docTemplate = `{
                 },
                 "from": {
                     "type": "string"
+                },
+                "initProgress": {
+                    "$ref": "#/definitions/wire.InitProgress"
                 },
                 "into": {
                     "type": "string"
@@ -32900,6 +32971,23 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "read": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.RowLoading": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "percent": {
+                    "type": "integer"
+                },
+                "phase": {
                     "type": "string"
                 }
             }
@@ -35651,6 +35739,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "dbServersHosts": {
+                    "type": "string"
+                },
+                "dbServersHostsAdded": {
                     "type": "string"
                 },
                 "dbServersIgnoredHosts": {
@@ -38646,6 +38737,39 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "lastUpdate": {
+                    "type": "string"
+                }
+            }
+        },
+        "releases.Support": {
+            "type": "object",
+            "properties": {
+                "endOfSupport": {
+                    "type": "string"
+                },
+                "flavor": {
+                    "type": "string"
+                },
+                "hasLts": {
+                    "description": "the vendor publishes long-term lines for the flavor",
+                    "type": "boolean"
+                },
+                "known": {
+                    "type": "boolean"
+                },
+                "latestOfLine": {
+                    "type": "string"
+                },
+                "line": {
+                    "type": "string"
+                },
+                "lts": {
+                    "type": "boolean"
+                },
+                "nextLts": {
+                    "type": "string"
+                },
+                "source": {
                     "type": "string"
                 }
             }

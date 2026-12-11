@@ -877,6 +877,11 @@ definitions:
       role:
         description: primary, replica, standalone
         type: string
+      support:
+        allOf:
+        - $ref: '#/definitions/releases.Support'
+        description: 'Support: the release support of the version read (monitor_support.go),
+          nil when unknown'
       values:
         additionalProperties:
           type: string
@@ -2157,6 +2162,12 @@ definitions:
         type: string
       state:
         type: string
+      support:
+        allOf:
+        - $ref: '#/definitions/releases.Support'
+        description: |-
+          Support: the release support of its version (LTS, end of support, newest of its line, next
+          LTS) from the release table and the image list, nil when they say nothing of its flavor
       tags:
         items:
           type: string
@@ -2233,6 +2244,12 @@ definitions:
           Link: a link row's channel (its name on its target); Engine: what it writes into (its name's
           parentheses: InnoDB, ColumnStore, DuckDB, S3, PostgreSQL, Memcached..., replication)
         type: string
+      loading:
+        allOf:
+        - $ref: '#/definitions/cluster.RowLoading'
+        description: |-
+          Loading: an index link whose index is being loaded (its first init in place) or reloaded (a
+          version built beside the live one), the badge its row shows instead of its role; nil none
       maintenance:
         type: boolean
       monitor:
@@ -2682,12 +2699,21 @@ definitions:
     properties:
       applied:
         type: string
+      build:
+        allOf:
+        - $ref: '#/definitions/cluster.IndexBuild'
+        description: |-
+          Build, Init: an index link's version being built beside the live one (its phase, rows,
+          partitions, rate, its UUID) and its init's read (rows read, the source's estimate, the wait for
+          the source query), as the index card of the analytic child's settings shows them; nil none
       engine:
         type: string
       error:
         type: string
       from:
         type: string
+      initProgress:
+        $ref: '#/definitions/wire.InitProgress'
       into:
         type: string
       lagTransactions:
@@ -2700,6 +2726,17 @@ definitions:
       plugin:
         type: string
       read:
+        type: string
+    type: object
+  cluster.RowLoading:
+    properties:
+      kind:
+        type: string
+      note:
+        type: string
+      percent:
+        type: integer
+      phase:
         type: string
     type: object
   cluster.SecretHistoryPruneSummary:
@@ -4727,6 +4764,8 @@ definitions:
       dbServersExecTimeout:
         type: integer
       dbServersHosts:
+        type: string
+      dbServersHostsAdded:
         type: string
       dbServersIgnoredHosts:
         type: string
@@ -6790,6 +6829,28 @@ definitions:
       error:
         type: string
       lastUpdate:
+        type: string
+    type: object
+  releases.Support:
+    properties:
+      endOfSupport:
+        type: string
+      flavor:
+        type: string
+      hasLts:
+        description: the vendor publishes long-term lines for the flavor
+        type: boolean
+      known:
+        type: boolean
+      latestOfLine:
+        type: string
+      line:
+        type: string
+      lts:
+        type: boolean
+      nextLts:
+        type: string
+      source:
         type: string
     type: object
   s18log.HttpMessage:
@@ -9394,6 +9455,15 @@ paths:
           description: No valid ACL
           schema:
             type: string
+        "404":
+          description: No such server in the cluster
+          schema:
+            type: string
+        "409":
+          description: 'The server list is set in the system configuration: nothing
+            removed'
+          schema:
+            type: string
         "500":
           description: Cluster Not Found
           schema:
@@ -9444,6 +9514,15 @@ paths:
           description: No valid ACL
           schema:
             type: string
+        "404":
+          description: No such server in the cluster
+          schema:
+            type: string
+        "409":
+          description: 'The server list is set in the system configuration: nothing
+            removed'
+          schema:
+            type: string
         "500":
           description: Cluster Not Found
           schema:
@@ -9483,6 +9562,15 @@ paths:
             type: string
         "403":
           description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: No such server in the cluster
+          schema:
+            type: string
+        "409":
+          description: 'The server list is set in the system configuration: nothing
+            removed'
           schema:
             type: string
         "500":
