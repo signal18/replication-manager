@@ -437,7 +437,7 @@ func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	if server.HasGTIDReplication() {
 		// testFailoverRejoinTaggedGtidDivergence (regtest/) reads the start of this line, "Found same or lower GTID", and its
 		// end, " and new elected master was <FailoverIOGtid>", as the mark of the synchronous rejoin: keep its wording.
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", server.CurrentGtid.Sprint(), crash.FailoverIOGtid.Sprint())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", gtid.SprintOf(server.CurrentGtid), gtid.SprintOf(crash.FailoverIOGtid))
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower sequence %s , %s", server.BinaryLogFile, server.BinaryLogPos)
 	}

@@ -347,6 +347,15 @@ func (gl List) GetSeqServerIdNos(serverId uint64) uint64 {
 	return 0
 }
 
+// SprintOf is Sprint for a list that may be nil (a crash without an election GTID, a MySQL
+// server whose MariaDB GTID position is not read): "" instead of a nil dereference.
+func SprintOf(gl *List) string {
+	if gl == nil {
+		return ""
+	}
+	return gl.Sprint()
+}
+
 // Sprint returns a formatted GTID List string
 func (gl List) Sprint() string {
 	var sl []string
