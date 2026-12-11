@@ -32,3 +32,27 @@ func TestACL_SecurityRemediationRoutes(t *testing.T) {
 		}
 	}
 }
+
+// A write sub-path of the backups needs db-backup: the read-only list rule never grants it.
+func TestACL_BackupWriteNeedsDBBackup(t *testing.T) {
+	cl := setupACLTestCluster()
+	cl.APIUsers["ro"] = APIUser{User: "ro", Grants: map[string]bool{config.GrantClusterShowBackups: true}}
+	cl.APIUsers["rw"] = APIUser{User: "rw", Grants: map[string]bool{config.GrantDBBackup: true}}
+	base := "/api/clusters/" + cl.Name + "/backups"
+	for _, c := range []struct {
+		user, path string
+		want       bool
+	}{
+		{"ro", "", true},
+		{"ro", "/stats", true},
+		{"ro", "/candidates", true},
+		{"ro", "/binlog-copies", true},
+		{"ro", "/123/delete", false},
+		{"ro", "/123/unregister", false},
+		{"rw", "/123/delete", true},
+	} {
+		if got := cl.IsURLPassACL(c.user, base+c.path, false); got != c.want {
+			t.Errorf("%s on backups%s: got %v, want %v", c.user, c.path, got, c.want)
+		}
+	}
+}

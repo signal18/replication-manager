@@ -520,6 +520,14 @@ func (cluster *Cluster) checkACLRule(strUser string, rule ACLRule, URL string) (
 // Matches are checked in order of specificity (longer patterns first) to ensure
 // more specific rules take precedence, but all matching patterns are tried (hierarchical fallback)
 // URL patterns are literal substrings; this matcher does not implement wildcards.
+// aclNoFallback: patterns whose denial is final. The fallback to a shorter matching pattern lets a
+// read grant through where it is meant (/schema/events falls back to /schema); for the write
+// sub-paths of the backups (delete, reconcile, verify, register, unregister, archive) it let the
+// read-only /backups list rule grant them.
+var aclNoFallback = map[string]bool{
+	"/backups/": true,
+}
+
 func (cluster *Cluster) matchACLRules(strUser string, URL string, rules []ACLRule) bool {
 	// First pass: collect all matching rules with their pattern lengths
 	type matchedRule struct {
@@ -563,6 +571,11 @@ func (cluster *Cluster) matchACLRules(strUser string, URL string, rules []ACLRul
 		granted, reason := cluster.checkACLRule(strUser, match.rule, URL)
 		if granted {
 			return true
+		}
+		if aclNoFallback[match.rule.URLPattern] {
+			// a write sub-path denied here is never granted by the shorter read rule
+			deniedReasons = append(deniedReasons, fmt.Sprintf("[%s: %s]", match.rule.URLPattern, reason))
+			break
 		}
 
 		if reason != "" {
