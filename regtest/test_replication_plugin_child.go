@@ -56,7 +56,7 @@ func (regtest *RegTest) TestAnalyticChildCDC(cl *cluster.Cluster, conf string, t
 		// innodb, as the other analytic child tests: the test runs, never a PASS without running
 		dest = "innodb"
 	}
-	return testReplicationPluginChild(cl, "AnalyticChildCDC", map[string]any{"destination": dest, "tables": cdcRegtestSchema + ".*"}, dest, true)
+	return testReplicationPluginChild(cl, "AnalyticChildCDC", map[string]any{"destination": dest, "tables": cdcRegtestSchema + ".*", "dbCount": 1}, dest, true)
 }
 
 func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[string]any, plugin string, refusals bool) bool {
