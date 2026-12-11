@@ -236,15 +236,17 @@ var clusterACLRules = []ACLRule{
 	{"/plugins", nil, []string{config.GrantClusterSettings}},
 
 	// Backups — ordered longest-match-first so specific rules win
-	{"/backups/stats", nil, []string{config.GrantClusterShowBackups}},                         // read-only stats
-	{"/backups/candidates", nil, []string{config.GrantClusterShowBackups}},                    // read-only: the backup discovery's candidates
-	{"/backups/binlog-copies", nil, []string{config.GrantClusterShowBackups}},                 // read-only: the log copies of the backup directories
-	{"/backups/", nil, []string{config.GrantDBBackup}},                                        // write sub-paths: delete, reconcile, verify, register, unregister, archive
-	{"/backups", nil, []string{config.GrantClusterShowBackups}},                               // list (bare path, no slash)
-	{"/restic/purge", nil, []string{config.GrantDBBackup}},                                    // delete a snapshot
-	{"/restic/wipe", nil, []string{config.GrantDBBackup}},                                     // destructive wipe
-	{"/restic/create-bucket", nil, []string{config.GrantDBBackup}},                            // remote storage mutation
-	{"/restic/check-config", nil, []string{config.GrantClusterProcess, config.GrantDBBackup}}, // preview also required by wipe workflow
+	{"/backups/stats", nil, []string{config.GrantClusterShowBackups}},                                     // read-only stats
+	{"/backups/candidates", nil, []string{config.GrantClusterShowBackups}},                                // read-only: the backup discovery's candidates
+	{"/backups/binlog-copies", nil, []string{config.GrantClusterShowBackups}},                             // read-only: the log copies of the backup directories
+	{"/backups/verification-server/mark", nil, []string{config.GrantDBBackup}},                            // write: mark the verification server
+	{"/backups/verification-server", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup}}, // read-only: which server verifies the backups
+	{"/backups/", nil, []string{config.GrantDBBackup}},                                                    // write sub-paths: delete, reconcile, verify, register, unregister, archive
+	{"/backups", nil, []string{config.GrantClusterShowBackups}},                                           // list (bare path, no slash)
+	{"/restic/purge", nil, []string{config.GrantDBBackup}},                                                // delete a snapshot
+	{"/restic/wipe", nil, []string{config.GrantDBBackup}},                                                 // destructive wipe
+	{"/restic/create-bucket", nil, []string{config.GrantDBBackup}},                                        // remote storage mutation
+	{"/restic/check-config", nil, []string{config.GrantClusterProcess, config.GrantDBBackup}},             // preview also required by wipe workflow
 	{"/restic/snapshots", nil, []string{config.GrantClusterShowBackups}},
 	{"/restic/stats", nil, []string{config.GrantClusterShowBackups}},
 
@@ -524,8 +526,10 @@ func (cluster *Cluster) checkACLRule(strUser string, rule ACLRule, URL string) (
 // read grant through where it is meant (/schema/events falls back to /schema); for the write
 // sub-paths of the backups (delete, reconcile, verify, register, unregister, archive) it let the
 // read-only /backups list rule grant them.
+// Keyed by the exact rule pattern.
 var aclNoFallback = map[string]bool{
-	"/backups/": true,
+	"/backups/":                         true,
+	"/backups/verification-server/mark": true,
 }
 
 func (cluster *Cluster) matchACLRules(strUser string, URL string, rules []ACLRule) bool {
