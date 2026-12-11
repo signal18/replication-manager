@@ -43,6 +43,12 @@ Plain TanStack column defs (`createColumnHelper`). Conventions:
   of the panel". Cells read their row from `info.row`, handlers update through `setState(prev =>
   ...)`, so the data is never a dependency of the columns. `TextForm` no longer focuses its input
   at mount, only when its tree picker closes (`preventScroll`).
+- When the columns must be built again at each poll (their accessors read the polled objects:
+  the dashboard's servers table looks up each row's server and app), the `cell` functions
+  themselves stay the same: defined once outside the component (`valueCell`, in
+  `Pages/Dashboard/components/DBServers/index.jsx`). Its cells were made inside the columns, so
+  every poll mounted the row menu again and closed the dialog it had open (Edit Index on an
+  index row, a confirmation, Show Status) with what was typed in it.
 
 ## Pages on it
 
