@@ -31,9 +31,9 @@ jobs:
          github.event.comment.body == 'I have read the replication-manager CLA v1.0 and I hereby sign it.'))
     steps:
       - name: CLA Assistant
-        # v2.6.1, pinned by commit. signal18/cla-assistant-action is our fork of the
+        # v2.6.1 + node24 and dependency updates, pinned by commit. signal18/cla-assistant-action is our fork of the
         # archived contributor-assistant/github-action, maintained for internal use.
-        uses: signal18/cla-assistant-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08
+        uses: signal18/cla-assistant-action@24b8cc12f08d3342ae419090d1f2c34d3ffa7d7c
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
