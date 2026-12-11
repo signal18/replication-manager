@@ -2668,6 +2668,12 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "400": {
+                        "description": "Unknown monitor type",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "403": {
                         "description": "No valid ACL",
                         "schema": {
@@ -2675,7 +2681,7 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "No such server in the cluster",
+                        "description": "No such server, proxy or app in the cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -2687,7 +2693,7 @@ const docTemplate = `{
                         }
                     },
                     "500": {
-                        "description": "Cluster Not Found",
+                        "description": "Cluster Not Found, or the removal failed",
                         "schema": {
                             "type": "string"
                         }
@@ -2752,6 +2758,12 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "400": {
+                        "description": "Unknown monitor type",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "403": {
                         "description": "No valid ACL",
                         "schema": {
@@ -2759,7 +2771,7 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "No such server in the cluster",
+                        "description": "No such server, proxy or app in the cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -2771,7 +2783,7 @@ const docTemplate = `{
                         }
                     },
                     "500": {
-                        "description": "Cluster Not Found",
+                        "description": "Cluster Not Found, or the removal failed",
                         "schema": {
                             "type": "string"
                         }

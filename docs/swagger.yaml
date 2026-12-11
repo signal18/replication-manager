@@ -9451,12 +9451,16 @@ paths:
           description: Monitor dropped successfully
           schema:
             type: string
+        "400":
+          description: Unknown monitor type
+          schema:
+            type: string
         "403":
           description: No valid ACL
           schema:
             type: string
         "404":
-          description: No such server in the cluster
+          description: No such server, proxy or app in the cluster
           schema:
             type: string
         "409":
@@ -9465,7 +9469,7 @@ paths:
           schema:
             type: string
         "500":
-          description: Cluster Not Found
+          description: Cluster Not Found, or the removal failed
           schema:
             type: string
       summary: Drop a server monitor from a cluster
@@ -9510,12 +9514,16 @@ paths:
           description: Monitor dropped successfully
           schema:
             type: string
+        "400":
+          description: Unknown monitor type
+          schema:
+            type: string
         "403":
           description: No valid ACL
           schema:
             type: string
         "404":
-          description: No such server in the cluster
+          description: No such server, proxy or app in the cluster
           schema:
             type: string
         "409":
@@ -9524,7 +9532,7 @@ paths:
           schema:
             type: string
         "500":
-          description: Cluster Not Found
+          description: Cluster Not Found, or the removal failed
           schema:
             type: string
       summary: Drop a server monitor from a cluster

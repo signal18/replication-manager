@@ -8076,10 +8076,11 @@ func (repman *ReplicationManager) handlerMuxServerAdd(w http.ResponseWriter, r *
 // @Param host path string true "Host"
 // @Param port path string true "Port"
 // @Success 200 {string} string "Monitor dropped successfully"
+// @Failure 400 {string} string "Unknown monitor type"
 // @Failure 403 {string} string "No valid ACL"
-// @Failure 404 {string} string "No such server in the cluster"
+// @Failure 404 {string} string "No such server, proxy or app in the cluster"
 // @Failure 409 {string} string "The server list is set in the system configuration: nothing removed"
-// @Failure 500 {string} string "Cluster Not Found"
+// @Failure 500 {string} string "Cluster Not Found, or the removal failed"
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port}/{type} [post]
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port} [post]
 func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r *http.Request) {
@@ -8102,6 +8103,9 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 				err = mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "database" {
 				err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+			} else {
+				http.Error(w, "Unknown monitor type "+vars["type"], http.StatusBadRequest)
+				return
 			}
 		}
 		if err != nil {
@@ -8119,7 +8123,7 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 // set in the system config (nothing was removed), 404 when the server is not in the cluster,
 // 500 for any other failure.
 func writeServerDropError(w http.ResponseWriter, mycluster *cluster.Cluster, err error) {
-	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error removing a database monitor: %s", err)
+	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error removing a monitor: %s", err)
 	code := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, cluster.ErrServerListImmutable):
