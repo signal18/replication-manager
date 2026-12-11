@@ -14236,6 +14236,12 @@
                             "type": "string"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "404": {
                         "description": "Cluster not found",
                         "schema": {
@@ -14296,6 +14302,12 @@
                             "type": "string"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "404": {
                         "description": "Cluster not found",
                         "schema": {
@@ -14341,6 +14353,12 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/cluster.RemediationPlan"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "404": {

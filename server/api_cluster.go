@@ -12002,6 +12002,7 @@ func (repman *ReplicationManager) handlerMuxSavePreservedVarsCnf(w http.Response
 // @Param Authorization header string true "Bearer token"
 // @Param clusterName path string true "Cluster name"
 // @Success 200 {object} cluster.RemediationPlan
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Router /api/clusters/{clusterName}/security/remediation-plan [get]
 func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.ResponseWriter, r *http.Request) {
@@ -12010,6 +12011,10 @@ func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.Respo
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	plan := mycluster.GetRemediationPlan()
@@ -12038,6 +12043,7 @@ func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.Respo
 // @Param body body object true "{\"action\":\"add_tag\"|\"drop_tag\", \"tag\":\"<tag_name>\"}"
 // @Success 200 {string} string "Fix applied"
 // @Failure 400 {string} string "Bad request"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Failure 500 {string} string "Execution error"
 // @Router /api/clusters/{clusterName}/security/apply-fix [post]
@@ -12047,6 +12053,10 @@ func (repman *ReplicationManager) handlerMuxSecurityApplyFix(w http.ResponseWrit
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	var req struct {
@@ -12091,6 +12101,7 @@ func (repman *ReplicationManager) handlerMuxSecurityApplyFix(w http.ResponseWrit
 // @Param errKey path string true "SEC error key (e.g. SEC0102)"
 // @Success 200 {string} string "Fix applied"
 // @Failure 400 {string} string "No automated fix for this code"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Failure 500 {string} string "Execution error"
 // @Router /api/clusters/{clusterName}/security/fix-state/{errKey} [post]
@@ -12100,6 +12111,10 @@ func (repman *ReplicationManager) handlerMuxSecurityFixState(w http.ResponseWrit
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	errKey := vars["errKey"]

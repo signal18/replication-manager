@@ -339,6 +339,12 @@ var clusterACLRules = []ACLRule{
 
 	// Security
 	{"/actions/rotate-passwords", nil, []string{config.GrantClusterRotatePasswords}},
+	// the security remediations: the plan is read with the variables, a fix changes the
+	// configuration tags (as add-tag), a state fix acts on the servers (accounts, tags, a
+	// rolling restart): the cluster settings grant
+	{"/security/remediation-plan", nil, []string{config.GrantDBShowVariables, config.GrantClusterSettings}},
+	{"/security/apply-fix", nil, []string{config.GrantDBConfigFlag}},
+	{"/security/fix-state/", nil, []string{config.GrantClusterSettings}},
 
 	// Configuration
 	// the tags of every configurator type: the db grant, the proxy grant for the proxy type
