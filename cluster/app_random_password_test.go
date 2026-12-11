@@ -132,3 +132,35 @@ func TestStandbyPasswordKeyResolvesOnTheRealSubstitution(t *testing.T) {
 		t.Fatalf("standby key resolved to %q (%v), want FIRST; substitution %s", got, err, sub)
 	}
 }
+
+// A client's own template written before 4.0.1 still selects the primary's password by the old
+// key, config.provAppConfigurator: the substitution object carries it, a copy of the monitor mode.
+func TestLegacyConfiguratorKeyResolvesOnTheRealSubstitution(t *testing.T) {
+	c := &Cluster{Name: "c", Conf: &config.Config{Timeout: 5}}
+	c.Servers = serverList{&ServerMonitor{Id: "1", Host: "db1.c.svc.x", Port: "5432", ClusterGroup: c}}
+	pg1 := &App{Id: "a1", Name: "db1", Host: "db1", Port: "5432", Mutex: &sync.Mutex{}, ClusterGroup: c,
+		AppConfig: &config.AppConfig{AppMonitorMode: "postgres", AppRandomPassword: "FIRST"}}
+	pg2 := &App{Id: "a2", Name: "db2", Host: "db2", Port: "5432", Mutex: &sync.Mutex{}, ClusterGroup: c,
+		AppConfig: &config.AppConfig{AppMonitorMode: "postgres", AppRandomPassword: "OWN"}}
+	c.Apps = []*App{pg1, pg2}
+	c.Conf.Apps = []*config.AppConfig{pg1.AppConfig, pg2.AppConfig}
+	sub, err := c.GetAppsSubstitutionJSon(pg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tpl, want := range map[string]string{
+		"{{apps.#(config.provAppConfigurator==postgres).randompassword}}": "FIRST",
+		"{{app.config.provAppConfigurator}}":                              "postgres",
+		"{{config.apps.0.provAppConfigurator}}":                           "postgres",
+		"{{apps.#(config.appMonitorMode==postgres).randompassword}}":      "FIRST",
+	} {
+		got, err := c.ParseAppTemplate(tpl, sub)
+		if err != nil || got != want {
+			t.Fatalf("%s resolved to %q (%v), want %q", tpl, got, err, want)
+		}
+	}
+	// the copy is in the substitution only: the configuration keeps app-monitor-mode alone
+	if pg1.AppConfig.ProvAppConfigurator != "" {
+		t.Fatalf("the live configuration got the legacy key: %q", pg1.AppConfig.ProvAppConfigurator)
+	}
+}
