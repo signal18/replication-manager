@@ -14085,6 +14085,10 @@ paths:
               additionalProperties: true
               type: object
             type: array
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
         "500":
           description: Internal Server Error
           schema:
@@ -24217,6 +24221,10 @@ paths:
           description: Successfully reloaded settings
           schema:
             type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
         "500":
           description: Cluster Not Found
           schema:
@@ -25268,6 +25276,10 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
         "500":
           description: Internal Server Error
           schema:
