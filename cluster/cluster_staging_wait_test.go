@@ -13,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -154,6 +155,28 @@ func TestParentBackupBehind(t *testing.T) {
 	} {
 		if got := parentBackupBehind(tc.backup, tc.held); got != tc.want {
 			t.Fatalf("backup %q held %q: %q, want %q", tc.backup, tc.held, got, tc.want)
+		}
+	}
+}
+
+// A child is never seeded from a parent backup that failed or still runs: its split dump
+// directory (or single file) is that run's partial output, without the GTID MariaDB writes at
+// the end of the dump, while the type's cookie of an earlier backup is still there.
+func TestUnfinishedParentBackup(t *testing.T) {
+	start := time.Date(2026, 12, 11, 21, 5, 46, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		meta *backupmgr.BackupMetadata
+		want string
+	}{
+		{"no metadata", nil, ""},
+		{"a fresh monitor's empty metadata", &backupmgr.BackupMetadata{}, ""},
+		{"completed", &backupmgr.BackupMetadata{Id: 1, StartTime: start, EndTime: start, Completed: true, SplitDump: true}, ""},
+		{"failed", &backupmgr.BackupMetadata{Id: 1, StartTime: start, EndTime: start, SplitDump: true}, "started at 2026-12-11T21:05:46Z did not complete"},
+		{"running", &backupmgr.BackupMetadata{Id: 1, StartTime: start}, "started at 2026-12-11T21:05:46Z has not ended"},
+	} {
+		if got := unfinishedParentBackup(tc.meta); got != tc.want {
+			t.Fatalf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

@@ -5812,7 +5812,9 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 		server.BackupRestic(backupmgr.BackupMethodLogical, server.LastBackupMeta.Logical, resticPath, server.BuildResticTags(backtype, logicalType, server.LastBackupMeta.Logical)...)
 	}
 
-	return nil
+	// a failed backup is the caller's failure too: a seed or a staging refresh that takes a
+	// backup first never goes on with that backup's partial output
+	return err
 }
 
 func (server *ServerMonitor) copyLogs(r io.Reader, module int, level string) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/share"
+	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -883,6 +884,22 @@ func parentBackupBehind(backupPos, held string) string {
 	return ""
 }
 
+// unfinishedParentBackup says why the last logical backup cannot seed a child, "" when it can:
+// a run that failed, or still runs, has left its partial output in the backup's place (a split
+// dump directory or a single file rewritten in place, its GTID written at the end of the dump
+// by MariaDB), and the type's cookie of an earlier backup still says a backup exists. A
+// restore of it loads part of the parent's data and sets no position. No metadata yet (a
+// fresh monitor) is not a refusal: the files and the cookie decide, as before.
+func unfinishedParentBackup(meta *backupmgr.BackupMetadata) string {
+	if meta == nil || meta.Id == 0 || meta.Completed {
+		return ""
+	}
+	if meta.EndTime.IsZero() {
+		return fmt.Sprintf("started at %s has not ended", meta.StartTime.Format(time.RFC3339))
+	}
+	return fmt.Sprintf("started at %s did not complete", meta.StartTime.Format(time.RFC3339))
+}
+
 // ParentLogicalBackup returns the logical backup a child cluster (staging) is seeded
 // from: the file or directory of this cluster's backup-logical-type on its backup
 // server. An error names what is missing (#1989): no backup server, no logical backup
@@ -894,6 +911,13 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 	}
 	if !bcksrv.HasBackupLogicalCookie() {
 		return "", bcksrv, fmt.Errorf("parent cluster %s has no logical backup on %s: run a logical backup first", cluster.Name, bcksrv.URL)
+	}
+	// the type's cookie outlives a failed run: the files in place are that run's partial output
+	bcksrv.backupMetaMutex.Lock()
+	unfinished := unfinishedParentBackup(bcksrv.LastBackupMeta.Logical)
+	bcksrv.backupMetaMutex.Unlock()
+	if unfinished != "" {
+		return "", bcksrv, fmt.Errorf("parent cluster %s: the last logical backup on %s %s: run a logical backup that completes first", cluster.Name, bcksrv.URL, unfinished)
 	}
 	var dest string
 	switch cluster.Conf.BackupLogicalType {
