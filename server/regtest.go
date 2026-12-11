@@ -364,6 +364,47 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testRunSysbenchTPCPerMinuteIncreaseThreads" {
 				res = regtest.TestRunSysbenchTPCPerMinuteIncreaseThreads(cl, test.ConfigFile, &test)
 			}
+			// the configuration and restart cookie tests were listed and targeted but never run:
+			// without a dispatch they answered FAIL at once
+			if test.Name == "testConfigCookiePushBasic" {
+				res = regtest.TestConfigCookiePushBasic(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testConfigCookiePushLifecycle" {
+				res = regtest.TestConfigCookiePushLifecycle(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testConfigCookiePushMultipleServers" {
+				res = regtest.TestConfigCookiePushMultipleServers(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testConfigCookiePushTiming" {
+				res = regtest.TestConfigCookiePushTiming(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testConfigCookiePushCookieDir" {
+				res = regtest.TestConfigCookiePushCookieDir(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testConfigCookiePushNoConfigFetchCookie" {
+				res = regtest.TestConfigCookiePushNoConfigFetchCookie(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieBasic" {
+				res = regtest.TestRestartCookieBasic(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieLifecycle" {
+				res = regtest.TestRestartCookieLifecycle(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieMultipleServers" {
+				res = regtest.TestRestartCookieMultipleServers(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieParameters" {
+				res = regtest.TestRestartCookieParameters(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieCleanup" {
+				res = regtest.TestRestartCookieCleanup(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieTiming" {
+				res = regtest.TestRestartCookieTiming(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRestartCookieConcurrent" {
+				res = regtest.TestRestartCookieConcurrent(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testResticReseedRestore" {
 				res = regtest.TestResticReseedRestore(cl, test.ConfigFile, &test)
 			}
