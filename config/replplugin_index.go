@@ -140,6 +140,18 @@ func IsAppIndexEngine(engine string) bool {
 	return false
 }
 
+// IsBucketIndexEngine: an index of this target engine is written as files into an object-storage
+// bucket (s3files, alias parquet: the enterprise repl-mariadb-s3files-cdc), neither an app of the
+// cluster nor the child's database: its bucket and keys are the plugin's settings
+// ([[repl-plugin]], the secret encrypted), no target-app.
+func IsBucketIndexEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "s3files", "parquet":
+		return true
+	}
+	return false
+}
+
 // isAppTableEngine: an app engine whose index is a table of rows with its own key, partitioning
 // and copy mode (ClickHouse: a ReplacingMergeTree keyed on the index's primary key, PARTITION BY
 // its partition rule), not documents by id: partition-column, mode table and doc-id off are

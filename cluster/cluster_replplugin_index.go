@@ -259,7 +259,7 @@ func (cluster *Cluster) reloadReplicationPluginIndex(name, by string) error {
 // the app's, never the child's database's, and the master's answer would send every reload of it
 // to a rebuild from scratch (the live table emptied, no version beside it).
 func (cluster *Cluster) replPluginIndexTablesGone(e config.ReplicationPluginIndex) []string {
-	if config.IsAppIndexEngine(e.TargetEngine) {
+	if config.IsAppIndexEngine(e.TargetEngine) || config.IsBucketIndexEngine(e.TargetEngine) {
 		return nil
 	}
 	m := cluster.GetMaster()
@@ -536,6 +536,8 @@ func (cluster *Cluster) IndexEngineDestination(engine string) string {
 		return ReplicationPluginMariaDBRabbitMQCDC
 	case "clickhouse":
 		return ReplicationPluginMariaDBClickHouseCDC
+	case "s3files", "parquet":
+		return ReplicationPluginMariaDBS3FilesCDC
 	}
 	return cluster.indexEngineApplyProvider(ReplicationPluginMariaDBMariaDBCDC, engine)
 }

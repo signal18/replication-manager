@@ -70,6 +70,7 @@ const (
 	ReplicationPluginMariaDBKafkaCDC         = "repl-mariadb-kafka-cdc"
 	ReplicationPluginMariaDBRabbitMQCDC      = "repl-mariadb-rabbitmq-cdc"
 	ReplicationPluginMariaDBClickHouseCDC    = "repl-mariadb-clickhouse-cdc"
+	ReplicationPluginMariaDBS3FilesCDC       = "repl-mariadb-s3files-cdc"
 )
 
 // The topologies of a CDC plugin: a mode of the link (a copy of the tables, their
@@ -144,6 +145,10 @@ var cdcPlugins = []cdcPluginDef{
 	// an index or a table copy written into a ClickHouse app (target-app): a ReplacingMergeTree
 	// table, an enterprise plugin of the signer's source (CDC_CORE.md "ClickHouse destination")
 	enterpriseOnly(cdcDef(ReplicationPluginMariaDBClickHouseCDC, "clickhouse", "ClickHouse", "clickhouse", []string{"MariaDB"}, []string{"ClickHouse"}, CDCTopologyCopy, CDCTopologyDenormalize)),
+	// an index or a table copy written as Parquet files in an object-storage bucket (target-engine
+	// s3files), read merge-on-read by DuckDB or a lakehouse tool: an enterprise plugin of the
+	// signer's source (source/repl-mariadb-s3files-cdc), its bucket and keys its own settings
+	enterpriseOnly(cdcDef(ReplicationPluginMariaDBS3FilesCDC, "s3files", "Parquet files", "s3", []string{"MariaDB"}, []string{"S3"}, CDCTopologyCopy, CDCTopologyDenormalize)),
 }
 
 // enterpriseOnly marks a known plugin of the enterprise tier, whatever its binary's manifest says
@@ -169,7 +174,7 @@ type KnownChildDestination struct{ Name, Short, Label string }
 func KnownChildDestinations() []KnownChildDestination {
 	var out []KnownChildDestination
 	for _, d := range cdcPlugins {
-		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || config.IsAppIndexEngine(d.short) {
+		if d.short == "columnstore" || d.short == "postgresql" || d.short == "postgres" || config.IsAppIndexEngine(d.short) || config.IsBucketIndexEngine(d.short) {
 			continue
 		}
 		out = append(out, KnownChildDestination{Name: d.name, Short: d.short, Label: d.manifest.Label})
