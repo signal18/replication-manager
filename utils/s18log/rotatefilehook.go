@@ -2,6 +2,7 @@ package s18log
 
 import (
 	"io"
+	"sync/atomic"
 
 	"github.com/sirupsen/logrus"
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -19,6 +20,19 @@ type RotateFileConfig struct {
 type RotateFileHook struct {
 	Config    RotateFileConfig
 	logWriter io.Writer
+	// closed: Close was called; a line logged after it is dropped, never written (lumberjack
+	// reopens its file, and creates its directory, on any write)
+	closed atomic.Bool
+}
+
+// Close closes the file and drops every later line: the file's directory (a deleted
+// cluster's) is never created again by a late log line.
+func (hook *RotateFileHook) Close() error {
+	hook.closed.Store(true)
+	if c, ok := hook.logWriter.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 func NewRotateFileHook(config RotateFileConfig) (logrus.Hook, error) {
@@ -42,6 +56,9 @@ func (hook *RotateFileHook) Levels() []logrus.Level {
 }
 
 func (hook *RotateFileHook) Fire(entry *logrus.Entry) (err error) {
+	if hook.closed.Load() {
+		return nil
+	}
 	b, err := hook.Config.Formatter.Format(entry)
 	if err != nil {
 		return err

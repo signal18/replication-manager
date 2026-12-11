@@ -432,12 +432,14 @@ type Cluster struct {
 	// sending on errorChan mid-flight instead of returning the error) is left
 	// to the Phase-2 per-operation-channel refactor. See
 	// doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
-	provisioningMutex                   sync.Mutex                    `json:"-"`
-	dbIdentityLog                       dbIdentityLogState            `json:"-"`
-	xbCatalog                           xtrabackupCatalogCache        `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
-	testStopCluster                     bool                          `json:"-"`
-	replPluginInitCopiesCheckedAt       time.Time                     `json:"-"` // the last check of the decrypted split dumps of index inits
-	replPluginInitCopyMu                sync.Mutex                    // one decrypt-and-swap of an index init's split dump at a time
+	provisioningMutex                   sync.Mutex             `json:"-"`
+	dbIdentityLog                       dbIdentityLogState     `json:"-"`
+	xbCatalog                           xtrabackupCatalogCache `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
+	testStopCluster                     bool                   `json:"-"`
+	replPluginInitCopiesCheckedAt       time.Time              `json:"-"` // the last check of the decrypted split dumps of index inits
+	replPluginInitCopyMu                sync.Mutex             // one decrypt-and-swap of an index init's split dump at a time
+	fileLogs                            []io.Closer            // the cluster's own file loggers (sql_error.log...), closed by CloseFileLogs
+	fileLogsMu                          sync.Mutex
 	tickPanic                           atomic.Pointer[tickPanicSeen] `json:"-"` // the last tick that stopped on a panic (ERR00145)
 	testSaved                           testSavedConf                 `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
 	testStartCluster                    bool                          `json:"-"`
@@ -1077,6 +1079,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.SqlErrorLog.WithError(err).Error("Can't init error sql log file")
 	}
 	cluster.SqlErrorLog.AddHook(hookerr)
+	cluster.trackFileLog(hookerr)
 
 	hookgen, err := s18log.NewRotateFileHook(s18log.RotateFileConfig{
 		Filename:   cluster.WorkingDir + "/sql_general.log",
@@ -1094,6 +1097,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.SqlGeneralLog.WithError(err).Error("Can't init general sql log file")
 	}
 	cluster.SqlGeneralLog.AddHook(hookgen)
+	cluster.trackFileLog(hookgen)
 
 	// Dedicated rotating resource-resize audit log (JSON, one event per line) — the
 	// paramétré-axis history of live resource changes, pushed to the BO for DBU /
@@ -1112,6 +1116,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.ResourceResizeLog.WithError(err).Error("Can't init resource resize log file")
 	}
 	cluster.ResourceResizeLog.AddHook(hookresize)
+	cluster.trackFileLog(hookresize)
 
 	if loadErr := cluster.LoadAppConfigs(); loadErr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
@@ -4158,4 +4163,26 @@ func (cluster *Cluster) RefreshDatabaseConfigs() error {
 	}
 
 	return nil
+}
+
+// trackFileLog keeps a file logger hook of the cluster so CloseFileLogs closes it.
+func (cluster *Cluster) trackFileLog(h log.Hook) {
+	if c, ok := h.(io.Closer); ok {
+		cluster.fileLogsMu.Lock()
+		cluster.fileLogs = append(cluster.fileLogs, c)
+		cluster.fileLogsMu.Unlock()
+	}
+}
+
+// CloseFileLogs closes the cluster's file loggers: a line logged after it is dropped, so the
+// working directory of a deleted cluster is never created again by a late SQL log line (its
+// presence alone made the name unusable).
+func (cluster *Cluster) CloseFileLogs() {
+	cluster.fileLogsMu.Lock()
+	logs := cluster.fileLogs
+	cluster.fileLogs = nil
+	cluster.fileLogsMu.Unlock()
+	for _, c := range logs {
+		c.Close()
+	}
 }

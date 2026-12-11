@@ -179,7 +179,10 @@ func (repman *ReplicationManager) hasLocalCluster(name string) bool {
 	if running {
 		return true
 	}
-	_, err := os.Stat(filepath.Join(repman.Conf.WorkingDir, name))
+	// a cluster on disk is its configuration, <working-dir>/<name>/<name>.toml (the file the
+	// startup discovery loads): a directory without it (a deleted cluster's leftover logs) is not
+	// a cluster and never blocks the name
+	_, err := os.Stat(filepath.Join(repman.Conf.WorkingDir, name, name+".toml"))
 	return err == nil
 }
 

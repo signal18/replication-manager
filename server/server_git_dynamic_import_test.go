@@ -90,6 +90,16 @@ func TestHasLocalCluster(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workingDir, "on-disk-only"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workingDir, "on-disk-only", "on-disk-only.toml"), []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// a deleted cluster's leftover: logs, no configuration
+	if err := os.MkdirAll(filepath.Join(workingDir, "leftover-logs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workingDir, "leftover-logs", "sql_error.log"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	repman := &ReplicationManager{
 		Conf: &config.Config{WorkingDir: workingDir},
@@ -103,7 +113,8 @@ func TestHasLocalCluster(t *testing.T) {
 		want bool
 	}{
 		{"running-only", true},   // registered in repman.Clusters, no dir needed
-		{"on-disk-only", true},   // dir exists in working-dir, not yet started
+		{"on-disk-only", true},   // its configuration in working-dir, not yet started
+		{"leftover-logs", false}, // a directory without configuration is not a cluster
 		{"missing-cluster", false},
 	}
 
