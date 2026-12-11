@@ -77,9 +77,10 @@ var tests = []string{
 	// testFirstArmingLoneChild and testFirstArmingStaleActivePassiveFlag (#2508) are not in this list either: they document how a
 	// cluster gets its first master today on a cluster of one or two servers of their own (the bootstrap one resets the binary logs,
 	// the add one provisions a second server, the others restart the cluster's monitoring), check their shape and are SKIP
-	// otherwise. Run them by name. testFirstArmingDumpCountAlone and testFirstArmingReplicaProof (#2508) check the proof that arms
-	// a master when none is known (a binlog dump thread count alone arms nothing, the replicas arm their master): they rotate the
-	// binary logs of a standalone server, stop the replicas' IO threads and restart the cluster's monitoring. Run them by name.
+	// otherwise. Run them by name. testFirstArmingDumpCountAlone, testFirstArmingReplicaProof and testFirstArmingSlotsAlone (#2508)
+	// check the proof that arms a master when none is known (a binlog dump thread or WAL sender count alone arms nothing, the replicas
+	// arm their master): they rotate the binary logs of a standalone server, stop replicas (a PostgreSQL standby included) and restart
+	// the cluster's monitoring. Run them by name.
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",

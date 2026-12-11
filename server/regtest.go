@@ -647,6 +647,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testFirstArmingReplicaProof" {
 				res = regtest.TestFirstArmingReplicaProof(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testFirstArmingSlotsAlone" {
+				res = regtest.TestFirstArmingSlotsAlone(cl, test.ConfigFile, &test)
+			}
 		}()
 
 		// A test that finds nothing to exercise on this cluster says why (test.SkipReason):

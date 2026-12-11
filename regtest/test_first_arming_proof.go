@@ -5,9 +5,11 @@
 package regtest
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
@@ -24,7 +26,12 @@ import (
 //   - testFirstArmingReplicaProof: a master and its replicas. A fresh start arms the master again on
 //     the first monitoring pass or the next one; with the replicas' IO threads stopped (no binlog dump
 //     thread on the master), a fresh start still arms it, from the source host and port the replicas
-//     are set to. It passes with and without the fix.
+//     are set to. It passes with and without the fix. On PostgreSQL (pg-stream, pg-logical) the first
+//     part only: a standby has no IO thread to stop.
+//   - testFirstArmingSlotsAlone: PostgreSQL WAL streaming, a primary and its standby. The standby is
+//     stopped and the primary keeps one unused replication slot, which the WAL sender count counts. A
+//     fresh start must arm nothing (no standby names the primary); the standby started again, the
+//     primary is armed from it. A replication-manager without the fix arms the primary from the slot.
 
 const firstArmingRotations = 300 // the rotations that kept the binlog reader busy on a test cluster
 
@@ -133,7 +140,11 @@ func (fa firstArming) replicatedShape() string {
 	if len(servers) < 2 {
 		return "needs two database servers or more"
 	}
-	if why := fa.shape(len(servers), false); why != "" {
+	if fa.postgres() {
+		if why := fa.postgresShape(len(servers)); why != "" {
+			return why
+		}
+	} else if why := fa.shape(len(servers), false); why != "" {
 		return why
 	}
 	m := fa.cl.GetMaster()
@@ -154,6 +165,39 @@ func (fa firstArming) replicatedShape() string {
 	return ""
 }
 
+// postgres: the cluster declares a PostgreSQL replication topology.
+func (fa firstArming) postgres() bool {
+	t := fa.cl.GetTopologyTarget()
+	return t == config.TopoMasterSlavePgStream || t == config.TopoMasterSlavePgLog
+}
+
+// postgresShape says why the cluster is not n PostgreSQL servers under a PostgreSQL replication target,
+// every one answering, "" when it is.
+func (fa firstArming) postgresShape(n int) string {
+	if got := len(fa.cl.GetServers()); got != n {
+		return fmt.Sprintf("needs exactly %d database server(s), the cluster has %d", n, got)
+	}
+	if !fa.postgres() {
+		return "needs topology-target master-slave-pg-stream or master-slave-pg-logical, the cluster has " + fa.cl.GetTopologyTarget()
+	}
+	if !waitFor(firstArmingWait, func() bool {
+		for _, s := range fa.cl.GetServers() {
+			if !fa.answers(s) {
+				return false
+			}
+		}
+		return true
+	}) {
+		return "a database server is not up"
+	}
+	for _, s := range fa.cl.GetServers() {
+		if !s.DBVersion.IsPostgreSQL() {
+			return s.URL + " is not PostgreSQL"
+		}
+	}
+	return ""
+}
+
 func (fa firstArming) linksText(s *cluster.ServerMonitor) string {
 	links := fa.links(s)
 	if len(links) == 0 {
@@ -167,10 +211,11 @@ func (fa firstArming) linksText(s *cluster.ServerMonitor) string {
 }
 
 // armedAfterFreshStart runs a fresh start and waits until a master is armed: it must be the server at
-// url. It returns the monitoring ticks counted from the fresh start to the arming.
+// url. It returns the monitoring ticks counted from the fresh start to the arming (the fresh start
+// resets the tick counter: it is read after it).
 func (fa firstArming) armedAfterFreshStart(url string) (int64, bool) {
-	from := fa.cl.StateMachine.GetHeartbeats()
 	fa.freshStart(*fa.cl.Conf)
+	from := fa.cl.StateMachine.GetHeartbeats()
 	if !waitFor(firstArmingWait, func() bool { return fa.cl.GetMaster() != nil }) {
 		return 0, fa.fail("no master armed %s after the fresh start", firstArmingWait)
 	}
@@ -209,6 +254,10 @@ func (regtest *RegTest) TestFirstArmingReplicaProof(cl *cluster.Cluster, conf st
 	fa.logf("replication running: %s armed again %d monitoring tick(s) after the fresh start", master, ticks)
 	if !waitFor(firstArmingWait, func() bool { return fa.replicatedShape() == "" }) {
 		return fa.fail("the replicas are not attached again after the fresh start: %s", fa.replicatedShape())
+	}
+	if fa.postgres() {
+		tlsLogf(cl, "PASS %s: %s armed again from its standbys or subscribers after a fresh start (PostgreSQL: no IO thread to stop)", fa.name, master)
+		return true
 	}
 
 	// 2. the replicas' IO threads stopped: no binlog dump thread on the master, the replicas still
@@ -254,5 +303,86 @@ func (regtest *RegTest) TestFirstArmingReplicaProof(cl *cluster.Cluster, conf st
 	}
 	fa.logf("IO threads stopped, no binlog dump thread: %s armed again from its replicas %d monitoring tick(s) after the fresh start", master, ticks)
 	tlsLogf(cl, "PASS %s: %s armed again from its replicas after a fresh start, replication running and IO threads stopped", fa.name, master)
+	return true
+}
+
+// firstArmingSlot is the unused replication slot testFirstArmingSlotsAlone leaves on the primary.
+const firstArmingSlot = "repman_first_arming_probe"
+
+// TestFirstArmingSlotsAlone: an unused replication slot on a PostgreSQL primary whose standby is stopped
+// is no standby: a fresh start must arm nothing; the standby started again arms its primary.
+func (regtest *RegTest) TestFirstArmingSlotsAlone(cl *cluster.Cluster, conf string, test *cluster.Test) (ok bool) {
+	fa := firstArming{cl: cl, name: "testFirstArmingSlotsAlone"}
+	if fa.cl.GetTopologyTarget() != config.TopoMasterSlavePgStream {
+		test.SkipReason = "needs topology-target master-slave-pg-stream, the cluster has " + fa.cl.GetTopologyTarget()
+		return false
+	}
+	if why := fa.postgresShape(2); why != "" {
+		test.SkipReason = why
+		return false
+	}
+	if why := fa.replicatedShape(); why != "" {
+		test.SkipReason = why
+		return false
+	}
+	primary := cl.GetMaster().URL
+	var standby string
+	for _, s := range cl.GetServers() {
+		if s.URL != primary {
+			standby = s.URL
+		}
+	}
+	p := fa.server(primary)
+	if _, err := p.Conn.Exec("SELECT pg_create_physical_replication_slot($1)", firstArmingSlot); err != nil {
+		return fa.fail("create the replication slot %s on %s: %s", firstArmingSlot, primary, err)
+	}
+	stopped := false
+	defer func() {
+		if p := fa.server(primary); p != nil && p.Conn != nil {
+			if _, err := p.Conn.Exec("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1 AND NOT active", firstArmingSlot); err != nil {
+				fa.logf("replication slot %s not dropped on %s: %s", firstArmingSlot, primary, err)
+				ok = false
+			}
+		}
+		if !stopped {
+			return
+		}
+		if err := cl.StartDatabaseService(fa.server(standby)); err != nil {
+			fa.logf("%s not started again: %s", standby, err)
+			ok = false
+			return
+		}
+		if !waitFor(3*firstArmingWait, func() bool { return fa.replicatedShape() == "" }) {
+			fa.logf("%s does not stream from %s again: %s", standby, primary, fa.replicatedShape())
+			ok = false
+			return
+		}
+		fa.logf("%s streams from %s again, %s armed (master %s)", standby, primary, primary, cl.GetMaster().URL)
+	}()
+	if err := cl.StopDatabaseService(fa.server(standby)); err != nil {
+		return fa.fail("stop %s: %s", standby, err)
+	}
+	stopped = true
+	if !waitFor(3*firstArmingWait, func() bool {
+		s, p := fa.server(standby), fa.server(primary)
+		return s != nil && (s.Conn == nil || s.Conn.Ping() != nil) && p != nil && p.BinlogDumpThreads == 1
+	}) {
+		return fa.fail("%s not down with one WAL sender or slot counted on %s (%d counted)", standby, primary, fa.server(primary).BinlogDumpThreads)
+	}
+	fa.logf("%s stopped, %s keeps only the unused replication slot %s: 1 counted", standby, primary, firstArmingSlot)
+	fa.freshStart(*cl.Conf)
+	for deadline := time.Now().Add(firstArmingQuiet); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if m := cl.GetMaster(); m != nil {
+			return fa.fail("%s armed as master with no standby, from %d WAL sender(s) or unused slot(s) counted", m.URL, m.BinlogDumpThreads)
+		}
+	}
+	if !fa.ticked() {
+		return fa.fail("no monitoring tick ran in %s", firstArmingWait)
+	}
+	if !cl.StateMachine.IsInState("ERR00012") {
+		return fa.fail("ERR00012 (no master) is not open")
+	}
+	fa.logf("no master for %s after the fresh start with only an unused slot on %s, ERR00012 open", firstArmingQuiet, primary)
+	tlsLogf(cl, "PASS %s: an unused replication slot on %s armed nothing with its standby stopped", fa.name, primary)
 	return true
 }
