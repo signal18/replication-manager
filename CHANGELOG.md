@@ -79,6 +79,10 @@ published.
 - The monitor drop routes return their errors (404, 409, 400, 500) instead of 200.
 - CDC init stream: parts written before a failed part are applied again with their keys deleted, never loaded
   twice.
+- Backup encryption: staging, child and index-mode child clusters seed from a parent whose logical backups are
+  encrypted (decrypted into owner-only temporary copies, removed after use); a split dump backup is taken again
+  with `backup-encryption` on; a restore never takes a plaintext backup left from before encryption over a newer
+  encrypted one (a reseed or a seed restored stale data).
 - Regtest results reach the CRM again from an instance registered with a project token: the report takes its
   token from the Cloud18 realm login of the registration. A failed report opens the state GWARN030, with its
   reason, once, instead of a warning per run.
@@ -121,9 +125,12 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
-- Creating a staging or child cluster (and an index-mode child) from a parent whose logical backups are
-  encrypted (`backup-encryption`) fails with "logical backup not found": the seeding looks for the unencrypted
-  file only. Parents without backup encryption (the default) are not affected.
+- A cluster deleted right after use can leave its working folder (its SQL error log written once more during
+  the delete): a new cluster of the same name is then refused ("already exists") until the folder is removed.
+- Switching `backup-encryption` on leaves the last plaintext backup on disk (it is no longer restored once a
+  newer encrypted backup exists).
+- An index with init `backup` on a child whose parent backup is not a split dump is accepted, then waits under
+  WARN0242 ("without backup_dir") instead of being refused with the reason.
 - PostgreSQL: after a switchover, the old primary can be shown as master for a short time before it is shown as
   a standby (present since 3.1.43).
 - Two switchover regression tests fail on MariaDB: a long running query does not hold a switchover back
