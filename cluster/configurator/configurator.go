@@ -1054,21 +1054,32 @@ func (configurator *Configurator) GetDatabaseDynamicConfig(filter string, cmd st
 
 							file, err := os.Open(fpath + f.Target)
 							if err == nil {
-								r, _ := regexp.Compile(cmd)
+								// a command is a comment line "# <cmd>: <statements>" (also "# # <cmd>:", as
+								// the spider, memory and optimizer templates write theirs, taken as before);
+								// any other line that mentions cmd (a comment about it: the S3 engine's
+								// "(no mariadb_command)") is skipped and said once per file, never the end of
+								// the other tags'
+								commandLine := regexp.MustCompile(`^[\s#]*` + regexp.QuoteMeta(cmd) + `\s*:`)
+								mentioned := false
 								scanner := bufio.NewScanner(file)
 								for scanner.Scan() {
 									if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
 										configurator.Logger.Debugf("content: %s", scanner.Text())
 									}
-
-									if r.MatchString(scanner.Text()) {
-										cmd_lines := strings.Split(scanner.Text(), ":")
-										if len(cmd_lines) > 1 {
-											mydynamicconf = mydynamicconf + cmd_lines[1]
-										} else {
-											return mydynamicconf, fmt.Errorf("Error in dynamic config: separator ':' not found in file")
-										}
+									line := scanner.Text()
+									if !strings.Contains(line, cmd) {
+										continue
 									}
+									if !commandLine.MatchString(line) {
+										if !mentioned {
+											mentioned = true
+											configurator.Logger.Warnf("Dynamic config of %s: a line mentions %s without being a command (# %s: <statements>), skipped: %s", f.Target, cmd, cmd, strings.TrimSpace(line))
+										}
+										continue
+									}
+									// the statements: up to the next ':' as before (a ':' inside them cut them
+									// there before this change too)
+									mydynamicconf = mydynamicconf + strings.Split(line, ":")[1]
 								}
 								file.Close()
 
