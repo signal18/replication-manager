@@ -9,6 +9,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -138,16 +139,20 @@ func (repman *ReplicationManager) reportRegtestResults(cl *cluster.Cluster, test
 
 	go func() {
 		deadline := time.Now().Add(regtestReportBatchMax)
-		token, err := repman.gitlabTokenFromConfig()
+		token, err := repman.regtestReportToken()
 		if err != nil {
-			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "TEST : regtest results not reported: %s", err)
+			repman.regtestReportFailed(cl, err)
 			return
 		}
 		for _, report := range reports {
 			if err := repman.postRegtestReport(token, report, deadline); err != nil {
-				cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "TEST : regtest results for %s %s %s not reported: %s", report.Run.Topology, report.Run.Flavor, report.Run.DbVersion, err)
+				if errors.Is(err, errRegtestReportUnauthorized) {
+					repman.regtestReportAuth.forget(token)
+				}
+				repman.regtestReportFailed(cl, fmt.Errorf("%s %s %s: %w", report.Run.Topology, report.Run.Flavor, report.Run.DbVersion, err))
 				continue
 			}
+			repman.regtestReportAuth.succeeded()
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "TEST : %d regtest results for %s %s %s reported to the CRM (%s)", len(report.Results), report.Run.Topology, report.Run.Flavor, report.Run.DbVersion, report.Run.RunRef)
 		}
 	}()
@@ -210,6 +215,9 @@ func (repman *ReplicationManager) postRegtestReportOnce(gitlabToken string, repo
 	status, body, err := crmPostRegtestResults(repman.crmBase(), gitlabToken, report)
 	if err != nil {
 		return status == 0, err
+	}
+	if status == http.StatusUnauthorized {
+		return false, fmt.Errorf("%w: %s", errRegtestReportUnauthorized, strings.TrimSpace(string(body[:min(len(body), 300)])))
 	}
 	if status != http.StatusOK {
 		return status >= 500, fmt.Errorf("CRM answered %d: %s", status, strings.TrimSpace(string(body[:min(len(body), 300)])))
