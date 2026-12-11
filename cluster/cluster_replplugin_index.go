@@ -670,7 +670,14 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 		return ""
 	}
 	if ok, err := splitdump.Detect(dir); err == nil && ok {
-		return dir
+		// a clear split dump left from before backup-encryption never shadows a newer encrypted one
+		st, serr := os.Stat(dir)
+		if serr != nil {
+			return dir
+		}
+		if _, newer := newerEncryptedArtifact(dir, st.ModTime()); !newer {
+			return dir
+		}
 	}
 	// an encrypted split dump (backup-encryption: splitdump.tar.enc) is decrypted for the inits,
 	// through the path a reseed opens it (resolveRestoreArtifactPath), into an owner-only folder
