@@ -1063,6 +1063,9 @@ func (cluster *Cluster) InitFromConf() {
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "START", startMsg, cluster.Conf.Version)
 
+	// a reload builds the file loggers again: the previous ones closed (their files released,
+	// their hooks dropping any line), never kept open and tracked forever
+	cluster.CloseFileLogs()
 	hookerr, err := s18log.NewRotateFileHook(s18log.RotateFileConfig{
 		Filename:   cluster.WorkingDir + "/sql_error.log",
 		MaxSize:    cluster.Conf.LogRotateMaxSize,

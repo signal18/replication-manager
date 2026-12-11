@@ -148,6 +148,31 @@ func TestImportDynamicClusterDir_CopiesAndRefusesOverwrite(t *testing.T) {
 	}
 }
 
+// A deleted cluster's leftover directory (logs, no configuration) never blocks an import of
+// that name: it is removed and the cluster imported.
+func TestImportDynamicClusterDir_ReplacesLeftoverWithoutConfig(t *testing.T) {
+	stagedDir := t.TempDir()
+	workingDir := t.TempDir()
+	writeClusterDir(t, stagedDir, "cluster-b")
+	leftover := filepath.Join(workingDir, "cluster-b")
+	if err := os.MkdirAll(leftover, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "sql_error.log"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repman := &ReplicationManager{Conf: &config.Config{WorkingDir: workingDir}}
+	if err := repman.importDynamicClusterDir(stagedDir, "cluster-b"); err != nil {
+		t.Fatalf("a leftover directory blocked the import: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leftover, "cluster-b.toml")); err != nil {
+		t.Errorf("cluster-b.toml not imported: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leftover, "sql_error.log")); !os.IsNotExist(err) {
+		t.Errorf("the leftover's log was kept: %v", err)
+	}
+}
+
 // TestReconstructImportedClusterConfig_MergesStagedDefaultThenClusterDelta
 // proves the core happy-path reconstruction logic: the staged repo's own
 // default.toml (not this instance's) supplies the baseline, the cluster's
