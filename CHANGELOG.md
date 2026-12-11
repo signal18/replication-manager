@@ -5,6 +5,12 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.1] - unreleased
+
+### Changed
+- ERR00092 (the discovered topology differs from the target topology) is always an ERROR: it was raised as ERROR by the topology discovery and as WARNING by the monitor tick. Alerting and the dashboard colour now show it as an error.
+- ERR00010 (no slave in the topology) names the action: bootstrap replication or rejoin a server.
+
 ## [3.1.23] - 2026-03-24
 
 ### Added

@@ -979,6 +979,11 @@ func (cluster *Cluster) RestoreConf() {
 		return
 	}
 	*cluster.Conf = cluster.testSaved.conf
+	// the restored configuration gets its own flag maps: the saved copy stays intact for a
+	// later restore
+	cluster.Conf.DynamicFlagMap = maps.Clone(cluster.testSaved.conf.DynamicFlagMap)
+	cluster.Conf.ImmuableFlagMap = maps.Clone(cluster.testSaved.conf.ImmuableFlagMap)
+	cluster.Conf.DefaultFlagMap = maps.Clone(cluster.testSaved.conf.DefaultFlagMap)
 	cluster.FailoverTs = cluster.testSaved.failoverTs
 	cluster.FailoverCtr = cluster.testSaved.failoverCtr
 	// The config saver may have written the test's settings to the cluster TOML:

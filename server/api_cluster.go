@@ -8097,9 +8097,9 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 			err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
 		} else {
 			if mycluster.MonitorType[vars["type"]] == "app" {
-				mycluster.RemoveAppMonitor(vars["host"], vars["port"])
+				err = mycluster.RemoveAppMonitor(vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "proxy" {
-				mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
+				err = mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "database" {
 				err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
 			}
@@ -8174,7 +8174,10 @@ func (repman *ReplicationManager) handlerMuxServerDropByName(w http.ResponseWrit
 				return
 			}
 		} else if prx != nil {
-			mycluster.RemoveProxyMonitor(prx.GetType(), prx.GetHost(), prx.GetPort())
+			if err := mycluster.RemoveProxyMonitor(prx.GetType(), prx.GetHost(), prx.GetPort()); err != nil {
+				writeServerDropError(w, mycluster, err)
+				return
+			}
 		}
 	} else {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
