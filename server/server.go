@@ -3688,6 +3688,9 @@ func (repman *ReplicationManager) ReconstructLiveClusterConfig(clusterName strin
 // InitConfig+ReloadClusterConfig, which mutates global server state as a side
 // effect of reloading one cluster.
 func (repman *ReplicationManager) ReloadLiveClusterConfig(mycluster *cluster.Cluster, clusterName string) error {
+	if err := repman.flushPendingClusterSave(mycluster); err != nil {
+		return err
+	}
 	conf, err := repman.ReconstructLiveClusterConfig(clusterName)
 	if err != nil {
 		return err
@@ -3696,6 +3699,22 @@ func (repman *ReplicationManager) ReloadLiveClusterConfig(mycluster *cluster.Clu
 	repman.Confs[clusterName] = conf
 	repman.Unlock()
 	repman.ReloadClusterConfig(mycluster, clusterName)
+	return nil
+}
+
+// flushPendingClusterSave writes a change the config-sync gate has not saved yet before a reload
+// reads the cluster's file back: a reload right after a setting or a server add rebuilt the
+// cluster from the file without them (the change lost, its services left provisioned). It asks
+// the gate (WaitConfigSaved, T25: the gate stays the only writer) and refuses the reload when
+// the save does not complete. Only the active repman runs the gate: a standby has no local save
+// to flush.
+func (repman *ReplicationManager) flushPendingClusterSave(mycluster *cluster.Cluster) error {
+	if mycluster == nil || !mycluster.IsNeedConfigSave || repman.Status != ConstMonitorActif {
+		return nil
+	}
+	if err := mycluster.WaitConfigSaved(); err != nil {
+		return fmt.Errorf("reload refused: the pending configuration change of %s is not saved yet (%w); retry", mycluster.Name, err)
+	}
 	return nil
 }
 
