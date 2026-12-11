@@ -83,6 +83,8 @@ published.
   encrypted (decrypted into owner-only temporary copies, removed after use); a split dump backup is taken again
   with `backup-encryption` on; a restore never takes a plaintext backup left from before encryption over a newer
   encrypted one (a reseed or a seed restored stale data).
+- A deleted cluster's name can be used again at once: its SQL log written once more during the delete recreated
+  its working folder, and a folder alone was taken for a cluster ("already exists").
 - Regtest results reach the CRM again from an instance registered with a project token: the report takes its
   token from the Cloud18 realm login of the registration. A failed report opens the state GWARN030, with its
   reason, once, instead of a warning per run.
@@ -125,8 +127,6 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
-- A cluster deleted right after use can leave its working folder (its SQL error log written once more during
-  the delete): a new cluster of the same name is then refused ("already exists") until the folder is removed.
 - Switching `backup-encryption` on leaves the last plaintext backup on disk (it is no longer restored once a
   newer encrypted backup exists): it holds the data in clear, delete it by hand (`mysqldump.sql.gz`, the
   `splitdump` folder in the backup directory) once an encrypted backup exists.
