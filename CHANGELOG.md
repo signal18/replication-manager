@@ -24,7 +24,8 @@ published.
   its files (a checkpoint cut by a crash is never read and is written again), read merge-on-read by DuckDB
   (`reader.duckdb.sql`) or any lakehouse tool. Settings `replication-plugin-s3files-s3-provider` (empty: off),
   `-bucket`, `-prefix`. Preview: S3-compatible storage with its own keys only, no compaction of the micro
-  checkpoints' files yet; Delta Lake, Iceberg and Azure Blob later.
+  checkpoints' files yet (it will be the CDC core's merge, the merge interval the consolidated engines use,
+  applied to file destinations, the plugin only writing the merged files); Delta Lake, Iceberg and Azure Blob later.
 - **Orchestrator interface backends**: Proxmox VE (stop, start, reboot, status of the VM under a database
   server; optional host step in a rolling upgrade; off by default).
 - **Volume snapshots**: take, list, delete and snapback of a database server's data volume (ZFS, LVM), and
