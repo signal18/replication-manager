@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +110,14 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 	if dest == "" {
 		dest = "innodb"
 	}
-	indexes := logsIndexes(os.Getenv("REPMAN_REGTEST_TABLE_INIT_BACKUP") != "0")
+	withBackup := os.Getenv("REPMAN_REGTEST_TABLE_INIT_BACKUP") != "0"
+	indexes := logsIndexes(withBackup)
+	if withBackup {
+		// an init from a backup reads the parent's split dump only (CDC_CORE.md, init = "backup"):
+		// the parent backs up in that layout for the whole test (each restart of that index
+		// reads it), its settings put back after
+		defer useSplitdumpParentBackup(cl)()
+	}
 	if err := tlsExecOneConn(master,
 		"DROP DATABASE IF EXISTS "+logsSchema,
 		"CREATE DATABASE "+logsSchema,
@@ -134,6 +142,11 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 	// the seed, and the init from a backup, read a fresh logical backup
 	if err := master.JobBackupLogical(context.Background()); err != nil {
 		return fail("logical backup of %s: %s", cl.Name, err)
+	}
+	if withBackup {
+		if seed, _, err := cl.ParentLogicalBackup(); err != nil || filepath.Base(seed) != "splitdump" {
+			return fail("the seed is %q (%v), not the splitdump directory the init from the backup reads", seed, err)
+		}
 	}
 
 	// one database: one is enough here (disk)
