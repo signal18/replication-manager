@@ -435,6 +435,7 @@ type Cluster struct {
 	dbIdentityLog                       dbIdentityLogState          `json:"-"`
 	xbCatalog                           xtrabackupCatalogCache      `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
 	testStopCluster                     bool                        `json:"-"`
+	testSaved                           testSavedConf               `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
 	testStartCluster                    bool                        `json:"-"`
 	lastmaster                          *ServerMonitor              `json:"-"`
 	benchmarkType                       string                      `json:"-"`

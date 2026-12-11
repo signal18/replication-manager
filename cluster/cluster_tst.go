@@ -30,9 +30,16 @@ import (
 
 const recoverTime = 8
 
-var savedConf config.Config
-var savedFailoverCtr int
-var savedFailoverTs int64
+// testSavedConf is the configuration a test starts from (SaveTestConf), written back when the
+// test ends (RestoreConf). It is the cluster's own: regression tests run on several clusters at
+// once, and one package-wide copy wrote the configuration of whichever cluster saved last over
+// every other cluster that restored after it (its server list, its credentials, its plan).
+type testSavedConf struct {
+	conf        config.Config
+	failoverCtr int
+	failoverTs  int64
+	saved       bool
+}
 
 type Test struct {
 	Name   string `json:"name"`
@@ -921,9 +928,7 @@ func (cluster *Cluster) InitBenchTable() error {
 // SaveTestConf snapshots the settings and failover counters a test may change;
 // RestoreConf puts them back.
 func (cluster *Cluster) SaveTestConf() {
-	savedConf = *cluster.Conf
-	savedFailoverCtr = cluster.FailoverCtr
-	savedFailoverTs = cluster.FailoverTs
+	cluster.testSaved = testSavedConf{conf: *cluster.Conf, failoverCtr: cluster.FailoverCtr, failoverTs: cluster.FailoverTs, saved: true}
 }
 
 func (cluster *Cluster) InitTestCluster(conf string, test *Test) bool {
@@ -962,9 +967,13 @@ func (cluster *Cluster) SwitchoverWaitTest() {
 }
 
 func (cluster *Cluster) RestoreConf() {
-	*cluster.Conf = savedConf
-	cluster.FailoverTs = savedFailoverTs
-	cluster.FailoverCtr = savedFailoverCtr
+	if !cluster.testSaved.saved {
+		// nothing saved by this cluster: never write a zero configuration over it
+		return
+	}
+	*cluster.Conf = cluster.testSaved.conf
+	cluster.FailoverTs = cluster.testSaved.failoverTs
+	cluster.FailoverCtr = cluster.testSaved.failoverCtr
 	// The config saver may have written the test's settings to the cluster TOML:
 	// write the restored ones over them.
 	cluster.Save()

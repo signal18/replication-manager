@@ -1543,7 +1543,7 @@ func (cluster *Cluster) GetVaultMonitorCredentials(client *vault.Client) (string
 }
 
 func (cluster *Cluster) GetVaultShardProxyCredentials(client *vault.Client) (string, string, error) {
-	if cluster.Conf.VaultMode == VaultConfigStoreV2 && !savedConf.IsPath(cluster.Conf.MdbsProxyCredential) {
+	if cluster.Conf.VaultMode == VaultConfigStoreV2 && !cluster.Conf.IsPath(cluster.Conf.MdbsProxyCredential) {
 		user, pass := misc.SplitPair(cluster.Conf.Secrets.Get("shardproxy-credential").Value)
 		return user, pass, nil
 	}
@@ -1558,12 +1558,12 @@ func (cluster *Cluster) GetVaultProxySQLCredentials(client *vault.Client) (strin
 	user := cluster.Conf.Secrets.Get("proxysql-user").Value
 	pass := cluster.Conf.Secrets.Get("proxysql-password").Value
 	var err error
-	if savedConf.IsPath(cluster.Conf.ProxysqlUser) {
+	if cluster.Conf.IsPath(cluster.Conf.ProxysqlUser) {
 		if user, err = vkv.Read(context.Background(), client, cluster.Conf.ProxysqlUser, "proxysql-user"); err != nil {
 			return "", "", err
 		}
 	}
-	if savedConf.IsPath(cluster.Conf.ProxysqlPassword) {
+	if cluster.Conf.IsPath(cluster.Conf.ProxysqlPassword) {
 		if pass, err = vkv.Read(context.Background(), client, cluster.GetConf().ProxysqlPassword, "proxysql-password"); err != nil {
 			return "", "", err
 		}
