@@ -70,6 +70,7 @@ import (
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/githelper"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/netguard"
 	"github.com/signal18/replication-manager/utils/s18log"
 	sharedlog "github.com/signal18/replication-manager/utils/s18log/shared"
 	"github.com/signal18/replication-manager/utils/s3fuse"
@@ -796,6 +797,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 
 	flags.StringVar(&conf.AlertScript, "alert-script", "", "Path for alerting script server status change")
 	flags.StringVar(&conf.SlackURL, "alert-slack-url", "", "Slack webhook URL to alert")
+	flags.StringVar(&conf.AlertWebhookAllowedNetworks, "alert-webhook-allowed-networks", "", "Networks (CIDR or address, comma-separated) the alert webhooks (Slack, Mattermost) may reach even when private or internal; link-local and cloud metadata addresses stay refused. Private networks are allowed by default on-premise and refused on a Cloud18 instance")
 	flags.StringVar(&conf.SlackChannel, "alert-slack-channel", "#support", "Slack channel to alert")
 	flags.StringVar(&conf.SlackUser, "alert-slack-user", "", "Slack user for alert")
 
@@ -2834,6 +2836,9 @@ func (repman *ReplicationManager) Run() error {
 
 	// Defer to recover and log panics
 	defer repman.LogPanicToFile()
+	if err := repman.applyWebhookPolicy(); err != nil {
+		repman.Logrus.Warnf("alert-webhook-allowed-networks not applied: %s", err)
+	}
 	repman.globalScheduler = cron.New()
 
 	ExpectedUser := repman.GetExpectedUser()
@@ -3457,6 +3462,10 @@ func (repman *ReplicationManager) Run() error {
 		// is retried at that pace until the waiter gives up, never on every tick
 		if counter%60 != 0 && counter%5 == 0 && repman.Status == ConstMonitorActif && repman.clusterWaitsConfigSave() {
 			repman.configSyncGate(false, false)
+		}
+
+		if counter%60 == 0 {
+			repman.applyWebhookPolicy() // follows a Cloud18 connection made or ended
 		}
 
 		if counter%300 == 0 {
@@ -5607,4 +5616,16 @@ func (repman *ReplicationManager) clusterWaitsConfigSave() bool {
 		}
 	}
 	return false
+}
+
+// applyWebhookPolicy sets what the alert webhooks may reach: private networks refused on a Cloud18
+// instance, allowed on-premise; alert-webhook-allowed-networks are exceptions in both modes
+// (never the link-local and metadata ranges). An unreadable list keeps the exceptions out.
+func (repman *ReplicationManager) applyWebhookPolicy() error {
+	allowed, err := netguard.ParseNetworks(repman.Conf.AlertWebhookAllowedNetworks)
+	if err != nil {
+		allowed = nil
+	}
+	netguard.SetWebhookPolicy(netguard.Policy{AllowPrivate: !repman.Conf.Cloud18, Allowed: allowed})
+	return err
 }

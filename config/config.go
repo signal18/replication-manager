@@ -413,6 +413,7 @@ type Config struct {
 	MailMaxPool                              int                          `scope:"server" mapstructure:"mail-max-pool" toml:"mail-max-pool" json:"mailMaxPool"`
 	MailTimeout                              int                          `scope:"server" mapstructure:"mail-timeout" toml:"mail-timeout" json:"mailTimeout"`
 	SlackURL                                 string                       `mapstructure:"alert-slack-url" toml:"alert-slack-url" json:"alertSlackUrl"`
+	AlertWebhookAllowedNetworks              string                       `scope:"server" mapstructure:"alert-webhook-allowed-networks" toml:"alert-webhook-allowed-networks" json:"alertWebhookAllowedNetworks"`
 	SlackChannel                             string                       `mapstructure:"alert-slack-channel" toml:"alert-slack-channel" json:"alertSlackChannel"`
 	SlackUser                                string                       `mapstructure:"alert-slack-user" toml:"alert-slack-user" json:"alertSlackUser"`
 	PushoverAppToken                         string                       `secret:"true" mapstructure:"alert-pushover-app-token" toml:"alert-pushover-app-token" json:"alertPushoverAppToken"`

@@ -89,6 +89,12 @@ published.
   peer templates of the template repository's 4.0.1 line use the new selector.
 - **Reload.** `settings/actions/reload` first writes a pending configuration change through the config-sync
   gate; it is refused, with the reason, when that save does not complete. Retry.
+- **Alert webhooks (Slack, Mattermost).** They are sent by one hardened client: it connects only to the
+  addresses the instance allows, checks every redirect, has a timeout, and never puts the webhook URL or the
+  remote answer in an error or a log. Loopback, link-local and cloud metadata addresses are refused. Private
+  networks are allowed on-premise and refused on an instance connected to Cloud18. The new server setting
+  `alert-webhook-allowed-networks` (global settings, admin) lists networks allowed in both modes, for example
+  a chat server on an internal network; metadata addresses stay refused. Slack alerts use the same sender.
 - **A config-sync cycle runs early** (within 5 monitor ticks) when a caller waits for a save (a regression
   test, a password rotation): its change is pushed by that cycle, not at the 60-tick period.
 - **First master of a cluster**: with no master known, discovery designates the master from its replicas (see
