@@ -666,10 +666,68 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	if err != nil {
 		return ""
 	}
-	if ok, err := splitdump.Detect(dir); err != nil || !ok {
+	if ok, err := splitdump.Detect(dir); err == nil && ok {
+		return dir
+	}
+	// an encrypted split dump (backup-encryption: splitdump.tar.enc) is decrypted for the inits,
+	// through the path a reseed opens it (resolveRestoreArtifactPath), into an owner-only folder
+	// of this child: one copy per parent, replaced when the backup is newer, removed once every
+	// index initialised from it is filled (cleanReplPluginInitCopies)
+	enc := dir + ".tar.enc"
+	encInfo, err := os.Stat(enc)
+	if err != nil {
 		return ""
 	}
-	return dir
+	dst := cluster.replPluginInitCopyDir(parent)
+	if st, err := os.Stat(dst); err == nil && st.IsDir() && !encInfo.ModTime().After(st.ModTime()) {
+		if ok, err := splitdump.Detect(dst); err == nil && ok {
+			return dst
+		}
+	}
+	tmp, cleanup, err := p.resolveRestoreArtifactPath(enc)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "The encrypted split dump of %s cannot be opened for the index init: %s", parent, err)
+		return ""
+	}
+	defer cleanup()
+	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return ""
+	}
+	os.RemoveAll(dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "The encrypted split dump of %s not kept for the index init: %s", parent, err)
+		return ""
+	}
+	if ok, err := splitdump.Detect(dst); err != nil || !ok {
+		return ""
+	}
+	return dst
+}
+
+// replPluginInitCopyDir is where the encrypted split dump of parent is decrypted for this child's
+// index inits.
+func (cluster *Cluster) replPluginInitCopyDir(parent string) string {
+	return filepath.Join(cluster.replPluginInitCopiesDir(), parent+"-splitdump")
+}
+
+func (cluster *Cluster) replPluginInitCopiesDir() string {
+	return filepath.Join(cluster.Conf.WorkingDir, cluster.Name, "replplugin-init")
+}
+
+// cleanReplPluginInitCopies removes the decrypted split dumps once no index initialised from a
+// backup is still to fill (every such index applying or failing, its init done), or no index uses
+// one any more: a decrypted copy never stays on disk past the inits.
+func (cluster *Cluster) cleanReplPluginInitCopies() {
+	dir := cluster.replPluginInitCopiesDir()
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	for _, st := range cluster.ReplicationPluginIndexStatus() {
+		if strings.EqualFold(st.ReplicationPluginIndex.Init, wire.InitBackup) && st.State != "applying" && st.State != "failing" {
+			return
+		}
+	}
+	os.RemoveAll(dir)
 }
 
 // applyReplPluginSettings sets on cfg every field of a replication plugin's TOML that follows a

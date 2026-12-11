@@ -179,6 +179,10 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		cluster.writeTargetSpace()       // the datadir's free space for the plugins' version builds (cluster_replplugin_pack.go)
 		cluster.keepSpiderFrontGlobals() // the Spider fronts' globals, set again after a restart (cluster_replplugin_pack.go)
 		cluster.syncParallelViews()      // the indexes' generated parallel views (cluster_replplugin_views.go)
+		if time.Since(cluster.replPluginInitCopiesCheckedAt) > time.Minute {
+			cluster.replPluginInitCopiesCheckedAt = time.Now()
+			cluster.cleanReplPluginInitCopies() // the decrypted split dumps of the index inits, once filled
+		}
 		// once per start: the child's main TOML and its indexes' TOMLs rendered from the settings
 		// in force (applyReplPluginSettings), so a field a new release adds, or a setting changed
 		// while repman was down, reaches the plugins without waiting for an index put or a tag
