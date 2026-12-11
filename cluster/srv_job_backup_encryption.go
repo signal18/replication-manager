@@ -709,7 +709,12 @@ func (cluster *Cluster) resolveRestoreArtifactPath(path string) (string, func(),
 		return cluster.materializeEncryptedFile(path)
 	}
 
-	if _, err := os.Stat(path); err == nil {
+	if st, err := os.Stat(path); err == nil {
+		// a plaintext artifact left from before backup-encryption was switched on never shadows a
+		// newer encrypted one: the newer of the two is the backup
+		if enc, ok := newerEncryptedArtifact(path, st.ModTime()); ok {
+			return cluster.resolveRestoreArtifactPath(enc)
+		}
 		return path, noopCleanup, nil
 	}
 	if fileExists(path + ".enc") {
@@ -982,4 +987,15 @@ func logicalArtifactName(name string) string {
 		return strings.TrimSuffix(name, ".enc")
 	}
 	return name
+}
+
+// newerEncryptedArtifact is the encrypted form of path (.enc, or .tar.enc for a directory) when
+// one exists and is newer than the plaintext's time plainTime.
+func newerEncryptedArtifact(path string, plainTime time.Time) (string, bool) {
+	for _, enc := range []string{path + ".enc", path + ".tar.enc"} {
+		if st, err := os.Stat(enc); err == nil && st.ModTime().After(plainTime) {
+			return enc, true
+		}
+	}
+	return "", false
 }
