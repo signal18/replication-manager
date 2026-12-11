@@ -416,6 +416,7 @@ var ClusterError = map[string]string{
 	"ERR00142":  "ColumnStore of %s serves no query: %s -- its query engine (PrimProc) is down or its system catalog unreachable, every ColumnStore query fails; restart the database (its ColumnStore with it) through replication-manager, and read the engine's trace files (/var/log/mariadb/columnstore/trace)",
 	"ERR00143":  "Action %s on %s stopped at its %s step: %s -- the member is %s; the action stops there, fix the cause and run it again",
 	"ERR00144":  "Action %s refused %s and skipped it: %s -- the other members went on; check how this member is attached to the cluster",
+	"ERR00145":  "A monitoring tick of cluster %s stopped on a panic at %s (%s): the next ticks run; the stack is in the log and in panic.log",
 	"ERR00141":  "Flashback rejoin of %s stopped at %s before RESET MASTER, its lost transactions are not saved (%s): %s -- the binary log, the link and the server are left as they are; save them (autorejoin-backup-binlog), then rejoin it again",
 	"WARN0365":  "Flashback rejoin of %s kept its binary log at %s, guard %s failed: %s -- with gtid_strict_mode the rejoin position is refused and the rejoin falls back to a reseed",
 	"WARN0366":  "Server %s: its %s backup started %s UTC stopped after %s without completing: %s -- %s; the next backup of this server that completes closes this",
