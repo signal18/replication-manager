@@ -62,6 +62,7 @@ func TestSkipReason(t *testing.T) {
 		{"staging test with topology-staging", staging, "testStagingRecoverNoReadOnly", ""},
 		{"master-slave failover test on group replication", newCluster(3, config.ConstOrchestratorOnPremise, 0, true), "testFailoverNoRplChecksNoSemiSync", "topology-target"},
 		{"master-slave failover test on master-slave", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testFailoverNoRplChecksNoSemiSync", ""},
+		{"relay failover test on master-slave", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testFailoverAssyncAutoRejoinRelay", "topology-target"},
 		{"long transaction test without a proxy", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testSwitchoverLongTransactionNoRplCheckNoSemiSync", "proxy-target"},
 	} {
 		_, got := regtest.MatchTarget(c.cl, c.test)
