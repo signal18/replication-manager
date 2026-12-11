@@ -71,6 +71,9 @@ published.
 - The monitor drop routes return their errors (404, 409, 400, 500) instead of 200.
 - CDC init stream: parts written before a failed part are applied again with their keys deleted, never loaded
   twice.
+- Regtest results reach the CRM again from an instance registered with a project token: the report takes its
+  token from the Cloud18 realm login of the registration. A failed report opens the state GWARN030, with its
+  reason, once, instead of a warning per run.
 
 ### Upgrade notes
 - **Adding and removing database servers.** An add through the GUI or the API takes one more node of the
