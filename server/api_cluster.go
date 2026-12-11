@@ -2519,6 +2519,7 @@ func (repman *ReplicationManager) handlerMuxMaster(w http.ResponseWriter, r *htt
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {object} map[string]string "tool name to version"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/tools [get]
 func (repman *ReplicationManager) handlerMuxClusterTools(w http.ResponseWriter, r *http.Request) {
@@ -2527,6 +2528,10 @@ func (repman *ReplicationManager) handlerMuxClusterTools(w http.ResponseWriter, 
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	e := json.NewEncoder(w)
@@ -2544,6 +2549,7 @@ func (repman *ReplicationManager) handlerMuxClusterTools(w http.ResponseWriter, 
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} map[string]interface{} "List of client certificates"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/certificates [get]
 func (repman *ReplicationManager) handlerMuxClusterCertificates(w http.ResponseWriter, r *http.Request) {
@@ -2551,6 +2557,10 @@ func (repman *ReplicationManager) handlerMuxClusterCertificates(w http.ResponseW
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
 		certs, err := mycluster.GetClientCertificates()
@@ -7133,6 +7143,7 @@ func (repman *ReplicationManager) handlerMuxTests(w http.ResponseWriter, r *http
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {string} string "Successfully reloaded settings"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found"
 // @Router /api/clusters/{clusterName}/settings/actions/reload [post]
 func (repman *ReplicationManager) handlerMuxSettingsReload(w http.ResponseWriter, r *http.Request) {
@@ -7140,6 +7151,10 @@ func (repman *ReplicationManager) handlerMuxSettingsReload(w http.ResponseWriter
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		prevGW := mycluster.Conf.Cloud18GatewayService
 		if err := repman.ReloadLiveClusterConfig(mycluster, vars["clusterName"]); err != nil {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reload error: %v", err)
