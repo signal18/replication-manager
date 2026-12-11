@@ -270,7 +270,7 @@ func (regtest *RegTest) TestFirstArmingReplicaProof(cl *cluster.Cluster, conf st
 				fa.logf("%s: replication not started again, no connection", url)
 				continue
 			}
-			if _, err := dbhelper.StartSlave(s.Conn, s.ReplicationSourceName, s.DBVersion); err != nil {
+			if _, err := s.ReplicationLink().StartCopyEvents(cluster.LinkByTest); err != nil {
 				fa.logf("%s: replication not started again: %s", url, err)
 				ok = false
 			}
@@ -282,7 +282,7 @@ func (regtest *RegTest) TestFirstArmingReplicaProof(cl *cluster.Cluster, conf st
 	}()
 	for _, url := range replicas {
 		s := fa.server(url)
-		if _, err := dbhelper.StopSlaveIOThread(s.Conn, s.ReplicationSourceName, s.DBVersion); err != nil {
+		if _, err := s.ReplicationLink().StopCopyEvents(cluster.LinkByTest); err != nil {
 			return fa.fail("stop the IO thread of %s: %s", url, err)
 		}
 		stopped = append(stopped, url)
