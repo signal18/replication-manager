@@ -694,7 +694,9 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	if ok, err := splitdump.Detect(dst); err == nil && ok {
 		// the copy serves one more init: its age starts again (cleanReplPluginInitCopies)
 		now := time.Now()
-		os.Chtimes(dst, now, now)
+		if err := os.Chtimes(dst, now, now); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Index init copy %s: its time not reset: %s", dst, err)
+		}
 		return dst
 	}
 	tmp, cleanup, err := p.resolveRestoreArtifactPath(enc)
@@ -763,6 +765,12 @@ func (cluster *Cluster) cleanReplPluginInitCopies() {
 			break
 		}
 	}
+	// under the copy lock, so a copy being made or served is never removed in between; TryLock:
+	// a decrypt in progress never holds the monitor tick, the next minute retries
+	if !cluster.replPluginInitCopyMu.TryLock() {
+		return
+	}
+	defer cluster.replPluginInitCopyMu.Unlock()
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
