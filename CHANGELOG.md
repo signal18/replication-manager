@@ -128,7 +128,8 @@ published.
 - A cluster deleted right after use can leave its working folder (its SQL error log written once more during
   the delete): a new cluster of the same name is then refused ("already exists") until the folder is removed.
 - Switching `backup-encryption` on leaves the last plaintext backup on disk (it is no longer restored once a
-  newer encrypted backup exists).
+  newer encrypted backup exists): it holds the data in clear, delete it by hand (`mysqldump.sql.gz`, the
+  `splitdump` folder in the backup directory) once an encrypted backup exists.
 - An index with init `backup` on a child whose parent backup is not a split dump is accepted, then waits under
   WARN0242 ("without backup_dir") instead of being refused with the reason.
 - PostgreSQL: after a switchover, the old primary can be shown as master for a short time before it is shown as
