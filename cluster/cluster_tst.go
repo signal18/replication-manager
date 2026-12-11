@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -928,7 +929,13 @@ func (cluster *Cluster) InitBenchTable() error {
 // SaveTestConf snapshots the settings and failover counters a test may change;
 // RestoreConf puts them back.
 func (cluster *Cluster) SaveTestConf() {
-	cluster.testSaved = testSavedConf{conf: *cluster.Conf, failoverCtr: cluster.FailoverCtr, failoverTs: cluster.FailoverTs, saved: true}
+	conf := *cluster.Conf
+	// the flag maps are the configuration too: a test that sets a dynamic flag must not change
+	// the copy it is restored from
+	conf.DynamicFlagMap = maps.Clone(cluster.Conf.DynamicFlagMap)
+	conf.ImmuableFlagMap = maps.Clone(cluster.Conf.ImmuableFlagMap)
+	conf.DefaultFlagMap = maps.Clone(cluster.Conf.DefaultFlagMap)
+	cluster.testSaved = testSavedConf{conf: conf, failoverCtr: cluster.FailoverCtr, failoverTs: cluster.FailoverTs, saved: true}
 }
 
 func (cluster *Cluster) InitTestCluster(conf string, test *Test) bool {

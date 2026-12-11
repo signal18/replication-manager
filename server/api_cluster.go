@@ -8116,12 +8116,16 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 }
 
 // writeServerDropError answers a refused or failed server removal: 409 when the server list is
-// set in the system config (nothing was removed), 404 when the server is not in the cluster.
+// set in the system config (nothing was removed), 404 when the server is not in the cluster,
+// 500 for any other failure.
 func writeServerDropError(w http.ResponseWriter, mycluster *cluster.Cluster, err error) {
 	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error removing a database monitor: %s", err)
-	code := http.StatusNotFound
-	if errors.Is(err, cluster.ErrServerListImmutable) {
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, cluster.ErrServerListImmutable):
 		code = http.StatusConflict
+	case errors.Is(err, cluster.ErrServerNotFound):
+		code = http.StatusNotFound
 	}
 	http.Error(w, err.Error(), code)
 }

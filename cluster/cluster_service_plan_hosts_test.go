@@ -60,3 +60,14 @@ func TestRestoreConfIsPerCluster(t *testing.T) {
 		t.Fatalf("restore without save changed the list: %q", c.Conf.Hosts)
 	}
 }
+
+// A test that sets a dynamic flag does not change the copy its cluster is restored from.
+func TestSaveTestConfOwnsItsFlagMaps(t *testing.T) {
+	c := &Cluster{Name: "a", Conf: &config.Config{Hosts: "db1", DynamicFlagMap: map[string]interface{}{"db-servers-hosts": "db1"}}}
+	c.SaveTestConf()
+	c.Conf.DynamicFlagMap["db-servers-hosts"] = "changed-by-test"
+	c.RestoreConf()
+	if got := c.Conf.DynamicFlagMap["db-servers-hosts"]; got != "db1" {
+		t.Fatalf("restored dynamic flag: %v", got)
+	}
+}

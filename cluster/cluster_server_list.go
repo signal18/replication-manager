@@ -24,6 +24,9 @@ import (
 // ErrServerListImmutable: the server is in the cluster's server list as set in the system config.
 var ErrServerListImmutable = errors.New("this server is in the server list (db-servers-hosts) set in the system configuration (/etc, the command line or the environment): remove it there")
 
+// ErrServerNotFound: no database server of the cluster has that address.
+var ErrServerNotFound = errors.New("not found in the cluster")
+
 // ServerListImmutable tells whether the cluster's server list is set in the system config.
 func (cluster *Cluster) ServerListImmutable() bool {
 	return cluster.Conf != nil && cluster.Conf.IsVariableImmutable("db-servers-hosts")

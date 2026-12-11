@@ -70,7 +70,7 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		cluster.pruneStaleDBLogWriters()
 		cluster.RunDropMonitorScript(cluster.monitorHookDatabase(host, port, dropped))
 	} else {
-		return fmt.Errorf("Host with address %s:%s not found in cluster", host, port)
+		return fmt.Errorf("host with address %s:%s: %w", host, port, ErrServerNotFound)
 	}
 	return nil
 }

@@ -108,3 +108,12 @@ func TestAddSeededServerRefusedByThePlanPot(t *testing.T) {
 		t.Fatalf("unknown capacity never gates: %v", err)
 	}
 }
+
+// An unknown server is ErrServerNotFound (the API answers 404 for it only).
+func TestRemoveUnknownServerIsNotFound(t *testing.T) {
+	c := &Cluster{Name: "c1", Conf: &config.Config{Hosts: "db1:3306", DynamicFlagMap: map[string]interface{}{}, ImmuableFlagMap: map[string]interface{}{}}}
+	err := c.RemoveServerMonitor("nosuch", "3306")
+	if !errors.Is(err, ErrServerNotFound) {
+		t.Fatalf("got %v, want ErrServerNotFound", err)
+	}
+}
