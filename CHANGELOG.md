@@ -7,8 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.1] - 2026-12-11
 
-The first release of the v4 line: replication-manager moves toward a plugin architecture. Draft notes, not
-published.
+The first release of the v4 line: replication-manager moves toward a plugin architecture.
 
 ### Added
 - **Replication plugin interface.** Every replication link of a server is a `Replication` object of its plugin
