@@ -172,6 +172,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testFailoverSemisyncAutoRejoinUnsafeMSXMXXMXMS" {
 				res = regtest.TestFailoverSemisyncAutoRejoinUnsafeMSXMXXMXMS(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testFailoverNoRplChecksNoSemiSyncMasterHeartbeat" {
+				res = regtest.TestFailoverNoRplChecksNoSemiSyncMasterHeartbeat(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testFailoverSemisyncAutoRejoinUnsafeMSXMXXXMSM" {
 				res = regtest.TestFailoverSemisyncAutoRejoinUnsafeMSXMXXXMSM(cl, test.ConfigFile, &test)
 			}
