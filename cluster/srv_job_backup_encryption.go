@@ -690,6 +690,15 @@ func (server *ServerMonitor) resolveRestoreArtifactPath(path string) (string, fu
 // ServerMonitor wrapper above. It has no ServerMonitor dependency (only
 // cluster.GetDbPass() and the cluster's working dir), so SST/physical-reseed
 // code in cluster_sst.go, which only has a *Cluster, can call it directly.
+// restoreArtifactExists tells whether a logical backup artifact is on disk under path, in clear or
+// encrypted (path.enc, path.tar.enc): the names resolveRestoreArtifactPath opens.
+func restoreArtifactExists(path string) bool {
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	return fileExists(path+".enc") || fileExists(path+".tar.enc")
+}
+
 func (cluster *Cluster) resolveRestoreArtifactPath(path string) (string, func(), error) {
 	noopCleanup := func() {}
 

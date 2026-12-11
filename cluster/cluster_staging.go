@@ -513,6 +513,15 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reseed of %s from parent cluster %s refused: %s", cluster.Name, parent.Name, err)
 		return "", parentReseedRefused{err}
 	}
+	// an encrypted backup (backup-encryption) is decrypted into an owner-only temporary copy for the
+	// seed, the way a reseed opens it (resolveRestoreArtifactPath), removed when the seed ends
+	resolved, cleanupArtifact, err := bcksrv.resolveRestoreArtifactPath(backupfile)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reseed of %s from parent cluster %s refused: the encrypted backup %s cannot be opened: %s", cluster.Name, parent.Name, backupfile, err)
+		return "", parentReseedRefused{fmt.Errorf("parent backup %s cannot be opened: %w", backupfile, err)}
+	}
+	defer cleanupArtifact()
+	backupfile = resolved
 	// a dump that stops and starts replication with its position as a comment would start
 	// the channel from the old position: refused before the channel is stopped or repointed
 	if backtype == config.ConstBackupLogicalTypeMysqldump {
@@ -887,7 +896,7 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 		// a splitdump parent backs up into a directory (#2011, preprod belair); the
 		// single file is the fallback when the directory is not there
 		if cluster.Conf.BackupMysqldumpSplitDump {
-			if st, err := os.Stat(bcksrv.GetMyBackupDirectory() + "splitdump"); err == nil && st.IsDir() {
+			if st, err := os.Stat(bcksrv.GetMyBackupDirectory() + "splitdump"); (err == nil && st.IsDir()) || fileExists(bcksrv.GetMyBackupDirectory()+"splitdump.tar.enc") {
 				dest = "splitdump"
 			}
 		}
@@ -896,9 +905,11 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 	default:
 		return "", bcksrv, fmt.Errorf("parent cluster %s backup-logical-type %q cannot seed a child cluster (mysqldump or mydumper)", cluster.Name, cluster.Conf.BackupLogicalType)
 	}
+	// the backup in clear or encrypted (backup-encryption: .enc, a directory .tar.enc): the seed
+	// opens it through resolveRestoreArtifactPath, as a reseed does
 	backupfile := bcksrv.GetMyBackupDirectory() + dest
-	if _, err := os.Stat(backupfile); err != nil {
-		return "", bcksrv, fmt.Errorf("parent cluster %s logical backup %s not found: %w", cluster.Name, backupfile, err)
+	if !restoreArtifactExists(backupfile) {
+		return "", bcksrv, fmt.Errorf("parent cluster %s logical backup %s not found (in clear or encrypted)", cluster.Name, backupfile)
 	}
 	return backupfile, bcksrv, nil
 }
