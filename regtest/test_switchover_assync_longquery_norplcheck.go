@@ -18,6 +18,12 @@ func (regtest *RegTest) TestSwitchoverLongQueryNoRplCheckNoSemiSync(cluster *clu
 
 	cluster.SetRplChecks(false)
 	cluster.SetRplMaxDelay(8)
+	// The guard waits up to switchover-wait-trx for the long query: pin it to 1 s so the 20 s
+	// query is still there at the deadline and the switchover is refused (as the long
+	// transaction test does); with the default the switchover waited it out and succeeded.
+	saveWaitTrx := cluster.Conf.SwitchWaitTrx
+	cluster.SetSwitchoverWaitTrx("1")
+	defer func() { cluster.Conf.SwitchWaitTrx = saveWaitTrx }()
 
 	err := cluster.DisableSemisync()
 	if err != nil {

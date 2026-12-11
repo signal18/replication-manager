@@ -53,6 +53,9 @@ func (repman *ReplicationManager) DeleteCluster(clusterName string) error {
 	// its replication plugins next to a new cluster of the same name (preprod belair-mcs)
 	if cl != nil {
 		cl.Stop()
+		// its file loggers closed before its directory is removed: a late SQL log line
+		// recreated the directory, and the name could not be used again ("already exists")
+		cl.CloseFileLogs()
 	}
 
 	// its plans leave the ledger now: its monitor loop, which cleared them, is stopped

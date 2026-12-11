@@ -5,6 +5,148 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.1] - 2026-12-11
+
+The first release of the v4 line: replication-manager moves toward a plugin architecture. Draft notes, not
+published.
+
+### Added
+- **Replication plugin interface.** Every replication link of a server is a `Replication` object of its plugin
+  (source and target cluster and server). Built-in native plugins: MariaDB and MySQL binlog replication (with
+  Galera and Group Replication), MySQL to MariaDB, ColumnStore, PostgreSQL streaming and logical replication.
+  Statements and their order are unchanged; failover keeps its promotion order.
+- **CDC (change data capture) to analytic children and indexes**: ColumnStore, MariaDB, PostgreSQL, ClickHouse,
+  DuckDB-oriented and search destinations (Manticore, Elasticsearch), denormalized index mode, init and reload
+  streams, S3 transport, versions of an index; PostgreSQL to MariaDB capture.
+- **CDC to Parquet files in a bucket (enterprise, preview)**: an index or a table copy with target engine
+  `s3files` is written as Parquet files into an S3-compatible bucket (AWS S3, RustFS, MinIO): the init, then each
+  micro checkpoint (rows and deleted keys) named by sequence and GTID, made visible by a manifest written after
+  its files (a checkpoint cut by a crash is never read and is written again), read merge-on-read by DuckDB
+  (`reader.duckdb.sql`) or any lakehouse tool. Settings `replication-plugin-s3files-s3-provider` (empty: off),
+  `-bucket`, `-prefix`. Preview: S3-compatible storage with its own keys only, no compaction of the micro
+  checkpoints' files yet (it will be the CDC core's merge, the merge interval the consolidated engines use,
+  applied to file destinations, the plugin only writing the merged files); Delta Lake, Iceberg and Azure Blob later.
+- **Orchestrator interface backends**: Proxmox VE (stop, start, reboot, status of the VM under a database
+  server; optional host step in a rolling upgrade; off by default).
+- **Volume snapshots**: take, list, delete and snapback of a database server's data volume (ZFS, LVM), and
+  external snapshot plugins with their own settings and secrets.
+- **Alerting**: the alert channels behind one interface with a bounded queue and one worker per channel;
+  Prometheus Alertmanager and Telegram channels; states WARN0362 (drops) and WARN0363 (failures).
+- **One build**: a single server binary; `-osc` and `-pro` are links to it, the flavour follows the name it is
+  started by.
+- **Engines bundle**: S3, DuckDB, Spider, TidesDB and ColumnStore engines on MariaDB's official images.
+- **Apps**: an app's configuration is a section of the cluster configuration; database engines run as apps
+  (PostgreSQL primary, standby and peer templates); app monitor modes for products and RDBMS.
+- **On-premise SSH settings** in the API and the GUI; **cluster action workflow** (states CINF0043, ERR00143,
+  ERR00144); one monitor scheduler (WARN0377).
+- **Database servers added or removed through the GUI or the API are kept** in the dynamic configuration and
+  reach the peers through the configuration git; new key `db-servers-hosts-added` (see Upgrade notes).
+
+### Changed
+- ERR00092 (the discovered topology differs from the target topology) is always an ERROR: it was raised as
+  ERROR by the topology discovery and as WARNING by the monitor tick. Alerting and the dashboard colour now show
+  it as an error.
+- ERR00010 (no slave in the topology) names the action: bootstrap replication or rejoin a server.
+- Election (MySQL and Percona with GTID): replicas are ranked by executed progress on the master's own GTID
+  identities; an ignored server is no donor of the GTID reference; progress survives a relay-log reset.
+- Rejoin by flashback of an asynchronous old master: the rewind replays the binary log, under guards; lost
+  events holding DDL or statement-format DML are never flashed back; the lost transactions are kept for the
+  operator, never replayed automatically. Switch `autorejoin-async-flashback-drop-binlog`.
+- Login follows the stored password of the person's account, never a grant.
+
+### Fixed
+- CDC to an analytic child: the source's variables map is refilled in place, so a reader in the middle of a
+  refresh no longer sees `log_bin` missing and raises a false ERR00130 that stopped and restarted the CDC links.
+- Failover on a named replication channel applies the candidate's whole relay log before promotion.
+- A rejoin whose crash record has no election GTID, and a configuration push of a tag running beside a server
+  list rebuild, no longer stop replication-manager: both panics are recovered and the server list is rebuilt
+  aside and swapped whole, so a reader never sees an unfilled slot.
+- Topology discovery and the multi-master ring bootstrap index their own copy of the server list.
+- A panic in one monitoring tick ends that tick only: the cluster keeps being monitored, ERR00145 says so (the
+  same panic is counted, its stack logged once per 10 minutes). It used to end the cluster's monitoring.
+- First master of a cluster: with no master known, topology discovery designates the master from its replicas'
+  own replication status, never from a binary log dump count; a lone server is not made master without proof.
+- Regression tests: the topology is forgotten after a failover, never while the failover promotes its elected
+  replica (the test raced the monitor's failover).
+- API: authorization checks on the security remediation routes, and the backup write routes require the
+  db-backup grant (the read-only backup grant no longer reaches them); the backup verification server keeps a
+  read rule.
+- A service plan keeps the declared server list; on PostgreSQL it adds no MariaDB host or proxy.
+- Regression tests: each cluster restores its own configuration after a test (a shared copy gave a cluster
+  another cluster's server list and credentials when tests ran in parallel).
+- A configuration push of a template using the pre-4.0.1 selector resolves again (see Upgrade notes).
+- A reload of a cluster first saves its pending configuration change through the config-sync gate.
+- The monitor drop routes return their errors (404, 409, 400, 500) instead of 200.
+- CDC init stream: parts written before a failed part are applied again with their keys deleted, never loaded
+  twice.
+- Backup encryption: staging, child and index-mode child clusters seed from a parent whose logical backups are
+  encrypted (decrypted into owner-only temporary copies, removed after use); a split dump backup is taken again
+  with `backup-encryption` on; a restore never takes a plaintext backup left from before encryption over a newer
+  encrypted one (a reseed or a seed restored stale data).
+- A deleted cluster's name can be used again at once: its SQL log written once more during the delete recreated
+  its working folder, and a folder alone was taken for a cluster ("already exists").
+- Regtest results reach the CRM again from an instance registered with a project token: the report takes its
+  token from the Cloud18 realm login of the registration. A failed report opens the state GWARN030, with its
+  reason, once, instead of a warning per run.
+
+### Upgrade notes
+- **Adding and removing database servers.** An add through the GUI or the API takes one more node of the
+  cluster's per-node DBU plan: it is refused with HTTP 409 and the reason when the plan pot cannot sell those
+  units. When `db-servers-hosts` is set in the system configuration (`/etc`, command line, environment), an
+  added server is kept in `db-servers-hosts-added` (written by replication-manager) and monitored on top of the
+  system list; it can be removed again. A server of the system list cannot be removed through the API (HTTP 409,
+  nothing removed); the GUI disables Remove Monitor with the reason.
+- **Drop routes.** `dropserver` answers 404 for an address the cluster does not monitor, 409 for a server of
+  the system list, 400 for an unknown monitor type, 500 for any other failure.
+- **Adding or removing a server never changes the topology target.** Setting it up is a separate step:
+  bootstrap replication, or rejoin the new server.
+- **App templates.** 4.0.1 replaces `prov-app-configurator` with `app-monitor-mode`; templates select an app
+  with `config.appMonitorMode`. A client's own template that still uses `config.provAppConfigurator` keeps
+  working: the substitution object carries it as a read-only copy of the monitor mode. The PostgreSQL standby and
+  peer templates of the template repository's 4.0.1 line use the new selector.
+- **Reload.** `settings/actions/reload` first writes a pending configuration change through the config-sync
+  gate; it is refused, with the reason, when that save does not complete. Retry.
+- **Alert webhooks (Slack, Mattermost).** They are sent by one hardened client: it connects only to the
+  addresses the instance allows, checks every redirect, has a timeout, and never puts the webhook URL or the
+  remote answer in an error or a log. Loopback, link-local and cloud metadata addresses are refused. Private
+  networks are allowed on-premise and refused on an instance connected to Cloud18. The new server setting
+  `alert-webhook-allowed-networks` (global settings, admin) lists networks allowed in both modes, for example
+  a chat server on an internal network; metadata addresses stay refused. Slack alerts use the same sender.
+- **A config-sync cycle runs early** (within 5 monitor ticks) when a caller waits for a save (a regression
+  test, a password rotation): its change is pushed by that cycle, not at the 60-tick period.
+- **First master of a cluster**: with no master known, discovery designates the master from its replicas (see
+  Fixed); setting a topology up stays a separate step (bootstrap replication or rejoin).
+
+### Known issues
+- MySQL and Percona: the rejoin that captures an old master's binary log and the dump reseed need MySQL's own
+  client binaries (`mysqlbinlog`, `mysqldump`) in the replication-manager image; with MariaDB's clients only,
+  they fail (WARN0247 says so).
+- `db-servers-hosts` set through the settings route takes effect at the next reload or restart; a reload run
+  before the config-sync gate has saved used to revert it (fixed by the reload flush above).
+- The drop route given the short host name (as declared) answers 404: it compares with the server's full name.
+  Use the full name or the drop-by-name route.
+- Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
+- Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- A split-dump backup can fail with a lost connection while dumping `mysql.help_topic` (seen on a test cluster
+  under heavy create/delete churn, not reproduced elsewhere); a failed backup returns its error and is never used
+  to seed a child.
+- Switching `backup-encryption` on leaves the last plaintext backup on disk (it is no longer restored once a
+  newer encrypted backup exists): it holds the data in clear, delete it by hand (`mysqldump.sql.gz`, the
+  `splitdump` folder in the backup directory) once an encrypted backup exists.
+- An index with init `backup` on a child whose parent backup is not a split dump is accepted, then waits under
+  WARN0242 ("without backup_dir") instead of being refused with the reason.
+- PostgreSQL: after a switchover, the old primary can be shown as master for a short time before it is shown as
+  a standby (present since 3.1.43).
+- Two switchover regression tests fail on MariaDB: a long running query does not hold a switchover back
+  (testSwitchoverLongQueryNoRplCheckNoSemiSync), and the demoted master is read-only right after a switchover
+  with read-only enforcement off (testSwitchoverNoReadOnlyNoRplCheck); both fail on earlier 4.0.1 heads too.
+- Memcached keeps its data in memory only: after a Memcached restart, the CDC index is filled again as rows
+  change; reload the index to make it complete. Deletes of rows indexed before the restart can be missed: set a
+  TTL, available as an option of the Memcached CDC plugin (`target_ttl`) and in the Memcached moduleset.
+- The second Memcached copy stays empty (writes go through the app's single service address).
+- Some regression tests are still unclassified (they run on every cluster); the MariaDB/MySQL switchover,
+  failover, semi-sync, cookie, restic and direct-reseed tests are now limited to MariaDB/MySQL clusters.
+
 ## [3.1.23] - 2026-03-24
 
 ### Added

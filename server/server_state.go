@@ -483,6 +483,7 @@ func (repman *ReplicationManager) ProduceClusterAggregateStates() {
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN022"], "GitLab refuses the password it was registered with"), ErrFrom: "REPMAN"})
 	}
 	repman.produceMeetAuthStates()
+	repman.produceRegtestReportState()
 	if repman.MeetUserID != "" {
 		repman.SetState("GINF005", state.State{
 			ErrType: "INFO",

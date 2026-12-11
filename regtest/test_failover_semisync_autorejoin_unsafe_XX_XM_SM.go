@@ -39,10 +39,20 @@ func (regtest *RegTest) TestFailoverSemisyncAutoRejoinUnsafeMSMXXXRXMSM(cluster 
 	time.Sleep(5 * time.Second)
 	cluster.RunBench()
 
+	// the topology is forgotten once the failover has ended: after a fixed sleep the forget
+	// landed in the promotion when the failover came late (#2508)
+	wg := new(sync.WaitGroup)
+	wg.Add(1)
+	go cluster.WaitFailover(wg)
 	cluster.StopDatabaseService(cluster.GetMaster())
-	time.Sleep(15 * time.Second)
+	wg.Wait()
 
-	cluster.ForgetTopology()
+	if err := cluster.ForgetTopology(); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s", err)
+		cluster.StartDatabaseService(SaveMaster)
+		cluster.StartDatabaseService(SaveMaster2)
+		return false
+	}
 
 	wg2 := new(sync.WaitGroup)
 	wg2.Add(1)

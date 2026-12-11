@@ -39,23 +39,30 @@ func (cluster *Cluster) newServerList() error {
 		// (log tailers and watchers, tunnel), or every rebuild -- config reload, host list
 		// change, add server -- leaks one Binlog Dump thread, one id and eight goroutines
 		// per server.
+		// The new list is built aside and swapped in whole: a reader that does not take the
+		// cluster lock (a tag push, an API handler, a job) sees the old list or the new one,
+		// never a list with slots not filled yet (a nil dereference stopped
+		// replication-manager, dev3 2026-12-11). The old monitors are released first, as before
+		// (their pool leases and binlog streams), and stay in the list until the swap.
 		cluster.releaseServerMonitors(cluster.Servers)
-		// cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Processing host: %s", cluster.Conf.Hosts)
-		cluster.Servers = make([]*ServerMonitor, len(cluster.hostList))
+		servers := make([]*ServerMonitor, len(cluster.hostList))
 		// split("")  return len = 1
 
 		if cluster.Conf.Hosts != "" {
 			for k, url := range cluster.hostList {
 				// Source name will equal to cluster name
-				cluster.Servers[k], _ = cluster.newServerMonitor(url, cluster.GetDbUser(), cluster.GetDbPass(), false, cluster.GetDomain(), cluster.Name)
-				cluster.Servers[k].SetPlacement(k, cluster.Conf.ProvAgents, cluster.Conf.SlapOSDBPartitions, cluster.Conf.SchedulerReceiverPorts)
+				servers[k], _ = cluster.newServerMonitor(url, cluster.GetDbUser(), cluster.GetDbPass(), false, cluster.GetDomain(), cluster.Name)
+				servers[k].SetPlacement(k, cluster.Conf.ProvAgents, cluster.Conf.SlapOSDBPartitions, cluster.Conf.SchedulerReceiverPorts)
 
 				if cluster.Conf.Verbose {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "New database monitored: %v", cluster.Servers[k].URL)
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "New database monitored: %v", servers[k].URL)
 				}
 
 			}
+		} else {
+			servers = servers[:0]
 		}
+		cluster.Servers = servers
 
 		cluster.RefreshDatabaseConfigs()
 	}()
@@ -285,7 +292,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 
 	// Reset slaves list
 	cluster.slaves = nil
-	for k, sv := range cluster.Servers {
+	for _, sv := range cluster.Servers {
 		// Failed Do not ignore suspect or topology will change to fast
 		if sv.IsFailed() {
 			continue
@@ -311,8 +318,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 		} else { // not slave
 			if sv.IsGroupReplicationMaster {
 				// If server is group replication master
-				cluster.master = cluster.Servers[k]
-				cluster.vmaster = cluster.Servers[k]
+				cluster.master = sv
+				cluster.vmaster = sv
 				cluster.master.SetMaster()
 				if cluster.master.IsReadOnly() {
 					cluster.master.SetReadWrite()
@@ -320,13 +327,20 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				}
 			} else if sv.BinlogDumpThreads == 0 && sv.State != stateMaster {
 				// No slave and no binlog dump threads
+				sv.hintedBinlogDumpThreads = 0
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Server %s has no slaves ", sv.URL)
+			} else if cluster.GetMaster() == nil && sv.State != stateMaster {
+				// No master known and this server was never armed: its binlog dump threads are no
+				// replica (replication-manager's own binlog readers, a CDC, a backup tool open them
+				// on any server, #2508). The master is the server every replica of the cluster
+				// replicates from (masterFromReplicas, after this loop); the count is a hint.
+				cluster.hintDumpThreadsWithoutMaster(sv)
 			} else {
 				// Server has binlog dump threads or is master
 				master := cluster.GetMaster()
 
 				// If master-slave topology and server is not the master (split brain)
-				if cluster.IsActive() && master != nil && cluster.IsTopologyMasterSlave() && cluster.Servers[k].URL != master.URL {
+				if cluster.IsActive() && master != nil && cluster.IsTopologyMasterSlave() && sv.URL != master.URL {
 					// Extra master after a split brain (our cluster.master differs from a
 					// non-slave others follow). Who's the REAL master? Not our own
 					// pointer (this node may have sat out the split as the minority and
@@ -351,7 +365,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					// it is stale, so the local non-slave is the real master. Never demote
 					// the live master here.
 					if real == nil && master.IsSlave {
-						real = cluster.Servers[k]
+						real = sv
 					}
 					if real != nil && real.URL != cluster.master.URL {
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Re-designating real master %s after split-brain (was stale %s)", real.URL, cluster.master.URL)
@@ -371,7 +385,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					// and this per-tick call becomes a no-op until an explicit re-arm. That
 					// terminator (not an age cap) is what stops the 2021 rolling-restart
 					// false-positive AND the 2026-07 loop.
-					extra := cluster.Servers[k]
+					extra := sv
 					if m := cluster.GetMaster(); m != nil && extra.URL != m.URL && !extra.IsFailed() &&
 						!cluster.IsSplitBrain && !cluster.StateMachine.IsInFailover() && cluster.Conf.Autorejoin {
 						cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00063"], ErrFrom: "TOPO"})
@@ -387,25 +401,25 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					// preprod). A standby never re-designates a master from its own view and
 					// never opens one to writes: it keeps its last-known master, takes the
 					// local candidate only when it knows none, and rediscovers as active.
-					cluster.standbyDesignateMaster(cluster.Servers[k])
+					cluster.standbyDesignateMaster(sv)
 				} else if !cluster.IsFailedArbitrator {
 					// Minority fail-safe: a node that cannot confirm authority via the
 					// arbitrator (IsFailedArbitrator) must NOT rediscover / re-designate
 					// the master from its own untrusted view — it holds its last-known
 					// topology and does nothing. Only the trusted majority rediscovers.
 					// Either no other master or multi-master topology
-					if cluster.master != cluster.Servers[k] {
+					if cluster.master != sv {
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master as last non slave", sv.URL)
 					}
 					if len(cluster.Servers) == 1 {
 						cluster.Topology = cluster.activePassiveTopology()
 					}
 
-					cluster.master = cluster.Servers[k]
+					cluster.master = sv
 					cluster.master.SetMaster()
 
 					// Set master when master reconnect after become suspect
-					if cluster.master == cluster.Servers[k] && cluster.master.State == stateSuspect {
+					if cluster.master == sv && cluster.master.State == stateSuspect {
 						cluster.master.SetMaster()
 					}
 
@@ -422,29 +436,23 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// If no cluster.slaves are detected, generate an error
 	if len(cluster.slaves) == 0 && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep && !cluster.IsTopologyActivePassive() {
 		cluster.SetState("ERR00010", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00010"], ErrFrom: "TOPO"})
-	} else {
-		for k, sv := range cluster.Servers {
-			// If there is no master, and all slaves are replicating from the same host, set this host as master.
-			// NOT on the isolated MINORITY (gate on !IsFailedArbitrator, NOT !IsSplitBrain which is true on both
-			// sides and would block the majority too): on the minority cluster.master is nil (the minority
-			// fail-safe detached it), and the surviving slave may already have been re-pointed to the majority's
-			// promoted master over an app-level cut — inferring a master from that here re-promotes it on the
-			// minority (it has no authority to). Hold master=nil until it can confirm authority again.
-			if !cluster.runOnceAfterTopology && cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.IsTopologyTargetMasterSlave(cluster.Conf.TopologyTarget) && !cluster.IsFailedArbitrator {
-				numSlaves := 0
-				for _, sl := range cluster.slaves {
-					// if the slave is replicating from this server
-					if sl.GetReplicationMasterHost() == sv.Host && sl.GetReplicationMasterPort() == sv.Port {
-						numSlaves++
-					}
-				}
-
-				// If all slaves are replicating from this server, set it as master
-				if numSlaves == len(cluster.slaves) {
-					cluster.master = cluster.Servers[k]
-					cluster.master.SetMaster()
-				}
-			}
+	} else if cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.armsMasterFromReplicas() && !cluster.IsFailedArbitrator &&
+		(!cluster.runOnceAfterTopology || !cluster.serverCheckInFlight()) {
+		// No master known: the master is the server every replica of the cluster replicates from,
+		// directly or through an intermediate replica, never a server for its binlog dump threads
+		// (#2508, cluster_topo_arming.go). It runs from the first pass after a start once every
+		// server's check of that pass is done: a check still running leaves its server's replication
+		// unread, and a replica read as a standalone server would leave a subset of the replicas to
+		// designate their intermediate replica.
+		// NOT on the isolated MINORITY (gate on !IsFailedArbitrator, NOT !IsSplitBrain which is true on both
+		// sides and would block the majority too): on the minority cluster.master is nil (the minority
+		// fail-safe detached it), and the surviving slave may already have been re-pointed to the majority's
+		// promoted master over an app-level cut — inferring a master from that here re-promotes it on the
+		// minority (it has no authority to). Hold master=nil until it can confirm authority again.
+		if m := cluster.masterFromReplicas(); m != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master: every replica of the cluster replicates from it", m.URL)
+			cluster.master = m
+			cluster.master.SetMaster()
 		}
 	}
 
@@ -586,20 +594,20 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 
 			// If master is not found and topology is multi-master, find it in the list of servers
 			if !found && (cluster.Topology == config.TopoMultiMaster || cluster.GetTopology() == config.TopoMultiMasterWsrep || cluster.GetTopology() == config.TopoMultiMasterGrouprep) {
-				for k, s := range cluster.Servers {
+				for _, s := range cluster.Servers {
 					if s.IsIgnored() {
 						continue
 					}
 
-					if !cluster.Servers[k].IsDown() && s.IsReadWrite() {
+					if !s.IsDown() && s.IsReadWrite() {
 						if cluster.Topology == config.TopoMultiMaster {
-							cluster.master = cluster.Servers[k]
+							cluster.master = s
 							cluster.master.SetMaster()
 							found = true
 						} else if cluster.GetMaster() == nil {
 							if (cluster.GetTopology() == config.TopoMultiMasterWsrep && s.HasWsrepPrimary()) || cluster.GetTopology() == config.TopoMultiMasterGrouprep {
-								cluster.master = cluster.Servers[k]
-								cluster.vmaster = cluster.Servers[k]
+								cluster.master = s
+								cluster.vmaster = s
 								cluster.master.SetMaster()
 								found = true
 							}
@@ -676,8 +684,9 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 		cluster.Topology = cluster.GetTopologyFromConf()
 	}
 
-	// Check if topology match target and don't allow failover if not matching
-	// This will prevent unwanted failover in case of missconfiguration
+	// The discovered topology differs from the declared target: an ERROR state until the
+	// operator bootstraps replication, rejoins a server or changes the target (the state
+	// itself gates nothing)
 	if cluster.HasDiscoverTopologyMismatchTarget() {
 		cluster.SetState("ERR00092", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 	}
@@ -810,11 +819,11 @@ func (cluster *Cluster) FailedMasterDiscovery() {
 	}
 
 	smh := cluster.slaves[0].GetReplicationMasterHost()
-	for k, s := range cluster.Servers {
+	for _, s := range cluster.Servers {
 		if s.State == stateFailed || s.State == stateErrorAuth {
 			if (s.Host == smh || s.IP == smh) && s.Port == cluster.slaves[0].GetReplicationMasterPort() {
 				if cluster.Conf.FailRestartUnsafe || cluster.MultipleSlavesUp(s) {
-					cluster.master = cluster.Servers[k]
+					cluster.master = s
 					cluster.master.SetPrevState(stateMaster)
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Assuming failed server %s was a master", s.URL)
 				}
@@ -1039,13 +1048,13 @@ func (cluster *Cluster) FindMasterByReplicationServerID(sid uint64) bool {
 	}
 
 	// loop through all servers
-	for k, s := range cluster.Servers {
+	for _, s := range cluster.Servers {
 		if s.IsIgnored() {
 			continue
 		}
 		// If sid found, and server is standalone and master not found, set it as master
 		if s.State == stateUnconn && s.ServerID == sid {
-			cluster.master = cluster.Servers[k]
+			cluster.master = s
 			cluster.master.SetMaster()
 			cluster.master.SetReadWrite()
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was autodetected as a master", s.URL)
@@ -1062,17 +1071,17 @@ func (cluster *Cluster) SetReadWriteAsMaster() bool {
 	found := false
 
 	// loop through all servers
-	for k, s := range cluster.Servers {
+	for _, s := range cluster.Servers {
 		if s.IsIgnored() {
 			continue
 		}
 		// If sid found, and server is standalone and master not found, set it as master
 		if !s.IsDown() && s.IsReadWrite() {
-			cluster.master = cluster.Servers[k]
+			cluster.master = s
 			if cluster.Conf.MultiMaster {
 				cluster.master.SetMaster()
 			} else {
-				cluster.vmaster = cluster.Servers[k]
+				cluster.vmaster = s
 			}
 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was autodetected as a master", s.URL)

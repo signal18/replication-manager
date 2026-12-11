@@ -73,6 +73,7 @@ function GlobalSettings({ config, cards }) {
   const hLogApiAccessLength = `**API Access Log Length**\n\nNumber of API calls kept in memory for the Access Logs tab. 0 = the default (500).\n\nConfig: \`log-api-access-length\``
   const hLogApiLogin = `**Log API Login**\n\nRecords every successful API login (user, source address) in the security log. On by default. Failed logins are always recorded. API tokens never log in, so token calls add nothing.\n\nConfig: \`monitoring-log-api-login\``
   const hLogApiSilent = `**Log API Login Silent Users**\n\nComma-separated users whose logins are not recorded (health probes, internal accounts).\n\nConfig: \`monitoring-log-api-login-silent-users\``
+  const hAlertWebhookNetworks = `**Alert Webhook Allowed Networks**\n\nNetworks (CIDR or address, comma-separated) the Slack and Mattermost alert webhooks may reach even when they are private or internal. Private networks are allowed by default on-premise and refused on an instance connected to Cloud18; link-local and cloud metadata addresses are always refused. Applied live.\n\nConfig: \`alert-webhook-allowed-networks\``
   const hMcpServer = `**MCP Server**\n\nExpose the clusters to AI assistants through the Model Context Protocol. With the default transport the endpoints live on this API at \`/api/mcp/sse\` and \`/api/mcp/message\`, HTTP and HTTPS alike. Every tool, reads and actions alike, runs under the caller's own ACL (login JWT or API token): read-only or read-write is a property of the account or token, not of the server. Applied live.\n\nConfig: \`mcp-server\``
   const hMcpAuth = `**MCP Authentication**\n\nRequire a bearer (login JWT or API token) on the MCP endpoints and run every tool under that user's cluster ACL. Off = every tool unrestricted, for the stdio transport only. Applied live.\n\nConfig: \`mcp-auth-enabled\``
   const hMcpTransport = `**MCP Transport**\n\n\`api\` (default): mounted on the HTTP and HTTPS API listeners. \`sse\`: own plain-HTTP listener on the MCP port. \`stdio\`, \`both\` (sse + stdio). Applied live.\n\nConfig: \`mcp-transport\``
@@ -574,6 +575,20 @@ function GlobalSettings({ config, cards }) {
           confirmTitle={`Confirm change 'monitoring-log-api-login-silent-users' to `}
           onSave={(value) => {
             dispatch(setGlobalSetting({ setting: 'monitoring-log-api-login-silent-users', value: value || '{undefined}' }))
+          }}
+        />
+      )
+    },
+    {
+      globalSetting: 'alert-webhook-allowed-networks',
+      key: 'Alert Webhook Allowed Networks',
+      help: h(hAlertWebhookNetworks, 'Alert Webhook Allowed Networks'),
+      value: (
+        <TextForm
+          value={config?.alertWebhookAllowedNetworks}
+          confirmTitle={`Confirm change 'alert-webhook-allowed-networks' to `}
+          onSave={(value) => {
+            dispatch(setGlobalSetting({ setting: 'alert-webhook-allowed-networks', value: value || '{undefined}' }))
           }}
         />
       )

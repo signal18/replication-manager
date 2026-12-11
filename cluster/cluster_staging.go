@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/share"
+	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -513,14 +514,7 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reseed of %s from parent cluster %s refused: %s", cluster.Name, parent.Name, err)
 		return "", parentReseedRefused{err}
 	}
-	// a dump that stops and starts replication with its position as a comment would start
-	// the channel from the old position: refused before the channel is stopped or repointed
-	if backtype == config.ConstBackupLogicalTypeMysqldump {
-		if unpositioned, derr := dumpStartsReplicationUnpositioned(backupfile); derr == nil && unpositioned {
-			return "", parentReseedRefused{errDumpStartsUnpositioned(backupfile)}
-		}
-	}
-
+	// the cheap refusals first: a refused seed never pays the decrypt of a large encrypted dump
 	pmaster := parent.GetMaster()
 	if pmaster == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No master server found")
@@ -531,6 +525,23 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 
 	if target.HasAnyReseedingState() {
 		return "", parentReseedRefused{fmt.Errorf("Server is in reseeding state by %s", target.IsReseeding)}
+	}
+
+	// an encrypted backup (backup-encryption) is decrypted into an owner-only temporary copy for the
+	// seed, the way a reseed opens it (resolveRestoreArtifactPath), removed when the seed ends
+	resolved, cleanupArtifact, err := bcksrv.resolveRestoreArtifactPath(backupfile)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reseed of %s from parent cluster %s refused: the encrypted backup %s cannot be opened: %s", cluster.Name, parent.Name, backupfile, err)
+		return "", parentReseedRefused{fmt.Errorf("parent backup %s cannot be opened: %w", backupfile, err)}
+	}
+	defer cleanupArtifact()
+	backupfile = resolved
+	// a dump that stops and starts replication with its position as a comment would start
+	// the channel from the old position: refused before the channel is stopped or repointed
+	if backtype == config.ConstBackupLogicalTypeMysqldump {
+		if unpositioned, derr := dumpStartsReplicationUnpositioned(backupfile); derr == nil && unpositioned {
+			return "", parentReseedRefused{errDumpStartsUnpositioned(backupfile)}
+		}
 	}
 
 	task := "reseed" + parent.Conf.BackupLogicalType
@@ -868,6 +879,22 @@ func parentBackupBehind(backupPos, held string) string {
 	return ""
 }
 
+// unfinishedParentBackup says why the last logical backup cannot seed a child, "" when it can:
+// a run that failed, or still runs, has left its partial output in the backup's place (a split
+// dump directory or a single file rewritten in place, its GTID written at the end of the dump
+// by MariaDB), and the type's cookie of an earlier backup still says a backup exists. A
+// restore of it loads part of the parent's data and sets no position. No metadata yet (a
+// fresh monitor) is not a refusal: the files and the cookie decide, as before.
+func unfinishedParentBackup(meta *backupmgr.BackupMetadata) string {
+	if meta == nil || meta.Id == 0 || meta.Completed {
+		return ""
+	}
+	if meta.EndTime.IsZero() {
+		return fmt.Sprintf("started at %s has not ended", meta.StartTime.Format(time.RFC3339))
+	}
+	return fmt.Sprintf("started at %s did not complete", meta.StartTime.Format(time.RFC3339))
+}
+
 // ParentLogicalBackup returns the logical backup a child cluster (staging) is seeded
 // from: the file or directory of this cluster's backup-logical-type on its backup
 // server. An error names what is missing (#1989): no backup server, no logical backup
@@ -880,6 +907,13 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 	if !bcksrv.HasBackupLogicalCookie() {
 		return "", bcksrv, fmt.Errorf("parent cluster %s has no logical backup on %s: run a logical backup first", cluster.Name, bcksrv.URL)
 	}
+	// the type's cookie outlives a failed run: the files in place are that run's partial output
+	bcksrv.backupMetaMutex.Lock()
+	unfinished := unfinishedParentBackup(bcksrv.LastBackupMeta.Logical)
+	bcksrv.backupMetaMutex.Unlock()
+	if unfinished != "" {
+		return "", bcksrv, fmt.Errorf("parent cluster %s: the last logical backup on %s %s: run a logical backup that completes first", cluster.Name, bcksrv.URL, unfinished)
+	}
 	var dest string
 	switch cluster.Conf.BackupLogicalType {
 	case config.ConstBackupLogicalTypeMysqldump, "script":
@@ -887,7 +921,7 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 		// a splitdump parent backs up into a directory (#2011, preprod belair); the
 		// single file is the fallback when the directory is not there
 		if cluster.Conf.BackupMysqldumpSplitDump {
-			if st, err := os.Stat(bcksrv.GetMyBackupDirectory() + "splitdump"); err == nil && st.IsDir() {
+			if st, err := os.Stat(bcksrv.GetMyBackupDirectory() + "splitdump"); (err == nil && st.IsDir()) || fileExists(bcksrv.GetMyBackupDirectory()+"splitdump.tar.enc") {
 				dest = "splitdump"
 			}
 		}
@@ -896,9 +930,11 @@ func (cluster *Cluster) ParentLogicalBackup() (string, *ServerMonitor, error) {
 	default:
 		return "", bcksrv, fmt.Errorf("parent cluster %s backup-logical-type %q cannot seed a child cluster (mysqldump or mydumper)", cluster.Name, cluster.Conf.BackupLogicalType)
 	}
+	// the backup in clear or encrypted (backup-encryption: .enc, a directory .tar.enc): the seed
+	// opens it through resolveRestoreArtifactPath, as a reseed does
 	backupfile := bcksrv.GetMyBackupDirectory() + dest
-	if _, err := os.Stat(backupfile); err != nil {
-		return "", bcksrv, fmt.Errorf("parent cluster %s logical backup %s not found: %w", cluster.Name, backupfile, err)
+	if !restoreArtifactExists(backupfile) {
+		return "", bcksrv, fmt.Errorf("parent cluster %s logical backup %s not found (in clear or encrypted)", cluster.Name, backupfile)
 	}
 	return backupfile, bcksrv, nil
 }

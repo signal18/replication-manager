@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/signal18/replication-manager/utils/netguard"
 	"github.com/sirupsen/logrus"
 )
 
@@ -29,7 +31,7 @@ var ErrTimeout = errors.New("Request timed out")
 
 func (sh *MeetHook) Fire(e *logrus.Entry) error {
 	if sh.hook == nil {
-		sh.hook = NewWebHook(sh.WebhookURL)
+		sh.hook = &WebHook{hookURL: sh.WebhookURL, timeout: sh.Timeout}
 	}
 
 	if !slices.Contains(sh.AcceptedLevels, e.Level) {
@@ -124,43 +126,47 @@ func LevelThreshold(l logrus.Level) []logrus.Level {
 
 type WebHook struct {
 	hookURL string
+	timeout time.Duration
 }
 
 func NewWebHook(hookURL string) *WebHook {
-	return &WebHook{hookURL}
+	return &WebHook{hookURL: hookURL}
 }
 
-func (wh *WebHook) PostWebhookMessage(payload *model.IncomingWebhookRequest) error {
+// webhookSendTimeout bounds a send when the hook sets no timeout of its own.
+const webhookSendTimeout = 10 * time.Second
 
+// PostWebhookMessage posts the payload (Mattermost incoming-webhook JSON, which Slack also reads)
+// through the alert webhooks' guarded client (netguard.WebhookClient: the addresses the server
+// allows, checked at connection time and on every redirect). Its errors never carry the webhook
+// URL (it holds the hook's token) nor the remote answer's body.
+func (wh *WebHook) PostWebhookMessage(payload *model.IncomingWebhookRequest) error {
 	values, err := json.Marshal(payload)
 	if err != nil {
-		fmt.Println("PostWebhookMessage: cannot marshal payload:", err)
-		return err
+		return fmt.Errorf("webhook payload not encoded: %w", err)
 	}
-
 	req, err := http.NewRequest("POST", wh.hookURL, bytes.NewBuffer(values))
 	if err != nil {
-		return fmt.Errorf("failed to create POST request: %v", err)
+		return errors.New("webhook request not built: invalid webhook URL")
 	}
-
-	client := &http.Client{}
-
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	timeout := wh.timeout
+	if timeout <= 0 {
+		timeout = webhookSendTimeout
+	}
+	resp, err := netguard.WebhookClient(timeout).Do(req)
 	if err != nil {
-		return fmt.Errorf("failed POST request to %s: %v", wh.hookURL, err)
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err // the url.Error carries the URL: only its cause is kept
+		}
+		return fmt.Errorf("webhook POST failed: %v", err)
 	}
 	defer resp.Body.Close()
-
-	t, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response body: %v", err)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("webhook answered HTTP %d", resp.StatusCode)
 	}
-
-	if resp.StatusCode != 200 {
-		return errors.New(string(t))
-	}
-
 	return nil
 }
 

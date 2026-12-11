@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,40 +11,14 @@ import (
 
 	gitclient "github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/signal18/replication-manager/utils/netguard"
 )
 
-// privateNets is the set of IP ranges that the server must never contact on
-// behalf of a user-supplied URL. Parsed once at startup.
-var privateNets = func() []*net.IPNet {
-	cidrs := []string{
-		"127.0.0.0/8",    // loopback
-		"10.0.0.0/8",     // RFC 1918
-		"172.16.0.0/12",  // RFC 1918
-		"192.168.0.0/16", // RFC 1918
-		"169.254.0.0/16", // link-local / cloud metadata (169.254.169.254)
-		"100.64.0.0/10",  // shared address space (RFC 6598)
-		"0.0.0.0/8",      // "this" network
-		"::1/128",        // IPv6 loopback
-		"fc00::/7",       // IPv6 ULA
-		"fe80::/10",      // IPv6 link-local
-	}
-	nets := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		_, n, _ := net.ParseCIDR(c)
-		if n != nil {
-			nets = append(nets, n)
-		}
-	}
-	return nets
-}()
-
+// isPrivateIP: an address the git clients must never reach (netguard.Strict: loopback, private,
+// link-local and metadata, shared address space, unspecified). One implementation with the alert
+// webhooks' guard (utils/netguard).
 func isPrivateIP(ip net.IP) bool {
-	for _, n := range privateNets {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return netguard.Strict.Check(ip) != nil
 }
 
 // isSSRFTarget returns true when repoURL should be blocked.
@@ -110,44 +83,10 @@ func isSSRFTarget(repoURL string) bool {
 	return false
 }
 
-// safeDialContext is a DialContext function for http.Transport that validates
-// the connection target at TCP-connect time. This catches threats that
-// isSSRFTarget cannot: DNS rebinding between URL validation and connection,
-// and redirects that resolve to private addresses.
-//
-// http.Transport resolves the hostname before calling DialContext, so addr is
-// always "ip:port" by the time this function is called — but we handle the
-// hostname case too for safety.
+// safeDialContext checks the connection target at TCP-connect time (DNS rebinding between the URL
+// check and the connection, redirects to an internal address): netguard.Strict.
 func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid address %q: %w", addr, err)
-	}
-
-	if ip := net.ParseIP(host); ip != nil {
-		// Already an IP (normal case after http.Transport DNS resolution).
-		if isPrivateIP(ip) {
-			return nil, fmt.Errorf("connection to private/internal address %s blocked", ip)
-		}
-		d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-		return d.DialContext(ctx, network, addr)
-	}
-
-	// Hostname (fallback — should not happen with http.Transport but handled
-	// defensively). Resolve and check before connecting.
-	resolveCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupIPAddr(resolveCtx, host)
-	if err != nil {
-		return nil, fmt.Errorf("DNS lookup failed for %s: %w", host, err)
-	}
-	for _, a := range ips {
-		if isPrivateIP(a.IP) {
-			return nil, fmt.Errorf("connection to private/internal address blocked")
-		}
-	}
-	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return d.DialContext(ctx, network, net.JoinHostPort(host, port))
+	return netguard.Strict.DialContext(ctx, network, addr)
 }
 
 // safeGitHTTPClient is an http.Client used for all go-git HTTP/HTTPS operations.

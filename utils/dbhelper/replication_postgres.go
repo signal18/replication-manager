@@ -11,9 +11,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -112,6 +115,149 @@ var (
 	postgresConninfoPort = regexp.MustCompile(`(^|\s)port=('[^']*'|\S+)`)
 	postgresConninfoPass = regexp.MustCompile(`password=('[^']*'|\S+)`)
 )
+
+// postgresSubscriptionStatusQuery is the status of a server's subscriptions (logical replication) in
+// the shape of SHOW SLAVE STATUS, one row per subscription. The source host, port and user are not read
+// in SQL: the subscription's connection string comes as Master_Conninfo and postgresSubscriptionSource
+// reads it (the keys of a connection string come in any order).
+const postgresSubscriptionStatusQuery = `SELECT
+	ss.subname as "Connection_name",
+	s.subconninfo as "Master_Conninfo",
+	'master.' || pg_walfile_name(ss.received_lsn) as "Master_Log_File",
+	(SELECT file_offset FROM pg_walfile_name_offset(ss.received_lsn)) as "Read_Master_Log_Pos",
+	'master.' || pg_walfile_name(ss.latest_end_lsn) as "Relay_Master_Log_File",
+	CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_IO_Running",
+	CASE WHEN s.subenabled THEN 'Yes' ELSE 'No' END as "Slave_SQL_Running",
+	(SELECT file_offset FROM pg_walfile_name_offset(ss.latest_end_lsn)) as "Exec_Master_Log_Pos",
+	CASE WHEN latest_end_lsn = received_lsn THEN 0 ELSE EXTRACT(EPOCH FROM latest_end_time - last_msg_send_time) END AS "Seconds_Behind_Master",
+	'' as "Last_IO_Errno",
+	'' as "Last_SQL_Errno",
+	'' as "Last_SQL_Error",
+	0 "Master_Server_Id",
+	'Slave_Pos' as "Using_Gtid",
+	'0-0-' || ('x' || replace(text(ss.received_lsn), '/', ''))::bit(64)::bigint as "Gtid_IO_Pos",
+	'0-0-' || ('x' || replace(text(ss.latest_end_lsn), '/', ''))::bit(64)::bigint as "Gtid_Slave_Pos",
+	1 as "Slave_heartbeat_period",
+	'' as "Slave_SQL_Running_State",
+	ros.external_id
+FROM pg_replication_origin_status ros
+	LEFT JOIN (
+		pg_catalog.pg_stat_subscription ss
+			INNER JOIN pg_catalog.pg_subscription s
+			ON ss.subname = s.subname
+	) ON ros.external_id = 'pg_' || ss.subid::text,
+	(SELECT count(*) as nbrep FROM pg_stat_subscription) AS sqt`
+
+// postgresSubscriptionSource sets the source host, port and user of a subscription row from its
+// connection string (Master_Conninfo), then forgets the string: it may hold the password. The host is
+// the host keyword, else hostaddr; an unset port is libpq's 5432. A row without a connection string (a
+// standby's, a MariaDB or MySQL one) is left as it is.
+func postgresSubscriptionSource(ss *SlaveStatus) {
+	if !ss.MasterConninfo.Valid {
+		return
+	}
+	opts, _ := parsePostgresConninfo(ss.MasterConninfo.String)
+	ss.MasterConninfo = sql.NullString{}
+	host := opts["host"]
+	if host == "" {
+		host = opts["hostaddr"]
+	}
+	port := opts["port"]
+	if port == "" {
+		port = "5432"
+	}
+	ss.MasterHost = sql.NullString{String: host, Valid: true}
+	ss.MasterPort = sql.NullString{String: port, Valid: true}
+	ss.MasterUser = sql.NullString{String: opts["user"], Valid: true}
+}
+
+// parsePostgresConninfo reads a libpq connection string into its keys and values: key = value pairs
+// in any order, spaces allowed around "=", a value single-quoted when it holds spaces, a backslash
+// escaping the next character (libpq's conninfo_parse, as lib/pq's own parser applies it), or a
+// postgres:// or postgresql:// URI. lib/pq's parser is not used: pq.NewConfig also reads this
+// process's environment and the service files, validates the values and refuses some keys, while
+// this only reads what another server wrote; pq.ParseURL is deprecated. What is read before an
+// error is returned with it.
+func parsePostgresConninfo(conninfo string) (map[string]string, error) {
+	opts := make(map[string]string)
+	if strings.HasPrefix(conninfo, "postgres://") || strings.HasPrefix(conninfo, "postgresql://") {
+		u, err := url.Parse(conninfo)
+		if err != nil {
+			return opts, err
+		}
+		if u.User != nil {
+			opts["user"] = u.User.Username()
+		}
+		if host, port, err := net.SplitHostPort(u.Host); err == nil {
+			opts["host"], opts["port"] = host, port
+		} else if u.Host != "" {
+			opts["host"] = u.Host
+		}
+		if len(u.Path) > 1 {
+			opts["dbname"] = u.Path[1:]
+		}
+		for k, v := range u.Query() {
+			if len(v) > 0 {
+				opts[k] = v[0]
+			}
+		}
+		return opts, nil
+	}
+	s := []rune(conninfo)
+	i := 0
+	skipSpaces := func() {
+		for i < len(s) && unicode.IsSpace(s[i]) {
+			i++
+		}
+	}
+	for {
+		skipSpaces()
+		if i >= len(s) {
+			return opts, nil
+		}
+		start := i
+		for i < len(s) && !unicode.IsSpace(s[i]) && s[i] != '=' {
+			i++
+		}
+		key := string(s[start:i])
+		skipSpaces()
+		if i >= len(s) || s[i] != '=' {
+			return opts, fmt.Errorf("missing \"=\" after %q in connection info string", key)
+		}
+		i++
+		skipSpaces()
+		var val []rune
+		if i < len(s) && s[i] == '\'' {
+			for i++; ; i++ {
+				if i >= len(s) {
+					return opts, errors.New("unterminated quoted string in connection info string")
+				}
+				if s[i] == '\'' {
+					i++
+					break
+				}
+				if s[i] == '\\' {
+					i++
+					if i >= len(s) {
+						return opts, errors.New("unterminated quoted string in connection info string")
+					}
+				}
+				val = append(val, s[i])
+			}
+		} else {
+			for ; i < len(s) && !unicode.IsSpace(s[i]); i++ {
+				if s[i] == '\\' {
+					i++
+					if i >= len(s) {
+						return opts, errors.New("missing character after backslash in connection info string")
+					}
+				}
+				val = append(val, s[i])
+			}
+		}
+		opts[key] = string(val)
+	}
+}
 
 // postgresRepointConninfo returns a primary_conninfo that connects to another primary with
 // the same user, password and options.

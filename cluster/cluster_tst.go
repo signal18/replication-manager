@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -30,9 +31,16 @@ import (
 
 const recoverTime = 8
 
-var savedConf config.Config
-var savedFailoverCtr int
-var savedFailoverTs int64
+// testSavedConf is the configuration a test starts from (SaveTestConf), written back when the
+// test ends (RestoreConf). It is the cluster's own: regression tests run on several clusters at
+// once, and one package-wide copy wrote the configuration of whichever cluster saved last over
+// every other cluster that restored after it (its server list, its credentials, its plan).
+type testSavedConf struct {
+	conf        config.Config
+	failoverCtr int
+	failoverTs  int64
+	saved       bool
+}
 
 type Test struct {
 	Name   string `json:"name"`
@@ -269,7 +277,11 @@ func (cluster *Cluster) PrepareBench() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "sysbench prepare: %s", strings.ReplaceAll(string(out), cluster.GetDbPass(), "XXXX"))
 	}
 	if cluster.benchmarkType == "table" {
-		result, err := dbhelper.WriteConcurrent2(cluster.GetMaster().DSN, 10)
+		master := cluster.GetMaster()
+		if master == nil {
+			return errors.New("no master to run the table bench on")
+		}
+		result, err := dbhelper.WriteConcurrent2(master.DSN, 10)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s %s", err.Error(), result)
 		} else {
@@ -490,8 +502,16 @@ func (cluster *Cluster) WriteSybenchTPCM() error {
 	return nil
 }
 
-func (cluster *Cluster) RunBench() error {
-
+// RunBench runs the configured bench. Tests start it in a goroutine of their own: a panic there
+// is beyond any recover of the test runner and stopped replication-manager (dev3 2026-12-10, a
+// failover test on a Galera cluster, no master), so it is recovered here and returned.
+func (cluster *Cluster) RunBench() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("bench stopped by a panic: %v", r)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s", err)
+		}
+	}()
 	if cluster.benchmarkType == "sysbench" {
 		_, _, _, err := cluster.RunSysBench("oltp", strconv.Itoa(cluster.Conf.SysbenchThreads), "1000000", strconv.Itoa(cluster.Conf.SysbenchTime), "complex")
 		return err
@@ -909,9 +929,13 @@ func (cluster *Cluster) InitBenchTable() error {
 // SaveTestConf snapshots the settings and failover counters a test may change;
 // RestoreConf puts them back.
 func (cluster *Cluster) SaveTestConf() {
-	savedConf = *cluster.Conf
-	savedFailoverCtr = cluster.FailoverCtr
-	savedFailoverTs = cluster.FailoverTs
+	conf := *cluster.Conf
+	// the flag maps are the configuration too: a test that sets a dynamic flag must not change
+	// the copy it is restored from
+	conf.DynamicFlagMap = maps.Clone(cluster.Conf.DynamicFlagMap)
+	conf.ImmuableFlagMap = maps.Clone(cluster.Conf.ImmuableFlagMap)
+	conf.DefaultFlagMap = maps.Clone(cluster.Conf.DefaultFlagMap)
+	cluster.testSaved = testSavedConf{conf: conf, failoverCtr: cluster.FailoverCtr, failoverTs: cluster.FailoverTs, saved: true}
 }
 
 func (cluster *Cluster) InitTestCluster(conf string, test *Test) bool {
@@ -950,9 +974,18 @@ func (cluster *Cluster) SwitchoverWaitTest() {
 }
 
 func (cluster *Cluster) RestoreConf() {
-	*cluster.Conf = savedConf
-	cluster.FailoverTs = savedFailoverTs
-	cluster.FailoverCtr = savedFailoverCtr
+	if !cluster.testSaved.saved {
+		// nothing saved by this cluster: never write a zero configuration over it
+		return
+	}
+	*cluster.Conf = cluster.testSaved.conf
+	// the restored configuration gets its own flag maps: the saved copy stays intact for a
+	// later restore
+	cluster.Conf.DynamicFlagMap = maps.Clone(cluster.testSaved.conf.DynamicFlagMap)
+	cluster.Conf.ImmuableFlagMap = maps.Clone(cluster.testSaved.conf.ImmuableFlagMap)
+	cluster.Conf.DefaultFlagMap = maps.Clone(cluster.testSaved.conf.DefaultFlagMap)
+	cluster.FailoverTs = cluster.testSaved.failoverTs
+	cluster.FailoverCtr = cluster.testSaved.failoverCtr
 	// The config saver may have written the test's settings to the cluster TOML:
 	// write the restored ones over them.
 	cluster.Save()
@@ -1005,10 +1038,27 @@ func (cluster *Cluster) StartSlaves() error {
 	return nil
 }
 
+// ForgetTopology drops the master, the virtual master and the replicas the monitoring knows, as a
+// restart of the monitoring would: the next topology discovery finds them again (regtests). It
+// waits for the monitoring tick in progress (reloadMu): a failover or a switchover run by the tick
+// (CheckFailed, the switchover channel) reads cluster.master from its election to its end, and a
+// forget landing in it left the promotion without a master (nil dereference in MasterFailover,
+// testFailoverSemisyncAutoRejoinSafeMSMXXXRMXMS on dev3, #2508). Under the cluster lock, as the
+// discovery writes the same fields. A failover or switchover run outside the tick (API, MCP), or
+// any other change holding the failover state, refuses it.
 func (cluster *Cluster) ForgetTopology() error {
+	cluster.reloadMu.Lock()
+	defer cluster.reloadMu.Unlock()
+	cluster.Lock()
+	defer cluster.Unlock()
+	if cluster.StateMachine.IsInFailover() {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Forget topology refused: a failover, a switchover or a topology change is in progress")
+		return errors.New("forget topology refused: a failover, a switchover or a topology change is in progress")
+	}
 	cluster.master = nil
 	cluster.vmaster = nil
 	cluster.slaves = nil
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Topology forgotten: the next discovery finds the master and the replicas again")
 	return nil
 }
 

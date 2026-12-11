@@ -8,6 +8,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
@@ -41,8 +42,12 @@ func (repman *ReplicationManager) AddCluster(clusterName string, clusterHead str
 	repman.VersionConfs[clusterName] = new(config.ConfVersion)
 	repman.VersionConfs[clusterName].ConfInit = *repman.Conf
 
-	repman.ImmuableFlagMaps[clusterName] = repman.ImmuableFlagMaps["default"]
-	repman.DynamicFlagMaps[clusterName] = repman.DynamicFlagMaps["default"]
+	// copies, never the default section's maps themselves: a setting changed on this cluster
+	// is written into its dynamic map, and with the default's map shared every cluster added
+	// through the API took it too, saved in its own TOML and loaded at the next start (dev3
+	// 2026-12-10: a MySQL 8.4 cluster came back as the Galera cluster added before it)
+	repman.ImmuableFlagMaps[clusterName] = maps.Clone(repman.ImmuableFlagMaps["default"])
+	repman.DynamicFlagMaps[clusterName] = maps.Clone(repman.DynamicFlagMaps["default"])
 
 	repman.Unlock()
 

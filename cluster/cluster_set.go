@@ -1019,7 +1019,7 @@ func (cluster *Cluster) SetClusterMonitorCredentialsFromConfig() {
 
 	}
 
-	cluster.SetDbServerHosts(cluster.Conf.Hosts)
+	cluster.SetDbServerHosts(cluster.hostsWithAdded())
 	/*
 		cluster.dbUser, cluster.dbPass = misc.SplitPair(splitmonitoringuser)
 
@@ -1795,6 +1795,31 @@ func (cluster *Cluster) SetServicePlanInfos(theplan string) error {
 	return errors.New("Plan not found in repository")
 }
 
+// servicePlanPostgres tells whether the plan sizes a PostgreSQL cluster: a PostgreSQL topology
+// is declared, or a declared server names a database (host:port/database).
+func servicePlanPostgres(conf *config.Config, declared []string) bool {
+	if conf.MasterSlavePgStream || conf.MasterSlavePgLogical {
+		return true
+	}
+	for _, h := range declared {
+		if _, _, db := misc.SplitHostPortDB(h); db != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// servicePlanNewHost is the name of the i-th server a plan adds: db<i>, or the next free db<n>
+// when a declared server already has that name.
+func servicePlanNewHost(hosts []string, i int) string {
+	for n := i; ; n++ {
+		name := "db" + strconv.Itoa(n)
+		if !hostInList(hosts, name) {
+			return name
+		}
+	}
+}
+
 func (cluster *Cluster) SetServicePlan(theplan string) error {
 	plans := cluster.GetServicePlans()
 
@@ -1805,9 +1830,18 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Can't add database monitor error %s ", err)
 			}
-			srvcountnow := len(strings.Split(cluster.Conf.Hosts, ","))
+			declared := splitHosts(cluster.Conf.Hosts)
+			srvcountnow := len(declared)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Count exiting databases monitor: %d,", srvcountnow)
-			if !cluster.IsProvision {
+			postgres := servicePlanPostgres(cluster.Conf, declared)
+			if !cluster.IsProvision && postgres && srvcount > srvcountnow {
+				// A PostgreSQL server is an engine app rendered from the postgres template, which
+				// declares itself as host:5432/postgres when it is added: the plan never invents a
+				// MariaDB host (db<i>:3306) or the MariaDB proxies for it.
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo,
+					"Service plan %s: PostgreSQL cluster, server list kept (%s), add the missing servers as PostgreSQL apps", theplan, cluster.Conf.Hosts)
+			}
+			if !cluster.IsProvision && !postgres {
 
 				if cluster.Conf.User == "" {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Settting default database root credential to admin:repman ")
@@ -1820,12 +1854,11 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 
 				if srvcount > srvcountnow {
 
-					hosts := []string{}
+					// The declared servers are kept as written, in their order: the plan only adds
+					// the missing ones (it sizes, it never renames a host).
+					hosts := append([]string{}, declared...)
 					for i := 1; i <= srvcount; i++ {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "'%s' '%s'", cluster.Conf.ProvOrchestrator, config.ConstOrchestratorLocalhost)
-						if i <= srvcountnow {
-							hosts = append(hosts, strings.Split(cluster.Conf.Hosts, ",")[i])
-						} else {
+						if i > srvcountnow {
 							if cluster.GetOrchestrator() == config.ConstOrchestratorLocalhost {
 								port, err := cluster.LocalhostGetFreePort()
 								if err != nil {
@@ -1835,7 +1868,7 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 								}
 								hosts = append(hosts, "127.0.0.1:"+port)
 							} else if cluster.GetOrchestrator() != config.ConstOrchestratorOnPremise {
-								hosts = append(hosts, "db"+strconv.Itoa(i))
+								hosts = append(hosts, servicePlanNewHost(hosts, i))
 							}
 						}
 					}

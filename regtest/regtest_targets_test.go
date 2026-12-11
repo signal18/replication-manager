@@ -44,7 +44,7 @@ func TestSkipReason(t *testing.T) {
 		test string
 		skip string // a word of the reason, empty when the test runs
 	}{
-		{"any cluster", newCluster(1, config.ConstOrchestratorOnPremise, 0, false), "testFailoverAssyncAutoRejoinNoGtid", ""},
+		{"any cluster", newCluster(1, config.ConstOrchestratorOnPremise, 0, false), "testGraphiteMetricsQueueBound", ""},
 		{"first of two targets", newCluster(2, config.ConstOrchestratorOnPremise, 0, false), "testTargetsAny", ""},
 		{"second of two targets", newCluster(3, config.ConstOrchestratorOnPremise, 0, true), "testTargetsAny", ""},
 		{"none of two targets", newCluster(2, config.ConstOrchestratorOnPremise, 0, true), "testTargetsAny", "topology-target master-slave, cluster is multi-master-grprep; number-nodes-target 3, cluster has 2"},
@@ -60,6 +60,10 @@ func TestSkipReason(t *testing.T) {
 		{"dbu unknown", newCluster(2, config.ConstOrchestratorOnPremise, 0, false), "testTargetsDbu", ""},
 		{"staging test without topology-staging", newCluster(2, config.ConstOrchestratorOnPremise, 0, false), "testStagingRecoverNoReadOnly", "config-variable-must-have"},
 		{"staging test with topology-staging", staging, "testStagingRecoverNoReadOnly", ""},
+		{"master-slave failover test on group replication", newCluster(3, config.ConstOrchestratorOnPremise, 0, true), "testFailoverNoRplChecksNoSemiSync", "topology-target"},
+		{"master-slave failover test on master-slave", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testFailoverNoRplChecksNoSemiSync", ""},
+		{"relay failover test on master-slave", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testFailoverAssyncAutoRejoinRelay", "topology-target"},
+		{"long transaction test without a proxy", newCluster(3, config.ConstOrchestratorOnPremise, 0, false), "testSwitchoverLongTransactionNoRplCheckNoSemiSync", "proxy-target"},
 	} {
 		_, got := regtest.MatchTarget(c.cl, c.test)
 		if c.skip == "" && got != "" || c.skip != "" && !strings.Contains(got, c.skip) {
@@ -92,7 +96,7 @@ func TestMySQLClusterDeclaresGTIDTag(t *testing.T) {
 		{"mariadb", newCluster("MariaDB", false), ""},
 	} {
 		// a test without targets: the tag applies to every test
-		_, got := regtest.MatchTarget(c.cl, "testFailoverAssyncAutoRejoinNoGtid")
+		_, got := regtest.MatchTarget(c.cl, "testGraphiteMetricsQueueBound")
 		if c.skip == "" && got != "" || c.skip != "" && !strings.Contains(got, c.skip) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.skip)
 		}

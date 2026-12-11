@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +110,14 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 	if dest == "" {
 		dest = "innodb"
 	}
-	indexes := logsIndexes(os.Getenv("REPMAN_REGTEST_TABLE_INIT_BACKUP") != "0")
+	withBackup := os.Getenv("REPMAN_REGTEST_TABLE_INIT_BACKUP") != "0"
+	indexes := logsIndexes(withBackup)
+	if withBackup {
+		// an init from a backup reads the parent's split dump only (CDC_CORE.md, init = "backup"):
+		// the parent backs up in that layout for the whole test (each restart of that index
+		// reads it), its settings put back after
+		defer useSplitdumpParentBackup(cl)()
+	}
 	if err := tlsExecOneConn(master,
 		"DROP DATABASE IF EXISTS "+logsSchema,
 		"CREATE DATABASE "+logsSchema,
@@ -134,6 +142,11 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 	// the seed, and the init from a backup, read a fresh logical backup
 	if err := master.JobBackupLogical(context.Background()); err != nil {
 		return fail("logical backup of %s: %s", cl.Name, err)
+	}
+	if withBackup {
+		if seed, _, err := cl.ParentLogicalBackup(); err != nil || filepath.Base(seed) != "splitdump" {
+			return fail("the seed is %q (%v), not the splitdump directory the init from the backup reads", seed, err)
+		}
 	}
 
 	// one database: one is enough here (disk)
@@ -178,17 +191,19 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 		}
 		names = append(names, ix.idx.Name)
 	}
+	// each index runs its own plugin process (index-<name>.toml), never the child's feed: an index
+	// is ready when the process that holds it says so
 	if err := tlsWait(15*time.Minute, func() error {
-		st, ok := child.ReplicationPluginStatuses()[dest]
-		if ok && st.State == "running" && !slices.ContainsFunc(names, func(n string) bool { return !slices.Contains(st.IndexesReady, n) }) {
-			return nil
+		ready := child.ReplicationPluginIndexesReady()
+		if missing := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(ready, n) }); len(missing) > 0 {
+			return fmt.Errorf("indexes %v not ready (ready: %v): %+v", missing, ready, child.ReplicationPluginIndexStatus())
 		}
-		return fmt.Errorf("indexes %v not ready: %+v", names, st)
+		return nil
 	}); err != nil {
 		return fail("init: %s", err)
 	}
 	check := func(when string) error {
-		if err := cdcWaitApplied(cl, child, dest); err != nil {
+		if err := cdcWaitIndexesApplied(cl, child, names...); err != nil {
 			return err
 		}
 		for _, ix := range indexes {
@@ -227,11 +242,14 @@ func (regtest *RegTest) TestAnalyticChildTableMode(cl *cluster.Cluster, conf str
 	if err := check("after the writes on the parent"); err != nil {
 		return fail("%s", err)
 	}
-	if st, ok := child.ReplicationPluginStatuses()[dest]; ok {
-		tlsLogf(cl, "%s: purge: %d partitions dropped, %d rows older than its horizon not written", name, st.PartitionsDropped, st.PurgedRowsSkipped)
-		if st.PartitionsDropped == 0 && st.PurgedRowsSkipped == 0 {
-			return fail("the purge index dropped no partition and skipped no row")
-		}
+	// the purge counters are the purge index's process's: summed over every process
+	var dropped, notWritten int64
+	for _, st := range cdcFeedStatuses(child) {
+		dropped, notWritten = dropped+st.PartitionsDropped, notWritten+st.PurgedRowsSkipped
+	}
+	tlsLogf(cl, "%s: purge: %d partitions dropped, %d rows older than its horizon not written", name, dropped, notWritten)
+	if dropped == 0 && notWritten == 0 {
+		return fail("the purge index dropped no partition and skipped no row")
 	}
 	tlsLogf(cl, "PASS %s: %s keeps %d destinations (%v) equal partition by partition to the parent after the init and after inserts now and 40 days ahead, updates, rows moved to another week, deletes and large BLOBs", name, run.name, len(indexes), names)
 	return true

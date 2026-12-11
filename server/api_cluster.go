@@ -5463,6 +5463,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationStreamS3Provider(name, value); err != nil {
 			return err
 		}
+	case "replication-plugin-s3files-s3-provider":
+		if err := mycluster.SetReplicationS3FilesProvider(value); err != nil {
+			return err
+		}
+	case "replication-plugin-s3files-bucket":
+		mycluster.Conf.ReplicationPluginS3FilesBucket = strings.Trim(strings.TrimSpace(value), "/")
+	case "replication-plugin-s3files-prefix":
+		mycluster.Conf.ReplicationPluginS3FilesPrefix = strings.Trim(strings.TrimSpace(value), "/")
 	case "replication-plugin-publish-s3-bucket":
 		mycluster.Conf.ReplicationPluginPublishS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
 	case "replication-plugin-feed-s3-bucket":
@@ -8076,8 +8084,11 @@ func (repman *ReplicationManager) handlerMuxServerAdd(w http.ResponseWriter, r *
 // @Param host path string true "Host"
 // @Param port path string true "Port"
 // @Success 200 {string} string "Monitor dropped successfully"
+// @Failure 400 {string} string "Unknown monitor type"
 // @Failure 403 {string} string "No valid ACL"
-// @Failure 500 {string} string "Cluster Not Found"
+// @Failure 404 {string} string "No such server, proxy or app in the cluster"
+// @Failure 409 {string} string "The server list is set in the system configuration: nothing removed"
+// @Failure 500 {string} string "Cluster Not Found, or the removal failed"
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port}/{type} [post]
 // @Router /api/clusters/{clusterName}/actions/dropserver/{host}/{port} [post]
 func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r *http.Request) {
@@ -8090,22 +8101,45 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 			return
 		}
 		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rest API receive drop %s monitor command for %s", vars["type"], vars["host"]+":"+vars["port"])
+		var err error
 		if vars["type"] == "" {
-			mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+			err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
 		} else {
 			if mycluster.MonitorType[vars["type"]] == "app" {
-				mycluster.RemoveAppMonitor(vars["host"], vars["port"])
+				err = mycluster.RemoveAppMonitor(vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "proxy" {
-				mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
+				err = mycluster.RemoveProxyMonitor(vars["type"], vars["host"], vars["port"])
 			} else if mycluster.MonitorType[vars["type"]] == "database" {
-				mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+				err = mycluster.RemoveServerMonitor(vars["host"], vars["port"])
+			} else {
+				http.Error(w, "Unknown monitor type "+vars["type"], http.StatusBadRequest)
+				return
 			}
+		}
+		if err != nil {
+			writeServerDropError(w, mycluster, err)
+			return
 		}
 	} else {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
 		return
 	}
 
+}
+
+// writeServerDropError answers a refused or failed server removal: 409 when the server list is
+// set in the system config (nothing was removed), 404 when the server is not in the cluster,
+// 500 for any other failure.
+func writeServerDropError(w http.ResponseWriter, mycluster *cluster.Cluster, err error) {
+	mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Error removing a monitor: %s", err)
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, cluster.ErrServerListImmutable):
+		code = http.StatusConflict
+	case errors.Is(err, cluster.ErrServerNotFound):
+		code = http.StatusNotFound
+	}
+	http.Error(w, err.Error(), code)
 }
 
 // handlerMuxServerDropByName handles the HTTP request to drop a server monitor from a cluster by its name.
@@ -8119,6 +8153,8 @@ func (repman *ReplicationManager) handlerMuxServerDrop(w http.ResponseWriter, r 
 // @Param serverName path string true "Monitor Server ID"
 // @Success 200 {string} string "Monitor dropped successfully"
 // @Failure 403 {string} string "No valid ACL"
+// @Failure 404 {string} string "No such server in the cluster"
+// @Failure 409 {string} string "The server list is set in the system configuration: nothing removed"
 // @Failure 500 {string} string "Cluster Not Found"
 // @Router /api/clusters/{clusterName}/actions/dropserver/{serverName} [post]
 func (repman *ReplicationManager) handlerMuxServerDropByName(w http.ResponseWriter, r *http.Request) {
@@ -8145,9 +8181,15 @@ func (repman *ReplicationManager) handlerMuxServerDropByName(w http.ResponseWrit
 
 		mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rest API receive drop %s monitor command for %s", vars["type"], vars["host"]+":"+vars["port"])
 		if node != nil {
-			mycluster.RemoveServerMonitor(node.Host, node.Port)
+			if err := mycluster.RemoveServerMonitor(node.Host, node.Port); err != nil {
+				writeServerDropError(w, mycluster, err)
+				return
+			}
 		} else if prx != nil {
-			mycluster.RemoveProxyMonitor(prx.GetType(), prx.GetHost(), prx.GetPort())
+			if err := mycluster.RemoveProxyMonitor(prx.GetType(), prx.GetHost(), prx.GetPort()); err != nil {
+				writeServerDropError(w, mycluster, err)
+				return
+			}
 		}
 	} else {
 		http.Error(w, "Cluster Not Found", http.StatusInternalServerError)
@@ -11968,6 +12010,7 @@ func (repman *ReplicationManager) handlerMuxSavePreservedVarsCnf(w http.Response
 // @Param Authorization header string true "Bearer token"
 // @Param clusterName path string true "Cluster name"
 // @Success 200 {object} cluster.RemediationPlan
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Router /api/clusters/{clusterName}/security/remediation-plan [get]
 func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.ResponseWriter, r *http.Request) {
@@ -11976,6 +12019,10 @@ func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.Respo
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	plan := mycluster.GetRemediationPlan()
@@ -12004,6 +12051,7 @@ func (repman *ReplicationManager) handlerMuxSecurityRemediationPlan(w http.Respo
 // @Param body body object true "{\"action\":\"add_tag\"|\"drop_tag\", \"tag\":\"<tag_name>\"}"
 // @Success 200 {string} string "Fix applied"
 // @Failure 400 {string} string "Bad request"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Failure 500 {string} string "Execution error"
 // @Router /api/clusters/{clusterName}/security/apply-fix [post]
@@ -12013,6 +12061,10 @@ func (repman *ReplicationManager) handlerMuxSecurityApplyFix(w http.ResponseWrit
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	var req struct {
@@ -12057,6 +12109,7 @@ func (repman *ReplicationManager) handlerMuxSecurityApplyFix(w http.ResponseWrit
 // @Param errKey path string true "SEC error key (e.g. SEC0102)"
 // @Success 200 {string} string "Fix applied"
 // @Failure 400 {string} string "No automated fix for this code"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster not found"
 // @Failure 500 {string} string "Execution error"
 // @Router /api/clusters/{clusterName}/security/fix-state/{errKey} [post]
@@ -12066,6 +12119,10 @@ func (repman *ReplicationManager) handlerMuxSecurityFixState(w http.ResponseWrit
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster not found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	errKey := vars["errKey"]

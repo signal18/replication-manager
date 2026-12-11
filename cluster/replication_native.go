@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
+	"runtime/debug"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -206,10 +208,21 @@ func (r *nativeReplication) ChangeSource(to Endpoint, opt ChangeSourceOpt, reaso
 
 // Rejoin is the rejoin family of srv_rejoin.go (flashback, reseed, dump, SST, script, ...):
 // the server rejoins the cluster's master, whatever the channel the link names.
-func (r *nativeReplication) Rejoin() error {
+// A panic in a rejoin is that rejoin's failure, never the monitor's (F2): every caller runs it in
+// its own goroutine, where an unrecovered panic stopped replication-manager (a MySQL old master
+// rejoined with no election GTID in its crash record, dev3 2026-12-11).
+func (r *nativeReplication) Rejoin() (err error) {
 	if r.target == nil {
 		return r.noTarget()
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("rejoin of %s stopped by a panic: %v", r.target.URL, p)
+			if c := r.target.ClusterGroup; c != nil {
+				c.LogModulePrintf(c.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s\n%s", err, debug.Stack())
+			}
+		}
+	}()
 	return r.target.rejoinMaster()
 }
 

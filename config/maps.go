@@ -78,35 +78,37 @@ func (m *StringsMap) Set(k string, v string) {
 	m.Store(k, v)
 }
 
+// FromNormalStringMap makes m hold exactly c and returns it (a new map when m is nil). m is
+// refilled in place, never emptied first: every key of c is written, then only the keys c no
+// longer has are deleted. A reader in another goroutine (the CDC supervisor of a child cluster
+// reads its source's variables while the source's monitor refills them) sees each key either with
+// its old or its new value, never missing. Emptying then refilling made such a reader see a
+// half-filled map: log_bin absent read as OFF, and the CDC plugins of an analytic child stopped
+// on a false ERR00130 several times a night.
 func FromNormalStringMap(m *StringsMap, c map[string]string) *StringsMap {
 	if m == nil {
 		m = NewStringsMap()
-	} else {
-		m.Clear()
 	}
-
 	for k, v := range c {
 		m.Store(k, v)
 	}
-
+	m.Range(func(k any, _ any) bool {
+		if _, ok := c[k.(string)]; !ok {
+			m.Delete(k)
+		}
+		return true
+	})
 	return m
 }
 
+// FromStringSyncMap makes m hold exactly the content of c (nothing when c is nil), refilled in
+// place like FromNormalStringMap: a concurrent reader never sees a key missing.
 func FromStringSyncMap(m *StringsMap, c *StringsMap) *StringsMap {
-	if m == nil {
-		m = NewStringsMap()
-	} else {
-		m.Clear()
-	}
-
+	src := map[string]string{}
 	if c != nil {
-		c.Range(func(k any, v any) bool {
-			m.Store(k.(string), v.(string))
-			return true
-		})
+		src = c.ToNewMap()
 	}
-
-	return m
+	return FromNormalStringMap(m, src)
 }
 
 func (m *StringsMap) Callback(f func(key, value any) bool) {
@@ -176,35 +178,32 @@ func (m *UIntsMap) Set(k string, v uint) {
 	m.Store(k, v)
 }
 
+// FromNormalUIntsMap makes m hold exactly c, refilled in place like FromNormalStringMap: a
+// concurrent reader never sees a key missing.
 func FromNormalUIntsMap(m *UIntsMap, c map[string]uint) *UIntsMap {
 	if m == nil {
 		m = NewUIntsMap()
-	} else {
-		m.Clear()
 	}
-
 	for k, v := range c {
 		m.Store(k, v)
 	}
-
+	m.Range(func(k any, _ any) bool {
+		if _, ok := c[k.(string)]; !ok {
+			m.Delete(k)
+		}
+		return true
+	})
 	return m
 }
 
+// FromUIntSyncMap makes m hold exactly the content of c (nothing when c is nil), refilled in place
+// like FromNormalStringMap: a concurrent reader never sees a key missing.
 func FromUIntSyncMap(m *UIntsMap, c *UIntsMap) *UIntsMap {
-	if m == nil {
-		m = NewUIntsMap()
-	} else {
-		m.Clear()
-	}
-
+	src := map[string]uint{}
 	if c != nil {
-		c.Range(func(k any, v any) bool {
-			m.Store(k.(string), v.(uint))
-			return true
-		})
+		src = c.ToNewMap()
 	}
-
-	return m
+	return FromNormalUIntsMap(m, src)
 }
 
 func (m *UIntsMap) Callback(f func(key, value any) bool) {

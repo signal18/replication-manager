@@ -65,6 +65,10 @@ type ServerMonitor struct {
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
 	jobLoginRefused  atomic.Value        // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
 
+	// the binlog dump threads last logged as not arming this server, no master being known (#2508);
+	// written by the topology discovery under the cluster lock
+	hintedBinlogDumpThreads int
+
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
 	Domain                      string                   `json:"domain" groups:"apps""` // Use to store orchestrator CNI domain .<cluster_name>.svc.<cluster_name>
@@ -82,7 +86,7 @@ type ServerMonitor struct {
 	poolPort                    string                   `json:"-"`           // port the global pool Conn was opened on, written by Ping (#2150)
 	MonitorPort                 string                   `json:"monitorPort"` // port of repman's last monitoring connection: the extra port, or Port when unset or in fallback (#2150)
 	Host                        string                   `json:"host" groups:"apps"`
-	HostCnf                     string                   `json:"-"` // used to store host from config file
+	HostCnf                     string                   `json:"hostCnf"` // the entry of db-servers-hosts this server was made from (the GUI tells a system config server by it)
 	Port                        string                   `json:"port" groups:"apps"`
 	TunnelPort                  string                   `json:"tunnelPort"`
 	IP                          string                   `json:"ip"`
@@ -1378,12 +1382,19 @@ func (server *ServerMonitor) Refresh() error {
 			// set is not fresh. With no such set (a first read that failed) the key stays absent: no empty set stands for it.
 			vars["GTID_EXECUTED"] = server.GTIDExecuted
 		}
-		server.Variables = config.FromNormalStringMap(server.Variables, vars)
-		server.GraphiteHost.Store(server.graphiteHostname())
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
 		if err != nil {
+			// a read that failed keeps the last variables a read completed: replaced by what this one
+			// delivered (nothing, or the rows before the failure), every check of the server read the
+			// absent ones as OFF until the next read (log_bin OFF: the CDC source refused, ERR00130).
+			// Their GTID_EXECUTED is the snapshot the GTID fields hold, as on the path above
+			if v, ok := vars["GTID_EXECUTED"]; ok && !gtidRead {
+				server.Variables.Set("GTID_EXECUTED", v)
+			}
 			return nil
 		}
+		server.Variables = config.FromNormalStringMap(server.Variables, vars)
+		server.GraphiteHost.Store(server.graphiteHostname())
 
 		if checkedGTID {
 			// the GTID snapshot of a MySQL/Percona 5.7+ server (its set, the lists made from it and its UUID hash) is published here, with the
@@ -1397,10 +1408,10 @@ func (server *ServerMonitor) Refresh() error {
 		}
 
 		vars, _, err = dbhelper.GetServerVariablesCase(server.Conn, server.DBVersion, "LOWER")
-		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 		if err != nil {
-			return nil
+			return nil // the last complete read stays, as for server.Variables above
 		}
+		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 
 		// Configurator config-diff / compliance tracking. Gated by prov-db-config,
 		// the master switch for configurator config tracking: when the client turns
@@ -1732,8 +1743,9 @@ func (server *ServerMonitor) Refresh() error {
 	} // End not PG
 
 	if server.DBVersion.IsPostgreSQL() {
-		// the replicas attached to this server (WAL senders): what designates a primary in
-		// topology discovery, as the binlog dump threads do on MariaDB/MySQL
+		// the WAL senders and the unused replication slots of this server, its binlog dump
+		// threads as on MariaDB/MySQL: shown, and a hint only for the topology discovery, which
+		// arms a primary from its standbys' and subscribers' own status (#2508)
 		server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get WAL senders %s %s", server.URL, err)
 		// a logical subscriber that received a replicated DDL may have a new table to subscribe

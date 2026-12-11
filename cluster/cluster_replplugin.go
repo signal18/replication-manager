@@ -171,6 +171,12 @@ func (cluster *Cluster) readReplPluginConfigs() (map[string]wire.Config, map[str
 // changes; none on a standby or on a stopping cluster. Then the states.
 func (cluster *Cluster) CheckReplicationPlugins() {
 	active := cluster.IsActive() && !cluster.exit.Load()
+	// the decrypted split dumps of the index inits: removed once filled, or past their age bound,
+	// whatever the plugins' state (outside the gates below)
+	if time.Since(cluster.replPluginInitCopiesCheckedAt) > time.Minute {
+		cluster.replPluginInitCopiesCheckedAt = time.Now()
+		cluster.cleanReplPluginInitCopies()
+	}
 	if active {
 		cluster.syncReplicationFeed()    // the CDC feed's TOML from its settings (cluster_replplugin_feed.go)
 		cluster.syncReplicationPublish() // the S3 stream's capture end (cluster_replplugin_s3.go)
@@ -443,6 +449,9 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 	}
 	if m := cluster.cdcManifestOf(c.Plugin); len(m.Settings) > 0 {
 		env = append(env, cluster.Conf.ReplPluginEnv(m.Settings, replPluginNames(c.Plugin)...)...)
+	}
+	if CanonicalReplicationPluginName(c.Plugin) == ReplicationPluginMariaDBS3FilesCDC {
+		env = append(env, cluster.replS3FilesEnv(env)...)
 	}
 	return env
 }

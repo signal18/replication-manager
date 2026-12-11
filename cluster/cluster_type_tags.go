@@ -7,6 +7,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -149,6 +150,12 @@ func (cluster *Cluster) applyTypeTagChange(t, tag string, add bool) {
 // goroutine, off the monitor's path (F2); an app not provisioned yet only gets its config keys (its
 // provisioning writes them anyway), no restart asked.
 func (cluster *Cluster) pushTypeConfiguration(t string) {
+	// its own goroutine: a panic in a render is this push's failure, never the monitor's (F2)
+	defer func() {
+		if p := recover(); p != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr, "The configuration of the %s tags not pushed: panic %v\n%s", t, p, debug.Stack())
+		}
+	}()
 	for _, app := range cluster.GetAppsCopy() {
 		if app == nil || app.AppConfig == nil || app.ConfiguratorType() != t || app.AppConfig.IsMonitorOnly() {
 			continue

@@ -90,6 +90,16 @@ func TestHasLocalCluster(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workingDir, "on-disk-only"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workingDir, "on-disk-only", "on-disk-only.toml"), []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// a deleted cluster's leftover: logs, no configuration
+	if err := os.MkdirAll(filepath.Join(workingDir, "leftover-logs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workingDir, "leftover-logs", "sql_error.log"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	repman := &ReplicationManager{
 		Conf: &config.Config{WorkingDir: workingDir},
@@ -103,7 +113,8 @@ func TestHasLocalCluster(t *testing.T) {
 		want bool
 	}{
 		{"running-only", true},   // registered in repman.Clusters, no dir needed
-		{"on-disk-only", true},   // dir exists in working-dir, not yet started
+		{"on-disk-only", true},   // its configuration in working-dir, not yet started
+		{"leftover-logs", false}, // a directory without configuration is not a cluster
 		{"missing-cluster", false},
 	}
 
@@ -134,6 +145,31 @@ func TestImportDynamicClusterDir_CopiesAndRefusesOverwrite(t *testing.T) {
 	// and must not be silently accepted.
 	if err := repman.importDynamicClusterDir(stagedDir, "cluster-a"); err == nil {
 		t.Error("expected error re-importing into an existing destination, got nil")
+	}
+}
+
+// A deleted cluster's leftover directory (logs, no configuration) never blocks an import of
+// that name: it is removed and the cluster imported.
+func TestImportDynamicClusterDir_ReplacesLeftoverWithoutConfig(t *testing.T) {
+	stagedDir := t.TempDir()
+	workingDir := t.TempDir()
+	writeClusterDir(t, stagedDir, "cluster-b")
+	leftover := filepath.Join(workingDir, "cluster-b")
+	if err := os.MkdirAll(leftover, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "sql_error.log"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repman := &ReplicationManager{Conf: &config.Config{WorkingDir: workingDir}}
+	if err := repman.importDynamicClusterDir(stagedDir, "cluster-b"); err != nil {
+		t.Fatalf("a leftover directory blocked the import: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leftover, "cluster-b.toml")); err != nil {
+		t.Errorf("cluster-b.toml not imported: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(leftover, "sql_error.log")); !os.IsNotExist(err) {
+		t.Errorf("the leftover's log was kept: %v", err)
 	}
 }
 

@@ -586,6 +586,10 @@ type SlaveStatus struct {
 	// MariaDB only, in SHOW ALL SLAVES STATUS (not in SHOW SLAVE '<name>' STATUS): the
 	// heartbeats this channel received (#2208)
 	SlaveReceivedHeartbeats sql.NullInt64 `db:"Slave_received_heartbeats" json:"slaveReceivedHeartbeats"`
+
+	// MasterConninfo: a PostgreSQL subscription's connection string, read only to set MasterHost,
+	// MasterPort and MasterUser (postgresSubscriptionSource), then cleared: it may hold the password
+	MasterConninfo sql.NullString `db:"Master_Conninfo" json:"-"`
 }
 
 // ImportFromReplicaStatus converts ReplicaStatus to SlaveStatus format

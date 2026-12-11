@@ -156,6 +156,15 @@ would send it elsewhere act as if none were kept, as before Register kept it: Gi
 (`gitlabTokenFromConfig`, `CreateGitlabProjects`), the support chat's GitLab sign-in, the peers' password
 fallback, the Cloud18 user added to the clusters and the peer's "cloud18 setup" check.
 
+**The regtest results report** (the one call repman makes to the CRM, dev instances only:
+`reportRegtestResults`, `server/regtest_report_auth.go`) takes its GitLab token, on a project-token
+instance, from the realm login the registration uses (`Cloud18GitLabLogin` with the kept account), never
+from the password grant; the token is kept in memory for 1 h 45 (GitLab gives it for 2 h) and dropped when
+the CRM answers 401. An instance registered with its GitLab password keeps `gitlabTokenFromConfig`. A failed
+report opens the server state GWARN030 (why: not registered, the realm refused the password, a second
+factor is needed, the CRM refused) and logs the reason once, when it changes; the next accepted report
+closes it.
+
 **When GitLab refuses the git token** (401/403 at a refused push, `RotateGitAccessToken` asking the server
 through `OnCloud18GitTokenRefused`, or at the renewal), `rotateCloud18GitTokens` (project tokens) or
 `rotateCloud18PersonalToken` (an instance registered the old way) calls `cloud18Reregister`, which runs

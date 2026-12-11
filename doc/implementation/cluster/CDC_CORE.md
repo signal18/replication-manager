@@ -1864,6 +1864,17 @@ Setting `replication-plugin-source` (`cluster/cluster_repl_source.go`):
 
   Nothing is changed on the source (F1).
 
+  Only a value the source reported refuses it: a variable absent from its last read is unknown,
+  not OFF. A running plugin is stopped only once the refusal has held, without a break, for
+  `failover-falsepositive-ping-counter` monitoring ticks (at least 2); a one-shot start (a seed,
+  a feed's rejoin) refuses at once. Why (11/12, an analytic child on a partner instance): the
+  monitor of the source emptied its variables map then refilled it (`config.FromNormalStringMap`),
+  and replaced it with nothing when a read failed. The child's supervisor, in another goroutine,
+  read a half-filled map, saw `log_bin` absent as OFF, and stopped 1 to 4 of its 11 index plugins
+  for one tick, 19 times in 36 hours, each restart dropping the versions under build. The map is
+  now refilled in place (new values written, then only the vanished keys deleted), a failed read
+  keeps the last complete one, and the refusal needs the hold above.
+
 ## The analytic child
 
 A child cluster with `replication-plugin-destination` (a plugin name; empty means none, the off

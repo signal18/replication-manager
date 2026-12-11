@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
@@ -389,5 +390,30 @@ func TestMonitoringSaveConfigEnabled_DefaultsToFlagWhenAbsent(t *testing.T) {
 	vTrue.Set("default.monitoring-save-config", true)
 	if !monitoringSaveConfigEnabled(vTrue, false) {
 		t.Fatal("explicit monitoring-save-config=true must enable")
+	}
+}
+
+// A reload first has the gate save a pending change of the cluster: nothing pending or a standby
+// repman goes straight on; a pending change the gate does not save refuses the reload instead of
+// rebuilding the cluster from a file without it.
+func TestFlushPendingClusterSaveBeforeReload(t *testing.T) {
+	repman := newReloadTestRepman(&config.Config{})
+	cl := &cluster.Cluster{Name: "c1", Conf: &config.Config{}}
+	repman.Status = ConstMonitorActif
+	if err := repman.flushPendingClusterSave(cl); err != nil {
+		t.Fatalf("nothing pending: %v", err)
+	}
+	cl.IsNeedConfigSave = true
+	repman.Status = ConstMonitorStandby
+	if err := repman.flushPendingClusterSave(cl); err != nil {
+		t.Fatalf("standby: %v", err)
+	}
+	if testing.Short() {
+		return
+	}
+	repman.Status = ConstMonitorActif // no gate runs here: the save never completes
+	err := repman.flushPendingClusterSave(cl)
+	if err == nil || !strings.Contains(err.Error(), "reload refused") {
+		t.Fatalf("pending change not saved: got %v, want the reload refused", err)
 	}
 }

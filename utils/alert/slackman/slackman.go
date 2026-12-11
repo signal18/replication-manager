@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bluele/logrus_slack"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/signal18/replication-manager/utils/meethelper"
 	"github.com/sirupsen/logrus"
@@ -141,28 +140,19 @@ func (s *SlackManager) Activate(hooktype string, useLock bool) bool {
 		return false
 	}
 
-	// Initialize the appropriate hook type (Slack or Mattermost).
-	if sh.Config.HookType == "slack" {
-		sh.hook = &logrus_slack.SlackHook{
-			HookURL:        sh.Config.URL,
-			AcceptedLevels: sh.Config.AcceptedLevels,
-			Channel:        sh.Config.Channel,
-			IconEmoji:      sh.Config.Icon,
-			Username:       sh.Config.User,
-			Timeout:        sh.Config.Timeout,
-		}
-	} else {
-		sh.hook = &meethelper.MeetHook{
-			WebhookURL:     sh.Config.URL,
-			AcceptedLevels: sh.Config.AcceptedLevels,
-			Timeout:        sh.Config.Timeout,
-			FieldHeader:    "Replication Manager alert",
-			Model: model.IncomingWebhookRequest{
-				ChannelName: sh.Config.Channel,
-				Username:    sh.Config.User,
-				IconEmoji:   sh.Config.Icon,
-			},
-		}
+	// Slack and Mattermost share one sender: the incoming-webhook JSON of Mattermost is the one
+	// Slack reads, and the sender reaches only what the alert webhook policy allows
+	// (utils/netguard), never putting the URL or the remote answer in an error.
+	sh.hook = &meethelper.MeetHook{
+		WebhookURL:     sh.Config.URL,
+		AcceptedLevels: sh.Config.AcceptedLevels,
+		Timeout:        sh.Config.Timeout,
+		FieldHeader:    "Replication Manager alert",
+		Model: model.IncomingWebhookRequest{
+			ChannelName: sh.Config.Channel,
+			Username:    sh.Config.User,
+			IconEmoji:   sh.Config.Icon,
+		},
 	}
 
 	sh.hook = &urlRedactingHook{Hook: sh.hook, url: sh.Config.URL}

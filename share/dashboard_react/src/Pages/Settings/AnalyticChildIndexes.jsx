@@ -215,6 +215,9 @@ export function IndexFormModal({ isOpen, closeModal, index, onSave }) {
                 {engineOf(form) === 'clickhouse' && (
                   <FormHelperText>ClickHouse (enterprise): written into the ClickHouse app named below, not into this child's database. A reload is loaded beside the table and swapped in at its end (EXCHANGE TABLES); no partition purge yet.</FormHelperText>
                 )}
+                {['s3files', 'parquet'].includes(engineOf(form)) && (
+                  <FormHelperText>Parquet files (enterprise, preview): written as Parquet files into the bucket of the cluster's Parquet Files S3 Provider (Settings, S3 CDC Stream), &lt;prefix&gt;/&lt;schema&gt;/&lt;table&gt;/, read merge-on-read by DuckDB (the view reader.duckdb.sql written beside) or a lakehouse tool. S3-compatible storage only, no compaction yet.</FormHelperText>
+                )}
                 {engineOf(form) === 'aria-packed' && (
                   <FormHelperText>Packed Aria (enterprise): each partition an Aria table packed by aria_pack, read-only and compressed, behind a Spider front; a changed partition is rebuilt from its delta and packed again by the database jobs (task ariapack). Partitioned indexes only.</FormHelperText>
                 )}

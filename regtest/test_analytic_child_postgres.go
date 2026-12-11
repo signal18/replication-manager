@@ -169,7 +169,7 @@ func (regtest *RegTest) TestAnalyticChildPostgres(cl *cluster.Cluster, conf stri
 		return fail("index: HTTP %d %v %s", code, err, resp)
 	}
 	ready := func() (wire.Status, bool) {
-		for _, st := range child.ReplicationPluginStatuses() {
+		for _, st := range cdcFeedStatuses(child) {
 			if slices.Contains(st.IndexesReady, tpccIndexName) {
 				return st, true
 			}

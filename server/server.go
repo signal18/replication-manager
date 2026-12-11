@@ -70,6 +70,7 @@ import (
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/githelper"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/netguard"
 	"github.com/signal18/replication-manager/utils/s18log"
 	sharedlog "github.com/signal18/replication-manager/utils/s18log/shared"
 	"github.com/signal18/replication-manager/utils/s3fuse"
@@ -208,11 +209,12 @@ type ReplicationManager struct {
 	termlength                  int
 	exitMsg                     string
 	exit                        atomic.Bool
-	cloud18GitRotating          atomic.Bool      // a rotation of the Cloud18 project tokens runs (#2159)
-	cloud18PasswordRefused      atomic.Bool      // GitLab refused the password of an instance registered with it (#2159)
-	cloud18Rereg                cloud18Rereg     // the automatic re-registration when GitLab refuses the git token (GWARN022 when a person is needed)
-	meetAuthRequired            meetAuthState    // GitLab accounts whose support chat login waits on a person (GWARN028, server_meet_state.go)
-	cloud18Pull                 cloud18PullState // the back office's answer, pull repository cloud18.toml (#2159)
+	cloud18GitRotating          atomic.Bool       // a rotation of the Cloud18 project tokens runs (#2159)
+	cloud18PasswordRefused      atomic.Bool       // GitLab refused the password of an instance registered with it (#2159)
+	cloud18Rereg                cloud18Rereg      // the automatic re-registration when GitLab refuses the git token (GWARN022 when a person is needed)
+	meetAuthRequired            meetAuthState     // GitLab accounts whose support chat login waits on a person (GWARN028, server_meet_state.go)
+	regtestReportAuth           regtestReportAuth // the token of the regtest results report and why the last report failed (GWARN030, regtest_report_auth.go)
+	cloud18Pull                 cloud18PullState  // the back office's answer, pull repository cloud18.toml (#2159)
 	isStarted                   bool
 	// Confs holds every cluster's full config, used only INTERNALLY (config build,
 	// reload, delete). It is never read from the wire — the dashboard and CLI don't
@@ -622,6 +624,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	// DB Credentials
 	flags.StringVar(&conf.User, "db-servers-credential", "root:mariadb", "Database login, specified in the [user]:[password] format")
 	flags.StringVar(&conf.Hosts, "db-servers-hosts", "", "Database hosts list to monitor, IP and port (optional), specified in the host:[port] format and separated by commas")
+	flags.StringVar(&conf.HostsAdded, "db-servers-hosts-added", "", "Database servers added through the API or the GUI to a cluster whose db-servers-hosts is set in the system configuration: monitored on top of that list (written by replication-manager)")
 	flags.BoolVar(&conf.DBServersTLSUseGeneratedCertificate, "db-servers-tls-use-generated-cert", false, "Use the auto generated certificates to connect to database backend")
 	flags.BoolVar(&conf.DBServersTLSCompleteGeneratedCertificate, "db-servers-tls-complete-generated-cert", true, "Complete the cluster's generated TLS set when a file is missing (WARN0318): the missing files only, signed by the cluster's CA, never overwriting one")
 	flags.StringVar(&conf.HostsTLSCA, "db-servers-tls-ca-cert", "", "Database TLS authority certificate")
@@ -734,6 +737,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ReplicationPluginPublishCloud18User, "replication-plugin-publish-cloud18-user", "", "S3 CDC stream, source side, Cloud18 SSO provider: the Cloud18 account the stream runs as, recorded when a Cloud18 user starts it (its folder in the bucket); cleared to change it")
 	flags.StringVar(&conf.ReplicationPluginPublishCloud18Password, "replication-plugin-publish-cloud18-password", "", "S3 CDC stream, source side, Cloud18 SSO provider: the password of replication-plugin-publish-cloud18-user when it is not the account this replication-manager is registered with (encrypted in the credential store)")
 	flags.StringVar(&conf.ReplicationPluginPublishStartedBy, "replication-plugin-publish-started-by", "", "S3 CDC stream, source side, Cloud18 SSO provider: who started the link, recorded with the account it runs as (an instance admin starts it as the registered account); cleared with it")
+	flags.StringVar(&conf.ReplicationPluginS3FilesS3Provider, "replication-plugin-s3files-s3-provider", "", "Parquet-files CDC destination (target-engine s3files, enterprise, preview): the S3 provider of the cluster its indexes write into (a provider with its own keys); empty: no s3files index runs (the off switch)")
+	flags.StringVar(&conf.ReplicationPluginS3FilesBucket, "replication-plugin-s3files-bucket", "", "Parquet-files CDC destination: the bucket, made when missing; empty: the provider's own bucket")
+	flags.StringVar(&conf.ReplicationPluginS3FilesPrefix, "replication-plugin-s3files-prefix", "", "Parquet-files CDC destination: the folder of this cluster's indexes in the bucket (<prefix>/<schema>/<table>/); empty: the source cluster's name")
 	flags.StringVar(&conf.ReplicationPluginFeedS3Provider, "replication-plugin-feed-s3-provider", "", "S3 CDC stream, destination side: the S3 provider of the cluster the stream is read from; empty: no S3 feed (the off switch)")
 	flags.StringVar(&conf.ReplicationPluginFeedS3Bucket, "replication-plugin-feed-s3-bucket", "", "S3 CDC stream, destination side: the bucket; empty: the provider's own bucket")
 	flags.StringVar(&conf.ReplicationPluginFeedS3SourceUri, "replication-plugin-feed-s3-source-uri", "", "S3 CDC stream, destination side: the URI of the source replication-manager (domain.subdomain.zone), the first part of the stream's path in the bucket")
@@ -795,6 +801,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 
 	flags.StringVar(&conf.AlertScript, "alert-script", "", "Path for alerting script server status change")
 	flags.StringVar(&conf.SlackURL, "alert-slack-url", "", "Slack webhook URL to alert")
+	flags.StringVar(&conf.AlertWebhookAllowedNetworks, "alert-webhook-allowed-networks", "", "Networks (CIDR or address, comma-separated) the alert webhooks (Slack, Mattermost) may reach even when private or internal; link-local and cloud metadata addresses stay refused. Private networks are allowed by default on-premise and refused on a Cloud18 instance")
 	flags.StringVar(&conf.SlackChannel, "alert-slack-channel", "#support", "Slack channel to alert")
 	flags.StringVar(&conf.SlackUser, "alert-slack-user", "", "Slack user for alert")
 
@@ -2833,6 +2840,9 @@ func (repman *ReplicationManager) Run() error {
 
 	// Defer to recover and log panics
 	defer repman.LogPanicToFile()
+	if err := repman.applyWebhookPolicy(); err != nil {
+		repman.Logrus.Warnf("alert-webhook-allowed-networks not applied: %s", err)
+	}
 	repman.globalScheduler = cron.New()
 
 	ExpectedUser := repman.GetExpectedUser()
@@ -3424,101 +3434,7 @@ func (repman *ReplicationManager) Run() error {
 			//      periodic feed/safety cadence). Config no longer waits on the
 			//      timer; the agents.json staging throttle is unchanged.
 			if repman.Status == ConstMonitorActif {
-				safetyDue := counter%int64(repman.Conf.GitMonitoringTicker) == 0
-				if repman.gitSyncBusy.CompareAndSwap(false, true) {
-					go func() {
-						defer repman.gitSyncBusy.Store(false)
-						// Cycle timing (#1852): a cycle longer than the gate period is
-						// what makes the next gate find it busy (GWARN013). Say WHERE the
-						// time went instead of guessing at the network.
-						cycleStart := time.Now()
-						var saveDur, gitDur time.Duration
-						period := time.Duration(repman.Conf.MonitoringTicker) * 60 * time.Second
-						defer func() {
-							if total := time.Since(cycleStart); total > period {
-								repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn,
-									"Config sync cycle took %s, longer than its %s period: save %s, git push %s", total.Round(time.Millisecond), period, saveDur.Round(time.Millisecond), gitDur.Round(time.Millisecond))
-							}
-						}()
-
-						// 1. SAVE phase. The active/standby authority for config-sync is
-						// the server (repman.Status, gated above), not the per-cluster
-						// cl.IsActive(): config persistence is a server-level concern (one
-						// repman, one git repo, one pusher). A cluster in split-brain
-						// standby on an active repman still has its config persisted —
-						// orthogonal to its orchestration state.
-						//
-						// Fan out per cluster: each SaveCallBack writes only its own
-						// cluster's files (no shared state), plus the global config, so
-						// they run concurrently. wg.Wait() before the push keeps the
-						// save-before-push ordering that makes the single-writer push safe
-						// without locks (doc/implementation/config/CONFIG_SYNC.md #3).
-						var savewg sync.WaitGroup
-						for _, cl := range repman.Clusters {
-							if cl == nil {
-								continue
-							}
-							cl.IsNeedConfigSave = false
-							savewg.Add(1)
-							go func(c *cluster.Cluster) {
-								defer savewg.Done()
-								if err := c.SaveCallBack(); err != nil {
-									repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Config save failed for %s: %s", c.Name, err)
-								}
-							}(cl)
-						}
-						repman.IsNeedConfigSave = false
-						savewg.Add(1)
-						go func() {
-							defer savewg.Done()
-							if err := repman.SaveGlobalConfigs(); err != nil {
-								repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Global config save failed: %s", err)
-							}
-						}()
-						savewg.Wait()
-						saveDur = time.Since(cycleStart)
-
-						// Local config persistence (the SAVE phase above) is done and is
-						// INDEPENDENT of git: it must always run on the active repman. Only the
-						// git PUSH below needs a configured remote -- a missing or failing git
-						// remote must never prevent local file persistence.
-						if repman.Conf.GitUrl == "" {
-							return
-						}
-
-						// 2. PUSH phase (dirty-gated). IsNeedGitPush was just set by
-						// SaveCallBack above when config actually changed.
-						configDirty := repman.IsNeedGitPush
-						for _, cl := range repman.Clusters {
-							if cl != nil && cl.IsNeedGitPush {
-								configDirty = true
-								break
-							}
-						}
-						if !configDirty && !safetyDue {
-							return
-						}
-						// Clear the dirty flags: this push carries the changes. A
-						// failed push is recovered by the next safetyDue cycle.
-						repman.IsNeedGitPush = false
-						for _, cl := range repman.Clusters {
-							if cl != nil {
-								cl.IsNeedGitPush = false
-							}
-						}
-						// Peer-symmetric config sync: replay peer config change
-						// events (event-changed.<id>.log, fetched from the remote
-						// without touching the working tree) before the push so
-						// replayed changes land in this same cycle. See
-						// doc/implementation/config/CONFIG_EVENT_LOG.md.
-						repman.ReplayPeerConfigEvents()
-						gitStart := time.Now()
-						repman.ConfigManager.GitPush(repman.Conf, repman.ClusterList, true)
-						gitDur = time.Since(gitStart)
-					}()
-				} else {
-					repman.SetState("GWARN013@gitsync", state.State{ErrType: "WARNING", ErrKey: "GWARN013", ErrDesc: fmt.Sprintf(config.GlobalError["GWARN013"], "git config sync"), ErrFrom: "REPMAN"})
-				}
+				repman.configSyncGate(counter%int64(repman.Conf.GitMonitoringTicker) == 0, true)
 			}
 
 			if repman.Conf.Cloud18 && repman.Conf.GitUrlPull != "" {
@@ -3544,6 +3460,16 @@ func (repman *ReplicationManager) Run() error {
 			}
 
 			go repman.ReloadOpenSVCStats()
+		}
+
+		// at most every 5 ticks: a cycle that does not complete a waiter's save (a save error)
+		// is retried at that pace until the waiter gives up, never on every tick
+		if counter%60 != 0 && counter%5 == 0 && repman.Status == ConstMonitorActif && repman.clusterWaitsConfigSave() {
+			repman.configSyncGate(false, false)
+		}
+
+		if counter%60 == 0 {
+			repman.applyWebhookPolicy() // follows a Cloud18 connection made or ended
 		}
 
 		if counter%300 == 0 {
@@ -3775,6 +3701,9 @@ func (repman *ReplicationManager) ReconstructLiveClusterConfig(clusterName strin
 // InitConfig+ReloadClusterConfig, which mutates global server state as a side
 // effect of reloading one cluster.
 func (repman *ReplicationManager) ReloadLiveClusterConfig(mycluster *cluster.Cluster, clusterName string) error {
+	if err := repman.flushPendingClusterSave(mycluster); err != nil {
+		return err
+	}
 	conf, err := repman.ReconstructLiveClusterConfig(clusterName)
 	if err != nil {
 		return err
@@ -3783,6 +3712,22 @@ func (repman *ReplicationManager) ReloadLiveClusterConfig(mycluster *cluster.Clu
 	repman.Confs[clusterName] = conf
 	repman.Unlock()
 	repman.ReloadClusterConfig(mycluster, clusterName)
+	return nil
+}
+
+// flushPendingClusterSave writes a change the config-sync gate has not saved yet before a reload
+// reads the cluster's file back: a reload right after a setting or a server add rebuilt the
+// cluster from the file without them (the change lost, its services left provisioned). It asks
+// the gate (WaitConfigSaved, T25: the gate stays the only writer) and refuses the reload when
+// the save does not complete. Only the active repman runs the gate: a standby has no local save
+// to flush.
+func (repman *ReplicationManager) flushPendingClusterSave(mycluster *cluster.Cluster) error {
+	if mycluster == nil || !mycluster.IsNeedConfigSave || repman.Status != ConstMonitorActif {
+		return nil
+	}
+	if err := mycluster.WaitConfigSaved(); err != nil {
+		return fmt.Errorf("reload refused: the pending configuration change of %s is not saved yet (%w); retry", mycluster.Name, err)
+	}
 	return nil
 }
 
@@ -5562,4 +5507,129 @@ func (repman *ReplicationManager) handlerMuxMCP(w http.ResponseWriter, r *http.R
 		return
 	}
 	srv.Handler().ServeHTTP(w, r)
+}
+
+// configSyncGate runs one cycle of the config-sync gate in its guarded goroutine: the single
+// writer of the config files and the git push (T25, doc/implementation/config/CONFIG_SYNC.md).
+// The main loop calls it every 60 ticks (warnBusy: a cycle still running then is GWARN013), and
+// on the next tick when a cluster waits for a save (WaitConfigSaved: a regression test, an API
+// call that reads the file just saved), so the waiter gets the same gate cycle a tick later
+// instead of up to a full period. safetyDue forces the push (GitMonitoringTicker).
+func (repman *ReplicationManager) configSyncGate(safetyDue bool, warnBusy bool) {
+	if repman.gitSyncBusy.CompareAndSwap(false, true) {
+		go func() {
+			defer repman.gitSyncBusy.Store(false)
+			// Cycle timing (#1852): a cycle longer than the gate period is
+			// what makes the next gate find it busy (GWARN013). Say WHERE the
+			// time went instead of guessing at the network.
+			cycleStart := time.Now()
+			var saveDur, gitDur time.Duration
+			period := time.Duration(repman.Conf.MonitoringTicker) * 60 * time.Second
+			defer func() {
+				if total := time.Since(cycleStart); total > period {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn,
+						"Config sync cycle took %s, longer than its %s period: save %s, git push %s", total.Round(time.Millisecond), period, saveDur.Round(time.Millisecond), gitDur.Round(time.Millisecond))
+				}
+			}()
+
+			// 1. SAVE phase. The active/standby authority for config-sync is
+			// the server (repman.Status, gated above), not the per-cluster
+			// cl.IsActive(): config persistence is a server-level concern (one
+			// repman, one git repo, one pusher). A cluster in split-brain
+			// standby on an active repman still has its config persisted —
+			// orthogonal to its orchestration state.
+			//
+			// Fan out per cluster: each SaveCallBack writes only its own
+			// cluster's files (no shared state), plus the global config, so
+			// they run concurrently. wg.Wait() before the push keeps the
+			// save-before-push ordering that makes the single-writer push safe
+			// without locks (doc/implementation/config/CONFIG_SYNC.md #3).
+			var savewg sync.WaitGroup
+			for _, cl := range repman.Clusters {
+				if cl == nil {
+					continue
+				}
+				cl.IsNeedConfigSave = false
+				savewg.Add(1)
+				go func(c *cluster.Cluster) {
+					defer savewg.Done()
+					if err := c.SaveCallBack(); err != nil {
+						repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Config save failed for %s: %s", c.Name, err)
+					}
+				}(cl)
+			}
+			repman.IsNeedConfigSave = false
+			savewg.Add(1)
+			go func() {
+				defer savewg.Done()
+				if err := repman.SaveGlobalConfigs(); err != nil {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Global config save failed: %s", err)
+				}
+			}()
+			savewg.Wait()
+			saveDur = time.Since(cycleStart)
+
+			// Local config persistence (the SAVE phase above) is done and is
+			// INDEPENDENT of git: it must always run on the active repman. Only the
+			// git PUSH below needs a configured remote -- a missing or failing git
+			// remote must never prevent local file persistence.
+			if repman.Conf.GitUrl == "" {
+				return
+			}
+
+			// 2. PUSH phase (dirty-gated). IsNeedGitPush was just set by
+			// SaveCallBack above when config actually changed.
+			configDirty := repman.IsNeedGitPush
+			for _, cl := range repman.Clusters {
+				if cl != nil && cl.IsNeedGitPush {
+					configDirty = true
+					break
+				}
+			}
+			if !configDirty && !safetyDue {
+				return
+			}
+			// Clear the dirty flags: this push carries the changes. A
+			// failed push is recovered by the next safetyDue cycle.
+			repman.IsNeedGitPush = false
+			for _, cl := range repman.Clusters {
+				if cl != nil {
+					cl.IsNeedGitPush = false
+				}
+			}
+			// Peer-symmetric config sync: replay peer config change
+			// events (event-changed.<id>.log, fetched from the remote
+			// without touching the working tree) before the push so
+			// replayed changes land in this same cycle. See
+			// doc/implementation/config/CONFIG_EVENT_LOG.md.
+			repman.ReplayPeerConfigEvents()
+			gitStart := time.Now()
+			repman.ConfigManager.GitPush(repman.Conf, repman.ClusterList, true)
+			gitDur = time.Since(gitStart)
+		}()
+	} else if warnBusy {
+		repman.SetState("GWARN013@gitsync", state.State{ErrType: "WARNING", ErrKey: "GWARN013", ErrDesc: fmt.Sprintf(config.GlobalError["GWARN013"], "git config sync"), ErrFrom: "REPMAN"})
+	}
+}
+
+// clusterWaitsConfigSave tells whether a cluster waits for a save of the config-sync gate.
+func (repman *ReplicationManager) clusterWaitsConfigSave() bool {
+	for _, cl := range repman.Clusters {
+		if cl != nil && cl.WaitsConfigSave() {
+			return true
+		}
+	}
+	return false
+}
+
+// applyWebhookPolicy sets what the alert webhooks may reach: private networks refused on a Cloud18
+// instance, allowed on-premise; alert-webhook-allowed-networks are exceptions in both modes
+// (never the link-local and metadata ranges). An unreadable list keeps the exceptions out.
+func (repman *ReplicationManager) applyWebhookPolicy() error {
+	allowed, err := netguard.ParseNetworks(repman.Conf.AlertWebhookAllowedNetworks)
+	if err != nil {
+		allowed = nil
+	}
+	netguard.SetWebhookPolicy(netguard.Policy{AllowPrivate: !repman.Conf.Cloud18, Allowed: allowed})
+	return err
 }

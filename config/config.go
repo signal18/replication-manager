@@ -231,6 +231,7 @@ type Config struct {
 	PluginConfig                             map[string]map[string]string `mapstructure:"plugin-config" toml:"plugin-config" json:"pluginConfig"`
 	User                                     string                       `secret:"true" mapstructure:"db-servers-credential" toml:"db-servers-credential" json:"dbServersCredential"`
 	Hosts                                    string                       `mapstructure:"db-servers-hosts" toml:"db-servers-hosts" json:"dbServersHosts"`
+	HostsAdded                               string                       `mapstructure:"db-servers-hosts-added" toml:"db-servers-hosts-added" json:"dbServersHostsAdded"`
 	DbServersChangeStateScript               string                       `mapstructure:"db-servers-state-change-script" toml:"db-servers-state-change-script" json:"dbServersStateChangeScript"`
 	HostsDelayed                             string                       `mapstructure:"replication-delayed-hosts" toml:"replication-delayed-hosts" json:"replicationDelayedHosts"`
 	HostsDelayedTime                         int                          `mapstructure:"replication-delayed-time" toml:"replication-delayed-time" json:"replicationDelayedTime"`
@@ -412,6 +413,7 @@ type Config struct {
 	MailMaxPool                              int                          `scope:"server" mapstructure:"mail-max-pool" toml:"mail-max-pool" json:"mailMaxPool"`
 	MailTimeout                              int                          `scope:"server" mapstructure:"mail-timeout" toml:"mail-timeout" json:"mailTimeout"`
 	SlackURL                                 string                       `mapstructure:"alert-slack-url" toml:"alert-slack-url" json:"alertSlackUrl"`
+	AlertWebhookAllowedNetworks              string                       `scope:"server" mapstructure:"alert-webhook-allowed-networks" toml:"alert-webhook-allowed-networks" json:"alertWebhookAllowedNetworks"`
 	SlackChannel                             string                       `mapstructure:"alert-slack-channel" toml:"alert-slack-channel" json:"alertSlackChannel"`
 	SlackUser                                string                       `mapstructure:"alert-slack-user" toml:"alert-slack-user" json:"alertSlackUser"`
 	PushoverAppToken                         string                       `secret:"true" mapstructure:"alert-pushover-app-token" toml:"alert-pushover-app-token" json:"alertPushoverAppToken"`
@@ -612,6 +614,9 @@ type Config struct {
 	ReplicationPluginPublishCloud18User      string `mapstructure:"replication-plugin-publish-cloud18-user" toml:"replication-plugin-publish-cloud18-user" json:"replicationPluginPublishCloud18User"`
 	ReplicationPluginPublishCloud18Password  string `secret:"true" mapstructure:"replication-plugin-publish-cloud18-password" toml:"replication-plugin-publish-cloud18-password" json:"-"`
 	ReplicationPluginPublishStartedBy        string `mapstructure:"replication-plugin-publish-started-by" toml:"replication-plugin-publish-started-by" json:"replicationPluginPublishStartedBy"`
+	ReplicationPluginS3FilesS3Provider       string `mapstructure:"replication-plugin-s3files-s3-provider" toml:"replication-plugin-s3files-s3-provider" json:"replicationPluginS3filesS3Provider"`
+	ReplicationPluginS3FilesBucket           string `mapstructure:"replication-plugin-s3files-bucket" toml:"replication-plugin-s3files-bucket" json:"replicationPluginS3filesBucket"`
+	ReplicationPluginS3FilesPrefix           string `mapstructure:"replication-plugin-s3files-prefix" toml:"replication-plugin-s3files-prefix" json:"replicationPluginS3filesPrefix"`
 	ReplicationPluginFeedS3Provider          string `mapstructure:"replication-plugin-feed-s3-provider" toml:"replication-plugin-feed-s3-provider" json:"replicationPluginFeedS3Provider"`
 	ReplicationPluginFeedS3Bucket            string `mapstructure:"replication-plugin-feed-s3-bucket" toml:"replication-plugin-feed-s3-bucket" json:"replicationPluginFeedS3Bucket"`
 	ReplicationPluginFeedS3SourceUri         string `mapstructure:"replication-plugin-feed-s3-source-uri" toml:"replication-plugin-feed-s3-source-uri" json:"replicationPluginFeedS3SourceUri"`
@@ -1395,7 +1400,7 @@ type AppConfig struct {
 	// expect app-monitor-expect-status, for a web service that accepts connections and may
 	// never answer (#2209); a full app-host name (with a dot) is called as is. "https-cert"
 	// is https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).
-	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode"`
+	AppMonitorMode string `mapstructure:"app-monitor-mode" toml:"app-monitor-mode" json:"appMonitorMode" groups:"apps"`
 	// AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only
 	// (Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to
 	// 127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set

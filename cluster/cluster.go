@@ -22,6 +22,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -431,59 +432,67 @@ type Cluster struct {
 	// sending on errorChan mid-flight instead of returning the error) is left
 	// to the Phase-2 per-operation-channel refactor. See
 	// doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
-	provisioningMutex                   sync.Mutex                  `json:"-"`
-	dbIdentityLog                       dbIdentityLogState          `json:"-"`
-	xbCatalog                           xtrabackupCatalogCache      `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
-	testStopCluster                     bool                        `json:"-"`
-	testStartCluster                    bool                        `json:"-"`
-	lastmaster                          *ServerMonitor              `json:"-"`
-	benchmarkType                       string                      `json:"-"`
-	HaveDBTLSCert                       bool                        `json:"haveDBTLSCert" groups:"web"`
-	HaveDBTLSOldCert                    bool                        `json:"haveDBTLSOldCert" groups:"web"`
-	HaveAutoTLS                         bool                        `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
-	tlsconf                             *tls.Config                 `json:"-"`
-	tlsoldconf                          *tls.Config                 `json:"-"`
-	tunnel                              *ssh.Client                 `json:"-"`
-	QueryRules                          map[uint32]config.QueryRule `json:"-"`
-	BackupMetaMap                       *backupmgr.BackupMetaMap    `json:"backupList" groups:"web"`
-	snapshotMetadata                    *snapshotMetadataManager    `json:"-"`
-	reconcileSnapshotMetadataInProgress int32                       `json:"-"`
-	SLAHistory                          []state.Sla                 `json:"slaHistory" groups:"web"`
-	APIUsers                            map[string]APIUser          `json:"apiUsers" groups:"web"`
-	Schedule                            map[string]cron.Entry       `json:"-"`
-	scheduler                           *cron.Cron                  `json:"-"`
-	debugLineMap                        map[string]int              `json:"-"`
-	WaitingRejoin                       int                         `json:"waitingRejoin" groups:"web"`
-	WaitingSwitchover                   int                         `json:"waitingSwitchover" groups:"web"`
-	WaitingFailover                     int                         `json:"waitingFailover" groups:"web"`
-	Configurator                        configurator.Configurator   `json:"configurator" groups:"web"`
-	DiffVariables                       []VariableDiff              `json:"diffVariables" groups:"web"`
-	inInitNodes                         bool                        `json:"-"`
-	initConfigDone                      atomic.Bool                 `json:"-"`
-	inBootstrapReplication              atomic.Int32                `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
-	inPasswordRotation                  atomic.Bool                 `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
-	configSavedAsOf                     atomic.Int64                `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
-	inOptimizeTables                    bool                        `json:"inOptimizeTables" groups:"web"`
-	inAnalyzeTables                     bool                        `json:"inAnalyzeTables" groups:"web"`
-	inConnectVault                      bool                        `json:"-"`
-	CanInitNodes                        bool                        `json:"canInitNodes" groups:"web"`
-	errorInitNodes                      error                       `json:"-"`
-	benchmarkFailure                    atomic.Value                `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
-	sysbenchRun                         sysbenchRun                 `json:"-"` // the running benchmark and its sysbench process, for the stop action
-	CanConnectVault                     bool                        `json:"canConnectVault"`
-	errorConnectVault                   error                       `json:"-"`
-	SqlErrorLog                         *logsql.Logger              `json:"-"`
-	SqlGeneralLog                       *logsql.Logger              `json:"-"`
-	ResourceResizeLog                   *logsql.Logger              `json:"-"`
-	SstAvailablePorts                   map[string]string           `json:"sstAvailablePorts" groups:"web"`
-	InPhysicalBackup                    bool                        `json:"inPhysicalBackup" groups:"web"`
-	InLogicalBackup                     bool                        `json:"inLogicalBackup" groups:"web"`
-	LastConfigSaveToDisk                time.Time                   `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
-	InBinlogBackup                      bool                        `json:"inBinlogBackup" groups:"web"`
-	InResticLogicalBackup               bool                        `json:"inResticLogicalBackup" groups:"web"`
-	InResticPhysicalBackup              bool                        `json:"inResticPhysicalBackup" groups:"web"`
-	InResticBackup                      bool                        `json:"inResticBackup" groups:"web"`
-	InRollingRestart                    bool                        `json:"inRollingRestart" groups:"web"`
+	provisioningMutex                   sync.Mutex             `json:"-"`
+	dbIdentityLog                       dbIdentityLogState     `json:"-"`
+	xbCatalog                           xtrabackupCatalogCache `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
+	testStopCluster                     bool                   `json:"-"`
+	replPluginInitCopiesCheckedAt       time.Time              `json:"-"` // the last check of the decrypted split dumps of index inits
+	replPluginInitCopyMu                sync.Mutex             // one decrypt-and-swap of an index init's split dump at a time
+	fileLogs                            []io.Closer            // the cluster's own file loggers (sql_error.log...), closed by CloseFileLogs
+	fileLogsMu                          sync.Mutex
+	tickPanic                           atomic.Pointer[tickPanicSeen] `json:"-"` // the last tick that stopped on a panic (ERR00145)
+	testSaved                           testSavedConf                 `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
+	testStartCluster                    bool                          `json:"-"`
+	lastmaster                          *ServerMonitor                `json:"-"`
+	benchmarkType                       string                        `json:"-"`
+	HaveDBTLSCert                       bool                          `json:"haveDBTLSCert" groups:"web"`
+	HaveDBTLSOldCert                    bool                          `json:"haveDBTLSOldCert" groups:"web"`
+	HaveAutoTLS                         bool                          `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
+	tlsconf                             *tls.Config                   `json:"-"`
+	tlsoldconf                          *tls.Config                   `json:"-"`
+	tunnel                              *ssh.Client                   `json:"-"`
+	QueryRules                          map[uint32]config.QueryRule   `json:"-"`
+	BackupMetaMap                       *backupmgr.BackupMetaMap      `json:"backupList" groups:"web"`
+	snapshotMetadata                    *snapshotMetadataManager      `json:"-"`
+	reconcileSnapshotMetadataInProgress int32                         `json:"-"`
+	SLAHistory                          []state.Sla                   `json:"slaHistory" groups:"web"`
+	APIUsers                            map[string]APIUser            `json:"apiUsers" groups:"web"`
+	Schedule                            map[string]cron.Entry         `json:"-"`
+	scheduler                           *cron.Cron                    `json:"-"`
+	debugLineMap                        map[string]int                `json:"-"`
+	WaitingRejoin                       int                           `json:"waitingRejoin" groups:"web"`
+	WaitingSwitchover                   int                           `json:"waitingSwitchover" groups:"web"`
+	WaitingFailover                     int                           `json:"waitingFailover" groups:"web"`
+	Configurator                        configurator.Configurator     `json:"configurator" groups:"web"`
+	DiffVariables                       []VariableDiff                `json:"diffVariables" groups:"web"`
+	inInitNodes                         bool                          `json:"-"`
+	initConfigDone                      atomic.Bool                   `json:"-"`
+	inBootstrapReplication              atomic.Int32                  `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
+	inPasswordRotation                  atomic.Bool                   `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
+	configSaveWaiters                   atomic.Int32                  `json:"-"` // WaitConfigSaved callers waiting for the config-sync gate
+	configSaveAskedAt                   atomic.Int64                  `json:"-"` // unix nanoseconds: the last WaitConfigSaved ask
+	configSavedAsOf                     atomic.Int64                  `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
+	inOptimizeTables                    bool                          `json:"inOptimizeTables" groups:"web"`
+	inAnalyzeTables                     bool                          `json:"inAnalyzeTables" groups:"web"`
+	inConnectVault                      bool                          `json:"-"`
+	CanInitNodes                        bool                          `json:"canInitNodes" groups:"web"`
+	errorInitNodes                      error                         `json:"-"`
+	benchmarkFailure                    atomic.Value                  `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
+	sysbenchRun                         sysbenchRun                   `json:"-"` // the running benchmark and its sysbench process, for the stop action
+	CanConnectVault                     bool                          `json:"canConnectVault"`
+	errorConnectVault                   error                         `json:"-"`
+	SqlErrorLog                         *logsql.Logger                `json:"-"`
+	SqlGeneralLog                       *logsql.Logger                `json:"-"`
+	ResourceResizeLog                   *logsql.Logger                `json:"-"`
+	SstAvailablePorts                   map[string]string             `json:"sstAvailablePorts" groups:"web"`
+	InPhysicalBackup                    bool                          `json:"inPhysicalBackup" groups:"web"`
+	InLogicalBackup                     bool                          `json:"inLogicalBackup" groups:"web"`
+	LastConfigSaveToDisk                time.Time                     `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
+	InBinlogBackup                      bool                          `json:"inBinlogBackup" groups:"web"`
+	InResticLogicalBackup               bool                          `json:"inResticLogicalBackup" groups:"web"`
+	InResticPhysicalBackup              bool                          `json:"inResticPhysicalBackup" groups:"web"`
+	InResticBackup                      bool                          `json:"inResticBackup" groups:"web"`
+	InRollingRestart                    bool                          `json:"inRollingRestart" groups:"web"`
 	// rollingReprovMutex serialises RollingReprov against itself. RollingReprov
 	// pilots the shared Conf.Autoseed / Conf.AutorejoinMysqldump flags for its
 	// duration and restores them via defer; two overlapping runs would corrupt
@@ -617,8 +626,10 @@ type Cluster struct {
 	// Unlock() used throughout this file for short field accesses -- those
 	// are called from within a tick's own work, so reusing the embedded
 	// mutex here (held for a whole tick) would self-deadlock on the first
-	// nested Lock() call. Held only in Run() and ReloadConfig(); do not
-	// acquire it anywhere else.
+	// nested Lock() call. Held only in Run() (runTick), ReloadConfig() and
+	// ForgetTopology() (regtests: it waits for the tick in progress, which may
+	// be running a failover, #2508); do not acquire it anywhere else, and
+	// never from code a tick runs.
 	reloadMu sync.Mutex `json:"-"`
 	// autoTLSMu guards the HaveAutoTLS write only. Never the cluster mutex: the
 	// write happens inside GetNewDBConn, which TopologyDiscover's server Pings
@@ -681,6 +692,8 @@ type Cluster struct {
 	replPluginsMu        sync.Mutex                           `json:"-"`
 	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
 	replPluginLostReload map[string]time.Time                 `json:"-"` // the last reload of each index its store lost (reloadLostStoreIndex), under replPluginsMu
+	replSourceRefusedMu  sync.Mutex                           `json:"-"`
+	replSourceRefused    map[string]replSourceRefusalSeen     `json:"-"` // the CDC sources refused and since when (replSourceRefusalConfirmed), under replSourceRefusedMu
 	// sharedFrontAt, sharedFrontWhy: the last check of the shared fronts (cluster_replplugin_front.go)
 	// and why each front it could not make was not made (WARN0379), by schema.table
 	sharedFrontAt  time.Time         `json:"-"`
@@ -1050,6 +1063,9 @@ func (cluster *Cluster) InitFromConf() {
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "START", startMsg, cluster.Conf.Version)
 
+	// a reload builds the file loggers again: the previous ones closed (their files released,
+	// their hooks dropping any line), never kept open and tracked forever
+	cluster.CloseFileLogs()
 	hookerr, err := s18log.NewRotateFileHook(s18log.RotateFileConfig{
 		Filename:   cluster.WorkingDir + "/sql_error.log",
 		MaxSize:    cluster.Conf.LogRotateMaxSize,
@@ -1066,6 +1082,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.SqlErrorLog.WithError(err).Error("Can't init error sql log file")
 	}
 	cluster.SqlErrorLog.AddHook(hookerr)
+	cluster.trackFileLog(hookerr)
 
 	hookgen, err := s18log.NewRotateFileHook(s18log.RotateFileConfig{
 		Filename:   cluster.WorkingDir + "/sql_general.log",
@@ -1083,6 +1100,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.SqlGeneralLog.WithError(err).Error("Can't init general sql log file")
 	}
 	cluster.SqlGeneralLog.AddHook(hookgen)
+	cluster.trackFileLog(hookgen)
 
 	// Dedicated rotating resource-resize audit log (JSON, one event per line) — the
 	// paramétré-axis history of live resource changes, pushed to the BO for DBU /
@@ -1101,6 +1119,7 @@ func (cluster *Cluster) InitFromConf() {
 		cluster.ResourceResizeLog.WithError(err).Error("Can't init resource resize log file")
 	}
 	cluster.ResourceResizeLog.AddHook(hookresize)
+	cluster.trackFileLog(hookresize)
 
 	if loadErr := cluster.LoadAppConfigs(); loadErr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr,
@@ -1305,11 +1324,7 @@ func (cluster *Cluster) Run() {
 			// work against a concurrent ReloadConfig() rebuild. Wrapped in a
 			// func() purely so a panic anywhere in the tick still releases
 			// the lock via defer -- the body itself is untouched.
-			cluster.reloadMu.Lock()
-			func() {
-				defer cluster.reloadMu.Unlock()
-				cluster.tickBody()
-			}()
+			cluster.runTick(cluster.tickBody)
 		}
 
 		if cluster.clog != nil {
@@ -1362,10 +1377,67 @@ func (cluster *Cluster) trackTickGoroutine(fn func()) {
 	}()
 }
 
+// runTick runs one monitoring tick under reloadMu. A panic ends this tick, never the cluster's
+// monitoring: the deferred recover of Run ended the loop, and the cluster stayed unmonitored
+// without a sign (F2).
+func (cluster *Cluster) runTick(tick func()) {
+	cluster.reloadMu.Lock()
+	defer cluster.reloadMu.Unlock()
+	defer cluster.recoverTickPanic()
+	tick()
+}
+
+// tickPanicHold is how long ERR00145 stays open after a tick stopped on a panic.
+const tickPanicHold = 10 * time.Minute
+
+// recoverTickPanic recovers a panic of one monitoring tick: logged at ERROR with its stack, kept in
+// panic.log as before, and ERR00145 raised for tickPanicHold; the loop goes on with the next tick.
+func (cluster *Cluster) recoverTickPanic() {
+	r := recover()
+	if r == nil {
+		return
+	}
+	what := fmt.Sprint(r)
+	now := time.Now()
+	seen := &tickPanicSeen{at: now, what: what, first: now, count: 1}
+	if p := cluster.tickPanic.Load(); p != nil && p.what == what && now.Sub(p.first) < tickPanicHold {
+		// the same panic again within the hold: counted, its stack not logged again (F4)
+		seen.first, seen.count = p.first, p.count+1
+		cluster.tickPanic.Store(seen)
+		return
+	}
+	stack := string(debug.Stack())
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Monitoring tick stopped on a panic: %v\n%s", r, stack)
+	if cluster.Conf.WorkingDir != "" {
+		content, _ := json.MarshalIndent(map[string]any{"cluster": cluster.Name, "task": "tick", "panic": what, "stacktrace": stack}, "", "\t")
+		_ = os.WriteFile(filepath.Join(cluster.Conf.WorkingDir, cluster.Name, "panic.log"), content, 0644)
+	}
+	cluster.tickPanic.Store(seen)
+}
+
+// tickPanicSeen is the last tick panic: when, what, and how many times the same panic came since
+// its stack was logged (first).
+type tickPanicSeen struct {
+	at    time.Time
+	what  string
+	first time.Time
+	count int
+}
+
+// raiseTickPanicState keeps ERR00145 open for tickPanicHold after a tick stopped on a panic.
+func (cluster *Cluster) raiseTickPanicState() {
+	p := cluster.tickPanic.Load()
+	if p == nil || time.Since(p.at) > tickPanicHold || cluster.StateMachine == nil {
+		return
+	}
+	cluster.SetState("ERR00145", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00145"], cluster.Name, p.at.UTC().Format(time.RFC3339), p.count, p.what), ErrFrom: "MON"})
+}
+
 // tickBody is Run()'s per-iteration monitoring work, extracted only so
 // reloadMu can wrap it with a plain defer (see Run()) without reformatting
 // the ~225-line body itself.
 func (cluster *Cluster) tickBody() {
+	cluster.raiseTickPanicState()
 	cluster.ServerIdList = cluster.GetDBServerIdList()
 	cluster.ProxyIdList = cluster.GetProxyServerIdList()
 	cluster.AppIdList = cluster.GetAppServerIdList()
@@ -1623,8 +1695,11 @@ func (cluster *Cluster) tickBody() {
 		cluster.EmitAppErrors()
 		cluster.refreshMonitoredApps()
 
+		// ERR00092 is ERROR, as discovery raises it: the cluster does not run the topology it is
+		// declared with, and stays so until the operator bootstraps replication, rejoins a server
+		// or changes the target (one code, one severity)
 		if cluster.HasDiscoverTopologyMismatchTarget() {
-			cluster.SetState("ERR00092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
+			cluster.SetState("ERR00092", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00092"], cluster.Name, cluster.Topology, cluster.Conf.TopologyTarget), ErrFrom: "TOPO"})
 		}
 
 		// AddChildServers can't be done before TopologyDiscover. The child servers it adds are ignored here: they take no part in this cluster's election (electFailoverCandidate)
@@ -2467,6 +2542,16 @@ func (cluster *Cluster) ConfigSavedAsOf() time.Time {
 	return time.Time{}
 }
 
+// WaitsConfigSave tells whether a WaitConfigSaved is waiting for the config-sync gate and no save
+// completed since it asked: one early gate cycle per request, never a cycle every tick for a
+// waiter already served.
+func (cluster *Cluster) WaitsConfigSave() bool {
+	if cluster.configSaveWaiters.Load() <= 0 {
+		return false
+	}
+	return cluster.configSavedAsOf.Load() <= cluster.configSaveAskedAt.Load()
+}
+
 // configSaveWaitFloor is the shortest wait of WaitConfigSaved (a variable for the tests).
 var configSaveWaitFloor = 30 * time.Second
 
@@ -2476,7 +2561,11 @@ var configSaveWaitFloor = 30 * time.Second
 // least): a cycle still busy skips one gate. An error when no such save completed in time; a
 // standby repman never saves.
 func (cluster *Cluster) WaitConfigSaved() error {
+	// the gate runs its next cycle a tick later instead of at its period while someone waits
 	asked := time.Now()
+	cluster.configSaveAskedAt.Store(asked.UnixNano())
+	cluster.configSaveWaiters.Add(1)
+	defer cluster.configSaveWaiters.Add(-1)
 	cluster.Save()
 	wait := 2 * time.Duration(cluster.Conf.MonitoringTicker) * 60 * time.Second
 	if wait < configSaveWaitFloor {
@@ -4077,4 +4166,26 @@ func (cluster *Cluster) RefreshDatabaseConfigs() error {
 	}
 
 	return nil
+}
+
+// trackFileLog keeps a file logger hook of the cluster so CloseFileLogs closes it.
+func (cluster *Cluster) trackFileLog(h log.Hook) {
+	if c, ok := h.(io.Closer); ok {
+		cluster.fileLogsMu.Lock()
+		cluster.fileLogs = append(cluster.fileLogs, c)
+		cluster.fileLogsMu.Unlock()
+	}
+}
+
+// CloseFileLogs closes the cluster's file loggers: a line logged after it is dropped, so the
+// working directory of a deleted cluster is never created again by a late SQL log line (its
+// presence alone made the name unusable).
+func (cluster *Cluster) CloseFileLogs() {
+	cluster.fileLogsMu.Lock()
+	logs := cluster.fileLogs
+	cluster.fileLogs = nil
+	cluster.fileLogsMu.Unlock()
+	for _, c := range logs {
+		c.Close()
+	}
 }

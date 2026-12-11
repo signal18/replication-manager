@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/netguard"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
 
@@ -734,6 +735,12 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		repman.Conf.MonitoringLogAPILogin = isactive
 	case "monitoring-log-api-login-silent-users":
 		repman.Conf.MonitoringLogAPILoginSilentUsers = value
+	case "alert-webhook-allowed-networks":
+		if _, err := netguard.ParseNetworks(value); err != nil {
+			return fmt.Errorf("invalid value for %s: %s", name, err)
+		}
+		repman.Conf.AlertWebhookAllowedNetworks = value
+		repman.applyWebhookPolicy()
 	case "log-security-length", "log-api-access-length":
 		// 0 or empty = the default size; the ring is resized at once, keeping its newest entries
 		size, err := parseLogHistoryBound(name, value)

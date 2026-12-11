@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/liip/sheriff/v2"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
 	//jsoniter "github.com/json-iterator/go"
@@ -511,8 +512,40 @@ func (cluster *Cluster) GetAppsSubstitutionJSon(app *App) (string, error) {
 	}
 
 	result, err5 := sjson.SetBytes(result, "app", child)
-	return string(result), err5
+	if err5 != nil {
+		return string(result), err5
+	}
+	result, err6 := addLegacyAppTemplateKeys(result)
+	return string(result), err6
 
+}
+
+// addLegacyAppTemplateKeys gives the substitution object the keys provisioning templates written
+// before 4.0.1 select on. 4.0.1 moved prov-app-configurator (config.provAppConfigurator) into
+// app-monitor-mode (config.appMonitorMode); a client's own template that still reads
+// {{apps.#(config.provAppConfigurator==postgres).randompassword}} would be refused with missing
+// keys. Each app's config carries provAppConfigurator again, a read-only copy of its monitor mode:
+// in apps[], in app and in config.apps[].
+func addLegacyAppTemplateKeys(sub []byte) ([]byte, error) {
+	var err error
+	alias := func(base string) {
+		if err != nil {
+			return
+		}
+		mode := gjson.GetBytes(sub, base+".appMonitorMode")
+		if !mode.Exists() || gjson.GetBytes(sub, base+".provAppConfigurator").Exists() {
+			return
+		}
+		sub, err = sjson.SetBytes(sub, base+".provAppConfigurator", mode.String())
+	}
+	for _, list := range []struct{ path, config string }{{"apps", ".config"}, {"config.apps", ""}} {
+		n := int(gjson.GetBytes(sub, list.path+".#").Int())
+		for i := 0; i < n; i++ {
+			alias(fmt.Sprintf("%s.%d%s", list.path, i, list.config))
+		}
+	}
+	alias("app.config")
+	return sub, err
 }
 
 func (cluster *Cluster) GetAppFromName(name string) *App {

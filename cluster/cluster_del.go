@@ -50,8 +50,14 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		newList = append(newList, srv.HostCnf)
 	}
 
+	if index >= 0 && cluster.inImmutableServerList(dropped) {
+		// the entry it was made from is in the system config list (a short name there, the
+		// server's FQDN here): refused, nothing removed, in memory either
+		return fmt.Errorf("server %s:%s: %w", host, port, ErrServerListImmutable)
+	}
 	if index >= 0 {
 		cluster.Conf.Hosts = strings.Join(newList, ",")
+		cluster.recordServerRemoved(dropped.HostCnf, cluster.Conf.Hosts)
 		cluster.StateMachine.SetFailoverState()
 		cluster.Lock()
 		cluster.Servers = newServers
@@ -64,7 +70,7 @@ func (cluster *Cluster) RemoveServerMonitor(host string, port string) error {
 		cluster.pruneStaleDBLogWriters()
 		cluster.RunDropMonitorScript(cluster.monitorHookDatabase(host, port, dropped))
 	} else {
-		return fmt.Errorf("Host with address %s:%s not found in cluster", host, port)
+		return fmt.Errorf("host with address %s:%s: %w", host, port, ErrServerNotFound)
 	}
 	return nil
 }
@@ -178,7 +184,7 @@ func (cluster *Cluster) RemoveProxyMonitor(prx string, host string, port string)
 		releaseProxyMonitor(dropped)
 		cluster.RunDropMonitorScript(cluster.monitorHookProxy(prx, host, port, dropped))
 	} else {
-		return fmt.Errorf("Proxy host with address %s:%s not found in cluster", host, port)
+		return fmt.Errorf("proxy with address %s:%s: %w", host, port, ErrServerNotFound)
 	}
 
 	return nil
@@ -200,7 +206,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 	newApps := make([]*App, 0)
 	app, index := cluster.GetAppByHostPort(host, port)
 	if app == nil {
-		return fmt.Errorf("App with address %s:%s not found in cluster", host, port)
+		return fmt.Errorf("app with address %s:%s: %w", host, port, ErrServerNotFound)
 	}
 
 	appcnf := app.GetAppConfig()
@@ -251,7 +257,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 		app.DelProvisionCookie()
 		cluster.RunDropMonitorScript(cluster.monitorHookApp(appcnf, app))
 	} else {
-		return fmt.Errorf("App with address %s:%s not found in cluster", host, port)
+		return fmt.Errorf("app with address %s:%s: %w", host, port, ErrServerNotFound)
 	}
 
 	return nil

@@ -24,6 +24,14 @@ import { TbAlertCircle } from 'react-icons/tb'
 
 const columnHelper = createColumnHelper()
 
+// the cell of a column that renders its accessor's value: ONE function for the life of the page.
+// flexRender renders a cell function as a component, and the columns are built again at each poll
+// (the cluster, its servers and the user come back as new objects): a cell function made inside
+// them was a new component type every poll, so React mounted every cell again, the row menu with
+// it, and the menu's open dialog (Edit Index, a confirmation, Show Status) closed at the first
+// refresh with the form typed in it (DATA_GRID.md, Columns)
+const valueCell = (info) => info.getValue()
+
 // The servers table (MONITOR_PLUGIN.md, "The row of a monitored object"): one row per monitored
 // object and per replication link, as the back end describes each (topology/rows, MonitorRow), in
 // its order; one renderer, the same for every row, reading the row's fields: its logo from its
@@ -159,7 +167,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
           <RowMenu row={row} server={serverOf(row)} app={appOf(row)} clusterName={clusterName} clusterMasterId={clusterMasterId} user={user} isDesktop={isDesktop} conf={conf} from='tableView' openCompareModal={openCompareModal} />
         ),
         {
-          cell: (info) => info.getValue(),
+          cell: valueCell,
           id: 'options',
           header: () => <RMIconButton onClick={showGridView} icon={HiViewGrid} tooltip='Show grid view' />
         }
@@ -182,7 +190,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         id: 'serverName'
       }),
       columnHelper.accessor((row) => row.failCount, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Fail Cnt',
         width: '44px',
         minWidth: '44px',
@@ -190,7 +198,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         id: 'failCount'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.maintenance} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'In Mnt',
         id: 'inMaintenance',
         maxWidth: '40px',
@@ -208,7 +216,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
             <CheckOrCrossIcon isValid={true} />
           ),
         {
-          cell: (info) => info.getValue(),
+          cell: valueCell,
           header: 'Cfg Diff',
           id: 'cfgDiff',
           maxWidth: '40px',
@@ -216,7 +224,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         }
       ),
       columnHelper.accessor((row) => rowBadge(row), {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Status',
         width: statusWidth,
         minWidth: statusWidth,
@@ -224,7 +232,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         id: 'status'
       }),
       columnHelper.accessor((row) => positionCell(row), {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         // left-aligned, header and cells (the header cell's centring is the table's !important rule)
         header: () => <Box as='div' textAlign='left'>{hasMariadbGtid ? 'GTID' : !hasMysqlGtid ? 'File:Pos' : ''}</Box>,
         textAlign: 'left',
@@ -233,7 +241,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         minWidth: '250px'
       }),
       columnHelper.accessor((row) => (row.delay === undefined || row.delay === null ? '' : row.delay), {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Delay',
         width: '56px',
         minWidth: '56px',
@@ -243,7 +251,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
       // preferred / ignored for the election: a database server's; an app is never a candidate, its
       // cell stays empty (as the columns to its right)
       columnHelper.accessor((row) => (row.kind === 'monitor_app' ? null : <CheckOrCrossIcon isValid={row.preferred} isInvalid={row.ignored} variant='thumb' />), {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Prf Ign',
         maxWidth: '40px',
         width: '40px',
@@ -253,7 +261,7 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         (row) =>
           hasMysqlGtid ? row.usingGtid : <CheckOrCrossIcon isValid={hasMariadbGtid && !!row.usingGtid && row.usingGtid.toLowerCase() !== 'no'} isInvalid={false} />,
         {
-          cell: (info) => info.getValue(),
+          cell: valueCell,
           header: () => (hasMysqlGtid ? 'Executed GTID Set' : 'Use GTID'),
           width: '48px',
           minWidth: '48px',
@@ -262,49 +270,49 @@ function DBServers({ selectedCluster, user, onOpenAnalyticSettings }) {
         }
       ),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.io === 'Yes'} isInvalid={!!row.io} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'IO Thr',
         id: 'ioThr',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.sql === 'Yes'} isInvalid={!!row.sql} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'SQL Thr',
         id: 'sqlThr',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.readOnly} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Ro Sts',
         id: 'roSts',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.ignoredRO} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Ign RO',
         id: 'ignRO',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.eventScheduler} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Evt Sch',
         id: 'evtSch',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncMaster} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Mst Syn',
         id: 'mstSyn',
         maxWidth: '40px',
         width: '40px'
       }),
       columnHelper.accessor((row) => <CheckOrCrossIcon isValid={row.semiSyncSlave} isInvalid={false} />, {
-        cell: (info) => info.getValue(),
+        cell: valueCell,
         header: 'Rep Syn',
         id: 'repSyn',
         maxWidth: '40px',

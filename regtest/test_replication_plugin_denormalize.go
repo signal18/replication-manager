@@ -244,7 +244,7 @@ func cdcWaitIndexesApplied(cl, child *cluster.Cluster, names ...string) error {
 		return err
 	}
 	return tlsWait(cdcRegtestCatch, func() error {
-		statuses := child.ReplicationPluginStatuses()
+		statuses := cdcFeedStatuses(child)
 		for _, name := range names {
 			found := false
 			for _, st := range statuses {
@@ -273,7 +273,7 @@ func (tc *tpccChild) putIndex(index config.ReplicationPluginIndex) error {
 	if err := tlsWait(10*time.Minute, func() error {
 		// each index runs its own plugin (index-<name>.toml), not the child's feed: its status is
 		// the one that lists it ready, under whichever plugin name it runs
-		statuses := tc.child.ReplicationPluginStatuses()
+		statuses := cdcFeedStatuses(tc.child)
 		for _, st := range statuses {
 			if st.State == "running" && slices.Contains(st.IndexesReady, index.Name) {
 				return nil

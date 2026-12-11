@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -25,7 +26,7 @@ import (
 //   - testColumnstoreChildCDC: a ColumnStore child (topology columnstore, seeded from a
 //     splitdump backup), its tables carried by replplugin-columnstore;
 //   - testAnalyticChildCDC: an analytic child of the destination plugin named by the
-//     environment REPMAN_REGTEST_ANALYTIC_DESTINATION (skipped without it), the schema's
+//     environment REPMAN_REGTEST_ANALYTIC_DESTINATION (innodb when unset), the schema's
 //     tables made by the plugin at the seed, a table without primary key and a latin1 table
 //     included: they must stay InnoDB with their schema state (WARN0340).
 // Both: a write load on the parent (inserts, updates, deletes) during which the parent
@@ -53,10 +54,10 @@ func (regtest *RegTest) TestColumnstoreChildCDC(cl *cluster.Cluster, conf string
 func (regtest *RegTest) TestAnalyticChildCDC(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	dest := strings.TrimSpace(os.Getenv("REPMAN_REGTEST_ANALYTIC_DESTINATION"))
 	if dest == "" {
-		tlsLogf(cl, "Skipping AnalyticChildCDC: REPMAN_REGTEST_ANALYTIC_DESTINATION names no destination plugin")
-		return true
+		// innodb, as the other analytic child tests: the test runs, never a PASS without running
+		dest = "innodb"
 	}
-	return testReplicationPluginChild(cl, "AnalyticChildCDC", map[string]any{"destination": dest, "tables": cdcRegtestSchema + ".*"}, dest, true)
+	return testReplicationPluginChild(cl, "AnalyticChildCDC", map[string]any{"destination": dest, "tables": cdcRegtestSchema + ".*", "dbCount": 1}, dest, true)
 }
 
 func testReplicationPluginChild(cl *cluster.Cluster, name string, extra map[string]any, plugin string, refusals bool) bool {
@@ -364,6 +365,22 @@ func cdcRegtestSame(cl, child *cluster.Cluster, plugin string, tables []string) 
 		}
 	}
 	return nil
+}
+
+// cdcFeedStatuses are the statuses of every running plugin process of child, one per TOML: the
+// child's own feed and each index's (index-<name>.toml), read as the API reads them
+// (CDCReplications). ReplicationPluginStatuses keys them by plugin name, where the indexes of one
+// destination share a name and all but one of them are lost.
+func cdcFeedStatuses(child *cluster.Cluster) []wire.Status {
+	var out []wire.Status
+	for _, r := range child.CDCReplications() {
+		if c, ok := r.(cluster.CDCReplication); ok {
+			if s, err := c.Feed(); err == nil && s.Running && s.Status != nil {
+				out = append(out, *s.Status)
+			}
+		}
+	}
+	return out
 }
 
 // cdcWaitApplied waits until the plugin applied the parent's GTID, and merged it when it

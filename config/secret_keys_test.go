@@ -18,6 +18,7 @@ var secretLookingKey = regexp.MustCompile(`pass|secret|token|credential|webhook|
 // notFlatSecrets are string keys secretLookingKey matches that are not flat secrets: each
 // says why. A new key matching it is tagged secret:"true", or goes here with its reason.
 var notFlatSecrets = map[string]string{
+	"alert-webhook-allowed-networks":       "a list of networks, no credential",
 	"api-credentials-acl-allow":            "ACL grants, no password",
 	"api-credentials-acl-allow-external":   "ACL grants, no password",
 	"api-credentials-acl-discard":          "ACL grants, no password",

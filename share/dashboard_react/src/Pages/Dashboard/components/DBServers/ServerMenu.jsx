@@ -43,6 +43,7 @@ import {
   unprovisionDatabase
 } from '../../../../redux/clusterSlice'
 import { useState, useCallback, useMemo } from 'react'
+import { useClusterSettingLock } from '../../../../components/SettingLock'
 import { useHref } from 'react-router-dom'
 import { generateConfig } from '../../../../redux/configSlice'
 import { OpenSVCTerminalRID } from '../../../Terminal/ridUtils'
@@ -104,6 +105,23 @@ function ServerMenu({
   showTerminal = false
 }) {
   const dispatch = useDispatch()
+  // a server of the server list set in the system config (db-servers-hosts in /etc, the command
+  // line or the environment): the API refuses its removal, it would come back at the next start
+  const hostsLock = useClusterSettingLock('db-servers-hosts')
+  const inSystemServerList = useMemo(() => {
+    // the entry the server was made from (hostCnf: a short name where its host is the FQDN)
+    const entry = String(row?.hostCnf || '')
+    if (!hostsLock || !entry) return false
+    const [eh, ep] = entry.split(':')
+    return String(hostsLock.value || '')
+      .split(',')
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .some((h) => {
+        const [hh, hp] = h.split(':')
+        return hh.toLowerCase() === eh.toLowerCase() && (hp || '3306').split('/')[0] === (ep || '3306').split('/')[0]
+      })
+  }, [hostsLock, row?.hostCnf])
 
   // State for basic ConfirmModal (used for all non-reseed operations)
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
@@ -560,7 +578,10 @@ function ServerMenu({
               },
               {
                 name: 'Remove Monitor',
-                isDisabled: !user?.grants['cluster-drop-monitor'],
+                isDisabled: !user?.grants['cluster-drop-monitor'] || inSystemServerList,
+                disabledReason: inSystemServerList
+                  ? 'This server is in the server list (db-servers-hosts) set in the system configuration: remove it there'
+                  : undefined,
                 onClick: () => {
                   openConfirmModal()
                   setConfirmTitle(`Confirm removing monitor for ${serverName}?`)

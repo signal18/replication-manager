@@ -59,13 +59,19 @@ func (regtest *RegTest) TestCreateChildSplitdump(cl *cluster.Cluster, conf strin
 	})
 }
 
+// useSplitdumpParentBackup makes cl back up as a mysqldump splitdump and returns the function
+// that puts its backup settings back.
+func useSplitdumpParentBackup(cl *cluster.Cluster) func() {
+	logicalType, split := cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump
+	cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump = config.ConstBackupLogicalTypeMysqldump, true
+	return func() { cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump = logicalType, split }
+}
+
 // withSplitdumpParentBackup runs create with cl backed up as a splitdump: a fresh logical
 // backup taken in that layout, the seed checked to be that directory; cl's backup settings are
 // put back after.
 func withSplitdumpParentBackup(cl *cluster.Cluster, kind string, create func() bool) bool {
-	logicalType, split := cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump
-	defer func() { cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump = logicalType, split }()
-	cl.Conf.BackupLogicalType, cl.Conf.BackupMysqldumpSplitDump = config.ConstBackupLogicalTypeMysqldump, true
+	defer useSplitdumpParentBackup(cl)()
 	if cl.GetMaster() == nil {
 		tlsLogf(cl, "Skipping Create %s splitdump: no master", kind)
 		return true

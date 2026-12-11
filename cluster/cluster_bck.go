@@ -2523,8 +2523,14 @@ func (cluster *Cluster) normalizeSplitDumpOutputDir(destination *ServerMonitor, 
 	}
 
 	defaultOutputDir := filepath.Join(baseDirAbs, "splitdump")
-	outputBase := filepath.Base(outputDirAbs)
-	if outputDirAbs != defaultOutputDir {
+	// with backup-encryption the dump is written to the staging folder <dest>.partial
+	// (prepareBackupStaging) and encrypted from there: the name rule applies to <dest>
+	namedDir := outputDirAbs
+	if cluster.Conf != nil && cluster.Conf.BackupEncryption {
+		namedDir = strings.TrimSuffix(outputDirAbs, partialSuffixForCleanup)
+	}
+	outputBase := filepath.Base(namedDir)
+	if namedDir != defaultOutputDir {
 		if !strings.HasPrefix(outputBase, "splitdump.") {
 			return "", fmt.Errorf("splitdump output dir must be %s or %s.<timestamp>", defaultOutputDir, defaultOutputDir)
 		}

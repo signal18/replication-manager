@@ -100,6 +100,11 @@ func TestSubscriptionHangingAppNeverDelaysServers(t *testing.T) {
 	if srv.calls.Load() != 5 {
 		t.Fatalf("the server must be checked at every tick, got %d", srv.calls.Load())
 	}
+	// the app's check runs in its own goroutine, started not waited for: give it the time to be
+	// scheduled (a busy runner ran the assertion before it, CI 2026-12-10), then it stays one call
+	for deadline := time.Now().Add(time.Second); app.calls.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if app.calls.Load() != 1 {
 		t.Fatalf("the hung app must be checked once (single-flight), got %d", app.calls.Load())
 	}

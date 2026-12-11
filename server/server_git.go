@@ -179,7 +179,10 @@ func (repman *ReplicationManager) hasLocalCluster(name string) bool {
 	if running {
 		return true
 	}
-	_, err := os.Stat(filepath.Join(repman.Conf.WorkingDir, name))
+	// a cluster on disk is its configuration, <working-dir>/<name>/<name>.toml (the file the
+	// startup discovery loads): a directory without it (a deleted cluster's leftover logs) is not
+	// a cluster and never blocks the name
+	_, err := os.Stat(filepath.Join(repman.Conf.WorkingDir, name, name+".toml"))
 	return err == nil
 }
 
@@ -295,7 +298,14 @@ func (repman *ReplicationManager) importDynamicClusterDir(stagedDir, name string
 	dst := filepath.Join(repman.Conf.WorkingDir, name)
 
 	if _, err := os.Stat(dst); err == nil {
-		return fmt.Errorf("destination already exists: %s", dst)
+		// a directory without the cluster's configuration is a deleted cluster's leftover (its
+		// logs), not a cluster (hasLocalCluster): removed, the import goes on
+		if repman.hasLocalCluster(name) {
+			return fmt.Errorf("destination already exists: %s", dst)
+		}
+		if rmErr := os.RemoveAll(dst); rmErr != nil {
+			return fmt.Errorf("cannot remove the leftover directory %s: %w", dst, rmErr)
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("cannot stat destination %s: %w", dst, err)
 	}

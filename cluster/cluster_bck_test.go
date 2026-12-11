@@ -2710,3 +2710,26 @@ func TestResticPurgeRepoPassesTaggedPolicies(t *testing.T) {
 		t.Fatalf("a rule keeping nothing purged: %v", err)
 	}
 }
+
+// With backup-encryption the split dump is written to the staging folder splitdump.partial
+// (prepareBackupStaging): it passes the name rule; without encryption it does not.
+func TestNormalizeSplitDumpOutputDirEncryptedStaging(t *testing.T) {
+	for _, enc := range []bool{true, false} {
+		cluster := &Cluster{Name: "test-cluster", Conf: &config.Config{WorkingDir: t.TempDir(), BackupEncryption: enc}}
+		server := &ServerMonitor{Host: "127.0.0.1", Port: "3306", ClusterGroup: cluster}
+		baseDirAbs, err := filepath.Abs(filepath.Clean(server.GetMyBackupDirectory()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"splitdump", "splitdump.1700000000"} {
+			requested := filepath.Join(baseDirAbs, name) + partialSuffixForCleanup
+			outputDir, err := cluster.normalizeSplitDumpOutputDir(server, requested)
+			if enc && (err != nil || outputDir != requested) {
+				t.Fatalf("encryption on, %s: %q, %v", requested, outputDir, err)
+			}
+			if !enc && err == nil {
+				t.Fatalf("encryption off, %s accepted", requested)
+			}
+		}
+	}
+}
