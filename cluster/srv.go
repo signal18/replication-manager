@@ -1382,12 +1382,19 @@ func (server *ServerMonitor) Refresh() error {
 			// set is not fresh. With no such set (a first read that failed) the key stays absent: no empty set stands for it.
 			vars["GTID_EXECUTED"] = server.GTIDExecuted
 		}
-		server.Variables = config.FromNormalStringMap(server.Variables, vars)
-		server.GraphiteHost.Store(server.graphiteHostname())
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
 		if err != nil {
+			// a read that failed keeps the last variables a read completed: replaced by what this one
+			// delivered (nothing, or the rows before the failure), every check of the server read the
+			// absent ones as OFF until the next read (log_bin OFF: the CDC source refused, ERR00130).
+			// Their GTID_EXECUTED is the snapshot the GTID fields hold, as on the path above
+			if v, ok := vars["GTID_EXECUTED"]; ok && !gtidRead {
+				server.Variables.Set("GTID_EXECUTED", v)
+			}
 			return nil
 		}
+		server.Variables = config.FromNormalStringMap(server.Variables, vars)
+		server.GraphiteHost.Store(server.graphiteHostname())
 
 		if checkedGTID {
 			// the GTID snapshot of a MySQL/Percona 5.7+ server (its set, the lists made from it and its UUID hash) is published here, with the
@@ -1401,10 +1408,10 @@ func (server *ServerMonitor) Refresh() error {
 		}
 
 		vars, _, err = dbhelper.GetServerVariablesCase(server.Conn, server.DBVersion, "LOWER")
-		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 		if err != nil {
-			return nil
+			return nil // the last complete read stays, as for server.Variables above
 		}
+		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 
 		// Configurator config-diff / compliance tracking. Gated by prov-db-config,
 		// the master switch for configurator config tracking: when the client turns

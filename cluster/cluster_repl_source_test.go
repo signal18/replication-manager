@@ -5,11 +5,14 @@
 package cluster
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/version"
 )
 
 // A CDC plugin is paused when its source is gone (none, failed, refusing its credentials), never
@@ -59,5 +62,59 @@ func TestIndexTargetDiskFollowsApp(t *testing.T) {
 	}
 	if c := read(); c.TargetDiskMB != 16384 {
 		t.Fatalf("a grown disk not in the index's TOML: %d MB", c.TargetDiskMB)
+	}
+}
+
+// A variable absent from the source's last read is unknown, never OFF: only a value the server
+// reported refuses it (a half-refilled map read log_bin as absent and stopped an analytic child's
+// plugins on a false ERR00130, 11/12).
+func TestReplSourceRefusalMissingVariableIsUnknown(t *testing.T) {
+	srv := &ServerMonitor{Variables: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, ClusterGroup: &Cluster{Conf: &config.Config{}}}
+	if why := replSourceRefusal(srv, true); why != "" {
+		t.Fatalf("no variable read yet: refused %q", why)
+	}
+	srv.Variables.Set("BINLOG_FORMAT", "ROW")
+	if why := replSourceRefusal(srv, false); why != "" {
+		t.Fatalf("log_bin absent: refused %q", why)
+	}
+	srv.Variables.Set("LOG_BIN", "OFF")
+	if why := replSourceRefusal(srv, false); !strings.Contains(why, "log_bin is OFF") {
+		t.Fatalf("log_bin read OFF: %q", why)
+	}
+}
+
+// A refusal stops a plugin only once it has held for failover-falsepositive-ping-counter ticks
+// without a break: one bad tick, or refusals separated by accepted checks, never confirm it.
+func TestReplSourceRefusalConfirmedAfterTicks(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{MonitoringTicker: 2, MaxFail: 5}}
+	t0 := time.Unix(1000000, 0)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	const url = "db1:3306"
+	if cl.replSourceRefusalConfirmed(url, "log_bin is OFF", at(0)) {
+		t.Fatal("one bad tick confirmed the refusal")
+	}
+	// several checks in the same tick (one per index) are still one tick
+	for i := 0; i < 11; i++ {
+		if cl.replSourceRefusalConfirmed(url, "log_bin is OFF", at(0)) {
+			t.Fatal("the checks of one tick confirmed the refusal")
+		}
+	}
+	cl.replSourceRefusalConfirmed(url, "", at(2)) // the next read is good: the hold starts again
+	for s := 4; s < 12; s += 2 {
+		if cl.replSourceRefusalConfirmed(url, "log_bin is OFF", at(s)) {
+			t.Fatalf("confirmed after %d s of a 5-tick hold", s-4)
+		}
+	}
+	if !cl.replSourceRefusalConfirmed(url, "log_bin is OFF", at(12)) {
+		t.Fatal("held for 5 ticks: not confirmed")
+	}
+	// a long gap between two refusals is not a hold
+	if cl.replSourceRefusalConfirmed(url, "log_bin is OFF", at(60)) {
+		t.Fatal("a refusal after a 48 s gap confirmed at once")
+	}
+	// failcount below 2 still needs two ticks
+	cl1 := &Cluster{Conf: &config.Config{MonitoringTicker: 2, MaxFail: 0}}
+	if cl1.replSourceRefusalConfirmed(url, "x", at(0)) || !cl1.replSourceRefusalConfirmed(url, "x", at(2)) {
+		t.Fatal("failcount 0: confirmed after 2 ticks, not at once")
 	}
 }

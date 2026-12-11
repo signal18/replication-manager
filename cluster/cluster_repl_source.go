@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
@@ -27,24 +28,30 @@ import (
 // Before the plugin runs, the source is checked every tick, and refused with a state
 // (ERR00130) when its binlog cannot carry a full copy: log_bin OFF, binlog_format not ROW,
 // binlog_row_image not FULL, log_slave_updates OFF on a replica, no GTID. Nothing is changed
-// on the source (F1).
+// on the source (F1). A refusal stops a running plugin only once it has held for
+// failover-falsepositive-ping-counter monitoring ticks (replSourceRefusalConfirmed): one bad
+// read never stops it (a false log_bin OFF stopped the indexes of an analytic child several
+// times a night, 11/12).
 
 const replPluginSourceMaster = "master"
 
-// replSourceRefusal says why server cannot be a CDC source, "" when it can.
+// replSourceRefusal says why server cannot be a CDC source, "" when it can. Only a value the
+// server reported refuses it: a variable absent from its last read is unknown, not OFF (a read
+// that failed, or a variables map seen while it was being refilled, said log_bin OFF on a source
+// whose binary log was on).
 func replSourceRefusal(server *ServerMonitor, replica bool) string {
 	var why []string
-	if !server.HasBinlog() {
-		why = append(why, "log_bin is OFF")
+	if v, ok := server.Variables.CheckAndGet("LOG_BIN"); ok && v != "ON" {
+		why = append(why, "log_bin is "+v)
 	}
-	if !server.HasBinlogRow() {
-		why = append(why, "binlog_format is "+server.Variables.Get("BINLOG_FORMAT")+", not ROW")
+	if v, ok := server.Variables.CheckAndGet("BINLOG_FORMAT"); ok && v != "ROW" {
+		why = append(why, "binlog_format is "+v+", not ROW")
 	}
 	if img := server.Variables.Get("BINLOG_ROW_IMAGE"); img != "" && !strings.EqualFold(img, "FULL") {
 		why = append(why, "binlog_row_image is "+img+", not FULL (a copy needs every column)")
 	}
-	if replica && !server.HasBinlogSlaveUpdates() {
-		why = append(why, "log_slave_updates is OFF on this replica")
+	if v, ok := server.Variables.CheckAndGet("LOG_SLAVE_UPDATES"); replica && ok && v != "ON" {
+		why = append(why, "log_slave_updates is "+v+" on this replica")
 	}
 	if !server.HasGTIDReplication() {
 		why = append(why, "GTID is not in use")
@@ -63,8 +70,16 @@ func replSourceLost(srv *ServerMonitor) bool {
 }
 
 // resolveReplPluginSource is the server the plugin of cfg must read now, from its source
-// cluster and replication-plugin-source; nil with the state raised when there is none.
+// cluster and replication-plugin-source; nil with the state raised when there is none. A one-shot
+// start (a seed, a feed's rejoin) refuses a source at once; the supervisor of the running plugins
+// goes through resolveReplPluginSourceHeld with hold, so one bad read never stops them.
 func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor {
+	return cluster.resolveReplPluginSourceHeld(cfg, false)
+}
+
+// resolveReplPluginSourceHeld is resolveReplPluginSource; with hold, a source whose settings refuse
+// it is still returned until that refusal is confirmed (replSourceRefusalConfirmed).
+func (cluster *Cluster) resolveReplPluginSourceHeld(cfg wire.Config, hold bool) *ServerMonitor {
 	if cfg.SourceCluster == "" {
 		return nil
 	}
@@ -97,11 +112,64 @@ func (cluster *Cluster) resolveReplPluginSource(cfg wire.Config) *ServerMonitor 
 	if cfg.SourceKind != "" {
 		return srv // a capture source checks its own engine's settings, its status says them
 	}
-	if why := replSourceRefusal(srv, replica); why != "" {
-		cluster.SetState("ERR00130", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00130"], name, cluster.Name, srv.URL, why), ErrFrom: "REPL"})
-		return nil
+	why := replSourceRefusal(srv, replica)
+	if hold && !cluster.replSourceRefusalConfirmed(srv.URL, why, time.Now()) {
+		if why == "" {
+			return srv
+		}
+		// not yet held long enough: the plugin keeps running, a wrong read is not a source change
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Replication plugin %s of %s: its source %s reads %s; refused only if it holds for %d ticks", name, cluster.Name, srv.URL, why, cluster.replSourceRefusalTicks())
+		return srv
 	}
-	return srv
+	if why == "" {
+		return srv
+	}
+	cluster.SetState("ERR00130", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00130"], name, cluster.Name, srv.URL, why), ErrFrom: "REPL"})
+	return nil
+}
+
+// replSourceRefusalSeen is a refusal of one source being held: when it was first and last seen.
+type replSourceRefusalSeen struct {
+	first, last time.Time
+}
+
+// replSourceRefusalTicks is the number of monitoring ticks a refusal must hold before it stops a
+// plugin: failover-falsepositive-ping-counter, the setting that already says how many checks
+// confirm a server fault, at least 2.
+func (cluster *Cluster) replSourceRefusalTicks() int {
+	if cluster.Conf.MaxFail < 2 {
+		return 2
+	}
+	return cluster.Conf.MaxFail
+}
+
+// replSourceRefusalConfirmed records what the check of source url found at now (why, "" when it
+// can be read) and says whether its refusal is confirmed: seen without a break (no gap longer
+// than three ticks between two checks that refused it, no check that accepted it) for
+// replSourceRefusalTicks ticks. The supervisor and the child's other paths check the same source
+// several times a tick: the hold is measured in time, not in calls.
+func (cluster *Cluster) replSourceRefusalConfirmed(url, why string, now time.Time) bool {
+	cluster.replSourceRefusedMu.Lock()
+	defer cluster.replSourceRefusedMu.Unlock()
+	if why == "" {
+		delete(cluster.replSourceRefused, url)
+		return false
+	}
+	if cluster.replSourceRefused == nil {
+		cluster.replSourceRefused = map[string]replSourceRefusalSeen{}
+	}
+	ticker := cluster.Conf.MonitoringTicker
+	if ticker < 1 {
+		ticker = 1
+	}
+	tick := time.Duration(ticker) * time.Second
+	seen, ok := cluster.replSourceRefused[url]
+	if !ok || now.Sub(seen.last) > 3*tick {
+		seen.first = now
+	}
+	seen.last = now
+	cluster.replSourceRefused[url] = seen
+	return now.Sub(seen.first) >= time.Duration(cluster.replSourceRefusalTicks()-1)*tick
 }
 
 // followReplPluginSource keeps the TOML at path on the server its source must be: rewritten
@@ -111,7 +179,7 @@ func (cluster *Cluster) followReplPluginSource(path string, cfg *wire.Config) bo
 	if cfg.SourceCluster == "" {
 		return true // a TOML written by hand or before the CDC source: as it is
 	}
-	srv := cluster.resolveReplPluginSource(*cfg)
+	srv := cluster.resolveReplPluginSourceHeld(*cfg, true)
 	if srv == nil {
 		return false
 	}

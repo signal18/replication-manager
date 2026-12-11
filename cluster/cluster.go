@@ -684,6 +684,8 @@ type Cluster struct {
 	replPluginsMu        sync.Mutex                           `json:"-"`
 	replPluginsHeld      map[string]bool                      `json:"-"` // the TOMLs a rebuild or a removal holds stopped, under replPluginsMu
 	replPluginLostReload map[string]time.Time                 `json:"-"` // the last reload of each index its store lost (reloadLostStoreIndex), under replPluginsMu
+	replSourceRefusedMu  sync.Mutex                           `json:"-"`
+	replSourceRefused    map[string]replSourceRefusalSeen     `json:"-"` // the CDC sources refused and since when (replSourceRefusalConfirmed), under replSourceRefusedMu
 	// sharedFrontAt, sharedFrontWhy: the last check of the shared fronts (cluster_replplugin_front.go)
 	// and why each front it could not make was not made (WARN0379), by schema.table
 	sharedFrontAt  time.Time         `json:"-"`
