@@ -54,6 +54,15 @@ published.
   list rebuild, no longer stop replication-manager: both panics are recovered and the server list is rebuilt
   aside and swapped whole, so a reader never sees an unfilled slot.
 - Topology discovery and the multi-master ring bootstrap index their own copy of the server list.
+- A panic in one monitoring tick ends that tick only: the cluster keeps being monitored, ERR00145 says so (the
+  same panic is counted, its stack logged once per 10 minutes). It used to end the cluster's monitoring.
+- First master of a cluster: with no master known, topology discovery designates the master from its replicas'
+  own replication status, never from a binary log dump count; a lone server is not made master without proof.
+- Regression tests: the topology is forgotten after a failover, never while the failover promotes its elected
+  replica (the test raced the monitor's failover).
+- API: authorization checks on the security remediation routes, and the backup write routes require the
+  db-backup grant (the read-only backup grant no longer reaches them); the backup verification server keeps a
+  read rule.
 - A service plan keeps the declared server list; on PostgreSQL it adds no MariaDB host or proxy.
 - Regression tests: each cluster restores its own configuration after a test (a shared copy gave a cluster
   another cluster's server list and credentials when tests ran in parallel).
@@ -82,8 +91,8 @@ published.
   gate; it is refused, with the reason, when that save does not complete. Retry.
 - **A config-sync cycle runs early** (within 5 monitor ticks) when a caller waits for a save (a regression
   test, a password rotation): its change is pushed by that cycle, not at the 60-tick period.
-- **First master of a cluster**: the change that stops making a lone server master without bootstrap or proof
-  is pending (its regression tests are on the 4.0.1 line, the discovery change is not yet).
+- **First master of a cluster**: with no master known, discovery designates the master from its replicas (see
+  Fixed); setting a topology up stays a separate step (bootstrap replication or rejoin).
 
 ### Known issues
 - MySQL and Percona: the rejoin that captures an old master's binary log and the dump reseed need MySQL's own
@@ -95,6 +104,11 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- PostgreSQL: after a switchover, the old primary can be shown as master for a short time before it is shown as
+  a standby (present since 3.1.43).
+- Two switchover regression tests fail on MariaDB: a long running query does not hold a switchover back
+  (testSwitchoverLongQueryNoRplCheckNoSemiSync), and the demoted master is read-only right after a switchover
+  with read-only enforcement off (testSwitchoverNoReadOnlyNoRplCheck); both fail on earlier 4.0.1 heads too.
 - Memcached keeps its data in memory only: after a Memcached restart, the CDC index is filled again as rows
   change; reload the index to make it complete. Deletes of rows indexed before the restart can be missed: set a
   TTL, available as an option of the Memcached CDC plugin (`target_ttl`) and in the Memcached moduleset.
