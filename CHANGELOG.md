@@ -127,6 +127,9 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- A split-dump backup can fail with a lost connection while dumping `mysql.help_topic` (seen on a test cluster
+  under heavy create/delete churn, not reproduced elsewhere); a failed backup returns its error and is never used
+  to seed a child.
 - Switching `backup-encryption` on leaves the last plaintext backup on disk (it is no longer restored once a
   newer encrypted backup exists): it holds the data in clear, delete it by hand (`mysqldump.sql.gz`, the
   `splitdump` folder in the backup directory) once an encrypted backup exists.
