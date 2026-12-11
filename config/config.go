@@ -614,6 +614,9 @@ type Config struct {
 	ReplicationPluginPublishCloud18User      string `mapstructure:"replication-plugin-publish-cloud18-user" toml:"replication-plugin-publish-cloud18-user" json:"replicationPluginPublishCloud18User"`
 	ReplicationPluginPublishCloud18Password  string `secret:"true" mapstructure:"replication-plugin-publish-cloud18-password" toml:"replication-plugin-publish-cloud18-password" json:"-"`
 	ReplicationPluginPublishStartedBy        string `mapstructure:"replication-plugin-publish-started-by" toml:"replication-plugin-publish-started-by" json:"replicationPluginPublishStartedBy"`
+	ReplicationPluginS3FilesS3Provider       string `mapstructure:"replication-plugin-s3files-s3-provider" toml:"replication-plugin-s3files-s3-provider" json:"replicationPluginS3filesS3Provider"`
+	ReplicationPluginS3FilesBucket           string `mapstructure:"replication-plugin-s3files-bucket" toml:"replication-plugin-s3files-bucket" json:"replicationPluginS3filesBucket"`
+	ReplicationPluginS3FilesPrefix           string `mapstructure:"replication-plugin-s3files-prefix" toml:"replication-plugin-s3files-prefix" json:"replicationPluginS3filesPrefix"`
 	ReplicationPluginFeedS3Provider          string `mapstructure:"replication-plugin-feed-s3-provider" toml:"replication-plugin-feed-s3-provider" json:"replicationPluginFeedS3Provider"`
 	ReplicationPluginFeedS3Bucket            string `mapstructure:"replication-plugin-feed-s3-bucket" toml:"replication-plugin-feed-s3-bucket" json:"replicationPluginFeedS3Bucket"`
 	ReplicationPluginFeedS3SourceUri         string `mapstructure:"replication-plugin-feed-s3-source-uri" toml:"replication-plugin-feed-s3-source-uri" json:"replicationPluginFeedS3SourceUri"`

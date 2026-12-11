@@ -5463,6 +5463,14 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if err := mycluster.SetReplicationStreamS3Provider(name, value); err != nil {
 			return err
 		}
+	case "replication-plugin-s3files-s3-provider":
+		if err := mycluster.SetReplicationS3FilesProvider(value); err != nil {
+			return err
+		}
+	case "replication-plugin-s3files-bucket":
+		mycluster.Conf.ReplicationPluginS3FilesBucket = strings.Trim(strings.TrimSpace(value), "/")
+	case "replication-plugin-s3files-prefix":
+		mycluster.Conf.ReplicationPluginS3FilesPrefix = strings.Trim(strings.TrimSpace(value), "/")
 	case "replication-plugin-publish-s3-bucket":
 		mycluster.Conf.ReplicationPluginPublishS3Bucket = strings.Trim(strings.TrimSpace(value), "/")
 	case "replication-plugin-feed-s3-bucket":

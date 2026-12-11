@@ -448,6 +448,9 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 	if m := cluster.cdcManifestOf(c.Plugin); len(m.Settings) > 0 {
 		env = append(env, cluster.Conf.ReplPluginEnv(m.Settings, replPluginNames(c.Plugin)...)...)
 	}
+	if CanonicalReplicationPluginName(c.Plugin) == ReplicationPluginMariaDBS3FilesCDC {
+		env = append(env, cluster.replS3FilesEnv(env)...)
+	}
 	return env
 }
 

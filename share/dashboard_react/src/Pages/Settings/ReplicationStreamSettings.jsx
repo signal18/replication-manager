@@ -87,6 +87,10 @@ const hStall =
   const hFeedUser = `**Feed Runs As**\n\nWith the Cloud18 SSO: the Cloud18 account the feed runs as, recorded when it starts: the source's account, to read the same folder. A Cloud18 user starts it as itself; an instance admin (or an agent through the admin API) starts it as the account this replication-manager is registered with, whose credential replication-manager keeps in its versioned secret store and uses itself (state CINF0042: runs as, started by). Another account's password is asked. Clear it to let another account start the feed.\n\nConfig: \`replication-plugin-feed-cloud18-user\``
   const hFeedPassword = `**Feed Cloud18 Password**\n\nThe password of the feed's Cloud18 account, kept encrypted in this cluster's credential store, sent in the request body, never logged.\n\nConfig: \`replication-plugin-feed-cloud18-password\``
 
+  const hS3filesProvider = `**Parquet Files S3 Provider** (enterprise, preview)\n\nThe S3 provider of this cluster (Settings, S3 Providers) the indexes of target engine **s3files** write their Parquet files into: an S3-compatible storage with its own keys (AWS S3, RustFS, MinIO; not the Cloud18 SSO yet). The keys reach the plugin in its environment only. **none**: no s3files index runs (the off switch).\n\nConfig: \`replication-plugin-s3files-s3-provider\``
+  const hS3filesBucket = `**Parquet Files Bucket**\n\nThe bucket, made when missing; empty: the provider's own bucket, else repman-cdc.\n\nConfig: \`replication-plugin-s3files-bucket\``
+  const hS3filesPrefix = `**Parquet Files Prefix**\n\nThe folder of this cluster's indexes in the bucket: \`<prefix>/<schema>/<table>/\`; empty: the source cluster's name.\n\nConfig: \`replication-plugin-s3files-prefix\``
+
   const dataObject = [
     { clusterSetting: 'replication-plugin-publish-enabled', key: 'Publish Running', help: h(hPubEnabled, 'Publish Running'), value: (<RMSwitch isChecked={conf.replicationPluginPublishEnabled} isDisabled={readOnly} confirmTitle={'Confirm switch settings for replication-plugin-publish-enabled?'} onChange={() => dispatch(switchSetting({ clusterName: name, setting: 'replication-plugin-publish-enabled' }))} />) },
     providerRow('replication-plugin-publish-s3-provider', 'Publish S3 Provider', conf.replicationPluginPublishS3Provider, hPubProvider),
@@ -103,6 +107,9 @@ const hStall =
     textRow('replication-plugin-feed-s3-source-cluster', 'Source Cluster', conf.replicationPluginFeedS3SourceCluster, hFeedCluster, '^[A-Za-z0-9._-]*$'),
     textRow('replication-plugin-feed-schema-map', 'Feed Schema Map', conf.replicationPluginFeedSchemaMap, hFeedSchemaMap, '^([A-Za-z0-9_$-]+:[A-Za-z0-9_$-]+)?(\\s*,\\s*[A-Za-z0-9_$-]+:[A-Za-z0-9_$-]+)*$'),
     textRow('replication-plugin-feed-s3-plugin', 'Stream Plugin', conf.replicationPluginFeedS3Plugin || 'repl-mariadb-mariadb-cdc', hFeedPlugin, '^[A-Za-z0-9._-]*$'),
+    providerRow('replication-plugin-s3files-s3-provider', 'Parquet Files S3 Provider', conf.replicationPluginS3filesS3Provider, hS3filesProvider),
+    textRow('replication-plugin-s3files-bucket', 'Parquet Files Bucket', conf.replicationPluginS3filesBucket, hS3filesBucket, '^[a-z0-9.-]*$'),
+    textRow('replication-plugin-s3files-prefix', 'Parquet Files Prefix', conf.replicationPluginS3filesPrefix, hS3filesPrefix, '^[A-Za-z0-9._/-]*$'),
     accountRow('replication-plugin-feed-cloud18-user', 'Feed Runs As', conf.replicationPluginFeedCloud18User, hFeedUser),
     needsPassword(conf.replicationPluginFeedCloud18User) && passwordRow('replication-plugin-feed-cloud18-password', 'Feed Cloud18 Password', hFeedPassword)
   ].filter(Boolean)

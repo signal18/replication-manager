@@ -18,6 +18,13 @@ published.
 - **CDC (change data capture) to analytic children and indexes**: ColumnStore, MariaDB, PostgreSQL, ClickHouse,
   DuckDB-oriented and search destinations (Manticore, Elasticsearch), denormalized index mode, init and reload
   streams, S3 transport, versions of an index; PostgreSQL to MariaDB capture.
+- **CDC to Parquet files in a bucket (enterprise, preview)**: an index or a table copy with target engine
+  `s3files` is written as Parquet files into an S3-compatible bucket (AWS S3, RustFS, MinIO): the init, then each
+  micro checkpoint (rows and deleted keys) named by sequence and GTID, made visible by a manifest written after
+  its files (a checkpoint cut by a crash is never read and is written again), read merge-on-read by DuckDB
+  (`reader.duckdb.sql`) or any lakehouse tool. Settings `replication-plugin-s3files-s3-provider` (empty: off),
+  `-bucket`, `-prefix`. Preview: S3-compatible storage with its own keys only, no compaction of the micro
+  checkpoints' files yet; Delta Lake, Iceberg and Azure Blob later.
 - **Orchestrator interface backends**: Proxmox VE (stop, start, reboot, status of the VM under a database
   server; optional host step in a rolling upgrade; off by default).
 - **Volume snapshots**: take, list, delete and snapback of a database server's data volume (ZFS, LVM), and
