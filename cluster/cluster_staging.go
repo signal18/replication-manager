@@ -513,6 +513,19 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Reseed of %s from parent cluster %s refused: %s", cluster.Name, parent.Name, err)
 		return "", parentReseedRefused{err}
 	}
+	// the cheap refusals first: a refused seed never pays the decrypt of a large encrypted dump
+	pmaster := parent.GetMaster()
+	if pmaster == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No master server found")
+		return "", parentReseedRefused{fmt.Errorf("no master server found")}
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModExternalScript, config.LvlInfo, "Refresh data from parent cluster initiated")
+
+	if target.HasAnyReseedingState() {
+		return "", parentReseedRefused{fmt.Errorf("Server is in reseeding state by %s", target.IsReseeding)}
+	}
+
 	// an encrypted backup (backup-encryption) is decrypted into an owner-only temporary copy for the
 	// seed, the way a reseed opens it (resolveRestoreArtifactPath), removed when the seed ends
 	resolved, cleanupArtifact, err := bcksrv.resolveRestoreArtifactPath(backupfile)
@@ -528,18 +541,6 @@ func (cluster *Cluster) ReseedFromParentCluster(parent *Cluster, target *ServerM
 		if unpositioned, derr := dumpStartsReplicationUnpositioned(backupfile); derr == nil && unpositioned {
 			return "", parentReseedRefused{errDumpStartsUnpositioned(backupfile)}
 		}
-	}
-
-	pmaster := parent.GetMaster()
-	if pmaster == nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No master server found")
-		return "", parentReseedRefused{fmt.Errorf("no master server found")}
-	}
-
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModExternalScript, config.LvlInfo, "Refresh data from parent cluster initiated")
-
-	if target.HasAnyReseedingState() {
-		return "", parentReseedRefused{fmt.Errorf("Server is in reseeding state by %s", target.IsReseeding)}
 	}
 
 	task := "reseed" + parent.Conf.BackupLogicalType

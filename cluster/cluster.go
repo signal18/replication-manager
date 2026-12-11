@@ -437,6 +437,7 @@ type Cluster struct {
 	xbCatalog                           xtrabackupCatalogCache        `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
 	testStopCluster                     bool                          `json:"-"`
 	replPluginInitCopiesCheckedAt       time.Time                     `json:"-"` // the last check of the decrypted split dumps of index inits
+	replPluginInitCopyMu                sync.Mutex                    // one decrypt-and-swap of an index init's split dump at a time
 	tickPanic                           atomic.Pointer[tickPanicSeen] `json:"-"` // the last tick that stopped on a panic (ERR00145)
 	testSaved                           testSavedConf                 `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
 	testStartCluster                    bool                          `json:"-"`

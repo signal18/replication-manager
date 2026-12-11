@@ -21,6 +21,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/splitdump"
 )
 
@@ -673,18 +674,18 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	}
 	// an encrypted split dump (backup-encryption: splitdump.tar.enc) is decrypted for the inits,
 	// through the path a reseed opens it (resolveRestoreArtifactPath), into an owner-only folder
-	// of this child: one copy per parent, replaced when the backup is newer, removed once every
-	// index initialised from it is filled (cleanReplPluginInitCopies)
+	// of this child named by the backup's time: a newer backup gets a folder of its own, so an init
+	// reading the previous copy keeps it until cleanReplPluginInitCopies removes it
 	enc := dir + ".tar.enc"
 	encInfo, err := os.Stat(enc)
 	if err != nil {
 		return ""
 	}
-	dst := cluster.replPluginInitCopyDir(parent)
-	if st, err := os.Stat(dst); err == nil && st.IsDir() && !encInfo.ModTime().After(st.ModTime()) {
-		if ok, err := splitdump.Detect(dst); err == nil && ok {
-			return dst
-		}
+	cluster.replPluginInitCopyMu.Lock()
+	defer cluster.replPluginInitCopyMu.Unlock()
+	dst := cluster.replPluginInitCopyDir(parent, encInfo.ModTime())
+	if ok, err := splitdump.Detect(dst); err == nil && ok {
+		return dst
 	}
 	tmp, cleanup, err := p.resolveRestoreArtifactPath(enc)
 	if err != nil {
@@ -697,8 +698,13 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	}
 	os.RemoveAll(dst)
 	if err := os.Rename(tmp, dst); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "The encrypted split dump of %s not kept for the index init: %s", parent, err)
-		return ""
+		// the backup folder on another filesystem than the working directory: copied instead
+		if cerr := misc.CopyDir(tmp, dst); cerr != nil {
+			os.RemoveAll(dst)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "The encrypted split dump of %s not kept for the index init: %s", parent, cerr)
+			return ""
+		}
+		os.Chmod(dst, 0700)
 	}
 	if ok, err := splitdump.Detect(dst); err != nil || !ok {
 		return ""
@@ -706,30 +712,51 @@ func (cluster *Cluster) replPluginBackupDir(parent string) string {
 	return dst
 }
 
-// replPluginInitCopyDir is where the encrypted split dump of parent is decrypted for this child's
-// index inits.
-func (cluster *Cluster) replPluginInitCopyDir(parent string) string {
-	return filepath.Join(cluster.replPluginInitCopiesDir(), parent+"-splitdump")
+// replPluginInitCopyDir is where the encrypted split dump of parent taken at backupTime is
+// decrypted for this child's index inits.
+func (cluster *Cluster) replPluginInitCopyDir(parent string, backupTime time.Time) string {
+	return filepath.Join(cluster.replPluginInitCopiesDir(), fmt.Sprintf("%s-splitdump.%d", parent, backupTime.UnixNano()))
 }
 
 func (cluster *Cluster) replPluginInitCopiesDir() string {
 	return filepath.Join(cluster.Conf.WorkingDir, cluster.Name, "replplugin-init")
 }
 
+// Decrypted split dumps of the index inits: a copy younger than replPluginInitCopyMinAge is never
+// removed (an index just put may not be in the status yet); one older than replPluginInitCopyMaxAge
+// always is, whatever the indexes say (a plaintext copy of the data is never kept unbounded).
+const (
+	replPluginInitCopyMinAge = 10 * time.Minute
+	replPluginInitCopyMaxAge = 24 * time.Hour
+)
+
 // cleanReplPluginInitCopies removes the decrypted split dumps once no index initialised from a
-// backup is still to fill (every such index applying or failing, its init done), or no index uses
-// one any more: a decrypted copy never stays on disk past the inits.
+// backup is still to fill (every such index applying or failing), and any copy past
+// replPluginInitCopyMaxAge; a copy younger than replPluginInitCopyMinAge stays.
 func (cluster *Cluster) cleanReplPluginInitCopies() {
 	dir := cluster.replPluginInitCopiesDir()
-	if _, err := os.Stat(dir); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return
 	}
+	pending := false
 	for _, st := range cluster.ReplicationPluginIndexStatus() {
 		if strings.EqualFold(st.ReplicationPluginIndex.Init, wire.InitBackup) && st.State != "applying" && st.State != "failing" {
-			return
+			pending = true
+			break
 		}
 	}
-	os.RemoveAll(dir)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		age := time.Since(info.ModTime())
+		if age < replPluginInitCopyMinAge || (pending && age < replPluginInitCopyMaxAge) {
+			continue
+		}
+		os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
 }
 
 // applyReplPluginSettings sets on cfg every field of a replication plugin's TOML that follows a
