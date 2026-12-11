@@ -622,6 +622,22 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testAppConditionalProxiesOpenSVC" {
 				res = regtest.TestAppConditionalProxiesOpenSVC(cl, test.ConfigFile, &test)
 			}
+			// the first arming of a master (#2508), run by name on a cluster of their shape
+			if test.Name == "testFirstArmingLoneServer" {
+				res = regtest.TestFirstArmingLoneServer(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testFirstArmingLoneServerBootstrap" {
+				res = regtest.TestFirstArmingLoneServerBootstrap(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testFirstArmingTwoStandalone" {
+				res = regtest.TestFirstArmingTwoStandalone(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testFirstArmingLoneChild" {
+				res = regtest.TestFirstArmingLoneChild(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testFirstArmingStaleActivePassiveFlag" {
+				res = regtest.TestFirstArmingStaleActivePassiveFlag(cl, test.ConfigFile, &test)
+			}
 		}()
 
 		// A test that finds nothing to exercise on this cluster says why (test.SkipReason):

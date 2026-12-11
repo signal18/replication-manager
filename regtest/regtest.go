@@ -73,6 +73,10 @@ var tests = []string{
 	// expose an unresolved limit). They check their own applicability (topology-target, servers, engine) and a healthy
 	// start, and are SKIP otherwise. Run them by name:
 	// /api/clusters/<cluster>/tests/actions/run/<testName>
+	// testFirstArmingLoneServer, testFirstArmingLoneServerBootstrap, testFirstArmingTwoStandalone, testFirstArmingLoneChild and
+	// testFirstArmingStaleActivePassiveFlag (#2508) are not in this list either: they document how a cluster gets its first master
+	// today on a cluster of one or two servers of their own (the bootstrap one resets the binary logs, all of them restart the
+	// cluster's monitoring), check their shape and are SKIP otherwise. Run them by name.
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
