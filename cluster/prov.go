@@ -1217,7 +1217,8 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 			}
 		}
 
-		for key, server := range cluster.Servers {
+		ring := cluster.Servers // one list for the loop and its index: a rebuild swaps the field
+		for key, server := range ring {
 			if server.State == stateFailed {
 				continue
 			}
@@ -1231,8 +1232,8 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 				}
 			}
 
-			i := (len(cluster.Servers) + key - 1) % len(cluster.Servers)
-			err = server.ChangeMasterTo(cluster.Servers[i], "SLAVE_POS", LinkByBootstrap)
+			i := (len(ring) + key - 1) % len(ring)
+			err = server.ChangeMasterTo(ring[i], "SLAVE_POS", LinkByBootstrap)
 			if err != nil {
 				cluster.StateMachine.RemoveFailoverState()
 				return err

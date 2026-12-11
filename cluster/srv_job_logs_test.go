@@ -1,8 +1,10 @@
 package cluster
 
 import (
+	"hash/crc64"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1387,5 +1389,54 @@ func TestCloseAllDBLogWriters_ClosesEveryCachedWriter(t *testing.T) {
 
 	if len(cluster.dbLogWriters) != 0 {
 		t.Fatalf("expected CloseAllDBLogWriters to close every cached writer, got %d entries", len(cluster.dbLogWriters))
+	}
+}
+
+// A reader that does not take the cluster lock never sees an unfilled slot while newServerList
+// rebuilds the list: the new list is swapped in whole (a tag push read a nil slot and stopped
+// replication-manager, dev3 2026-12-11).
+func TestNewServerList_NeverExposesUnfilledSlots(t *testing.T) {
+	tmp := t.TempDir()
+	oldServer := newTestServerForDBLogs(t, tmp)
+	cluster := oldServer.ClusterGroup
+	cluster.crcTable = crc64.MakeTable(crc64.ECMA)
+	cluster.Conf.ProvMemThreadedPct = "tmp:70,join:20,sort:10"
+	cluster.Conf.ProvMemSharedPct = "threads:10,innodb:45,myisam:4,aria:8,rocksdb:1,tokudb:0,s3:1,archive:1,querycache:0,pfs:4,fscache:20"
+	cluster.Configurator.ClusterConfig = *cluster.Conf // the render reads its own copy
+	cluster.Servers = serverList{oldServer}
+	cluster.Conf.Hosts = "db1:3306,db2:3306,db3:3306"
+	cluster.SetDbServerHosts(cluster.Conf.Hosts)
+	stop := make(chan struct{})
+	found := make(chan string, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for i, s := range cluster.Servers {
+				if s == nil {
+					select {
+					case found <- "slot " + strconv.Itoa(i) + " nil":
+					default:
+					}
+				}
+			}
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		if err := cluster.newServerList(); err != nil {
+			t.Fatalf("newServerList: %v", err)
+		}
+	}
+	close(stop)
+	select {
+	case msg := <-found:
+		t.Fatalf("a reader saw an unfilled slot: %s", msg)
+	default:
+	}
+	if len(cluster.Servers) != 3 {
+		t.Fatalf("servers: %d", len(cluster.Servers))
 	}
 }
