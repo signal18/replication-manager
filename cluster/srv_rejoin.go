@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -52,8 +54,20 @@ func (cluster *Cluster) rejoinHeldByBootstrap(server *ServerMonitor, what string
 }
 
 // RejoinMaster a server that just show up without slave status
-func (server *ServerMonitor) RejoinMaster() error {
+// A panic in a rejoin is that rejoin's failure, never the monitor's (F2): every caller runs it in its own
+// goroutine, where an unrecovered panic stopped replication-manager (an old master rejoined with no election
+// GTID in its crash record). The recover is deferred first, so the rejoin's own defers (in-progress flag,
+// rejoin signal) run during the unwinding as before.
+func (server *ServerMonitor) RejoinMaster() (err error) {
 	cluster := server.ClusterGroup
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("rejoin of %s stopped by a panic: %v", server.URL, p)
+			if cluster != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "%s\n%s", err, debug.Stack())
+			}
+		}
+	}()
 	// Re-entrancy guard so this can be spawned async from EVERY call site (operator,
 	// armed, and the auto Failed->up edge) and never block the monitor loop — a
 	// logical/physical reseed can run for hours or days. If a rejoin for this server
@@ -422,7 +436,7 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 func (server *ServerMonitor) rejoinMasterSync(crash *Crash) error {
 	cluster := server.ClusterGroup
 	if server.HasGTIDReplication() {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", server.CurrentGtid.Sprint(), crash.FailoverIOGtid.Sprint())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower GTID %s and new elected master was %s", gtid.SprintOf(server.CurrentGtid), gtid.SprintOf(crash.FailoverIOGtid))
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Found same or lower sequence %s , %s", server.BinaryLogFile, server.BinaryLogPos)
 	}
