@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,11 @@ import (
 //     refused ("already has an existing master/slave setup") after its cleanup ran (RESET MASTER empties
 //     gtid_binlog_pos); the data is kept and the server is master again. It resets the binary logs: a
 //     throwaway cluster only.
+//   - testFirstArmingAddSecondServer: the lone server of the first test, armed, and a second server added
+//     and provisioned through the API (OpenSVC). Today the armed master stays master (the rebuilt monitors
+//     keep its id and its master state is kept), the runtime topology becomes master-slave (ERR00092
+//     closes), and the new server is attached under it by autorejoin when that is on, or stays standalone
+//     with ERR00010 open; what the new server ends as is logged. It leaves the cluster with two servers.
 //   - testFirstArmingTwoStandalone: two servers, neither a replica, topology-target master-slave. Today
 //     a fresh start arms no master (ERR00010 and ERR00012 open), also when the binary log metadata is
 //     read again, which opens replication-manager's own binlog dump sessions on the servers.
@@ -326,6 +332,183 @@ func (regtest *RegTest) TestFirstArmingLoneServerBootstrap(cl *cluster.Cluster, 
 	}
 	tlsLogf(cl, "PASS %s: today the bootstrap of a lone server resets its binary logs, is refused (%q) and leaves it master by the one-server rule, its data kept",
 		fa.name, refusal)
+	return true
+}
+
+// nextDBHost is the next free dbN name of the cluster's hosts (db1:3306 gives db2), "" when its hosts are
+// not named dbN.
+func (fa firstArming) nextDBHost() string {
+	max := 0
+	for _, h := range strings.Split(fa.cl.Conf.Hosts, ",") {
+		name := strings.TrimSpace(h)
+		if i := strings.IndexAny(name, ":."); i >= 0 {
+			name = name[:i]
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(name, "db"))
+		if !strings.HasPrefix(name, "db") || err != nil {
+			return ""
+		}
+		if n > max {
+			max = n
+		}
+	}
+	return fmt.Sprintf("db%d", max+1)
+}
+
+// TestFirstArmingAddSecondServer: a second server added to a lone server armed without proof, then
+// provisioned. Today the armed master stays master, the topology becomes master-slave, and the new server is
+// attached under it by autorejoin (or stays standalone without it).
+func (regtest *RegTest) TestFirstArmingAddSecondServer(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
+	fa := firstArming{cl: cl, name: "testFirstArmingAddSecondServer"}
+	if why := fa.shape(1, false); why != "" {
+		test.SkipReason = why
+		return false
+	}
+	s := cl.GetServers()[0]
+	if len(s.Replications) > 0 {
+		test.SkipReason = fmt.Sprintf("%s replicates (%s): not a lone server", s.URL, strings.Join(fa.links(s), ", "))
+		return false
+	}
+	if cl.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+		test.SkipReason = "the second server is provisioned through the OpenSVC orchestrator, the cluster has " + cl.GetOrchestrator()
+		return false
+	}
+	if APIToken == nil || APIRequest == nil {
+		test.SkipReason = "the runner gives no API access"
+		return false
+	}
+	host := fa.nextDBHost()
+	if host == "" {
+		test.SkipReason = "the cluster's hosts are not named dbN (" + cl.Conf.Hosts + "): no name for the second server"
+		return false
+	}
+	url := s.URL
+	if !fa.armedWithoutProof(url) {
+		return false
+	}
+	tok, err := APIToken(cl, config.GrantClusterCreateMonitor, config.GrantProvDBProvision)
+	if err != nil {
+		return fa.fail("no API user with %s and %s: %s", config.GrantClusterCreateMonitor, config.GrantProvDBProvision, err)
+	}
+
+	// the add, through the API as an operator adds a server
+	code, _, body, err := APIRequest(tok, http.MethodGet, "/api/clusters/"+cl.Name+"/actions/addserver/"+host+"/3306")
+	if err != nil {
+		return fa.fail("add %s: %s", host, err)
+	}
+	if code == http.StatusConflict && strings.Contains(string(body), "plan pot") {
+		test.SkipReason = "no room for a second server: " + strings.TrimSpace(string(body))
+		return false
+	}
+	if code != http.StatusOK {
+		return fa.fail("add %s answered %d %q", host, code, strings.TrimSpace(string(body)))
+	}
+	start := time.Now()
+	fa.logf("%s:3306 added (%d)", host, code)
+
+	// the armed master through the rebuild of the monitors: never lost, then the current monitor of url
+	var lost []string
+	stale := time.Duration(0)
+	kept := waitFor(firstArmingWait, func() bool {
+		m := fa.cl.GetMaster()
+		note := func(v string) {
+			if len(lost) == 0 || lost[len(lost)-1] != v {
+				lost = append(lost, v)
+			}
+		}
+		switch {
+		case m == nil:
+			note("none")
+		case m.URL != url:
+			note(m.URL)
+		case m != fa.server(url):
+			stale = time.Since(start) // the master pointer is the monitor the rebuild released
+		}
+		return m != nil && m == fa.server(url) && fa.cl.GetTopology() == config.TopoMasterSlave
+	})
+	if len(lost) > 0 {
+		return fa.fail("today the armed master stays master when a server is added; the master was %v at moments after the add", lost)
+	}
+	if !kept {
+		got := "none"
+		if m := fa.cl.GetMaster(); m != nil {
+			got = m.URL
+			if m != fa.server(url) {
+				got += " (a released monitor)"
+			}
+		}
+		return fa.fail("today the armed master %s is the master of the rebuilt monitors and the topology %s %s after the add; master %s, topology %s",
+			url, config.TopoMasterSlave, firstArmingWait, got, fa.cl.GetTopology())
+	}
+	fa.logf("%s kept as master through the add (the released monitor was the master pointer until %s), topology %s",
+		url, stale.Round(time.Second), fa.cl.GetTopology())
+	if !waitFor(firstArmingWait, func() bool { return !fa.cl.StateMachine.IsInState("ERR00092") }) {
+		return fa.fail("today ERR00092 closes once the topology is %s like the target, it stays open", fa.cl.GetTopology())
+	}
+
+	// the new server provisioned through the API; the call may outlive the client's timeout
+	var added *cluster.ServerMonitor
+	for _, sv := range fa.cl.GetServers() {
+		if sv != nil && sv.URL != url {
+			added = sv
+		}
+	}
+	if added == nil {
+		return fa.fail("%s is not among the cluster's servers after the add", host)
+	}
+	newURL := added.URL
+	code, _, body, err = APIRequest(tok, http.MethodGet, "/api/clusters/"+cl.Name+"/servers/"+added.Id+"/actions/provision")
+	if err != nil {
+		fa.logf("provision of %s: %s (still running on the server side, waiting for it)", newURL, err)
+	} else if code != http.StatusOK {
+		return fa.fail("provision of %s answered %d %q", newURL, code, strings.TrimSpace(string(body)))
+	}
+	if !waitFor(10*time.Minute, func() bool {
+		sv := fa.server(newURL)
+		return sv != nil && !sv.IsDown() && sv.DBVersion != nil
+	}) {
+		return fa.fail("%s not up 10 minutes after its provision", newURL)
+	}
+	fa.logf("%s provisioned and up %s after the add", newURL, time.Since(start).Round(time.Second))
+
+	// what the new server becomes, by autorejoin; the master must stay url all along
+	settle := firstArmingQuiet
+	if cl.Conf.Autorejoin {
+		settle = 5 * time.Minute
+	}
+	attached := false
+	for deadline := time.Now().Add(settle); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		if m := fa.cl.GetMaster(); m == nil || m.URL != url {
+			got := "none"
+			if m != nil {
+				got = m.URL
+			}
+			return fa.fail("today the armed master stays master once the second server is up; the master is %s", got)
+		}
+		sv := fa.server(newURL)
+		if sv != nil && sv.IsSlave && sv.GetReplicationMasterHost() != "" && strings.HasPrefix(url, sv.GetReplicationMasterHost()) {
+			attached = true
+			if !cl.Conf.Autorejoin {
+				return fa.fail("autorejoin is off and %s was attached under %s", newURL, url)
+			}
+			break
+		}
+	}
+	sv, m := fa.server(newURL), fa.server(url)
+	if sv == nil || m == nil {
+		return fa.fail("a server is no longer monitored")
+	}
+	io, sqlThread, lastErr := "", "", ""
+	if ss := sv.SlaveStatus; ss != nil {
+		io, sqlThread, lastErr = ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, ss.LastSQLError.String
+	}
+	fa.logf("autorejoin %t: %s ends %s (replica %t of %q, io %q, sql %q, last error %q); %s has %d binlog dump thread(s)",
+		cl.Conf.Autorejoin, newURL, sv.State, sv.IsSlave, sv.GetReplicationMasterHost(), io, sqlThread, lastErr, url, m.BinlogDumpThreads)
+	if !cl.Conf.Autorejoin && !waitFor(firstArmingWait, func() bool { return fa.cl.StateMachine.IsInState("ERR00010") }) {
+		return fa.fail("today ERR00010 is open on a master with a standalone second server, it is not")
+	}
+	tlsLogf(cl, "PASS %s: today a lone master armed without proof stays master when %s is added and provisioned (topology %s, ERR00092 closed); autorejoin %t, the new server attached under it: %t",
+		fa.name, newURL, fa.cl.GetTopology(), cl.Conf.Autorejoin, attached)
 	return true
 }
 

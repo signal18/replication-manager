@@ -629,6 +629,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testFirstArmingLoneServerBootstrap" {
 				res = regtest.TestFirstArmingLoneServerBootstrap(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testFirstArmingAddSecondServer" {
+				res = regtest.TestFirstArmingAddSecondServer(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testFirstArmingTwoStandalone" {
 				res = regtest.TestFirstArmingTwoStandalone(cl, test.ConfigFile, &test)
 			}

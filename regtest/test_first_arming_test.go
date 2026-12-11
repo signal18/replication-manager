@@ -22,6 +22,7 @@ func TestFirstArmingRegistration(t *testing.T) {
 	for name, fn := range map[string]string{
 		"testFirstArmingLoneServer":             "TestFirstArmingLoneServer",
 		"testFirstArmingLoneServerBootstrap":    "TestFirstArmingLoneServerBootstrap",
+		"testFirstArmingAddSecondServer":        "TestFirstArmingAddSecondServer",
 		"testFirstArmingTwoStandalone":          "TestFirstArmingTwoStandalone",
 		"testFirstArmingLoneChild":              "TestFirstArmingLoneChild",
 		"testFirstArmingStaleActivePassiveFlag": "TestFirstArmingStaleActivePassiveFlag",
