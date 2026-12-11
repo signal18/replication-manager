@@ -487,6 +487,23 @@ and a fleet deploy; the ones that reported before acting and after could be sequ
 preprod pair, released and announced to the clients within the evening; a resize that touched a
 second cluster's server was caught because the result was reported, not assumed.
 
+**T33. repman never calls Signal18's own services: everything it exchanges with them is
+asynchronous, through the config git push.** A repman instance (a client's, a partner's, ours)
+never calls an endpoint of the Signal18 back-office services (the CRM, the back office), and never
+depends on them to start, monitor or provision. What Signal18 needs from an instance (its
+configuration, its state, its plan, its usage) is pushed to the instance's config repository and
+harvested on the Signal18 side; what an instance needs from Signal18 (an offer, a plan, a pull file)
+comes back through its pull repository, GitLab or the Cloud18 realm. The direction is one-way and
+asynchronous: an instance keeps working when those services are down.
+- No new code adds such a call; an existing one is a gap to remove, not a pattern to copy.
+- **Single exception: the regtest results report.** Only development instances run the regression
+  tests; they may post their results to the CRM, through the Cloud18 realm login, never GitLab's
+  password grant.
+- The back office calls the CRM and shares its database; the CRM never calls the back office.
+- A person may act on an instance from those services with the person's own token (a button that
+  forwards the member's token to the instance's API): that is a person using the API, not the
+  instance calling Signal18.
+
 ## Debugging discipline — investigate FULLY before you unblock
 
 **Never unblock a stuck issue before you have investigated it fully.** A restart, a
