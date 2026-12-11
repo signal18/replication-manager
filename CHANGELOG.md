@@ -7,9 +7,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.1] - unreleased
 
+The first release of the v4 line: replication-manager moves toward a plugin architecture. Draft notes, not
+published.
+
+### Added
+- **Replication plugin interface.** Every replication link of a server is a `Replication` object of its plugin
+  (source and target cluster and server). Built-in native plugins: MariaDB and MySQL binlog replication (with
+  Galera and Group Replication), MySQL to MariaDB, ColumnStore, PostgreSQL streaming and logical replication.
+  Statements and their order are unchanged; failover keeps its promotion order.
+- **CDC (change data capture) to analytic children and indexes**: ColumnStore, MariaDB, PostgreSQL, ClickHouse,
+  DuckDB-oriented and search destinations (Manticore, Elasticsearch), denormalized index mode, init and reload
+  streams, S3 transport, versions of an index; PostgreSQL to MariaDB capture.
+- **Orchestrator interface backends**: Proxmox VE (stop, start, reboot, status of the VM under a database
+  server; optional host step in a rolling upgrade; off by default).
+- **Volume snapshots**: take, list, delete and snapback of a database server's data volume (ZFS, LVM), and
+  external snapshot plugins with their own settings and secrets.
+- **Alerting**: the alert channels behind one interface with a bounded queue and one worker per channel;
+  Prometheus Alertmanager and Telegram channels; states WARN0362 (drops) and WARN0363 (failures).
+- **One build**: a single server binary; `-osc` and `-pro` are links to it, the flavour follows the name it is
+  started by.
+- **Engines bundle**: S3, DuckDB, Spider, TidesDB and ColumnStore engines on MariaDB's official images.
+- **Apps**: an app's configuration is a section of the cluster configuration; database engines run as apps
+  (PostgreSQL primary, standby and peer templates); app monitor modes for products and RDBMS.
+- **On-premise SSH settings** in the API and the GUI; **cluster action workflow** (states CINF0043, ERR00143,
+  ERR00144); one monitor scheduler (WARN0377).
+- **Database servers added or removed through the GUI or the API are kept** in the dynamic configuration and
+  reach the peers through the configuration git; new key `db-servers-hosts-added` (see Upgrade notes).
+
 ### Changed
-- ERR00092 (the discovered topology differs from the target topology) is always an ERROR: it was raised as ERROR by the topology discovery and as WARNING by the monitor tick. Alerting and the dashboard colour now show it as an error.
+- ERR00092 (the discovered topology differs from the target topology) is always an ERROR: it was raised as
+  ERROR by the topology discovery and as WARNING by the monitor tick. Alerting and the dashboard colour now show
+  it as an error.
 - ERR00010 (no slave in the topology) names the action: bootstrap replication or rejoin a server.
+- Election (MySQL and Percona with GTID): replicas are ranked by executed progress on the master's own GTID
+  identities; an ignored server is no donor of the GTID reference; progress survives a relay-log reset.
+- Rejoin by flashback of an asynchronous old master: the rewind replays the binary log, under guards; lost
+  events holding DDL or statement-format DML are never flashed back; the lost transactions are kept for the
+  operator, never replayed automatically. Switch `autorejoin-async-flashback-drop-binlog`.
+- Login follows the stored password of the person's account, never a grant.
+
+### Fixed
+- Failover on a named replication channel applies the candidate's whole relay log before promotion.
+- A rejoin whose crash record has no election GTID, and a configuration push of a tag running beside a server
+  list rebuild, no longer stop replication-manager: both panics are recovered and the server list is rebuilt
+  aside and swapped whole, so a reader never sees an unfilled slot.
+- Topology discovery and the multi-master ring bootstrap index their own copy of the server list.
+- A service plan keeps the declared server list; on PostgreSQL it adds no MariaDB host or proxy.
+- Regression tests: each cluster restores its own configuration after a test (a shared copy gave a cluster
+  another cluster's server list and credentials when tests ran in parallel).
+- A configuration push of a template using the pre-4.0.1 selector resolves again (see Upgrade notes).
+- A reload of a cluster first saves its pending configuration change through the config-sync gate.
+- The monitor drop routes return their errors (404, 409, 400, 500) instead of 200.
+- CDC init stream: parts written before a failed part are applied again with their keys deleted, never loaded
+  twice.
+
+### Upgrade notes
+- **Adding and removing database servers.** An add through the GUI or the API takes one more node of the
+  cluster's per-node DBU plan: it is refused with HTTP 409 and the reason when the plan pot cannot sell those
+  units. When `db-servers-hosts` is set in the system configuration (`/etc`, command line, environment), an
+  added server is kept in `db-servers-hosts-added` (written by replication-manager) and monitored on top of the
+  system list; it can be removed again. A server of the system list cannot be removed through the API (HTTP 409,
+  nothing removed); the GUI disables Remove Monitor with the reason.
+- **Drop routes.** `dropserver` answers 404 for an address the cluster does not monitor, 409 for a server of
+  the system list, 400 for an unknown monitor type, 500 for any other failure.
+- **Adding or removing a server never changes the topology target.** Setting it up is a separate step:
+  bootstrap replication, or rejoin the new server.
+- **App templates.** 4.0.1 replaces `prov-app-configurator` with `app-monitor-mode`; templates select an app
+  with `config.appMonitorMode`. A client's own template that still uses `config.provAppConfigurator` keeps
+  working: the substitution object carries it as a read-only copy of the monitor mode. The PostgreSQL standby and
+  peer templates of the template repository's 4.0.1 line use the new selector.
+- **Reload.** `settings/actions/reload` first writes a pending configuration change through the config-sync
+  gate; it is refused, with the reason, when that save does not complete. Retry.
+- **A config-sync cycle runs early** (within 5 monitor ticks) when a caller waits for a save (a regression
+  test, a password rotation): its change is pushed by that cycle, not at the 60-tick period.
+- **First master of a cluster**: the change that stops making a lone server master without bootstrap or proof
+  is pending (its regression tests are on the 4.0.1 line, the discovery change is not yet).
+
+### Known issues
+- MySQL and Percona: the rejoin that captures an old master's binary log and the dump reseed need MySQL's own
+  client binaries (`mysqlbinlog`, `mysqldump`) in the replication-manager image; with MariaDB's clients only,
+  they fail (WARN0247 says so).
+- `db-servers-hosts` set through the settings route takes effect at the next reload or restart; a reload run
+  before the config-sync gate has saved used to revert it (fixed by the reload flush above).
+- The drop route given the short host name (as declared) answers 404: it compares with the server's full name.
+  Use the full name or the drop-by-name route.
+- Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
+- Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- Some regression tests are still unclassified (they run on every cluster); the MariaDB/MySQL switchover,
+  failover, semi-sync, cookie, restic and direct-reseed tests are now limited to MariaDB/MySQL clusters.
 
 ## [3.1.23] - 2026-03-24
 
