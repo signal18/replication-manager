@@ -110,6 +110,9 @@ published.
   Use the full name or the drop-by-name route.
 - Clusters whose servers are set through the settings route are not counted against the DBU plan pot.
 - Legacy Spider shard discovery re-reads the server list by index while iterating it.
+- Creating a staging or child cluster (and an index-mode child) from a parent whose logical backups are
+  encrypted (`backup-encryption`) fails with "logical backup not found": the seeding looks for the unencrypted
+  file only. Parents without backup encryption (the default) are not affected.
 - PostgreSQL: after a switchover, the old primary can be shown as master for a short time before it is shown as
   a standby (present since 3.1.43).
 - Two switchover regression tests fail on MariaDB: a long running query does not hold a switchover back
