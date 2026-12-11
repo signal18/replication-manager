@@ -2616,6 +2616,18 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Cluster Not Found",
                         "schema": {
@@ -2688,6 +2700,18 @@ const docTemplate = `{
                             "type": "string"
                         }
                     },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Cluster Not Found",
                         "schema": {
@@ -2743,6 +2767,18 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such server in the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The server list is set in the system configuration: nothing removed",
                         "schema": {
                             "type": "string"
                         }
@@ -4933,6 +4969,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/cluster.App"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -5796,6 +5838,12 @@ const docTemplate = `{
                             "items": {
                                 "$ref": "#/definitions/config.Deployment"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -6772,6 +6820,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Decode error / invalid kind",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -8683,6 +8737,63 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/configurator/tags/{tagName}/content": {
+            "get": {
+                "description": "The database tag's cnf content and the documentation links of its variables.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTags"
+                ],
+                "summary": "Get the content of a configurator tag",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Tag Name",
+                        "name": "tagName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "tag, content, doc_help",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Cluster Not Found or no content for the tag",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/diffvariables": {
             "get": {
                 "description": "This endpoint retrieves the variable differences for the specified cluster.",
@@ -9207,6 +9318,12 @@ const docTemplate = `{
                             "items": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -9873,6 +9990,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -13268,6 +13391,12 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "No cluster\" or \"Server Not Found\" or \"Encoding error",
                         "schema": {
@@ -16133,6 +16262,12 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "No cluster\" or \"Server Not Found\" or \"Attribute not found",
                         "schema": {
@@ -17117,7 +17252,14 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/servers/{serverName}/lost-events": {
             "get": {
-                "responses": {}
+                "responses": {
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
             }
         },
         "/api/clusters/{clusterName}/servers/{serverName}/master-status": {
@@ -22533,6 +22675,12 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -23261,8 +23409,66 @@ const docTemplate = `{
                             "$ref": "#/definitions/cluster.Alerts"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/topology/apps": {
+            "get": {
+                "description": "Lists the apps of the cluster, with their deployment secrets masked. Any user of the cluster reads it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTopology"
+                ],
+                "summary": "Retrieve the apps of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "List of apps",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.AppAPIView"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -23305,6 +23511,12 @@ const docTemplate = `{
                             "items": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -23545,6 +23757,12 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -23688,6 +23906,12 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -23730,6 +23954,12 @@ const docTemplate = `{
                                 "type": "object",
                                 "additionalProperties": true
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -23779,6 +24009,12 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -23815,6 +24051,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "Number of servers",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -23863,6 +24105,12 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -23899,6 +24147,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "Number of slaves",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -23949,6 +24203,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -24006,6 +24266,12 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -24060,6 +24326,12 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -24103,6 +24375,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "Number of servers",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -24163,6 +24441,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -24228,6 +24512,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -28187,6 +28477,100 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.AppAPIView": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string"
+                },
+                "config": {
+                    "$ref": "#/definitions/cluster.appConfigAPIView"
+                },
+                "datadir": {
+                    "type": "string"
+                },
+                "failCount": {
+                    "type": "integer"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "hostIPV6": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isHashingTemplate": {
+                    "type": "boolean"
+                },
+                "lastRefreshDurationMs": {
+                    "type": "integer"
+                },
+                "lastRefreshEnd": {
+                    "type": "string"
+                },
+                "lastRefreshError": {
+                    "type": "string"
+                },
+                "lastRefreshStart": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "prevState": {
+                    "type": "string"
+                },
+                "refreshInProgress": {
+                    "type": "boolean"
+                },
+                "routeStatus": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.RouteStatus"
+                    }
+                },
+                "routes": {
+                    "description": "the deployment's routes (#2158): an app reading its cluster needs no deployment grant",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.Route"
+                    }
+                },
+                "serviceName": {
+                    "type": "string"
+                },
+                "slaposDatadir": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "templateMD5": {
+                    "type": "string"
+                },
+                "templateMD5Prov": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "url": {
+                    "description": "https on the primary route once routed, else the internal http://host:port/",
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "weight": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.ArchiveListEntry": {
             "type": "object",
             "properties": {
@@ -28619,24 +29003,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -28740,8 +29119,7 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -29772,6 +30150,151 @@ const docTemplate = `{
                     }
                 },
                 "variableName": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.appConfigAPIView": {
+            "type": "object",
+            "properties": {
+                "appApiToken": {
+                    "description": "minted when the template references {{app.api.token}} (#2158), stored encrypted",
+                    "type": "string"
+                },
+                "appApiTokenExpires": {
+                    "description": "RFC3339, empty = never",
+                    "type": "string"
+                },
+                "appApiTokenId": {
+                    "description": "the token's id in the API token store, to renew and revoke it",
+                    "type": "string"
+                },
+                "appConfigVersion": {
+                    "description": "AppConfigVersion is the explicit persisted migration marker stamped by\ncluster.CanonicalizeAppContent. 0/missing means unflagged legacy (V1)\ncontent; AppConfigVersionV2 means content already matches the V1 -\u003e V2\nmigration baseline and does not need re-canonicalizing for shape alone.",
+                    "type": "integer"
+                },
+                "appDbAutoCreate": {
+                    "description": "AppDbAutoCreate (#1870): the app asks the cluster for its own schema, user and password\n({{app.db.*}} template keys); created at provision, never on foreign objects.",
+                    "type": "boolean"
+                },
+                "appDbOwned": {
+                    "description": "AppDbOwned: the ownership mark, set by the provision that created the schema and the user;\nwithout it an existing schema or user is never touched (APPERR008).",
+                    "type": "boolean"
+                },
+                "appDbPass": {
+                    "type": "string"
+                },
+                "appDbSchema": {
+                    "type": "string"
+                },
+                "appDbUser": {
+                    "type": "string"
+                },
+                "appHost": {
+                    "type": "string"
+                },
+                "appHostsIpv6": {
+                    "type": "string"
+                },
+                "appMonitorCertExpireDays": {
+                    "description": "AppMonitorCertExpireDays: in app-monitor-mode https-cert, the certificate warns when it\nexpires within this many days (0: 14).",
+                    "type": "integer"
+                },
+                "appMonitorExpectStatus": {
+                    "description": "AppMonitorExpectStatus: the accepted status codes of the http/https check (default\n\"200\"), same syntax as a route's monitor expect-status.",
+                    "type": "string"
+                },
+                "appMonitorInterval": {
+                    "description": "AppMonitorInterval: seconds between two runs of the app's check while it passes (#2362):\nthe app-monitor-mode probe of an app without a route, and the default of its routes'\nmonitor interval (0: 60). A failing check runs at every monitoring tick until it passes.",
+                    "type": "integer"
+                },
+                "appMonitorMode": {
+                    "description": "AppMonitorMode: how an app without a route is probed. \"port\" (default) connects to\napp-port over TCP; \"ping\" sends an ICMP echo to the app host, for a process that\nlistens on nothing (ERPNext worker and scheduler, #1919). The port stays the identity.\n\"http\" and \"https\" send a GET to \u003cmode\u003e://\u003capp-host\u003e:\u003capp-port\u003e\u003capp-monitor-path\u003e and\nexpect app-monitor-expect-status, for a web service that accepts connections and may\nnever answer (#2209); a full app-host name (with a dot) is called as is. \"https-cert\"\nis https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).",
+                    "type": "string"
+                },
+                "appMonitorOnly": {
+                    "description": "AppMonitorOnly: the app was added without image nor template to watch a service that\nruns elsewhere (#2209): checked by app-monitor-mode, never provisioned, reserves no plan unit.",
+                    "type": "boolean"
+                },
+                "appMonitorPath": {
+                    "description": "AppMonitorPath: the path of the http/https check (default \"/\"), like a route's monitor path.",
+                    "type": "string"
+                },
+                "appPort": {
+                    "type": "string"
+                },
+                "appRandomPassword": {
+                    "description": "generated when the template references {{app.randompassword}}, stored encrypted",
+                    "type": "string"
+                },
+                "appS3Provider": {
+                    "type": "boolean"
+                },
+                "appStateful": {
+                    "description": "AppStateful: the app holds data (minio, a storage service), so it is accounted on the\nDatabase profile as whole DBU (reserved in the DBU pool, billed at the DBU price), not\nas APU. A template default (cloud18-templates minio) inherited at creation, overridable\nper app in the GUI.",
+                    "type": "boolean"
+                },
+                "deployment": {
+                    "type": "object"
+                },
+                "provAppAgents": {
+                    "type": "string"
+                },
+                "provAppAgentsFailover": {
+                    "type": "string"
+                },
+                "provAppConfigurator": {
+                    "description": "engine whose moduleset (share/opensvc/moduleset_\u003cengine\u003e.svc.mrm.db.json) is rendered from the app plan and handed to the container (postgres); empty = none",
+                    "type": "string"
+                },
+                "provAppCpuCores": {
+                    "type": "string"
+                },
+                "provAppDbCredentials": {
+                    "description": "ProvAppDbCredentials: the app receives the cluster's database root password\n(MYSQL_ROOT_PASSWORD from the cluster's env secret), like the cluster's database\nservers. For an app that is part of the database itself: a ColumnStore PM, deployed\nas an app for its active-passive DRBD placement (#2002). Set by its template.",
+                    "type": "boolean"
+                },
+                "provAppDiskIops": {
+                    "type": "string"
+                },
+                "provAppDiskSize": {
+                    "type": "string"
+                },
+                "provAppDiskType": {
+                    "type": "string"
+                },
+                "provAppDockerCmd": {
+                    "type": "string"
+                },
+                "provAppDockerImg": {
+                    "type": "string"
+                },
+                "provAppHaTopology": {
+                    "type": "string"
+                },
+                "provAppMemory": {
+                    "type": "string"
+                },
+                "provAppRouteAddr": {
+                    "type": "string"
+                },
+                "provAppRouteMask": {
+                    "type": "string"
+                },
+                "provAppRoutePort": {
+                    "type": "string"
+                },
+                "provAppServiceType": {
+                    "type": "string"
+                },
+                "provAppSizingMode": {
+                    "type": "string"
+                },
+                "provAppStartTimeout": {
+                    "description": "om3 start_timeout and pull_timeout of the app container (10m, 1h); empty = the cluster default",
+                    "type": "string"
+                },
+                "provAppTemplate": {
                     "type": "string"
                 }
             }
@@ -31360,6 +31883,9 @@ const docTemplate = `{
                     "description": "Cloud18ArchiveOfferRequests: the archive offers of the marketplace catalogue whose access\nthe cluster asks the back-office for (comma-separated offer names); the BO harvests it and\ndelivers, in the cluster's inject.toml, the S3 provider (OVH S3) or the archive (a PBS token)",
                     "type": "string"
                 },
+                "cloud18AutoReregister": {
+                    "type": "boolean"
+                },
                 "cloud18CostCurrency": {
                     "type": "string"
                 },
@@ -31661,6 +32187,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "dbServersHosts": {
+                    "type": "string"
+                },
+                "dbServersHostsAdded": {
                     "type": "string"
                 },
                 "dbServersIgnoredHosts": {
@@ -34041,8 +34570,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -34077,8 +34605,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",

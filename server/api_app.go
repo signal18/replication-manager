@@ -603,6 +603,7 @@ func volumeHasDirectoryToken(vol *config.Volume, dir string) bool {
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {object} cluster.App "Server details retrieved successfully"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/apps/{appName} [get]
 func (repman *ReplicationManager) handlerMuxApp(w http.ResponseWriter, r *http.Request) {
@@ -611,9 +612,8 @@ func (repman *ReplicationManager) handlerMuxApp(w http.ResponseWriter, r *http.R
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", http.StatusInternalServerError)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 
@@ -1283,6 +1283,7 @@ func (repman *ReplicationManager) handlerMuxAppNeedReprov(w http.ResponseWriter,
 // @Param clusterName path string true "Cluster Name"
 // @Param appName path string true "App Name"
 // @Success 200 {array} config.Deployment "Server details retrieved successfully"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/apps/{appName}/deployment [get]
 func (repman *ReplicationManager) handlerMuxAppDeployments(w http.ResponseWriter, r *http.Request) {
@@ -1291,9 +1292,8 @@ func (repman *ReplicationManager) handlerMuxAppDeployments(w http.ResponseWriter
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", http.StatusInternalServerError)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 

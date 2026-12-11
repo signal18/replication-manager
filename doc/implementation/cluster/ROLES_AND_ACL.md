@@ -106,3 +106,20 @@ The cluster setting set API takes both, for the **admin or the instance's regist
 field with status `active`, an empty value clears the field and its status (`setExternalOps`); no
 workflow runs and no email is sent; the configuration is saved by `setClusterSetting` as for any setting.
 The GUI shows the field ("Assign External Sys Ops / DB Ops (admin)") to those two accounts only.
+
+## Every cluster route checks the cluster ACL
+
+Each handler of a route under `/api/clusters/{clusterName}/...` calls `IsValidClusterACL` (or a
+helper that does: `withResticCluster`, `hostRequest`, `engineSwitchCluster`...) before it reads or
+changes anything, and answers 403 "No valid ACL" otherwise. The token middleware alone only says the
+caller is logged in somewhere, never that the caller is a user of this cluster.
+- A read the dashboard shows every user of the cluster (topology, servers, proxies, apps, alerts,
+  crashes, tags, graphite filter list) passes for any user of the cluster without a grant:
+  `isMemberReadURL` in `cluster/cluster_acl.go` lists the exact shapes. A longer path under the same
+  prefix (an action, a log type) keeps its own rule.
+- Anything else maps to a rule of the tables in `cluster/cluster_acl_rules.go`: the lost events of a
+  failover ask `db-show-logs` or `cluster-failover`, the usage pushes (`/dbu`, `/apu/`) ask
+  `cluster-resource-sensor`, which the jobs and sensor tokens carry.
+- The routes open without a session are the probes (status, health, is-master and the other role
+  checks, need-* cookies) and the job callbacks, which authenticate the encrypted one-time job body
+  (`SecretLoginCheck`, `OpenJobBody`).

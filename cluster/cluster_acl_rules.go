@@ -111,6 +111,11 @@ var databaseACLRules = []ACLRule{
 	{"/schemas", nil, []string{config.GrantDBShowSchema}},
 	{"/status", nil, []string{config.GrantDBShowStatus}},
 	{"/status-delta", nil, []string{config.GrantDBShowStatus}},
+
+	// the decoded transactions a failover left on the old master (the crash viewer)
+	{"/lost-events", nil, []string{config.GrantDBShowLogs, config.GrantClusterFailover}},
+	// the usage push of the jobs and sensor tokens (DBU_RESOURCE_SENSOR.md)
+	{"/dbu", nil, []string{config.GrantClusterResourceSensor}},
 }
 
 // proxyACLRules defines ACL rules for proxy endpoints
@@ -387,6 +392,9 @@ var clusterACLRules = []ACLRule{
 
 	// Docker
 	{"/docker", nil, []string{config.GrantClusterDocker, config.GrantAppDocker}},
+
+	// the usage push of the proxy and app sensors (DBU_RESOURCE_SENSOR.md)
+	{"/apu/", nil, []string{config.GrantClusterResourceSensor}},
 }
 
 // globalSettingsACLRules defines ACL rules for global (cross-cluster) settings

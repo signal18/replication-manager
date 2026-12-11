@@ -75,6 +75,7 @@ func (repman *ReplicationManager) apiProxyProtectedHandler(router *mux.Router) {
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {object} map[string]interface{} "Proxy runtime state (dynamic)"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/proxies/{proxyName} [get]
 func (repman *ReplicationManager) handlerMuxProxy(w http.ResponseWriter, r *http.Request) {
@@ -83,9 +84,8 @@ func (repman *ReplicationManager) handlerMuxProxy(w http.ResponseWriter, r *http
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", 500)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 
