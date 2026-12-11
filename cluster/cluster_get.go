@@ -910,6 +910,12 @@ func (cluster *Cluster) GetGComm(server *ServerMonitor) string {
 	}
 
 	for _, member := range cluster.Servers {
+		// a server list being rebuilt (newServerList) has slots not filled yet: a render
+		// running beside it (a tag push in its own goroutine) read one and stopped
+		// replication-manager on a nil dereference (dev3 2026-12-11)
+		if member == nil {
+			continue
+		}
 		if cluster.Conf.MultiMasterWsrep {
 			gcomms = append(gcomms, member.Host+":"+strconv.Itoa(cluster.Conf.MultiMasterWsrepPort))
 		} else {

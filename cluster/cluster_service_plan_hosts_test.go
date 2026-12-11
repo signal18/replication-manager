@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -90,5 +91,14 @@ func TestWaitsConfigSaveOncePerAsk(t *testing.T) {
 	c.configSaveWaiters.Add(-1)
 	if c.WaitsConfigSave() {
 		t.Fatal("the waiter left")
+	}
+}
+
+// A server list being rebuilt has nil slots: the member list skips them.
+func TestGetGCommSkipsUnfilledSlots(t *testing.T) {
+	c := &Cluster{Name: "g", Conf: &config.Config{MultiMasterWsrep: true, MultiMasterWsrepPort: 4567}}
+	c.Servers = serverList{&ServerMonitor{Host: "db1", ClusterGroup: c}, nil}
+	if got := c.GetGComm(nil); got == "" || !strings.Contains(got, "db1:4567") {
+		t.Fatalf("gcomm %q", got)
 	}
 }
