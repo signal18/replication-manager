@@ -635,6 +635,77 @@ func (cluster *Cluster) IsURLPassDatabasesACL(strUser string, URL string) bool {
 	return false
 }
 
+// memberReadPaths are the read-only routes of a cluster that its dashboard shows every user of
+// the cluster, without a grant, relative to /api/clusters/{name}.
+var memberReadPaths = map[string]bool{
+	"/topology/servers":       true,
+	"/topology/servers/count": true,
+	"/topology/master":        true,
+	"/topology/slaves":        true,
+	"/topology/slaves/count":  true,
+	"/topology/logs":          true,
+	"/topology/proxies":       true,
+	"/topology/apps":          true,
+	"/topology/derived-apps":  true,
+	"/topology/alerts":        true,
+	"/topology/crashes":       true,
+	"/topology/rows":          true,
+	"/tags":                   true,
+	"/graphite-filterlist":    true,
+}
+
+// isMemberReadURL: URL is one of the cluster's member reads (memberReadPaths, a server, proxy
+// or app object and its attributes, a server by index or state). Exact shapes only: a longer
+// path under the same prefix (an action, a log type) keeps its own rule.
+func isMemberReadURL(clusterName string, URL string) bool {
+	prefix := "/api/clusters/" + clusterName + "/"
+	if !strings.HasPrefix(URL, prefix) {
+		return false
+	}
+	rest := URL[len(prefix)-1:]
+	if memberReadPaths[rest] {
+		return true
+	}
+	seg := strings.Split(rest[1:], "/")
+	for _, s := range seg {
+		if s == "" {
+			return false
+		}
+	}
+	switch seg[0] {
+	case "servers":
+		// /servers/{name}, /servers/{name}/attr/{attr}
+		return len(seg) == 2 || (len(seg) == 4 && seg[2] == "attr")
+	case "proxies":
+		return len(seg) == 2
+	case "apps":
+		// /apps/{name}, /apps/{name}/deployment
+		return len(seg) == 2 || (len(seg) == 3 && seg[2] == "deployment")
+	case "topology":
+		if len(seg) < 3 {
+			return false
+		}
+		switch seg[1] {
+		case "slaves":
+			// /topology/slaves/index/{i}[/attr/{attr}]
+			return seg[2] == "index" && (len(seg) == 4 || (len(seg) == 6 && seg[4] == "attr"))
+		case "state":
+			// /topology/state/{state}[/count | /index/{i}[/attr/{attr}]]
+			switch len(seg) {
+			case 3:
+				return true
+			case 4:
+				return seg[3] == "count"
+			case 5:
+				return seg[3] == "index"
+			case 7:
+				return seg[3] == "index" && seg[5] == "attr"
+			}
+		}
+	}
+	return false
+}
+
 func (cluster *Cluster) IsURLPassProxiesACL(strUser string, URL string) bool {
 	// Check against rule-based ACL system with improved logging
 	if cluster.matchACLRules(strUser, URL, proxyACLRules) {
@@ -674,6 +745,11 @@ func (cluster *Cluster) IsURLPassACL(strUser string, URL string, errorPrint bool
 		return true
 	case "/api/clusters/" + cluster.Name + "/price":
 		// The cluster's month statement: read-only, for any authenticated user of the cluster.
+		return true
+	}
+
+	// The cluster's own topology reads: any user of the cluster, no grant (isMemberReadURL)
+	if isMemberReadURL(cluster.Name, URL) {
 		return true
 	}
 

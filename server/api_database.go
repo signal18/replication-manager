@@ -604,6 +604,7 @@ func (repman *ReplicationManager) apiDatabaseProtectedHandler(router *mux.Router
 // @Param clusterName path string true "Cluster Name"
 // @Param serverName path string true "Server Name"
 // @Success 200 {object} map[string]interface{} "Server details retrieved successfully"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "No cluster" or "Server Not Found" or "Encoding error"
 // @Router /api/clusters/{clusterName}/servers/{serverName} [get]
 func (repman *ReplicationManager) handlerMuxServer(w http.ResponseWriter, r *http.Request) {
@@ -614,9 +615,8 @@ func (repman *ReplicationManager) handlerMuxServer(w http.ResponseWriter, r *htt
 
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", 500)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 
@@ -668,6 +668,7 @@ func (repman *ReplicationManager) handlerMuxServer(w http.ResponseWriter, r *htt
 // @Param serverName path string true "Server Name"
 // @Param attrName path string true "Attribute Name (using json path notation split by dot)"
 // @Success 200 {object} map[string]interface{} "Server Attribute (partial based on attrName)"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "No cluster" or "Server Not Found" or "Attribute not found"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/attr/{attrName} [get]
 func (repman *ReplicationManager) handlerMuxServerAttribute(w http.ResponseWriter, r *http.Request) {
@@ -677,9 +678,8 @@ func (repman *ReplicationManager) handlerMuxServerAttribute(w http.ResponseWrite
 
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", 500)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 
@@ -5000,6 +5000,10 @@ func (repman *ReplicationManager) handlerMuxServerDBUConsumed(w http.ResponseWri
 		http.Error(w, "No cluster", 500)
 		return
 	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
 	node := mycluster.GetServerFromURL(vars["serverName"] + ":" + vars["serverPort"])
 	if node == nil {
 		http.Error(w, "Server Not Found", 500)
@@ -5065,6 +5069,7 @@ func (repman *ReplicationManager) handlerMuxServerDBUConsumed(w http.ResponseWri
 // @Param kind path string true "Compute kind: app or proxy"
 // @Param name path string true "App deployment or proxy name"
 // @Success 200 {string} string "ingested"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 400 {string} string "Decode error / invalid kind"
 // @Failure 404 {string} string "Cluster not found"
 // @Router /api/clusters/{clusterName}/apu/{kind}/{name} [post]
@@ -5074,6 +5079,10 @@ func (repman *ReplicationManager) handlerMuxAppAPUConsumed(w http.ResponseWriter
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "No cluster", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	kind := cluster.ComputeKind(vars["kind"])

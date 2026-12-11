@@ -50,12 +50,13 @@ func (repman *ReplicationManager) apiMonitorRowHandlers(router *mux.Router) {
 func (repman *ReplicationManager) handlerMuxMonitorRows(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
-	if repman.refuseAPITokenOutOfScope(w, r, vars["clusterName"]) {
-		return
-	}
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

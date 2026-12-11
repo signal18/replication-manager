@@ -5089,6 +5089,12 @@
                             "$ref": "#/definitions/cluster.App"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -6106,6 +6112,12 @@
                             "items": {
                                 "$ref": "#/definitions/config.Deployment"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -7209,6 +7221,12 @@
                     },
                     "400": {
                         "description": "Decode error / invalid kind",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -9243,6 +9261,12 @@
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "404": {
                         "description": "Cluster Not Found or no content for the tag",
                         "schema": {
@@ -9776,6 +9800,12 @@
                             "items": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -10444,6 +10474,12 @@
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -14470,6 +14506,12 @@
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "No cluster\" or \"Server Not Found\" or \"Encoding error",
                         "schema": {
@@ -17793,6 +17835,12 @@
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "No cluster\" or \"Server Not Found\" or \"Attribute not found",
                         "schema": {
@@ -18857,7 +18905,14 @@
         },
         "/api/clusters/{clusterName}/servers/{serverName}/lost-events": {
             "get": {
-                "responses": {}
+                "responses": {
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
             }
         },
         "/api/clusters/{clusterName}/servers/{serverName}/master-status": {
@@ -24510,6 +24565,12 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -25238,8 +25299,66 @@
                             "$ref": "#/definitions/cluster.Alerts"
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/topology/apps": {
+            "get": {
+                "description": "Lists the apps of the cluster, with their deployment secrets masked. Any user of the cluster reads it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterTopology"
+                ],
+                "summary": "Retrieve the apps of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "List of apps",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.AppAPIView"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -25282,6 +25401,12 @@
                             "items": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -25328,6 +25453,12 @@
                             "items": {
                                 "$ref": "#/definitions/cluster.DerivedApp"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -25568,6 +25699,12 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -25711,6 +25848,12 @@
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -25753,6 +25896,12 @@
                                 "type": "object",
                                 "additionalProperties": true
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -25854,6 +26003,12 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -25890,6 +26045,12 @@
                 "responses": {
                     "200": {
                         "description": "Number of servers",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -25938,6 +26099,12 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -25974,6 +26141,12 @@
                 "responses": {
                     "200": {
                         "description": "Number of slaves",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -26024,6 +26197,12 @@
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -26081,6 +26260,12 @@
                             "additionalProperties": true
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -26135,6 +26320,12 @@
                             }
                         }
                     },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -26178,6 +26369,12 @@
                 "responses": {
                     "200": {
                         "description": "Number of servers",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
                         "schema": {
                             "type": "string"
                         }
@@ -26238,6 +26435,12 @@
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -26303,6 +26506,12 @@
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "500": {
@@ -30454,6 +30663,139 @@
                 }
             }
         },
+        "cluster.AppAPIView": {
+            "type": "object",
+            "properties": {
+                "agent": {
+                    "type": "string"
+                },
+                "canReload": {
+                    "description": "CanReload: its template has a reload command (APP_RELOAD_COMMAND): its menu's Reload\n(apps/{app}/actions/reload) is offered",
+                    "type": "boolean"
+                },
+                "config": {
+                    "$ref": "#/definitions/cluster.appConfigAPIView"
+                },
+                "configuratorType": {
+                    "description": "ConfiguratorType: the configurator type (moduleset) the app's monitor declares, the key of its\nfragments in the cluster's configurator modules (Configs \u003e Apps); \"\" none",
+                    "type": "string"
+                },
+                "datadir": {
+                    "type": "string"
+                },
+                "failCount": {
+                    "type": "integer"
+                },
+                "graphs": {
+                    "description": "Graphs: what the Graphs page draws of the app, its product monitor's declared values and\ntheir carbon path (monitor_graphs.go); absent without a product monitor",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.MonitorGraphs"
+                        }
+                    ]
+                },
+                "host": {
+                    "type": "string"
+                },
+                "hostIPV6": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isHashingTemplate": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "monitor_app",
+                    "type": "string"
+                },
+                "lastRefreshDurationMs": {
+                    "type": "integer"
+                },
+                "lastRefreshEnd": {
+                    "type": "string"
+                },
+                "lastRefreshError": {
+                    "type": "string"
+                },
+                "lastRefreshStart": {
+                    "type": "string"
+                },
+                "monitor": {
+                    "description": "its product monitor plugin's last check (monitor_app.go)",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.AppProductStatus"
+                        }
+                    ]
+                },
+                "name": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "string"
+                },
+                "prevState": {
+                    "type": "string"
+                },
+                "refreshInProgress": {
+                    "type": "boolean"
+                },
+                "routeStatus": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.RouteStatus"
+                    }
+                },
+                "routes": {
+                    "description": "the deployment's routes (#2158): an app reading its cluster needs no deployment grant",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.Route"
+                    }
+                },
+                "serviceName": {
+                    "type": "string"
+                },
+                "slaposDatadir": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "states": {
+                    "description": "States: the app's open states (its check's failure, a slow check, a finding of its product,\nits config facts), sorted by key: why its state is what it is",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.AppStateView"
+                    }
+                },
+                "templateDrift": {
+                    "description": "TemplateDrift: the app's template moved on since the app was rendered from it (APPERR019)",
+                    "type": "string"
+                },
+                "templateMD5": {
+                    "type": "string"
+                },
+                "templateMD5Prov": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "url": {
+                    "description": "https on the primary route once routed, else the internal http://host:port/",
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "weight": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.AppConfiguratorView": {
             "type": "object",
             "properties": {
@@ -30603,6 +30945,22 @@
                     }
                 },
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.AppStateView": {
+            "type": "object",
+            "properties": {
+                "desc": {
+                    "type": "string"
+                },
+                "key": {
+                    "description": "APPERR013...",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "ERROR, WARN",
                     "type": "string"
                 }
             }
@@ -32252,6 +32610,53 @@
                 }
             }
         },
+        "cluster.MonitorGraph": {
+            "type": "object",
+            "properties": {
+                "aggregate": {
+                    "description": "Aggregate: how the several series of ONE member fold into one line (\"sum\" or \"max\", \"max\"\nwhen empty): a proxy reports its connections per backend (summed), its latency per backend\n(the worst). An app has one series per key: no fold.",
+                    "type": "string"
+                },
+                "chart": {
+                    "description": "Chart: the chart the line is drawn on; the keys with the same chart share it (and its unit)",
+                    "type": "string"
+                },
+                "counter": {
+                    "description": "Counter: a total that only grows (queries served, keys evicted): drawn as its rate per\nsecond, summed over the members. A level (memory used, documents held) is drawn per member.",
+                    "type": "boolean"
+                },
+                "key": {
+                    "description": "Key: the key of its status values, also the last segment of its graphite series",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label: the line's name on its chart",
+                    "type": "string"
+                },
+                "unit": {
+                    "description": "Unit: bytes, percent, seconds, or a plain word (documents, connections...); a counter's\nrate is its unit per second",
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.MonitorGraphs": {
+            "type": "object",
+            "properties": {
+                "metrics": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.MonitorGraph"
+                    }
+                },
+                "path": {
+                    "type": "string"
+                },
+                "rates": {
+                    "description": "Rates: the counters' series already hold their rate per second, computed by repman between\ntwo checks (an app, checked once a minute: carbon's perSecond needs two consecutive points of\nits 10 s grid and would find none); false: they hold the raw total, sampled at every tick,\nand the page takes its perSecond (a proxy)",
+                    "type": "boolean"
+                }
+            }
+        },
         "cluster.MonitorRow": {
             "type": "object",
             "properties": {
@@ -33559,6 +33964,162 @@
                 }
             }
         },
+        "cluster.appConfigAPIView": {
+            "type": "object",
+            "properties": {
+                "appApiToken": {
+                    "description": "minted when the template references {{app.api.token}} (#2158), stored encrypted",
+                    "type": "string"
+                },
+                "appApiTokenExpires": {
+                    "description": "RFC3339, empty = never",
+                    "type": "string"
+                },
+                "appApiTokenId": {
+                    "description": "the token's id in the API token store, to renew and revoke it",
+                    "type": "string"
+                },
+                "appConfigVersion": {
+                    "description": "AppConfigVersion is the explicit persisted migration marker stamped by\ncluster.CanonicalizeAppContent. 0/missing means unflagged legacy (V1)\ncontent; AppConfigVersionV2 means content already matches the V1 -\u003e V2\nmigration baseline and does not need re-canonicalizing for shape alone.",
+                    "type": "integer"
+                },
+                "appDbAutoCreate": {
+                    "description": "AppDbAutoCreate (#1870): the app asks the cluster for its own schema, user and password\n({{app.db.*}} template keys); created at provision, never on foreign objects.",
+                    "type": "boolean"
+                },
+                "appDbOwned": {
+                    "description": "AppDbOwned: the ownership mark, set by the provision that created the schema and the user;\nwithout it an existing schema or user is never touched (APPERR008).",
+                    "type": "boolean"
+                },
+                "appDbPass": {
+                    "type": "string"
+                },
+                "appDbSchema": {
+                    "type": "string"
+                },
+                "appDbUser": {
+                    "type": "string"
+                },
+                "appHost": {
+                    "type": "string"
+                },
+                "appHostsIpv6": {
+                    "type": "string"
+                },
+                "appIpv6ForwardPorts": {
+                    "description": "AppIPv6ForwardPorts: the ports (space-separated, at most 8) an image listens on in IPv4 only\n(Manticore: 9306 9308 9312) that the app's service forwards from its IPv6 addresses to\n127.0.0.1, so the app answers on an IPv6-only network (RapidSpace). Empty: no forward. Set\nby the template; the cluster's prov-app-ipv6-forward switches it off. Applied by a\nreprovision of the app (app_ipv6_forward.go).",
+                    "type": "string"
+                },
+                "appMonitorCertExpireDays": {
+                    "description": "AppMonitorCertExpireDays: in app-monitor-mode https-cert, the certificate warns when it\nexpires within this many days (0: 14).",
+                    "type": "integer"
+                },
+                "appMonitorExpectStatus": {
+                    "description": "AppMonitorExpectStatus: the accepted status codes of the http/https check (default\n\"200\"), same syntax as a route's monitor expect-status.",
+                    "type": "string"
+                },
+                "appMonitorInterval": {
+                    "description": "AppMonitorInterval: seconds between two runs of the app's check while it passes (#2362):\nthe app-monitor-mode probe of an app without a route, and the default of its routes'\nmonitor interval (0: 60). A failing check runs at every monitoring tick until it passes.",
+                    "type": "integer"
+                },
+                "appMonitorMode": {
+                    "description": "AppMonitorMode: how an app without a route is probed. \"port\" (default) connects to\napp-port over TCP; \"ping\" sends an ICMP echo to the app host, for a process that\nlistens on nothing (ERPNext worker and scheduler, #1919). The port stays the identity.\n\"http\" and \"https\" send a GET to \u003cmode\u003e://\u003capp-host\u003e:\u003capp-port\u003e\u003capp-monitor-path\u003e and\nexpect app-monitor-expect-status, for a web service that accepts connections and may\nnever answer (#2209); a full app-host name (with a dot) is called as is. \"https-cert\"\nis https that also verifies the certificate and its expiry (app-monitor-cert-expire-days).",
+                    "type": "string"
+                },
+                "appMonitorOnly": {
+                    "description": "AppMonitorOnly: the app was added without image nor template to watch a service that\nruns elsewhere (#2209): checked by app-monitor-mode, never provisioned, reserves no plan unit.",
+                    "type": "boolean"
+                },
+                "appMonitorPath": {
+                    "description": "AppMonitorPath: the path of the http/https check (default \"/\"), like a route's monitor path.",
+                    "type": "string"
+                },
+                "appPort": {
+                    "type": "string"
+                },
+                "appRandomPassword": {
+                    "description": "generated when the template references {{app.randompassword}}, stored encrypted",
+                    "type": "string"
+                },
+                "appS3Provider": {
+                    "type": "boolean"
+                },
+                "appStateful": {
+                    "description": "AppStateful: the app holds data (minio, a storage service), so it is accounted on the\nDatabase profile as whole DBU (reserved in the DBU pool, billed at the DBU price), not\nas APU. A template default (cloud18-templates minio) inherited at creation, overridable\nper app in the GUI.",
+                    "type": "boolean"
+                },
+                "deployment": {
+                    "type": "object"
+                },
+                "provAppAgents": {
+                    "type": "string"
+                },
+                "provAppAgentsFailover": {
+                    "type": "string"
+                },
+                "provAppCpuCores": {
+                    "type": "string"
+                },
+                "provAppDbCredentials": {
+                    "description": "ProvAppDbCredentials: the app receives the cluster's database root password\n(MYSQL_ROOT_PASSWORD from the cluster's env secret), like the cluster's database\nservers. For an app that is part of the database itself: a ColumnStore PM, deployed\nas an app for its active-passive DRBD placement (#2002). Set by its template.",
+                    "type": "boolean"
+                },
+                "provAppDiskIops": {
+                    "type": "string"
+                },
+                "provAppDiskSize": {
+                    "type": "string"
+                },
+                "provAppDiskType": {
+                    "type": "string"
+                },
+                "provAppDockerCmd": {
+                    "type": "string"
+                },
+                "provAppDockerImg": {
+                    "type": "string"
+                },
+                "provAppHaTopology": {
+                    "type": "string"
+                },
+                "provAppMemory": {
+                    "type": "string"
+                },
+                "provAppRouteAddr": {
+                    "type": "string"
+                },
+                "provAppRouteMask": {
+                    "type": "string"
+                },
+                "provAppRoutePort": {
+                    "type": "string"
+                },
+                "provAppServiceType": {
+                    "type": "string"
+                },
+                "provAppSizingMode": {
+                    "type": "string"
+                },
+                "provAppStartTimeout": {
+                    "description": "om3 start_timeout and pull_timeout of the app container (10m, 1h); empty = the cluster default",
+                    "type": "string"
+                },
+                "provAppTemplate": {
+                    "type": "string"
+                },
+                "provAppTemplateOverrides": {
+                    "description": "ProvAppTemplateOverrides: the keys an operator set on purpose on this app, kept over a reset\nfrom the template (the preserved variables of the database, for an app): a template-owned\nsetting by its name (prov-app-memory), a deployment variable as variables.\u003cNAME\u003e.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "provAppTemplateVersion": {
+                    "description": "ProvAppTemplateVersion: the version of prov-app-template the app was rendered from, the\nchecksum of the template's content (sha256:\u003chex\u003e, APP_CONFIG_SECTION.md). Recorded at a\ncreation and at a reset from the template; an app saved before it records the template's\nversion of the first drift check. The template's version moves on: APPERR019 (drift).",
+                    "type": "string"
+                }
+            }
+        },
         "cluster.backupCandidateSet": {
             "type": "object",
             "properties": {
@@ -34742,6 +35303,9 @@
                 },
                 "alertTelegramTimeout": {
                     "type": "integer"
+                },
+                "alertWebhookAllowedNetworks": {
+                    "type": "string"
                 },
                 "analyzeUsePersistent": {
                     "type": "boolean"
@@ -37897,6 +38461,15 @@
                     "type": "integer"
                 },
                 "replicationPluginS3Compression": {
+                    "type": "string"
+                },
+                "replicationPluginS3filesBucket": {
+                    "type": "string"
+                },
+                "replicationPluginS3filesPrefix": {
+                    "type": "string"
+                },
+                "replicationPluginS3filesS3Provider": {
                     "type": "string"
                 },
                 "replicationPluginSortKeyMemoryMb": {

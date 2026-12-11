@@ -1230,20 +1230,22 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} map[string]interface{} "List of servers"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/servers [get]
 func (repman *ReplicationManager) handlerMuxServers(w http.ResponseWriter, r *http.Request) {
 	//marshal unmarchal for ofuscation deep copy of struc
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
-	if repman.refuseAPITokenOutOfScope(w, r, vars["clusterName"]) {
-		return
-	}
 	var err error
 
 	mycluster := repman.getClusterByName(vars["clusterName"])
 
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		type ServersContainer struct {
 			servers []map[string]interface{}
 		}
@@ -1301,6 +1303,7 @@ func (repman *ReplicationManager) handlerMuxServers(w http.ResponseWriter, r *ht
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {string} string "Number of servers"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/servers/count [get]
 func (repman *ReplicationManager) handlerMuxServersCount(w http.ResponseWriter, r *http.Request) {
@@ -1309,6 +1312,10 @@ func (repman *ReplicationManager) handlerMuxServersCount(w http.ResponseWriter, 
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(strconv.Itoa(len(mycluster.Servers))))
 	} else {
@@ -1325,6 +1332,7 @@ func (repman *ReplicationManager) handlerMuxServersCount(w http.ResponseWriter, 
 // @Param clusterName path string true "Cluster Name"
 // @Param state path string true "Server State"
 // @Success 200 {array} map[string]interface{} "server by state"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/state/{state} [get]
 func (repman *ReplicationManager) handlerMuxGetServersByState(w http.ResponseWriter, r *http.Request) {
@@ -1336,6 +1344,10 @@ func (repman *ReplicationManager) handlerMuxGetServersByState(w http.ResponseWri
 	mycluster := repman.getClusterByName(vars["clusterName"])
 
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		type ServersContainer struct {
 			servers []map[string]interface{}
 		}
@@ -1381,6 +1393,7 @@ func (repman *ReplicationManager) handlerMuxGetServersByState(w http.ResponseWri
 // @Param clusterName path string true "Cluster Name"
 // @Param state path string true "Server State"
 // @Success 200 {string} string "Number of servers"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/state/{state}/count [get]
 func (repman *ReplicationManager) handlerMuxGetServersByStateCount(w http.ResponseWriter, r *http.Request) {
@@ -1389,6 +1402,10 @@ func (repman *ReplicationManager) handlerMuxGetServersByStateCount(w http.Respon
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		counter := 0
 		for _, srv := range mycluster.Servers {
 			if srv.State == vars["state"] {
@@ -1412,6 +1429,7 @@ func (repman *ReplicationManager) handlerMuxGetServersByStateCount(w http.Respon
 // @Param state path string true "Server State"
 // @Param index path string true "Index"
 // @Success 200 {object} map[string]interface{} "server by state"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/state/{state}/index/{index} [get]
 func (repman *ReplicationManager) handlerMuxGetServerByStateAndIndex(w http.ResponseWriter, r *http.Request) {
@@ -1422,6 +1440,10 @@ func (repman *ReplicationManager) handlerMuxGetServerByStateAndIndex(w http.Resp
 	mycluster := repman.getClusterByName(vars["clusterName"])
 
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		index, err := strconv.Atoi(vars["index"])
 		if err != nil {
 			http.Error(w, "Invalid index", http.StatusInternalServerError)
@@ -1459,6 +1481,7 @@ func (repman *ReplicationManager) handlerMuxGetServerByStateAndIndex(w http.Resp
 // @Param index path string true "Index"
 // @Param attrName path string true "Attribute Name with dot notation"
 // @Success 200 {object} map[string]interface{} "Server (partial based on attrName)"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/state/{state}/index/{index}/attr/{attrName} [get]
 func (repman *ReplicationManager) handlerMuxGetServerAttributeByStateAndIndex(w http.ResponseWriter, r *http.Request) {
@@ -1469,6 +1492,10 @@ func (repman *ReplicationManager) handlerMuxGetServerAttributeByStateAndIndex(w 
 	mycluster := repman.getClusterByName(vars["clusterName"])
 
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		index, err := strconv.Atoi(vars["index"])
 		if err != nil {
 			http.Error(w, "Invalid index", http.StatusInternalServerError)
@@ -1519,6 +1546,7 @@ func (repman *ReplicationManager) handlerMuxGetServerAttributeByStateAndIndex(w 
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} map[string]interface{} "A list of slaves"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/slaves [get]
 func (repman *ReplicationManager) handlerMuxSlaves(w http.ResponseWriter, r *http.Request) {
@@ -1527,6 +1555,10 @@ func (repman *ReplicationManager) handlerMuxSlaves(w http.ResponseWriter, r *htt
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		data, _ := json.Marshal(mycluster.GetSlaves())
 		var srvs []*cluster.ServerMonitor
 
@@ -1560,6 +1592,7 @@ func (repman *ReplicationManager) handlerMuxSlaves(w http.ResponseWriter, r *htt
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {string} string "Number of slaves"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/slaves/count [get]
 func (repman *ReplicationManager) handlerMuxSlavesCount(w http.ResponseWriter, r *http.Request) {
@@ -1568,6 +1601,10 @@ func (repman *ReplicationManager) handlerMuxSlavesCount(w http.ResponseWriter, r
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(strconv.Itoa(len(mycluster.GetSlaves()))))
 	} else {
@@ -1583,6 +1620,7 @@ func (repman *ReplicationManager) handlerMuxSlavesCount(w http.ResponseWriter, r
 // @Param clusterName path string true "Cluster Name"
 // @Param slaveIndex path string true "Slave Index (start from 0)"
 // @Success 200 {object} map[string]interface{} "Slave Data"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/slaves/index/{slaveIndex} [get]
 func (repman *ReplicationManager) handlerMuxSlaveIndex(w http.ResponseWriter, r *http.Request) {
@@ -1596,9 +1634,8 @@ func (repman *ReplicationManager) handlerMuxSlaveIndex(w http.ResponseWriter, r 
 		return
 	}
 
-	uname := repman.GetUserFromRequest(r)
-	if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-		http.Error(w, "Forbidden", http.StatusForbidden)
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 
@@ -1648,6 +1685,7 @@ func (repman *ReplicationManager) handlerMuxSlaveIndex(w http.ResponseWriter, r 
 // @Param slaveIndex path string true "Slave Index (start from 0)"
 // @Param attrName path string true "Attribute Name (using json path notation split by dot)"
 // @Success 200 {object} map[string]interface{} "Slave Attribute (partial based on attrName)"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/slaves/index/{slaveIndex}/attr/{attrName} [get]
 func (repman *ReplicationManager) handlerMuxSlaveAttributeByIndex(w http.ResponseWriter, r *http.Request) {
@@ -1656,9 +1694,8 @@ func (repman *ReplicationManager) handlerMuxSlaveAttributeByIndex(w http.Respons
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
-		uname := repman.GetUserFromRequest(r)
-		if _, ok := mycluster.GetAPIUsers()[uname]; !ok {
-			http.Error(w, "No Valid ACL", http.StatusInternalServerError)
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
 			return
 		}
 
@@ -1718,17 +1755,19 @@ func (repman *ReplicationManager) handlerMuxSlaveAttributeByIndex(w http.Respons
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} map[string]interface{} "A list of proxies"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/proxies [get]
 func (repman *ReplicationManager) handlerMuxProxies(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	//marshal unmarchal for ofuscation deep copy of struc
 	vars := mux.Vars(r)
-	if repman.refuseAPITokenOutOfScope(w, r, vars["clusterName"]) {
-		return
-	}
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		data, _ := json.Marshal(mycluster.GetProxies())
 		var prxs []*cluster.Proxy
 		err := json.Unmarshal(data, &prxs)
@@ -1763,6 +1802,7 @@ func (repman *ReplicationManager) handlerMuxProxies(w http.ResponseWriter, r *ht
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {object} cluster.Alerts "A list of alerts"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/alerts [get]
 func (repman *ReplicationManager) handlerMuxAlerts(w http.ResponseWriter, r *http.Request) {
@@ -1771,6 +1811,10 @@ func (repman *ReplicationManager) handlerMuxAlerts(w http.ResponseWriter, r *htt
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		a.Errors = mycluster.GetStateMachine().GetOpenErrors()
 		a.Warnings = mycluster.GetStateMachine().GetOpenWarnings()
 		a.Infos = mycluster.GetStateMachine().GetOpenInfos()
@@ -2536,6 +2580,7 @@ func (repman *ReplicationManager) handlerMuxSwitchover(w http.ResponseWriter, r 
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {object} map[string]interface{} "Master server"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/master [get]
 func (repman *ReplicationManager) handlerMuxMaster(w http.ResponseWriter, r *http.Request) {
@@ -2543,6 +2588,10 @@ func (repman *ReplicationManager) handlerMuxMaster(w http.ResponseWriter, r *htt
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		m := mycluster.GetMaster()
 		var srvs *cluster.ServerMonitor
 		if m != nil {
@@ -2647,6 +2696,7 @@ func (repman *ReplicationManager) handlerMuxClusterCertificates(w http.ResponseW
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} string "List of tags"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/tags [get]
 func (repman *ReplicationManager) handlerMuxClusterTags(w http.ResponseWriter, r *http.Request) {
@@ -2654,6 +2704,10 @@ func (repman *ReplicationManager) handlerMuxClusterTags(w http.ResponseWriter, r
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
 		err := e.Encode(mycluster.Configurator.Catalogue(configurator.TypeDB))
@@ -7376,6 +7430,7 @@ func (repman *ReplicationManager) handleTypeTag(w http.ResponseWriter, r *http.R
 // @Param tagName path string true "Tag Name"
 // @Param type query string false "Configurator type (db when empty)"
 // @Success 200 {object} map[string]interface{} "tag, content, doc_help"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 404 {string} string "Cluster Not Found or no content for the tag"
 // @Router /api/clusters/{clusterName}/configurator/tags/{tagName}/content [get]
 func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter, r *http.Request) {
@@ -7384,6 +7439,10 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "Cluster Not Found", http.StatusNotFound)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 
@@ -7450,11 +7509,21 @@ func (repman *ReplicationManager) handlerMuxGetTagContent(w http.ResponseWriter,
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} string "List of logs"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/topology/logs [get]
 func (repman *ReplicationManager) handlerMuxLog(w http.ResponseWriter, r *http.Request) {
 	var clusterlogs []string
 	vars := mux.Vars(r)
+	mycluster := repman.getClusterByName(vars["clusterName"])
+	if mycluster == nil {
+		http.Error(w, "No cluster", http.StatusInternalServerError)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
+		return
+	}
 
 	// (?i) = case-insensitive
 	pattern := fmt.Sprintf(`(?i)(^|[^A-Za-z0-9_\-])%s([^A-Za-z0-9_\-]|$)`, regexp.QuoteMeta(strings.TrimSpace(vars["clusterName"])))
@@ -7558,6 +7627,7 @@ func (repman *ReplicationManager) handlerMuxWebLog(w http.ResponseWriter, r *htt
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} string "List of crashes"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found"
 // @Router /api/clusters/{clusterName}/topology/crashes [get]
 func (repman *ReplicationManager) handlerMuxCrashes(w http.ResponseWriter, r *http.Request) {
@@ -7565,6 +7635,10 @@ func (repman *ReplicationManager) handlerMuxCrashes(w http.ResponseWriter, r *ht
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
 		err := e.Encode(mycluster.GetCrashes())
@@ -9419,6 +9493,7 @@ func respondPasswordRotation(w http.ResponseWriter, cl *cluster.Cluster) {
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Success 200 {array} string "List of Graphite filters"
+// @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/clusters/{clusterName}/graphite-filterlist [get]
 func (repman *ReplicationManager) handlerMuxClusterGraphiteFilterList(w http.ResponseWriter, r *http.Request) {
@@ -9426,6 +9501,10 @@ func (repman *ReplicationManager) handlerMuxClusterGraphiteFilterList(w http.Res
 	vars := mux.Vars(r)
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		e := json.NewEncoder(w)
 		e.SetIndent("", "\t")
@@ -11439,14 +11518,26 @@ func (repman *ReplicationManager) handlerMuxClusterVariablesPreserve(w http.Resp
 	}
 }
 
+// handlerMuxApps returns the apps of a cluster, secrets masked.
+// @Summary Retrieve the apps of a cluster
+// @Description Lists the apps of the cluster, with their deployment secrets masked. Any user of the cluster reads it.
+// @Tags ClusterTopology
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param clusterName path string true "Cluster Name"
+// @Success 200 {array} cluster.AppAPIView "List of apps"
+// @Failure 403 {string} string "No valid ACL"
+// @Failure 500 {string} string "No cluster"
+// @Router /api/clusters/{clusterName}/topology/apps [get]
 func (repman *ReplicationManager) handlerMuxApps(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	vars := mux.Vars(r)
-	if repman.refuseAPITokenOutOfScope(w, r, vars["clusterName"]) {
-		return
-	}
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster != nil {
+		if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+			http.Error(w, "No valid ACL", http.StatusForbidden)
+			return
+		}
 		// GetAppsCopy() snapshots the slice under cluster.Lock() (cluster.Apps
 		// is reassigned wholesale elsewhere under that same lock), and
 		// GetAppAPIView() snapshots each app under its own lock -- so this
@@ -13018,6 +13109,7 @@ func (repman *ReplicationManager) handlerMuxClusterRejoin(w http.ResponseWriter,
 	fmt.Fprintf(w, `{"rejoin":"%s","cluster":"%s","server":"%s","method":"%s"}`, status, mycluster.Name, target, method)
 }
 
+// @Failure 403 {string} string "No valid ACL"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/lost-events [get]
 func (repman *ReplicationManager) handlerMuxServerLostEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -13025,6 +13117,10 @@ func (repman *ReplicationManager) handlerMuxServerLostEvents(w http.ResponseWrit
 	mycluster := repman.getClusterByName(vars["clusterName"])
 	if mycluster == nil {
 		http.Error(w, "No cluster", 500)
+		return
+	}
+	if valid, _ := repman.IsValidClusterACL(r, mycluster); !valid {
+		http.Error(w, "No valid ACL", http.StatusForbidden)
 		return
 	}
 	node := mycluster.GetServerFromName(vars["serverName"])

@@ -1145,7 +1145,12 @@ func TestBuildClusterAPIPayload_AppConcurrentMutationNoRace(t *testing.T) {
 // -race`: before GetAppsCopy()/GetAppAPIView(), handlerMuxApps did
 // json.MarshalIndent(mycluster.Apps, ...) directly against the live slice.
 func TestHandlerMuxApps_AppConcurrentMutationNoRace(t *testing.T) {
-	cl := newTestClusterForAPI(t)
+	// a session of an account of the cluster: the route checks the cluster ACL
+	repman, _, cl := newLoginTestManager(t)
+	token, code := testLogin(t, repman, "shared", "shared-pw")
+	if code != http.StatusOK {
+		t.Fatalf("login: %d", code)
+	}
 	app := &cluster.App{
 		Id: "app1", Name: "app1", Mutex: &sync.Mutex{},
 		AppConfig: &config.AppConfig{
@@ -1154,7 +1159,6 @@ func TestHandlerMuxApps_AppConcurrentMutationNoRace(t *testing.T) {
 		},
 	}
 	cl.Apps = []*cluster.App{app}
-	repman := newTestRepmanWithCluster(t, cl.Name, cl)
 
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -1175,7 +1179,7 @@ func TestHandlerMuxApps_AppConcurrentMutationNoRace(t *testing.T) {
 
 	deadline := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		req := httptest.NewRequest("GET", "/api/clusters/"+cl.Name+"/topology/apps", nil)
+		req := bearerRequest(token, "/api/clusters/"+cl.Name+"/topology/apps")
 		req = setMuxVars(req, map[string]string{"clusterName": cl.Name})
 		w := httptest.NewRecorder()
 		repman.handlerMuxApps(w, req)
@@ -1196,7 +1200,12 @@ func TestHandlerMuxApps_AppConcurrentMutationNoRace(t *testing.T) {
 // "config.appDbPass" masked to "*****" -- now baked into GetAppAPIView()
 // instead of being stripped from the marshaled bytes afterward.
 func TestHandlerMuxApps_ShapePreserved(t *testing.T) {
-	cl := newTestClusterForAPI(t)
+	// a session of an account of the cluster: the route checks the cluster ACL
+	repman, _, cl := newLoginTestManager(t)
+	token, code := testLogin(t, repman, "shared", "shared-pw")
+	if code != http.StatusOK {
+		t.Fatalf("login: %d", code)
+	}
 	app := &cluster.App{
 		Id: "app1", Name: "app1", State: "Running", Mutex: &sync.Mutex{},
 		AppClusterSubstitute: "should-not-appear",
@@ -1206,9 +1215,8 @@ func TestHandlerMuxApps_ShapePreserved(t *testing.T) {
 		},
 	}
 	cl.Apps = []*cluster.App{app}
-	repman := newTestRepmanWithCluster(t, cl.Name, cl)
 
-	req := httptest.NewRequest("GET", "/api/clusters/"+cl.Name+"/topology/apps", nil)
+	req := bearerRequest(token, "/api/clusters/"+cl.Name+"/topology/apps")
 	req = setMuxVars(req, map[string]string{"clusterName": cl.Name})
 	w := httptest.NewRecorder()
 	repman.handlerMuxApps(w, req)
