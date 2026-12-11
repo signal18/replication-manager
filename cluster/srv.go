@@ -1316,18 +1316,21 @@ func (server *ServerMonitor) Refresh() error {
 				vars["HOSTNAME"] = strings.ToUpper(server.Host)
 			}
 		}
-		server.Variables = config.FromNormalStringMap(server.Variables, vars)
-		server.GraphiteHost.Store(server.graphiteHostname())
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
 		if err != nil {
+			// a read that failed keeps the last variables a read completed: replaced by what this one
+			// delivered (nothing, or the rows before the failure), every check of the server read the
+			// absent ones as OFF until the next read
 			return nil
 		}
+		server.Variables = config.FromNormalStringMap(server.Variables, vars)
+		server.GraphiteHost.Store(server.graphiteHostname())
 
 		vars, _, err = dbhelper.GetVariablesCase(server.Conn, server.DBVersion, "LOWER")
-		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 		if err != nil {
-			return nil
+			return nil // the last complete read stays, as for server.Variables above
 		}
+		server.SensitiveVariables = config.FromNormalStringMap(server.SensitiveVariables, vars)
 
 		// Configurator config-diff / compliance tracking. Gated by prov-db-config,
 		// the master switch for configurator config tracking: when the client turns
