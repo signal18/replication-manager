@@ -39,6 +39,10 @@ Config persistence is split so the heavy work never rides a caller's goroutine o
   acting on it (the password rotation, a regtest's start config): asks `Save()`, then waits until
   `ConfigSavedAsOf()` (the *start* of the last save completed, a version file not written
   excluded) is after the ask. Bounded: two gate periods, 30 s at least. Never on the monitor tick.
+  While a caller waits (`WaitsConfigSave()`), the serve loop runs the same gate cycle on its next
+  tick instead of at the next `counter%60` (`configSyncGate(false, false)`: no forced push, no
+  `GWARN013` when a cycle is still running, the waiter is served by the next free tick). A
+  regression test's start config used to wait up to two periods (about 2 minutes per test).
 
 ## The single config-sync gate (single writer)
 

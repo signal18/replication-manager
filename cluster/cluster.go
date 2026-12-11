@@ -463,6 +463,7 @@ type Cluster struct {
 	initConfigDone                      atomic.Bool                 `json:"-"`
 	inBootstrapReplication              atomic.Int32                `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
 	inPasswordRotation                  atomic.Bool                 `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
+	configSaveWaiters                   atomic.Int32                `json:"-"` // WaitConfigSaved callers waiting for the config-sync gate
 	configSavedAsOf                     atomic.Int64                `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
 	inOptimizeTables                    bool                        `json:"inOptimizeTables" groups:"web"`
 	inAnalyzeTables                     bool                        `json:"inAnalyzeTables" groups:"web"`
@@ -2471,6 +2472,11 @@ func (cluster *Cluster) ConfigSavedAsOf() time.Time {
 	return time.Time{}
 }
 
+// WaitsConfigSave tells whether a WaitConfigSaved is waiting for the config-sync gate.
+func (cluster *Cluster) WaitsConfigSave() bool {
+	return cluster.configSaveWaiters.Load() > 0
+}
+
 // configSaveWaitFloor is the shortest wait of WaitConfigSaved (a variable for the tests).
 var configSaveWaitFloor = 30 * time.Second
 
@@ -2480,6 +2486,9 @@ var configSaveWaitFloor = 30 * time.Second
 // least): a cycle still busy skips one gate. An error when no such save completed in time; a
 // standby repman never saves.
 func (cluster *Cluster) WaitConfigSaved() error {
+	// the gate runs its next cycle a tick later instead of at its period while someone waits
+	cluster.configSaveWaiters.Add(1)
+	defer cluster.configSaveWaiters.Add(-1)
 	asked := time.Now()
 	cluster.Save()
 	wait := 2 * time.Duration(cluster.Conf.MonitoringTicker) * 60 * time.Second
