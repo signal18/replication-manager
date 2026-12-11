@@ -1367,9 +1367,6 @@ func (cluster *Cluster) trackTickGoroutine(fn func()) {
 	}()
 }
 
-// tickBody is Run()'s per-iteration monitoring work, extracted only so
-// reloadMu can wrap it with a plain defer (see Run()) without reformatting
-// the ~225-line body itself.
 // runTick runs one monitoring tick under reloadMu. A panic ends this tick, never the cluster's
 // monitoring: the deferred recover of Run ended the loop, and the cluster stayed unmonitored
 // without a sign (F2).
@@ -1390,18 +1387,31 @@ func (cluster *Cluster) recoverTickPanic() {
 	if r == nil {
 		return
 	}
+	what := fmt.Sprint(r)
+	now := time.Now()
+	seen := &tickPanicSeen{at: now, what: what, first: now, count: 1}
+	if p := cluster.tickPanic.Load(); p != nil && p.what == what && now.Sub(p.first) < tickPanicHold {
+		// the same panic again within the hold: counted, its stack not logged again (F4)
+		seen.first, seen.count = p.first, p.count+1
+		cluster.tickPanic.Store(seen)
+		return
+	}
 	stack := string(debug.Stack())
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Monitoring tick stopped on a panic: %v\n%s", r, stack)
 	if cluster.Conf.WorkingDir != "" {
-		content, _ := json.MarshalIndent(map[string]any{"cluster": cluster.Name, "task": "tick", "panic": fmt.Sprint(r), "stacktrace": stack}, "", "\t")
+		content, _ := json.MarshalIndent(map[string]any{"cluster": cluster.Name, "task": "tick", "panic": what, "stacktrace": stack}, "", "\t")
 		_ = os.WriteFile(filepath.Join(cluster.Conf.WorkingDir, cluster.Name, "panic.log"), content, 0644)
 	}
-	cluster.tickPanic.Store(&tickPanicSeen{at: time.Now(), what: fmt.Sprint(r)})
+	cluster.tickPanic.Store(seen)
 }
 
+// tickPanicSeen is the last tick panic: when, what, and how many times the same panic came since
+// its stack was logged (first).
 type tickPanicSeen struct {
-	at   time.Time
-	what string
+	at    time.Time
+	what  string
+	first time.Time
+	count int
 }
 
 // raiseTickPanicState keeps ERR00145 open for tickPanicHold after a tick stopped on a panic.
@@ -1410,9 +1420,12 @@ func (cluster *Cluster) raiseTickPanicState() {
 	if p == nil || time.Since(p.at) > tickPanicHold || cluster.StateMachine == nil {
 		return
 	}
-	cluster.SetState("ERR00145", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00145"], cluster.Name, p.at.UTC().Format(time.RFC3339), p.what), ErrFrom: "MON"})
+	cluster.SetState("ERR00145", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00145"], cluster.Name, p.at.UTC().Format(time.RFC3339), p.count, p.what), ErrFrom: "MON"})
 }
 
+// tickBody is Run()'s per-iteration monitoring work, extracted only so
+// reloadMu can wrap it with a plain defer (see Run()) without reformatting
+// the ~225-line body itself.
 func (cluster *Cluster) tickBody() {
 	cluster.raiseTickPanicState()
 	cluster.ServerIdList = cluster.GetDBServerIdList()

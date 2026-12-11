@@ -24,6 +24,10 @@ func TestRunTickSurvivesAPanic(t *testing.T) {
 	if p == nil || !strings.Contains(p.what, "nil map") {
 		t.Fatalf("panic not recorded: %+v", p)
 	}
+	c.runTick(func() { var m map[string]int; m["x"] = 1 })
+	if p := c.tickPanic.Load(); p.count != 2 {
+		t.Fatalf("the same panic twice: count %d, want 2", p.count)
+	}
 	c.raiseTickPanicState()
 	if !c.StateMachine.CurState.Search("ERR00145") {
 		t.Fatal("ERR00145 not raised after a panicking tick")
