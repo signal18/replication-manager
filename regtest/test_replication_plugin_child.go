@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -364,6 +365,22 @@ func cdcRegtestSame(cl, child *cluster.Cluster, plugin string, tables []string) 
 		}
 	}
 	return nil
+}
+
+// cdcFeedStatuses are the statuses of every running plugin process of child, one per TOML: the
+// child's own feed and each index's (index-<name>.toml), read as the API reads them
+// (CDCReplications). ReplicationPluginStatuses keys them by plugin name, where the indexes of one
+// destination share a name and all but one of them are lost.
+func cdcFeedStatuses(child *cluster.Cluster) []wire.Status {
+	var out []wire.Status
+	for _, r := range child.CDCReplications() {
+		if c, ok := r.(cluster.CDCReplication); ok {
+			if s, err := c.Feed(); err == nil && s.Running && s.Status != nil {
+				out = append(out, *s.Status)
+			}
+		}
+	}
+	return out
 }
 
 // cdcWaitApplied waits until the plugin applied the parent's GTID, and merged it when it
