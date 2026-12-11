@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,17 +37,13 @@ import (
 //     with ERR00010 open; what the new server ends as is logged. It removes what it adds: the second
 //     server is unprovisioned and dropped at the end (the runner restores the configuration of one server).
 //   - testFirstArmingTwoStandalone: two servers, neither a replica, topology-target master-slave. Today
-//     a fresh start arms no master (ERR00010 and ERR00012 open), also when the binary log metadata is
-//     read again, which opens replication-manager's own binlog dump sessions on the servers.
+//     a fresh start with no binlog dump session open on them arms no master (ERR00010 and ERR00012
+//     open). It does not make replication-manager read the binary logs again: the binlog dump sessions
+//     of its binlog reader on a server with no replica are the case of testFirstArmingDumpCountAlone
+//     (test_first_arming_proof.go), which makes them on purpose instead of depending on when they run.
 //   - testFirstArmingLoneChild: one server replicating from a parent cluster (a child of one database),
 //     topology-target master-slave. Today the link from the parent is not read (it is not the cluster's
 //     own channel) and the server is master by the one-server rule, again after a fresh start.
-//   - testFirstArmingOwnBinlogSession: two standalone servers. It holds a binlog dump session open on the
-//     second one, as replication-manager's binlog readers open theirs (the monitoring user, go-mysql, a
-//     replica server id of replication-manager's range), through a fresh start. Today that session is
-//     counted as an attached replica: the server is armed master and opened to writes. It logs what tells
-//     such a session from a replica (the dump's user and host against replication-manager's own
-//     connection, the registered replicas and their server ids).
 //   - testFirstArmingStaleActivePassiveFlag: two standalone servers, topology-target master-slave. Today a
 //     configuration that still carries replication-active-passive = true (the discovery of 2.3.36 to
 //     3.1.6, and of every 3.0, wrote it on a cluster of one server) makes the target active-passive and
@@ -634,18 +629,9 @@ func (fa firstArming) standalonePair() string {
 }
 
 // noMasterAfterFreshStart runs a fresh start and checks that no master is armed for firstArmingQuiet,
-// then that ERR00010 and ERR00012 are open. rereadBinlogMeta removes the binary log metadata first, so
-// the start reads every binary log again through replication-manager's own binlog dump sessions.
-func (fa firstArming) noMasterAfterFreshStart(rereadBinlogMeta bool) bool {
-	if rereadBinlogMeta {
-		for _, s := range fa.cl.GetServers() {
-			f := s.GetDatabaseBasedir() + "/binary-logs.meta.json"
-			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-				return fa.fail("remove %s: %s", f, err)
-			}
-		}
-		fa.logf("binary log metadata removed: the start reads every binary log again")
-	}
+// then that ERR00010 and ERR00012 are open. A master armed meanwhile fails it with the binlog dump
+// sessions open on that server, which tell whose session was counted as a replica.
+func (fa firstArming) noMasterAfterFreshStart() bool {
 	fa.freshStart(*fa.cl.Conf)
 	for deadline := time.Now().Add(firstArmingQuiet); time.Now().Before(deadline); time.Sleep(time.Second) {
 		if m := fa.cl.GetMaster(); m != nil {
@@ -668,8 +654,8 @@ func (fa firstArming) noMasterAfterFreshStart(rereadBinlogMeta bool) bool {
 	return true
 }
 
-// TestFirstArmingTwoStandalone: two standalone servers under topology-target master-slave get no master
-// at a fresh start, replication-manager's own binlog readers included.
+// TestFirstArmingTwoStandalone: two standalone servers under topology-target master-slave, with no
+// binlog dump session open on them, get no master at a fresh start.
 func (regtest *RegTest) TestFirstArmingTwoStandalone(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	fa := firstArming{cl: cl, name: "testFirstArmingTwoStandalone"}
 	if why := fa.standalonePair(); why != "" {
@@ -681,17 +667,10 @@ func (regtest *RegTest) TestFirstArmingTwoStandalone(cl *cluster.Cluster, conf s
 	} else {
 		fa.logf("before the fresh start the cluster has no master")
 	}
-	if !fa.noMasterAfterFreshStart(false) {
+	if !fa.noMasterAfterFreshStart() {
 		return false
 	}
-	const rereads = 3
-	for i := 0; i < rereads; i++ {
-		if !fa.noMasterAfterFreshStart(true) {
-			return false
-		}
-	}
-	tlsLogf(cl, "PASS %s: today two standalone servers under topology-target master-slave get no master after %d fresh starts (%d with the binary logs read again), ERR00010 and ERR00012 open",
-		fa.name, rereads+1, rereads)
+	tlsLogf(cl, "PASS %s: today two standalone servers under topology-target master-slave get no master after a fresh start, ERR00010 and ERR00012 open", fa.name)
 	return true
 }
 
