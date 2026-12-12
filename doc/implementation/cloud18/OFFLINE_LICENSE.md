@@ -1,80 +1,109 @@
-# Offline License — Cloud18 plan for air-gapped / PCI instances
+# Licence: the signed licence file, its end, the licence states
 
-*repman-side (this public repo). The signing/generation pipeline is back-office
-and documented in the private BO repo — never here (T15).*
+*repman side (this public repo). The signing and the delivery are back-office side and documented in
+the private repositories, never here (T15).*
 
-## Problem
-Some instances (PCI, air-gapped) run with **no internet**, so they cannot reach
-the CRM to learn their Cloud18 **subscription plan**, and plan-gated features stay
-disabled. The online path is `server.syncSubscriptionPlanFromCRM()`.
+## What the licence is
 
-## Design
-A **signed offline license file** is the offline courier of the same plan the CRM
-would return. The client obtains a per-identity license artifact through their
-Signal18 GitLab account (from a machine that has internet) and drops it on the
-offline instance; repman verifies it **offline** and loads the plan into memory.
+The licence is the signed proof of the plan an instance is entitled to. It travels in two forms:
 
-### Trust
-- **Ed25519**, reusing the **existing plugin-signing keypair**. repman verifies
-  with the already-embedded public key (`plugin-signing-public-key` /
-  `Conf.PluginSigningPublicKey`) — the same key that verifies plugins. No new key
-  material in repman.
-- Only the **public key** is embedded in repman (the verifier). The `license.json`
-  and its detached `license.sig` are **delivered/downloaded**, never embedded —
-  they are per-client, generated after the binary is built, so they cannot be
-  baked in. (Contrast plugins, whose binary + `.sig` are static and ship embedded
-  together.)
+| Form | Delivered | Carries |
+|---|---|---|
+| **Licence file** `license.json` + `license.sig` | at the root of the instance's `-pull` repository (a git pull), in an air-gapped seat's package (`license-pull`), or a file named by `cloud18-license-file` | identity `domain/subDomain/subDomainZone`, `plan`, `kind` (`test`, `support`), `expiresAt` (last valid instant, RFC 3339; absent: no end), `issuedAt`, `nonce` |
+| **Licence plugin** `plugin-licence` | in an air-gapped seat's package (`license-pull`) | its URI and end, set when it is built (`LICENCE_URI`, `LICENCE_EXPIRY`) |
 
-### Identity binding
-The signed payload carries `domain / sub-domain / sub-domain-zone`. repman accepts
-a license **only** if that identity matches this instance's own `cloud18-domain` /
-`cloud18-sub-domain` / `cloud18-sub-domain-zone`. A license copied to another
-instance is rejected.
+Both are signed with the Signal18 plugin key and verified with the public key the release embeds
+(`plugin-signing-public-key`): neither the plan nor the end can be changed by the client.
 
-### No expiry — revocation = key rotation
-No expiry field: a license is valid as long as the embedded public key verifies it.
-To revoke/refresh, rotate the signing key — a new release embeds a new public key,
-invalidating every license signed with the old one. Nothing time-based to drift on
-an air-gapped box.
+## Reading the licence file (#2525)
 
-### Soft enforcement
-Missing file / bad signature / identity mismatch / wrong (rotated) key ⇒ the plan
-falls back to its default (`free`), plan-gated features are unavailable, and a
-`GWARN015@license` WARN state is raised. **Monitoring is never blocked** — the plan
-is self-declared/soft; the license is a cryptographically-vouched courier, not a
-DRM lock.
+`server/license.go` `readLicenceFile()` runs at start and at the end of every pull
+(`applyPullDir`: the git pull of the `-pull` repository and `license-pull` share it). No setting is
+needed: the file is `<datadir>/.pull/license.json`, or `cloud18-license-file` when set (the override).
 
-## Config (TOML)
-Single switch — no redundant boolean:
-- `cloud18-license-file` — path to `license.json`. **Empty (default) = normal
-  online CRM path.** When set, the instance sources its plan from this file and
-  does **not** call the CRM.
-- Verification key: reuses `plugin-signing-public-key`.
+1. Read the file and its detached signature (`license.sig`, or `license.json.sig`).
+2. The same bytes as the last file read, accepted or refused: nothing to do (no verification and no
+   log line at every pull).
+3. Verify the Ed25519 signature, the identity against the instance's `cloud18-domain`,
+   `cloud18-sub-domain`, `cloud18-sub-domain-zone`, the plan (required) and `expiresAt`.
+4. Accepted: it becomes the licence the instance holds. Refused: `GWARN015` stays open (every tick)
+   until a file is accepted, and **the licence held before stays**. A file that disappears (a failed
+   fetch, a free plan) changes nothing either: a licence once granted is never taken back by repman.
 
-## `license.json` shape
-```json
-{
-  "domain": "client",
-  "subDomain": "site",
-  "subDomainZone": "fr-1",
-  "plan": "partner",
-  "issuedAt": "2026-08-19T00:00:00Z",
-  "nonce": "<random>"
-}
-```
-`license.sig` = raw Ed25519 signature over the exact bytes of `license.json`,
-alongside it (also accepts `license.json.sig`).
+### The plan
+
+- A valid licence of an enterprise plan (`support`, `support-services`, `partner`) grants the paid
+  features: `Config.IsEnterprisePlan()` (arbitration, enterprise plugins) is true on the licence's
+  plan, with or without a Cloud18 account (an air-gapped seat has none). A `developer` licence grants
+  `EnterprisePluginsPlan()`.
+- A registered instance **declares** its plan (`cloud18-subscription-plan` is the request the back
+  office answers, #2159): the licence never overwrites it.
+- An instance that declares no plan (not registered, or the `cloud18-license-file` offline mode) takes
+  the licence's plan as its plan, persisted as before.
+- The licence held is carried to the instance's and every cluster's configuration as runtime fields,
+  never keys, never saved: `LicencePlan`, `LicenceKind`, `LicenceExpiresAt`, `LicenceState`,
+  `LicenceExpired` (JSON `licencePlan`...). The GUI shows them in **Cloud18 → Licence**.
+
+## One evaluation of the end, both forms
+
+`utils/licence` (standard library only, the licence plugin binary links it):
+
+| State | When | Effect |
+|---|---|---|
+| none | valid, or no end | normal |
+| `WARN0315` | within 30 days of the end | warning: renew |
+| `WARN0316` | ended, within the **2-month** renewal grace | warning, **full function** |
+| `ERR00122` | the grace has elapsed (or the licence plugin's end cannot be read) | arbitration off, the standby monitor paused |
+
+The grace is a constant in the signed code, never a setting. Each text names the licence, its dates
+and what to do. A licence of the free plan opens no state (it grants nothing to lose).
+
+## The licence states
+
+- **Level and domain (T3):** the licence is the instance's, so its states are instance states
+  (`repman.StateMachine`, keys `WARN0315@licence`, `WARN0316@licence`, `ERR00122@licence`, catalogue
+  `config.GlobalError`), never a state per server in a cluster's HA state machine.
+- `ProduceLicenceState()` runs every tick and evaluates the **best licence held** against the clock:
+  the licence file, and the verdict each cluster keeps of the licence plugin it runs
+  (`Cluster.LicencePluginVerdict`, set from the plugin's findings in `RunLogPlugins`). The best wins:
+  a renewed licence clears the states of an older one still on disk (nothing is ever deleted).
+- The states follow the date with no pull. A new licence clears them at the next tick, **no
+  restart**. A new licence plugin installed by a pull resets the clusters' plugin verdicts
+  (`checkLicencePluginChanged`), so even a standby monitor whose cluster ticks are paused (it never
+  runs the new plugin) is released.
+- `ERR00122` sets `Cluster.LicenseExpired` on every cluster: the active monitor treats arbitration as
+  off (`isActiveArbitration`), the standby monitor's cluster tick is paused (`cluster.Run`). **The
+  databases, their monitoring and their failover are never affected (F2).**
+
+## Open point: the paid features after the grace
+
+Whether, after the grace (`ERR00122`), the paid features also stop being **used** (never deleted) is
+Stéphane's decision. It is implemented apart, behind `config.LicenceExpiredStopsPaidFeatures`
+(`config/archive.go`), **`false` = today's behaviour** (arbitration off and the standby paused only).
+Set to `true`, `Config.LicencePaidFeaturesStopped()` makes `EnterprisePluginsPlan()` false (no
+enterprise archive, snapshot or replication plugin is started; one already running is not killed)
+and the built-in `enterprise-*` log plugins are not run. A renewed licence resumes them at the next
+tick.
 
 ## Code
-- `server/license.go` — `OfflineLicense` + `loadOfflineLicensePlan()` (read →
-  verify Ed25519 → identity check → `persistInstanceSubscriptionPlan()`).
-- `server/server.go` — post-config-load: `cloud18-license-file` set ⇒
-  `loadOfflineLicensePlan()`, else `syncSubscriptionPlanFromCRM()`.
-- `config/error.go` — `GWARN015` license-invalid state template.
 
-## Follow-ups
-- GUI surface showing license status (loaded / valid / identity / plan) so an
-  operator can see why plan-gated features are (un)available (T6).
-- Continuous re-evaluation of the WARN state across ticks (stamped once at startup
-  load today).
-- **BO side (private repo):** generate + sign + publish the per-client license.
+- `utils/licence/licence.go`: `Evaluate`, `ParseEnd`, `SeatEnd`, `Unusable`, the keys and the grace.
+- `server/license.go`: `OfflineLicense`, `readLicenceFile`, `verifyLicenceFile`,
+  `ProduceLicenceState`, `checkLicencePluginChanged`, `applyLicenceToConfigs`.
+- `server/server_git.go` `applyPullDir`: reads the licence after each pull.
+- `cluster/cluster_license.go`: `SetLicenseExpired`, the licence plugin's verdict.
+- `cluster/srv_log_plugins.go`: the licence plugin's findings become the cluster's verdict.
+- `cluster/logplugin/plugins/plugin-licence/main.go`: the plugin, on `utils/licence`.
+- `config/config.go` `IsEnterprisePlan`, `SetLicenceHeld`; `config/archive.go`
+  `EnterprisePluginsPlan`, `LicenceExpiredStopsPaidFeatures`; `config/error.go` `GWARN015`, the
+  three licence states.
+
+## Tests
+
+- `utils/licence/licence_test.go`: dates and boundaries of the three states, the formats of the end.
+- `server/license_test.go`: the file read with no setting, the declared plan kept, the three states
+  at their dates, `LicenseExpired`, a foreign or forged licence refused while the held one stays, a
+  renewed licence clearing every state, an unregistered instance taking the plan.
+- `cluster/cluster_license_test.go`, `cluster/logplugin/plugins/plugin-licence/main_test.go`.
+- T13: on a dev instance with a test signing key (`plugin-signer keygen` / `sign`, never the official
+  key), the licence file applied, near its end, ended, after the grace with a failover, renewed.
