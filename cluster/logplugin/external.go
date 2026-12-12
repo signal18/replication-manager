@@ -83,11 +83,11 @@ type StdioRequest struct {
 	BinlogEvents []StdioBinlogEvent `json:"binlog_events"`
 
 	// ServerVersion is the pre-parsed database version derived from the live connection.
-	ServerVersion StdioServerVersion `json:"server_version"`
+	ServerVersion   StdioServerVersion `json:"server_version"`
 	// ServerVariables is a snapshot of SHOW GLOBAL VARIABLES (non-sensitive).
-	ServerVariables map[string]string `json:"server_variables"`
+	ServerVariables map[string]string  `json:"server_variables"`
 	// ServerStatus is a snapshot of SHOW GLOBAL STATUS.
-	ServerStatus map[string]string `json:"server_status"`
+	ServerStatus    map[string]string  `json:"server_status"`
 
 	// DatabaseUsers is a snapshot of mysql.user rows (no password hashes).
 	DatabaseUsers []StdioDBUser `json:"database_users"`
@@ -175,8 +175,8 @@ type StdioMDL struct {
 
 // stdioResponse is read from the plugin's stdout.
 type stdioResponse struct {
-	Findings    []stdioFinding `json:"findings"`
-	ScoreChecks []ScoreCheck   `json:"score_checks"`
+	Findings    []stdioFinding    `json:"findings"`
+	ScoreChecks []ScoreCheck      `json:"score_checks"`
 }
 
 type stdioRemediation struct {
@@ -208,11 +208,11 @@ type stdioFinding struct {
 // LogPluginWithPrerequisites so the orchestrator can raise WARN0312 when a
 // required monitoring feed is disabled.
 type ExternalLogPlugin struct {
-	name          string
-	binPath       string
-	timeout       time.Duration
+	name         string
+	binPath      string
+	timeout      time.Duration
 	prerequisites []Prerequisite  // loaded from manifest or legacy sidecar, may be nil
-	manifest      *PluginManifest // loaded from <binary>.manifest.json, may be nil
+	manifest     *PluginManifest  // loaded from <binary>.manifest.json, may be nil
 }
 
 // prerequisitesSidecar is the JSON structure of the sidecar file.
@@ -302,12 +302,11 @@ func manifestToPrerequisites(m *PluginManifest) []Prerequisite {
 // machine before Evaluate has even run.
 //
 // Naming conventions used for inference:
-//
-//	plugin-schema-*                        → SeveritySchema   (schema advisory)
-//	plugin-security-* and plugin-score-*  → SeveritySecurity (security/compliance audit)
-//	plugin-binlog-*                        → SeveritySecurity (binlog audit for cleartext creds / PII)
-//	plugin-*privilege* or plugin-*off-hours* → SeveritySecurity (access-control auditing)
-//	everything else                        → SeverityWorkload  (performance / spike detection)
+//   plugin-schema-*                        → SeveritySchema   (schema advisory)
+//   plugin-security-* and plugin-score-*  → SeveritySecurity (security/compliance audit)
+//   plugin-binlog-*                        → SeveritySecurity (binlog audit for cleartext creds / PII)
+//   plugin-*privilege* or plugin-*off-hours* → SeveritySecurity (access-control auditing)
+//   everything else                        → SeverityWorkload  (performance / spike detection)
 func (p *ExternalLogPlugin) DefaultSeverity() Severity {
 	n := p.name
 	if strings.HasPrefix(n, "plugin-schema-") {

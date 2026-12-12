@@ -7,6 +7,7 @@ package pluginsig
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -85,14 +86,15 @@ func TestSignatureMovedToAnotherPluginRefused(t *testing.T) {
 		t.Fatalf("renamed: got %v", err)
 	}
 	// a's trailer on b's body
-	binA, _, _, _, _, _ := Split(a)
-	binB, _, _, _, _, _ := Split(b)
+	binA, _, _, _ := Split(a)
+	binB, _, _, _ := Split(b)
 	moved := append(append([]byte(nil), binB...), a[len(binA):]...)
 	if _, err := Verify(pub, moved, "plugin-a"); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("moved trailer: got %v", err)
 	}
 	// a's trailer with its meta rewritten to name plugin-b
-	_, _, metaA, sigA, _, _ := Split(a)
+	ta, _, _ := readTrailer(bytes.NewReader(a), int64(len(a)))
+	metaA, sigA := ta.metaJSON, ta.sig
 	meta := strings.Replace(string(metaA), "plugin-a", "plugin-b", 1)
 	forged := append(append([]byte(nil), binA...), meta...)
 	forged = append(forged, sigA...)
@@ -109,7 +111,8 @@ func TestWrongWireRefused(t *testing.T) {
 	pub, priv := testKey(t)
 	bin := []byte("repl plugin body")
 	metaJSON, _ := json.Marshal(Meta{Name: "replplugin-demo", Family: FamilyReplication, Wire: replwire.WireVersion + 1})
-	sig := ed25519.Sign(priv, message(metaJSON, bin))
+	d := sha512.Sum512(bin)
+	sig := ed25519.Sign(priv, message(metaJSON, d[:]))
 	data := append(append([]byte(nil), bin...), metaJSON...)
 	data = append(data, sig...)
 	data = binary.BigEndian.AppendUint32(data, uint32(len(metaJSON)))
@@ -133,6 +136,23 @@ func TestUnsignedAndMalformed(t *testing.T) {
 	if _, err := Verify(pub, bad, "plugin-demo"); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("got %v", err)
 	}
+	// a wrong format number, a meta length of 0, a truncated trailer
+	bad = append([]byte(nil), signed...)
+	binary.BigEndian.PutUint32(bad[end-4:end], Format+1)
+	if _, err := Verify(pub, bad, "plugin-demo"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("format: got %v", err)
+	}
+	bad = append([]byte(nil), signed...)
+	binary.BigEndian.PutUint32(bad[end-8:end-4], 0)
+	if _, err := Verify(pub, bad, "plugin-demo"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("meta length 0: got %v", err)
+	}
+	if _, err := Verify(pub, signed[:len(signed)-1], "plugin-demo"); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("truncated (magic cut): got %v", err)
+	}
+	if _, err := Verify(pub, []byte(Magic), "plugin-demo"); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("magic only: got %v", err)
+	}
 	if _, err := Sign(priv, []byte("body"), "notaplugin"); !errors.Is(err, ErrUnknownFamily) {
 		t.Fatalf("got %v", err)
 	}
@@ -142,6 +162,8 @@ func TestFamilies(t *testing.T) {
 	for name, want := range map[string]string{
 		"plugin-slow-query":       FamilyLog,
 		"replplugin-columnstore":  FamilyReplication,
+		"replplugin-plugin-x":     FamilyReplication,
+		"archiveplugin-plugin-x":  FamilyArchive,
 		"repl-mariadb-valkey-cdc": FamilyReplication,
 		"archiveplugin-plakar":    FamilyArchive,
 		"snapshotplugin-array":    FamilySnapshot,
@@ -176,6 +198,18 @@ func TestVerifyFileLegacyFallback(t *testing.T) {
 	os.WriteFile(filepath.Join(sigDir, "plugin-old.sig"), ed25519.Sign(priv, []byte("x")), 0o644)
 	if err := VerifyFile(oldPath, pubPath, sigDir); !errors.Is(err, ErrUnsigned) {
 		t.Fatalf("bad .sig: got %v", err)
+	}
+
+	// a signed binary, streamed: accepted with no .sig; under another name: refused
+	good, _ := Sign(priv, []byte("signed plugin body"), "plugin-good")
+	goodPath := filepath.Join(dir, "plugin-good")
+	os.WriteFile(goodPath, good, 0o755)
+	if err := VerifyFile(goodPath, pubPath, ""); err != nil {
+		t.Fatalf("signed file: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "plugin-renamed"), good, 0o755)
+	if err := VerifyFile(filepath.Join(dir, "plugin-renamed"), pubPath, sigDir); !errors.Is(err, ErrWrongName) {
+		t.Fatalf("renamed file: %v", err)
 	}
 
 	// a signed binary whose signature is bad is never rescued by a .sig

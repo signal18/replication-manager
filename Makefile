@@ -373,6 +373,7 @@ plugin-push:
 		echo "Skipping plugin-push (no credentials or dev build)"; \
 	fi
 
+# The .sig removed here are those of builds before the embedded signature (#2526): none is written now.
 plugins-clean:
 	rm -rf $(PLUGIN_BINDIR)
 	rm -f $(PLUGIN_SIGNER_BIN)

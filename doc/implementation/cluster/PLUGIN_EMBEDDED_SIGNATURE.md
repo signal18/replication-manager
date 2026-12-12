@@ -27,7 +27,9 @@ Mach-O load what their headers map), so the signed binary runs unchanged
 - **meta JSON**: `{"name":"<binary name>","family":"log|replication|archive|snapshot","wire":<N>}`,
   at most 4096 bytes.
 - **signature**: Ed25519 with the official plugin key over
-  `"replication-manager-plugin-signature\0" || format (uint32 BE) || meta JSON || binary`.
+  `"replication-manager-plugin-signature\0" || format (uint32 BE) || meta JSON || SHA-512(binary)`.
+  The digest is computed while the file is streamed: a verification holds the trailer and the
+  digest in memory, never the binary (a plugin can be tens of MB, verified at each reload).
   The domain prefix keeps a plugin signature apart from anything else the same key signs (the
   licence). The meta is inside the signed message, so the name, family and wire cannot be
   changed, and the signature cannot be moved to another plugin or another binary.
@@ -70,7 +72,16 @@ replication, archive or snapshot plugin is loaded or run. With the public key
 
 **Transition**: a binary with no trailer (built before this change) is accepted when a detached
 `ShareDir/plugins/<name>.sig` verifies the whole binary. Nothing else: a binary with a trailer
-that fails is never rescued by a `.sig`.
+that fails is never rescued by a `.sig`. Such a binary has no signed name or wire, so the
+signature check does not refuse it on the wire: as before, an archive plugin is still refused
+on its `--manifest` wire, a replication plugin refuses itself at start, a log plugin is not
+checked. New builds write no `.sig`, so the fallback serves only what an instance already holds
+from a release before this change. Removal: in the next release line (4.1) or the first release
+after every supported release line signs embedded, whichever comes first; until then it stays.
+
+**Verify, then use the same path**: the check reads the file, then the loader copies or runs it
+from its path. Whoever can write the plugin directory between the two can swap the file; that
+was so before (pre-existing), and that writer can already change what replication-manager runs.
 
 A refusal is the state WARN0206 "Plugin <name> rejected: <reason>" on every cluster:
 - log plugins: per cluster, at each reload (as before);
@@ -87,13 +98,16 @@ No signing key configured (`plugin-signing-public-key` empty): no verification, 
   `--sig-dir` is accepted and ignored so older scripts run. `replication-manager plugin-sign`
   does the same.
 - `make plugin-push` publishes signed binaries only (and the enterprise manifests).
+- Snapshot plugins (`snapshotplugin-*`) have no public build in this repository: the enterprise
+  ones are built and signed by `plugins-enterprise`, like every enterprise plugin.
 - The back office copies the published directory as it is: no change.
 - The licence builder takes a plugin whose signature is embedded without a `.sig`, and still
   carries a detached `.sig` for a binary built before (transition).
 
 ## Anti-downgrade
 
-Not built. Any official plugin of the same wire is ours, so an older official plugin passes
+Not built. The detached-`.sig` design refused an older official build delivered through the
+pull (only the release's own `.sig` matched); the embedded signature accepts it, by design. Any official plugin of the same wire is ours, so an older official plugin passes
 the check. A downgrade only matters if someone who can write the pull repository or the plugin
 directory replays an older official build with a known bug. If wanted: add the build version to
 the signed meta, and refuse a plugin older than a minimum per family that replication-manager
