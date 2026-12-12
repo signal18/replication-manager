@@ -29,6 +29,7 @@ func TestFirstArmingRegistration(t *testing.T) {
 		"testFirstArmingDumpCountAlone":         "TestFirstArmingDumpCountAlone",
 		"testFirstArmingReplicaProof":           "TestFirstArmingReplicaProof",
 		"testFirstArmingSlotsAlone":             "TestFirstArmingSlotsAlone",
+		"testSavedMasterReplicasDown":           "TestSavedMasterReplicasDown",
 	} {
 		if slices.Contains(tests, name) {
 			t.Errorf("%s must be named-only, it is in the list ALL runs", name)

@@ -697,6 +697,10 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testFirstArmingSlotsAlone" {
 				res = regtest.TestFirstArmingSlotsAlone(cl, test.ConfigFile, &test)
 			}
+			// the saved master across a restart (#2508), run by name on a master and its replicas
+			if test.Name == "testSavedMasterReplicasDown" {
+				res = regtest.TestSavedMasterReplicasDown(cl, test.ConfigFile, &test)
+			}
 		}()
 
 		// A test that finds nothing to exercise on this cluster says why (test.SkipReason):
