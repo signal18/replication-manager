@@ -809,7 +809,8 @@ replication-manager-plugin-signer/
     └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/releases/v4.0.3
 ```
 
-The wire version is read directly from source:
+The wire version still names the nightly sets and the release sets published before #2523; it
+is read directly from source:
 
 ```go
 // cluster/logplugin/plugins/wire/wire.go

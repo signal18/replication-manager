@@ -96,7 +96,20 @@ its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
   `wire-v<N>/` tree and repoint the release symlink, with git plumbing only (no rebuild). This
   serves package installs only: the images of those releases were separate, non-reproducible
   builds, no published binary matches their `.sig`, and a rebuild does not reproduce them
-  either (checked on 3.1.43): an image install gets its plugins by upgrading.
+  either (checked on 3.1.43): an image install gets its plugins by upgrading. The procedure, in a
+  clone of the store, for release `<v>` published by commit `<c>` from `plugins/<os-arch>/wire-v<N>`
+  (the commit is in `git log --grep "\[<v>\]"`; no binary is downloaded, the blobs are reused):
+
+  ```
+  git fetch origin main
+  export GIT_INDEX_FILE=$(mktemp -u); git read-tree FETCH_HEAD
+  git ls-tree -r <c> plugins/<os-arch>/wire-v<N>/ | while read mode type blob path; do
+    git update-index --add --cacheinfo "$mode,$blob,plugins/<os-arch>/releases/<v>/${path##*/}"; done
+  link=$(printf '%s' ../plugins/<os-arch>/releases/<v> | git hash-object -w --stdin)
+  git update-index --add --cacheinfo "120000,$link,<os-arch>/replication-manager-<v>"
+  new=$(git commit-tree $(git write-tree) -p FETCH_HEAD -m "plugins(release) [<os-arch>] → releases/<v>: restored from <c>")
+  git push origin "$new:main"    # the maintainer's decision, a test branch first
+  ```
 - The store grows by one set per release and platform. Plugin builds are reproducible, so a
   plugin whose source and toolchain did not change between two releases has the same bytes and
   git stores it once.
