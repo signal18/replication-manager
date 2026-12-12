@@ -47,6 +47,7 @@ import (
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/cron"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/licence"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 	sharedlog "github.com/signal18/replication-manager/utils/s18log/shared"
@@ -168,7 +169,10 @@ type Cluster struct {
 	IsValidRejoinBackupLogical   bool                `json:"isValidRejoinBackupLogical" groups:"web"`
 	IsValidRejoinBackupPhysical  bool                `json:"isValidRejoinBackupPhysical" groups:"web"`
 	IsNotMonitoring              bool                `json:"isNotMonitoring" groups:"web"`
-	LicenseExpired               bool                `json:"licenseExpired" groups:"web"` // Cloud18 enterprise licence past expiry (#2309): from the signed plugin-licence's ERR00122
+	LicenseExpired               bool                `json:"licenseExpired" groups:"web"` // Cloud18 licence renewal grace elapsed (#2309, #2525): the instance's ERR00122, set by the server
+	licencePluginMu              sync.Mutex          `json:"-"`
+	licencePluginVerdict         licence.Verdict     `json:"-"`
+	licencePluginRan             bool                `json:"-"`
 	HaveSSHKeyChecked            bool                `json:"-"`
 	IsCapturing                  bool                `json:"isCapturing" groups:"web"`
 	IsGitPull                    bool                `json:"isGitPull" groups:"web"`

@@ -108,6 +108,9 @@ func (conf *Config) EnterprisePluginsPlan() bool {
 	if conf.IsEnterprisePlan() {
 		return true
 	}
+	if strings.EqualFold(strings.TrimSpace(conf.LicencePlan), "developer") {
+		return true // a signed developer licence (#2525)
+	}
 	return conf.Cloud18GitUser != "" && strings.EqualFold(strings.TrimSpace(conf.Cloud18SubscriptionPlan), "developer")
 }
 
