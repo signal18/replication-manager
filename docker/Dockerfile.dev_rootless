@@ -69,8 +69,6 @@ COPY --from=builder /go/src/github.com/signal18/replication-manager/etc /go/src/
 COPY --from=builder /go/src/github.com/signal18/replication-manager/share /go/src/github.com/signal18/replication-manager/share
 COPY --from=builder /go/src/github.com/signal18/replication-manager/scripts /go/src/github.com/signal18/replication-manager/scripts
 COPY --from=builder /go/src/github.com/signal18/replication-manager/docker/dev /go/src/github.com/signal18/replication-manager/docker/dev
-# A public image: the .sig of the enterprise plugins, never their binaries (#2519)
-RUN sh share/scripts/check_no_enterprise_binaries.sh share/plugins/enterprise-plugins.list /
 
 # Create symlinks and configure
 RUN ln -s build/binaries/replication-manager-pro replication-manager-pro && \

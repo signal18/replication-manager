@@ -70,8 +70,9 @@ Two consequences for the builds:
   the package content or the built `.deb`/`.rpm` (`package_linux.sh`); `release-binaries.yml` checks
   each archive holds its one `replication-manager` binary and, for the server archive,
   `share/plugins/` signatures only (the `.sig` of every plugin, the public key and the enterprise
-  list, so a tar install can place them in its ShareDir and verify). The dev image drops the enterprise
-  binaries after its build: a dev instance receives them through the back office like any other.
+  list, so a tar install can place them in its ShareDir and verify). The official Dockerfiles,
+  `package_linux.sh` and the Linux release archives pass `--require`: built with the enterprise
+  plugins, a missing list fails the check instead of turning it off.
 
 ## Why the package build is the publisher
 
@@ -165,19 +166,16 @@ Who sets the switch:
 
 | Build | `PLUGIN_ENTERPRISE` | Result |
 |---|---|---|
-| dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; the image is public: their binaries and manifests are removed from `build/plugins` before it is copied into the image, their `.sig` stay in `share/plugins` (#2519) |
+| dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; `build/plugins` is copied into the image |
 | dev instance (`docker/dev/run.sh`, `restart.sh`) | `ON` unless set in the environment | built only when the credentials are in the container environment; otherwise public only |
 | package build (`build-packages.yml`), release images, nightly images (`docker-build-push.yml`) | `ON` | the `.sig` of every enterprise plugin in `share/plugins` (shipped); the publishing build pushes the binaries, `.sig` and manifest to `enterprise/` |
 | a local `make` | unset (`OFF`) | public plugins only |
 
-**Public images never hold an enterprise binary (#2519).** `plugins-enterprise` writes the names
-of the enterprise plugins it builds to `share/plugins/enterprise-plugins.list` (each name before
-its build, so a failed one is listed too). The dev image removes those binaries and manifests
-after its build (and fails when the credentials are given but no list was written), and its last
-step runs `share/scripts/check_no_enterprise_binaries.sh <list> /`, which fails the image build
-when a file named after an enterprise plugin, or its `.manifest.json`, is anywhere in the image;
-`<name>.sig` is allowed. The rootless dev image builds no enterprise plugin: its check is a
-tripwire.
+**The enterprise list.** `plugins-enterprise` removes `share/plugins/enterprise-plugins.list`, then
+writes the name of each enterprise plugin before building it (a failed one is listed too).
+`share/scripts/check_no_enterprise_binaries.sh [--require] <list> <dir|->` fails when a file named
+after one of them, or its `.manifest.json`, is in the tree (or in a listing on stdin); `<name>.sig`
+is allowed.
 
 `plugin-push` publishes the enterprise binaries in `enterprise/` of the set's directory, each
 with its `.sig` and manifest (the `.sig` there is the build's record; instances verify against the

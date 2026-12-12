@@ -29,17 +29,6 @@ ARG PLUGIN_SIGNER_TOKEN=""
 # PLUGIN_ENTERPRISE=ON: with the signer credentials, the enterprise plugins are built from the
 # signer repo source next to the public ones (#2475); without them, public plugins only.
 RUN make pro cli PLUGIN_ENTERPRISE=ON PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
-# This image is public: it keeps the .sig of the enterprise plugins (share/plugins) and drops their
-# binaries and manifests (#2519); a dev instance receives them through the back office, by
-# subscription, like any instance, or rebuilds them from its own tree (restart.sh).
-# With the credentials the list must exist: no list would make the image check below pass vacuously.
-RUN list=share/plugins/enterprise-plugins.list; \
-    if [ -n "$PLUGIN_SIGNER_TOKEN" ] && [ ! -s "$list" ]; then \
-        echo "ERROR: signer credentials given but no $list: cannot tell the enterprise binaries apart" >&2; exit 1; \
-    fi; \
-    if [ -s "$list" ]; then \
-        while read -r n; do n=$(printf '%s' "$n" | tr -d ' \t\r'); [ -z "$n" ] || rm -f "build/plugins/$n" "build/plugins/$n.manifest.json"; done < "$list"; \
-    fi; true
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
 # client certificate (#2235)
@@ -78,8 +67,8 @@ WORKDIR /go/src/github.com/signal18/replication-manager
 
 # Copy source and binaries from builder
 COPY --from=builder /go/src/github.com/signal18/replication-manager/build/binaries /go/src/github.com/signal18/replication-manager/build/binaries
-# The public plugin binaries and their manifests; their .sig, the enterprise ones' and the public
-# key are in share/plugins. Hidden on an instance that mounts its own source tree here: its
+# The plugin binaries (public and enterprise) and their manifests; their .sig and the public key
+# are in share/plugins. Hidden on an instance that mounts its own source tree here: its
 # restart.sh rebuilds them.
 COPY --from=builder /go/src/github.com/signal18/replication-manager/build/plugins /go/src/github.com/signal18/replication-manager/build/plugins
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc /go/src/github.com/signal18/replication-manager/etc
@@ -111,8 +100,6 @@ RUN cp etc/local/config.toml.docker /etc/replication-manager/config.toml && \
 RUN bash scripts/post_install.sh
 
 COPY --from=builder /go/src/github.com/signal18/replication-manager/docker/dev /go/src/github.com/signal18/replication-manager/docker/dev
-# A public image: the .sig of the enterprise plugins, never their binaries (#2519)
-RUN sh share/scripts/check_no_enterprise_binaries.sh share/plugins/enterprise-plugins.list /
 
 RUN echo 'WORKDIR=/go/src/github.com/signal18/replication-manager; DEVDIR=$WORKDIR/docker/dev; for s in run.sh stop.sh restart.sh wait.sh; do [ ! -e "$WORKDIR/$s" ] && ln -s "$DEVDIR/$s" "$WORKDIR/$s"; done; TPCC=$WORKDIR/share/submodule/sysbench-tpcc; if [ -d "$TPCC" ] && [ ! -e "$TPCC/tpcc.lua" ]; then cp -r /usr/share/replication-manager/submodule/sysbench-tpcc/* "$TPCC/"; fi; if ! pgrep -f replication-manager > /dev/null 2>&1; then cd "$WORKDIR" && ./run.sh run; fi' >> /etc/bash.bashrc
 

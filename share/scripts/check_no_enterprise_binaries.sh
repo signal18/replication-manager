@@ -18,8 +18,8 @@
 # <list> holds one enterprise plugin name per line (share/plugins/enterprise-plugins.list, written
 # by make plugins-enterprise). A file whose name is one of them, or that name followed by
 # .manifest.json, is an enterprise binary or its sidecar: the check fails. <name>.sig is allowed.
-# A missing or empty list means a build without the enterprise plugins: nothing to find (a build
-# that has the signer credentials checks the list exists before, see docker/Dockerfile.dev).
+# A missing or empty list means a build without the enterprise plugins: nothing to find, unless
+# --require (a build with them, PLUGIN_ENTERPRISE=ON).
 # The whole tree is scanned (fails closed): the enterprise plugin names are specific
 # (replplugin-*, repl-mariadb-*-cdc, snapshotplugin-*, plugin-snapshot), no system file has one.
 # Exit 0: clean; 1: an enterprise binary found (each one printed); 2: usage error.
