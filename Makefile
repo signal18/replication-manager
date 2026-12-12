@@ -556,6 +556,9 @@ plugin-push:
 		[ -n "$$pushed" ] || { echo "ERROR: plugin-push failed after 5 attempts"; exit 1; }; \
 		echo "Pushed $(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR) to signer repo"; \
 	else \
+		if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
+			echo "ERROR: PLUGIN_PUSH=ON but no signer credentials or signer clone: the plugin set of this build would not be published"; exit 1; \
+		fi; \
 		echo "Skipping plugin-push (no credentials or dev build)"; \
 	fi
 
