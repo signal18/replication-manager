@@ -52,3 +52,21 @@ func (repman *ReplicationManager) trackArbitrationUnlock() {
 	}
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s: it stays unlocked on this line", line)
 }
+
+// takePeerArbitrationUnlock records the unlock the peer of the pair reports for this instance's
+// release line (Heartbeat.ArbitrationUnlocked): the pair is unlocked together. Only a peer of the
+// same pair (the same arbitration secret) counts.
+func (repman *ReplicationManager) takePeerArbitrationUnlock(peer string, h Heartbeat) {
+	line := arbitrationReleaseLine()
+	if h.ArbitrationUnlocked == "" || h.ArbitrationUnlocked != line || config.ArbitrationUnlocked() {
+		return
+	}
+	if h.Secret == "" || h.Secret != repman.Conf.ArbitrationSasSecret {
+		return
+	}
+	if err := config.MarkArbitrationUnlocked(repman.Conf.WorkingDir, line); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked by the peer %s on release line %s, not recorded yet: %s", peer, line, err)
+		return
+	}
+	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s, as on its peer %s", line, peer)
+}

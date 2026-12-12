@@ -384,6 +384,12 @@ partner plan on an instance, nothing turns it off on that instance within the sa
   directory can unlock arbitration without a plan. The licence was never what protects the client's HA (T34);
   the arbitrator service stays the one that answers, and it must keep answering an instance whose licence
   ended.
+- **The pair is unlocked together.** The peer heartbeat answer carries the release line on which the
+  answering instance is unlocked (`Heartbeat.ArbitrationUnlocked`); a peer of the same pair (same
+  `arbitration-external-secret`) on that line records the unlock too (`takePeerArbitrationUnlock`).
+  Found by the lab gate: a 3.1.54 standby lost its registration at its first restart (#2528), so after
+  the upgrade it could not record an unlock of its own, and a split brain would have refused its
+  election (ERR00104) while its active was unlocked.
 - **`IsEligibleForArbitration()` = `ArbitrationUnlocked() || IsEnterprisePlan()`.** Every arbitration gate
   reads it: the split-brain election (`ArbitratorHandler`, ERR00104), the server heartbeat (GERR004, the
   transition reports), the `arbitration-external` switch of the global settings. The plan answered by the
