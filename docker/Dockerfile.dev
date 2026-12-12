@@ -32,8 +32,14 @@ RUN make pro cli PLUGIN_ENTERPRISE=ON PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" P
 # This image is public: it keeps the .sig of the enterprise plugins (share/plugins) and drops their
 # binaries and manifests (#2519); a dev instance receives them through the back office, by
 # subscription, like any instance, or rebuilds them from its own tree (restart.sh).
+# With the credentials the list must exist: no list would make the image check below pass vacuously.
 RUN list=share/plugins/enterprise-plugins.list; \
-    if [ -s "$list" ]; then while read -r n; do [ -n "$n" ] && rm -f "build/plugins/$n" "build/plugins/$n.manifest.json"; done < "$list"; fi
+    if [ -n "$PLUGIN_SIGNER_TOKEN" ] && [ ! -s "$list" ]; then \
+        echo "ERROR: signer credentials given but no $list: cannot tell the enterprise binaries apart" >&2; exit 1; \
+    fi; \
+    if [ -s "$list" ]; then \
+        while read -r n; do n=$(printf '%s' "$n" | tr -d ' \t\r'); [ -z "$n" ] || rm -f "build/plugins/$n" "build/plugins/$n.manifest.json"; done < "$list"; \
+    fi; true
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
 # client certificate (#2235)

@@ -8,12 +8,17 @@
 # Usage:
 #   check_no_enterprise_binaries.sh <list> <dir>   scan the files under <dir> (an image root, a
 #                                                  package's source tree)
-#   check_no_enterprise_binaries.sh <list> -       read file paths on stdin (dpkg-deb -c, rpm -qpl,
-#                                                  tar -tzf output)
+#   check_no_enterprise_binaries.sh <list> -       read file paths on stdin, one per line: a plain
+#                                                  path (rpm -qpl, tar -tzf), or a listing line whose
+#                                                  last field is the path (dpkg-deb -c, tar -tv; a
+#                                                  symlink's " -> target" is dropped first)
 # <list> holds one enterprise plugin name per line (share/plugins/enterprise-plugins.list, written
 # by make plugins-enterprise). A file whose name is one of them, or that name followed by
 # .manifest.json, is an enterprise binary or its sidecar: the check fails. <name>.sig is allowed.
-# A missing or empty list means a build without the enterprise plugins: nothing to find.
+# A missing or empty list means a build without the enterprise plugins: nothing to find (a build
+# that has the signer credentials checks the list exists before, see docker/Dockerfile.dev).
+# The whole tree is scanned (fails closed): the enterprise plugin names are specific
+# (replplugin-*, repl-mariadb-*-cdc, snapshotplugin-*, plugin-snapshot), no system file has one.
 # Exit 0: clean; 1: an enterprise binary found (each one printed); 2: usage error.
 
 list=$1
@@ -39,7 +44,9 @@ whole=1; [ "$target" = "-" ] && whole=0
 found=$(paths | awk -v list="$list" -v whole="$whole" '
 	BEGIN { while ((getline n < list) > 0) { gsub(/[ \t\r]/, "", n); if (n != "") bad[n] = 1 } }
 	{
-		p = whole ? $0 : $NF       # on stdin, the path is the last field (dpkg-deb -c, tar -tv)
+		line = $0
+		if (!whole) { sub(/ -> .*$/, "", line); n = split(line, f, /[ \t]+/); line = f[n] }
+		p = line
 		sub(/\/$/, "", p)
 		b = p; sub(/.*\//, "", b)
 		m = b; sub(/\.manifest\.json$/, "", m)

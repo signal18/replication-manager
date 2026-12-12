@@ -107,9 +107,18 @@ Who sets the switch:
 
 | Build | `PLUGIN_ENTERPRISE` | Result |
 |---|---|---|
-| dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; `build/plugins` is copied into the image |
+| dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; the image is public: their binaries and manifests are removed from `build/plugins` before it is copied into the image, their `.sig` stay in `share/plugins` (#2519) |
 | dev instance (`docker/dev/run.sh`, `restart.sh`) | `ON` unless set in the environment | built only when the credentials are in the container environment; otherwise public only |
 | release, nightly, package builds | unset (`OFF`) | unchanged |
+
+**Public images never hold an enterprise binary (#2519).** `plugins-enterprise` writes the names
+of the enterprise plugins it builds to `share/plugins/enterprise-plugins.list` (each name before
+its build, so a failed one is listed too). The dev image removes those binaries and manifests
+after its build (and fails when the credentials are given but no list was written), and its last
+step runs `share/scripts/check_no_enterprise_binaries.sh <list> /`, which fails the image build
+when a file named after an enterprise plugin, or its `.manifest.json`, is anywhere in the image;
+`<name>.sig` is allowed. The rootless dev image builds no enterprise plugin: its check is a
+tripwire.
 
 The enterprise binaries are **not** published by `plugin-push` (it publishes the public log
 plugins only); the CRM-gated enterprise channel of the signer repository stays its own
