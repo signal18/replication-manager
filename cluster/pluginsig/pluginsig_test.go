@@ -35,7 +35,7 @@ func testKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 func TestSignVerify(t *testing.T) {
 	pub, priv := testKey(t)
 	bin := []byte("\x7fELF fake plugin")
-	signed, err := Sign(priv, bin, "plugin-demo")
+	signed, err := Sign(priv, bin, "plugin-demo", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestSignVerify(t *testing.T) {
 		t.Fatalf("meta %+v", meta)
 	}
 	// signing again gives the same bytes (reproducible builds stay reproducible)
-	again, err := Sign(priv, signed, "plugin-demo")
+	again, err := Sign(priv, signed, "plugin-demo", "")
 	if err != nil || !bytes.Equal(again, signed) {
 		t.Fatalf("re-sign differs: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestSignVerify(t *testing.T) {
 
 func TestTamperedByteRefused(t *testing.T) {
 	pub, priv := testKey(t)
-	signed, _ := Sign(priv, []byte("plugin body 0123456789"), "plugin-demo")
+	signed, _ := Sign(priv, []byte("plugin body 0123456789"), "plugin-demo", "")
 	for _, i := range []int{0, 5, len("plugin body 0123456789") - 1} {
 		bad := append([]byte(nil), signed...)
 		bad[i] ^= 0x01
@@ -71,7 +71,7 @@ func TestTamperedByteRefused(t *testing.T) {
 func TestOtherKeyRefused(t *testing.T) {
 	_, priv := testKey(t)
 	other, _ := testKey(t)
-	signed, _ := Sign(priv, []byte("body"), "plugin-demo")
+	signed, _ := Sign(priv, []byte("body"), "plugin-demo", "")
 	if _, err := Verify(other, signed, "plugin-demo"); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("got %v", err)
 	}
@@ -79,8 +79,8 @@ func TestOtherKeyRefused(t *testing.T) {
 
 func TestSignatureMovedToAnotherPluginRefused(t *testing.T) {
 	pub, priv := testKey(t)
-	a, _ := Sign(priv, []byte("plugin A body"), "plugin-a")
-	b, _ := Sign(priv, []byte("plugin B body"), "plugin-b")
+	a, _ := Sign(priv, []byte("plugin A body"), "plugin-a", "")
+	b, _ := Sign(priv, []byte("plugin B body"), "plugin-b", "")
 	// a renamed: the signature names plugin-a
 	if _, err := Verify(pub, a, "plugin-b"); !errors.Is(err, ErrWrongName) {
 		t.Fatalf("renamed: got %v", err)
@@ -128,7 +128,7 @@ func TestUnsignedAndMalformed(t *testing.T) {
 	if _, err := Verify(pub, []byte("no trailer"), "plugin-demo"); !errors.Is(err, ErrUnsigned) {
 		t.Fatalf("got %v", err)
 	}
-	signed, _ := Sign(priv, []byte("body"), "plugin-demo")
+	signed, _ := Sign(priv, []byte("body"), "plugin-demo", "")
 	// truncated meta length
 	bad := append([]byte(nil), signed...)
 	end := len(bad) - len(Magic)
@@ -153,7 +153,7 @@ func TestUnsignedAndMalformed(t *testing.T) {
 	if _, err := Verify(pub, []byte(Magic), "plugin-demo"); !errors.Is(err, ErrUnsigned) {
 		t.Fatalf("magic only: got %v", err)
 	}
-	if _, err := Sign(priv, []byte("body"), "notaplugin"); !errors.Is(err, ErrUnknownFamily) {
+	if _, err := Sign(priv, []byte("body"), "notaplugin", ""); !errors.Is(err, ErrUnknownFamily) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -201,7 +201,7 @@ func TestVerifyFileLegacyFallback(t *testing.T) {
 	}
 
 	// a signed binary, streamed: accepted with no .sig; under another name: refused
-	good, _ := Sign(priv, []byte("signed plugin body"), "plugin-good")
+	good, _ := Sign(priv, []byte("signed plugin body"), "plugin-good", "")
 	goodPath := filepath.Join(dir, "plugin-good")
 	os.WriteFile(goodPath, good, 0o755)
 	if err := VerifyFile(goodPath, pubPath, ""); err != nil {
@@ -213,7 +213,7 @@ func TestVerifyFileLegacyFallback(t *testing.T) {
 	}
 
 	// a signed binary whose signature is bad is never rescued by a .sig
-	signed, _ := Sign(priv, []byte("new plugin"), "plugin-new")
+	signed, _ := Sign(priv, []byte("new plugin"), "plugin-new", "")
 	signed[0] ^= 1
 	newPath := filepath.Join(dir, "plugin-new")
 	os.WriteFile(newPath, signed, 0o755)
@@ -241,7 +241,7 @@ func TestSignedBinaryRuns(t *testing.T) {
 	}
 	pub, priv := testKey(t)
 	data, _ := os.ReadFile(bin)
-	signed, err := Sign(priv, data, "plugin-run")
+	signed, err := Sign(priv, data, "plugin-run", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,5 +252,55 @@ func TestSignedBinaryRuns(t *testing.T) {
 	}
 	if _, err := Verify(pub, signed, "plugin-run"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The build version is in the signed data and a per-family minimum refuses an older build (T34).
+func TestBuildVersionSignedAndMinimum(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	signed, err := Sign(priv, []byte("versioned body"), "plugin-demo", "v4.0.2-25-g49b95d29e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := Verify(pub, signed, "plugin-demo")
+	if err != nil || meta.Version != "v4.0.2-25-g49b95d29e" {
+		t.Fatalf("verify: %v, version %q", err, meta.Version)
+	}
+	// the version cannot be changed without breaking the signature
+	tampered := bytes.Replace(signed, []byte("v4.0.2-25"), []byte("v4.0.9-25"), 1)
+	if _, err := Verify(pub, tampered, "plugin-demo"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("a changed version must break the signature, got %v", err)
+	}
+	unversioned, _ := Sign(priv, []byte("old body"), "plugin-demo", "")
+	defer func(old string) { MinBuildVersion[FamilyLog] = old }(MinBuildVersion[FamilyLog])
+	MinBuildVersion[FamilyLog] = ""
+	if _, err := Verify(pub, unversioned, "plugin-demo"); err != nil {
+		t.Fatalf("empty minimum accepts every build: %v", err)
+	}
+	MinBuildVersion[FamilyLog] = "4.0.2-30"
+	if _, err := Verify(pub, signed, "plugin-demo"); !errors.Is(err, ErrTooOld) {
+		t.Fatalf("older than the minimum: %v", err)
+	}
+	if _, err := Verify(pub, unversioned, "plugin-demo"); !errors.Is(err, ErrTooOld) {
+		t.Fatalf("unversioned under a minimum: %v", err)
+	}
+	MinBuildVersion[FamilyLog] = "4.0.2-25"
+	if _, err := Verify(pub, signed, "plugin-demo"); err != nil {
+		t.Fatalf("at the minimum: %v", err)
+	}
+}
+
+func TestCompareBuildVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"v4.0.3", "4.0.3", 0}, {"4.0.2-25-gabc", "4.0.3", -1}, {"4.0.3", "4.0.2-99-gabc", 1},
+		{"3.1.55", "4.0.1", -1}, {"4.0.2-30-gx", "4.0.2-25-gy", 1}, {"", "3.1.0", -1}, {"", "", 0},
+		{"v3.1.10", "v3.1.9", 1},
+	} {
+		if got := CompareBuildVersions(c.a, c.b); got != c.want {
+			t.Errorf("CompareBuildVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
 	}
 }

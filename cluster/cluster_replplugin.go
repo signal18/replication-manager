@@ -331,7 +331,7 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
 		wire.EnvTargetPassword + "=" + cluster.GetDbPass(),
 	}
-	if cluster.Conf.EnterprisePluginsPlan() {
+	if cluster.Conf.CommercialPluginsAllowed() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")
 	}
 	return env
@@ -411,15 +411,18 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 	return cluster.replPluginAllowed(plugin)
 }
 
-// replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
-// enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
+// replPluginAllowed is nil when the plugin is installed and may start: an enterprise-tier
+// (commercial) plugin needs a licence of the instance (config.CommercialPluginsLicensed, T34), the
+// archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
 		return err
 	}
-	if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
-		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
+	if m.Tier == config.ConstArchiveTierEnterprise {
+		if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+			return fmt.Errorf("commercial plugin %s not started: %v", plugin, err)
+		}
 	}
 	return nil
 }

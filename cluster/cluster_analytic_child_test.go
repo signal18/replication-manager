@@ -88,6 +88,8 @@ func TestAnalyticChildReplicateIgnore(t *testing.T) {
 // A plugin is allowed when installed and, for an enterprise tier, when the plan grants it;
 // its manifest gives its tags and image.
 func TestReplPluginAllowed(t *testing.T) {
+	config.ResetHeldLicences()
+	defer config.ResetHeldLicences()
 	cl := newColumnstoreTestCluster()
 	cl.Conf.WorkingDir = t.TempDir()
 	dir := filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName)
@@ -107,10 +109,11 @@ func TestReplPluginAllowed(t *testing.T) {
 	if err := os.WriteFile(bin+".manifest.json", []byte(`{"name":"colstore","tier":"enterprise","tags":["eng","localinfile"],"image":"example/db:1","singleServer":true}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.replPluginAllowed("colstore"); err == nil || !strings.Contains(err.Error(), "enterprise") {
+	if err := cl.replPluginAllowed("colstore"); err == nil || !strings.Contains(err.Error(), "commercial") {
 		t.Fatalf("an enterprise plugin without the plan: %v", err)
 	}
 	cl.Conf.Cloud18GitUser, cl.Conf.Cloud18SubscriptionPlan = "someone", "developer"
+	config.SetLicenceFile(&config.HeldLicence{Kind: "support"}) // the licence, not the plan, lets it start (T34)
 	if err := cl.replPluginAllowed("colstore"); err != nil {
 		t.Fatalf("an enterprise plugin on a granting plan: %v", err)
 	}

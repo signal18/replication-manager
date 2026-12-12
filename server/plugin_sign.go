@@ -115,7 +115,7 @@ The signed binary is the only artifact: deliver it as it is, no .sig beside it.`
 		}
 		failed := 0
 		for _, binPath := range args {
-			meta, err := pluginsig.SignFile(priv, binPath)
+			meta, err := pluginsig.SignFile(priv, binPath, FullVersion)
 			if err != nil {
 				log.Printf("plugin-sign: %s: %v", binPath, err)
 				failed++

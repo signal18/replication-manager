@@ -162,6 +162,8 @@ type ReplicationManager struct {
 	licensePullMu       sync.Mutex `json:"-"`
 	licensePullRefused  string     `json:"-"`
 	licensePullChecksum string     `json:"-"`
+	// licence is what the instance last read of its licences (server/license.go, T34)
+	licence licenceRead
 	//Adding default flags from AddFlags
 	CommandLineFlag []string `json:"-"`
 	ConfigPathList  []string `json:"-"`
@@ -2285,13 +2287,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	repman.PeerManager.SetInterval(repman.Conf.Cloud18HealthRefreshInterval)
 
 	if init_git {
-		if repman.Conf.Cloud18LicenseFile != "" {
-			// Air-gapped / PCI: no internet to reach the CRM. Source the plan from
-			// the signed offline license instead (verified against the embedded
-			// plugin-signing public key, identity-bound to this instance). Soft:
-			// on any failure the plan stays at its default (free) with a WARN.
-			repman.loadOfflineLicensePlan()
-		} else {
+		// The licences the instance holds (the -pull's licence file, or cloud18-license-file, and
+		// the licence plugin): they decide whether a commercial plugin starts (T34). With
+		// cloud18-license-file (air-gapped / PCI) the licence is also the courier of the plan.
+		repman.readInstanceLicence()
+		if repman.Conf.Cloud18LicenseFile == "" {
 			// Sync the CRM's current plan for this URI so a node booting with cloud18
 			// already set (e.g. a copied config, or a second node registering against
 			// an already-subscribed URI) doesn't stay stuck on a stale local plan.
@@ -3468,6 +3468,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProduceClusterAggregateStates()
 		repman.ProduceContractedCapacityState()
 		repman.ProduceLicensePullState()
+		repman.ProduceLicenceState()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
 		} else {

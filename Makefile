@@ -183,12 +183,18 @@ PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 #                    nightly/wire-v<N>/). The :nightly image is a moving tag, so a
 #                    nightly container is expected to run the latest image. Never
 #                    clobbers release wire-v<N>/.
+# Embedded-signature sets (T34): a plugin that carries its signature is refused by every build of
+# repman before 3.1.55 (they verify the .sig their own release shipped), so these sets are published
+# in their own directory, 3.1/embedded/[nightly/]wire-v<N>/, never in wire-v<N>/, nightly/wire-v<N>/
+# or releases/<version>/ that older instances resolve to. The back office resolves an instance to them
+# only when its build reads the embedded signature (dbaas-portal inject_plugins.sh).
+PLUGIN_EMBEDDED_PREFIX := 3.1/embedded/
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
-  PLUGIN_PUBLISH_SUBDIR  := nightly/wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_EMBEDDED_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_EMBEDDED_PREFIX)wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 # The signer branch plugin-push publishes to: main for every official build, a test branch for a
@@ -250,7 +256,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	    --ldflags "-extldflags '-static' -w -s -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
-	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
+	$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
@@ -341,7 +347,7 @@ plugin-sigs: plugin-keys
 	@for name in $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES); do \
 		bin=$(PLUGIN_BINDIR)/$$name; \
 		if [ -f $$bin ]; then \
-			$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
+			$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
 		fi; \
 	done
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"

@@ -45,6 +45,11 @@ import (
 // Format is the version of the trailer layout.
 const Format = 1
 
+// Scheme names the plugin signature this build reads, reported to the back office with the
+// cluster state (repmgrPluginSignature): an instance reporting it is delivered the
+// embedded-signature sets; one that does not keeps the sets of its own build (T34).
+const Scheme = "embedded-v1"
+
 // Magic ends every signed plugin binary.
 const Magic = "S18PLSIG"
 
@@ -75,11 +80,99 @@ const SnapshotWireVersion = 1
 // replNamedPrefix: a replication plugin named after its link, repl-<source>-<target>-cdc.
 const replNamedPrefix = "repl-"
 
-// Meta is what the signature says about the plugin.
+// Meta is what the signature says about the plugin. Version is the build version of the
+// plugin (the release, or the nightly's git describe), inside the signed data: repman refuses a
+// plugin older than the minimum it ships for its family (MinBuildVersion). A plugin signed before
+// the version was carried has none: it passes while the family's minimum is empty.
 type Meta struct {
-	Name   string `json:"name"`
-	Family string `json:"family"`
-	Wire   int    `json:"wire"`
+	Name    string `json:"name"`
+	Family  string `json:"family"`
+	Wire    int    `json:"wire"`
+	Version string `json:"version,omitempty"`
+}
+
+// MinBuildVersion is the oldest plugin build this replication-manager runs, per family (T34).
+// Empty accepts every build of the family's wire. Raised only when a fix in a plugin must not be
+// undone by an older build still delivered somewhere.
+var MinBuildVersion = map[string]string{
+	FamilyLog:         "",
+	FamilyReplication: "",
+	FamilyArchive:     "",
+	FamilySnapshot:    "",
+}
+
+// parseBuildVersion reads a build version: "v4.0.3", "4.0.3", "v4.0.2-25-g49b95d29e" (25 commits
+// after 4.0.2). ok is false when it names no release.
+func parseBuildVersion(v string) (nums [3]int, commits int, ok bool) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if v == "" {
+		return nums, 0, false
+	}
+	base, rest, _ := strings.Cut(v, "-")
+	parts := strings.Split(base, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return nums, 0, false
+	}
+	for i, p := range parts {
+		n := 0
+		if p == "" {
+			return nums, 0, false
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return nums, 0, false
+			}
+			n = n*10 + int(c-'0')
+		}
+		nums[i] = n
+	}
+	if rest != "" {
+		if c, _, found := strings.Cut(rest, "-"); found || c != "" {
+			n := 0
+			digits := c != ""
+			for _, d := range c {
+				if d < '0' || d > '9' {
+					digits = false
+					break
+				}
+				n = n*10 + int(d-'0')
+			}
+			if digits {
+				commits = n
+			}
+		}
+	}
+	return nums, commits, true
+}
+
+// CompareBuildVersions orders two build versions: -1, 0 or 1. A version that names no release
+// (empty, unreadable) is older than any that does.
+func CompareBuildVersions(a, b string) int {
+	an, ac, aok := parseBuildVersion(a)
+	bn, bc, bok := parseBuildVersion(b)
+	switch {
+	case !aok && !bok:
+		return 0
+	case !aok:
+		return -1
+	case !bok:
+		return 1
+	}
+	for i := 0; i < 3; i++ {
+		if an[i] != bn[i] {
+			if an[i] < bn[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case ac < bc:
+		return -1
+	case ac > bc:
+		return 1
+	}
+	return 0
 }
 
 // The reasons a plugin is refused; VerifyFile wraps them with the details.
@@ -90,6 +183,7 @@ var (
 	ErrWrongWire     = errors.New("wrong wire version")
 	ErrUnknownFamily = errors.New("unknown plugin family")
 	ErrMalformed     = errors.New("malformed signature trailer")
+	ErrTooOld        = errors.New("build too old")
 )
 
 // FamilyOf is the family of a plugin binary by its name and the wire version this
@@ -178,10 +272,11 @@ func Split(data []byte) (bin []byte, meta Meta, found bool, err error) {
 	return data[:t.binLen], t.meta, true, nil
 }
 
-// Sign returns the binary with its signature appended, for the plugin of that name. A binary
-// already signed is signed again from its unsigned bytes (the same key gives the same bytes:
-// Ed25519 is deterministic, so a reproducible build stays reproducible once signed).
-func Sign(priv ed25519.PrivateKey, data []byte, name string) ([]byte, error) {
+// Sign returns the binary with its signature appended, for the plugin of that name built as
+// version (the build's version, in the signed data). A binary already signed is signed again from
+// its unsigned bytes (the same key gives the same bytes: Ed25519 is deterministic, so a
+// reproducible build stays reproducible once signed).
+func Sign(priv ed25519.PrivateKey, data []byte, name, version string) ([]byte, error) {
 	bin, _, _, err := Split(data)
 	if err != nil {
 		return nil, err
@@ -190,7 +285,7 @@ func Sign(priv ed25519.PrivateKey, data []byte, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	metaJSON, err := json.Marshal(Meta{Name: name, Family: family, Wire: wire})
+	metaJSON, err := json.Marshal(Meta{Name: name, Family: family, Wire: wire, Version: strings.TrimSpace(version)})
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +316,13 @@ func verify(pub ed25519.PublicKey, t trailer, binDigest []byte, name string) (Me
 	}
 	if t.meta.Family != family || t.meta.Wire != wire {
 		return t.meta, fmt.Errorf("%w: plugin built for %s wire %d, this replication-manager speaks %s wire %d", ErrWrongWire, t.meta.Family, t.meta.Wire, family, wire)
+	}
+	if min := MinBuildVersion[family]; min != "" && CompareBuildVersions(t.meta.Version, min) < 0 {
+		v := t.meta.Version
+		if v == "" {
+			v = "unversioned"
+		}
+		return t.meta, fmt.Errorf("%w: plugin build %s, this replication-manager runs %s plugins from build %s on", ErrTooOld, v, family, min)
 	}
 	return t.meta, nil
 }
@@ -325,9 +427,10 @@ func ReadPrivateKey(path string) (ed25519.PrivateKey, error) {
 	return ed25519.PrivateKey(b), nil
 }
 
-// SignFile signs the plugin binary at path in place, for the name it has on disk: written to a
-// temporary file of the same directory, then renamed over it, with its mode kept.
-func SignFile(priv ed25519.PrivateKey, path string) (Meta, error) {
+// SignFile signs the plugin binary at path in place, for the name it has on disk and the build
+// version: written to a temporary file of the same directory, then renamed over it, with its mode
+// kept.
+func SignFile(priv ed25519.PrivateKey, path, version string) (Meta, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Meta{}, err
@@ -337,7 +440,7 @@ func SignFile(priv ed25519.PrivateKey, path string) (Meta, error) {
 		return Meta{}, err
 	}
 	name := filepath.Base(path)
-	signed, err := Sign(priv, data, name)
+	signed, err := Sign(priv, data, name, version)
 	if err != nil {
 		return Meta{}, err
 	}

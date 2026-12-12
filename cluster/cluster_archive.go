@@ -92,7 +92,7 @@ type ArchiveListResult struct {
 // ArchiveList lists the cluster's archives.
 func (cluster *Cluster) ArchiveList() ArchiveListResult {
 	list, attached := cluster.Conf.ArchiveList()
-	out := ArchiveListResult{Attached: attached, EnterprisePlan: cluster.Conf.EnterprisePluginsPlan(), Archives: make([]ArchiveListEntry, 0, len(list)), Plugins: config.ArchivePlugins(), Snapbacks: cluster.Snapbacks(), CatalogueRebuilding: cluster.CatalogueRebuilding(), CatalogueRebuilds: cluster.CatalogueRebuilds()}
+	out := ArchiveListResult{Attached: attached, EnterprisePlan: cluster.Conf.CommercialPluginsAllowed(), Archives: make([]ArchiveListEntry, 0, len(list)), Plugins: config.ArchivePlugins(), Snapbacks: cluster.Snapbacks(), CatalogueRebuilding: cluster.CatalogueRebuilding(), CatalogueRebuilds: cluster.CatalogueRebuilds()}
 	backups := map[string]int{}
 	if cluster.BackupMetaMap != nil {
 		legacy := cluster.Conf.LegacyArchiveName()

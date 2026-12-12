@@ -41,6 +41,12 @@ var licenceURI = ""
 var licenceExpiry = ""
 
 func main() {
+	// "plugin-licence identity": the licence it carries, for repman to hold it for this instance
+	// only (T34: a commercial plugin starts with a licence of the instance's own identity)
+	if len(os.Args) > 1 && os.Args[1] == "identity" {
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"uri": licenceURI, "expiry": licenceExpiry})
+		return
+	}
 	var req wire.Request
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		fmt.Fprintf(os.Stderr, "decode error: %v\n", err)

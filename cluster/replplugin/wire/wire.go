@@ -186,7 +186,7 @@ type CreateResult struct {
 type PluginManifest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// Tier: "enterprise", the plans of EnterprisePluginsPlan only; "" every plan
+	// Tier: "enterprise", a commercial plugin: started only with a licence of the instance (config.CommercialPluginsLicensed); "" every plan
 	Tier    string `json:"tier,omitempty"`
 	License string `json:"license,omitempty"`
 	// Tags: the configurator tags the target's servers need (the engine, localinfile)

@@ -449,7 +449,7 @@ var GlobalError = map[string]string{
 	"GWARN012": "ReplicationManager cannot reach Meet support service: %s",
 	"GWARN013": "Periodic %s task still running from the previous cycle: the cycle is longer than its period (see the cycle timing log; a hung pull/push hits its own timeout)",
 	"GWARN014": "Instance not registered on Cloud18 (%s) — some community features may be disabled",
-	"GWARN015": "Offline license invalid — plan falls back to free: %s",
+	"GWARN015": "Licence file refused (the licence held before, if any, is kept): %s",
 	"GWARN016": "Total contracted capacity reached the resource limit: %s",
 	"GWARN017": "Borrowed resources exceed the unreserved capacity, plans take precedence and the borrowed part must give way: %s",
 	"GWARN018": "Peer heartbeat failed: %s",
@@ -459,6 +459,7 @@ var GlobalError = map[string]string{
 	"GWARN025": "The configuration file under /etc still holds the old value of %s: %s -- a rotation wrote the new value to the versioned store, which wins at the start, but the file keeps the banned password; fix the cause and rotate again, or edit the file",
 	"GWARN024": "Server credential store %s is behind (%s) -- the server secrets (api-credentials, SMTP, GitLab...) it holds are not the current ones; written again every secret-kv-retry-interval, check the entry's address and sign-in, and that the instance is named",
 	"GWARN028": "support chat: %s",
+	"GWARN031": "Commercial plugin(s) %s installed but not started: %s. They start with a Cloud18 licence of this instance (a paid licence, valid or expired, or a test licence still running); nothing is deleted",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",

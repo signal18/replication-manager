@@ -851,6 +851,8 @@ func (repman *ReplicationManager) applyPullDir(pullDir string, withCloud18Config
 	// Copy plugin binaries from pull repo into each cluster's working dir
 	// so ReloadLogPlugins can find them.
 	repman.syncPluginsFromPull(pullDir)
+	// the licences the pull delivered (license.json, plugin-licence): read at each pull (T34)
+	repman.readInstanceLicence()
 
 	// Copy global plugin data files (e.g. enterprise-security-issues.json)
 	// from pull repo root plugins/data/ → ShareDir/plugins/data/.
