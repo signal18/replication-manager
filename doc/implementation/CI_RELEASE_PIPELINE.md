@@ -8,6 +8,7 @@ wired to any build server; everything it did (and more) now runs as GitHub Actio
 
 | Workflow | Trigger | Produces |
 |---|---|---|
+| `ci.yml` | push to `develop` or `release/**`, a pull request into them, or manual dispatch | Nothing published: the server, client and arbitrator build, `go test` of the module and of the CDC core module, the dashboard build (`npm ci`, `npm run build`). The check a head needs before it is called ready (T28) |
 | `build-packages.yml` | tag push `v*`, or manual dispatch with a `tag` input | DEB + RPM packages (amd64 + arm64), published to the apt/yum repos; **sole publisher of the signed log-plugin set** |
 | `docker-build-push.yml` | push to `develop`, tag push `v*`, or manual dispatch | All Docker Hub images (release, nightly, dev, arb, slim + rootless variants) |
 | `columnstore-image.yml` | pull request or push to `develop` touching `docker/columnstore/**`, or manual dispatch with a `mariadb_version` input | `signal18/mariadb-columnstore:<version>` and `:<major.minor>` (#2002): the official `mariadb` image + ColumnStore + CMAPI, smoke-tested (plugin ACTIVE); a pull request builds and tests only, never pushes |
