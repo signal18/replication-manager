@@ -3408,6 +3408,11 @@ func (repman *ReplicationManager) Run() error {
 		// Liveness signal for the GUI: a frozen loop cannot report itself
 		// through states, so the dashboard watches this tick advance instead.
 		repman.LoopTick = counter
+		// before the heartbeat, whether arbitration is on or not: an unlock read at start, recorded
+		// once arbitration is on with an eligible plan (T34, #2529)
+		if cfgGroup != "arbitrator" {
+			repman.trackArbitrationUnlock()
+		}
 		if repman.Conf.Arbitration {
 			repman.Heartbeat()
 		}
@@ -4418,7 +4423,6 @@ func (repman *ReplicationManager) Heartbeat() {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModHeartBeat, config.LvlDbg, "Arbitrator cannot send heartbeat to itself. Exiting")
 		return
 	}
-	repman.trackArbitrationUnlock()
 
 	// arbPeerList is the ARBITRATION peer list (from ArbitrationPeerHosts) — the
 	// other replication-manager this node heartbeats for split-brain detection.

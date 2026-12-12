@@ -17,28 +17,33 @@ func arbitrationReleaseLine() string {
 	return config.ReleaseLineOf(Version)
 }
 
-// trackArbitrationUnlock (each heartbeat, both instances of a pair) reads once whether arbitration
-// was unlocked on this instance for its release line, and records the unlock when arbitration is
-// on with a support or partner plan (T34, #2529). From then on the plan, the licence, a
-// re-registration or an unregistration never turn arbitration off on this line
-// (config.IsEligibleForArbitration). A never-unlocked instance keeps the plan's rule.
+// trackArbitrationUnlock (each tick of the server loop, both instances of a pair, whether arbitration
+// is on or not) reads whether arbitration was unlocked on this instance for its release line, and
+// records the unlock when arbitration is on (globally or in a cluster) with a support or partner
+// plan (T34, #2529). From then on the plan, the licence, a re-registration or an unregistration
+// never turn arbitration off on this line (config.IsEligibleForArbitration). An unlock in force
+// whose write failed is written again at the next tick. A never-unlocked instance keeps the plan's
+// rule.
 func (repman *ReplicationManager) trackArbitrationUnlock() {
-	line := arbitrationReleaseLine()
-	if config.LoadArbitrationUnlock(repman.Conf.WorkingDir, line) {
+	dir, line := repman.Conf.WorkingDir, arbitrationReleaseLine()
+	unlocked := config.LoadArbitrationUnlock(dir, line)
+	if unlocked && config.ArbitrationUnlockRecorded() {
 		return
 	}
-	if !repman.Conf.IsEnterprisePlan() {
-		return
+	if !unlocked {
+		if !repman.Conf.IsEnterprisePlan() {
+			return
+		}
+		on := repman.Conf.Arbitration
+		for _, cl := range repman.clustersSnapshot() {
+			on = on || cl.Conf.Arbitration
+		}
+		if !on {
+			return
+		}
 	}
-	on := repman.Conf.Arbitration
-	for _, cl := range repman.clustersSnapshot() {
-		on = on || cl.Conf.Arbitration
-	}
-	if !on {
-		return
-	}
-	if err := config.MarkArbitrationUnlocked(repman.Conf.WorkingDir, line); err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked on release line %s, not recorded in %s: %s", line, config.ArbitrationUnlockFile, err)
+	if err := config.MarkArbitrationUnlocked(dir, line); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked on release line %s, not recorded in %s yet (tried again next tick): %s", line, config.ArbitrationUnlockFile, err)
 		return
 	}
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s: it stays unlocked on this line", line)

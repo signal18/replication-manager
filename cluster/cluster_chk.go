@@ -412,8 +412,8 @@ func (cluster *Cluster) isActiveArbitration() bool {
 	if !cluster.Conf.Arbitration {
 		return true
 	}
-	// The end of the licence never turns arbitration off (T34, #2529): an arbitration unlocked on
-	// the instance stays in force, the failover stays arbitrated.
+	// (the end of the licence never turns arbitration off, T34, #2529: no licence check here)
+
 	// Split-brain simulator: arbitrator link cut — cannot confirm we are the winner, so the
 	// failover gate must fail (fail-safe: no promotion when isolated).
 	if cluster.IsArbitratorFailureSimulated() {

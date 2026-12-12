@@ -239,4 +239,9 @@ config) instead of only marking it for save: on the standby a marked save was ne
 restart it was no longer registered (GWARN014) and never renewed its token. The personal-token path of
 `RotateGitAccessToken` (`config/manager`) looks its token up by the instance's own name
 (`GetInstancePATName`, with the arbitration unique id), never by the URI alone, which is shared by both
-peers: neither may rotate the other's token.
+peers: neither may rotate the other's token. On upgrade a personal token made under the old URI-only name
+is not found: a new one is created under the instance's name and the old one is left to its expiry date.
+The synchronous save is the same call the renewal already made (`SaveConfig(repman, true)` runs
+`SaveCallBack`, T25); the save is also marked (`repman.Save()`), so on the active the gate saves again,
+a retry of a failed or skipped (stopping) synchronous save. It runs from the registration and unregistration
+handlers and the token renewal goroutine, never under a cluster tick lock.
