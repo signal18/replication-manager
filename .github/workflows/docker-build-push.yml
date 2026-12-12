@@ -117,6 +117,7 @@ jobs:
           build-args: |
             PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
             PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=osc
           cache-to: type=gha,mode=max,scope=osc
 
@@ -190,6 +191,12 @@ jobs:
             signal18/replication-manager:${{ steps.tag.outputs.tag }}-rootless
             signal18/replication-manager:latest-rootless
           labels: ${{ steps.meta.outputs.labels }}
+          # the official signer key and the enterprise .sig, as the root images (#2519): without
+          # them the image signs with a throwaway local key and refuses every delivered plugin
+          build-args: |
+            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
+            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=osc-rootless
           cache-to: type=gha,mode=max,scope=osc-rootless
 
@@ -263,6 +270,7 @@ jobs:
           build-args: |
             PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
             PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=pro
           cache-to: type=gha,mode=max,scope=pro
 
@@ -333,6 +341,12 @@ jobs:
           push: true
           tags: signal18/replication-manager:${{ steps.tag.outputs.tag }}-pro-rootless
           labels: ${{ steps.meta.outputs.labels }}
+          # the official signer key and the enterprise .sig, as the root images (#2519): without
+          # them the image signs with a throwaway local key and refuses every delivered plugin
+          build-args: |
+            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
+            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=pro-rootless
           cache-to: type=gha,mode=max,scope=pro-rootless
 
@@ -358,12 +372,9 @@ jobs:
     if: needs.detect-changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     # This job publishes nightly plugins to the signer repo (PLUGIN_PUSH=ON,
-    # PLUGIN_CHANNEL=nightly). Share the release publisher's concurrency group so a
-    # nightly and a release build can NEVER push to the signer repo concurrently —
-    # they serialize repo-wide, no ref race. See BUILD_PLUGIN_PUBLISHING.md.
-    concurrency:
-      group: plugin-signer-publish
-      cancel-in-progress: false
+    # PLUGIN_CHANNEL=nightly). No group shared with the release publisher: it cancelled
+    # queued tag builds; the two write different directories and plugin-push retries on
+    # the latest main (#2519). See BUILD_PLUGIN_PUBLISHING.md.
     permissions:
       contents: read
       packages: write
@@ -403,6 +414,7 @@ jobs:
           build-args: |
             PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
             PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
             PLUGIN_PUSH=ON
             PLUGIN_CHANNEL=nightly
           cache-from: type=gha,scope=nightly
@@ -465,6 +477,12 @@ jobs:
           push: true
           tags: signal18/replication-manager:nightly-rootless
           labels: ${{ steps.meta.outputs.labels }}
+          # the official signer key and the enterprise .sig, as the root images (#2519): without
+          # them the image signs with a throwaway local key and refuses every delivered plugin
+          build-args: |
+            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
+            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=nightly-rootless
           cache-to: type=gha,mode=max,scope=nightly-rootless
 
@@ -618,6 +636,7 @@ jobs:
           build-args: |
             PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
             PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=dev
           cache-to: type=gha,mode=max,scope=dev
 
@@ -905,6 +924,7 @@ jobs:
           build-args: |
             PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
             PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=slim
           cache-to: type=gha,mode=max,scope=slim
 
@@ -975,6 +995,12 @@ jobs:
           push: true
           tags: signal18/replication-manager:${{ steps.tag.outputs.tag }}-slim-rootless
           labels: ${{ steps.meta.outputs.labels }}
+          # the official signer key and the enterprise .sig, as the root images (#2519): without
+          # them the image signs with a throwaway local key and refuses every delivered plugin
+          build-args: |
+            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
+            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
+            PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=slim-rootless
           cache-to: type=gha,mode=max,scope=slim-rootless
 

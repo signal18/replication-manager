@@ -11,12 +11,12 @@ on:
         required: false
         default: ''
 
-# Match Jenkins concurrentBuild: false — queue builds, don't cancel
+# Match Jenkins concurrentBuild: false — queue builds, don't cancel. One group per tag: GitHub
+# keeps one pending run per group, so a group shared with the nightly cancelled a queued tag
+# build (v3.1.54). The signer push needs no group: concurrent publishers write different
+# directories and plugin-push retries on the latest main (#2519).
 concurrency:
-  # Shared with docker-build-push.yml build-nightly: the release publisher and the
-  # nightly publisher must never push to the plugin-signer repo concurrently.
-  # (Also still serializes release-vs-release re-dispatch, as before.)
-  group: plugin-signer-publish
+  group: build-packages-${{ github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -88,6 +88,10 @@ jobs:
           # other builds (docker/nightly/dev/osc/slim) leave PLUGIN_PUSH unset -> skip
           # (opt-in gate in the Makefile 'plugins' target).
           PLUGIN_PUSH: "ON"
+          # Every official build ships the .sig of the enterprise plugins (share/plugins) and this
+          # one publishes their binaries from the same build (#2519); the Makefile fails the build
+          # when one is missing.
+          PLUGIN_ENTERPRISE: "ON"
         run: |
           echo "::add-mask::${PLUGIN_SIGNER_USER}:${PLUGIN_SIGNER_TOKEN}"
           branch="${{ steps.buildtag.outputs.tag }}"
@@ -105,6 +109,10 @@ jobs:
           # other builds (docker/nightly/dev/osc/slim) leave PLUGIN_PUSH unset -> skip
           # (opt-in gate in the Makefile 'plugins' target).
           PLUGIN_PUSH: "ON"
+          # Every official build ships the .sig of the enterprise plugins (share/plugins) and this
+          # one publishes their binaries from the same build (#2519); the Makefile fails the build
+          # when one is missing.
+          PLUGIN_ENTERPRISE: "ON"
         run: |
           echo "::add-mask::${PLUGIN_SIGNER_USER}:${PLUGIN_SIGNER_TOKEN}"
           branch="${{ steps.buildtag.outputs.tag }}"

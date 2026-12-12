@@ -53,7 +53,8 @@ The modes differ in identity, expiry and delivery:
   - `packages/<uri>.tar.gz`, the tested package: the client downloads it, copies it into the
     replication-manager data directory and loads it with `license-pull` (Global Settings → Cloud
     Settings → Load licence package). This is how an air-gapped instance installs its licence.
-  - every plugin of the package (binary + `.sig`) under `plugins/`, the same layout as online.
+  - every plugin of the package (binary + `.sig`) under `plugins/`, the same layout as online
+    (the `.sig` there is not read by a pull: see the conflict below).
 
   A rebuild of the same seat stages nothing new: the package already in the repo is kept when its
   files and manifest match the new one apart from the build time (`samePackage`), so the `-pull`
@@ -71,9 +72,18 @@ The modes differ in identity, expiry and delivery:
   release plugins, no `license-pull` self-test — that exercises the air-gapped install path); the
   signed binary **and its `.sig`** are pushed into the instance's `-pull` repo
   `<domain>/<subdomain>-<zone>-pull` under `plugins/`, the same directory the enterprise plugins
-  live in. repman's next pull loads and verifies it against the embedded public key like any other
-  plugin (`VerifyPluginSignature` reads `<name>.sig`), so a version upgrade that changes the wire
-  gets a freshly-built, matching licence — the registered client never loses the licence on upgrade.
+  live in.
+
+  **Known conflict with the signature rule (#2519).** repman verifies a pulled plugin only against
+  the `.sig` its installed release ships (`<ShareDir>/plugins/<name>.sig`); a `.sig` in the `-pull`
+  repo is never used (`syncPluginsFromPull`, `server/server_git.go`, and the plugin loaders). A
+  per-seat licence plugin is built after the release, so no release ships its `.sig`: a registered
+  instance refuses it ("skipping pull plugin plugin-licence: cannot read signature"). The `.sig`
+  pushed next to it is not read. Open, not redesigned here. The existing signed artifact that does
+  not need an embedded `.sig` is the offline licence (`cloud18-license-file`, `license.json` +
+  `license.sig`, `server/license.go`): a per-instance payload verified with the release's public
+  key and bound to the instance's domain/sub-domain/zone. (The air-gapped `license-pull` path is
+  not affected: it extracts the package's `.sig` into `<ShareDir>/plugins`, where the verify reads.)
   The git token rides an `Authorization` header, never the remote URL or any error (F10); unchanged
   content (same wire/expiry already there) is a no-op.
 

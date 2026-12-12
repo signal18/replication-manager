@@ -11,10 +11,54 @@ package/repo publication, tag naming rules) see
 
 ## The rule
 
-> **Publishing is opt-in and single-owner.** A build publishes plugins **only** when it is
-> invoked with `PLUGIN_PUSH=ON`. Exactly one build sets it: the **tag-triggered package build**.
-> Every other build (docker images, nightly, dev, osc, slim, …) leaves `PLUGIN_PUSH` unset and
-> therefore **skips** publishing.
+> **Publishing is opt-in and single-owner per channel.** A build publishes plugins **only** when
+> it is invoked with `PLUGIN_PUSH=ON`. Two builds set it, one per channel: the **tag-triggered
+> package build** (release) and the **nightly image** (`PLUGIN_CHANNEL=nightly`). Every other build
+> (release images, dev, osc, slim, …) leaves `PLUGIN_PUSH` unset and therefore **skips**
+> publishing.
+
+## Publishing and the queue (#2519)
+
+**No shared concurrency group.** The package build and the nightly image used to share the group
+`plugin-signer-publish`; GitHub keeps one pending run per group, so a queued nightly cancelled the
+queued v3.1.54 package build. Publishers write different directories, so the group is gone: the
+package build is grouped per tag, and `plugin-push` retries up to 5 times, each time on the latest
+`main` (reset, copy the set again, commit, push). A push that still fails fails the publishing build
+(the release would otherwise ship the `.sig` of an unpublished set).
+
+## The signature rule (#2519)
+
+> **A plugin is verified only against the `.sig` its installed release ships**
+> (`<ShareDir>/plugins/<name>.sig`, with `plugin-signing.pub`), never against a `.sig` from the
+> `-pull` repository. The back office delivers **binaries only** (the enterprise set by
+> subscription).
+
+Two consequences for the builds:
+
+- **Reproducible plugin builds.** The release images and the package are separate builds of the
+  same tag, and the set the back office delivers comes from the package build. Every plugin is
+  built with `-trimpath -buildvcs=false` (`PLUGIN_BUILD_FLAGS`), an empty Go build ID
+  (`-ldflags -buildid=`: a Docker build and a runner build of the same source gave different IDs
+  for every replication plugin) and the exact toolchain of
+  `go.mod`'s `go` line (`GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN)`; the runner's `setup-go 1.26` and the
+  images' `golang:1.26` can be patch releases apart), so no absolute build path, VCS stamp or
+  toolchain difference enters the binary and every build of the tag gives the same bytes.
+  Before #2519 the binaries carried the runner's path: all 31 public plugins published for 4.0.2
+  failed verification against the `.sig` of the 4.0.2 `-pro` image (WARN0206).
+- **Enterprise plugins in every official build.** The package build, the release images (root and
+  rootless) and the nightly images build with `PLUGIN_ENTERPRISE=ON`: the release ships the `.sig`
+  of every enterprise plugin (never the binaries: the images copy `share/` only, the packages
+  `share/` and the server binary), and the publishing build pushes the enterprise binaries of that
+  same build to `enterprise/`. A publishing build without the switch, without signer credentials,
+  or with an enterprise plugin that fails to build or sign, **fails** instead of printing a line.
+- **Never an enterprise binary in a public artifact.** The images and packages are public (the
+  release archives hold the replication-manager binaries only); the enterprise binaries go to the private signer repository only. `make
+  plugins-enterprise` writes their names to `share/plugins/enterprise-plugins.list`, and
+  `share/scripts/check_no_enterprise_binaries.sh` fails the build when a file of one of those names
+  (or its `.manifest.json`) is in an image (last step of every Dockerfile that ships `share/`), in
+  the package content or the built `.deb`/`.rpm` (`package_linux.sh`). The official Dockerfiles
+  and `package_linux.sh` pass `--require`: built with the enterprise plugins, a missing list fails
+  the check instead of turning it off.
 
 ## Why the package build is the publisher
 
@@ -64,9 +108,9 @@ targets for the paths involved.)
 
 Publishing follows wherever the package build compiles. To publish plugins for a new arch, add it
 to the package build's per-arch sequence (`build-packages.yml`) — do **not** add `PLUGIN_PUSH=ON`
-to any other workflow.
+to any other workflow (the nightly image is the nightly channel's publisher).
 
-## Enterprise plugins on dev builds (`PLUGIN_ENTERPRISE`, #2475)
+## Enterprise plugins (`PLUGIN_ENTERPRISE`, #2475, #2519)
 
 The enterprise plugins are closed source: each one is a Go module of the private signer
 repository, `source/<name>/` (`main.go`, `<name>.manifest.json`, `go.mod`). They are never in
@@ -82,17 +126,21 @@ before.
 What the `plugins-enterprise` target does, for every `source/<name>/` holding a `go.mod` and a
 `main.go`:
 
-1. Copies its `go.mod`/`go.sum` to `build/plugins-enterprise/<name>.{mod,sum}`, the
-   `replace ... => ../../../replication-manager` lines rewritten to the checkout being built
-   (`$(CURDIR)`), and builds with `go build -modfile=<that copy> -mod=mod`: the plugin is
-   compiled against **this** checkout, whatever directory the signer clone sits in. Nothing is
-   written inside the clone (`plugin-push` commits the clone with `git add -A`).
+1. Copies the source (the signer branch's, or the clone's `source/`) to
+   `build/plugins-enterprise-src/source/`, rewrites each copied `replace ... =>
+   ../../../replication-manager` to `../../../..` (this checkout, by a relative, fixed path), and
+   builds there with `go build -mod=mod`: the plugin is compiled against **this** checkout,
+   whatever directory the signer clone sits in. The build info records replace paths as written,
+   so the relative path keeps the enterprise binaries reproducible wherever the checkout sits
+   (an absolute one made the image and package builds differ, #2519). Nothing is written inside
+   the clone (`plugin-push` commits the clone with `git add -A`).
 2. Writes the binary to `build/plugins/<name>` (same static, `CGO_ENABLED=0` flags as the public
    plugins), signs it with the same key (`share/plugins/<name>.sig`), and copies
    `<name>.manifest.json` next to the binary, where repman reads the sidecar.
 3. A plugin that fails to build or sign gets an `ERROR` line, its outputs are removed, and the
    loop goes on: the other enterprise plugins and the public set are unaffected, and `make`
-   still succeeds. The last lines list what was built and what was not.
+   still succeeds, except in a publishing build (`PLUGIN_PUSH=ON`), which then fails. The last
+   lines list what was built and what was not.
 4. Refused before any build, with an `ERROR` line: a `source/<name>/` named like a public
    plugin (it could otherwise overwrite or, on failure, remove the public binary and its
    `.sig`), and a module that requires replication-manager with no `replace` the rewrite turns
@@ -109,9 +157,17 @@ Who sets the switch:
 |---|---|---|
 | dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; `build/plugins` is copied into the image |
 | dev instance (`docker/dev/run.sh`, `restart.sh`) | `ON` unless set in the environment | built only when the credentials are in the container environment; otherwise public only |
-| release, nightly, package builds | unset (`OFF`) | unchanged |
+| package build (`build-packages.yml`), release images, nightly images (`docker-build-push.yml`) | `ON` | the `.sig` of every enterprise plugin in `share/plugins` (shipped); the publishing build pushes the binaries, `.sig` and manifest to `enterprise/` |
+| a local `make` | unset (`OFF`) | public plugins only |
 
-The enterprise binaries are **not** published by `plugin-push` (it publishes the public log
-plugins only); the CRM-gated enterprise channel of the signer repository stays its own
-script's job. The signer clone itself (signing key, source) never enters an image: it lives in
+**The enterprise list.** `plugins-enterprise` removes `share/plugins/enterprise-plugins.list`, then
+writes the name of each enterprise plugin before building it (a failed one is listed too).
+`share/scripts/check_no_enterprise_binaries.sh [--require] <list> <dir|->` fails when a file named
+after one of them, or its `.manifest.json`, is in the tree (or in a listing on stdin); `<name>.sig`
+is allowed.
+
+`plugin-push` publishes the enterprise binaries in `enterprise/` of the set's directory, each
+with its `.sig` and manifest (the `.sig` there is the build's record; instances verify against the
+copy their release ships). The back office copies `enterprise/` only to the instances whose plan
+includes the enterprise plugins. The signer clone itself (signing key, source) never enters an image: it lives in
 the builder stage's `PLUGIN_KEY_DIR`, and only `build/plugins` and `share/plugins` are copied.
