@@ -257,8 +257,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 
 	// The saved master, before any other arming: a start or a reload forgot the master, the saved
 	// one is master again unless what this pass reads shows that the master changed meanwhile
-	// (#2508, cluster_topo_saved_master.go). Before TopologyClusterDown: a master re-declared on the
-	// first pass is no "cluster down" (ERR00021) on it.
+	// (#2508, cluster_topo_saved_master.go). Before TopologyClusterDown: the pass that re-declares
+	// it raises no "cluster down" (ERR00021).
 	cluster.restoreSavedMaster()
 
 	// Wait for at least one full monitoring pass so every server's IsSlave

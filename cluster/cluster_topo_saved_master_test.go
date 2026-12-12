@@ -553,8 +553,8 @@ func TestSavedMasterPersistentState(t *testing.T) {
 	}
 }
 
-// A reload keeps the record in memory and owes its decision again; after ForgetSavedMaster it decides
-// as the first start after an upgrade.
+// A reload keeps the record in memory and owes its decision again; after ForgetSavedMasterAsUpgrade it
+// decides as the first start after an upgrade, after ForgetSavedMaster it has no saved master at all.
 func TestSavedMasterReload(t *testing.T) {
 	a := armingServer("a", "10.0.0.1", 1)
 	cl := newArmingTestCluster(config.TopoMasterSlave, a)
@@ -565,10 +565,16 @@ func TestSavedMasterReload(t *testing.T) {
 	if saved, pending, legacy := cl.savedMaster.get(); saved != a.URL || !pending || legacy {
 		t.Fatalf("reload: %q pending %t legacy %t, want a owed its decision", saved, pending, legacy)
 	}
-	cl.ForgetSavedMaster()
+	cl.ForgetSavedMasterAsUpgrade()
 	cl.savedMasterAtStart(nil, false)
 	if saved, pending, legacy := cl.savedMaster.get(); saved != "" || pending || !legacy {
-		t.Fatalf("reload after ForgetSavedMaster: %q pending %t legacy %t, want the upgrade decision", saved, pending, legacy)
+		t.Fatalf("reload after ForgetSavedMasterAsUpgrade: %q pending %t legacy %t, want the upgrade decision", saved, pending, legacy)
+	}
+	cl.savedMaster.record(a.URL)
+	cl.ForgetSavedMaster()
+	cl.savedMasterAtStart(nil, false)
+	if saved, pending, legacy := cl.savedMaster.get(); saved != "" || pending || legacy {
+		t.Fatalf("reload after ForgetSavedMaster: %q pending %t legacy %t, want nothing saved, nothing owed", saved, pending, legacy)
 	}
 }
 

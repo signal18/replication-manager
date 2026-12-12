@@ -370,6 +370,8 @@ func (regtest *RegTest) TestFirstArmingSlotsAlone(cl *cluster.Cluster, conf stri
 		return fa.fail("%s not down with one WAL sender or slot counted on %s (%d counted)", standby, primary, fa.server(primary).BinlogDumpThreads)
 	}
 	fa.logf("%s stopped, %s keeps only the unused replication slot %s: 1 counted", standby, primary, firstArmingSlot)
+	// the slot alone, with no saved master: a restart re-declares the saved primary (#2508 rule 3)
+	cl.ForgetSavedMaster()
 	fa.freshStart(*cl.Conf)
 	for deadline := time.Now().Add(firstArmingQuiet); time.Now().Before(deadline); time.Sleep(time.Second) {
 		if m := cl.GetMaster(); m != nil {

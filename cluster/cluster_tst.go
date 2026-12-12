@@ -1062,11 +1062,19 @@ func (cluster *Cluster) ForgetTopology() error {
 	return nil
 }
 
-// ForgetSavedMaster makes the next reload (ReloadConfig, a regression test's fresh start) decide as
-// the first start after an upgrade from a release that saved no master (#2508): no saved master, the
-// server answering alone, not a replica, is armed. Memory only: clusterstate.json is written by the
-// config-sync gate alone (T25), and from what is in memory.
+// ForgetSavedMaster makes the next reload (ReloadConfig, a regression test's fresh start) start with
+// no saved master, as a cluster that never had one (#2508): the replicas' proof alone arms its master,
+// the case of the first-arming tests. Memory only: clusterstate.json is written by the config-sync
+// gate alone (T25), and from what is in memory.
 func (cluster *Cluster) ForgetSavedMaster() {
+	cluster.savedMaster.forgetNextReload()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Saved master forgotten: the next reload starts with none")
+}
+
+// ForgetSavedMasterAsUpgrade makes the next reload decide as the first start after an upgrade from a
+// release that saved no master (#2508): the server answering alone, not a replica, is armed. Memory
+// only, as ForgetSavedMaster.
+func (cluster *Cluster) ForgetSavedMasterAsUpgrade() {
 	cluster.savedMaster.upgradeNextReload()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Saved master forgotten: the next reload decides as the first start after an upgrade")
 }

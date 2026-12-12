@@ -147,7 +147,10 @@ targets whose master is the server its replicas replicate from (master-slave, Co
 binlog server, PostgreSQL streaming and logical: `keepsSavedMaster`), it now carries the master armed by
 the discovery, updated when the master changes (a failover, a switchover: T17), kept while the master is
 lost, emptied by a deliberate action (a replication bootstrap or its cleanup, the unprovision of the
-cluster). Galera and the other targets keep their `lastmaster` as before. The in-memory `lastmaster`
+cluster). Removing a replica's link (reset-slave-all) does not empty it: the master stays the master
+(rule 2) and is saved; and a cleanup that leaves a replica's link defined (it stops every channel and
+removes none, T27) is followed by the proof of that link at the next pass, which arms and saves its master
+again. Galera and the other targets keep their `lastmaster` as before. The in-memory `lastmaster`
 pointer keeps its meaning (the master seen when the cluster went down, which the rejoin re-crowns): it is
 not moved by this, so the rejoin's "rediscovering same master from last seen master" path acts in the same
 situations as before (it would otherwise act on the minority after a split, and re-crown a contested
@@ -228,5 +231,9 @@ all (a new cluster, a working directory lost) is not an upgrade: the proof rule 
 - Unit: `cluster/cluster_topo_saved_master_test.go`.
 - Regtests, run by name on a master and its replicas: `testSavedMasterReplicasDown` (fails before the
   change), `testSavedMasterChanged` (switchover with the saved master frozen, `FreezeSavedMaster`),
-  `testSavedMasterUpgrade` (`ForgetSavedMaster`). A real restart of replication-manager: the same cases
-  with the replicas stopped before the restart.
+  `testSavedMasterUpgrade` (`ForgetSavedMasterAsUpgrade`). A real restart of replication-manager: the same
+  cases with the replicas stopped before the restart.
+- The first-arming tests whose case is a cluster with no master (`testFirstArmingTwoStandalone`,
+  `testFirstArmingDumpCountAlone`, `testFirstArmingSlotsAlone`) forget the saved master before their fresh
+  start (`ForgetSavedMaster`): otherwise the fresh start re-declares the master the servers had, as a
+  restart now does (for `testFirstArmingSlotsAlone`, the primary with its standby stopped).

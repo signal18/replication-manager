@@ -17,7 +17,7 @@ import (
 //     and points the old master and the other replicas to it; then a fresh start: the saved master, now
 //     a replica, is dropped (WARN0389) and the new master is armed from its replicas, then saved.
 //   - testSavedMasterUpgrade: the first start after an upgrade from a release that saved no master
-//     (ForgetSavedMaster), every replica stopped: the master, the only server answering and not a
+//     (ForgetSavedMasterAsUpgrade), every replica stopped: the master, the only server answering and not a
 //     replica, is armed (CINF0045) and saved; the replicas are started again at the end.
 
 // TestSavedMasterChanged: a master changed while the saved one was not updated is not re-declared: the
@@ -96,7 +96,7 @@ func (regtest *RegTest) TestSavedMasterUpgrade(cl *cluster.Cluster, conf string,
 	if !down {
 		return false
 	}
-	cl.ForgetSavedMaster()
+	cl.ForgetSavedMasterAsUpgrade()
 	if !fa.armedWithReplicasDown(master, "CINF0045") {
 		return false
 	}

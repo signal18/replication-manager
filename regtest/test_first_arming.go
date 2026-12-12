@@ -632,6 +632,9 @@ func (fa firstArming) standalonePair() string {
 // then that ERR00010 and ERR00012 are open. A master armed meanwhile fails it with the binlog dump
 // sessions open on that server, which tell whose session was counted as a replica.
 func (fa firstArming) noMasterAfterFreshStart() bool {
+	// a cluster with no master: none saved either, or the fresh start re-declares the master the
+	// servers had before (the saved master, #2508 rule 3)
+	fa.cl.ForgetSavedMaster()
 	fa.freshStart(*fa.cl.Conf)
 	for deadline := time.Now().Add(firstArmingQuiet); time.Now().Before(deadline); time.Sleep(time.Second) {
 		if m := fa.cl.GetMaster(); m != nil {

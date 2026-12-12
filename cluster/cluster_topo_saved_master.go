@@ -58,8 +58,12 @@ type savedMasterTrack struct {
 	waitLogged bool
 	// verdictWaits: the passes this decision waited for servers not read yet (savedMasterVerdictWaits)
 	verdictWaits int
-	// upgradeAtReload: the next reload decides as the first start after an upgrade (ForgetSavedMaster)
+	// upgradeAtReload: the next reload decides as the first start after an upgrade
+	// (ForgetSavedMasterAsUpgrade)
 	upgradeAtReload bool
+	// forgetAtReload: the next reload starts with no saved master, as a cluster that never had one
+	// (ForgetSavedMaster)
+	forgetAtReload bool
 	// frozen: the record is not updated until the next reload (FreezeSavedMaster): a regression test
 	// changes the master as if replication-manager were stopped meanwhile
 	frozen bool
@@ -89,6 +93,9 @@ func (t *savedMasterTrack) reload(replicated bool) {
 	defer t.mu.Unlock()
 	if t.upgradeAtReload {
 		t.url, t.legacy, t.upgradeAtReload = "", true, false
+	}
+	if t.forgetAtReload {
+		t.url, t.legacy, t.forgetAtReload = "", false, false
 	}
 	t.replicated = replicated
 	t.pending, t.waitLogged, t.frozen, t.verdictWaits = t.url != "" && replicated, false, false, 0
@@ -160,7 +167,13 @@ func (t *savedMasterTrack) logWait() bool {
 func (t *savedMasterTrack) upgradeNextReload() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.upgradeAtReload = true
+	t.upgradeAtReload, t.forgetAtReload = true, false
+}
+
+func (t *savedMasterTrack) forgetNextReload() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.forgetAtReload, t.upgradeAtReload = true, false
 }
 
 func (t *savedMasterTrack) freeze() {
