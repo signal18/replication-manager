@@ -5,6 +5,26 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.55] - Unreleased
+
+A licence release of the 3.1 line: no change of topology, monitoring or failover behaviour.
+
+### Added
+- The licence a registered instance receives is applied by itself (#2525). replication-manager reads the
+  signed licence file its delivery repository brings at every pull (and with a loaded package), checks its
+  signature and that it was issued for this instance, with no setting (`cloud18-license-file` stays as an
+  override). A valid licence of a paid plan grants the paid features, with or without a Cloud18 account,
+  and never replaces the plan the instance requested. **Cloud18 → Licence** shows its plan, kind and end.
+- Licence end, the same for the licence file and the licence plugin (#2525): WARN0315 30 days before the
+  end, WARN0316 during the two-month renewal grace (everything keeps working), ERR00122 after it
+  (arbitration off, a standby monitor paused). The databases, their monitoring and their failover are never
+  affected. Each state says what to do, and a renewed licence clears it at the next pull, no restart.
+
+### Changed
+- The licence states are states of the instance, opened once from the best licence it holds, no longer
+  one state per database server in the cluster's HA view (#2525). A licence file that is refused keeps the
+  licence held before (GWARN015 says why) instead of falling back to the free plan.
+
 ## [3.1.54] - 2026-12-12
 
 A security and fix release of the 3.1 line.
