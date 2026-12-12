@@ -10,7 +10,9 @@ RUN apt-get update && apt-get -y install curl ca-certificates && \
 COPY . .
 ARG PLUGIN_SIGNER_USER=""
 ARG PLUGIN_SIGNER_TOKEN=""
-RUN make osc cli PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
+# ON in the official builds (#2519): the image ships the .sig of the enterprise plugins
+ARG PLUGIN_ENTERPRISE="OFF"
+RUN make osc cli PLUGIN_ENTERPRISE="$PLUGIN_ENTERPRISE" PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN"
 RUN go install github.com/moul/gotty-client/cmd/gotty-client@v1.10.0
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
@@ -55,6 +57,8 @@ RUN apt-get update && apt-get -y install mydumper ca-certificates restic mariadb
 COPY --from=sysbench /sysbench/usr/ /usr/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc/local/config.toml.docker /usr/share/replication-manager/config.toml.default
+# A public image: the .sig of the enterprise plugins, never their binaries (#2519)
+RUN sh /usr/share/replication-manager/scripts/check_no_enterprise_binaries.sh /usr/share/replication-manager/plugins/enterprise-plugins.list /
 RUN groupadd -g 10001 repman \
   && useradd -r -u 10001 -g repman -d /var/lib/replication-manager -s /usr/sbin/nologin repman \
   && chown -R repman:repman /etc/replication-manager /etc/replication-manager/cluster.d /var/lib/replication-manager \

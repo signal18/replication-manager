@@ -119,6 +119,12 @@ WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 
+# Every plugin build is reproducible (#2519): no absolute build path and no VCS stamp in the
+# binary. A plugin is verified only against the .sig its installed release ships
+# (ShareDir/plugins), while the set the back office delivers is published by another build (the
+# package build): both builds must give the same bytes from the same source and Go toolchain.
+PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
+
 # ---- Plugin signing keys & distribution repo --------------------------------
 # PLUGIN_SIGNER_REPO layout (per OS/arch, per wire protocol version):
 #
@@ -196,11 +202,16 @@ endif
 # reliable than Make timestamp tracking (Docker COPY flattens all mtimes).
 .PHONY: plugins
 plugins: $(PLUGIN_SIGNER_BIN)
+	@if [ "$(PLUGIN_PUSH)" = "ON" ] && [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
+		echo "ERROR: PLUGIN_PUSH=ON publishes the plugin set: set PLUGIN_ENTERPRISE=ON too, or the"; \
+		echo "  published set has no enterprise plugins and every subscriber loses them (#2519)"; \
+		exit 1; \
+	fi
 	@mkdir -p $(PLUGIN_BINDIR)
 	@for name in $(PLUGIN_NAMES); do \
 		echo "Building plugin: $$name"; \
 		env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-		  go build -v \
+		  go build -v $(PLUGIN_BUILD_FLAGS) \
 		    --ldflags "-extldflags '-static' -w -s" \
 		    -o $(PLUGIN_BINDIR)/$$name \
 		    ./cluster/logplugin/plugins/$$name/... || exit 1; \
@@ -209,7 +220,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		name=replplugin-$$(basename $$dir); \
 		echo "Building replication plugin: $$name"; \
 		(cd $$dir && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-		  go build \
+		  go build $(PLUGIN_BUILD_FLAGS) \
 		    --ldflags "-extldflags '-static' -w -s" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
@@ -217,7 +228,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		name=archiveplugin-$$(basename $$dir); \
 		echo "Building archive plugin: $$name"; \
 		(cd $$dir && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-		  go build \
+		  go build $(PLUGIN_BUILD_FLAGS) \
 		    --ldflags "-extldflags '-static' -w -s" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
@@ -242,7 +253,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	fi
 	@mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR)
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-	  go build \
+	  go build $(PLUGIN_BUILD_FLAGS) \
 	    --ldflags "-extldflags '-static' -w -s -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
@@ -352,8 +363,13 @@ plugin-sigs: plugin-keys
 # THIS checkout, signed with the same key as the public plugins (.sig in share/plugins), its
 # <name>.manifest.json copied next to the binary (where repman reads it).
 #
-# Opt-in, like PLUGIN_PUSH: the release, nightly and package builds also hold the credentials
-# and stay as they are; the dev image and the dev scripts (docker/dev) set it. Without the
+# On in every official build (#2519): the package build, the release images and the nightly
+# image set PLUGIN_ENTERPRISE=ON, so the release ships the .sig of every enterprise plugin in
+# share/plugins (the only signature an instance verifies against; the binaries are never in the
+# package or image, the back office delivers them by subscription), and the publishing build
+# pushes the enterprise binaries of that same build. A publishing build (PLUGIN_PUSH=ON) without
+# the switch, without credentials, or with an enterprise plugin that fails to build or sign,
+# fails. The dev image and the dev scripts (docker/dev) set it too. A local build without the
 # switch or without credentials: public plugins only, one line says so.
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
@@ -364,11 +380,11 @@ plugin-sigs: plugin-keys
 # clone: plugin-push commits it with git add -A.
 # -mod=mod may download modules: an offline build fails that plugin only.
 # A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
-# the other enterprise plugins and the public set are unaffected. A source/<name>/ named like a
-# public plugin is refused (ERROR), so it can never overwrite or remove the public one, and so is
-# a module that requires replication-manager without a replace the rewrite turns into this
-# checkout. An enterprise plugin removed from the signer source stays in build/plugins and
-# share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
+# the other enterprise plugins and the public set are unaffected (a publishing build then fails).
+# A source/<name>/ named like a public plugin is refused (ERROR), so it can never overwrite or
+# remove the public one, and so is a module that requires replication-manager without a replace
+# the rewrite turns into this checkout. An enterprise plugin removed from the signer source stays
+# in build/plugins and share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
 PLUGIN_ENTERPRISE         ?= OFF
 PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
 PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
@@ -382,6 +398,10 @@ PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
 PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 2>/dev/null || echo main)
 PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
 PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
+# The names of the enterprise plugins of this build (#2519), shipped in share/plugins: the public
+# artifacts carry their .sig, never their binaries, and share/scripts/check_no_enterprise_binaries.sh
+# reads this list to fail an image or a package that would hold one.
+PLUGIN_ENTERPRISE_LIST    := $(PLUGIN_SIG_DIR)/enterprise-plugins.list
 
 # The keys (and the clone) only when the switch is on: off, the target prints its line only.
 ifeq ($(PLUGIN_ENTERPRISE),ON)
@@ -392,8 +412,10 @@ plugins-enterprise:
 		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
 	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
 		echo "No signer credentials (PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN) -- enterprise plugins skipped, public plugins only"; \
+		if [ "$(PLUGIN_PUSH)" = "ON" ]; then echo "ERROR: a publishing build (PLUGIN_PUSH=ON) needs the enterprise plugins"; exit 1; fi; \
 	elif [ ! -d "$(PLUGIN_ENTERPRISE_SRC_DIR)" ]; then \
 		echo "ERROR: the signer repo clone has no source/ directory -- enterprise plugins skipped"; \
+		if [ "$(PLUGIN_PUSH)" = "ON" ]; then exit 1; fi; \
 	else \
 		if [ "$(origin PLUGIN_SIGNER_SOURCE_BRANCH)" = "file" ]; then \
 			echo "Signer source branch $$(sh share/scripts/signer_source_branch.sh --why)"; \
@@ -415,7 +437,7 @@ plugins-enterprise:
 		else \
 			echo "Enterprise plugin source: signer main"; \
 		fi; \
-		built=""; failed=""; \
+		built=""; failed=""; : > "$(PLUGIN_ENTERPRISE_LIST)"; \
 		for dir in "$$src"/*/; do \
 			dir=$${dir%/}; name=$$(basename "$$dir"); \
 			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
@@ -423,6 +445,7 @@ plugins-enterprise:
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
 				continue;; esac; \
+			echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
 			echo "Building enterprise plugin: $$name"; \
 			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
 			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' \
@@ -433,7 +456,7 @@ plugins-enterprise:
 				continue; fi; \
 			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
 			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
-			      go build -tags enterprise -modfile="$$mod" -mod=mod \
+			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -modfile="$$mod" -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s" \
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
 			   && $(PLUGIN_SIGNER_BIN) sign \
@@ -453,15 +476,19 @@ plugins-enterprise:
 		done; \
 		echo "Enterprise plugins built and signed:$${built:- none}"; \
 		if [ -n "$$failed" ]; then echo "ERROR: enterprise plugins NOT built:$$failed"; fi; \
+		if [ "$(PLUGIN_PUSH)" = "ON" ] && { [ -n "$$failed" ] || [ -z "$$built" ]; }; then \
+			echo "ERROR: a publishing build (PLUGIN_PUSH=ON) publishes every enterprise plugin or fails (#2519)"; exit 1; \
+		fi; \
 	fi
 
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/wire-v$(WIRE_VERSION)/          + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink — one latest set per wire)
 #   enterprise plugins: the same dir + enterprise/
-# The public .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
-# delivers binaries only and the instance verifies against the package .sig. Binary and
-# .sig come from this same build, so they match.
+# The .sig are NOT delivered to instances: they ship with the package/image (ShareDir), the BO
+# delivers binaries only, and an instance verifies each binary against its release's .sig only.
+# The images and the package are separate builds of the same tag: the plugin builds are
+# reproducible (PLUGIN_BUILD_FLAGS), so every one of them ships the .sig of these binaries.
 #
 # Enterprise plugins go to their own directory, enterprise/ under the same wire dir, each with
 # its .sig and its manifest: the BO copies wire-v<N>/ to every instance and wire-v<N>/enterprise/
@@ -518,6 +545,7 @@ plugins-clean:
 	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_MODDIR)
 	rm -f $(PLUGIN_SIGNER_BIN)
 	rm -f $(PLUGIN_SIG_DIR)/plugin-*.sig
+	rm -f $(PLUGIN_ENTERPRISE_LIST)
 	rm -rf $(PLUGIN_SIGNER_CLONE)
 
 

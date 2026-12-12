@@ -50,5 +50,24 @@ for type in deb rpm; do
   done
 done
 
+# The packages are public: the .sig of the enterprise plugins, never their binaries (#2519).
+# Their content is share/ and build/binaries (nfpm/*.yaml); the built packages are listed too.
+echo "# Checking the packages hold no enterprise plugin binary"
+list=share/plugins/enterprise-plugins.list
+sh share/scripts/check_no_enterprise_binaries.sh "$list" share
+sh share/scripts/check_no_enterprise_binaries.sh "$list" build/binaries
+for pkg in build/release/*.deb; do
+  [ -f "$pkg" ] || continue
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb -c "$pkg" | sh share/scripts/check_no_enterprise_binaries.sh "$list" -
+  fi
+done
+for pkg in build/release/*.rpm; do
+  [ -f "$pkg" ] || continue
+  if command -v rpm >/dev/null 2>&1; then
+    rpm -qpl "$pkg" 2>/dev/null | sh share/scripts/check_no_enterprise_binaries.sh "$list" -
+  fi
+done
+
 echo "# Build complete"
 rm -rf "$builddir"/package/

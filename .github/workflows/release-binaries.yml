@@ -126,6 +126,25 @@ jobs:
             fi
           done
 
+      # The release archives are public: each holds its one replication-manager binary, never a
+      # plugin (the enterprise plugin binaries go to the private signer repository only, #2519).
+      - name: Check the archives hold only their binary
+        run: |
+          cd build/binaries
+          for a in *.tar.gz *.zip; do
+            [ -f "$a" ] || continue
+            case "$a" in
+              *.tar.gz) entries=$(tar -tzf "$a") ;;
+              *.zip) entries=$(unzip -Z1 "$a") ;;
+            esac
+            n=$(printf '%s\n' "$entries" | grep -c .)
+            case "$entries" in replication-manager*) ;; *) n=0 ;; esac
+            if [ "$n" -ne 1 ]; then
+              echo "ERROR: $a must hold its one replication-manager binary, holds: $entries" >&2
+              exit 1
+            fi
+          done
+
       - name: Upload binaries to release
         uses: softprops/action-gh-release@v2
         with:

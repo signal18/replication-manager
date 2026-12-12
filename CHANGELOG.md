@@ -5,6 +5,29 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.3] - Unreleased
+
+A plugin delivery release of the 4.0 line: no change of topology, monitoring or failover behaviour.
+
+### Fixed
+- Plugins delivered to Docker instances verify again (#2519). The plugin set a registered instance receives
+  was built apart from its image, and the builds were not reproducible (each one embedded its build path), so
+  an image refused every delivered plugin with WARN0206 "signature mismatch". Plugin builds are now
+  reproducible, so every official image and package of a release ships the signatures of the exact plugins
+  delivered for it.
+- The rootless images are built with the official signing key, like the other images, so they accept the
+  delivered plugins.
+
+### Added
+- Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
+  the signatures of the enterprise plugins, never their binaries; the binaries are delivered to the instances
+  whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
+  public image, package or archive that would hold an enterprise plugin binary, fails.
+
+### Upgrade notes
+- A plugin is verified only against the signatures its installed release ships: an instance receives the
+  enterprise plugins once it runs 4.0.3 or later, the release that ships their signatures.
+
 ## [4.0.2] - 2026-12-12
 
 A security release of the 4.0 line: 4.0.1 with authorization fixes only, no change of topology, monitoring or

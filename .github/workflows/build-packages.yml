@@ -88,6 +88,10 @@ jobs:
           # other builds (docker/nightly/dev/osc/slim) leave PLUGIN_PUSH unset -> skip
           # (opt-in gate in the Makefile 'plugins' target).
           PLUGIN_PUSH: "ON"
+          # Every official build ships the .sig of the enterprise plugins (share/plugins) and this
+          # one publishes their binaries from the same build (#2519); the Makefile fails the build
+          # when one is missing.
+          PLUGIN_ENTERPRISE: "ON"
         run: |
           echo "::add-mask::${PLUGIN_SIGNER_USER}:${PLUGIN_SIGNER_TOKEN}"
           branch="${{ steps.buildtag.outputs.tag }}"
@@ -105,6 +109,10 @@ jobs:
           # other builds (docker/nightly/dev/osc/slim) leave PLUGIN_PUSH unset -> skip
           # (opt-in gate in the Makefile 'plugins' target).
           PLUGIN_PUSH: "ON"
+          # Every official build ships the .sig of the enterprise plugins (share/plugins) and this
+          # one publishes their binaries from the same build (#2519); the Makefile fails the build
+          # when one is missing.
+          PLUGIN_ENTERPRISE: "ON"
         run: |
           echo "::add-mask::${PLUGIN_SIGNER_USER}:${PLUGIN_SIGNER_TOKEN}"
           branch="${{ steps.buildtag.outputs.tag }}"
