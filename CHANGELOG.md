@@ -5,6 +5,59 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.54] - unreleased
+
+A security and fix release of the 3.1 line.
+
+### Security
+- API: authorization checks on cluster routes. The topology, server, proxy and app reads, the tag and graphite
+  filter list reads, the lost events route and the usage pushes of a cluster check the cluster's ACL as their
+  sibling routes do. The reads every user of the cluster sees need no extra grant; the lost events need
+  `db-show-logs` or `cluster-failover`; the usage pushes need `cluster-resource-sensor`, which the jobs and
+  sensor tokens carry.
+- API: authorization checks on the certificates, tools and settings reload routes of a cluster
+  (`cluster-show-certificates`, `cluster-show-agents`, `cluster-settings`).
+- API: authorization checks on the security remediation routes: the plan needs `db-show-variables` or
+  `cluster-settings`, a tag fix `db-config-flag`, a state fix `cluster-settings`.
+- Swagger lists the 403 answer of these routes.
+
+### Fixed
+- Backup encryption: a split dump backup is taken again with `backup-encryption` on; staging and child clusters
+  seed from a parent whose logical backups are encrypted (decrypted into owner-only temporary copies, removed
+  after use); a restore takes the newer of a plaintext backup left from before encryption and its encrypted
+  form, never the stale plaintext one.
+- Child and staging seed: a parent logical backup that failed or still runs is never restored; the seed is
+  refused with the reason.
+- Dynamic configuration of a database server: a line of a configuration file that only mentions a command is
+  skipped with a warning; it ended the parse and lost the commands of the tags read after it.
+- Server variables are refilled in place and the last complete read is kept when a read fails: a CDC link no
+  longer sees `log_bin` missing during a refresh and raises a false error.
+- Login: a session is again the account's on every cluster where the account has one, as before 3.1.52; the
+  login path follows the account's stored password, never a grant; the instance-wide admin pages take the
+  instance's own admin only.
+- Switching a server read-only or read-write without a connection returns an error instead of stopping
+  replication-manager.
+- Database servers added or removed through the API are kept in the dynamic configuration and reach the peers;
+  a server of the system configuration cannot be removed (HTTP 409); an add takes one more node of the
+  cluster's per-node plan and is refused with HTTP 409 when the plan cannot grow. The drop routes return their
+  errors (404, 409) instead of 200.
+- Clusters added through the API get their own copy of the default settings maps: a setting changed on one of
+  them no longer reaches the others.
+- The embedded Carbon no longer limits replication-manager to one CPU core; a physical backup compresses in
+  parallel.
+- MySQL 8.0 and 8.4 semi-synchronous replication loads the source and replica plugins.
+- Support chat: a held support login is logged once, not retried for 10 minutes by the instance's own logins.
+- Login page: Tab from the username reaches the password field.
+- Regression tests: a panicking test is a FAIL of that test with its configuration restored; a bench panic no
+  longer stops replication-manager.
+
+### Upgrade notes
+- **Users without a grant on a cluster now get HTTP 403** on these routes where they could read them before.
+  A user of another cluster, or a token of another instance, needs a grant on the cluster it reads.
+- **Cross-instance CDC status**: an instance that reads the CDC status of a remote cluster needs that remote
+  cluster's grant for its account.
+- **Crash viewer (lost events)**: needs `db-show-logs` or `cluster-failover` on the cluster.
+
 ## [3.1.23] - 2026-03-24
 
 ### Added
