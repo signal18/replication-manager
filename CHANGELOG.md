@@ -5,6 +5,28 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.2] - unreleased
+
+A security release of the 4.0 line: 4.0.1 with authorization fixes only, no change of topology, monitoring or
+failover behaviour.
+
+### Security
+- API: authorization checks on cluster routes. The topology, server, proxy and app reads, the tag and graphite
+  filter list reads, the lost events route and the usage pushes of a cluster check the cluster's ACL as their
+  sibling routes do. The reads every user of the cluster sees need no extra grant; the lost events need
+  `db-show-logs` or `cluster-failover`; the usage pushes need `cluster-resource-sensor`, which the jobs and
+  sensor tokens carry.
+- API: authorization checks on the certificates, tools and settings reload routes of a cluster
+  (`cluster-show-certificates`, `cluster-show-agents`, `cluster-settings`).
+- Swagger lists the 403 answer of these routes.
+
+### Upgrade notes
+- **Users without a grant on a cluster now get HTTP 403** on these routes where they could read them before.
+  A user of another cluster, or a token of another instance, needs a grant on the cluster it reads.
+- **Cross-instance CDC status**: an instance that reads the CDC status of a remote cluster needs that remote
+  cluster's grant for its account.
+- **Crash viewer (lost events)**: needs `db-show-logs` or `cluster-failover` on the cluster.
+
 ## [4.0.1] - 2026-12-11
 
 The first release of the v4 line: replication-manager moves toward a plugin architecture.
