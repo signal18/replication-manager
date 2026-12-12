@@ -16,6 +16,25 @@ package/repo publication, tag naming rules) see
 > Every other build (docker images, nightly, dev, osc, slim, …) leaves `PLUGIN_PUSH` unset and
 > therefore **skips** publishing.
 
+## Reproducible plugin builds (#2519, 3.1.55)
+
+Each plugin carries its own signature (embedded at build, #2526, `PLUGIN_EMBEDDED_SIGNATURE.md`), so
+one set per wire version serves every release of that wire: the release channel keeps publishing to
+`plugins/<os-arch>/wire-v<N>/` with the `replication-manager-<version>` symlink.
+
+- **Reproducible plugin builds.** Every plugin is built with `-trimpath -buildvcs=false`
+  (`PLUGIN_BUILD_FLAGS`), an empty Go build ID (`-ldflags -buildid=`) and the exact toolchain of
+  `go.mod`'s `go` line (`GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN)`): every build of a tag gives the same bytes.
+  The rootless images build with the official signer key, as the root ones.
+- **A failed publish fails the build**, and `plugin-push` retries on the latest store branch (another
+  publisher may have pushed in between).
+- `PLUGIN_SIGNER_PUBLISH_BRANCH` (default `main`) is the store branch `plugin-push` publishes to;
+  a delivery test uses a test branch created from `main` first.
+- The package build is grouped per tag: a group shared with the nightly cancelled a queued tag
+  build (v3.1.54).
+- The 3.1 line has no external enterprise plugins (they are built into the binary): its sets hold the
+  public plugins only.
+
 ## Why the package build is the publisher
 
 Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol

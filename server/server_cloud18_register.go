@@ -259,7 +259,9 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 		return repman.regState()
 	}
 	repman.cloud18PasswordRefused.Store(false)
-	repman.Save()
+	// saved at once on both instances of a pair: the standby never runs the config save gate, a
+	// registration only marked for save was lost at its next restart (#2528)
+	repman.saveCloud18Registration(conf)
 	if repman.ConfigManager != nil && conf == repman.Conf {
 		// the reset cloud18-unregister reaches GitLab now, not at the next periodic push
 		repman.ConfigManager.GitPush(conf, repman.ClusterList, false)
@@ -294,11 +296,11 @@ func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, fo
 	}
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Cloud18 git tokens not renewed: %s", err)
-		repman.Save()
+		repman.saveCloud18Registration(conf)
 		return err
 	}
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 git tokens renewed until %s", conf.Cloud18GitTokenExpires)
-	repman.saveRenewedToken(conf)
+	repman.saveCloud18Registration(conf)
 	return nil
 }
 
@@ -325,14 +327,17 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 		keepGitAccessToken(conf, conf.GetDecryptedValue("git-acces-token"))
 		repman.shareCloud18Registration(conf)
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 personal git token renewed by itself until %s", conf.Cloud18GitTokenExpires)
-		repman.saveRenewedToken(conf)
+		repman.saveCloud18Registration(conf)
 	}
 	return nil
 }
 
-// saveRenewedToken saves at once a token GitLab just renewed: the old one is already revoked, a
-// crash before the save would leave the instance with a dead token.
-func (repman *ReplicationManager) saveRenewedToken(conf *config.Config) {
+// saveCloud18Registration saves at once a registration or a token GitLab just renewed: the old
+// token is already revoked, a crash before the save would leave the instance with a dead token.
+// Synchronous on the running config, on the active and on the standby alike: the config save
+// gate runs on the active only, so a standby whose registration were only marked for save would
+// lose it at its next restart (#2528).
+func (repman *ReplicationManager) saveCloud18Registration(conf *config.Config) {
 	if conf == repman.Conf && repman.ConfigManager != nil {
 		repman.ConfigManager.SaveConfig(repman, true)
 		return

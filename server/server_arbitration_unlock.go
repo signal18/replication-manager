@@ -1,0 +1,45 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package server
+
+import (
+	"github.com/signal18/replication-manager/config"
+)
+
+// arbitrationReleaseLine is the release line an unlock of arbitration is recorded for: the
+// build's line, else the one of its version.
+func arbitrationReleaseLine() string {
+	if ReleaseLine != "" {
+		return ReleaseLine
+	}
+	return config.ReleaseLineOf(Version)
+}
+
+// trackArbitrationUnlock (each heartbeat, both instances of a pair) reads once whether arbitration
+// was unlocked on this instance for its release line, and records the unlock when arbitration is
+// on with a support or partner plan (T34, #2529). From then on the plan, the licence, a
+// re-registration or an unregistration never turn arbitration off on this line
+// (config.IsEligibleForArbitration). A never-unlocked instance keeps the plan's rule.
+func (repman *ReplicationManager) trackArbitrationUnlock() {
+	line := arbitrationReleaseLine()
+	if config.LoadArbitrationUnlock(repman.Conf.WorkingDir, line) {
+		return
+	}
+	if !repman.Conf.IsEnterprisePlan() {
+		return
+	}
+	on := repman.Conf.Arbitration
+	for _, cl := range repman.clustersSnapshot() {
+		on = on || cl.Conf.Arbitration
+	}
+	if !on {
+		return
+	}
+	if err := config.MarkArbitrationUnlocked(repman.Conf.WorkingDir, line); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked on release line %s, not recorded in %s: %s", line, config.ArbitrationUnlockFile, err)
+		return
+	}
+	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s: it stays unlocked on this line", line)
+}

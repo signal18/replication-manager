@@ -4376,6 +4376,7 @@ func (repman *ReplicationManager) Heartbeat() {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModHeartBeat, config.LvlDbg, "Arbitrator cannot send heartbeat to itself. Exiting")
 		return
 	}
+	repman.trackArbitrationUnlock()
 
 	// arbPeerList is the ARBITRATION peer list (from ArbitrationPeerHosts) — the
 	// other replication-manager this node heartbeats for split-brain detection.

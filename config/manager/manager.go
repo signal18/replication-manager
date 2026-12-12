@@ -1776,7 +1776,9 @@ func (cm *ConfigManager) RotateGitAccessToken(conf *config.Config) error {
 		return err
 	}
 
-	tokenName := conf.Cloud18Domain + "-" + conf.Cloud18SubDomain + "-" + conf.Cloud18SubDomainZone
+	// the instance's own token name (its arbitration unique id): the peers of a pair share the URI
+	// and must never find, rotate or revoke each other's token (#2528)
+	tokenName := conf.GetInstancePATName()
 	personal_access_token, _ := githelper.GetGitLabTokenOAuth(acces_tok, tokenName, conf.IsEligibleForPrinting(config.ConstLogModGit, config.LvlDbg))
 	if personal_access_token == "" {
 		personal_access_token, err = githelper.CreatePersonalAccessTokenCSRF(conf.Cloud18GitUser, conf.GetDecryptedValue("cloud18-gitlab-password"), tokenName)
