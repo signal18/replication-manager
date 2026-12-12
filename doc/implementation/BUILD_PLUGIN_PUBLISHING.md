@@ -60,10 +60,75 @@ Two consequences for the builds:
   and `package_linux.sh` pass `--require`: built with the enterprise plugins, a missing list fails
   the check instead of turning it off.
 
+## One set per release (#2523)
+
+> **A release publishes into its own directory, `plugins/<os-arch>/[<line>/]releases/<version>/`**
+> (its enterprise plugins in `enterprise/` inside), and `<os-arch>/replication-manager-<version>`
+> points at it. No later build rewrites it.
+
+Until #2523 a release published into its line's `wire-v<N>/` (`plugins/<os-arch>/[<line>/]wire-v<N>/`)
+after removing it, and every release symlink of the line pointed at that one directory. An
+instance verifies a delivered plugin only against the `.sig` of its own release, so from the
+next release on, every instance still on an older one received binaries of another build and
+refused all of them (WARN0206). Measured: an instance on 3.1.43 received the 3.1.54 set and refused
+its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
+
+| Channel | Directory | Symlink | Rewritten by |
+|---|---|---|---|
+| release | `plugins/<os-arch>/[<line>/]releases/<version>/` (`PLUGIN_PUBLISH_SUBDIR`) | `<os-arch>/replication-manager-<version>` | a rebuild of the same tag only |
+| nightly | `plugins/<os-arch>/[<line>/]nightly/wire-v<N>/` | none | every nightly build of the line (unchanged) |
+
+- `<version>` is `VERSION` (`git describe --abbrev=0 --tags`). A release set is published by its
+  tag's build only: a release publish on a commit that is not the tag (`FULLVERSION` differs from
+  `VERSION`) fails instead of publishing under the previous tag's name.
+- The back office needs no change: it resolves a release by its exact symlink
+  (`readlink -f`) and copies the directory it points at, whatever its name; a nightly build by
+  the line's `nightly` entry of the signer's `release-lines.json`.
+- Directories and symlinks published before #2523 are left as they are: the symlinks of the
+  older releases still point at their line's `wire-v<N>/`, which holds the last set written
+  there (checked in the store: 3.1.54 for 3.1, 4.0.2 for 4.0). A rebuild of an old tag runs that
+  tag's own Makefile, so it cannot move them either; a rebuild of a tag cut after #2523 rewrites
+  that tag's own `releases/<version>/` with the same bytes (reproducible builds).
+- **Restoring an older release's set.** The store's history still holds the exact set each
+  release's package build published (the package build was the publisher): checked on 3.1.42,
+  3.1.43, 3.1.48 and 3.1.54, every binary of that commit verifies against the `.sig` of the
+  release's official deb. A maintainer can recreate `releases/<version>/` from that commit's
+  `wire-v<N>/` tree and repoint the release symlink, with git plumbing only (no rebuild). This
+  serves package installs only: the images of those releases were separate, non-reproducible
+  builds, no published binary matches their `.sig`, and a rebuild does not reproduce them
+  either (checked on 3.1.43): an image install gets its plugins by upgrading. The procedure, in a
+  clone of the store, for release `<v>` published by commit `<c>` from `plugins/<os-arch>/wire-v<N>`
+  (the commit is in `git log --grep "\[<v>\]"`; no binary is downloaded, the blobs are reused):
+
+  ```
+  git fetch origin main
+  new=$(
+    # a scratch index of its own, in a subshell: the shell's index is never touched
+    export GIT_INDEX_FILE="$(git rev-parse --git-dir)/restore-<v>.index"
+    git read-tree FETCH_HEAD
+    old=plugins/<os-arch>/wire-v<N>/
+    git ls-tree -r <c> "$old" | while read -r mode type blob path; do
+      git update-index --add --cacheinfo "$mode,$blob,plugins/<os-arch>/releases/<v>/${path#"$old"}"; done
+    link=$(printf '%s' ../plugins/<os-arch>/releases/<v> | git hash-object -w --stdin)
+    git update-index --add --cacheinfo "120000,$link,<os-arch>/replication-manager-<v>"
+    git commit-tree "$(git write-tree)" -p FETCH_HEAD -m "plugins(release) [<os-arch>] → releases/<v>: restored from <c>"
+  )
+  git push origin "$new:main"    # the maintainer's decision, a test branch first
+  ```
+  The relative path is kept (an `enterprise/` subdirectory, if the old set had one, stays one).
+  The scratch index stays in the clone's `.git` and can be deleted afterwards.
+- The store grows by one set per release and platform. Plugin builds are reproducible, so a
+  plugin whose source and toolchain did not change between two releases has the same bytes and
+  git stores it once.
+- `PLUGIN_SIGNER_PUBLISH_BRANCH` (default `main`) is the signer branch `plugin-push` fetches and
+  pushes; a delivery test publishes to a test branch and runs the back office with
+  `SIGNER_BRANCH` set to it (create the test branch from `main` first: `plugin-push` fetches it
+  before publishing). The signing keys always come from `main` (`plugin-keys`).
+
 ## Why the package build is the publisher
 
-Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol
-version** (`WireVersion` in `cluster/logplugin/plugins/wire/wire.go`). The publisher must
+Plugins are platform-specific — one set per OS/arch and per release (the nightly set per plugin
+**wire protocol version**, `WireVersion` in `cluster/logplugin/plugins/wire/wire.go`). The publisher must
 therefore cover **every architecture we ship**, and must do so without two publishers racing.
 
 The **package build** (`.github/workflows/build-packages.yml` → `package_linux.sh`) is the only
