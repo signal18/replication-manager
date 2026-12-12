@@ -874,9 +874,10 @@ func (repman *ReplicationManager) applyPullDir(pullDir string, withCloud18Config
 // On upgrade from per-cluster copies, existing real plugin directories are
 // migrated: contents are moved to the shared dir and replaced by a symlink.
 //
-// .sig files are NOT distributed via the pull repo — they are CI artifacts
-// shipped with the repman package in ShareDir/plugins/ to preserve the
-// chain of trust.
+// Each binary is copied only when its signature passes (logplugin.VerifyPluginSignature):
+// the signature embedded in the binary, or, for a binary built before it, the detached .sig
+// its release shipped in ShareDir/plugins. A refused one is a WARN0206 state on every
+// cluster, with the reason, while the pull holds it.
 func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 	sharedDir := filepath.Join(repman.Conf.WorkingDir, logplugin.PluginDirName)
 	if err := os.MkdirAll(sharedDir, 0755); err != nil {
@@ -887,6 +888,11 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 
 	srcDir := filepath.Join(pullDir, logplugin.PluginDirName)
 	changed := 0
+	refused := map[string]string{}
+	defer func() {
+		repman.pullPluginRefusedReason = refused
+		cluster.SetPluginRefusals(cluster.PluginRefusalPull, refused)
+	}()
 	if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
 		entries, err := os.ReadDir(srcDir)
 		if err != nil {
@@ -913,11 +919,13 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 						sigDir := filepath.Join(repman.Conf.ShareDir, "plugins")
 						refusalKey, keyErr := pullPluginRefusalKey(src, filepath.Join(sigDir, e.Name()+".sig"), repman.Conf.PluginSigningPublicKey)
 						if keyErr == nil && repman.pullPluginRefused[e.Name()] == refusalKey {
+							refused[e.Name()] = repman.pullPluginRefusedReason[e.Name()]
 							continue
 						}
 						if err := logplugin.VerifyPluginSignature(src, sigDir, repman.Conf.PluginSigningPublicKey); err != nil {
 							repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
 								"[logplugin] skipping pull plugin %s: %v", e.Name(), err)
+							refused[e.Name()] = err.Error()
 							if keyErr == nil {
 								if repman.pullPluginRefused == nil {
 									repman.pullPluginRefused = make(map[string]string)

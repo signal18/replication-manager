@@ -822,6 +822,13 @@ For dev builds without credentials, a local keypair is generated automatically.
 
 ### Runtime Signature Verification
 
+Since #2526 the signature is embedded in each plugin binary, with its name and
+wire version, and verified for every plugin family by one function: see
+[PLUGIN_EMBEDDED_SIGNATURE.md](PLUGIN_EMBEDDED_SIGNATURE.md). The detached
+`.sig` below is read only for a binary built before that change (transition),
+and the downgrade argument below no longer holds: any official build of the
+same wire passes (see "Anti-downgrade" there).
+
 When `plugin-signing-public-key` points to an existing key file (the default:
 `<ShareDir>/plugins/plugin-signing.pub`), every `plugin-*` binary must have a
 valid Ed25519 `.sig` in `<ShareDir>/plugins/` to be loaded.

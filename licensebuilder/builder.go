@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/utils/githelper"
 )
 
@@ -374,6 +375,9 @@ func writeLicencePlugin(outDir string, r Request, wire int, licence []Plugin) (s
 		if err := os.WriteFile(filepath.Join(dir, p.Name), p.Data, 0o644); err != nil {
 			return "", err
 		}
+		if len(p.Sig) == 0 { // signature embedded in the binary
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(dir, p.Name+".sig"), p.Sig, 0o644); err != nil {
 			return "", err
 		}
@@ -407,7 +411,9 @@ func (b *Builder) deliverToPull(r Request, plugins []Plugin, extra map[string][]
 	files := map[string]gitFile{}
 	for _, p := range plugins {
 		files[filepath.Join("plugins", p.Name)] = gitFile{data: p.Data, mode: 0o755}
-		files[filepath.Join("plugins", p.Name+".sig")] = gitFile{data: p.Sig, mode: 0o644}
+		if len(p.Sig) > 0 { // a binary built before the embedded signature
+			files[filepath.Join("plugins", p.Name+".sig")] = gitFile{data: p.Sig, mode: 0o644}
+		}
 	}
 	for path, data := range extra {
 		f := gitFile{data: data, mode: 0o644}
@@ -553,8 +559,9 @@ func (b *Builder) exec(dir string, env []string, name string, args ...string) er
 	return nil
 }
 
-// collectPlugins reads build/plugins/* of a source tree and each one's signature
-// (share/plugins/<name>.sig, written by the Makefile's signing).
+// collectPlugins reads build/plugins/* of a source tree. Each binary carries its signature
+// (embedded by the Makefile's signing, cluster/pluginsig); a binary of a source tree built
+// before it has its detached share/plugins/<name>.sig, read then.
 func collectPlugins(src string) ([]Plugin, error) {
 	entries, err := os.ReadDir(filepath.Join(src, "build", "plugins"))
 	if err != nil {
@@ -569,9 +576,11 @@ func collectPlugins(src string) ([]Plugin, error) {
 		if err != nil {
 			return nil, err
 		}
-		sig, err := os.ReadFile(filepath.Join(src, "share", "plugins", e.Name()+".sig"))
-		if err != nil {
-			return nil, fmt.Errorf("plugin %s: %w", e.Name(), err)
+		var sig []byte
+		if !pluginsig.HasSignature(data) {
+			if sig, err = os.ReadFile(filepath.Join(src, "share", "plugins", e.Name()+".sig")); err != nil {
+				return nil, fmt.Errorf("plugin %s: no embedded signature: %w", e.Name(), err)
+			}
 		}
 		plugins = append(plugins, Plugin{Name: e.Name(), Data: data, Sig: sig})
 	}

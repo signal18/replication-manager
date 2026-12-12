@@ -28,7 +28,14 @@ package build is grouped per tag, and `plugin-push` retries up to 5 times, each 
 
 ## The signature rule (#2519)
 
-> **A plugin is verified only against the `.sig` its installed release ships**
+> **Superseded by the embedded signature (#2526,
+> [cluster/PLUGIN_EMBEDDED_SIGNATURE.md](cluster/PLUGIN_EMBEDDED_SIGNATURE.md)).** Each plugin
+> binary carries its own signature, name and wire version; an instance runs any official build of
+> the same wire, and no `.sig` is written or published. The `.sig` of `<ShareDir>/plugins` is read
+> only for a binary built before that change. The rest of this section describes the releases
+> before it.
+
+> **(Before #2526) A plugin is verified only against the `.sig` its installed release ships**
 > (`<ShareDir>/plugins/<name>.sig`, with `plugin-signing.pub`), never against a `.sig` from the
 > `-pull` repository. The back office delivers **binaries only** (the enterprise set by
 > subscription).

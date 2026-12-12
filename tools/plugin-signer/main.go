@@ -1,21 +1,22 @@
 // plugin-signer — standalone Ed25519 key-management and signing tool for
-// replication-manager external log plugins.
+// replication-manager plugins (every family: log, replication, archive, snapshot).
 //
-// This binary has zero replication-manager dependencies: it only uses the
-// Go standard library so it compiles fast and can be built before (or
-// independently of) any repman server binary.
+// It depends on the standard library and the small, standard-library-only packages of the
+// plugin contract (cluster/pluginsig and the wire packages it reads the wire versions from),
+// so it builds fast and before any repman server binary.
 //
 // Commands:
 //
 //	plugin-signer keygen  --private-key <path> --public-key <path>
-//	plugin-signer sign    --private-key <path> --sig-dir <path> <binary> [...]
+//	plugin-signer sign    --private-key <path> <binary> [...]
 //
 // Security model:
 //
 //	The private key stays on the build/CI machine only.
 //	The public key is deployed on every repman server and referenced via
 //	'plugin-signing-public-key' in config.toml.
-//	.sig sidecar files are distributed as part of the repman package/release.
+//	sign embeds the signature in the binary itself (cluster/pluginsig): the signed
+//	binary is the only artifact, delivered as it is; no .sig file beside it.
 package main
 
 import (
@@ -25,17 +26,20 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 )
 
 const usage = `plugin-signer — Ed25519 plugin signing tool for replication-manager
 
 Usage:
   plugin-signer keygen --private-key <path> --public-key <path>
-  plugin-signer sign   --private-key <path> --sig-dir <path> <binary> [<binary>...]
+  plugin-signer sign   --private-key <path> <binary> [<binary>...]
 
 Commands:
   keygen   Generate a new Ed25519 keypair.
-  sign     Sign one or more plugin binaries; writes <name>.sig into --sig-dir.
+  sign     Sign one or more plugin binaries in place: the signature, the plugin's name
+           and its wire version are appended to the binary.
 `
 
 func main() {
@@ -88,49 +92,33 @@ func runKeygen(args []string) {
 func runSign(args []string) {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	privPath := fs.String("private-key", "", "Path to the Ed25519 private key")
-	sigDir := fs.String("sig-dir", "", "Directory where .sig files are written")
+	_ = fs.String("sig-dir", "", "Ignored: the signature is embedded in the binary (kept so older build scripts run)")
 	_ = fs.Parse(args)
 
-	if *privPath == "" || *sigDir == "" {
-		log.Fatal("sign: --private-key and --sig-dir are required")
+	if *privPath == "" {
+		log.Fatal("sign: --private-key is required")
 	}
 	binaries := fs.Args()
 	if len(binaries) == 0 {
 		log.Fatal("sign: at least one binary path is required")
 	}
-
-	privBytes, err := os.ReadFile(*privPath)
+	priv, err := pluginsig.ReadPrivateKey(*privPath)
 	if err != nil {
-		log.Fatalf("sign: cannot read private key %s: %v", *privPath, err)
+		log.Fatalf("sign: %v", err)
 	}
-	if len(privBytes) != ed25519.PrivateKeySize {
-		log.Fatalf("sign: invalid private key length %d (expected %d)",
-			len(privBytes), ed25519.PrivateKeySize)
-	}
-	priv := ed25519.PrivateKey(privBytes)
-
-	if err := os.MkdirAll(*sigDir, 0755); err != nil {
-		log.Fatalf("sign: cannot create sig dir %s: %v", *sigDir, err)
-	}
-
+	failed := 0
 	for _, binPath := range binaries {
-		data, err := os.ReadFile(binPath)
+		meta, err := pluginsig.SignFile(priv, binPath)
 		if err != nil {
-			log.Printf("sign: cannot read %s: %v — skipping", binPath, err)
+			log.Printf("sign: %s: %v", binPath, err)
+			failed++
 			continue
 		}
-		sig := ed25519.Sign(priv, data)
-		name := filepath.Base(binPath)
-		sigFile := filepath.Join(*sigDir, name+".sig")
-		if err := os.WriteFile(sigFile, sig, 0644); err != nil {
-			log.Printf("sign: cannot write %s: %v — skipping", sigFile, err)
-			continue
-		}
-		fmt.Printf("Signed: %-40s  →  %s\n", binPath, sigFile)
+		fmt.Printf("Signed: %-40s  (%s wire %d, signature embedded)\n", binPath, meta.Family, meta.Wire)
 	}
-	fmt.Println()
-	fmt.Printf("Deploy the .sig files in %s as part of the repman package.\n", *sigDir)
-	fmt.Println("Do NOT commit .sig files to the .pull repository.")
+	if failed > 0 {
+		os.Exit(1)
+	}
 }
 
 func writeKeyFile(path string, key []byte, perm os.FileMode) error {
