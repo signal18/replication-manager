@@ -395,3 +395,10 @@ partner plan on an instance, nothing turns it off on that instance within the sa
 - **Another line follows its own licence**: an instance unlocked on 3.1 and upgraded to 4.0 is not
   unlocked on 4.0 until its plan unlocks it there. A never-unlocked instance keeps the plan's rule.
 - The dynamic cluster import from git stays a plan feature (`IsEnterprisePlan()`), not an arbitration one.
+- **Persistence requirement:** the working directory must be persistent (the package's
+  `/var/lib/replication-manager`, the images' data volume). A container recreated without its working
+  directory loses the record, as it loses its config and secrets; it is recorded again at the first tick
+  where its plan is eligible.
+- **A never-unlocked instance whose plan is gone** keeps the plan's rule: the split-brain election is refused
+  (ERR00104) while the failover gate still asks the arbitrator (no licence shortcut any more), so it fails over
+  only when the arbitrator says it won.
