@@ -108,14 +108,18 @@ func (repman *ReplicationManager) readLicenceFile() {
 		}
 		sig = alt
 	}
+	// the same file for the same identity is verified once; a refused file is verified again at
+	// every read (its refusal may depend on the moment: the identity not registered yet, a key
+	// unreadable), and the identity is part of the key (a registration made after the first read)
 	h := sha256.New()
 	h.Write(data)
 	h.Write([]byte{0})
 	h.Write(sig)
+	h.Write([]byte{0})
+	h.Write([]byte(repman.registeredInstanceURI()))
 	sum := hex.EncodeToString(h.Sum(nil))
 	repman.licence.mu.Lock()
 	same := sum == repman.licence.fileSum
-	repman.licence.fileSum = sum
 	repman.licence.mu.Unlock()
 	if same {
 		return
@@ -125,6 +129,9 @@ func (repman *ReplicationManager) readLicenceFile() {
 		repman.refuseLicenceFile(sum, "%s: %s", licPath, err)
 		return
 	}
+	repman.licence.mu.Lock()
+	repman.licence.fileSum = sum
+	repman.licence.mu.Unlock()
 	uri := lic.Domain + "." + lic.SubDomain + "." + lic.SubDomainZone
 	config.SetLicenceFile(&config.HeldLicence{URI: uri, Plan: lic.Plan, Kind: lic.Kind, End: end, Source: licPath})
 	ends := "no end"
@@ -195,10 +202,12 @@ type licencePluginIdentity struct {
 }
 
 // readLicencePlugin records the licence plugin installed (WorkingDir/plugins/plugin-licence, copied
-// from the pull after its signature check): a paid licence of a seat. Its identity is asked with
-// "plugin-licence identity"; a licence plugin built before that mode (it cannot answer) is held as a
-// paid licence of this instance: it was built for it. A licence plugin of another identity is not
-// held.
+// there from the pull only after its signature check): a paid licence of a seat, held only for the
+// instance's own identity. "plugin-licence identity" prints the URI and the end set at build. A licence
+// plugin built before that mode answers it as a plugin call (it reads its request on stdin: "decode
+// error", exit 1): held as the instance's own, it was built for it. Any other failure (a timeout, a
+// crash) holds nothing this time and is asked again at the next read; an instance without its
+// identity yet (not registered) holds nothing until it has one.
 func (repman *ReplicationManager) readLicencePlugin() {
 	bin := filepath.Join(repman.Conf.WorkingDir, logplugin.PluginDirName, licencePluginName)
 	data, err := os.ReadFile(bin)
@@ -209,31 +218,37 @@ func (repman *ReplicationManager) readLicencePlugin() {
 		repman.licence.mu.Unlock()
 		return
 	}
-	s := sha256.Sum256(data)
+	uri := repman.registeredInstanceURI()
+	s := sha256.Sum256(append(data, []byte("\x00"+uri)...))
 	sum := hex.EncodeToString(s[:])
 	repman.licence.mu.Lock()
 	same := sum == repman.licence.pluginSum
-	repman.licence.pluginSum = sum
 	repman.licence.mu.Unlock()
 	if same {
 		return
 	}
-	uri := repman.registeredInstanceURI()
+	if uri == "" {
+		config.SetLicencePlugin(nil)
+		return
+	}
 	held := &config.HeldLicence{URI: uri, Kind: "support", Source: licencePluginName}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "identity") // #nosec G204 — the verified licence plugin
 	cmd.Stdin = bytes.NewReader(nil)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	var id licencePluginIdentity
-	if err == nil && json.Unmarshal(out, &id) == nil && id.URI != "" {
-		if uri != "" && id.URI != uri && !seatURIOf(id.URI, uri) {
+	switch {
+	case err == nil && json.Unmarshal(out, &id) == nil && id.URI != "":
+		if id.URI != uri {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
 				"licence: the licence plugin is for %s, this instance is %s: not held", id.URI, uri)
 			config.SetLicencePlugin(nil)
+			repman.setLicencePluginSum(sum)
 			return
 		}
-		held.URI = id.URI
 		end, perr := config.ParseLicenceEnd(id.Expiry)
 		if perr == nil && id.Expiry == "" {
 			if parts := strings.Split(id.URI, "."); len(parts) == 3 {
@@ -243,16 +258,24 @@ func (repman *ReplicationManager) readLicencePlugin() {
 		if perr == nil {
 			held.End = end
 		}
+	case ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 && strings.Contains(stderr.String(), "decode error"):
+		// a licence plugin built before the identity mode: held as this instance's own
+	default:
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"licence: the licence plugin did not tell its identity (%v): not held, asked again at the next pull", err)
+		config.SetLicencePlugin(nil)
+		return
 	}
 	config.SetLicencePlugin(held)
+	repman.setLicencePluginSum(sum)
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"licence: licence plugin held for %s", held.URI)
 }
 
-// seatURIOf: the seat URI <company>.<YYYYMM>.<seat> is the instance's own URI (an air-gapped seat
-// configured with it).
-func seatURIOf(seat, uri string) bool {
-	return seat == uri
+func (repman *ReplicationManager) setLicencePluginSum(sum string) {
+	repman.licence.mu.Lock()
+	repman.licence.pluginSum = sum
+	repman.licence.mu.Unlock()
 }
 
 // readCommercialPlugins lists the commercial plugins installed (the manifests of tier enterprise
@@ -276,8 +299,9 @@ func (repman *ReplicationManager) readCommercialPlugins() {
 		}
 	}
 	// 3.1: the built-in enterprise-* log plugins are commercial too; named in GWARN031 on an instance
-	// that declares an enterprise plan (it expects them), never on a free one
-	if repman.Conf.IsEnterprisePlan() && repman.Conf.LogPlugin {
+	// that declares a support, partner or developer plan (it expects them), never on a free one
+	if repman.Conf.LogPlugin && repman.Conf.Cloud18GitUser != "" && (repman.Conf.IsEnterprisePlan() ||
+		strings.EqualFold(strings.TrimSpace(repman.Conf.Cloud18SubscriptionPlan), "developer")) {
 		names = append(names, logplugin.CommercialBuiltins()...)
 	}
 	repman.licence.mu.Lock()

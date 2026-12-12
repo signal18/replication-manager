@@ -70,3 +70,19 @@ func TestParseLicenceEnd(t *testing.T) {
 		t.Error("an unreadable end must be an error")
 	}
 }
+
+// A test licence delivered after a paid one never replaces it: what was paid is kept for life.
+func TestPaidLicenceKeptOverLaterTest(t *testing.T) {
+	defer resetInstanceLicence()
+	resetInstanceLicence()
+	now := time.Now()
+	SetLicenceFile(&HeldLicence{URI: "a.b.c", Kind: "support", End: now.AddDate(0, -1, 0)})
+	SetLicenceFile(&HeldLicence{URI: "a.b.c", Kind: "test", End: now.AddDate(0, 0, -1)})
+	if err := CommercialPluginsLicensed(now); err != nil {
+		t.Fatalf("the paid licence must be kept: %v", err)
+	}
+	SetLicenceFile(&HeldLicence{URI: "a.b.c", Kind: "support", End: now.AddDate(1, 0, 0)})
+	if l := HeldLicences(); len(l) != 1 || !l[0].End.After(now) {
+		t.Fatalf("a renewed paid licence replaces the expired one: %+v", l)
+	}
+}

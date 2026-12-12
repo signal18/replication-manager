@@ -188,7 +188,7 @@ PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 # in their own directory, 3.1/embedded/[nightly/]wire-v<N>/, never in wire-v<N>/, nightly/wire-v<N>/
 # or releases/<version>/ that older instances resolve to. The back office resolves an instance to them
 # only when its build reads the embedded signature (dbaas-portal inject_plugins.sh).
-PLUGIN_EMBEDDED_PREFIX := 3.1/embedded/
+PLUGIN_EMBEDDED_PREFIX ?= 3.1/embedded/
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
   PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_EMBEDDED_PREFIX)nightly/wire-v$(WIRE_VERSION)

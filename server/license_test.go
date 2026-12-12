@@ -87,3 +87,66 @@ func TestReadLicenceFileCommercialGate(t *testing.T) {
 }
 
 func ptr(l OfflineLicense) *OfflineLicense { return &l }
+
+// A licence file refused because the instance had no identity yet is accepted once it registers:
+// a refusal is never latched (review of #2530).
+func TestLicenceFileAcceptedAfterRegistration(t *testing.T) {
+	defer config.ResetHeldLicences()
+	config.ResetHeldLicences()
+	tmp := t.TempDir()
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	pubPath := filepath.Join(tmp, "plugin-signing.pub")
+	os.WriteFile(pubPath, pub, 0644)
+	os.MkdirAll(filepath.Join(tmp, ".pull"), 0755)
+	data, _ := json.Marshal(OfflineLicense{Domain: "acme", SubDomain: "prod", SubDomainZone: "fr-1", Plan: "support", Kind: "support"})
+	os.WriteFile(filepath.Join(tmp, ".pull", "license.json"), data, 0644)
+	os.WriteFile(filepath.Join(tmp, ".pull", "license.sig"), ed25519.Sign(priv, data), 0644)
+	logger, _ := logtest.NewNullLogger()
+	r := &ReplicationManager{Logrus: logger, Conf: &config.Config{WorkingDir: tmp, PluginSigningPublicKey: pubPath, Daemon: true}}
+	r.readInstanceLicence()
+	if config.CommercialPluginsLicensed(time.Now()) == nil {
+		t.Fatal("no identity yet: the licence must not be held")
+	}
+	r.Conf.Cloud18, r.Conf.Cloud18Domain, r.Conf.Cloud18SubDomain, r.Conf.Cloud18SubDomainZone = true, "acme", "prod", "fr-1"
+	r.readInstanceLicence()
+	if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+		t.Fatalf("registered: the same file must now be accepted: %v", err)
+	}
+}
+
+// The licence plugin is held for its own identity only: one that tells another identity is not
+// held; one built before the identity mode ("decode error", exit 1) is held; one that fails
+// otherwise is not held and asked again (review of #2530). The commercial plugins installed are
+// listed from their manifests.
+func TestLicencePluginIdentity(t *testing.T) {
+	defer config.ResetHeldLicences()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "plugins")
+	os.MkdirAll(dir, 0755)
+	logger, _ := logtest.NewNullLogger()
+	r := &ReplicationManager{Logrus: logger, Conf: &config.Config{WorkingDir: tmp, Daemon: true,
+		Cloud18: true, Cloud18Domain: "acme", Cloud18SubDomain: "prod", Cloud18SubDomainZone: "fr-1"}}
+	for _, c := range []struct {
+		name, script string
+		held         bool
+	}{
+		{"its identity", `echo '{"uri":"acme.prod.fr-1","expiry":"2020-01-01"}'`, true},
+		{"another identity", `echo '{"uri":"other.prod.fr-1","expiry":"2030-01-01"}'`, false},
+		{"built before the identity mode", `echo "decode error: EOF" >&2; exit 1`, true},
+		{"crashes", `echo boom >&2; exit 2`, false},
+	} {
+		config.ResetHeldLicences()
+		r.licence.pluginSum = ""
+		os.WriteFile(filepath.Join(dir, "plugin-licence"), []byte("#!/bin/sh\n"+c.script+"\n"), 0755)
+		r.readLicencePlugin()
+		if got := config.CommercialPluginsLicensed(time.Now()) == nil; got != c.held {
+			t.Errorf("%s: held %v, want %v", c.name, got, c.held)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "replplugin-x.manifest.json"), []byte(`{"tier":"enterprise"}`), 0644)
+	os.WriteFile(filepath.Join(dir, "plugin-free.manifest.json"), []byte(`{"tier":""}`), 0644)
+	r.readCommercialPlugins()
+	if len(r.licence.commercial) != 1 || r.licence.commercial[0] != "replplugin-x" {
+		t.Fatalf("commercial plugins %v", r.licence.commercial)
+	}
+}

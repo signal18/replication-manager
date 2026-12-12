@@ -297,7 +297,7 @@ func TestCompareBuildVersions(t *testing.T) {
 	}{
 		{"v4.0.3", "4.0.3", 0}, {"4.0.2-25-gabc", "4.0.3", -1}, {"4.0.3", "4.0.2-99-gabc", 1},
 		{"3.1.55", "4.0.1", -1}, {"4.0.2-30-gx", "4.0.2-25-gy", 1}, {"", "3.1.0", -1}, {"", "", 0},
-		{"v3.1.10", "v3.1.9", 1},
+		{"v3.1.10", "v3.1.9", 1}, {"3.1.55-rc1", "3.1.55", 0},
 	} {
 		if got := CompareBuildVersions(c.a, c.b); got != c.want {
 			t.Errorf("CompareBuildVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
