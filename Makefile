@@ -147,12 +147,15 @@ PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 #   │   │   └── wire-v1/ ...
 #   │   └── darwin-arm64/
 #   │       └── wire-v1/ ...
+#   │   └── linux-amd64/4.0/v4.0.3/ ...           (a release since #2523: its own set,
+#   │                                              enterprise/ inside, never rewritten)
 #   └── linux-amd64/
-#       └── replication-manager-v3.2.1 -> ../plugins/linux-amd64/wire-v1/
+#       ├── replication-manager-v3.2.1 -> ../plugins/linux-amd64/wire-v1/
+#       └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/v4.0.3
 #
 # The back office reads the repman version and OS/arch of the server, resolves
-# the symlink, and downloads the entire wire-v<N>/ directory into
-# .pull/<cluster>/plugins/.
+# the symlink, and copies the directory it points at into the instance's -pull
+# repository (plugins/).
 #
 # Set PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN (GitHub PAT, repo:read+write)
 # to fetch keys AND push built binaries.
@@ -175,8 +178,14 @@ PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 
 # ---- Publishing channel -----------------------------------------------------
-# release (default): binaries → plugins/<platform>/<line>/wire-v<N>/, version symlink
-#                    keyed by the base tag (VERSION). Cut on tagged release builds.
+# release (default): binaries → plugins/<platform>/<line>/<VERSION>/, one directory per
+#                    release (#2523), and the version symlink replication-manager-<VERSION>
+#                    pointing at it. Cut on tagged release builds. A later release never
+#                    rewrites it: an instance verifies a delivered plugin only against the .sig
+#                    its own release ships, so every release keeps the set of its own build.
+#                    (Before #2523 the line's wire-v<N>/ was overwritten by every release and
+#                    the older releases' symlinks pointed at the latest build's set; those
+#                    directories and symlinks are left as they are.)
 # nightly          : binaries → plugins/<platform>/<line>/nightly/wire-v<N>/, OVERWRITTEN
 #                    every develop build — one "latest" set per wire version. No
 #                    per-commit dirs and no version symlink. The back office delivers
@@ -199,9 +208,12 @@ ifeq ($(PLUGIN_CHANNEL),nightly)
   PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
+# The signer branch plugin-push publishes to: main for every official build; a test branch for a
+# delivery test (the back office reads it with SIGNER_BRANCH). The keys always come from main.
+PLUGIN_SIGNER_PUBLISH_BRANCH ?= main
 
 # plugins is always rebuilt unconditionally (.PHONY).
 # Incremental builds are handled by Go's own build cache, which is more
@@ -490,7 +502,7 @@ plugins-enterprise:
 	fi
 
 # Push built plugins back to the signer repo under (channel-dependent):
-#   release: plugins/$(PLUGIN_PLATFORM)/<line>/wire-v$(WIRE_VERSION)/  + symlink replication-manager-$(VERSION)
+#   release: plugins/$(PLUGIN_PLATFORM)/<line>/$(VERSION)/  + symlink replication-manager-$(VERSION) (#2523)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
 #   enterprise plugins: the same dir + enterprise/
 # Published: the public log plugins, and every enterprise plugin of this build in enterprise/;
@@ -508,7 +520,8 @@ plugins-enterprise:
 # included), in the clone's source/, or a <name>.manifest.json with "tier": "enterprise".
 #
 # Concurrent publishers (a release of each line, the nightly) write different directories: the
-# push retries up to 5 times, each time on the latest main (reset, copy again, commit, push), so
+# push retries up to 5 times, each time on the latest branch (PLUGIN_SIGNER_PUBLISH_BRANCH, main:
+# reset, copy again, commit, push), so
 # no workflow-wide concurrency group is needed and a tag build is never cancelled by a queued
 # nightly (#2519).
 #
@@ -516,7 +529,10 @@ plugins-enterprise:
 # Skipped silently for dev/source builds.
 plugin-push:
 	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
-		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
+		if [ "$(PLUGIN_CHANNEL)" != "nightly" ] && ! echo "$(VERSION)" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then \
+			echo "ERROR: plugin-push release: VERSION '$(VERSION)' is not a release tag (vX.Y.Z...): no per-release directory to publish (#2523)"; exit 1; \
+		fi; \
+		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR), branch $(PLUGIN_SIGNER_PUBLISH_BRANCH)]"; \
 		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
 		is_enterprise() { grep -qx "$$1" "$(CURDIR)/$(PLUGIN_ENTERPRISE_LIST)" 2>/dev/null || [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
 			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$(CURDIR)/$(PLUGIN_BINDIR)/$$1.manifest.json" 2>/dev/null; }; \
@@ -551,14 +567,14 @@ plugin-push:
 		git config user.name  "replication-manager CI" || exit 1; \
 		pushed=""; \
 		for attempt in 1 2 3 4 5; do \
-			git fetch --quiet "$$AUTH_URL" main && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer main"; sleep 5; continue; }; \
+			git fetch --quiet "$$AUTH_URL" "$(PLUGIN_SIGNER_PUBLISH_BRANCH)" && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer branch $(PLUGIN_SIGNER_PUBLISH_BRANCH)"; sleep 5; continue; }; \
 			publish || { echo "ERROR: plugin-push could not copy the set into the signer clone"; exit 1; }; \
 			git add -A; \
 			if git diff --cached --quiet; then echo "Signer repo already holds this set"; pushed=1; break; fi; \
 			git commit --quiet -m "plugins($(PLUGIN_CHANNEL)) [$(PLUGIN_PLATFORM)] → $(PLUGIN_PUBLISH_SUBDIR) [$(FULLVERSION)]" && \
-			if perr=$$(git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" HEAD:main 2>&1); then pushed=1; break; fi; \
+			if perr=$$(git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" "HEAD:$(PLUGIN_SIGNER_PUBLISH_BRANCH)" 2>&1); then pushed=1; break; fi; \
 			case "$$perr" in *uthentication*|*" 403"*|*"403 "*|*"not found"*) echo "ERROR: plugin-push refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2)"; break;; esac; \
-			echo "plugin-push: attempt $$attempt refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2), retrying on the latest main"; sleep $$((attempt * 5)); \
+			echo "plugin-push: attempt $$attempt refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2), retrying on the latest $(PLUGIN_SIGNER_PUBLISH_BRANCH)"; sleep $$((attempt * 5)); \
 		done; \
 		[ -n "$$pushed" ] || { echo "ERROR: plugin-push failed after 5 attempts"; exit 1; }; \
 		echo "Pushed $(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR) to signer repo"; \

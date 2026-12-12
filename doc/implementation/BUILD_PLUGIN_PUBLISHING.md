@@ -60,10 +60,43 @@ Two consequences for the builds:
   and `package_linux.sh` pass `--require`: built with the enterprise plugins, a missing list fails
   the check instead of turning it off.
 
+## One set per release (#2523)
+
+> **A release publishes into its own directory, `plugins/<os-arch>/[<line>/]<version>/`**
+> (its enterprise plugins in `enterprise/` inside), and `<os-arch>/replication-manager-<version>`
+> points at it. No later build rewrites it.
+
+Until #2523 a release published into its line's `wire-v<N>/` (`plugins/<os-arch>/[<line>/]wire-v<N>/`)
+after removing it, and every release symlink of the line pointed at that one directory. An
+instance verifies a delivered plugin only against the `.sig` of its own release, so from the
+next release on, every instance still on an older one received binaries of another build and
+refused all of them (WARN0206). Measured: an instance on 3.1.43 received the 3.1.54 set and refused
+its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
+
+| Channel | Directory | Symlink | Rewritten by |
+|---|---|---|---|
+| release | `plugins/<os-arch>/[<line>/]<version>/` (`PLUGIN_PUBLISH_SUBDIR`) | `<os-arch>/replication-manager-<version>` | a rebuild of the same tag only |
+| nightly | `plugins/<os-arch>/[<line>/]nightly/wire-v<N>/` | none | every nightly build of the line (unchanged) |
+
+- `<version>` is `VERSION` (`git describe --abbrev=0 --tags`, the tag being built). A release
+  publish with a `VERSION` that is not a `vX.Y.Z` tag fails instead of publishing.
+- The back office needs no change: it resolves a release by its exact symlink
+  (`readlink -f`) and copies the directory it points at, whatever its name; a nightly build by
+  the line's `nightly` entry of the signer's `release-lines.json`.
+- Directories and symlinks published before #2523 are left as they are: the symlinks of the
+  older releases still point at their line's `wire-v<N>/`, which now holds the last set written
+  there (3.1.54 for 3.1, 4.0.2 for 4.0).
+- The store grows by one set per release and platform. Plugin builds are reproducible, so a
+  plugin whose source and toolchain did not change between two releases has the same bytes and
+  git stores it once.
+- `PLUGIN_SIGNER_PUBLISH_BRANCH` (default `main`) is the signer branch `plugin-push` fetches and
+  pushes; a delivery test publishes to a test branch and runs the back office with
+  `SIGNER_BRANCH` set to it. The signing keys always come from `main` (`plugin-keys`).
+
 ## Why the package build is the publisher
 
-Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol
-version** (`WireVersion` in `cluster/logplugin/plugins/wire/wire.go`). The publisher must
+Plugins are platform-specific — one set per OS/arch and per release (the nightly set per plugin
+**wire protocol version**, `WireVersion` in `cluster/logplugin/plugins/wire/wire.go`). The publisher must
 therefore cover **every architecture we ship**, and must do so without two publishers racing.
 
 The **package build** (`.github/workflows/build-packages.yml` → `package_linux.sh`) is the only
