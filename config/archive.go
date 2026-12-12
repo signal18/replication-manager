@@ -105,6 +105,9 @@ var ErrArchiveEnterprisePlan = errors.New("an enterprise archive plugin: it need
 // and for now the developer plan, so the plugins can be tested on the development instances
 // (arbitration keeps IsEnterprisePlan).
 func (conf *Config) EnterprisePluginsPlan() bool {
+	if conf.LicencePaidFeaturesStopped() {
+		return false
+	}
 	if conf.IsEnterprisePlan() {
 		return true
 	}
@@ -112,6 +115,22 @@ func (conf *Config) EnterprisePluginsPlan() bool {
 		return true // a signed developer licence (#2525)
 	}
 	return conf.Cloud18GitUser != "" && strings.EqualFold(strings.TrimSpace(conf.Cloud18SubscriptionPlan), "developer")
+}
+
+// LicenceExpiredStopsPaidFeatures is an OPEN POINT, Stéphane's decision (#2525): whether, once the
+// renewal grace of the licence has elapsed (ERR00122), the paid features also stop being USED, on
+// top of arbitration off and the standby monitor paused. Used, never deleted: the enterprise
+// plugins, their binaries and their data stay on the instance, and a renewed licence resumes them
+// at the next tick. Stopped: no enterprise plugin is started (archive, snapshot, replication
+// plugins: EnterprisePluginsPlan) and the built-in enterprise log plugins are not run; a plugin
+// already running is not killed. Monitoring and failover are never affected (F2).
+// false = today's behaviour: arbitration off and the standby monitor paused only.
+const LicenceExpiredStopsPaidFeatures = false
+
+// LicencePaidFeaturesStopped: the licence's renewal grace has elapsed and the decision above
+// stops the paid features.
+func (conf *Config) LicencePaidFeaturesStopped() bool {
+	return LicenceExpiredStopsPaidFeatures && conf.LicenceExpired
 }
 
 // ArchivePluginAllowed is nil when this config may add or attach an archive of the plugin.
