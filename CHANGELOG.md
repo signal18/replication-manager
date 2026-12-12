@@ -23,9 +23,15 @@ failover behaviour.
 ### Upgrade notes
 - **Users without a grant on a cluster now get HTTP 403** on these routes where they could read them before.
   A user of another cluster, or a token of another instance, needs a grant on the cluster it reads.
-- **Cross-instance CDC status**: an instance that reads the CDC status of a remote cluster needs that remote
-  cluster's grant for its account.
+- **Cross-instance CDC status**: the account an instance is registered with must be a user of the remote
+  cluster it reads; otherwise the link shows WARN0371 (answered 403) and falls back to the bucket's view.
 - **Crash viewer (lost events)**: needs `db-show-logs` or `cluster-failover` on the cluster.
+- **Status codes**: the server, proxy and app object reads answered a refused caller with HTTP 500; they answer
+  403 now. An API token scoped to other clusters gets the generic ACL refusal message on these routes.
+- **Usage pushes**: the jobs and sensor tokens keep working without being reissued: their grants are read from the
+  `system` account at each push, and replication-manager sets that account's grants itself. When `system` is
+  defined in `api-credentials-acl-allow` in the system configuration, its grants there must include
+  `cluster-resource-sensor`.
 
 ## [4.0.1] - 2026-12-11
 
