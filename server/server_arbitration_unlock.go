@@ -5,8 +5,15 @@
 package server
 
 import (
+	"sync/atomic"
+
 	"github.com/signal18/replication-manager/config"
 )
+
+// lastUnlockWriteError is the last failure to record the unlock, logged once.
+var lastUnlockWriteError atomic.Value
+
+func init() { lastUnlockWriteError.Store("") }
 
 // arbitrationReleaseLine is the release line an unlock of arbitration is recorded for: the
 // build's line, else the one of its version.
@@ -43,9 +50,13 @@ func (repman *ReplicationManager) trackArbitrationUnlock() {
 		}
 	}
 	if err := config.MarkArbitrationUnlocked(dir, line); err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked on release line %s, not recorded in %s yet (tried again next tick): %s", line, config.ArbitrationUnlockFile, err)
+		// tried again at each tick, logged once per error (never a line per tick, F4)
+		if msg := err.Error(); msg != lastUnlockWriteError.Swap(msg) {
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked on release line %s, not recorded in %s yet (tried again at each tick): %s", line, config.ArbitrationUnlockFile, err)
+		}
 		return
 	}
+	lastUnlockWriteError.Store("")
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s: it stays unlocked on this line", line)
 }
 

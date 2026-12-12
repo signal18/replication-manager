@@ -44,3 +44,18 @@ func TestPeerArbitrationUnlock(t *testing.T) {
 		t.Fatal("the unlock taken from the peer must survive a restart")
 	}
 }
+
+// Unregistration drops the kept password's dynamic flag: the next save never writes it back (#2528).
+func TestEraseCloud18AccountDropsDynamicPassword(t *testing.T) {
+	logger, _ := logtest.NewNullLogger()
+	r := &ReplicationManager{Logrus: logger, Conf: &config.Config{Daemon: true}}
+	conf := &config.Config{Cloud18GitUser: "a@b.c"}
+	conf.SetDynamicFlag("cloud18-gitlab-password", "hash_x")
+	r.eraseCloud18Account(conf)
+	if _, ok := conf.GetDynamicFlag("cloud18-gitlab-password"); ok {
+		t.Fatal("the password's dynamic flag must be dropped at unregistration")
+	}
+	if conf.Cloud18GitUser != "" || conf.Cloud18GitPassword != "" {
+		t.Fatal("the account must be erased")
+	}
+}
